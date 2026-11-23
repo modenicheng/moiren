@@ -45,8 +45,8 @@ pub use pcm_slots::PcmTicket;
 pub use provider::WindowsVadProvider;
 #[cfg(windows)]
 pub use provider::{
-    PublicationIdentity, PublicationSnapshot, VadExportDiagnosticProvenance, VadExportObservation,
-    VadPcmTelemetrySnapshot,
+    PublicationIdentity, PublicationSnapshot, VadExportCreateStatus, VadExportDiagnosticProvenance,
+    VadExportObservation, VadPcmTelemetrySnapshot,
 };
 #[cfg(windows)]
 pub use provider::{

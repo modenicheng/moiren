@@ -67,6 +67,7 @@ impl Adapter for FakeAdapter {
             }
         }
         let mut errors = Vec::new();
+        let mut deferred_create = false;
         let mut calls = self.calls.lock().unwrap();
         let thread = std::thread::current()
             .name()
@@ -113,7 +114,7 @@ impl Adapter for FakeAdapter {
                     if self.defer_create.load(Ordering::Acquire) {
                         // A validated deferral owns no resource in this session.
                         records.remove(&intent.endpoint_id);
-                        errors.push("CREATE deferred: no resource created".into());
+                        deferred_create = true;
                         continue;
                     }
                     intent.binding = None;
@@ -200,6 +201,7 @@ impl Adapter for FakeAdapter {
         Batch {
             observations,
             errors,
+            deferred_create,
         }
     }
 }
@@ -241,9 +243,11 @@ fn explicit_create_deferral_retries_until_one_creation_is_accepted() {
             ExportAction::Create { intent: requested, .. } if requested == &intent
         ));
         let batch = adapter.execute(work);
-        assert_eq!(batch.errors.len(), 1);
+        assert!(batch.errors.is_empty());
+        assert!(batch.deferred_create);
         assert!(batch.observations.is_empty());
-        assert_eq!(runtime.complete(&mut service, Ok(batch)).len(), 1);
+        assert!(runtime.complete(&mut service, Ok(batch)).is_empty());
+        assert!(!runtime.is_drained());
         assert!(service.observations.is_empty());
         assert!(runtime.stamps.is_empty());
         assert!(!runtime.ready_for(&service, std::slice::from_ref(&intent)));
@@ -320,10 +324,11 @@ fn disabling_intent_during_explicit_create_deferral_stops_retry_and_retirement()
         .unwrap();
     let batch = adapter.execute(work);
     assert!(batch.observations.is_empty());
-    assert_eq!(batch.errors.len(), 1);
+    assert!(batch.errors.is_empty());
+    assert!(batch.deferred_create);
     // Desired intent can change before the already dispatched result arrives.
     graph.exports[0].enabled = false;
-    assert_eq!(runtime.complete(&mut service, Ok(batch)).len(), 1);
+    assert!(runtime.complete(&mut service, Ok(batch)).is_empty());
     adapter.defer_create.store(false, Ordering::Release);
     for _ in 0..3 {
         runtime.project(&mut service, graph.active_revision, &[], None);
@@ -345,6 +350,7 @@ fn disabling_intent_during_explicit_create_deferral_stops_retry_and_retirement()
     }
     assert!(service.observations.is_empty());
     assert!(adapter.records.lock().unwrap().is_empty());
+    assert!(runtime.is_drained());
     let calls = adapter.calls.lock().unwrap();
     assert_eq!(calls.len(), 1, "no CREATE retry or REMOVE after disable");
     assert_eq!(calls[0].0, "create");
@@ -520,6 +526,7 @@ fn idle_native_mapping_plans_gate_open_only_after_engine_confirmation() {
             .complete(
                 &mut service,
                 Ok(Batch {
+                    deferred_create: false,
                     observations: vec![NativeObservation {
                         publication_prepared: true,
                         intent: intent.clone(),
@@ -615,6 +622,7 @@ fn unhealthy_native_observation_cannot_confirm_or_prepare_and_plans_gate_close()
     runtime.complete(
         &mut service,
         Ok(Batch {
+            deferred_create: false,
             observations: vec![NativeObservation {
                 publication_prepared: true,
                 intent: intent.clone(),
@@ -676,6 +684,7 @@ fn lifecycle_readiness_does_not_require_transport_admission() {
     runtime.complete(
         &mut service,
         Ok(Batch {
+            deferred_create: false,
             observations: vec![NativeObservation {
                 publication_prepared: true,
                 intent: intent.clone(),
@@ -734,6 +743,7 @@ fn confirmed_absence_releases_app_tracking_across_documents() {
         runtime.complete(
             &mut service,
             Ok(Batch {
+                deferred_create: false,
                 observations: vec![NativeObservation {
                     publication_prepared: true,
                     intent: intent.clone(),
@@ -777,6 +787,7 @@ fn windows_identity_projection_requires_current_healthy_native_identity() {
         ([1, 7, 1], Some("QUERY failed".to_string()), false),
     ] {
         let batch = Batch {
+            deferred_create: false,
             observations: vec![NativeObservation {
                 publication_prepared: true,
                 intent: intent.clone(),
@@ -821,6 +832,7 @@ fn windows_identity_projection_requires_current_healthy_native_identity() {
         runtime.complete(
             &mut service,
             Ok(Batch {
+                deferred_create: false,
                 observations: vec![cached],
                 errors: vec![],
             }),
@@ -834,6 +846,7 @@ fn windows_identity_projection_requires_current_healthy_native_identity() {
         let errors = runtime.complete(
             &mut service,
             Ok(Batch {
+                deferred_create: false,
                 observations: vec![invalid],
                 errors: vec![],
             }),
@@ -898,6 +911,7 @@ mod native_stamp {
 
     fn observed(intent: &ExportIntent, snapshot: Option<DriverStamp>) -> Batch {
         Batch {
+            deferred_create: false,
             observations: vec![NativeObservation {
                 publication_prepared: true,
                 intent: intent.clone(),
@@ -979,6 +993,7 @@ mod native_stamp {
                         runtime.complete(
                             &mut service,
                             Ok(Batch {
+                                deferred_create: false,
                                 observations: vec![],
                                 errors: vec![],
                             }),
@@ -1126,6 +1141,7 @@ mod native_stamp {
             (
                 "missing endpoint",
                 Ok(Batch {
+                    deferred_create: false,
                     observations: vec![],
                     errors: vec![],
                 }),

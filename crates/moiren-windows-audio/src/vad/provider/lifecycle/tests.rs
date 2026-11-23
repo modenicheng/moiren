@@ -916,6 +916,31 @@ fn deferred_create_can_retry_after_the_prior_session_child_is_destroyed() {
 }
 
 #[test]
+fn identity_reopen_preserves_validated_deferral_without_tracked_ownership() {
+    use crate::vad::PublicationMode::ReopenOrAdopt;
+    let mut lifecycle = Lifecycle::new(Fake {
+        defer_create: true,
+        ..Fake::default()
+    });
+    assert_eq!(
+        lifecycle.create_identity(spec(), ReopenOrAdopt).unwrap(),
+        VadExportCreateStatus::Deferred
+    );
+    assert!(lifecycle.poll().is_empty());
+    lifecycle.control.defer_create = false;
+    assert_eq!(
+        lifecycle.create_identity(spec(), ReopenOrAdopt).unwrap(),
+        VadExportCreateStatus::Accepted
+    );
+    assert_eq!(lifecycle.control.identity_modes, [ReopenOrAdopt; 2]);
+    assert_eq!(lifecycle.control.creates, [spec(), spec()]);
+    assert_eq!(
+        lifecycle.poll()[0].snapshot.unwrap().state(),
+        PdoState::Present
+    );
+}
+
+#[test]
 fn uncertain_create_is_tracked_and_never_retried_as_absent() {
     let mut lifecycle = Lifecycle::new(Fake {
         fail_create: true,

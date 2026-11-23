@@ -56,6 +56,14 @@ pub use output_capture::{
 use telemetry::PcmTelemetry;
 pub use telemetry::{PublicationIdentity, PublicationSnapshot, VadPcmTelemetrySnapshot};
 
+/// Result of a control-side identity CREATE. Readiness comes from a later observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VadExportCreateStatus {
+    Accepted,
+    /// The driver confirmed no new resource was created while an earlier owner retires.
+    Deferred,
+}
+
 /// Distinguishes current provider measurements from values retained after a
 /// failed QUERY. The app service uses this only to avoid relabeling evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,7 +335,7 @@ impl WindowsVadProvider {
         channels: Channels,
         name: &str,
         allow_default: bool,
-    ) -> Result<(), BackendError> {
+    ) -> Result<VadExportCreateStatus, BackendError> {
         self.create_export_identity(
             identity.endpoint_id(),
             intent,
@@ -347,7 +355,7 @@ impl WindowsVadProvider {
         channels: Channels,
         name: &str,
         allow_default: bool,
-    ) -> Result<(), BackendError> {
+    ) -> Result<VadExportCreateStatus, BackendError> {
         self.create_export_identity(
             id,
             intent,
@@ -366,7 +374,7 @@ impl WindowsVadProvider {
         name: &str,
         allow_default: bool,
         mode: super::PublicationMode,
-    ) -> Result<(), BackendError> {
+    ) -> Result<VadExportCreateStatus, BackendError> {
         self.state
             .lock()
             .unwrap_or_else(|p| p.into_inner())

@@ -160,6 +160,7 @@ fn complete_native(
     runtime.complete(
         service,
         Ok(Batch {
+            deferred_create: false,
             observations: vec![native],
             errors: vec![],
         }),
@@ -366,6 +367,7 @@ fn endpoint_error_survives_present_status_without_granting_readiness() {
     let errors = runtime.complete(
         &mut service,
         Ok(Batch {
+            deferred_create: false,
             observations: vec![failed, NativeObservation::from(provider_view(&other))],
             errors: vec!["existing global failure".into()],
         }),
@@ -417,6 +419,7 @@ fn cached_query_failure_clears_old_measurements_keeps_error_and_preserves_author
             .complete(
                 &mut service,
                 Ok(Batch {
+                    deferred_create: false,
                     observations: vec![
                         NativeObservation::from(provider_view(&intent)),
                         NativeObservation::from(provider_view(&healthy)),
@@ -457,6 +460,7 @@ fn cached_query_failure_clears_old_measurements_keeps_error_and_preserves_author
     let errors = runtime.complete(
         &mut service,
         Ok(Batch {
+            deferred_create: false,
             observations: vec![query_failed, NativeObservation::from(fresh_healthy.clone())],
             errors: vec![],
         }),
@@ -564,6 +568,7 @@ fn replacement_polls_clear_old_diagnostic_evidence_and_allow_fresh_recovery() {
                 runtime.complete(
                     &mut service,
                     Ok(Batch {
+                        deferred_create: false,
                         observations: vec![],
                         errors: vec![],
                     }),

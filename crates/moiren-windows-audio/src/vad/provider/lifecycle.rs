@@ -211,14 +211,19 @@ impl<C: EndpointControl> Lifecycle<C> {
     }
 
     pub fn create(&mut self, spec: ExportSpec) -> Result<(), BackendError> {
-        self.create_with_mode(spec, None)
+        match self.create_with_mode(spec, None)? {
+            VadExportCreateStatus::Accepted => Ok(()),
+            VadExportCreateStatus::Deferred => {
+                Err(unavailable("prior endpoint destruction is still pending"))
+            }
+        }
     }
 
     pub fn create_identity(
         &mut self,
         spec: ExportSpec,
         mode: super::super::PublicationMode,
-    ) -> Result<(), BackendError> {
+    ) -> Result<VadExportCreateStatus, BackendError> {
         self.create_with_mode(spec, Some(mode))
     }
 
@@ -226,7 +231,7 @@ impl<C: EndpointControl> Lifecycle<C> {
         &mut self,
         spec: ExportSpec,
         mode: Option<super::super::PublicationMode>,
-    ) -> Result<(), BackendError> {
+    ) -> Result<VadExportCreateStatus, BackendError> {
         // A local encoding failure never dispatched CREATE and must not strand
         // an unknown ownership record. Once IO starts, failures stay tracked.
         if let Some(mode) = mode {
@@ -260,7 +265,7 @@ impl<C: EndpointControl> Lifecycle<C> {
                 ));
             }
             if record.publication_mode == mode {
-                return Ok(());
+                return Ok(VadExportCreateStatus::Accepted);
             }
             // The service drops the fresh token after a real prepared Present.
             // That changes only the management decision for subsequent rename/
@@ -274,7 +279,7 @@ impl<C: EndpointControl> Lifecycle<C> {
                 })
             {
                 record.publication_mode = mode;
-                return Ok(());
+                return Ok(VadExportCreateStatus::Accepted);
             }
             return Err(unavailable(
                 "publication identity decision requires prepared presence",
@@ -320,13 +325,13 @@ impl<C: EndpointControl> Lifecycle<C> {
         match result {
             Ok(Some(snapshot)) => {
                 record.snapshot = Some(snapshot);
-                Ok(())
+                Ok(VadExportCreateStatus::Accepted)
             }
             Ok(None) => {
                 // The driver explicitly did no work. Keep the desired export
                 // absent so normal reconciliation can retry or disable it.
                 self.endpoints.remove(&spec.id);
-                Err(unavailable("prior endpoint destruction is still pending"))
+                Ok(VadExportCreateStatus::Deferred)
             }
             Err(error) => {
                 record.error = Some(error.to_string());

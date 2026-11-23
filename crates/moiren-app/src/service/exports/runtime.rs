@@ -47,6 +47,7 @@ pub(crate) struct NativeObservation {
 pub(crate) struct Batch {
     observations: Vec<NativeObservation>,
     pub errors: Vec<String>,
+    deferred_create: bool,
 }
 impl Batch {
     #[cfg(test)]
@@ -64,6 +65,7 @@ pub(crate) struct Runtime {
     pub(crate) adapter: Option<Arc<dyn Adapter>>,
     in_flight: bool,
     native_empty: bool,
+    deferred_create: bool,
     shutdown_in_flight: bool,
     shutdown_complete: bool,
     ticket: u64,
@@ -80,6 +82,7 @@ impl Default for Runtime {
             adapter: None,
             in_flight: false,
             native_empty: true,
+            deferred_create: false,
             shutdown_in_flight: false,
             shutdown_complete: false,
             ticket: 0,
@@ -140,7 +143,7 @@ impl Runtime {
         self.next_poll = Instant::now();
     }
     pub fn is_drained(&self) -> bool {
-        !self.in_flight && (self.native_empty || self.shutdown_complete)
+        !self.in_flight && (self.shutdown_complete || (self.native_empty && !self.deferred_create))
     }
 
     /// After Engine/PCM retirement, request revocation once and release the
@@ -165,6 +168,7 @@ impl Runtime {
         result: Result<Batch, String>,
     ) -> Vec<String> {
         self.in_flight = false;
+        self.deferred_create = false;
         // Every completion replaces diagnostic/probe evidence, including missing
         // endpoints and failed polls. Dispatch keeps its own stamp policy.
         #[cfg(windows)]
@@ -194,6 +198,9 @@ impl Runtime {
         // Rebuilt from the batch and swapped only on real change, so a
         // content-equal observation batch never churns the content token.
         let mut windows_names = std::collections::BTreeMap::new();
+        // A validated deferral leaves no PDO in this session. Keep the service
+        // polling until reconciliation either retries it or removes the intent.
+        self.deferred_create = batch.deferred_create;
         self.native_empty = batch
             .observations
             .iter()
@@ -564,12 +571,13 @@ impl Adapter for WindowsAdapter {
     }
     fn execute(&self, work: Work) -> Batch {
         use moiren_engine::host::BackendError as EngineBackendError;
-        use moiren_windows_audio::vad::{Channels, Intent, PdoState};
+        use moiren_windows_audio::vad::{Channels, Intent, PdoState, VadExportCreateStatus};
         let dispatched = |result| match result {
             Ok(()) | Err(EngineBackendError::Cancelled) => Ok(()),
             Err(error) => Err(error.to_string()),
         };
         let mut errors = Vec::new();
+        let mut deferred_create = false;
         if work.shutdown {
             self.0.set_active_revision(None);
             // No Engine/PCM owner remains. Close known gates before requesting
@@ -640,6 +648,9 @@ impl Adapter for WindowsAdapter {
                                 )
                                 .map_err(|error| error.to_string()),
                         })
+                        .map(|status| {
+                            deferred_create |= status == VadExportCreateStatus::Deferred;
+                        })
                 }
                 ExportAction::SetGate { endpoint_id, open } => dispatch
                     .expected
@@ -692,6 +703,7 @@ impl Adapter for WindowsAdapter {
         Batch {
             observations,
             errors,
+            deferred_create,
         }
     }
 }

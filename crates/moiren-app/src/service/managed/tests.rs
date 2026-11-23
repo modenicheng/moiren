@@ -638,6 +638,47 @@ fn initial_export_apply_prepares_pcm_before_waiting_for_transport_admission() {
 }
 
 #[test]
+fn deferred_export_reopen_keeps_the_idle_service_running_until_apply_can_finish() {
+    let (mut rig, adapter) = export_rig();
+    adapter.defer_create.store(true, Ordering::Release);
+    rig.request(AppRequest::ApplyGraph);
+    let driver = std::mem::replace(&mut rig.driver, ManagedDriver::new(|_| unreachable!()));
+    let runtime = ServiceRuntime::spawn_with_context(driver, std::mem::take(&mut rig.c)).unwrap();
+    let handle = runtime.handle();
+
+    // Reading the mailbox does not wake its service. The test must observe a
+    // retry with no new requests or manually driven lifecycle ticks.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while adapter.creations.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let retried = adapter.creations.lock().unwrap().len() >= 2;
+    adapter.defer_create.store(false, Ordering::Release);
+
+    let mut applied = false;
+    if retried {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(snapshot) = handle.try_snapshot()
+                && snapshot.phase == SessionPhase::Running
+                && snapshot.graph.active_revision == Some(snapshot.graph.candidate_revision)
+            {
+                applied = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    handle.request_exit();
+    runtime.join().unwrap();
+    assert!(retried, "the service parked after a deferred CREATE");
+    assert!(
+        applied,
+        "the original Apply did not resume after retirement"
+    );
+}
+
+#[test]
 fn unbound_export_without_pcm_does_not_block_later_graph_applies() {
     let (mut rig, adapter) = export_rig();
     let mut intent = rig.c.graph.snapshot().exports[0].clone();

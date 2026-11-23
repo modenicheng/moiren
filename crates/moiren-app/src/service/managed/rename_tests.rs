@@ -62,18 +62,16 @@ fn rename_waits_for_held_client_removal_after_owner_drain_and_gate_close() {
 }
 
 #[test]
-fn rename_create_failure_retains_desired_name_without_claiming_native_presence() {
+fn deferred_rename_retains_desired_name_without_claiming_native_presence() {
     let (mut r, adapter) = export_rig();
     r.request(AppRequest::ApplyGraph);
     r.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
     adapter.defer_create.store(true, Ordering::Release);
-    let requested = rename(&mut r, "Retained after create failure");
+    let requested = rename(&mut r, "Retained during deferred reopen");
     r.wait(|r| {
-        r.c.graph
-            .snapshot()
-            .last_error
-            .as_deref()
-            .is_some_and(|s| s.contains("CREATE deferred"))
+        creates(&adapter) >= 2
+            && r.c.exports.statuses(&r.c.graph.snapshot())[0].resource
+                == ExportResourceState::Absent
     });
     let status = r.c.exports.statuses(&r.c.graph.snapshot()).remove(0);
     assert_eq!(status.intent, requested);
@@ -83,13 +81,13 @@ fn rename_create_failure_retains_desired_name_without_claiming_native_presence()
     assert!(!status.gate_open);
     assert_eq!(status.active_revision, None);
     assert_eq!(r.c.graph.snapshot().exports, vec![requested.clone()]);
+    assert!(r.c.graph.snapshot().last_error.is_none());
     adapter.defer_create.store(false, Ordering::Release);
     r.wait(|r| {
         let status = &r.c.exports.statuses(&r.c.graph.snapshot())[0];
         status.resource == ExportResourceState::Present
             && status.actual_name.as_deref() == Some(requested.name.as_str())
     });
-    r.request(AppRequest::ApplyGraph);
     r.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
     assert_eq!(r.c.graph.snapshot().exports, vec![requested]);
 }
