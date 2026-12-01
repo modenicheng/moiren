@@ -6,6 +6,8 @@ use moiren_engine::{
 
 #[path = "phase_tests/cascade.rs"]
 mod cascade_fixture;
+#[path = "phase_tests/jitter_stall.rs"]
+mod jitter_stall;
 #[path = "phase_tests/fixture.rs"]
 mod phase_fixture;
 #[path = "phase_tests/zero_refill.rs"]
