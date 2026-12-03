@@ -1,5 +1,6 @@
 use gpui_kit::Hsla;
 use moiren_core::graph::NodeKind;
+use rust_i18n::t;
 
 use crate::ui::theme;
 
@@ -309,16 +310,45 @@ impl NodeTemplate {
     }
 
     pub fn matches(self, query: &str) -> bool {
+        self.matches_in(query, &rust_i18n::locale())
+    }
+
+    fn matches_in(self, query: &str, locale: &str) -> bool {
         let query = query.trim().to_lowercase();
-        [self.title(), self.description(), self.group()]
-            .iter()
+        if query.is_empty() {
+            return true;
+        }
+        let keys = [self.title(), self.description(), self.group()];
+        let aliases: &[&str] = match self {
+            Self::Application => &["应用捕获", "process loopback"],
+            Self::Input => &["麦克风", "microphone"],
+            Self::Bus => &["总线", "mix bus"],
+            _ => &[],
+        };
+        keys.into_iter()
+            .chain(aliases.iter().copied())
             .any(|text| text.to_lowercase().contains(&query))
+            || keys
+                .into_iter()
+                .any(|key| t!(key, locale = locale).to_lowercase().contains(&query))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_matches_the_visible_localized_titles() {
+        let locale = crate::i18n::SIMPLIFIED_CHINESE;
+        for template in [NodeTemplate::Gain, NodeTemplate::Application] {
+            let title = t!(template.title(), locale = locale);
+            assert!(template.matches_in(&title, locale));
+        }
+        assert!(NodeTemplate::Application.matches_in("应用捕获", locale));
+        assert!(NodeTemplate::Application.matches_in("application audio", locale));
+        assert!(!NodeTemplate::Gain.matches_in("应用音频", locale));
+    }
 
     #[test]
     fn search_matches_names_groups_and_descriptions() {
