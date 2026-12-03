@@ -448,10 +448,7 @@ impl StudioShell {
                 save_revision: 0,
                 quitting: Default::default(),
             },
-            autosave: autosave::Autosave {
-                path: crate::project::autosave_path().ok(),
-                ..Default::default()
-            },
+            autosave: autosave::Autosave::new(crate::project::autosave_path().ok()),
             devices: devices::DevicesPageState {
                 device_tab: devices::DeviceTab::Outputs,
                 selected_device: None,

@@ -255,18 +255,18 @@ fn graph_edits_settle_into_the_autosave_file(cx: &mut gpui_kit::TestAppContext) 
                 .is_some_and(|node| node.label == "Renamed by edit")
         })
     });
+    let start = std::time::Instant::now();
     view.update(cx, |shell, cx| {
-        shell.poll_autosave(cx);
-        assert!(
-            shell.autosave.timer.is_some(),
-            "a settled graph change must arm the debounce"
-        );
-        // The test executor does not run the debounce timer, so run its
-        // settle step directly; the poll loops drive the timer in
-        // production.
-        shell.autosave.timer = None;
-        shell.autosave.deadline = None;
-        shell.autosave_write_now(cx);
+        for tick in 0..30 {
+            shell.poll_autosave_at(start + Duration::from_millis(tick * 33), cx);
+        }
+    });
+    cx.run_until_parked();
+    assert!(crate::project::load_autosave_at(&autosave_file).is_none());
+    view.update(cx, |shell, cx| {
+        for tick in 30..90 {
+            shell.poll_autosave_at(start + Duration::from_millis(tick * 33), cx);
+        }
     });
     // The test executor runs spawned work only when driven.
     cx.run_until_parked();
@@ -375,7 +375,7 @@ fn an_in_flight_stale_write_cannot_resurrect_the_cleared_slot(cx: &mut gpui_kit:
     // lands first and then the file is gone for good.
     view.update(cx, |shell, cx| {
         shell.graph_view.camera.pan_x = 96.0;
-        shell.autosave_write_now(cx);
+        shell.autosave_write_now(cx).unwrap();
         shell.remember_project_file(cx);
     });
     cx.run_until_parked();
