@@ -1312,6 +1312,67 @@ fn materialized_classes_survive_binding_changes_the_picker_never_offered(
 }
 
 #[gpui_kit::test]
+fn rack_clear_keeps_explicit_routes_without_removed_slot_ids(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{AppRequest, BuiltinState, GraphEdit};
+    use moiren_core::graph::NodeKind;
+    use moiren_engine::rack::{RackProcessor, RackRoute, RackSettings, RackSlot};
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    let handle = runtime.handle();
+    handle
+        .try_request(AppRequest::EditGraph(GraphEdit::AddNode {
+            kind: NodeKind::Rack,
+            channels: 2,
+        }))
+        .unwrap();
+    let rack = wait_for(Duration::from_secs(3), || {
+        let snapshot = handle.try_snapshot()?;
+        snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Rack)
+            .map(|node| node.id())
+    });
+    handle
+        .try_request(AppRequest::EditGraph(GraphEdit::SetBuiltin {
+            node: rack,
+            state: BuiltinState::Rack(RackSettings {
+                slots: vec![RackSlot {
+                    id: 5,
+                    bypass: false,
+                    processor: RackProcessor::Gain { initial: 1.0 },
+                }],
+                routes: vec![RackRoute {
+                    input_port: 0,
+                    output_port: 0,
+                    slots: vec![5],
+                }],
+            }),
+        }))
+        .unwrap();
+    wait_for_graph(
+        &view,
+        cx,
+        |graph| matches!(&graph.node(rack).unwrap().builtin, BuiltinState::Rack(settings) if settings.slots.len() == 1),
+    );
+    view.update(cx, |shell, cx| {
+        shell.selection.node = Some(rack);
+        shell.open_inspector();
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, cx| window.click("rack-clear", cx));
+    wait_for_graph(&view, cx, |graph| {
+        matches!(&graph.node(rack).unwrap().builtin, BuiltinState::Rack(settings)
+            if settings.slots.is_empty() && settings.routes == [RackRoute { input_port: 0, output_port: 0, slots: vec![] }])
+    });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
 fn channel_mapper_inspector_edits_a_weighted_matrix_candidate(cx: &mut gpui_kit::TestAppContext) {
     use moiren_core::graph::NodeKind;
 

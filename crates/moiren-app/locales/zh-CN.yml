@@ -656,6 +656,9 @@ _version: 2
 "Add gain stage":
   en: Add gain stage
   zh-CN: 添加增益级
+"A stage is required to match the Rack route channel widths.":
+  en: A stage is required to match the Rack route channel widths.
+  zh-CN: Rack 路由需要处理级匹配输入与输出的声道数。
 "Clear stages":
   en: Clear stages
   zh-CN: 清空各级
