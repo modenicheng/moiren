@@ -51,6 +51,7 @@ pub(crate) struct ProjectIo {
     pub(crate) path: Option<std::path::PathBuf>,
     pub(crate) name: String,
     pub(crate) message: Option<ProjectMessage>,
+    pub(super) startup_recovery: Option<String>,
     pub(crate) busy: bool,
     pub(crate) pending: Option<(
         crate::service::RequestId,
@@ -297,6 +298,7 @@ impl StudioShell {
                 Ok(()) => {
                     self.project_io.path = Some(path);
                     self.project_io.message = Some(ProjectMessage::Opened);
+                    self.project_io.startup_recovery = None;
                     self.remember_project_file(cx);
                 }
                 Err(error) => {
@@ -401,4 +403,54 @@ impl StudioShell {
         self.selection.route = None;
         Ok(())
     }
+}
+
+pub(super) fn startup_recovery(
+    shell: &StudioShell,
+    reason: &str,
+    cx: &Context<StudioShell>,
+) -> AnyElement {
+    let this = cx.entity();
+    div()
+        .id("startup-recovery")
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_2))
+        .p(px(theme::SPACE_3))
+        .bg(theme::SURFACE)
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .gpui_test_observe()
+        .child(controls::heading(t!(
+            "Could not restore the previous session"
+        )))
+        .child(controls::label(reason.to_owned()))
+        .when_some(shell.project_io.message.as_ref(), |view, message| {
+            view.child(controls::label(message_text(message)))
+        })
+        .child(
+            div()
+                .flex()
+                .gap(px(theme::SPACE_2))
+                .child(
+                    controls::button("recovery-open-project", t!("Open project…"))
+                        .disabled(shell.project_io.busy)
+                        .on_click({
+                            let this = this.clone();
+                            move |_, _, cx| this.update(cx, |shell, cx| shell.open_project(cx))
+                        }),
+                )
+                .child(
+                    controls::button("recovery-continue", t!("Continue in workspace")).on_click(
+                        move |_, _, cx| {
+                            this.update(cx, |shell, cx| {
+                                shell.project_io.startup_recovery = None;
+                                cx.notify();
+                            });
+                        },
+                    ),
+                ),
+        )
+        .into_any_element()
 }

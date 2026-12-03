@@ -4,10 +4,11 @@
 use super::messages::{PersistedFailure, message_text_in};
 use super::{Duration, ProjectDocument, ProjectMessage};
 use crate::i18n::{ENGLISH, SIMPLIFIED_CHINESE, zh};
-use crate::ui::UiState;
+use crate::service::SessionPhase;
 use crate::ui::shell::test_harness::{
     finish_service, initial_projection, shell_with_state, spawn_service, test_shell, wait_until,
 };
+use crate::ui::{UiState, shell::desktop};
 use gpui_kit::AppContext;
 
 #[test]
@@ -51,6 +52,43 @@ fn project_message_text_flips_with_the_locale() {
         zh("Document %{path} exceeds the 8 MiB limit")
             .replace("%{path}", "Z:/sets/live.moiren.json")
     );
+}
+
+#[gpui_kit::test]
+fn recovery_launch_shows_project_actions_and_can_continue_stopped(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (handle, _mailbox) = crate::service::ServiceMailbox::new(std::thread::current());
+    let snapshot = handle.try_snapshot().unwrap();
+    let state = cx.new(|_| UiState::new(handle, snapshot));
+    cx.update(gpui_kit::init);
+    let desktop = cx.new(|cx| {
+        let mut desktop = desktop::Desktop::new(state.clone(), None, cx);
+        desktop.state_path = None;
+        desktop.startup = Some(crate::project::DesktopPreferences {
+            preferences: Default::default(),
+            preferences_path: None,
+            autosave_path: None,
+            recovery: Some("project recovery fixture".into()),
+        });
+        desktop
+    });
+    cx.update(|cx| desktop.update(cx, |desktop, cx| desktop.show_window(cx).unwrap()));
+    let window = cx.windows()[0];
+    cx.update(|cx| {
+        window
+            .update(cx, |_, window, cx| {
+                use gpui_kit::test::TestWindowExt;
+                window.render_frame(cx);
+                assert!(window.find("startup-recovery").visible());
+                assert!(window.find("recovery-open-project").visible());
+                window.click("recovery-continue", cx);
+                window.render_frame(cx);
+                assert!(window.try_find("startup-recovery").is_none());
+            })
+            .unwrap();
+        assert_eq!(state.read(cx).snapshot.phase, SessionPhase::Idle);
+    });
 }
 
 #[gpui_kit::test]

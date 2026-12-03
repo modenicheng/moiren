@@ -64,25 +64,29 @@ pub enum ServiceStartError {
     UnsupportedPlatform,
 }
 pub fn start_service() -> Result<ServiceRuntime, ServiceStartError> {
+    start_desktop_service().map(|(runtime, _)| runtime)
+}
+
+pub(crate) fn start_desktop_service()
+-> Result<(ServiceRuntime, crate::project::DesktopPreferences), ServiceStartError> {
     #[cfg(windows)]
     {
-        // Automatic catalog/startup can run before the UI is constructed. Seed
-        // saved machine-local audio intent before the service starts polling.
-        let startup = crate::project::StartupDocuments::load()?;
-        let restored = startup.project.is_some();
-        let context = startup
-            .into_context()
-            .map_err(ServiceStartError::InvalidStartup)?;
+        let (context, startup) =
+            crate::project::DesktopPreferences::load(crate::project::preferences_path());
         let driver = ManagedDriver::windows();
-        // A restored project carries its own device bindings; automatic
-        // startup would rebind the catalog defaults over them, so it resumes
-        // instead and the engine still comes up on launch.
-        let driver = if restored {
+        let driver = if let Some(problem) = &startup.recovery {
+            log::warn!(target: "moiren::app", "startup recovery: {problem}");
+            // Keep the workspace usable without admitting any audio owner
+            // until the user has seen the failure and starts explicitly.
+            driver
+        } else if context.loaded_project.is_some() {
             driver.with_automatic_resume()
         } else {
             driver.with_automatic_startup()
         };
-        ServiceRuntime::spawn_with_context(driver, context).map_err(ServiceStartError::WorkerSpawn)
+        let runtime = ServiceRuntime::spawn_with_context(driver, context)
+            .map_err(ServiceStartError::WorkerSpawn)?;
+        Ok((runtime, startup))
     }
     #[cfg(not(windows))]
     {

@@ -1101,6 +1101,77 @@ fn a_missing_autosave_leaves_startup_fresh_when_restore_is_disabled() {
 }
 
 #[test]
+fn desktop_starts_without_writing_unreadable_preferences() {
+    let directory = TestDirectory::new();
+    let path = directory.file("preferences.json");
+    fs::write(&path, "{ not json").unwrap();
+    let (context, launch) = DesktopPreferences::load(Ok(path.clone()));
+    assert!(context.loaded_project.is_none());
+    assert!(launch.recovery.unwrap().contains("preferences.json"));
+    assert!(launch.preferences_path.is_none());
+    assert!(launch.autosave_path.is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), "{ not json");
+}
+
+#[test]
+fn desktop_reports_a_missing_last_project_and_keeps_the_preferences() {
+    let directory = TestDirectory::new();
+    let path = directory.file("preferences.json");
+    let last = directory.file("offline.moiren.json");
+    let preferences = AppPreferences {
+        restore_last_project: true,
+        last_project_path: Some(last.clone()),
+        ..AppPreferences::default()
+    };
+    save_preferences_at(&path, &preferences).unwrap();
+
+    let (context, launch) = DesktopPreferences::load(Ok(path.clone()));
+    assert!(context.loaded_project.is_none());
+    assert!(launch.recovery.unwrap().contains("offline.moiren.json"));
+    assert!(launch.preferences.last_project_path.is_none());
+    assert_eq!(launch.preferences_path.as_deref(), Some(path.as_path()));
+    assert_eq!(
+        load_preferences_at(&path).unwrap().last_project_path,
+        Some(last)
+    );
+
+    // A usable recovery document still takes precedence over the missing file.
+    let spec = session(InputSelection::Tone {
+        frequency_hz: 440.0,
+    });
+    let recovered = ProjectDocument::new("Recovered edits", &spec);
+    save_autosave_at(directory.file("autosave.moiren.json"), &recovered).unwrap();
+    let (context, launch) = DesktopPreferences::load(Ok(path));
+    assert_eq!(context.loaded_project.unwrap().name, "Recovered edits");
+    assert!(launch.recovery.is_none());
+}
+
+#[test]
+fn desktop_falls_back_to_the_saved_project_and_protects_a_damaged_autosave() {
+    let directory = TestDirectory::new();
+    let path = directory.file("preferences.json");
+    let last = directory.file("saved.moiren.json");
+    let autosave = directory.file("autosave.moiren.json");
+    let preferences = AppPreferences {
+        restore_last_project: true,
+        last_project_path: Some(last.clone()),
+        ..AppPreferences::default()
+    };
+    save_preferences_at(&path, &preferences).unwrap();
+    let spec = session(InputSelection::Tone {
+        frequency_hz: 440.0,
+    });
+    save_project(&last, &ProjectDocument::new("Saved project", &spec)).unwrap();
+    fs::write(&autosave, "{ not json").unwrap();
+
+    let (context, launch) = DesktopPreferences::load(Ok(path));
+    assert_eq!(context.loaded_project.unwrap().name, "Saved project");
+    assert!(launch.recovery.unwrap().contains("autosave.moiren.json"));
+    assert!(launch.autosave_path.is_none());
+    assert_eq!(fs::read_to_string(autosave).unwrap(), "{ not json");
+}
+
+#[test]
 fn plugin_assignments_round_trip_through_graph_documents() {
     let mut service = crate::service::ServiceGraph::default();
     service

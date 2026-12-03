@@ -7,6 +7,7 @@ impl Global for DesktopOwner {}
 
 pub(crate) struct Desktop {
     state: Entity<UiState>,
+    pub(super) startup: Option<crate::project::DesktopPreferences>,
     tray: Option<super::super::tray::AppTray>,
     window: Option<AnyWindowHandle>,
     pub(super) flyout: Option<AnyWindowHandle>,
@@ -47,6 +48,7 @@ struct PresentationSnapshot {
     project_path: Option<std::path::PathBuf>,
     project_name: String,
     project_message: Option<project::ProjectMessage>,
+    startup_recovery: Option<String>,
     pending_project: Option<(
         crate::service::RequestId,
         crate::project::ProjectDocument,
@@ -73,6 +75,7 @@ impl PresentationSnapshot {
             project_path: shell.project_io.path.take(),
             project_name: std::mem::take(&mut shell.project_io.name),
             project_message: shell.project_io.message.take(),
+            startup_recovery: shell.project_io.startup_recovery.take(),
             pending_project: shell.project_io.pending.take(),
             preferences: shell.preferences.values.clone(),
         }
@@ -95,6 +98,7 @@ impl PresentationSnapshot {
         shell.project_io.path = self.project_path;
         shell.project_io.name = self.project_name;
         shell.project_io.message = self.project_message;
+        shell.project_io.startup_recovery = self.startup_recovery;
         shell.project_io.busy = self.pending_project.is_some();
         shell.project_io.pending = self.pending_project;
         shell.chrome.density = match self.preferences.density {
@@ -159,6 +163,7 @@ impl Desktop {
         .detach();
         Self {
             state,
+            startup: None,
             tray,
             window: None,
             flyout: None,
@@ -189,6 +194,7 @@ impl Desktop {
         let saved = self.saved.clone();
         let (bounds, display_id) = restored_placement(&saved, cx);
         let resume = self.resume.clone();
+        let startup = self.startup.clone();
         let (window, shell) = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(bounds),
@@ -210,7 +216,17 @@ impl Desktop {
             cx,
             |window, cx| {
                 cx.new(|cx| {
-                    let mut shell = StudioShell::new(state, window, cx, Some(desktop));
+                    let mut shell = if let Some(startup) = startup {
+                        StudioShell::new_with_startup(
+                            state,
+                            window,
+                            cx,
+                            Some(desktop),
+                            Some(startup),
+                        )
+                    } else {
+                        StudioShell::new(state, window, cx, Some(desktop))
+                    };
                     shell.presentation.workspace = WorkspaceView::Page(page(saved.workspace));
                     if let Some(resume) = resume {
                         resume.restore(&mut shell);

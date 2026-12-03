@@ -794,6 +794,12 @@ _version: 2
 "Not saved to disk":
   en: Not saved to disk
   zh-CN: 未保存到磁盘
+"Could not restore the previous session":
+  en: Could not restore the previous session
+  zh-CN: 无法恢复上次会话
+"Continue in workspace":
+  en: Continue in workspace
+  zh-CN: 继续使用工作区
 "Open project…":
   en: Open project…
   zh-CN: 打开项目…
