@@ -41,6 +41,11 @@ pub(super) fn source_section(
     // the chip menu offers, rendered as this panel's pick buttons. The
     // class filter (2026-11-13 split) narrows it to this node's class.
     let class = binding_choices::effective_source_class(snapshot, entry, stored);
+    if class == super::node_catalog::SourceClass::Application {
+        view = view.child(label(t!(
+            "Moiren listens to a copy. The application keeps playing through its original output."
+        )));
+    }
     let choices = binding_choices::source_choices(snapshot, entry, class);
     let has_resources = choices.iter().any(|choice| {
         matches!(

@@ -77,6 +77,11 @@ impl<S: ProcessingSample> Supervisor<S> {
             timeline,
             update,
             fault: self.fault.clone(),
+            plugin_faults: active
+                .into_iter()
+                .flat_map(|active| active.bindings.plugin_faults())
+                .filter(|&(_, failed)| failed != 0)
+                .collect(),
             cleanup_error: self.cleanup_error.clone(),
         };
     }

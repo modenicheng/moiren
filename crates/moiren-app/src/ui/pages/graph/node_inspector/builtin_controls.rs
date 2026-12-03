@@ -63,7 +63,7 @@ pub(super) fn builtin_controls(
             view = spectrum_controls(view, id, settings, cx);
         }
         crate::service::BuiltinState::Rack(settings) => {
-            view = rack_controls(view, id, settings, cx);
+            view = rack_controls(view, node, settings, cx);
         }
         crate::service::BuiltinState::None => {}
     }
@@ -921,10 +921,11 @@ fn spectrum_controls(
 
 fn rack_controls(
     mut view: Stateful<Div>,
-    id: moiren_core::graph::NodeId,
+    node: &moiren_core::graph::Node,
     settings: &RackSettings,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
+    let id = node.id();
     let next_slot_id = settings
         .slots
         .iter()
@@ -941,6 +942,17 @@ fn rack_controls(
     if let Some(route) = next_routes.first_mut() {
         route.slots.push(next_slot_id);
     }
+    let mut cleared = RackSettings {
+        slots: Vec::new(),
+        routes: settings.routes.clone(),
+    };
+    for route in &mut cleared.routes {
+        route.slots.clear();
+    }
+    // A width-changing stage can be required to complete an explicit route.
+    let input_widths: Vec<_> = node.inputs().iter().map(|port| port.channels()).collect();
+    let output_widths: Vec<_> = node.outputs().iter().map(|port| port.channels()).collect();
+    let can_clear = cleared.valid_layout(&input_widths, &output_widths);
     view = view
         .child(heading(t!("Processor rack")))
         .child(detail(&t!("Stages"), settings.slots.len().to_string()))
@@ -954,16 +966,22 @@ fn rack_controls(
                 }),
             },
         )))
-        .child(button("rack-clear", t!("Clear stages")).on_click(edit(
-            cx.entity(),
-            GraphEdit::SetBuiltin {
-                node: id,
-                state: crate::service::BuiltinState::Rack(RackSettings {
-                    slots: Vec::new(),
-                    routes: settings.routes.clone(),
-                }),
-            },
+        .child(
+            button("rack-clear", t!("Clear stages"))
+                .disabled(settings.slots.is_empty() || !can_clear)
+                .on_click(edit(
+                    cx.entity(),
+                    GraphEdit::SetBuiltin {
+                        node: id,
+                        state: crate::service::BuiltinState::Rack(cleared),
+                    },
+                )),
+        );
+    if !can_clear {
+        view = view.child(label(t!(
+            "A stage is required to match the Rack route channel widths."
         )));
+    }
     view
 }
 

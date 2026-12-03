@@ -270,6 +270,7 @@ pub(super) fn build<S: ProcessingSample>(
         observers: BTreeMap::new(),
         edges: BTreeMap::new(),
         rack_slots: BTreeMap::new(),
+        plugin_faults: BTreeMap::new(),
         strips: BTreeMap::new(),
     };
     let mut builder = Builder {
@@ -350,6 +351,9 @@ pub(super) fn build<S: ProcessingSample>(
             }
         }
         let binding = bindings.take(id);
+        if let Some(Binding::Plugin(processor)) = &binding {
+            mapping.plugin_faults.insert(id, processor.fault_counter());
+        }
         // Resolve widths before allocating kernels; slot identity remains stable,
         // while ProcessorIds and buffer slots belong only to this prepared plan.
         let rack_boundary = if let Some(Binding::Rack(settings)) = &binding {

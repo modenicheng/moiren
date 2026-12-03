@@ -524,6 +524,7 @@ fn observation_snapshot_exposes_native_metadata_fields() {
         engine_peak_block_100ns: 0,
         engine_over_budget: 0,
         driver_latency: None,
+        queued_boundary: None,
         absent: false,
     };
     assert_eq!(observation.node, node);

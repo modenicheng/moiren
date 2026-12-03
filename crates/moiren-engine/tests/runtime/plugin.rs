@@ -66,7 +66,7 @@ fn fixture_settings() -> &'static PluginSettings {
 
 #[test]
 fn plugin_node_renders_without_allocation_or_deallocation() {
-    fn check<S: moiren_engine::sample::ProcessingSample>() {
+    fn check<S: moiren_engine::sample::ProcessingSample>(input: f64, fail: bool) {
         let settings = fixture_settings();
         let mut graph = LogicalGraph::new();
         let source = graph.create_node(NodeKind::Source, 2).unwrap();
@@ -93,7 +93,7 @@ fn plugin_node_renders_without_allocation_or_deallocation() {
                 source,
                 ConstantSource {
                     channels: 2,
-                    value: 0.25,
+                    value: input,
                 },
             )
             .unwrap();
@@ -128,12 +128,19 @@ fn plugin_node_renders_without_allocation_or_deallocation() {
             .unwrap()
             .transferred_frames;
         assert_eq!(read, 3 + 5 + MAX_BLOCK);
-        // The fixture's default gain is 1.0, so every output frame is the
-        // untouched 0.25 constant — the tables carried real audio through.
-        for sample in samples[..read].iter() {
-            assert!((sample.to_f64() - 0.25).abs() < 1e-6);
+        let fault_count = compiled
+            .bindings
+            .plugin_faults()
+            .find(|(node, _)| *node == plugin);
+        assert_eq!(fault_count, Some((plugin, if fail { 3 } else { 0 })));
+        // Unity gain on success; complete silence after each callback error.
+        let expected = if fail { 0.0 } else { input };
+        for sample in &samples[..read * 2] {
+            assert!((sample.to_f64() - expected).abs() < 1e-6);
         }
     }
-    check::<f32>();
-    check::<f64>();
+    for (input, fail) in [(0.25, false), (f64::NAN, true)] {
+        check::<f32>(input, fail);
+        check::<f64>(input, fail);
+    }
 }

@@ -7,6 +7,10 @@
 //! compared against the last pushed one and only changes are forwarded.
 
 use moiren_plugins::{PluginInstance, PluginParamEvent};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
     buffer::{AudioBlockMut, PreparedIo, ProcessIo},
@@ -92,9 +96,11 @@ pub struct PluginProcessor<S> {
     /// allocation; see the safety argument in `render`.
     input_table: Vec<&'static [f32]>,
     output_table: Vec<&'static mut [f32]>,
-    /// Per parameter, the value last sent to the plugin; the diff drives
-    /// the event list. Initialized to the reported defaults.
-    last_pushed: Vec<f64>,
+    initial_values: Vec<f64>,
+    /// A failed process call may have consumed any subset of its events.
+    /// The next block resends values whose delivery cannot be established.
+    last_pushed: Vec<Option<f64>>,
+    faults: Arc<AtomicU64>,
     events: Vec<PluginParamEvent>,
     _sample: std::marker::PhantomData<S>,
 }
@@ -112,9 +118,8 @@ impl<S: ProcessingSample> PluginProcessor<S> {
             sample_rate,
             max_block_frames.max(1) as u32,
         )?;
-        // Both preset forms restore control side, before the automation
-        // table is read off the instance, so `parameters` below reflects the
-        // restored state rather than the scanned probe.
+        // Restore before reading the live values that seed the automation
+        // bank. Parameter metadata still carries the factory defaults.
         if let Some(preset) = &settings.preset {
             instance.load_state(preset)?;
         }
@@ -125,6 +130,16 @@ impl<S: ProcessingSample> PluginProcessor<S> {
         let capacity = max_block_frames.max(1);
         let parameters = instance.parameters().to_vec();
         let parameter_count = parameters.len();
+        let initial_values = parameters
+            .iter()
+            .map(|parameter| {
+                instance.parameter_value(parameter.id).map(|value| {
+                    value
+                        .filter(|value| (parameter.min..=parameter.max).contains(value))
+                        .unwrap_or(parameter.default)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         // Tables start with empty (promoted, truly 'static) slices; every
         // render overwrites all slots before the plugin reads them.
         let mut input_table: Vec<&'static [f32]> = Vec::with_capacity(channels);
@@ -134,10 +149,9 @@ impl<S: ProcessingSample> PluginProcessor<S> {
             output_table.push(&mut []);
         }
         Ok(Self {
-            last_pushed: parameters
-                .iter()
-                .map(|parameter| parameter.default)
-                .collect(),
+            last_pushed: initial_values.iter().copied().map(Some).collect(),
+            initial_values,
+            faults: Arc::default(),
             instance,
             parameters,
             channels,
@@ -156,7 +170,8 @@ impl<S: ProcessingSample> PluginProcessor<S> {
     pub fn specs(&self, id: ProcessorId) -> Vec<ParamSpec> {
         self.parameters
             .iter()
-            .map(|parameter| ParamSpec {
+            .zip(&self.initial_values)
+            .map(|(parameter, &initial)| ParamSpec {
                 key: ParameterKey {
                     processor: id,
                     parameter: ParameterId(parameter.id),
@@ -165,9 +180,13 @@ impl<S: ProcessingSample> PluginProcessor<S> {
                     min: parameter.min,
                     max: parameter.max,
                 },
-                initial: ParamValue::Float(parameter.default),
+                initial: ParamValue::Float(initial),
             })
             .collect()
+    }
+
+    pub(crate) fn fault_counter(&self) -> Arc<AtomicU64> {
+        self.faults.clone()
     }
 
     fn capacity(&self) -> usize {
@@ -228,8 +247,20 @@ impl<S: ProcessingSample> PluginProcessor<S> {
             .process(&self.input_table, &mut self.output_table, &self.events)
             .is_err()
         {
+            self.faults.fetch_add(1, Ordering::Relaxed);
+            self.last_pushed.fill(None);
             for channel in &mut self.output_stage {
                 channel[..frames].fill(0.0);
+            }
+            return;
+        }
+        // Events are built in parameter order. Commit the diff only when
+        // the plugin has accepted the block, including every queued event.
+        let mut events = self.events.iter().peekable();
+        for (parameter, last) in self.parameters.iter().zip(&mut self.last_pushed) {
+            let Some(event) = events.peek() else { break };
+            if event.parameter == parameter.id {
+                *last = events.next().map(|event| event.value);
             }
         }
     }
@@ -286,8 +317,7 @@ impl<S: ProcessingSample> RtProcessor<S> for PluginProcessor<S> {
                 continue;
             };
             let value = effective_value(ramp);
-            if value != self.last_pushed[index] {
-                self.last_pushed[index] = value;
+            if Some(value) != self.last_pushed[index] {
                 self.events.push(PluginParamEvent {
                     parameter: parameter.id,
                     value,

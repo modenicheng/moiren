@@ -70,6 +70,7 @@ pub(crate) fn wait_target(
 
 pub struct CaptureSession {
     started: Arc<AtomicBool>,
+    target_exited: Arc<AtomicBool>,
     stop: Arc<StdHandle>,
     worker: Option<JoinHandle<CaptureReport>>,
 }
@@ -78,6 +79,10 @@ impl CaptureSession {
     pub fn has_started(&self) -> bool {
         self.started.load(Ordering::Acquire)
     }
+    pub(crate) fn target_exit_flag(&self) -> Arc<AtomicBool> {
+        self.target_exited.clone()
+    }
+
     /// Link a render owner to this stream before starting output. Both observe
     /// cancellation immediately, independently of final COM cleanup/join.
     pub fn stop_signal(&self) -> StopSignal {
@@ -187,6 +192,8 @@ pub(crate) fn start_owner(
     let worker_stop = Arc::clone(&stop);
     let started = Arc::new(AtomicBool::new(false));
     let worker_started = started.clone();
+    let target_exited = Arc::new(AtomicBool::new(false));
+    let worker_exit_flag = target_exited.clone();
     let (tx, rx) = mpsc::sync_channel(1);
     let thread_guard = moiren_engine::threads::register_thread(
         "moiren-shared-capture",
@@ -196,7 +203,11 @@ pub(crate) fn start_owner(
         .name("moiren-shared-capture".into())
         .spawn(move || {
             thread_guard.enter();
-            owner(worker_stop, tx, worker_started)
+            let report = owner(worker_stop, tx, worker_started);
+            if report.status == super::CaptureStatus::TargetExited {
+                worker_exit_flag.store(true, Ordering::Release);
+            }
+            report
         })
         .map_err(|error| CaptureError::WorkerSpawn {
             code: error.raw_os_error(),
@@ -204,6 +215,7 @@ pub(crate) fn start_owner(
     let session = CaptureSession {
         stop,
         started,
+        target_exited,
         worker: Some(worker),
     };
     match rx.recv_timeout(STARTUP_HANDSHAKE_DEADLINE) {

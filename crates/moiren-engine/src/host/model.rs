@@ -54,6 +54,8 @@ pub struct HostSnapshot {
     pub timeline: Option<OwnerTimeline>,
     pub update: UpdateState,
     pub fault: Option<Diagnostic>,
+    /// Failed process blocks for each plugin in the confirmed plan.
+    pub plugin_faults: std::collections::BTreeMap<moiren_core::graph::NodeId, u64>,
     pub cleanup_error: Option<BackendError>,
 }
 

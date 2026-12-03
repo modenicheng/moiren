@@ -1,6 +1,6 @@
 //! The format-agnostic realtime instance contract.
 
-use crate::spec::{PluginDescriptor, PluginError, PluginParamEvent};
+use crate::spec::{PluginDescriptor, PluginError, PluginParamEvent, PluginProcessError};
 
 /// A live plugin instance driven by the engine's audio thread.
 ///
@@ -35,6 +35,11 @@ pub trait PluginInstance: Send {
     /// negotiated, unlike a scanned descriptor which may be partial.
     fn descriptor(&self) -> &PluginDescriptor;
     fn parameters(&self) -> &[crate::spec::PluginParameterSpec];
+    /// Read the live value on the control side, independently of the
+    /// factory default in the parameter descriptor.
+    fn parameter_value(&self, _id: u32) -> Result<Option<f64>, PluginError> {
+        Ok(None)
+    }
     /// Plugin-reported latency in frames; constant while activated.
     fn latency_frames(&self) -> u32 {
         0
@@ -47,7 +52,7 @@ pub trait PluginInstance: Send {
         inputs: &[&[f32]],
         outputs: &mut [&mut [f32]],
         events: &[PluginParamEvent],
-    ) -> Result<(), PluginError>;
+    ) -> Result<(), PluginProcessError>;
     /// Opaque plugin state chunk; control-side only. `None` when the plugin
     /// (or format) cannot store state.
     fn save_state(&self) -> Result<Option<Vec<u8>>, PluginError> {

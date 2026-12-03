@@ -20,7 +20,10 @@ use crate::{
     guard::guarded,
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
-    spec::{PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec},
+    spec::{
+        PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
+        PluginProcessError,
+    },
 };
 use abi::*;
 
@@ -485,6 +488,18 @@ impl PluginInstance for ClapInstance {
         &self.parameters
     }
 
+    fn parameter_value(&self, id: u32) -> Result<Option<f64>, PluginError> {
+        guarded(&self.descriptor.path, "clap.params get_value", || {
+            // SAFETY: the initialized instance owns this extension and
+            // the control side reads it before handing over processing.
+            let plugin = unsafe { &*self.plugin };
+            let ext = unsafe { extension::<ClapParams>(plugin, CLAP_EXT_PARAMS) }?;
+            let mut value = 0.0;
+            // SAFETY: the plugin and extension are live and value is writable.
+            unsafe { (ext.get_value)(self.plugin, id, &mut value) }.then_some(value)
+        })
+    }
+
     fn latency_frames(&self) -> u32 {
         self.latency
     }
@@ -494,7 +509,7 @@ impl PluginInstance for ClapInstance {
         inputs: &[&[f32]],
         outputs: &mut [&mut [f32]],
         events: &[PluginParamEvent],
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), PluginProcessError> {
         debug_assert_eq!(self.input_ptrs.len(), inputs.len());
         debug_assert_eq!(self.output_ptrs.len(), outputs.len());
         for (slot, channel) in self.input_ptrs.iter_mut().zip(inputs) {
@@ -503,7 +518,13 @@ impl PluginInstance for ClapInstance {
         for (slot, channel) in self.output_ptrs.iter_mut().zip(outputs.iter_mut()) {
             *slot = channel.as_mut_ptr();
         }
-        let count = events.len().min(self.in_events.events.len());
+        let count = events.len();
+        if count > self.in_events.events.len() {
+            return Err(PluginProcessError::ParameterCapacity {
+                received: count,
+                capacity: self.in_events.events.len(),
+            });
+        }
         for (slot, event) in self.in_events.events[..count].iter_mut().zip(events) {
             *slot = ClapEventParamValue::new(event.parameter, std::ptr::null_mut(), event.value);
         }
@@ -526,7 +547,7 @@ impl PluginInstance for ClapInstance {
         // SAFETY: processing started; all plumbing is preallocated.
         let status = unsafe { ClapPlugin::process(self.plugin, &process) };
         if status == CLAP_PROCESS_ERROR {
-            return Err(PluginError::Process("clap process returned error".into()));
+            return Err(PluginProcessError::Clap);
         }
         Ok(())
     }

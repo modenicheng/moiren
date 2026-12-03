@@ -46,7 +46,8 @@ fn professional_timing_uses_actual_format_and_hides_stale_generation() {
     };
     use moiren_engine::node::DeviceOptions;
     use moiren_windows_audio::engine_backend::{
-        ProfessionalObservationSnapshot, ProfessionalStreamObservation, StreamEndpoint,
+        ProfessionalObservationSnapshot, ProfessionalStreamObservation, QueuedBoundaryTiming,
+        StreamEndpoint,
     };
     use moiren_windows_audio::native::NativeStreamInfo;
     let runtime = spawn_service();
@@ -97,6 +98,7 @@ fn professional_timing_uses_actual_format_and_hides_stale_generation() {
                     input_frames: 32,
                     output_frames: 64,
                 }),
+                queued_boundary: None,
                 absent: false,
             }],
         },
@@ -143,6 +145,39 @@ fn professional_timing_uses_actual_format_and_hides_stale_generation() {
         .1;
     assert!(latency.contains("Input 32 / output 64 frames"));
     assert!(latency.contains("excludes application queues"));
+    fn observed_stream(
+        snapshot: &mut Arc<crate::service::AppSnapshot>,
+    ) -> &mut ProfessionalStreamObservation {
+        &mut Arc::make_mut(snapshot)
+            .professional_observations
+            .as_mut()
+            .unwrap()
+            .observation
+            .streams[0]
+    }
+    let stream = observed_stream(&mut state.snapshot);
+    stream.actual.buffer_frames = 0;
+    stream.endpoint = StreamEndpoint::Application {
+        pid: 27,
+        creation_time_100ns: 3,
+    };
+    let views = crate::ui::presentation::native_timing_views(&state.snapshot);
+    assert!(views.streams[0].summary.ends_with('—'));
+    assert!(
+        views.streams[0]
+            .rows
+            .iter()
+            .any(|(label, value)| label == "Bridge counters" && value == "—")
+    );
+    observed_stream(&mut state.snapshot).queued_boundary = Some(QueuedBoundaryTiming::Process {
+        fill_frames: 0,
+        dropped_frames: 0,
+        underrun_frames: 2,
+    });
+    let views = crate::ui::presentation::native_timing_views(&state.snapshot);
+    assert!(views.streams[0].rows.iter().any(|(label, value)| {
+        label == "Bridge counters" && value.contains("dropped 0") && value.contains("underrun 2")
+    }));
     Arc::make_mut(&mut state.snapshot).generation = SessionGeneration(8);
     let stale = crate::ui::presentation::native_timing_views(&state.snapshot);
     assert!(stale.streams.is_empty() && stale.processing.is_none());

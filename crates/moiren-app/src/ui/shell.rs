@@ -18,9 +18,7 @@ pub(crate) use super::widgets::actions::{
     ActionButton, ButtonVariant, ControlSize, Density, IconButton,
 };
 pub(crate) use super::widgets::navigation::{WindowAction, WindowControlButton, WorkspaceTab};
-pub(crate) use crate::service::{
-    AppHandle, AppRequest, ServiceRuntime, SessionPhase, start_service,
-};
+pub(crate) use crate::service::{AppHandle, AppRequest, ServiceRuntime, SessionPhase};
 pub(crate) use pages::graph::graph_canvas::Camera;
 // The shared slider/click-to-type editing kernel (private import: shell is a
 // consumer, not a forwarding station, for it).
@@ -83,19 +81,18 @@ pub fn run() -> anyhow::Result<()> {
         moiren_engine::threads::ThreadClass::Ui,
     );
     ui_main.enter();
-    let service =
-        start_service().map_err(|e| anyhow::anyhow!("starting application service: {e:?}"))?;
+    let (service, startup) = crate::service::start_desktop_service()
+        .map_err(|e| anyhow::anyhow!("starting application service: {e:?}"))?;
     let handle = service.handle();
     let mut owned = OwnedService(Some(service));
-    let result = run_app(handle.clone());
+    let result = run_app(handle, startup);
     let cleanup = owned.finish();
     result.and(cleanup)
 }
 
-fn run_app(handle: AppHandle) -> anyhow::Result<()> {
+fn run_app(handle: AppHandle, startup: crate::project::DesktopPreferences) -> anyhow::Result<()> {
     let initial = super::state::initial_snapshot(&handle)?;
-    let preferences = crate::project::load_preferences().unwrap_or_default();
-    crate::i18n::apply(preferences.language);
+    crate::i18n::apply(startup.preferences.language);
     gpui_kit::application()
         .with_assets(ActionAssets)
         .run(move |cx| {
@@ -117,11 +114,15 @@ fn run_app(handle: AppHandle) -> anyhow::Result<()> {
 
             let state = cx.new(|_| UiState::new(handle.clone(), initial));
             state.update(cx, |s, _| {
-                s.restore_preferences(&preferences);
+                s.restore_preferences(&startup.preferences);
                 s.dispatch(AppRequest::RefreshCatalog);
             });
 
-            let desktop = cx.new(|cx| desktop::Desktop::new(state, tray, cx));
+            let desktop = cx.new(|cx| {
+                let mut desktop = desktop::Desktop::new(state, tray, cx);
+                desktop.startup = Some(startup);
+                desktop
+            });
             cx.set_global(desktop::DesktopOwner {
                 _desktop: desktop.clone(),
             });
@@ -315,6 +316,16 @@ impl StudioShell {
         cx: &mut Context<Self>,
         desktop: Option<WeakEntity<desktop::Desktop>>,
     ) -> Self {
+        Self::new_with_startup(state, window, cx, desktop, None)
+    }
+
+    fn new_with_startup(
+        state: Entity<UiState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        desktop: Option<WeakEntity<desktop::Desktop>>,
+        startup: Option<crate::project::DesktopPreferences>,
+    ) -> Self {
         component::Theme::change(component::ThemeMode::Dark, Some(window), cx);
         crate::ui::theme::apply_component_tokens(cx);
         #[cfg(windows)]
@@ -354,7 +365,13 @@ impl StudioShell {
         )
         .detach();
         let meters = MeterSubscriptions::new();
-        let preferences = crate::project::load_preferences().unwrap_or_default();
+        let startup = startup.unwrap_or_else(|| crate::project::DesktopPreferences {
+            preferences: crate::project::load_preferences().unwrap_or_default(),
+            preferences_path: crate::project::preferences_path().ok(),
+            autosave_path: crate::project::autosave_path().ok(),
+            recovery: None,
+        });
+        let preferences = startup.preferences;
         let density = match preferences.density {
             crate::project::UiDensity::Compact => Density::Compact,
             _ => Density::Comfortable,
@@ -443,15 +460,12 @@ impl StudioShell {
             },
             preferences: preferences::PreferenceStore {
                 values: preferences,
-                path: crate::project::preferences_path().ok(),
+                path: startup.preferences_path,
                 save: None,
                 save_revision: 0,
                 quitting: Default::default(),
             },
-            autosave: autosave::Autosave {
-                path: crate::project::autosave_path().ok(),
-                ..Default::default()
-            },
+            autosave: autosave::Autosave::new(startup.autosave_path),
             devices: devices::DevicesPageState {
                 device_tab: devices::DeviceTab::Outputs,
                 selected_device: None,
@@ -465,6 +479,7 @@ impl StudioShell {
                 path: None,
                 name: t!("Untitled session").into(),
                 message: None,
+                startup_recovery: startup.recovery,
                 busy: false,
                 pending: None,
             },
@@ -999,6 +1014,10 @@ impl Render for StudioShell {
             .font_family(theme::FONT_UI)
             .text_size(px(theme::TEXT_MD))
             .child(chrome::toolbar_for_page(self, window))
+            .when_some(
+                self.project_io.startup_recovery.as_deref(),
+                |view, reason| view.child(project::startup_recovery(self, reason, cx)),
+            )
             .child({
                 // Settings is a workspace page, not an overlay: it
                 // replaces the page + inspector column entirely, so a

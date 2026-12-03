@@ -184,6 +184,9 @@ pub(crate) fn finish(
     match result {
         Ok(status) => report.status = status,
         Err(error) => {
+            if error == CaptureError::TargetExited {
+                report.status = CaptureStatus::TargetExited;
+            }
             report.failure = Some(error.to_string());
             let _ = sender.try_send(Err(error));
         }

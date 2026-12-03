@@ -126,6 +126,7 @@ pub fn save_autosave_at(
     path: impl AsRef<Path>,
     document: &ProjectDocument,
 ) -> Result<(), PersistenceError> {
+    create_parent_directory(path.as_ref())?;
     save_project(path, document)
 }
 
@@ -154,13 +155,17 @@ pub fn save_preferences_at(
 ) -> Result<(), PersistenceError> {
     preferences.validate()?;
     let path = path.as_ref();
+    create_parent_directory(path)?;
+    write_json(path, preferences)
+}
+
+fn create_parent_directory(path: &Path) -> Result<(), PersistenceError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
-        .map_err(|error| io_error("create configuration directory", parent, error))?;
-    write_json(path, preferences)
+        .map_err(|error| io_error("create configuration directory", parent, error))
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, PersistenceError> {

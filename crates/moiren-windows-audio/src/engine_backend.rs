@@ -9,7 +9,7 @@ mod recovery;
 #[cfg(windows)]
 pub use observations::{
     ProfessionalObservationSnapshot, ProfessionalObservations, ProfessionalPrepareProgress,
-    ProfessionalStreamObservation, StreamEndpoint,
+    ProfessionalStreamObservation, QueuedBoundaryTiming, StreamEndpoint,
 };
 
 use crate::asio::{AsioOptions, AsioStream};
@@ -1067,6 +1067,7 @@ fn observation(
         engine_peak_block_100ns: 0,
         engine_over_budget: 0,
         driver_latency: None,
+        queued_boundary: None,
         absent: false,
     }
 }
@@ -1102,6 +1103,7 @@ fn absent_observation(
         engine_peak_block_100ns: 0,
         engine_over_budget: 0,
         driver_latency: None,
+        queued_boundary: None,
         absent: true,
     }
 }
@@ -1119,6 +1121,7 @@ fn process_selector(executable: &str) -> Result<(u32, u64), BackendError> {
 }
 struct ProcessOwner {
     capture: Option<crate::capture::CaptureSession>,
+    target_exited: Arc<std::sync::atomic::AtomicBool>,
     gate: crate::ActivationGate,
     stop: crate::StopSignal,
 }
@@ -1130,10 +1133,15 @@ impl AuxiliaryOwner for ProcessOwner {
         let _ = self.stop.request_stop();
     }
     fn running(&self) -> bool {
-        self.capture.as_ref().is_some_and(|c| c.has_started())
+        self.target_exited
+            .load(std::sync::atomic::Ordering::Acquire)
+            || self.capture.as_ref().is_some_and(|c| c.has_started())
     }
     fn finished(&self) -> bool {
         self.capture.as_ref().is_some_and(|c| c.is_finished())
+            && !self
+                .target_exited
+                .load(std::sync::atomic::Ordering::Acquire)
     }
     fn join(&mut self, deadline: Instant) -> Result<(), BackendError> {
         if let Some(capture) = self.capture.take() {
@@ -1149,10 +1157,7 @@ impl AuxiliaryOwner for ProcessOwner {
                     unsupported(error)
                 }
             })?;
-            if matches!(
-                report.status,
-                crate::capture::CaptureStatus::Failed | crate::capture::CaptureStatus::TargetExited
-            ) {
+            if report.status == crate::capture::CaptureStatus::Failed {
                 return Err(BackendError::ResourceUnavailable(
                     report
                         .failure
@@ -1182,19 +1187,21 @@ fn prepare_process<S: ProcessingSample>(
     // to this backend's `OPEN_DEADLINE`. A wedged loopback open therefore
     // degrades to a preparation error instead of freezing
     // `moiren-host-prepare`.
-    let target = crate::process_loopback::inspect_process(identity.0).map_err(unsupported)?;
-    if target.creation_time_100ns != identity.1 {
-        return Err(BackendError::ResourceUnavailable(
-            "selected process identity changed".into(),
-        ));
-    }
+    let target = match crate::process_loopback::inspect_process(identity.0) {
+        Ok(target) if target.creation_time_100ns == identity.1 => target,
+        Ok(_) => return bind_absent_process(node, device, identity, bindings, transport),
+        Err(error) if process_is_gone(error) => {
+            return bind_absent_process(node, device, identity, bindings, transport);
+        }
+        Err(error) => return Err(unsupported(error)),
+    };
     let stop = crate::StopSignal::new().map_err(unsupported)?;
     let gate = crate::ActivationGate::new(stop.clone()).map_err(unsupported)?;
     let cancel_stop = stop.clone();
     cancel.on_cancel(move || {
         let _ = cancel_stop.request_stop();
     })?;
-    let prepared = crate::process_loopback::prepare_process_capture_with_gate(
+    let prepared = match crate::process_loopback::prepare_process_capture_with_gate(
         crate::process_loopback::ProcessLoopbackOptions {
             target,
             duration: crate::SessionDuration::UntilStopped,
@@ -1202,56 +1209,116 @@ fn prepare_process<S: ProcessingSample>(
         },
         stop.clone(),
         gate.clone(),
-    )
-    .map_err(unsupported)?;
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) if process_is_gone(error) => {
+            return bind_absent_process(node, device, identity, bindings, transport);
+        }
+        Err(error) => return Err(unsupported(error)),
+    };
     let channels = prepared.channels;
     let sample_rate = prepared.sample_rate;
+    let target_exited = prepared.session.target_exit_flag();
     transport.auxiliaries.push(Box::new(ProcessOwner {
         capture: Some(prepared.session),
+        target_exited: target_exited.clone(),
         gate,
         stop,
     }));
     let source = ProcessSource::<S> {
         source: prepared.source,
+        target_exited: target_exited.clone(),
         src: StereoResampler::new(48000, engine_rate, capacity).map_err(unsupported)?,
         scratch: vec![0.0; 512].into_boxed_slice(),
         marker: PhantomData,
     };
     bindings.bind_source(node, source).map_err(unsupported)?;
     transport.streams.push((
-        ProfessionalStreamObservation {
+        process_observation(node, device, identity, sample_rate, channels, false),
+        Arc::new(Counters::for_process(prepared.observer, target_exited)),
+    ));
+    Ok(())
+}
+
+fn process_is_gone(error: crate::capture::CaptureError) -> bool {
+    use crate::capture::CaptureError;
+    use windows::{Win32::Foundation::ERROR_INVALID_PARAMETER, core::HRESULT};
+    match error {
+        CaptureError::TargetExited | CaptureError::ProcessIdentityChanged => true,
+        CaptureError::Api { stage, hresult } => {
+            matches!(
+                stage,
+                "OpenProcess(loopback selection)" | "OpenProcess(loopback owner)"
+            ) && hresult == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0).0
+        }
+        _ => false,
+    }
+}
+
+fn bind_absent_process<S: ProcessingSample>(
+    node: NodeId,
+    device: DeviceOptions,
+    identity: (u32, u64),
+    bindings: &mut NodeBindings<S>,
+    transport: &mut Transport<S>,
+) -> Result<(), BackendError> {
+    // The original PID may now refer to a different process. Keep only
+    // the planned silence binding until the user selects a new instance.
+    bindings
+        .bind_source(
             node,
-            endpoint: StreamEndpoint::Application {
-                pid: identity.0,
-                creation_time_100ns: identity.1,
+            ConstantSource {
+                channels: 2,
+                value: 0.0,
             },
-            input: true,
-            master: false,
-            requested: device,
-            // Virtual loopback has no measured hardware device buffer/period.
-            actual: NativeStreamInfo {
-                sample_rate,
-                format: SampleFormat::Float32,
-                buffer_frames: 0,
-                channels,
-            },
-            dropped_frames: 0,
-            silent_frames: 0,
-            xruns: 0,
-            native_callbacks: 0,
-            native_dropped_frames: 0,
-            native_silent_frames: 0,
-            native_xruns: 0,
-            engine_blocks: 0,
-            engine_busy_100ns: 0,
-            engine_peak_block_100ns: 0,
-            engine_over_budget: 0,
-            driver_latency: None,
-            absent: false,
-        },
+        )
+        .map_err(unsupported)?;
+    transport.streams.push((
+        process_observation(node, device, identity, crate::NATIVE_SAMPLE_RATE, 2, true),
         Arc::default(),
     ));
     Ok(())
+}
+
+fn process_observation(
+    node: NodeId,
+    device: DeviceOptions,
+    identity: (u32, u64),
+    sample_rate: u32,
+    channels: usize,
+    absent: bool,
+) -> ProfessionalStreamObservation {
+    ProfessionalStreamObservation {
+        node,
+        endpoint: StreamEndpoint::Application {
+            pid: identity.0,
+            creation_time_100ns: identity.1,
+        },
+        input: true,
+        master: false,
+        requested: device,
+        // Virtual loopback has no measured hardware device buffer/period.
+        actual: NativeStreamInfo {
+            sample_rate,
+            format: SampleFormat::Float32,
+            buffer_frames: 0,
+            channels,
+        },
+        dropped_frames: 0,
+        silent_frames: 0,
+        xruns: 0,
+        native_callbacks: 0,
+        native_dropped_frames: 0,
+        native_silent_frames: 0,
+        native_xruns: 0,
+        engine_blocks: 0,
+        engine_busy_100ns: 0,
+        engine_peak_block_100ns: 0,
+        engine_over_budget: 0,
+        driver_latency: None,
+        queued_boundary: None,
+        absent,
+    }
 }
 
 #[cfg(test)]

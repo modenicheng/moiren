@@ -20,6 +20,7 @@ Deliberately leaf crate: CLAP/VST2/VST3 binary loading, scanning, and realtime p
 ## Contracts
 
 - `PluginInstance::process` is the only realtime entry point. Its host plumbing (pointer tables, event queues, parameter containers) is preallocated at instantiation; no allocation, locking, or syscalls. A plugin's own RT behavior is its author's responsibility.
+- Callback failures use inline error codes. The engine zero-fills failed blocks and exposes per-node fault counts through the confirmed plan. CLAP and VST3 keep factory defaults in their metadata. The engine seeds automation from live values when the format reports them after a preset restore. VST3 queues are sized for all exposed parameters at activation.
 - Never load an untrusted plugin in the host process for scanning; the sandbox child crashing or hanging must surface as a typed `SandboxError` for that root only. Preserve the file-based report path.
 - Keep the crate free of `moiren-*` dependencies (only `thiserror`, `serde`, `serde_json`, `libloading` today). The engine depends on this crate, never the reverse.
 - No Rust panic or unwind may cross an FFI boundary; keep ABI declarations and format-specific parameter units intact (CLAP plain values, VST2/VST3 normalized `0..1`).

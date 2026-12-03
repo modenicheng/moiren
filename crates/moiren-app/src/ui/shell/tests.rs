@@ -61,6 +61,14 @@ fn close_releases_window_view_and_reopens_presentation_without_stopping_service(
 ) {
     cx.update(gpui_kit::init);
     let runtime = spawn_service();
+    let recovery = std::env::temp_dir().join(format!(
+        "moiren-close-recovery-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
     let handle = runtime.handle();
     let snapshot = initial_projection(&handle);
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
@@ -83,6 +91,8 @@ fn close_releases_window_view_and_reopens_presentation_without_stopping_service(
         let weak = desktop.read(cx).shell.clone().unwrap();
         let test_node = state.read(cx).snapshot.graph.graph.nodes()[0].id();
         weak.update(cx, |shell, _| {
+            shell.preferences.path = None;
+            shell.autosave.path = Some(recovery.clone());
             shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Mixer);
             shell.graph_view.camera.pan_x = 84.0;
             shell.chrome.sidebar_open = true;
@@ -111,6 +121,10 @@ fn close_releases_window_view_and_reopens_presentation_without_stopping_service(
         weak.upgrade().is_none(),
         "closed shell must not be retained"
     );
+    let saved = crate::project::load_autosave_at(&recovery)
+        .expect("closing the last studio window queues dirty work for recovery");
+    assert_eq!(saved.layout.camera_x, 84.0);
+    std::fs::remove_file(recovery).unwrap();
     cx.update(|cx| {
         assert_ne!(
             state.read(cx).snapshot.phase,
@@ -123,6 +137,8 @@ fn close_releases_window_view_and_reopens_presentation_without_stopping_service(
             .unwrap();
         reopened
             .update(cx, |shell, cx| {
+                shell.preferences.path = None;
+                shell.autosave.path = None;
                 let test_node = state.read(cx).snapshot.graph.graph.nodes()[0].id();
                 assert_eq!(shell.presentation.page(), pages::Page::Mixer);
                 assert_eq!(shell.graph_view.camera.pan_x, 84.0);

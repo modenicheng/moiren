@@ -166,6 +166,7 @@ impl<S: ProcessingSample> EngineHost<S> {
                     timeline: None,
                     update: UpdateState::Idle,
                     fault: None,
+                    plugin_faults: Default::default(),
                     cleanup_error: None,
                 },
             }),
