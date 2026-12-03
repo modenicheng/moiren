@@ -98,6 +98,7 @@ pub struct CompiledBindings {
     observers: BTreeMap<NodeId, ProcessorId>,
     edges: BTreeMap<EdgeId, SendParameterKeys>,
     rack_slots: BTreeMap<(NodeId, u32), ProcessorId>,
+    plugin_faults: BTreeMap<NodeId, std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// Every compiled strip instance of a node: POST per output/sink-input
     /// stream plus the PRE tap instances. One logical strip target fans out
     /// to all of them.
@@ -120,6 +121,13 @@ impl CompiledBindings {
     pub fn rack_slot(&self, node: NodeId, slot: u32) -> Option<ProcessorId> {
         self.rack_slots.get(&(node, slot)).copied()
     }
+    /// Failed plugin blocks by node, from this plan's own processors.
+    pub fn plugin_faults(&self) -> impl Iterator<Item = (NodeId, u64)> + '_ {
+        self.plugin_faults
+            .iter()
+            .map(|(&node, counter)| (node, counter.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
     pub fn strips(&self, node: NodeId) -> Option<&[StripParameterKeys]> {
         self.strips.get(&node).map(Vec::as_slice)
     }

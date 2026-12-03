@@ -5,7 +5,10 @@
 
 use std::{path::PathBuf, process::Command, sync::OnceLock};
 
-use moiren_core::graph::{LogicalGraph, NodeKind};
+use moiren_core::{
+    graph::{LogicalGraph, NodeKind},
+    protocol::{ApplyAt, ParamValue, ParameterId, ParameterKey, ParameterRequest, ReplyCode},
+};
 use moiren_engine::{
     boundary::audio_bridge,
     compiler::{NodeBindings, compile_with_signals},
@@ -167,6 +170,34 @@ fn plugin_preset_is_restored_into_the_instance() {
         assert!(
             (sample - 0.5).abs() < 1e-6,
             "preset gain not applied: {sample}"
+        );
+    }
+
+    let processor = compiled.bindings.node(plugin).unwrap();
+    let (plan_revision, timeline_epoch) = compiled.control.identity();
+    let response = compiled.control.submit(
+        ParameterRequest {
+            request_id: 1,
+            plan_revision,
+            timeline_epoch,
+            target: ParameterKey {
+                processor,
+                parameter: ParameterId(0),
+            },
+            at: ApplyAt::NextBlock,
+            value: ParamValue::Float(1.0),
+            ramp_frames: 0,
+        },
+        8,
+    );
+    assert_eq!(response.code, ReplyCode::Accepted);
+    compiled.engine.render(8).unwrap();
+    let report = reader.read_interleaved(&mut output).unwrap();
+    assert_eq!(report.transferred_frames, 8);
+    for sample in output {
+        assert!(
+            (sample - 0.25).abs() < 1e-6,
+            "factory default did not reach plugin"
         );
     }
 }

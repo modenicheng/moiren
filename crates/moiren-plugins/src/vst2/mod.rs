@@ -16,7 +16,10 @@ use crate::{
     guard::guarded,
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
-    spec::{PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec},
+    spec::{
+        PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
+        PluginProcessError,
+    },
 };
 use abi::*;
 
@@ -440,7 +443,7 @@ impl PluginInstance for Vst2Instance {
         inputs: &[&[f32]],
         outputs: &mut [&mut [f32]],
         events: &[PluginParamEvent],
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), PluginProcessError> {
         debug_assert_eq!(self.input_ptrs.len(), inputs.len());
         debug_assert_eq!(self.output_ptrs.len(), outputs.len());
         let frames = outputs.first().map_or(0, |c| c.len());
@@ -465,9 +468,7 @@ impl PluginInstance for Vst2Instance {
             *slot = channel.as_mut_ptr();
         }
         let Some(process) = (unsafe { (*self.effect).process_replacing }) else {
-            return Err(PluginError::Process(
-                "processReplacing vanished after construction".into(),
-            ));
+            return Err(PluginProcessError::Vst2MissingProcess);
         }; // SAFETY: the pointer tables match the channel counts negotiated at
         // construction; frames do not exceed the block size announced then.
         unsafe {

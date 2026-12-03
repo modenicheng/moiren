@@ -289,7 +289,7 @@ fn vst3_lifecycle_process_and_state() {
     assert_eq!(live.output_channels, 2);
     assert_eq!(instance.latency_frames(), 3);
     let params = instance.parameters();
-    assert_eq!(params.len(), 1);
+    assert_eq!(params.len(), 130);
     assert_eq!(params[0].name, "Gain");
     assert_close(params[0].default as f32, 0.25, "vst3 default");
 
@@ -300,11 +300,18 @@ fn vst3_lifecycle_process_and_state() {
     {
         assert_close(*sample, expected, "vst3 default gain");
     }
-    // 0.5 normalized doubles the signal through IParameterChanges.
-    let events = [PluginParamEvent {
-        parameter: 0,
-        value: 0.5,
-    }];
+    // The gain event lands behind the original 128-queue limit; all
+    // other changes are valid ids that do not affect this fixture's audio.
+    let events: Vec<_> = (1..130)
+        .map(|parameter| PluginParamEvent {
+            parameter,
+            value: 0.75,
+        })
+        .chain([PluginParamEvent {
+            parameter: 0,
+            value: 0.5,
+        }])
+        .collect();
     for (sample, expected) in run_block(&mut instance, &events)
         .iter()
         .zip([-1.0, 1.0, -2.0, 0.25])
@@ -316,6 +323,8 @@ fn vst3_lifecycle_process_and_state() {
     let state = state.expect("vst3 state blob");
     let mut restored = instantiate(&source, SAMPLE_RATE, BLOCK).expect("second instance");
     restored.load_state(&state).expect("state load");
+    assert_eq!(restored.parameters()[0].default, 0.25);
+    assert_eq!(restored.parameter_value(0).unwrap(), Some(0.5));
     for (sample, expected) in run_block(&mut restored, &[])
         .iter()
         .zip([-1.0, 1.0, -2.0, 0.25])

@@ -25,7 +25,10 @@ use crate::{
     guard::guarded,
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
-    spec::{PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec},
+    spec::{
+        PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
+        PluginProcessError,
+    },
 };
 use abi::*;
 
@@ -34,7 +37,7 @@ const INIT_DLL_SYMBOL: &[u8] = b"InitDll";
 const EXIT_DLL_SYMBOL: &[u8] = b"ExitDll";
 /// Changed-parameter events fitting one block; extra diffs are dropped
 /// (documented MVP behavior, in line with the engine's event budget).
-const MAX_PARAM_EVENTS: usize = 128;
+const MIN_PARAM_QUEUES: usize = 128;
 /// Sample-accurate headroom per queue; the host writes one point per block.
 const POINTS_PER_QUEUE: usize = 2;
 
@@ -294,6 +297,7 @@ struct ParamChangesObject {
     iface: IParameterChanges,
     refs: AtomicU32,
     queues: *mut QueueObject,
+    capacity: usize,
     active: i32,
 }
 
@@ -351,7 +355,7 @@ unsafe extern "system" fn changes_get_parameter_data(
     this: *mut IParameterChanges,
     index: i32,
 ) -> *mut IParamValueQueue {
-    // SAFETY: live object with the owner's MAX_PARAM_EVENTS allocation.
+    // SAFETY: live object backed by the instance's queue allocation.
     let object = unsafe { &*(this as *mut ParamChangesObject) };
     if index < 0 || index >= object.active {
         return std::ptr::null_mut();
@@ -368,7 +372,7 @@ unsafe extern "system" fn changes_add_parameter_data(
     // exists for spec completeness and stays allocation-free.
     // SAFETY: live object with the owner's queue allocation.
     let object = unsafe { &mut *(this as *mut ParamChangesObject) };
-    if id.is_null() || index.is_null() || object.active as usize >= MAX_PARAM_EVENTS {
+    if id.is_null() || index.is_null() || object.active as usize >= object.capacity {
         return std::ptr::null_mut();
     }
     // SAFETY: the active count bounds the queue slot.
@@ -1149,7 +1153,10 @@ pub(crate) fn instantiate(
         channel_buffers32: output_ptrs.as_ptr() as *mut *mut f32,
     }]
     .into_boxed_slice();
-    let mut queues_storage: Box<[QueueObject]> = (0..MAX_PARAM_EVENTS)
+    // Engine automation can change every exposed parameter in one block.
+    // Keep the minimum budget for direct callers and output-only queues.
+    let queue_capacity = parameters.len().max(MIN_PARAM_QUEUES);
+    let mut queues_storage: Box<[QueueObject]> = (0..queue_capacity)
         .map(|_| QueueObject::new())
         .collect::<Vec<_>>()
         .into_boxed_slice();
@@ -1160,9 +1167,10 @@ pub(crate) fn instantiate(
         },
         refs: AtomicU32::new(1),
         queues,
+        capacity: queue_capacity,
         active: 0,
     }));
-    let mut out_queues_storage: Box<[QueueObject]> = (0..MAX_PARAM_EVENTS)
+    let mut out_queues_storage: Box<[QueueObject]> = (0..queue_capacity)
         .map(|_| QueueObject::new())
         .collect::<Vec<_>>()
         .into_boxed_slice();
@@ -1173,6 +1181,7 @@ pub(crate) fn instantiate(
         },
         refs: AtomicU32::new(1),
         queues: out_queues,
+        capacity: queue_capacity,
         active: 0,
     }));
 
@@ -1232,6 +1241,16 @@ impl PluginInstance for Vst3Instance {
         &self.parameters
     }
 
+    fn parameter_value(&self, id: u32) -> Result<Option<f64>, PluginError> {
+        guarded(&self.descriptor.path, "vst3 getParamNormalized", || {
+            if self.controller.is_null() {
+                return None;
+            }
+            // SAFETY: live controller; only called on the control side.
+            Some(unsafe { IEditController::get_param_normalized(self.controller, id) })
+        })
+    }
+
     fn latency_frames(&self) -> u32 {
         self.latency
     }
@@ -1241,7 +1260,7 @@ impl PluginInstance for Vst3Instance {
         inputs: &[&[f32]],
         outputs: &mut [&mut [f32]],
         events: &[PluginParamEvent],
-    ) -> Result<(), PluginError> {
+    ) -> Result<(), PluginProcessError> {
         debug_assert_eq!(self.input_ptrs.len(), inputs.len());
         debug_assert_eq!(self.output_ptrs.len(), outputs.len());
         for (slot, channel) in self.input_ptrs.iter_mut().zip(inputs) {
@@ -1255,16 +1274,21 @@ impl PluginInstance for Vst3Instance {
         // SAFETY: both boxes are owned by this instance and stay live for
         // the whole process call.
         let changes = unsafe { &mut *self.changes };
-        let active = events.len().min(MAX_PARAM_EVENTS) as i32;
-        for (slot, event) in (0..active).zip(events) {
-            // SAFETY: slot < MAX_PARAM_EVENTS bounds the queues allocation.
-            let queue = unsafe { &mut *changes.queues.add(slot as usize) };
+        if events.len() > changes.capacity {
+            return Err(PluginProcessError::ParameterCapacity {
+                received: events.len(),
+                capacity: changes.capacity,
+            });
+        }
+        for (slot, event) in events.iter().enumerate() {
+            // SAFETY: events.len() fits in this instance's queue storage.
+            let queue = unsafe { &mut *changes.queues.add(slot) };
             queue.param_id = event.parameter;
             queue.offsets[0] = 0;
             queue.values[0] = event.value;
             queue.point_count = 1;
         }
-        changes.active = active;
+        changes.active = events.len() as i32;
         // The output container is plugin-written via addParameterData; reset
         // it per block so queues never carry over between process calls.
         // SAFETY: the box is owned by this instance and stays live for the
@@ -1290,9 +1314,7 @@ impl PluginInstance for Vst3Instance {
         // valid for the duration of the call.
         let result = unsafe { IAudioProcessor::process(self.audio, &mut data) };
         if result != K_RESULT_OK && result != K_RESULT_FALSE {
-            return Err(PluginError::Process(format!(
-                "IAudioProcessor::process returned 0x{result:08X}"
-            )));
+            return Err(PluginProcessError::Vst3(result));
         }
         Ok(())
     }

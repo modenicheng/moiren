@@ -358,7 +358,11 @@ unsafe extern "C" fn clap_plugin_process(
         let source = unsafe { *input.data32.add(channel) };
         let target = unsafe { *output.data32.add(channel) };
         for frame in 0..process.frames_count as usize {
-            unsafe { *target.add(frame) = *source.add(frame) * gain };
+            let sample = unsafe { *source.add(frame) };
+            if sample.is_nan() {
+                return 0; // CLAP_PROCESS_ERROR
+            }
+            unsafe { *target.add(frame) = sample * gain };
         }
     }
     1
@@ -1205,7 +1209,11 @@ unsafe extern "system" fn audio_process(interface: *mut TestPlugin, data: *mut P
             let source = unsafe { *input.channel_buffers32.add(channel) };
             let target = unsafe { *output.channel_buffers32.add(channel) };
             for frame in 0..(data.num_samples.max(0) as usize) {
-                unsafe { *target.add(frame) = *source.add(frame) * gain };
+                let sample = unsafe { *source.add(frame) };
+                if sample.is_nan() {
+                    return 3; // kInvalidArgument
+                }
+                unsafe { *target.add(frame) = sample * gain };
             }
         }
     }
@@ -1276,20 +1284,22 @@ unsafe extern "system" fn edit_get_state(interface: *mut TestPlugin, stream: *mu
     let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
     write_normalized(this, stream)
 }
+const VST3_PARAMETER_COUNT: i32 = 130;
+
 unsafe extern "system" fn edit_get_parameter_count(_this: *mut TestPlugin) -> i32 {
-    1
+    VST3_PARAMETER_COUNT
 }
 unsafe extern "system" fn edit_get_parameter_info(
     _this: *mut TestPlugin,
     index: i32,
     info: *mut ParameterInfo,
 ) -> i32 {
-    if index != 0 {
+    if !(0..VST3_PARAMETER_COUNT).contains(&index) {
         return 1;
     }
     let info = unsafe { &mut *info };
     *info = ParameterInfo {
-        id: 0,
+        id: index as u32,
         title: [0; 128],
         short_title: [0; 128],
         units: [0; 128],

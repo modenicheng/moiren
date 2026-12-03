@@ -584,6 +584,14 @@ impl IEditController {
     }
     /// # Safety
     ///
+    /// `this` must be a live controller and `id` a reported parameter.
+    pub unsafe fn get_param_normalized(this: *mut Self, id: ParamID) -> ParamValue {
+        // SAFETY: live object; slot order matches the C++ declaration.
+        let vtable = unsafe { *(this.cast::<*const IEditControllerVtable>()) };
+        unsafe { ((*vtable).get_param_normalized)(this, id) }
+    }
+    /// # Safety
+    ///
     /// `this` must be a live controller; `state` must be a live IBStream.
     pub unsafe fn set_component_state(this: *mut Self, state: *mut IBStream) -> i32 {
         // SAFETY: as above.

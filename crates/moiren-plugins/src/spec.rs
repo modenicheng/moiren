@@ -106,8 +106,6 @@ pub enum PluginError {
     Init(String),
     #[error("plugin has no usable main audio bus pair (input {input}, output {output})")]
     NoAudioPorts { input: u32, output: u32 },
-    #[error("plugin process call failed: {0}")]
-    Process(String),
     #[error("plugin state transfer failed: {0}")]
     State(String),
     #[error("plugin panicked across the ABI during {call} (plugin: {path}): {message}")]
@@ -116,4 +114,17 @@ pub enum PluginError {
         path: String,
         message: String,
     },
+}
+
+/// Failures from the audio callback contain only inline data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum PluginProcessError {
+    #[error("CLAP process returned CLAP_PROCESS_ERROR")]
+    Clap,
+    #[error("IAudioProcessor::process returned 0x{0:08X}")]
+    Vst3(i32),
+    #[error("processReplacing vanished after construction")]
+    Vst2MissingProcess,
+    #[error("received {received} parameter events but prepared for {capacity}")]
+    ParameterCapacity { received: usize, capacity: usize },
 }
