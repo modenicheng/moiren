@@ -120,7 +120,7 @@ fn owner(
     api("SetEventHandle(process capture)", unsafe {
         client.SetEventHandle(event.0)
     })?;
-    stream::run(
+    let result = stream::run(
         stream::StreamInput {
             client: &client,
             gate,
@@ -135,7 +135,14 @@ fn owner(
         },
         sender,
         report,
-    )
+    );
+    // The target can exit between a liveness check and a WASAPI call.
+    // Keep that race local to Process Loopback even if Stop or packet IO
+    // reports a native failure before the wait loop sees the exit.
+    match result {
+        Err(_) if process.exited().unwrap_or(false) => Err(CaptureError::TargetExited),
+        result => result,
+    }
 }
 pub(crate) fn capture_format() -> WAVEFORMATEX {
     WAVEFORMATEX {

@@ -8,7 +8,7 @@ use moiren_engine::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
 };
 
 use crate::NATIVE_SAMPLE_RATE;
@@ -20,6 +20,7 @@ const SRC_HEADROOM_FRAMES: usize = 32;
 /// and regressions.
 #[derive(Debug, Default)]
 pub struct BoundaryProbe {
+    recorded: AtomicBool,
     level_frames: AtomicU32,
     /// Servo correction applied to this carrier, in thousandths of a ppm.
     /// Positive drains the queue faster.
@@ -50,6 +51,14 @@ impl BoundaryProbe {
             .store((applied_ppm * 1000.0) as i32, Ordering::Relaxed);
         self.xruns.fetch_add(xruns, Ordering::Relaxed);
         self.soft_events.fetch_add(soft_events, Ordering::Relaxed);
+        self.recorded.store(true, Ordering::Release);
+    }
+
+    /// A probe can exist before its realtime binding has transferred a block.
+    pub fn snapshot_if_recorded(&self) -> Option<BoundaryProbeSample> {
+        self.recorded
+            .load(Ordering::Acquire)
+            .then(|| self.snapshot())
     }
 
     /// Control side: sample the latest snapshot.

@@ -346,44 +346,84 @@ fn stream_timing_view(
     snapshot: &AppSnapshot,
     stream: &moiren_windows_audio::engine_backend::ProfessionalStreamObservation,
 ) -> StreamTimingView {
-    let summary = format!(
-        "{} Hz; {}; {} channels; {} frames ({:.2} ms)",
-        stream.actual.sample_rate,
-        t!(stream.actual.format.title()),
-        stream.actual.channels,
-        stream.actual.buffer_frames,
-        f64::from(stream.actual.buffer_frames) * 1000.0 / f64::from(stream.actual.sample_rate),
+    use moiren_windows_audio::engine_backend::{QueuedBoundaryTiming, StreamEndpoint};
+    let is_device = matches!(stream.endpoint, StreamEndpoint::Physical(_));
+    let buffer = stream.actual_buffer_frames().map_or_else(
+        || "—".to_owned(),
+        |frames| {
+            let frames = frames.get();
+            let ms = f64::from(frames) * 1000.0 / f64::from(stream.actual.sample_rate);
+            format!("{frames} frames ({ms:.2} ms)")
+        },
     );
+    let summary = if stream.absent {
+        "—".to_owned()
+    } else {
+        format!(
+            "{} Hz; {}; {} channels; {buffer}",
+            stream.actual.sample_rate,
+            t!(stream.actual.format.title()),
+            stream.actual.channels,
+        )
+    };
     let mut rows = vec![
         (t!("Actual stream").to_string(), summary.clone()),
         (
             t!("Backend / mode").to_string(),
-            match stream.requested.backend {
-                AudioBackend::Asio => t!("ASIO driver (driver owns mode)").to_string(),
-                AudioBackend::Wasapi => {
-                    format!("WASAPI / {}", t!(stream.requested.mode.title()))
-                }
+            match &stream.endpoint {
+                StreamEndpoint::Application { .. } => t!("Process loopback source").to_string(),
+                StreamEndpoint::Virtual(_) => t!("Virtual device").to_string(),
+                StreamEndpoint::Physical(_) => match stream.requested.backend {
+                    AudioBackend::Asio => t!("ASIO driver (driver owns mode)").to_string(),
+                    AudioBackend::Wasapi => {
+                        format!("WASAPI / {}", t!(stream.requested.mode.title()))
+                    }
+                },
             },
         ),
         (
             t!("Requested buffer").to_string(),
-            stream
-                .requested
-                .period_frames
-                .map(|frames| format!("{frames} frames"))
-                .unwrap_or_else(|| t!("Driver default").to_string()),
+            if is_device {
+                stream
+                    .requested
+                    .period_frames
+                    .map(|frames| format!("{frames} frames"))
+                    .unwrap_or_else(|| t!("Driver default").to_string())
+            } else {
+                "—".to_owned()
+            },
         ),
         (
             t!("Bridge counters").to_string(),
-            t!(
-                "Dropped %{dropped} / silence %{silent} frames",
-                dropped = stream.dropped_frames,
-                silent = stream.silent_frames,
-            )
-            .to_string(),
+            match stream.queued_boundary.filter(|_| !stream.absent) {
+                Some(QueuedBoundaryTiming::Process {
+                    fill_frames,
+                    dropped_frames,
+                    underrun_frames,
+                }) => t!(
+                    "Capture queue %{fill} frames · dropped %{dropped} · underrun %{underrun}",
+                    fill = fill_frames,
+                    dropped = dropped_frames,
+                    underrun = underrun_frames,
+                )
+                .to_string(),
+                Some(QueuedBoundaryTiming::Virtual(probe)) => t!(
+                    "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}",
+                    fill = probe.level_frames,
+                    xruns = probe.xruns,
+                )
+                .to_string(),
+                None if is_device && !stream.absent => t!(
+                    "Dropped %{dropped} / silence %{silent} frames",
+                    dropped = stream.dropped_frames,
+                    silent = stream.silent_frames,
+                )
+                .to_string(),
+                None => "—".to_owned(),
+            },
         ),
     ];
-    if stream.requested.backend == AudioBackend::Asio {
+    if is_device && !stream.absent && stream.requested.backend == AudioBackend::Asio {
         rows.push((
             t!("ASIO callback counters").to_string(),
             t!(

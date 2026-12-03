@@ -80,20 +80,23 @@ pub(super) fn prepare<S: ProcessingSample>(
             audio_byte_budget: config.audio_byte_budget,
             owner_generation: request.owner_generation,
         };
-        if playback {
-            let (source, _) = bind_playback_source(provider, boundary, cancel, &mut sessions)?;
+        let probe = if playback {
+            let (source, probe) = bind_playback_source(provider, boundary, cancel, &mut sessions)?;
             bindings.bind_source(node, source).map_err(unsupported)?;
+            probe
         } else {
-            let (sink, _) = bind_microphone_sink(provider, boundary, cancel, &mut sessions)?;
+            let (sink, probe) = bind_microphone_sink(provider, boundary, cancel, &mut sessions)?;
             bindings.bind_sink(node, sink).map_err(unsupported)?;
             sinks.push(node);
-        }
+            probe
+        };
         observations.push(virtual_observation(
             node,
             endpoint_id,
             playback,
             device,
             channels,
+            Arc::new(Counters::for_virtual(probe)),
         ));
     }
     if cancel.is_cancelled() {
@@ -110,6 +113,7 @@ fn virtual_observation(
     input: bool,
     requested: DeviceOptions,
     channels: usize,
+    counters: Arc<Counters>,
 ) -> VirtualObservation {
     (
         ProfessionalStreamObservation {
@@ -138,8 +142,9 @@ fn virtual_observation(
             engine_peak_block_100ns: 0,
             engine_over_budget: 0,
             driver_latency: None,
+            queued_boundary: None,
             absent: false,
         },
-        Arc::default(),
+        counters,
     )
 }

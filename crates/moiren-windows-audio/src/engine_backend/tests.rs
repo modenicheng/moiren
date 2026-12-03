@@ -1130,6 +1130,50 @@ fn absent_capture_prepares_a_silent_null_stream() {
 }
 
 #[test]
+fn missing_process_binds_silence_while_other_routes_activate() {
+    let (mut project, healthy_source, sink) = wasapi_stream_project("native-input", "native");
+    let process = project.graph.create_node(NodeKind::Source, 2).unwrap();
+    project.nodes.insert(
+        process,
+        NodeConfig::Input(InputConfig {
+            source: InputSource::Application {
+                executable: format!("moiren:process:{}:1", u32::MAX),
+                intent: CaptureIntent::PassiveTap,
+            },
+            channels: 2,
+            device: DeviceOptions::default(),
+        }),
+    );
+    let native = native_devices(Default::default());
+    let backend = ProfessionalBackend::<f64>::new().unwrap();
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let cancel = CancellationToken::default();
+    let prepared = backend
+        .prepare_with_native(request(&project, &host), &cancel, &native)
+        .expect("an exited process prepares as silence");
+    let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| matches!(owner.status(), OwnerStatus::Running));
+    let streams = &backend.observations().snapshot().unwrap().streams;
+    assert!(
+        streams
+            .iter()
+            .any(|stream| stream.node == process && stream.absent)
+    );
+    for node in [healthy_source, sink] {
+        assert!(
+            streams
+                .iter()
+                .any(|stream| stream.node == node && !stream.absent)
+        );
+    }
+    assert_eq!(native.probe.opened.load(Ordering::Acquire), 2);
+    owner.cancel();
+    assert_eq!(owner.stop_and_join().error, None);
+}
+
+#[test]
 fn an_absent_master_output_degrades_to_the_virtual_clock() {
     // The only output's device is gone: the project still prepares and
     // runs, paced by the QPC fallback clock, with a discard sink bound to

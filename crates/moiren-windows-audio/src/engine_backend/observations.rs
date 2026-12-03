@@ -9,6 +9,25 @@ use std::sync::{
 #[cfg(any(windows, test))]
 use crate::native::NativeStreamStats;
 use crate::native::{NativeLatency, NativeStreamInfo};
+use crate::virtual_owner::BoundaryProbeSample;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QueuedBoundaryTiming {
+    /// Process Loopback's input queue. Counts are in that bridge's frames.
+    Process {
+        fill_frames: usize,
+        dropped_frames: u64,
+        underrun_frames: u64,
+    },
+    /// Probe on the graph side of the virtual PCM carrier.
+    Virtual(BoundaryProbeSample),
+}
+
+#[cfg(windows)]
+enum QueuedBoundaryProbe {
+    Process(crate::clock_bridge::BridgeObserver),
+    Virtual(Arc<crate::virtual_owner::BoundaryProbe>),
+}
 
 /// The device a live stream runs on, recorded when the stream is
 /// registered. This is control-side metadata (it never enters the realtime
@@ -60,10 +79,21 @@ pub struct ProfessionalStreamObservation {
     /// (the master pump's over-budget probe; the panel shows its 60 s count).
     pub engine_over_budget: u64,
     pub driver_latency: Option<NativeLatency>,
+    pub queued_boundary: Option<QueuedBoundaryTiming>,
     /// The endpoint's device is missing: the stream is a silent null stream
     /// binding, not a native worker, and returns automatically once the
     /// device comes back.
     pub absent: bool,
+}
+
+#[cfg(windows)]
+impl ProfessionalStreamObservation {
+    pub fn actual_buffer_frames(&self) -> Option<std::num::NonZeroU32> {
+        if self.absent {
+            return None;
+        }
+        std::num::NonZeroU32::new(self.actual.buffer_frames)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +119,9 @@ pub struct ProfessionalPrepareProgress {
 
 #[derive(Default)]
 pub(crate) struct Counters {
+    #[cfg(windows)]
+    queued_boundary: Option<QueuedBoundaryProbe>,
+    process_exited: Option<Arc<AtomicBool>>,
     pub dropped: AtomicU64,
     pub silent: AtomicU64,
     pub xruns: AtomicU64,
@@ -112,6 +145,45 @@ pub(crate) struct Counters {
 }
 
 impl Counters {
+    #[cfg(windows)]
+    pub(super) fn for_process(
+        bridge: crate::clock_bridge::BridgeObserver,
+        process_exited: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            queued_boundary: Some(QueuedBoundaryProbe::Process(bridge)),
+            process_exited: Some(process_exited),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn for_virtual(probe: Arc<crate::virtual_owner::BoundaryProbe>) -> Self {
+        Self {
+            queued_boundary: Some(QueuedBoundaryProbe::Virtual(probe)),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(windows)]
+    fn queued_boundary(&self) -> Option<QueuedBoundaryTiming> {
+        match self.queued_boundary.as_ref()? {
+            QueuedBoundaryProbe::Process(observer) => {
+                let bridge = observer.snapshot();
+                (bridge.captured_frames != 0 || bridge.output_frames != 0).then_some(
+                    QueuedBoundaryTiming::Process {
+                        fill_frames: bridge.fill_frames,
+                        dropped_frames: bridge.dropped_frames,
+                        underrun_frames: bridge.underrun_frames,
+                    },
+                )
+            }
+            QueuedBoundaryProbe::Virtual(probe) => probe
+                .snapshot_if_recorded()
+                .map(QueuedBoundaryTiming::Virtual),
+        }
+    }
+
     #[cfg(any(windows, test))]
     pub fn publish_native(&self, stats: NativeStreamStats, latency: Option<NativeLatency>) {
         self.native_callbacks
@@ -188,6 +260,14 @@ impl ProfessionalObservations {
                         counters.render_peak_ticks.load(Ordering::Relaxed);
                     stream.engine_over_budget = counters.over_budget.load(Ordering::Relaxed);
                     stream.driver_latency = counters.driver_latency();
+                    #[cfg(windows)]
+                    {
+                        stream.absent |= counters
+                            .process_exited
+                            .as_ref()
+                            .is_some_and(|exited| exited.load(Ordering::Acquire));
+                        stream.queued_boundary = counters.queued_boundary();
+                    }
                     stream
                 })
                 .collect(),
@@ -343,6 +423,7 @@ mod tests {
             engine_peak_block_100ns: 0,
             engine_over_budget: 0,
             driver_latency: None,
+            queued_boundary: None,
             absent: false,
         };
         observations.publish(1, vec![(stream.clone(), old.clone())]);

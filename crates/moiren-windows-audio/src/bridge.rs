@@ -349,6 +349,7 @@ impl<S: ProcessingSample> RtAudioSource<S> for Tone {
 #[cfg(windows)]
 pub(super) struct ProcessSource<S: ProcessingSample> {
     pub source: crate::clock_bridge::ClockSource,
+    pub target_exited: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub src: StereoResampler,
     pub scratch: Box<[f32]>,
     pub marker: PhantomData<S>,
@@ -359,6 +360,18 @@ impl<S: ProcessingSample> RtAudioSource<S> for ProcessSource<S> {
         2
     }
     fn read(&mut self, _: &ProcessContext, mut output: AudioBlockMut<'_, S>) -> BoundaryReport {
+        if self
+            .target_exited
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            // The selected process instance ended. Keep the graph clock
+            // running and supply deliberate silence for this source alone.
+            output.clear();
+            return BoundaryReport {
+                transferred_frames: output.frames(),
+                ..BoundaryReport::default()
+            };
+        }
         let mut discontinuity = false;
         let mut xruns = 0;
         let mut transferred_frames = 0;

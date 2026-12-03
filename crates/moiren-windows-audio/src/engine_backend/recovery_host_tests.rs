@@ -646,6 +646,7 @@ impl EngineBackend<f64> for MockBackend {
                 engine_peak_block_100ns: 0,
                 engine_over_budget: 0,
                 driver_latency: None,
+                queued_boundary: None,
                 absent: false,
             },
             counters,

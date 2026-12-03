@@ -926,6 +926,15 @@ _version: 2
 "No virtual device exists yet. Create one on the Devices page, then refresh.":
   en: No virtual device exists yet. Create one on the Devices page, then refresh.
   zh-CN: 还没有虚拟设备。请先在设备页创建一个，然后刷新。
+"Moiren listens to a copy. The application keeps playing through its original output.":
+  en: Moiren listens to a copy. The application keeps playing through its original output.
+  zh-CN: Moiren 监听的是音频副本。应用仍通过原输出播放。
+"The selected application instance is unavailable. This source is silent.":
+  en: The selected application instance is unavailable. This source is silent.
+  zh-CN: 所选应用实例已不可用，此音源静音。
+"Select a running application instance to resume capture.":
+  en: Select a running application instance to resume capture.
+  zh-CN: 选择正在运行的应用实例以恢复捕获。
 "No application is producing audio right now.":
   en: No application is producing audio right now.
   zh-CN: 当前没有应用在播放音频。
@@ -1070,6 +1079,12 @@ _version: 2
 "ASIO callback counters":
   en: ASIO callback counters
   zh-CN: ASIO 回调计数
+"Capture queue %{fill} frames · dropped %{dropped} · underrun %{underrun}":
+  en: "Capture queue %{fill} frames · dropped %{dropped} · underrun %{underrun}"
+  zh-CN: "捕获队列 %{fill} 帧 · 丢帧 %{dropped} · 欠载 %{underrun}"
+"PCM carrier %{fill} frames · graph boundary XRUN %{xruns}":
+  en: "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}"
+  zh-CN: "PCM 队列 %{fill} 帧 · 音频图边界 XRUN %{xruns}"
 "Bridge counters":
   en: Bridge counters
   zh-CN: 桥接计数

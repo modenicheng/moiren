@@ -190,6 +190,8 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "The Source node is not bound to an input source",
     "Multiple Source nodes are bound to the same physical device",
     "The application source is missing a stable process identity",
+    "The selected application instance is unavailable. This source is silent.",
+    "Select a running application instance to resume capture.",
     "Multiple Source nodes are bound to the same application source",
     "The Sink node is not bound to an output device",
     "Multiple Sink nodes are bound to the same device",
