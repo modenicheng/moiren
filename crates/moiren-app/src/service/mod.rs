@@ -30,9 +30,9 @@ pub use backend::*;
 pub use exports::*;
 use graph::primary_node_of;
 pub use graph::{
-    BuiltinState, CompressorParameter, CompressorState, GraphEdit, GraphFault, GraphNodeState,
-    GraphPreparation, GraphSnapshot, GraphSubject, MixerState, NODE_TINT_COUNT, ServiceGraph,
-    clock_master, default_label, validate_node_state,
+    BuiltinParameter, BuiltinState, CompressorParameter, CompressorState, GraphEdit, GraphFault,
+    GraphNodeState, GraphPreparation, GraphSnapshot, GraphSubject, MixerState, NODE_TINT_COUNT,
+    ServiceGraph, channel_weights, clock_master, default_label, validate_node_state,
 };
 pub use latency::AudioLatencyProfile;
 use managed::LevelRegistry;

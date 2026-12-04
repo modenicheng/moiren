@@ -1940,3 +1940,19 @@ _version: 2
 "Program %{index}":
   en: "Program %{index}"
   zh-CN: "程序 %{index}"
+
+"Edit routing":
+  en: Edit routing
+  zh-CN: 编辑路由
+"Edit rack":
+  en: Edit rack
+  zh-CN: 编辑处理链
+"Plugin settings":
+  en: Plugin settings
+  zh-CN: 插件设置
+"Choose virtual input":
+  en: Choose virtual input
+  zh-CN: 选择虚拟输入
+"Choose application audio":
+  en: Choose application audio
+  zh-CN: 选择应用音频

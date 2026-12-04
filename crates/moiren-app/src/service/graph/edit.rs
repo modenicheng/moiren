@@ -43,6 +43,71 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 .ok_or("The node does not exist")?
                 .builtin = state.resolved(kind);
         }
+        GraphEdit::SetBuiltinParameter {
+            node,
+            parameter,
+            value,
+        } => {
+            use BuiltinParameter::*;
+            let entry = next
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?;
+            match (&mut entry.builtin, parameter) {
+                (BuiltinState::Delay(settings), DelayTime) => settings.delay_ms = value,
+                (BuiltinState::Delay(settings), DelayMix) => settings.mix = value,
+                (BuiltinState::Eq(settings), EqFrequency) => settings.frequency_hz = value,
+                (BuiltinState::Eq(settings), EqGain) => settings.gain_db = value,
+                (BuiltinState::Gate(settings), GateThreshold) => settings.threshold_db = value,
+                (BuiltinState::Limiter(settings), LimiterThreshold) => {
+                    settings.threshold_db = value
+                }
+                _ => return Err("Parameter does not belong to this processor".into()),
+            }
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::ToggleChannelRoute {
+            node,
+            output,
+            input,
+        } => {
+            use moiren_engine::processor::ChannelMapperSettings;
+            let topology = next
+                .graph
+                .get_node(node)
+                .map_err(|error| error.to_string())?;
+            let inputs = topology.inputs().first().map_or(0, |port| port.channels());
+            let outputs = topology.channels();
+            let entry = next
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?;
+            let Some(settings) = entry.builtin.channel_mapper() else {
+                return Err("Channel routes only apply to a Channel Mapper node".into());
+            };
+            if input >= inputs || output >= outputs {
+                return Err("Channel route is outside the node layout".into());
+            }
+            let mut matrix = channel_weights(settings, inputs, outputs);
+            let weight = &mut matrix[output][input];
+            *weight = if *weight == 0. { 1. } else { 0. };
+            entry.builtin = BuiltinState::ChannelMapper(ChannelMapperSettings {
+                mapping: Vec::new(),
+                matrix,
+            });
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::SetStripGain { node, gain } => {
+            next.nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?
+                .mixer
+                .gain = gain;
+            validate_edited_node(next, node)?;
+        }
         GraphEdit::SetCompressor {
             node,
             parameter,

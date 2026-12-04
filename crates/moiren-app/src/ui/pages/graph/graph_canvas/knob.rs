@@ -5,7 +5,9 @@
 //! the inspector dispatches, so undo coalescing and live-parameter routing
 //! behave identically on both surfaces.
 
-use crate::service::{BuiltinState, GraphEdit, GraphNodeState, InputSelection};
+use crate::service::{
+    BuiltinParameter, CompressorParameter, GraphEdit, GraphNodeState, InputSelection,
+};
 use moiren_core::graph::NodeId;
 
 /// Full vertical sweep of a knob drag, in window pixels.
@@ -15,12 +17,20 @@ pub const DRAG_SWEEP_PX: f64 = 200.;
 pub enum KnobControl {
     /// Gain processor level, worked in dB.
     GainLevel,
+    StripLevel,
     /// Pan processor position, -1..1.
     PanPosition,
     /// Tone generator frequency, log domain.
     ToneFrequency,
     /// Delay processor time in ms.
     DelayTime,
+    DelayMix,
+    EqFrequency,
+    EqGain,
+    CompressorThreshold,
+    CompressorRatio,
+    GateThreshold,
+    LimiterThreshold,
 }
 
 /// One knob's writable projection: what the card paints and where the
@@ -52,9 +62,33 @@ pub struct KnobSpec {
 }
 
 impl KnobControl {
+    pub fn horizontal(self) -> bool {
+        matches!(self, Self::GainLevel | Self::StripLevel)
+    }
+
+    fn compressor_parameter(self) -> Option<CompressorParameter> {
+        match self {
+            Self::CompressorThreshold => Some(CompressorParameter::Threshold),
+            Self::CompressorRatio => Some(CompressorParameter::Ratio),
+            _ => None,
+        }
+    }
+
+    fn builtin_parameter(self) -> Option<BuiltinParameter> {
+        match self {
+            Self::DelayTime => Some(BuiltinParameter::DelayTime),
+            Self::DelayMix => Some(BuiltinParameter::DelayMix),
+            Self::EqFrequency => Some(BuiltinParameter::EqFrequency),
+            Self::EqGain => Some(BuiltinParameter::EqGain),
+            Self::GateThreshold => Some(BuiltinParameter::GateThreshold),
+            Self::LimiterThreshold => Some(BuiltinParameter::LimiterThreshold),
+            _ => None,
+        }
+    }
+
     pub fn spec(&self) -> KnobSpec {
         match self {
-            Self::GainLevel => KnobSpec {
+            Self::GainLevel | Self::StripLevel => KnobSpec {
                 min: -60.,
                 max: 24.,
                 default: 0.,
@@ -68,6 +102,22 @@ impl KnobControl {
                 max: 1.,
                 default: 0.,
                 step: 0.05,
+                log: false,
+                origin: 0.5,
+            },
+            Self::EqFrequency => KnobSpec {
+                min: 20.,
+                max: 20_000.,
+                default: 1_000.,
+                step: 2f64.powf(1. / 12.),
+                log: true,
+                origin: 0.,
+            },
+            Self::EqGain => KnobSpec {
+                min: -24.,
+                max: 24.,
+                default: 0.,
+                step: 1.,
                 log: false,
                 origin: 0.5,
             },
@@ -87,6 +137,59 @@ impl KnobControl {
                 log: false,
                 origin: 0.,
             },
+            Self::DelayMix => KnobSpec {
+                min: 0.,
+                max: 1.,
+                default: moiren_engine::processor::DelaySettings::default().mix,
+                step: 0.025,
+                log: false,
+                origin: 0.,
+            },
+            Self::CompressorThreshold | Self::CompressorRatio => {
+                let parameter = self.compressor_parameter().expect("compressor control");
+                let (min, max) = parameter.range();
+                let ratio = *self == Self::CompressorRatio;
+                KnobSpec {
+                    min,
+                    max,
+                    default: crate::service::CompressorState::default().value(parameter),
+                    step: if ratio { 1.1 } else { 1. },
+                    log: ratio,
+                    origin: 0.,
+                }
+            }
+            Self::GateThreshold | Self::LimiterThreshold => {
+                use moiren_core::protocol::ProcessorId;
+                use moiren_engine::{
+                    control::ParamDomain,
+                    processor::{Gate, GateSettings, Limiter, LimiterSettings},
+                };
+
+                let (default, domain) = if *self == Self::GateThreshold {
+                    let settings = GateSettings::default();
+                    (
+                        settings.threshold_db,
+                        Gate::parameters(ProcessorId(0), settings)[0].domain,
+                    )
+                } else {
+                    let settings = LimiterSettings::default();
+                    (
+                        settings.threshold_db,
+                        Limiter::parameters(ProcessorId(0), settings)[0].domain,
+                    )
+                };
+                let ParamDomain::Float { min, max } = domain else {
+                    unreachable!("threshold is a float");
+                };
+                KnobSpec {
+                    min,
+                    max,
+                    default,
+                    step: 1.,
+                    log: false,
+                    origin: 0.,
+                }
+            }
         }
     }
 
@@ -94,11 +197,16 @@ impl KnobControl {
     /// reads as the sweep's floor; the inspector keeps -inf editing.
     pub fn current(&self, state: &GraphNodeState) -> f64 {
         match self {
-            Self::GainLevel => {
-                if state.gain <= 0. {
+            Self::GainLevel | Self::StripLevel => {
+                let gain = if *self == Self::GainLevel {
+                    state.gain
+                } else {
+                    state.mixer.gain
+                };
+                if gain <= 0. {
                     -60.
                 } else {
-                    (20. * state.gain.log10()).clamp(-60., 24.)
+                    (20. * gain.log10()).clamp(-60., 24.)
                 }
             }
             Self::PanPosition => state.pan.clamp(-1., 1.),
@@ -110,6 +218,29 @@ impl KnobControl {
                 .builtin
                 .delay()
                 .map_or(250., |settings| settings.delay_ms.clamp(0., 2_000.)),
+            Self::DelayMix => state
+                .builtin
+                .delay()
+                .map_or(self.spec().default, |settings| settings.mix),
+            Self::EqFrequency => state
+                .builtin
+                .eq()
+                .map_or(self.spec().default, |settings| settings.frequency_hz),
+            Self::EqGain => state
+                .builtin
+                .eq()
+                .map_or(self.spec().default, |settings| settings.gain_db),
+            Self::CompressorThreshold | Self::CompressorRatio => state
+                .compressor
+                .value(self.compressor_parameter().expect("compressor control")),
+            Self::GateThreshold => state
+                .builtin
+                .gate()
+                .map_or(self.spec().default, |settings| settings.threshold_db),
+            Self::LimiterThreshold => state
+                .builtin
+                .limiter()
+                .map_or(self.spec().default, |settings| settings.threshold_db),
         }
     }
 
@@ -118,11 +249,16 @@ impl KnobControl {
     pub fn edit(&self, node: NodeId, state: &GraphNodeState, value: f64) -> Option<GraphEdit> {
         let spec = self.spec();
         let value = value.clamp(spec.min, spec.max);
+        let gain = || {
+            if value <= spec.min {
+                0.
+            } else {
+                10f64.powf(value / 20.)
+            }
+        };
         Some(match self {
-            Self::GainLevel => GraphEdit::SetGain {
-                node,
-                gain: 10f64.powf(value / 20.),
-            },
+            Self::GainLevel => GraphEdit::SetGain { node, gain: gain() },
+            Self::StripLevel => GraphEdit::SetStripGain { node, gain: gain() },
             Self::PanPosition => GraphEdit::SetPan { node, pan: value },
             Self::ToneFrequency => GraphEdit::BindSource {
                 node,
@@ -130,22 +266,33 @@ impl KnobControl {
                     frequency_hz: value,
                 },
             },
-            Self::DelayTime => {
-                let settings = state.builtin.delay()?;
-                GraphEdit::SetBuiltin {
-                    node,
-                    state: BuiltinState::Delay(moiren_engine::processor::DelaySettings {
-                        delay_ms: value,
-                        ..*settings
-                    }),
-                }
-            }
+            Self::CompressorThreshold | Self::CompressorRatio => GraphEdit::SetCompressor {
+                node,
+                parameter: self.compressor_parameter()?,
+                value,
+            },
+            control => GraphEdit::SetBuiltinParameter {
+                node,
+                parameter: control.builtin_parameter()?,
+                value: if *control == Self::DelayTime {
+                    value.min(state.builtin.delay()?.max_delay_ms)
+                } else {
+                    value
+                },
+            },
         })
     }
 
     pub fn value_text(&self, value: f64) -> String {
         match self {
-            Self::GainLevel => format!("{value:+.1} dB"),
+            Self::GainLevel | Self::StripLevel if value <= self.spec().min => "−∞ dB".into(),
+            Self::GainLevel | Self::StripLevel => format!("{value:+.1} dB"),
+            Self::EqGain => format!("{value:+.1} dB"),
+            Self::CompressorThreshold | Self::GateThreshold | Self::LimiterThreshold => {
+                format!("{value:.1} dB")
+            }
+            Self::CompressorRatio => CompressorParameter::Ratio.display(value),
+            Self::DelayMix => format!("{:.0}%", value * 100.),
             Self::PanPosition => {
                 if value < -0.005 {
                     format!("L {:.0}", -value * 100.)
@@ -155,7 +302,7 @@ impl KnobControl {
                     "C".into()
                 }
             }
-            Self::ToneFrequency => format!("{value:.0} Hz"),
+            Self::ToneFrequency | Self::EqFrequency => format!("{value:.0} Hz"),
             Self::DelayTime => format!("{value:.0} ms"),
         }
     }
@@ -189,8 +336,11 @@ impl KnobControl {
     /// A vertical drag: full sweep across [`DRAG_SWEEP_PX`] pixels, up
     /// increases, log-aware.
     pub fn drag(&self, start: f64, dy: f64) -> f64 {
+        self.from_position((self.position(start) as f64 - dy / DRAG_SWEEP_PX).clamp(0., 1.))
+    }
+
+    pub fn from_position(self, position: f64) -> f64 {
         let spec = self.spec();
-        let position = (self.position(start) as f64 - dy / DRAG_SWEEP_PX).clamp(0., 1.);
         let value = if spec.log {
             (spec.min.max(1.).ln() + position * (spec.max.ln() - spec.min.max(1.).ln())).exp()
         } else {
@@ -266,7 +416,7 @@ mod tests {
     }
 
     fn sample_state() -> GraphNodeState {
-        use crate::service::{CompressorState, MixerState};
+        use crate::service::{BuiltinState, CompressorState, MixerState};
         GraphNodeState {
             id: test_node_id(),
             label: "n".into(),

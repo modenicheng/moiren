@@ -13,7 +13,7 @@ mod journal;
 mod mixer;
 mod preparation;
 mod revisions;
-pub use builtin::BuiltinState;
+pub use builtin::{BuiltinState, channel_weights};
 pub(crate) use candidate::edit_parameter_values;
 pub use candidate::validate_node_state;
 use candidate::{edit_hint, node_of_port};
@@ -156,12 +156,52 @@ pub(crate) fn primary_node_of(
     graph.nodes().iter().find(|node| node.kind() == kind)
 }
 
+/// Single-field graph controls apply against the current candidate, so queued
+/// gestures do not overwrite neighboring settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinParameter {
+    DelayTime,
+    DelayMix,
+    EqFrequency,
+    EqGain,
+    GateThreshold,
+    LimiterThreshold,
+}
+
+impl BuiltinParameter {
+    pub(super) fn id(self) -> moiren_core::protocol::ParameterId {
+        use moiren_engine::processor::{Delay, Eq, Gate, Limiter};
+        match self {
+            Self::DelayTime => Delay::DELAY,
+            Self::DelayMix => Delay::MIX,
+            Self::EqFrequency => Eq::FREQUENCY,
+            Self::EqGain => Eq::GAIN,
+            Self::GateThreshold => Gate::THRESHOLD,
+            Self::LimiterThreshold => Limiter::THRESHOLD,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphEdit {
     SetExports(Vec<ExportIntent>),
     SetBuiltin {
         node: NodeId,
         state: BuiltinState,
+    },
+    SetBuiltinParameter {
+        node: NodeId,
+        parameter: BuiltinParameter,
+        value: f64,
+    },
+    ToggleChannelRoute {
+        node: NodeId,
+        output: usize,
+        input: usize,
+    },
+    SetStripGain {
+        node: NodeId,
+        gain: f64,
     },
     SetCompressor {
         node: NodeId,
@@ -277,6 +317,10 @@ impl GraphEdit {
             Self::SetSwap { node, .. } => Some(format!("swap:{node:?}")),
             Self::SetSend { edge, .. } => Some(format!("send:{edge:?}")),
             Self::SetMixer { node, .. } => Some(format!("mixer:{node:?}")),
+            Self::SetStripGain { node, .. } => Some(format!("strip-gain:{node:?}")),
+            Self::SetBuiltinParameter {
+                node, parameter, ..
+            } => Some(format!("builtin:{node:?}:{parameter:?}")),
             Self::SetBuiltin { node, .. } => Some(format!("builtin:{node:?}")),
             Self::SetLabel { node, .. } => Some(format!("label:{node:?}")),
             Self::SetNodeTint { node, .. } => Some(format!("tint:{node:?}")),

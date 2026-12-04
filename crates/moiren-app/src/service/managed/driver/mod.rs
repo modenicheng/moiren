@@ -105,7 +105,9 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::EditGraph(edit) => {
                 let values = graph::edit_parameter_values(&edit);
                 let edited_strip = match &edit {
-                    GraphEdit::SetMixer { node, .. } => Some(*node),
+                    GraphEdit::SetMixer { node, .. } | GraphEdit::SetStripGain { node, .. } => {
+                        Some(*node)
+                    }
                     _ => None,
                 };
                 if let Ok(structural) = c.graph.edit(edit) {

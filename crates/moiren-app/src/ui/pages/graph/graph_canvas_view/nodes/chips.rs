@@ -14,6 +14,7 @@ pub(super) fn paint_binding_chip(
     chip: &BindingChip,
     tint: gpui_kit::Hsla,
     scale: f32,
+    opens_details: bool,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
@@ -65,7 +66,12 @@ pub(super) fn paint_binding_chip(
     );
     let _ = window.paint_svg(
         frame.window_rect(layout.chevron),
-        "icons/chevron-down.svg".into(),
+        if opens_details {
+            "icons/chevron-right.svg"
+        } else {
+            "icons/chevron-down.svg"
+        }
+        .into(),
         None,
         TransformationMatrix::unit(),
         theme::TEXT_FAINT,

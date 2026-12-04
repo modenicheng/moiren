@@ -1,10 +1,10 @@
-use gpui_kit::{App, FontWeight};
+use gpui_kit::{App, Bounds, FontWeight, point, px, size};
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CardKnob, KnobLayout};
 use crate::ui::theme;
 
 use super::geometry::{arc_capsule_path, capsule_path};
-use super::shared::{Label, Paint, paint_label};
+use super::shared::{Label, Paint, paint_label, rounded};
 
 /// One knob dial, parameterized by the sweep it turns through and where
 /// its value arc anchors: a neutral pill-ended track over the whole sweep,
@@ -24,45 +24,92 @@ pub(super) fn paint_knob(
 ) {
     let Paint { shapes, window } = paint;
     let dial = frame.window_rect(layout.dial);
-    let center = (
-        f32::from(dial.origin.x) + f32::from(dial.size.width) / 2.,
-        f32::from(dial.origin.y) + f32::from(dial.size.height) / 2.,
-    );
-    let track = theme::card::DIAL_TRACK_W * scale;
-    let radius = f32::from(dial.size.width) / 2. - track;
-    let angle_at = |fraction: f32| {
-        theme::card::DIAL_SWEEP_START + theme::card::DIAL_SWEEP_DEG * fraction.clamp(0., 1.)
-    };
-    if let Ok(path) = arc_capsule_path(center, radius, track / 2., angle_at(0.), angle_at(1.)) {
-        window.paint_path(path, theme::WINDOW_BG);
-    }
-    let (from, to) = if knob.position >= knob.origin {
-        (knob.origin, knob.position)
+    if knob.control.horizontal() {
+        let inset = px(5. * scale);
+        let left = dial.origin.x + inset;
+        let span = dial.size.width - 2. * inset;
+        let center_y = dial.origin.y + dial.size.height / 2.;
+        let at = |part: f32| left + span * part;
+        let unity = at(knob.origin);
+        let position = at(knob.position);
+        rounded(
+            Bounds {
+                origin: point(left, center_y - px(3. * scale)),
+                size: size(span, px(6. * scale)),
+            },
+            theme::WINDOW_BG,
+            scale,
+            window,
+        );
+        rounded(
+            Bounds {
+                origin: point(unity.min(position), center_y - px(2. * scale)),
+                size: size((unity - position).abs(), px(4. * scale)),
+            },
+            theme::TRACK_FILL,
+            scale,
+            window,
+        );
+        rounded(
+            Bounds {
+                origin: point(unity - px(scale / 2.), center_y - px(6. * scale)),
+                size: size(px(scale), px(12. * scale)),
+            },
+            theme::TEXT_FAINT,
+            scale,
+            window,
+        );
+        rounded(
+            Bounds {
+                origin: point(position - px(4. * scale), center_y - px(8. * scale)),
+                size: size(px(8. * scale), px(16. * scale)),
+            },
+            theme::card::THUMB,
+            2. * scale,
+            window,
+        );
     } else {
-        (knob.position, knob.origin)
-    };
-    if to - from > 0.002
-        && let Ok(path) = arc_capsule_path(center, radius, track / 2., angle_at(from), angle_at(to))
-    {
-        window.paint_path(path, theme::TRACK_FILL);
-    }
-    // Pointer from the hub to the track's inner edge: two thirds of the
-    // old 1.6× stroke, with pill ends.
-    let angle = angle_at(knob.position).to_radians();
-    let direction = (angle.cos(), angle.sin());
-    let (inner, outer) = (radius * 0.35, radius - track);
-    if let Ok(path) = capsule_path(
-        (
-            center.0 + direction.0 * inner,
-            center.1 + direction.1 * inner,
-        ),
-        (
-            center.0 + direction.0 * outer,
-            center.1 + direction.1 * outer,
-        ),
-        track * 0.8 / 2.,
-    ) {
-        window.paint_path(path, theme::card::THUMB);
+        let center = (
+            f32::from(dial.origin.x) + f32::from(dial.size.width) / 2.,
+            f32::from(dial.origin.y) + f32::from(dial.size.height) / 2.,
+        );
+        let track = theme::card::DIAL_TRACK_W * scale;
+        let radius = f32::from(dial.size.width) / 2. - track;
+        let angle_at = |fraction: f32| {
+            theme::card::DIAL_SWEEP_START + theme::card::DIAL_SWEEP_DEG * fraction.clamp(0., 1.)
+        };
+        if let Ok(path) = arc_capsule_path(center, radius, track / 2., angle_at(0.), angle_at(1.)) {
+            window.paint_path(path, theme::WINDOW_BG);
+        }
+        let (from, to) = if knob.position >= knob.origin {
+            (knob.origin, knob.position)
+        } else {
+            (knob.position, knob.origin)
+        };
+        if to - from > 0.002
+            && let Ok(path) =
+                arc_capsule_path(center, radius, track / 2., angle_at(from), angle_at(to))
+        {
+            window.paint_path(path, theme::TRACK_FILL);
+        }
+        // Pointer from the hub to the track's inner edge: two thirds of the
+        // old 1.6× stroke, with pill ends.
+        let angle = angle_at(knob.position).to_radians();
+        let direction = (angle.cos(), angle.sin());
+        let (inner, outer) = (radius * 0.35, radius - track);
+        if let Ok(path) = capsule_path(
+            (
+                center.0 + direction.0 * inner,
+                center.1 + direction.1 * inner,
+            ),
+            (
+                center.0 + direction.0 * outer,
+                center.1 + direction.1 * outer,
+            ),
+            track * 0.8 / 2.,
+        ) {
+            window.paint_path(path, theme::card::THUMB);
+        }
     }
     paint_label(
         frame,
@@ -87,7 +134,7 @@ pub(super) fn paint_knob(
             text: &knob.value_text,
             family: theme::FONT_MONO,
             color: theme::TEXT,
-            right_aligned: false,
+            right_aligned: knob.control.horizontal(),
             weight: FontWeight::NORMAL,
         },
         Paint {

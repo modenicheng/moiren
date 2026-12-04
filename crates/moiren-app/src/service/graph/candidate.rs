@@ -20,6 +20,11 @@ pub(crate) fn edit_parameter_values(edit: &GraphEdit) -> Vec<(ParameterTarget, P
     };
     let node = |node, parameter, value| vec![(ParameterTarget::Node { node, parameter }, value)];
     match edit {
+        GraphEdit::SetBuiltinParameter {
+            node: id,
+            parameter,
+            value,
+        } => node(*id, parameter.id(), ParamValue::Float(*value)),
         GraphEdit::SetCompressor {
             node: id,
             parameter,
@@ -96,7 +101,10 @@ pub(super) fn node_of_port(graph: &LogicalGraph, port: PortId) -> Option<NodeId>
 fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
     let node = |node: &NodeId| GraphSubject::Node(*node);
     match edit {
-        GraphEdit::SetBuiltin { node: id, .. }
+        GraphEdit::SetBuiltinParameter { node: id, .. }
+        | GraphEdit::ToggleChannelRoute { node: id, .. }
+        | GraphEdit::SetStripGain { node: id, .. }
+        | GraphEdit::SetBuiltin { node: id, .. }
         | GraphEdit::SetCompressor { node: id, .. }
         | GraphEdit::ClearBinding(id)
         | GraphEdit::SetMixer { node: id, .. }
@@ -172,6 +180,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::SetExports(_)
         | GraphEdit::BindExport { .. }
         | GraphEdit::SetBuiltin { .. }
+        | GraphEdit::ToggleChannelRoute { .. }
         | GraphEdit::BindSource { .. }
         | GraphEdit::BindOutput { .. }
         | GraphEdit::BindPlugin { .. }
@@ -180,6 +189,8 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
             .get_edge(*edge)
             .is_ok_and(|edge| edge.params().tap != params.tap),
         GraphEdit::SetMixer { .. }
+        | GraphEdit::SetStripGain { .. }
+        | GraphEdit::SetBuiltinParameter { .. }
         | GraphEdit::SetCompressor { .. }
         | GraphEdit::SetGain { .. }
         | GraphEdit::SetPan { .. }

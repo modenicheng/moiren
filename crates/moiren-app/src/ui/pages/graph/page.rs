@@ -795,7 +795,10 @@ fn paint_graph_meter_frame(
                     .iter()
                     .zip(&frame.nodes[index + 1..])
                     .any(|(_, later)| {
-                        later.card.intersects(&layout.meter.bounds())
+                        later.card.intersects(&layout.meter)
+                            || layout
+                                .reduction
+                                .is_some_and(|rail| later.card.intersects(&rail))
                             || layout
                                 .spectrum
                                 .is_some_and(|plot| later.card.intersects(&plot))

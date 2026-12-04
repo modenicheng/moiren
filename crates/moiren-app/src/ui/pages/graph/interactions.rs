@@ -129,6 +129,7 @@ pub(super) fn background_move(
                             | HitTarget::Knob { node: id, .. }
                             | HitTarget::Expand { node: id }
                             | HitTarget::Chip { node: id }
+                            | HitTarget::MatrixCell { node: id, .. }
                             | HitTarget::CardAction { node: id, .. }
                             | HitTarget::Badge { node: id } => id.to_owned(),
                             HitTarget::Port(port) => return frame.world.node_of_port(port),
@@ -186,11 +187,17 @@ pub(super) fn background_move(
                     shell.sync_drag_demand();
                     return;
                 }
-                if let Some((id, control, start_y, start_value)) = shell.graph_gestures.knob_drag {
+                if let Some((id, control, start_y, start_value, fader)) =
+                    shell.graph_gestures.knob_drag
+                {
                     // Vertical drag on the dial; up increases. The value
                     // math is anchored to the press so mid-drag camera or
                     // concurrent edits cannot feedback-loop the knob.
-                    let value = control.drag(start_value, (y - start_y) as f64);
+                    let value = if let Some((left, width)) = fader {
+                        control.from_position(f64::from(((x - left) / width).clamp(0., 1.)))
+                    } else {
+                        control.drag(start_value, (y - start_y) as f64)
+                    };
                     let edit = {
                         let state = shell.state.read(cx);
                         state
@@ -685,11 +692,12 @@ pub(super) fn knob_down(
         String,
         crate::ui::pages::graph::graph_canvas::KnobControl,
         f32,
+        Option<(f32, f32)>,
     )>,
 > {
     let this = this.clone();
     let nodes = world.clone();
-    Rc::new(move |(id, control, y), window, cx| {
+    Rc::new(move |(id, control, axis, fader), window, cx| {
         this.update(cx, |shell, cx| {
             if shell.begin_pointer_session(window) {
                 return;
@@ -724,7 +732,25 @@ pub(super) fn knob_down(
                         .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
                 }
             } else {
-                shell.graph_gestures.knob_drag = Some((node_id, control, y, current));
+                shell.graph_gestures.knob_drag = Some((node_id, control, axis, current, fader));
+                if let Some((left, width)) = fader {
+                    let fraction = ((axis - left) / width).clamp(0., 1.);
+                    if (fraction - control.position(current)).abs() * width > 5. {
+                        let value = control.from_position(f64::from(fraction));
+                        let edit = shell
+                            .state
+                            .read(cx)
+                            .snapshot
+                            .graph
+                            .node(node_id)
+                            .and_then(|entry| control.edit(node_id, entry, value));
+                        if let Some(edit) = edit {
+                            shell
+                                .state
+                                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+                        }
+                    }
+                }
                 shell.sync_drag_demand();
             }
             cx.notify();
@@ -752,11 +778,61 @@ pub(super) fn chip(
             shell.selection.nodes.insert(node_id);
             shell.selection.node = Some(node_id);
             shell.selection.route = None;
-            shell.graph_view.binding_menu = Some(BindingMenu {
-                node: node_id,
-                anchor,
-            });
+            let is_bus = shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_node(node_id)
+                .is_ok_and(|node| node.kind() == moiren_core::graph::NodeKind::Bus);
+            if is_bus {
+                shell.state.update(cx, |state, _| {
+                    state.dispatch(AppRequest::EditGraph(
+                        crate::service::GraphEdit::AddBusInput(node_id),
+                    ));
+                });
+            } else if nodes
+                .nodes
+                .iter()
+                .any(|card| card.id == id && card.opens_details)
+            {
+                shell.open_inspector();
+            } else {
+                shell.graph_view.binding_menu = Some(BindingMenu {
+                    node: node_id,
+                    anchor,
+                });
+            }
             cx.notify();
+        })
+    })
+}
+
+pub(super) fn matrix_cell(
+    this: &Entity<StudioShell>,
+    world: &std::sync::Arc<CanvasWorld>,
+) -> Rc<WindowAppCallback<(String, usize, usize)>> {
+    let this = this.clone();
+    let nodes = world.clone();
+    Rc::new(move |(id, output, input), window, cx| {
+        this.update(cx, |shell, cx| {
+            if shell.begin_pointer_session(window) {
+                return;
+            }
+            if let Some(node) = resolve_node(&nodes, &id) {
+                shell.select_single_node(node);
+                shell.state.update(cx, |state, _| {
+                    state.dispatch(AppRequest::EditGraph(
+                        crate::service::GraphEdit::ToggleChannelRoute {
+                            node,
+                            output,
+                            input,
+                        },
+                    ));
+                });
+                cx.notify();
+            }
         })
     })
 }

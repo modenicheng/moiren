@@ -567,6 +567,76 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     }
                     eprintln!("Capture {}: {result:?}", path.display());
                 };
+                if let Ok(cards) = std::env::var("MOIREN_CAPTURE_GRAPH_CARDS") {
+                    use moiren_core::graph::NodeKind;
+
+                    #[cfg(windows)]
+                    await_catalog(&shell, &capture_failure, cx).await;
+                    for requested in cards.split(',') {
+                        let kind = match requested {
+                            "Source" => NodeKind::Source,
+                            "Sink" => NodeKind::Sink,
+                            "Gain" => NodeKind::Gain,
+                            "Pan" => NodeKind::Pan,
+                            "Delay" => NodeKind::Delay,
+                            "Bus" => NodeKind::Bus,
+                            "Compressor" => NodeKind::Compressor,
+                            "Gate" => NodeKind::Gate,
+                            "Limiter" => NodeKind::Limiter,
+                            "Eq" => NodeKind::Eq,
+                            "ChannelMapper" => NodeKind::ChannelMapper,
+                            "Recorder" => NodeKind::Recorder,
+                            "Meter" => NodeKind::Meter,
+                            "SpectrumAnalyzer" => NodeKind::SpectrumAnalyzer,
+                            "Rack" => NodeKind::Rack,
+                            "Plugin" => NodeKind::Plugin,
+                            _ => {
+                                eprintln!("Unknown graph card: {requested}");
+                                capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                                break;
+                            }
+                        };
+                        shell.update(cx, |shell, cx| {
+                            shell.state.update(cx, |state, _| {
+                                state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::AddNode {
+                                    kind,
+                                    channels: 2,
+                                }));
+                            });
+                        });
+                        settle(window, &shell, None, &capture_failure, cx).await;
+                        shell.update(cx, |shell, cx| {
+                            shell.set_page(Page::Graph, cx);
+                            shell.chrome.sidebar_open = false;
+                            shell.chrome.inspector_open = false;
+                            shell.selection.node = None;
+                            shell.selection.route = None;
+                            shell.graph_view.camera = Camera {
+                                zoom: 1.,
+                                pan_x: 0.,
+                                pan_y: 0.,
+                                adjusted: true,
+                            };
+                            let graph = &shell.state.read(cx).snapshot.graph.graph;
+                            let mut found = false;
+                            for node in graph.nodes().iter().rev() {
+                                let focused = !found && node.kind() == kind;
+                                found |= focused;
+                                let position = if focused { (160., 132.) } else { (-1000., -1000.) };
+                                shell.graph_view.node_positions.insert(node.id(), position);
+                            }
+                            if !found {
+                                eprintln!("Graph card did not appear: {requested}");
+                                capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            cx.notify();
+                        });
+                        settle(window, &shell, None, &capture_failure, cx).await;
+                        capture(cx, directory.join(format!("card-{requested}.png")));
+                    }
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
                 if meter_capture {
                     // Let startup settle before the steady-state cadence is measured.
                     cx.background_executor()
