@@ -1,6 +1,7 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::dynamics::{
-    db_to_gain, float_specs, resolve_float, smooth, validate_float_domains, validate_linked_io,
+    ReductionSignal, db_to_gain, float_specs, resolve_float, smooth, validate_float_domains,
+    validate_linked_io,
 };
 use crate::{
     buffer::{FrameIo, PreparedIo, ProcessIo},
@@ -8,7 +9,7 @@ use crate::{
     sample::ProcessingSample,
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
-use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher, PublisherHandle};
+use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher};
 
 /// Initial control-side values. Gains, threshold and knee are dB; times are ms.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -49,20 +50,7 @@ impl Default for CompressorSettings {
 pub struct Compressor {
     reduction_db: f64,
     hold_elapsed_frames: u64,
-    signal: Option<CompressorSignal>,
-}
-
-struct CompressorSignal {
-    publisher: PublisherHandle<LatestValue<f32>>,
-    bindings: [ErasedBinding; 1],
-}
-
-impl std::fmt::Debug for CompressorSignal {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CompressorSignal")
-            .finish_non_exhaustive()
-    }
+    signal: Option<ReductionSignal>,
 }
 
 impl Compressor {
@@ -97,10 +85,7 @@ impl Compressor {
     /// Prepares optional publication of the detector's positive dB attenuation.
     pub fn with_signal(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
         Self {
-            signal: Some(CompressorSignal {
-                publisher: publisher.handle(),
-                bindings: [publisher.erase()],
-            }),
+            signal: Some(ReductionSignal::new(publisher)),
             ..Self::default()
         }
     }
@@ -213,7 +198,7 @@ impl Compressor {
 
 impl<S: ProcessingSample> RtProcessor<S> for Compressor {
     fn signal_bindings(&self) -> &[ErasedBinding] {
-        self.signal.as_ref().map_or(&[], |signal| &signal.bindings)
+        ReductionSignal::bindings(&self.signal)
     }
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
         validate_linked_io(io)
@@ -234,7 +219,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
         ctx: &ProcessContext,
         io: ProcessIo<'_, S>,
         params: ProcessParameters<'_>,
-        mut signals: crate::signal::ProcessSignals<'_>,
+        signals: crate::signal::ProcessSignals<'_>,
     ) {
         let ramps: [_; 10] = std::array::from_fn(|index| {
             params
@@ -242,12 +227,10 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
                 .expect("validated compressor parameter")
         });
         linked_io!(io, self, "compressor", ramps, ctx.processing_sr);
-        if let Some(signal) = &self.signal
-            && signals
-                .demand(&signal.publisher)
-                .is_ok_and(|demand| demand.active)
+        if ctx.frames != 0
+            && let Some(signal) = &self.signal
         {
-            let _ = signals.publish(&signal.publisher, self.reduction_db as f32);
+            signal.publish(signals, || self.reduction_db as f32);
         }
     }
 }

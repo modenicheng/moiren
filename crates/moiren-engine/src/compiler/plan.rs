@@ -202,11 +202,12 @@ impl<S: ProcessingSample> Builder<S> {
                 self.prepared(kernel, specs)?
             }
             NodeKind::Limiter => {
-                let settings = match binding {
-                    Some(Binding::Limiter(settings)) => settings,
-                    _ => Default::default(),
+                let (settings, publisher) = match binding {
+                    Some(Binding::Limiter(settings, publisher)) => (settings, publisher),
+                    _ => (Default::default(), None),
                 };
                 let (kernel, specs) = Limiter::prepare(self.reserved_id()?, settings);
+                let kernel = publisher.map_or_else(move || kernel, Limiter::with_signal);
                 self.prepared(kernel, specs)?
             }
             NodeKind::Delay => {

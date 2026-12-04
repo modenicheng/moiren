@@ -9,6 +9,46 @@ use crate::{
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 
+use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher, PublisherHandle};
+
+/// Prepared off RT. Publishing checks demand before computing the reading.
+pub(super) struct ReductionSignal {
+    publisher: PublisherHandle<LatestValue<f32>>,
+    bindings: [ErasedBinding; 1],
+}
+
+impl std::fmt::Debug for ReductionSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReductionSignal").finish_non_exhaustive()
+    }
+}
+
+impl ReductionSignal {
+    pub(super) fn new(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+        Self {
+            publisher: publisher.handle(),
+            bindings: [publisher.erase()],
+        }
+    }
+
+    pub(super) fn bindings(signal: &Option<Self>) -> &[ErasedBinding] {
+        signal.as_ref().map_or(&[], |signal| &signal.bindings)
+    }
+
+    pub(super) fn publish(
+        &self,
+        mut signals: crate::signal::ProcessSignals<'_>,
+        reading_db: impl FnOnce() -> f32,
+    ) {
+        if signals
+            .demand(&self.publisher)
+            .is_ok_and(|demand| demand.active)
+        {
+            let _ = signals.publish(&self.publisher, reading_db());
+        }
+    }
+}
+
 /// dB to linear amplitude for the linked detectors and gain stages.
 pub(crate) fn db_to_gain(db: f64) -> f64 {
     10.0_f64.powf(db / 20.0)

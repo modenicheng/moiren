@@ -15,7 +15,8 @@ use moiren_core::{
 use super::{
     BackendError, BackendOwner, CancellationToken, Diagnostic, EngineBackend, EngineProject,
     HostConfig, NodeConfig, ParameterTarget, PrepareMode, PrepareRequest, PreparedBackend,
-    SendParameter, Shared, StripParameter, signals::PreparedReaders,
+    SendParameter, Shared, StripParameter,
+    signals::{PreparedReaders, ReductionKind},
 };
 use crate::{
     compiler::{self, CompileConfig, CompiledBindings, CompiledUpdate, NodeBindings},
@@ -287,7 +288,7 @@ fn bind_host_processors<S: ProcessingSample>(
                     settings,
                     shared
                         .signals
-                        .prepare(node, signals)
+                        .prepare_reduction(node, ReductionKind::Compressor, signals)
                         .map_err(Diagnostic::Backend)?,
                 )
             }
@@ -297,9 +298,14 @@ fn bind_host_processors<S: ProcessingSample>(
             NodeConfig::Gate(settings) => {
                 bindings.bind_gate(node, Gate::resolve_settings(*settings, initial))
             }
-            NodeConfig::Limiter(settings) => {
-                bindings.bind_limiter(node, Limiter::resolve_settings(*settings, initial))
-            }
+            NodeConfig::Limiter(settings) => bindings.bind_limiter_with_signal(
+                node,
+                Limiter::resolve_settings(*settings, initial),
+                shared
+                    .signals
+                    .prepare_reduction(node, ReductionKind::Limiter, signals)
+                    .map_err(Diagnostic::Backend)?,
+            ),
             NodeConfig::Delay(settings) => {
                 bindings.bind_delay(node, Delay::resolve_settings(*settings, initial))
             }
