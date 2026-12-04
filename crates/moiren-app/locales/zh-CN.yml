@@ -470,6 +470,15 @@ _version: 2
 "Output device":
   en: Output device
   zh-CN: 输出设备
+"Physical outputs":
+  en: Physical outputs
+  zh-CN: 物理输出
+"Virtual microphones":
+  en: Virtual microphones
+  zh-CN: 虚拟麦克风
+"None available":
+  en: None available
+  zh-CN: 暂无可用设备
 "Not bound · choose an output":
   en: Not bound · choose an output
   zh-CN: 未绑定 · 请选择输出

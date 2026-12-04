@@ -1,4 +1,4 @@
-//! The one ordered binding choice list for source and sink nodes (issue
+//! The shared binding picker rows for source and sink nodes (issue
 //! #119, design 21 §3.4). The canvas chip's dropdown (`binding_menu`) and
 //! the node inspector's Source/Output sections render the same entries
 //! from here, so the two surfaces can no longer drift apart in content or
@@ -8,9 +8,9 @@
 //! ASIO session lists its drivers on both surfaces.
 //!
 //! A source's list is class-filtered (2026-11-13 OBS-style split): the
-//! template a node was created from — or, once bound, its live binding —
-//! picks one of [`SourceClass`], and the list offers only that class's
-//! resources plus the shared Clear/Refresh chrome.
+//! stored template class (or the binding for older nodes) picks one of
+//! [`SourceClass`]. Sinks use one node template with distinct physical and
+//! virtual resource groups.
 
 use super::*;
 use crate::service::{
@@ -86,26 +86,38 @@ pub(crate) struct BindingChoice {
     pub action: BindingAction,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SinkGroup {
+    Physical,
+    VirtualMicrophones,
+}
+
+pub(super) enum BindingRow {
+    Choice(BindingChoice),
+    SinkGroup { group: SinkGroup, empty: bool },
+}
+
 /// The chip menu's entries for a node: its kind's picker list, or `None`
 /// for kinds that carry no endpoint binding (the menu never opens).
 /// `stored` is the presentation-tier source class remembered for the node
 /// (spawn template or restored project intent), when the shell has one.
-pub(crate) fn choices(
+pub(super) fn picker_rows(
     snapshot: &AppSnapshot,
     id: NodeId,
     stored: Option<SourceClass>,
-) -> Option<Vec<BindingChoice>> {
+) -> Option<Vec<BindingRow>> {
     let kind = snapshot.graph.graph.get_node(id).ok()?.kind();
     let entry = snapshot.graph.node(id)?;
-    Some(match kind {
+    let choices = match kind {
         NodeKind::Source => {
             let class = effective_source_class(snapshot, entry, stored);
             source_choices(snapshot, entry, class)
         }
-        NodeKind::Sink => sink_choices(snapshot, entry),
+        NodeKind::Sink => return Some(sink_rows(snapshot, entry)),
         NodeKind::Plugin => plugin_choices(snapshot, entry),
         _ => return None,
-    })
+    };
+    Some(choices.into_iter().map(BindingRow::Choice).collect())
 }
 
 /// The class a source node currently presents. The stored class is the
@@ -391,34 +403,51 @@ fn edges_strand(snapshot: &AppSnapshot, id: NodeId, width: usize) -> bool {
     })
 }
 
-/// The sink picker's ordered list: clear (only when something is bound),
-/// physical outputs, microphone exports.
-pub(crate) fn sink_choices(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<BindingChoice> {
+/// Clear is available for any saved binding, even if its device is missing.
+/// Both resource groups remain identifiable when their lists are empty.
+pub(super) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<BindingRow> {
     let id = entry.id;
-    let mut choices = Vec::new();
+    let mut rows = Vec::new();
     if entry.output_endpoint_id.is_some() || bound_export(snapshot, id).is_some() {
-        choices.push(BindingChoice {
+        rows.push(BindingRow::Choice(BindingChoice {
             target: BindingTarget::Clear,
             label: t!("Clear binding").to_string(),
             current: false,
             action: BindingAction::Edit(GraphEdit::ClearBinding(id)),
-        });
+        }));
     }
-    for row in crate::ui::state::output_rows(&snapshot.catalog, snapshot.audio_settings.backend) {
-        choices.push(BindingChoice {
+    let mut physical =
+        crate::ui::state::output_rows(&snapshot.catalog, snapshot.audio_settings.backend)
+            .into_iter()
+            // Apply the ownership check even to the ASIO catalog branch.
+            .filter(|row| {
+                !crate::ui::state::is_virtual_endpoint(&snapshot.catalog, &row.endpoint_id)
+            })
+            .peekable();
+    rows.push(BindingRow::SinkGroup {
+        group: SinkGroup::Physical,
+        empty: physical.peek().is_none(),
+    });
+    for row in physical {
+        rows.push(BindingRow::Choice(BindingChoice {
             target: BindingTarget::Output {
                 endpoint_id: row.endpoint_id.clone(),
             },
-            label: row.name.clone(),
+            label: row.name,
             current: entry.output_endpoint_id.as_deref() == Some(row.endpoint_id.as_str()),
             action: BindingAction::Edit(GraphEdit::BindOutput {
                 node: id,
                 endpoint_id: row.endpoint_id,
             }),
-        });
+        }));
     }
-    for export in microphone_exports(snapshot) {
-        choices.push(BindingChoice {
+    let mut microphones = microphone_exports(snapshot).peekable();
+    rows.push(BindingRow::SinkGroup {
+        group: SinkGroup::VirtualMicrophones,
+        empty: microphones.peek().is_none(),
+    });
+    for export in microphones {
+        rows.push(BindingRow::Choice(BindingChoice {
             target: BindingTarget::MicrophoneExport {
                 endpoint_id: export.endpoint_id.to_string(),
             },
@@ -428,9 +457,9 @@ pub(crate) fn sink_choices(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Ve
                 endpoint_id: export.endpoint_id,
                 node: Some(id),
             }),
-        });
+        }));
     }
-    choices
+    rows
 }
 
 /// The enabled export bound to the node, if any: an export claims a node's
@@ -464,12 +493,16 @@ mod tests {
     // No `use super::*` here: the glob re-exports gpui_kit's `test`, which
     // shadows the std #[test] attribute (the PR #28 trap).
     use super::{
-        BindingAction, BindingChoice, BindingTarget, SourceClass, effective_source_class,
-        plugin_choices, plugin_width, source_choices,
+        BindingAction, BindingChoice, BindingRow, BindingTarget, SinkGroup, SourceClass,
+        effective_source_class, picker_rows, plugin_choices, plugin_width, sink_rows,
+        source_choices,
     };
-    use crate::service::InputSelection;
+    use crate::service::{
+        AppSnapshot, DeviceRow, ExportDirection, ExportIntent, GraphEdit, InputSelection,
+    };
     use moiren_core::graph::NodeKind;
     use moiren_engine::audio_config::AudioBackend;
+    use moiren_engine::node::VirtualEndpointId;
 
     fn snapshot(backend: AudioBackend) -> crate::service::AppSnapshot {
         let mut context = crate::service::ServiceContext::default();
@@ -517,6 +550,121 @@ mod tests {
 
     fn labels(choices: &[BindingChoice]) -> Vec<&str> {
         choices.iter().map(|choice| choice.label.as_str()).collect()
+    }
+
+    fn sink_entry(snapshot: &AppSnapshot) -> crate::service::GraphNodeState {
+        let node = snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Sink)
+            .unwrap();
+        snapshot.graph.node(node.id()).unwrap().clone()
+    }
+
+    #[test]
+    fn sink_picker_groups_only_physical_outputs_and_enabled_microphone_exports() {
+        for (backend, physical_id) in [
+            (AudioBackend::Wasapi, "speakers"),
+            (AudioBackend::Asio, "asio:{driver}"),
+        ] {
+            let mut snapshot = snapshot(backend);
+            let entry = sink_entry(&snapshot);
+            let microphone = VirtualEndpointId::from_bytes([0x43; 16]);
+            let catalog = std::sync::Arc::make_mut(&mut snapshot.catalog);
+            let owned_row = DeviceRow {
+                endpoint_id: "vad-endpoint".into(),
+                name: "VAD device".into(),
+            };
+            catalog.outputs.push(owned_row.clone());
+            catalog.asio_drivers.push(owned_row);
+            let exports = &mut std::sync::Arc::make_mut(&mut snapshot.graph).exports;
+            exports.push(ExportIntent {
+                endpoint_id: microphone,
+                direction: ExportDirection::Microphone,
+                name: "Streaming microphone".into(),
+                channels: 2,
+                enabled: true,
+                binding: Some(entry.id),
+            });
+            exports.push(ExportIntent {
+                endpoint_id: VirtualEndpointId::from_bytes([0x44; 16]),
+                direction: ExportDirection::Microphone,
+                name: "Disabled microphone".into(),
+                channels: 2,
+                enabled: false,
+                binding: None,
+            });
+
+            let rows = picker_rows(&snapshot, entry.id, None).unwrap();
+            let [
+                BindingRow::Choice(clear),
+                BindingRow::SinkGroup {
+                    group: SinkGroup::Physical,
+                    empty: false,
+                },
+                BindingRow::Choice(physical),
+                BindingRow::SinkGroup {
+                    group: SinkGroup::VirtualMicrophones,
+                    empty: false,
+                },
+                BindingRow::Choice(virtual_mic),
+            ] = rows.as_slice()
+            else {
+                panic!("expected Clear and one choice in each sink group for {backend:?}");
+            };
+            assert_eq!(
+                clear.action,
+                BindingAction::Edit(GraphEdit::ClearBinding(entry.id))
+            );
+            assert_eq!(
+                physical.action,
+                BindingAction::Edit(GraphEdit::BindOutput {
+                    node: entry.id,
+                    endpoint_id: physical_id.into(),
+                })
+            );
+            assert!(!physical.current);
+            assert_eq!(
+                virtual_mic.action,
+                BindingAction::Edit(GraphEdit::BindExport {
+                    endpoint_id: microphone,
+                    node: Some(entry.id),
+                })
+            );
+            assert!(virtual_mic.current);
+        }
+    }
+
+    #[test]
+    fn sink_picker_keeps_clear_for_legacy_and_missing_bindings() {
+        let mut snapshot = snapshot(AudioBackend::Wasapi);
+        std::sync::Arc::make_mut(&mut snapshot.catalog)
+            .outputs
+            .clear();
+        let mut entry = sink_entry(&snapshot);
+        for endpoint_id in ["vad-endpoint", "missing-output"] {
+            entry.output_endpoint_id = Some(endpoint_id.into());
+            let rows = sink_rows(&snapshot, &entry);
+            let [BindingRow::Choice(clear), groups @ ..] = rows.as_slice() else {
+                panic!("saved sink binding should offer Clear");
+            };
+            assert_eq!(clear.target, BindingTarget::Clear);
+            assert!(matches!(
+                groups,
+                [
+                    BindingRow::SinkGroup {
+                        group: SinkGroup::Physical,
+                        empty: true
+                    },
+                    BindingRow::SinkGroup {
+                        group: SinkGroup::VirtualMicrophones,
+                        empty: true
+                    },
+                ]
+            ));
+        }
     }
 
     fn source_entry(snapshot: &crate::service::AppSnapshot) -> &crate::service::GraphNodeState {
