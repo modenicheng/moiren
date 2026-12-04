@@ -171,6 +171,7 @@ pub mod card {
     pub const METER_SPAN: f32 = METER_W + (METER_CHANNELS - 1) as f32 * METER_STRIDE;
     pub const METER_GUTTER: f32 = METER_SPAN + 10.;
     pub const REDUCTION_GUTTER: f32 = METER_STRIDE;
+    pub const REDUCTION_RANGE_DB: f32 = 24.;
     /// Recording-strip bodies (recorder cards): the status line (phase word
     /// and the live clock), the output file name, and the transport bar. The
     /// clock shares the status line but is painted by the hot layer.

@@ -433,15 +433,7 @@ fn paint_dragged_entities(
                 if !layout.card.intersects(&frame.viewport()) {
                     continue;
                 }
-                let reading = {
-                    let state = shell.state.read(cx);
-                    state.node_meters.levels(id).map(|levels| {
-                        crate::ui::pages::graph::graph_canvas_view::NodeMeterReading {
-                            levels,
-                            clips: state.node_meters.clips(id),
-                        }
-                    })
-                };
+                let reading = read_card_meters(shell.state.read(cx), id);
                 // A live session's duration follows its dragged card.
                 let recorded_secs = {
                     let state = shell.state.read(cx);
@@ -791,11 +783,17 @@ fn paint_graph_meter_frame(
                 // (or its spectrum plot) would be cut into by the overlay's
                 // opaque paint, so leave those to the cached canvas until
                 // the next rebuild.
+                let fader = node
+                    .knobs
+                    .first()
+                    .zip(layout.knobs.first())
+                    .filter(|(knob, _)| knob.control.horizontal());
                 let covered = frame.world.nodes[index + 1..]
                     .iter()
                     .zip(&frame.nodes[index + 1..])
                     .any(|(_, later)| {
                         later.card.intersects(&layout.meter)
+                            || fader.is_some_and(|(_, fader)| later.card.intersects(&fader.dial))
                             || layout
                                 .reduction
                                 .is_some_and(|rail| later.card.intersects(&rail))
@@ -806,15 +804,7 @@ fn paint_graph_meter_frame(
                 if covered {
                     continue;
                 }
-                let reading = {
-                    let state = shell.state.read(cx);
-                    state.node_meters.levels(id).map(|levels| {
-                        crate::ui::pages::graph::graph_canvas_view::NodeMeterReading {
-                            levels,
-                            clips: state.node_meters.clips(id),
-                        }
-                    })
-                };
+                let reading = read_card_meters(shell.state.read(cx), id);
                 // The curve borrows the subscription table, which the paint
                 // below cannot hold across its `cx`: copy it into the
                 // shell's scratch buffer (sized once, never reallocated at
@@ -858,6 +848,15 @@ fn paint_graph_meter_frame(
                                     window,
                                 },
                                 cx,
+                            );
+                        }
+                        if let Some((knob, fader)) = fader {
+                            crate::ui::pages::graph::graph_canvas_view::paint_fader_track(
+                                frame.window_rect(fader.dial),
+                                knob,
+                                layout.scale,
+                                reading.as_ref().and_then(|reading| reading.levels.as_ref()),
+                                window,
                             );
                         }
                         crate::ui::pages::graph::graph_canvas_view::paint_meter_bars(
@@ -912,12 +911,22 @@ pub(in crate::ui) fn node_levels(
     Rc::new(move |id, cx: &App| {
         let this = this.upgrade()?;
         let state = this.read(cx).state.read(cx);
-        state.node_meters.levels(id).map(|levels| {
-            crate::ui::pages::graph::graph_canvas_view::NodeMeterReading {
-                levels,
-                clips: state.node_meters.clips(id),
-            }
-        })
+        read_card_meters(state, id)
+    })
+}
+
+fn read_card_meters(
+    state: &crate::ui::state::UiState,
+    id: moiren_core::graph::NodeId,
+) -> Option<crate::ui::pages::graph::graph_canvas_view::NodeMeterReading> {
+    let levels = state.node_meters.levels(id);
+    let reduction_db = state.node_reductions.reading_db(id);
+    (levels.is_some() || reduction_db.is_some()).then(|| {
+        crate::ui::pages::graph::graph_canvas_view::NodeMeterReading {
+            levels,
+            clips: state.node_meters.clips(id),
+            reduction_db,
+        }
     })
 }
 

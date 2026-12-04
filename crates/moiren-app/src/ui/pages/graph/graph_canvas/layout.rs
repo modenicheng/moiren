@@ -56,6 +56,7 @@ pub struct ChipLayout {
     pub icon: Bounds<f32>,
     pub label: TextLayout,
     pub chevron: Bounds<f32>,
+    pub opens_details: bool,
 }
 
 /// A recorder card's session strip: the status line (dot, phase word, and
@@ -270,6 +271,7 @@ impl NodeLayout {
                 size: size(body_width, theme::card::CHIP_H),
             };
             ChipLayout {
+                opens_details: node.opens_details,
                 icon: Bounds {
                     origin: point(
                         bounds.origin.x + 5.,
@@ -451,6 +453,7 @@ impl NodeLayout {
                 })
                 .collect(),
             chip: self.chip.as_ref().map(|chip| ChipLayout {
+                opens_details: chip.opens_details,
                 bounds: camera.project_rect(chip.bounds),
                 icon: camera.project_rect(chip.icon),
                 label: chip.label.project(camera),
@@ -548,6 +551,7 @@ impl NodeLayout {
                 })
                 .collect(),
             chip: self.chip.as_ref().map(|chip| ChipLayout {
+                opens_details: chip.opens_details,
                 bounds: {
                     let mut bounds = chip.bounds;
                     shift(&mut bounds);

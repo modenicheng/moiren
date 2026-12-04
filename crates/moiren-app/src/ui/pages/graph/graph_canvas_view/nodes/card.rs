@@ -243,6 +243,7 @@ pub(in crate::ui) fn paint_node(
                     knob_layout,
                     knob,
                     layout.scale,
+                    live.meters.and_then(|meter| meter.levels.as_ref()),
                     Paint {
                         shapes: &mut *shapes,
                         window: &mut *window,
@@ -258,8 +259,7 @@ pub(in crate::ui) fn paint_node(
                 chip_layout,
                 chip,
                 tint,
-                layout.scale,
-                node.opens_details,
+                layout,
                 Paint {
                     shapes: &mut *shapes,
                     window: &mut *window,
@@ -390,6 +390,7 @@ pub(in crate::ui) fn paint_node(
             PortPaint {
                 anchor,
                 output: true,
+                hint_right: true,
                 hint: Some(hint),
                 hint_text: format!("{}ch", port.map_or(node.channels, |port| port.channels)),
                 occupied: port.is_some_and(|port| {

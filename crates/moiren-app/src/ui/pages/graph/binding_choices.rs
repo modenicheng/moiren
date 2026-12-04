@@ -146,6 +146,11 @@ pub(crate) fn effective_source_class(
             }
         }
         Some(InputSelection::Tone { .. }) => SourceClass::Tone,
+        None if bound_export(snapshot, entry.id)
+            .is_some_and(|export| export.direction == ExportDirection::Playback) =>
+        {
+            SourceClass::Virtual
+        }
         None => SourceClass::Physical,
     }
 }
@@ -464,7 +469,7 @@ pub(super) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<B
 
 /// The enabled export bound to the node, if any: an export claims a node's
 /// binding away from the picker's own selections.
-fn bound_export(snapshot: &AppSnapshot, id: NodeId) -> Option<&ExportIntent> {
+pub(super) fn bound_export(snapshot: &AppSnapshot, id: NodeId) -> Option<&ExportIntent> {
     snapshot
         .graph
         .exports

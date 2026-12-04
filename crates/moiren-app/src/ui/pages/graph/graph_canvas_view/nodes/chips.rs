@@ -13,12 +13,12 @@ pub(super) fn paint_binding_chip(
     layout: &ChipLayout,
     chip: &BindingChip,
     tint: gpui_kit::Hsla,
-    scale: f32,
-    opens_details: bool,
+    card: &crate::ui::pages::graph::graph_canvas::NodeLayout,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
+    let scale = card.scale;
     let bounds = frame.window_rect(layout.bounds);
     window.paint_quad(PaintQuad {
         bounds,
@@ -66,7 +66,7 @@ pub(super) fn paint_binding_chip(
     );
     let _ = window.paint_svg(
         frame.window_rect(layout.chevron),
-        if opens_details {
+        if layout.opens_details {
             "icons/chevron-right.svg"
         } else {
             "icons/chevron-down.svg"

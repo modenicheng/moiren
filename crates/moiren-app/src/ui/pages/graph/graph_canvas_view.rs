@@ -21,7 +21,7 @@ mod nodes;
 
 pub(in crate::ui) use nodes::{CanvasShapesHandle, Paint};
 pub(in crate::ui) use nodes::{
-    paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
+    paint_fader_track, paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
     paint_recording_duration, paint_spectrum_body,
 };
 /// The file-row and transport-look decisions, re-exported for the canvas
@@ -42,8 +42,9 @@ pub(in crate::ui) type ZoomFn = dyn Fn((f32, Point<Pixels>), &mut Window, &mut A
 /// the graph.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::ui) struct NodeMeterReading {
-    pub levels: [DisplayLevel; 2],
+    pub levels: Option<[DisplayLevel; 2]>,
     pub clips: [bool; 2],
+    pub reduction_db: Option<f32>,
 }
 
 pub(in crate::ui) type NodeLevelsFn =
@@ -90,6 +91,13 @@ struct LiveReaders<'a> {
 /// rebuilds, exactly like the canvas painted them.
 pub(in crate::ui) type PreparedFrame = SharedFrame<CanvasFrame>;
 
+pub(super) struct KnobPress {
+    pub node: String,
+    pub control: KnobControl,
+    pub axis: f32,
+    pub fader: Option<(f32, f32)>,
+}
+
 pub struct CanvasCallbacks {
     pub focus: FocusHandle,
     /// The connection drag in flight: the port it pulls from, the cursor in
@@ -106,7 +114,7 @@ pub struct CanvasCallbacks {
     pub on_port_up: Rc<WindowAppCallback<Option<ConnectionCandidate>>>,
     /// A knob dial press: canvas node id, control, window y. Starts a
     /// value drag (or a double-click reset).
-    pub on_knob_down: Rc<WindowAppCallback<(String, KnobControl, f32, Option<(f32, f32)>)>>,
+    pub(super) on_knob_down: Rc<WindowAppCallback<KnobPress>>,
     /// Wheel notches over a knob dial: positive = up = increase.
     pub on_matrix_cell: Rc<WindowAppCallback<(String, usize, usize)>>,
     pub on_knob_wheel: Rc<WindowAppCallback<(String, KnobControl, f32)>>,
@@ -760,7 +768,12 @@ pub fn graph_canvas_view(
                                     event.position.y
                                 };
                                 on_knob_down(
-                                    (node.to_string(), control, f32::from(axis), fader),
+                                    KnobPress {
+                                        node: node.to_string(),
+                                        control,
+                                        axis: f32::from(axis),
+                                        fader,
+                                    },
                                     window,
                                     cx,
                                 );

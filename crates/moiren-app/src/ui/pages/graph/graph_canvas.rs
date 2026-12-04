@@ -528,7 +528,17 @@ impl CanvasWorld {
             // IO binding chips: sources and sinks name what they are wired
             // to; tone sources show their frequency knob instead.
             let catalog = &snapshot.catalog;
+            let bound_export = super::binding_choices::bound_export(snapshot, id);
             match logical.kind() {
+                NodeKind::Source | NodeKind::Sink if bound_export.is_some() => {
+                    if let Some(export) = bound_export {
+                        card.binding = Some(BindingChip {
+                            label: export.name.clone(),
+                            icon: super::node_catalog::VIRTUAL_DEVICE_ICON,
+                            unbound: false,
+                        });
+                    }
+                }
                 NodeKind::Source => match &state.source {
                     Some(crate::service::InputSelection::Physical { endpoint_id }) => {
                         card.binding = Some(BindingChip {

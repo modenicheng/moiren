@@ -173,7 +173,7 @@ fn graph_port_drag_connects_real_topology_in_both_directions(cx: &mut gpui_kit::
             )
         });
         let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-        let output = position(frame.nodes[source_index].output.unwrap());
+        let output = position(frame.nodes[source_index].outputs[0]);
         let input = position(frame.nodes[destination_index].inputs[input_index]);
         let (start, end) = if reverse {
             (input, output)
@@ -250,7 +250,7 @@ fn graph_port_drag_onto_occupied_input_displaces_the_old_edge(cx: &mut gpui_kit:
         )
     });
     let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-    let from = position(frame.nodes[source_index].output.unwrap());
+    let from = position(frame.nodes[source_index].outputs[0]);
     let to = position(frame.nodes[pan_index].inputs[0]);
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
@@ -297,7 +297,7 @@ fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext
         let pan = &graph.nodes()[2];
         (source.outputs()[0].id(), pan.inputs()[0].id())
     });
-    let source_anchor = frame.nodes[0].output.unwrap();
+    let source_anchor = frame.nodes[0].outputs[0];
     let pan_card = frame.nodes[2].card;
     let from = frame.bounds.origin + point(px(source_anchor.0), px(source_anchor.1));
     let body = frame.bounds.origin
@@ -342,7 +342,7 @@ fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestA
     // Pan's output into gain's body closes pan -> gain -> pan; the hover
     // verdict is Cycles and the release must not dispatch anything.
     let frame = canvas_frame(&view, cx);
-    let pan_anchor = frame.nodes[2].output.unwrap();
+    let pan_anchor = frame.nodes[2].outputs[0];
     let gain_card = frame.nodes[1].card;
     let from = frame.bounds.origin + point(px(pan_anchor.0), px(pan_anchor.1));
     let body = frame.bounds.origin
@@ -556,8 +556,8 @@ fn graph_port_drag_cancel_and_invalid_targets_preserve_topology(cx: &mut gpui_ki
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     let frame = canvas_frame(&view, cx);
     let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-    let output = position(frame.nodes[0].output.unwrap());
-    let other_output = position(frame.nodes[1].output.unwrap());
+    let output = position(frame.nodes[0].outputs[0]);
+    let other_output = position(frame.nodes[1].outputs[0]);
     let background = frame.bounds.origin + point(px(80.), px(20.));
     for target in [
         other_output,
@@ -2223,12 +2223,13 @@ fn graph_fractional_zoom_drag_hand_pan_and_fit_share_rendered_geometry(
     let id = frame.world.nodes[0].node_id.expect("projected node id");
     let start = node_position(&frame, 0);
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
-    let finish = start + point(px(89.), px(-44.5));
+    // Keep this free-drag check away from the other cards' resized edges.
+    let finish = start + point(px(89.), px(-108. * frame.camera.zoom));
     cx.simulate_mouse_move(finish, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(finish, MouseButton::Left, Modifiers::default());
     let dragged = canvas_frame(&view, cx);
     assert_close(dragged.world.nodes[0].x, frame.world.nodes[0].x + 100.);
-    assert_close(dragged.world.nodes[0].y, frame.world.nodes[0].y - 50.);
+    assert_close(dragged.world.nodes[0].y, frame.world.nodes[0].y - 108.);
     assert_close(
         dragged.wires[0].points[0].0,
         frame.wires[0].points[0].0 + 89.,
@@ -3434,10 +3435,7 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
     // source's output connects source -> gain.
     let frame = canvas_frame(&view, cx);
     let gain_input = position(&frame, frame.nodes[index_of(&frame, gain.0)].inputs[0]);
-    let source_output = position(
-        &frame,
-        frame.nodes[index_of(&frame, source.0)].output.unwrap(),
-    );
+    let source_output = position(&frame, frame.nodes[index_of(&frame, source.0)].outputs[0]);
     cx.simulate_mouse_down(gain_input, MouseButton::Left, Modifiers::default());
     view.update(cx, |shell, _| {
         let drag = shell

@@ -72,6 +72,90 @@ fn builtin_settings_default_by_kind_and_invalid_edits_are_atomic() {
 }
 
 #[test]
+fn card_edits_preserve_other_parameters_and_routes() {
+    use moiren_engine::processor::{ChannelMapperSettings, DelaySettings};
+
+    let mut service = ServiceGraph::default();
+    for kind in [NodeKind::Delay, NodeKind::ChannelMapper] {
+        service
+            .edit(GraphEdit::AddNode { kind, channels: 2 })
+            .unwrap();
+    }
+    let snapshot = service.snapshot();
+    let id = |kind| {
+        snapshot
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap()
+            .id()
+    };
+    let delay = id(NodeKind::Delay);
+    for (parameter, value) in [
+        (BuiltinParameter::DelayTime, 680.),
+        (BuiltinParameter::DelayMix, 0.24),
+    ] {
+        let structural = service
+            .edit(GraphEdit::SetBuiltinParameter {
+                node: delay,
+                parameter,
+                value,
+            })
+            .unwrap();
+        assert!(!structural);
+    }
+    assert_eq!(
+        service.snapshot().node(delay).unwrap().builtin.delay(),
+        Some(&DelaySettings {
+            delay_ms: 680.,
+            mix: 0.24,
+            ..DelaySettings::default()
+        })
+    );
+
+    let mapper = id(NodeKind::ChannelMapper);
+    service
+        .edit(GraphEdit::SetBuiltin {
+            node: mapper,
+            state: BuiltinState::ChannelMapper(ChannelMapperSettings {
+                mapping: vec![],
+                matrix: vec![vec![0.3, 0.], vec![0., -0.75]],
+            }),
+        })
+        .unwrap();
+    assert!(
+        service
+            .edit(GraphEdit::ToggleChannelRoute {
+                node: mapper,
+                output: 0,
+                input: 1
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        service
+            .snapshot()
+            .node(mapper)
+            .unwrap()
+            .builtin
+            .channel_mapper()
+            .unwrap()
+            .matrix,
+        vec![vec![0.3, 1.], vec![0., -0.75]]
+    );
+    assert!(
+        service
+            .edit(GraphEdit::ToggleChannelRoute {
+                node: mapper,
+                output: 0,
+                input: 2
+            })
+            .is_err()
+    );
+}
+
+#[test]
 fn compressor_edits_are_node_local_and_reject_invalid_domains_transactionally() {
     let mut service = ServiceGraph::default();
     for _ in 0..2 {

@@ -3,7 +3,7 @@ use super::*;
 use crate::service::test_backend as meter_backend;
 mod mixer_states;
 
-fn meter_service() -> anyhow::Result<ServiceRuntime> {
+fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
     use crate::service::{GraphEdit, InputSelection, ManagedDriver, ServiceGraph, SessionSpec};
     use moiren_core::graph::NodeKind;
     let backend = meter_backend::FakeBackend::default();
@@ -16,12 +16,19 @@ fn meter_service() -> anyhow::Result<ServiceRuntime> {
     }))?;
     let handle = service.handle();
     let mut graph = ServiceGraph::default();
-    for _ in 0..4 {
+    let processors = if graph_cards {
+        [
+            NodeKind::Compressor,
+            NodeKind::Limiter,
+            NodeKind::Gain,
+            NodeKind::Gain,
+        ]
+    } else {
+        [NodeKind::Gain; 4]
+    };
+    for kind in processors {
         graph
-            .edit(GraphEdit::AddNode {
-                kind: NodeKind::Gain,
-                channels: 2,
-            })
+            .edit(GraphEdit::AddNode { kind, channels: 2 })
             .map_err(anyhow::Error::msg)?;
     }
     let snapshot = graph.snapshot();
@@ -50,6 +57,36 @@ fn meter_service() -> anyhow::Result<ServiceRuntime> {
             destination,
         })
         .map_err(anyhow::Error::msg)?;
+    if graph_cards {
+        use crate::service::{BuiltinState, CompressorParameter};
+        use moiren_engine::processor::LimiterSettings;
+        let snapshot = graph.snapshot();
+        let dynamics = |kind| {
+            snapshot
+                .graph
+                .nodes()
+                .iter()
+                .find(|node| node.kind() == kind)
+                .unwrap()
+                .id()
+        };
+        graph
+            .edit(GraphEdit::SetCompressor {
+                node: dynamics(NodeKind::Compressor),
+                parameter: CompressorParameter::Threshold,
+                value: -18.,
+            })
+            .map_err(anyhow::Error::msg)?;
+        graph
+            .edit(GraphEdit::SetBuiltin {
+                node: dynamics(NodeKind::Limiter),
+                state: BuiltinState::Limiter(LimiterSettings {
+                    threshold_db: -24.,
+                    ..LimiterSettings::default()
+                }),
+            })
+            .map_err(anyhow::Error::msg)?;
+    }
     let snapshot = graph.snapshot();
     handle
         .try_request(AppRequest::ReplaceGraph {
@@ -480,6 +517,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
         .unwrap_or_else(|| "docs/designs/screenshots/application".into());
     std::fs::create_dir_all(&directory)?;
     let meter_capture = std::env::var_os("MOIREN_CAPTURE_METERS").is_some();
+    let live_cards = std::env::var_os("MOIREN_CAPTURE_GRAPH_LIVE").is_some();
     #[cfg(feature = "ui-profiler")]
     if meter_capture {
         profiler::set_trace_enabled(true);
@@ -487,8 +525,8 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
     // Capture presentation without starting hardware or changing its format,
     // and without the desk: the catalog is the fixture above.
     #[cfg(windows)]
-    let service = if meter_capture {
-        meter_service()?
+    let service = if meter_capture || live_cards {
+        meter_service(live_cards)?
     } else {
         ServiceRuntime::spawn_with_driver(
             crate::service::ManagedDriver::windows()
@@ -496,8 +534,8 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
         )?
     };
     #[cfg(not(windows))]
-    let service = if meter_capture {
-        meter_service()?
+    let service = if meter_capture || live_cards {
+        meter_service(live_cards)?
     } else {
         ServiceRuntime::spawn()?
     };
@@ -516,7 +554,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
             // Match production startup so persisted intent and service state
             // agree in captures without writing the user's preferences.
             state.update(cx, |s, _| {
-                if !meter_capture { s.restore_preferences(&preferences); }
+                if !meter_capture && !live_cards { s.restore_preferences(&preferences); }
                 s.dispatch(AppRequest::RefreshCatalog);
             });
             let displays = cx.displays();
@@ -571,7 +609,26 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     use moiren_core::graph::NodeKind;
 
                     #[cfg(windows)]
-                    await_catalog(&shell, &capture_failure, cx).await;
+                    if !live_cards { await_catalog(&shell, &capture_failure, cx).await; }
+                    if live_cards {
+                        let deadline = Instant::now() + WAIT_DEADLINE;
+                        loop {
+                            let running = shell.update(cx, |shell, cx| {
+                                shell.state.read(cx).snapshot.phase == crate::service::SessionPhase::Running
+                            });
+                            if running { break; }
+                            if Instant::now() >= deadline {
+                                capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                                eprintln!("Capture: the graph fixture did not start");
+                                cx.update(|cx| cx.quit());
+                                return;
+                            }
+                            cx.background_executor().timer(PROBE_INTERVAL).await;
+                        }
+                    }
+                    let zoom = std::env::var("MOIREN_CAPTURE_GRAPH_ZOOM").ok()
+                        .and_then(|value| value.parse::<f32>().ok())
+                        .filter(|zoom| zoom.is_finite() && (0.1..=2.).contains(zoom)).unwrap_or(1.);
                     for requested in cards.split(',') {
                         let kind = match requested {
                             "Source" => NodeKind::Source,
@@ -596,6 +653,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 break;
                             }
                         };
+                        if !live_cards {
                         shell.update(cx, |shell, cx| {
                             shell.state.update(cx, |state, _| {
                                 state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::AddNode {
@@ -605,6 +663,18 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             });
                         });
                         settle(window, &shell, None, &capture_failure, cx).await;
+                            if kind == NodeKind::Bus {
+                                shell.update(cx, |shell, cx| shell.state.update(cx, |state, _| {
+                                    if let Some(node) = state.snapshot.graph.graph.nodes().iter().rev().find(|node| node.kind() == kind) {
+                                        let node = node.id();
+                                        for _ in 0..3 {
+                                            state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::AddBusInput(node)));
+                                        }
+                                    }
+                                }));
+                                settle(window, &shell, None, &capture_failure, cx).await;
+                            }
+                        }
                         shell.update(cx, |shell, cx| {
                             shell.set_page(Page::Graph, cx);
                             shell.chrome.sidebar_open = false;
@@ -612,7 +682,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             shell.selection.node = None;
                             shell.selection.route = None;
                             shell.graph_view.camera = Camera {
-                                zoom: 1.,
+                                zoom,
                                 pan_x: 0.,
                                 pan_y: 0.,
                                 adjusted: true,
@@ -622,7 +692,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             for node in graph.nodes().iter().rev() {
                                 let focused = !found && node.kind() == kind;
                                 found |= focused;
-                                let position = if focused { (160., 132.) } else { (-1000., -1000.) };
+                                let position = if focused { (160. / zoom, 132. / zoom) } else { (-1000. / zoom, -1000. / zoom) };
                                 shell.graph_view.node_positions.insert(node.id(), position);
                             }
                             if !found {
@@ -631,7 +701,29 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             }
                             cx.notify();
                         });
-                        settle(window, &shell, None, &capture_failure, cx).await;
+                        if live_cards {
+                            let deadline = Instant::now() + WAIT_DEADLINE;
+                            loop {
+                                let confirmed = shell.update(cx, |shell, cx| {
+                                    let state = shell.state.read(cx);
+                                    state.snapshot.graph.graph.nodes().iter().filter(|node| node.kind() == kind).any(|node| {
+                                        if matches!(kind, NodeKind::Compressor | NodeKind::Limiter) {
+                                            state.node_reductions.reading_db(node.id()).is_some_and(|db| db > 0.)
+                                        } else { state.node_meters.levels(node.id()).is_some() }
+                                    })
+                                });
+                                if confirmed { break; }
+                                if Instant::now() >= deadline {
+                                    capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    eprintln!("Capture: no live observation for {requested}");
+                                    break;
+                                }
+                                cx.background_executor().timer(PROBE_INTERVAL).await;
+                            }
+                        } else {
+                            settle(window, &shell, None, &capture_failure, cx).await;
+                        }
+
                         capture(cx, directory.join(format!("card-{requested}.png")));
                     }
                     cx.update(|cx| cx.quit());

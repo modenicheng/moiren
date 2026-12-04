@@ -1,4 +1,6 @@
-use gpui_kit::{App, Bounds, FontWeight, point, px, size};
+use gpui_kit::{App, Bounds, FontWeight, Pixels, Window, point, px, size};
+
+use crate::ui::monitoring::DisplayLevel;
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CardKnob, KnobLayout};
 use crate::ui::theme;
@@ -19,55 +21,14 @@ pub(super) fn paint_knob(
     layout: &KnobLayout,
     knob: &CardKnob,
     scale: f32,
+    levels: Option<&[DisplayLevel; 2]>,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
     let dial = frame.window_rect(layout.dial);
     if knob.control.horizontal() {
-        let inset = px(5. * scale);
-        let left = dial.origin.x + inset;
-        let span = dial.size.width - 2. * inset;
-        let center_y = dial.origin.y + dial.size.height / 2.;
-        let at = |part: f32| left + span * part;
-        let unity = at(knob.origin);
-        let position = at(knob.position);
-        rounded(
-            Bounds {
-                origin: point(left, center_y - px(3. * scale)),
-                size: size(span, px(6. * scale)),
-            },
-            theme::WINDOW_BG,
-            scale,
-            window,
-        );
-        rounded(
-            Bounds {
-                origin: point(unity.min(position), center_y - px(2. * scale)),
-                size: size((unity - position).abs(), px(4. * scale)),
-            },
-            theme::TRACK_FILL,
-            scale,
-            window,
-        );
-        rounded(
-            Bounds {
-                origin: point(unity - px(scale / 2.), center_y - px(6. * scale)),
-                size: size(px(scale), px(12. * scale)),
-            },
-            theme::TEXT_FAINT,
-            scale,
-            window,
-        );
-        rounded(
-            Bounds {
-                origin: point(position - px(4. * scale), center_y - px(8. * scale)),
-                size: size(px(8. * scale), px(16. * scale)),
-            },
-            theme::card::THUMB,
-            2. * scale,
-            window,
-        );
+        paint_fader_track(dial, knob, scale, levels, window);
     } else {
         let center = (
             f32::from(dial.origin.x) + f32::from(dial.size.width) / 2.,
@@ -142,5 +103,71 @@ pub(super) fn paint_knob(
             window: &mut *window,
         },
         cx,
+    );
+}
+
+pub(in crate::ui) fn paint_fader_track(
+    dial: Bounds<Pixels>,
+    knob: &CardKnob,
+    scale: f32,
+    levels: Option<&[DisplayLevel; 2]>,
+    window: &mut Window,
+) {
+    let inset = px(5. * scale);
+    let left = dial.origin.x + inset;
+    let span = dial.size.width - 2. * inset;
+    let center_y = dial.origin.y + dial.size.height / 2.;
+    let at = |part: f32| left + span * part;
+    let unity = at(knob.origin);
+    let position = at(knob.position);
+    let track = Bounds {
+        origin: point(left, center_y - px(4. * scale)),
+        size: size(span, px(8. * scale)),
+    };
+    if let Some(levels) = levels {
+        let lane_h = px(3.5 * scale);
+        rounded(track, theme::WINDOW_BG, scale, window);
+        for (channel, level) in levels.iter().enumerate() {
+            crate::ui::widgets::meters::paint_meter_fill_horizontal(
+                Bounds {
+                    origin: track.origin + point(px(0.), px(channel as f32 * 4.5 * scale)),
+                    size: size(span, lane_h),
+                },
+                *level,
+                theme::WINDOW_BG,
+                window,
+            );
+        }
+    } else {
+        rounded(track, theme::WINDOW_BG, scale, window);
+        if (unity - position).abs() > px(scale) {
+            rounded(
+                Bounds {
+                    origin: point(unity.min(position), center_y - px(2. * scale)),
+                    size: size((unity - position).abs(), px(4. * scale)),
+                },
+                theme::TRACK_FILL,
+                scale,
+                window,
+            );
+        }
+    }
+    rounded(
+        Bounds {
+            origin: point(unity - px(scale / 2.), center_y - px(6. * scale)),
+            size: size(px(scale), px(12. * scale)),
+        },
+        theme::TEXT_FAINT,
+        scale,
+        window,
+    );
+    rounded(
+        Bounds {
+            origin: point(position - px(4. * scale), center_y - px(8. * scale)),
+            size: size(px(8. * scale), px(16. * scale)),
+        },
+        theme::card::THUMB,
+        2. * scale,
+        window,
     );
 }

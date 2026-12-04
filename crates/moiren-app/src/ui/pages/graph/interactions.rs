@@ -187,16 +187,21 @@ pub(super) fn background_move(
                     shell.sync_drag_demand();
                     return;
                 }
-                if let Some((id, control, start_y, start_value, fader)) =
-                    shell.graph_gestures.knob_drag
+                if let Some(super::KnobDrag {
+                    node: id,
+                    control,
+                    start_axis,
+                    start_value,
+                    fader,
+                }) = shell.graph_gestures.knob_drag
                 {
                     // Vertical drag on the dial; up increases. The value
                     // math is anchored to the press so mid-drag camera or
                     // concurrent edits cannot feedback-loop the knob.
                     let value = if let Some((left, width)) = fader {
-                        control.from_position(f64::from(((x - left) / width).clamp(0., 1.)))
+                        control.value_at(f64::from(((x - left) / width).clamp(0., 1.)))
                     } else {
-                        control.drag(start_value, (y - start_y) as f64)
+                        control.drag(start_value, f64::from(y - start_axis))
                     };
                     let edit = {
                         let state = shell.state.read(cx);
@@ -687,75 +692,85 @@ pub(super) fn port_up(
 pub(super) fn knob_down(
     this: &Entity<StudioShell>,
     world: &std::sync::Arc<CanvasWorld>,
-) -> Rc<
-    WindowAppCallback<(
-        String,
-        crate::ui::pages::graph::graph_canvas::KnobControl,
-        f32,
-        Option<(f32, f32)>,
-    )>,
-> {
+) -> Rc<WindowAppCallback<super::graph_canvas_view::KnobPress>> {
+    use super::graph_canvas_view::KnobPress;
     let this = this.clone();
     let nodes = world.clone();
-    Rc::new(move |(id, control, axis, fader), window, cx| {
-        this.update(cx, |shell, cx| {
-            if shell.begin_pointer_session(window) {
-                return;
-            }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
-                return;
-            };
-            let current = shell
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .node(node_id)
-                .map(|entry| control.current(entry));
-            let Some(current) = current else {
-                return;
-            };
-            // Double-click resets to the control's default, mirroring the
-            // element sliders' behavior.
-            if shell.element_double_clicked(StudioShell::element_key("knob", (node_id, control))) {
-                let edit = {
-                    let state = shell.state.read(cx);
-                    state
-                        .snapshot
-                        .graph
-                        .node(node_id)
-                        .and_then(|entry| control.edit(node_id, entry, control.spec().default))
-                };
-                if let Some(edit) = edit {
-                    shell
-                        .state
-                        .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+    Rc::new(
+        move |KnobPress {
+                  node: id,
+                  control,
+                  axis,
+                  fader,
+              },
+              window,
+              cx| {
+            this.update(cx, |shell, cx| {
+                if shell.begin_pointer_session(window) {
+                    return;
                 }
-            } else {
-                shell.graph_gestures.knob_drag = Some((node_id, control, axis, current, fader));
-                if let Some((left, width)) = fader {
-                    let fraction = ((axis - left) / width).clamp(0., 1.);
-                    if (fraction - control.position(current)).abs() * width > 5. {
-                        let value = control.from_position(f64::from(fraction));
-                        let edit = shell
+                let Some(node_id) = resolve_node(&nodes, &id) else {
+                    return;
+                };
+                let current = shell
+                    .state
+                    .read(cx)
+                    .snapshot
+                    .graph
+                    .node(node_id)
+                    .map(|entry| control.current(entry));
+                let Some(current) = current else {
+                    return;
+                };
+                // Double-click resets to the control's default, mirroring the
+                // element sliders' behavior.
+                if shell
+                    .element_double_clicked(StudioShell::element_key("knob", (node_id, control)))
+                {
+                    let edit =
+                        {
+                            let state = shell.state.read(cx);
+                            state.snapshot.graph.node(node_id).and_then(|entry| {
+                                control.edit(node_id, entry, control.spec().default)
+                            })
+                        };
+                    if let Some(edit) = edit {
+                        shell
                             .state
-                            .read(cx)
-                            .snapshot
-                            .graph
-                            .node(node_id)
-                            .and_then(|entry| control.edit(node_id, entry, value));
-                        if let Some(edit) = edit {
-                            shell
+                            .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+                    }
+                } else {
+                    shell.graph_gestures.knob_drag = Some(super::KnobDrag {
+                        node: node_id,
+                        control,
+                        start_axis: axis,
+                        start_value: current,
+                        fader,
+                    });
+                    if let Some((left, width)) = fader {
+                        let fraction = ((axis - left) / width).clamp(0., 1.);
+                        if (fraction - control.position(current)).abs() * width > 5. {
+                            let value = control.value_at(f64::from(fraction));
+                            let edit = shell
                                 .state
-                                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+                                .read(cx)
+                                .snapshot
+                                .graph
+                                .node(node_id)
+                                .and_then(|entry| control.edit(node_id, entry, value));
+                            if let Some(edit) = edit {
+                                shell.state.update(cx, |state, _| {
+                                    state.dispatch(AppRequest::EditGraph(edit))
+                                });
+                            }
                         }
                     }
+                    shell.sync_drag_demand();
                 }
-                shell.sync_drag_demand();
-            }
-            cx.notify();
-        })
-    })
+                cx.notify();
+            })
+        },
+    )
 }
 
 pub(super) fn chip(

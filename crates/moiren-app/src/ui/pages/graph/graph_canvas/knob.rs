@@ -336,10 +336,10 @@ impl KnobControl {
     /// A vertical drag: full sweep across [`DRAG_SWEEP_PX`] pixels, up
     /// increases, log-aware.
     pub fn drag(&self, start: f64, dy: f64) -> f64 {
-        self.from_position((self.position(start) as f64 - dy / DRAG_SWEEP_PX).clamp(0., 1.))
+        self.value_at((self.position(start) as f64 - dy / DRAG_SWEEP_PX).clamp(0., 1.))
     }
 
-    pub fn from_position(self, position: f64) -> f64 {
+    pub fn value_at(self, position: f64) -> f64 {
         let spec = self.spec();
         let value = if spec.log {
             (spec.min.max(1.).ln() + position * (spec.max.ln() - spec.min.max(1.).ln())).exp()
