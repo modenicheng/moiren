@@ -177,32 +177,14 @@ pub(in crate::ui) fn paint_fader_track(
         ),
         size(px(FADER_CAP_W * scale), px(FADER_CAP_H * scale)),
     );
-    window.paint_quad(PaintQuad {
-        bounds: cap,
-        corner_radii: (FADER_CAP_RADIUS * scale).into(),
-        background: theme::SURFACE.into(),
-        border_widths: scale.max(0.6).into(),
-        border_color: theme::TEXT_FAINT,
-        border_style: BorderStyle::default(),
-    });
-    // A smaller face leaves a dark rim; the light index marks the exact value.
-    let bevel = px(2. * scale);
-    rounded(
-        Bounds::new(
-            cap.origin + point(bevel, bevel),
-            cap.size - size(2. * bevel, 2. * bevel),
-        ),
-        theme::TRACK_FILL,
-        scale,
-        window,
-    );
-    let index_w = px((1.4 * scale).max(0.7));
+    rounded(cap, theme::TEXT, FADER_CAP_RADIUS * scale, window);
+    let index_w = px(scale.max(0.7));
     rounded(
         Bounds {
-            origin: point(position - index_w / 2., center_y - px(5. * scale)),
-            size: size(index_w, px(10. * scale)),
+            origin: point(position - index_w / 2., center_y - px(3. * scale)),
+            size: size(index_w, px(6. * scale)),
         },
-        theme::TEXT,
+        theme::GRIP,
         f32::from(index_w / 2.),
         window,
     );

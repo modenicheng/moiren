@@ -13,21 +13,21 @@ use moiren_core::graph::NodeId;
 /// Full vertical sweep of a knob drag, in window pixels.
 pub const DRAG_SWEEP_PX: f64 = 200.;
 
-/// Screen-space fader travel. The cap stays inside the hit area at both stops.
+/// Screen-space fader travel with extra grip area around the slim cap.
 #[derive(Clone, Copy)]
 pub struct FaderAxis {
     left: f32,
     span: f32,
-    half_cap: f32,
+    half_grip: f32,
 }
 
 impl FaderAxis {
     pub fn new(left: f32, width: f32, scale: f32) -> Self {
-        let half_cap = crate::ui::theme::card::FADER_CAP_W * scale / 2.;
+        let half_grip = crate::ui::theme::card::FADER_GRAB_W * scale / 2.;
         Self {
-            left: left + half_cap,
-            span: width - 2. * half_cap,
-            half_cap,
+            left: left + half_grip,
+            span: width - 2. * half_grip,
+            half_grip,
         }
     }
 
@@ -42,7 +42,7 @@ impl FaderAxis {
     /// Keep the press offset when grabbing the cap; a track press jumps.
     pub fn grab_offset(self, x: f32, fraction: f32) -> Option<f32> {
         let offset = x - self.center(fraction);
-        (offset.abs() <= self.half_cap).then_some(offset)
+        (offset.abs() <= self.half_grip).then_some(offset)
     }
 }
 
