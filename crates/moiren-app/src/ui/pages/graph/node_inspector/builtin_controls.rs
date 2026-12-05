@@ -1,8 +1,7 @@
 //! The builtin processor's controls section: one assembly function per
 //! [`crate::service::BuiltinState`] variant, dispatched by
 //! [`builtin_controls`]. The channel-mapper's matrix helpers travel with
-//! their section; the step rows themselves come from
-//! [`super::builtin_fields`].
+//! their section. Continuous controls use the common inspector dial bank.
 
 use rust_i18n::t;
 
@@ -12,15 +11,14 @@ use crate::ui::ButtonVariant;
 use moiren_core::graph::NodeKind;
 use moiren_engine::{
     meter::MeterSettings,
-    processor::{ChannelMapperSettings, DelaySettings, EqSettings, GateSettings, LimiterSettings},
+    processor::ChannelMapperSettings,
     rack::{RackProcessor, RackSettings, RackSlot},
     recorder::RecorderSettings,
     spectrum::SpectrumSettings,
 };
 
-use super::builtin_fields::{
-    BuiltinStep, builtin_field_step, builtin_step, delay_fields, gate_fields, limiter_fields,
-};
+use crate::service::BuiltinParameter::*;
+use crate::ui::pages::inspector_dials::{Dial, dial_bank};
 
 const MAX_MATRIX_EDITOR_CHANNELS: usize = 8;
 
@@ -38,17 +36,39 @@ pub(super) fn builtin_controls(
         .flex_col()
         .gap(px(theme::SPACE_2));
     match state {
-        crate::service::BuiltinState::Eq(settings) => {
-            view = eq_controls(view, id, *settings, cx);
+        crate::service::BuiltinState::Eq(_) => {
+            view = view
+                .child(inspector_caption(t!("Parametric EQ")))
+                .child(dial_bank(
+                    shell,
+                    &[EqFrequency, EqGain, EqQ].map(|p| Dial::Builtin(id, p)),
+                    cx,
+                ));
         }
-        crate::service::BuiltinState::Gate(settings) => {
-            view = gate_controls(view, id, *settings, cx);
+        crate::service::BuiltinState::Gate(_) => {
+            view = view.child(inspector_caption(t!("Gate"))).child(dial_bank(
+                shell,
+                &[GateThreshold, GateAttack, GateRelease, GateHold, GateRange]
+                    .map(|p| Dial::Builtin(id, p)),
+                cx,
+            ));
         }
-        crate::service::BuiltinState::Limiter(settings) => {
-            view = limiter_controls(view, id, *settings, cx);
+        crate::service::BuiltinState::Limiter(_) => {
+            view = view
+                .child(inspector_caption(t!("Limiter")))
+                .child(dial_bank(
+                    shell,
+                    &[LimiterThreshold, LimiterRelease, LimiterInputGain]
+                        .map(|p| Dial::Builtin(id, p)),
+                    cx,
+                ));
         }
-        crate::service::BuiltinState::Delay(settings) => {
-            view = delay_controls(view, id, *settings, cx);
+        crate::service::BuiltinState::Delay(_) => {
+            view = view.child(inspector_caption(t!("Delay"))).child(dial_bank(
+                shell,
+                &[DelayTime, DelayFeedback, DelayMix].map(|p| Dial::Builtin(id, p)),
+                cx,
+            ));
         }
         crate::service::BuiltinState::ChannelMapper(settings) => {
             view = channel_mapper_controls(view, id, node, settings, cx);
@@ -77,143 +97,6 @@ pub(super) fn builtin_controls(
     view.into_any_element()
 }
 
-fn eq_controls(
-    mut view: Stateful<Div>,
-    id: moiren_core::graph::NodeId,
-    settings: EqSettings,
-    cx: &Context<StudioShell>,
-) -> Stateful<Div> {
-    view = view
-        .child(heading(t!("Parametric EQ")))
-        .child(label(t!(
-            "One peaking band · apply to prepare the new kernel"
-        )))
-        .child(builtin_step(
-            BuiltinStep {
-                key: "eq-frequency".into(),
-                label_text: "Frequency",
-                value: settings.frequency_hz,
-                suffix: "Hz",
-                min: 20.,
-                max: 20_000.,
-                step: 100.,
-                node: id,
-                build: move |value| {
-                    crate::service::BuiltinState::Eq(EqSettings {
-                        frequency_hz: value,
-                        ..settings
-                    })
-                },
-            },
-            cx,
-        ))
-        .child(builtin_step(
-            BuiltinStep {
-                key: "eq-gain".into(),
-                label_text: "Gain",
-                value: settings.gain_db,
-                suffix: "dB",
-                min: -24.,
-                max: 24.,
-                step: 1.,
-                node: id,
-                build: move |value| {
-                    crate::service::BuiltinState::Eq(EqSettings {
-                        gain_db: value,
-                        ..settings
-                    })
-                },
-            },
-            cx,
-        ))
-        .child(builtin_step(
-            BuiltinStep {
-                key: "eq-q".into(),
-                label_text: "Q",
-                value: settings.q,
-                suffix: "",
-                min: 0.1,
-                max: 20.,
-                step: 0.1,
-                node: id,
-                build: move |value| {
-                    crate::service::BuiltinState::Eq(EqSettings {
-                        q: value,
-                        ..settings
-                    })
-                },
-            },
-            cx,
-        ));
-    view
-}
-
-fn gate_controls(
-    mut view: Stateful<Div>,
-    id: moiren_core::graph::NodeId,
-    settings: GateSettings,
-    cx: &Context<StudioShell>,
-) -> Stateful<Div> {
-    view = view
-        .child(heading(t!("Gate")))
-        .child(label(t!("Linked downward expander")));
-    for field in gate_fields(settings) {
-        view = view.child(builtin_field_step(
-            "gate",
-            settings,
-            field,
-            crate::service::BuiltinState::Gate,
-            id,
-            cx,
-        ));
-    }
-    view
-}
-
-fn limiter_controls(
-    mut view: Stateful<Div>,
-    id: moiren_core::graph::NodeId,
-    settings: LimiterSettings,
-    cx: &Context<StudioShell>,
-) -> Stateful<Div> {
-    view = view
-        .child(heading(t!("Limiter")))
-        .child(label(t!("Zero-latency peak limiter")));
-    for field in limiter_fields(settings) {
-        view = view.child(builtin_field_step(
-            "limiter",
-            settings,
-            field,
-            crate::service::BuiltinState::Limiter,
-            id,
-            cx,
-        ));
-    }
-    view
-}
-
-fn delay_controls(
-    mut view: Stateful<Div>,
-    id: moiren_core::graph::NodeId,
-    settings: DelaySettings,
-    cx: &Context<StudioShell>,
-) -> Stateful<Div> {
-    view = view
-        .child(heading(t!("Delay")))
-        .child(label(t!("Bounded feedback delay")));
-    for field in delay_fields(settings) {
-        view = view.child(builtin_field_step(
-            "delay",
-            settings,
-            field,
-            crate::service::BuiltinState::Delay,
-            id,
-            cx,
-        ));
-    }
-    view
-}
-
 fn channel_mapper_controls(
     mut view: Stateful<Div>,
     id: moiren_core::graph::NodeId,
@@ -229,7 +112,7 @@ fn channel_mapper_controls(
         t!("Explicit channel map")
     };
     view = view
-        .child(heading(t!("Channel mapper")))
+        .child(inspector_caption(t!("Channel mapper")))
         .child(detail(&t!("Mode"), mapping))
         .child(label(t!("Static routing is prepared before audio starts.")));
     let input_channels = node.inputs().first().map_or(0, |port| port.channels());
@@ -276,7 +159,7 @@ fn channel_mapper_controls(
             );
         } else {
             view = view
-                .child(heading(t!("Weight matrix")))
+                .child(inspector_caption(t!("Weight matrix")))
                 .child(detail(
                     &t!("Layout"),
                     t!(
@@ -584,7 +467,7 @@ fn recorder_controls(
     let phase = session.map(|entry| entry.phase);
     let sample_rate = snapshot.audio_settings.processing.sample_rate as usize;
     let this = cx.entity();
-    view = view.child(heading(t!("Recorder")));
+    view = view.child(inspector_caption(t!("Recorder")));
     // Session header: the card strip's status line, mirrored. The dot's
     // color is the phase's one-word summary; the clock is the live datum,
     // same size and mono family as the card strip's clock.
@@ -875,7 +758,7 @@ fn meter_controls(
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
     view = view
-        .child(heading(t!("Level meter")))
+        .child(inspector_caption(t!("Level meter")))
         .child(detail(
             &t!("Window"),
             t!("%{frames} frames", frames = settings.window_frames).to_string(),
@@ -901,7 +784,7 @@ fn spectrum_controls(
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
     view = view
-        .child(heading(t!("Spectrum analyzer")))
+        .child(inspector_caption(t!("Spectrum analyzer")))
         .child(detail(&t!("FFT"), settings.fft_size.to_string()))
         .child(detail(&t!("Hop"), settings.hop_frames.to_string()))
         .child(
@@ -954,7 +837,7 @@ fn rack_controls(
     let output_widths: Vec<_> = node.outputs().iter().map(|port| port.channels()).collect();
     let can_clear = cleared.valid_layout(&input_widths, &output_widths);
     view = view
-        .child(heading(t!("Processor rack")))
+        .child(inspector_caption(t!("Processor rack")))
         .child(detail(&t!("Stages"), settings.slots.len().to_string()))
         .child(button("rack-add-gain", t!("Add gain stage")).on_click(edit(
             cx.entity(),

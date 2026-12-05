@@ -6,7 +6,6 @@
 
 use super::hot::{HotLayerView, HotSurface, MeterTracks};
 use super::*;
-use crate::ui::monitoring::DisplayLevel;
 use crate::ui::shared_frame::SharedFrame;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::widgets::overlay_scrollbar::overlay_scrollbar;
@@ -43,6 +42,7 @@ pub(crate) struct InspectorKey {
     /// rebuilding at the meter frame rate.
     observation: Option<graph::ObservationSnapshot>,
     node_name_editing: Option<moiren_core::graph::NodeId>,
+    editing_dial: Option<crate::ui::pages::inspector_dials::Dial>,
     editing_value: Option<moiren_core::graph::NodeId>,
     editing_balance: Option<moiren_core::graph::NodeId>,
     editing_node_gain: Option<moiren_core::graph::NodeId>,
@@ -78,6 +78,7 @@ impl CachedPanel for InspectorPanel {
             pending_request: state.pending_request,
             observation: shell.inspector.observation.clone(),
             node_name_editing: shell.inspector.node_name_editing,
+            editing_dial: shell.inspector.dials.editing,
             editing_value: shell.mixer.presentation.editing_value,
             editing_balance: shell.mixer.presentation.editing_balance,
             editing_node_gain: shell.mixer.presentation.editing_node_gain,
@@ -114,16 +115,8 @@ impl CachedPanel for InspectorPanel {
         owner: &Entity<Self::Owner>,
         cx: &mut Context<PanelHost<Self>>,
     ) -> Vec<Subscription> {
-        // Model entities nested in the panel whose notifications cannot
-        // invalidate this cached ancestor themselves: every text-input family
-        // the shell can render here (inline rename, the mixer's click-to-type
-        // editors, the compressor fields, the export drafts) rides the shell's
-        // single walk, and the inspector's own hslider slots — the channel
-        // strip's fader row and the compressor parameter sliders — are
-        // SliderStates only this panel renders, so they join the pool here.
-        // Missing any family leaves that editor blind-typing inside the
-        // cached subtree: its keystrokes update the model but no rebuild
-        // carries them to the screen.
+        // Readout and rotary state are owned outside the cached panel. Their
+        // local edits still need to repaint before the service echoes them.
         let (inputs, sliders) = owner.read_with(cx, |shell, _| {
             let mut sliders = Vec::new();
             sliders.extend(
@@ -137,8 +130,8 @@ impl CachedPanel for InspectorPanel {
             sliders.extend(
                 shell
                     .inspector
-                    .compressor
-                    .sliders
+                    .dials
+                    .slots
                     .values()
                     .map(|slot| slot.state.clone()),
             );
@@ -267,7 +260,7 @@ impl CachedPanel for LibraryRailPanel {
     }
 }
 
-/// The sidebar inspector's hot surface: live horizontal meter bars over the
+/// The sidebar inspector's hot surface: live vertical meter bars over the
 /// inspector panel, painting from the tracks the inspector's canvases
 /// register and the shared observations.
 pub(crate) struct InspectorMeters {
@@ -332,62 +325,26 @@ impl HotSurface for InspectorMeters {
         };
         shell.update(cx, |shell, cx| {
             for (id, bounds, mask) in frame.iter() {
-                let (channels, levels, clips) = {
-                    let state = shell.state.read(cx);
-                    (
-                        state
-                            .snapshot
-                            .graph
-                            .graph
-                            .get_node(id)
-                            .map(|node| node.channels())
-                            .unwrap_or(1),
-                        state.node_meters.levels(id),
-                        state.node_meters.clips(id),
-                    )
-                };
+                let state = shell.state.read(cx);
+                let channels = state
+                    .snapshot
+                    .graph
+                    .graph
+                    .get_node(id)
+                    .map_or(1, |node| node.channels());
+                let meters = &state.node_meters;
                 window.with_content_mask(Some(mask), |window| {
-                    paint_inspector_meter(bounds, channels, levels, clips, window);
+                    crate::ui::widgets::meters::paint_channel_tracks(
+                        bounds,
+                        meters.channel_levels(id),
+                        channels,
+                        meters.channel_clips(id),
+                        window,
+                    );
                 });
                 self.painted_tracks.set(self.painted_tracks.get() + 1);
             }
         });
-    }
-}
-
-/// Slim horizontal bars per channel and a shared clip dot below, the
-/// inspector's meter footprint; the shared segmentation math (design 17 D1)
-/// comes from the meter painters.
-fn paint_inspector_meter(
-    bounds: Bounds<Pixels>,
-    channels: usize,
-    levels: Option<[DisplayLevel; 2]>,
-    clips: [bool; 2],
-    window: &mut Window,
-) {
-    let count = channels.clamp(1, 2);
-    let (row_height, gap) = (px(4.), px(2.));
-    // The clip lamp reserves the last 6 px of the row (3 px gap + 3 px
-    // lamp), the same loud-end indicator every meter surface uses.
-    let bar_width = bounds.size.width - px(6.);
-    for channel in 0..count {
-        let top = bounds.top() + (row_height + gap) * channel as f32;
-        let track = Bounds::new(point(bounds.left(), top), size(bar_width, row_height));
-        match levels.as_ref().and_then(|levels| levels.get(channel)) {
-            Some(level) => crate::ui::widgets::meters::paint_meter_fill_horizontal(
-                track,
-                *level,
-                theme::BORDER,
-                window,
-            ),
-            None => window.paint_quad(fill(track, theme::BORDER)),
-        }
-        crate::ui::widgets::meters::paint_clip_lamp(
-            track,
-            Axis::Horizontal,
-            clips.get(channel).copied().unwrap_or(false),
-            window,
-        );
     }
 }
 
@@ -429,14 +386,14 @@ pub(super) fn inspector_host(
 /// collapsed form: it grows in from zero only while the detail sleeve is
 /// closed, so the two springs swap one for the other in the same motion.
 /// The inspector column's shell-owned state (design 20 §4): the rename
-/// editor's input entity and target, the compressor parameter controls,
+/// editor's input entity and target, the rotary parameter controls,
 /// the meter-track frame and its hot layer, the panel's scroll, and the
 /// cached InspectorPanel host.
 pub(crate) struct InspectorState {
     pub(crate) node_name: Entity<component::input::InputState>,
     /// Node whose label is being edited inline in the inspector.
     pub(crate) node_name_editing: Option<moiren_core::graph::NodeId>,
-    pub(crate) compressor: crate::ui::pages::graph::CompressorControls,
+    pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
     pub(crate) meters: InspectorMeterFrame,
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,
     pub(crate) scroll: ScrollHandle,
@@ -672,14 +629,13 @@ fn edge_handle(
 /// consistent host width across all of them.
 fn page_inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     match shell.presentation.page() {
-        Page::Graph => {
+        Page::Graph | Page::Mixer => {
             if shell.selection.node.is_none() && shell.selection.route.is_some() {
                 matrix::inspector(shell, cx)
             } else {
                 graph::inspector(shell, cx)
             }
         }
-        Page::Mixer => graph::inspector(shell, cx),
         Page::Matrix => matrix::inspector(shell, cx),
         Page::Devices => devices::inspector(shell, cx),
     }

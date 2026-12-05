@@ -8,10 +8,8 @@ use rust_i18n::t;
 
 use super::*;
 use crate::service::{GraphEdit, InputSelection};
-use crate::ui::editors::{EditableValueFamily, gain_db_text, start_value_edit};
 use crate::ui::pages::graph::{binding_choices, binding_menu};
-use crate::ui::presentation::{db_text, step_db};
-use crate::ui::widgets::fader::hslider;
+use crate::ui::pages::inspector_dials::{Dial, dial_bank, dial_control};
 
 pub(super) fn source_section(
     mut view: Stateful<Div>,
@@ -19,6 +17,7 @@ pub(super) fn source_section(
     entry: &crate::service::GraphNodeState,
     stored: Option<super::node_catalog::SourceClass>,
     id: moiren_core::graph::NodeId,
+    shell: &StudioShell,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
     let bound_export = snapshot
@@ -26,7 +25,7 @@ pub(super) fn source_section(
         .exports
         .iter()
         .find(|export| export.enabled && export.binding == Some(id));
-    view = view.child(heading(t!("Source"))).child(label(
+    view = view.child(inspector_caption(t!("Source"))).child(label(
         bound_export
             .map(|export| export.name.clone())
             .or_else(|| {
@@ -84,32 +83,8 @@ pub(super) fn source_section(
         view = view.child(binding_choice_button(cx.entity(), choice));
         // The bound tone's frequency editor rides directly under the
         // tone choice that selected it.
-        if is_tone && let Some(InputSelection::Tone { frequency_hz }) = entry.source {
-            view = view
-                .child(detail(&t!("Frequency"), format!("{frequency_hz:.1} Hz")))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(theme::SPACE_1))
-                        .child(button("tone-down", t!("−10 Hz")).on_click(edit(
-                            cx.entity(),
-                            GraphEdit::BindSource {
-                                node: id,
-                                source: InputSelection::Tone {
-                                    frequency_hz: (frequency_hz - 10.).max(1.),
-                                },
-                            },
-                        )))
-                        .child(button("tone-up", t!("+10 Hz")).on_click(edit(
-                            cx.entity(),
-                            GraphEdit::BindSource {
-                                node: id,
-                                source: InputSelection::Tone {
-                                    frequency_hz: (frequency_hz + 10.).min(23999.),
-                                },
-                            },
-                        ))),
-                );
+        if is_tone && matches!(entry.source, Some(InputSelection::Tone { .. })) {
+            view = view.child(dial_control(Dial::Tone(id), shell, cx));
         }
     }
     view
@@ -127,17 +102,18 @@ pub(super) fn sink_section(
         .exports
         .iter()
         .find(|export| export.enabled && export.binding == Some(id));
-    view = view.child(heading(t!("Output device"))).child(label(
-        bound_export
-            .map(|export| export.name.clone())
-            .or_else(|| {
-                entry
-                    .output_endpoint_id
-                    .as_ref()
-                    .map(|endpoint| crate::ui::presentation::output_name(snapshot, endpoint))
-            })
-            .unwrap_or_else(|| t!("Not bound · choose an output").into()),
-    ));
+    view =
+        view.child(inspector_caption(t!("Output device")))
+            .child(label(
+                bound_export
+                    .map(|export| export.name.clone())
+                    .or_else(|| {
+                        entry.output_endpoint_id.as_ref().map(|endpoint| {
+                            crate::ui::presentation::output_name(snapshot, endpoint)
+                        })
+                    })
+                    .unwrap_or_else(|| t!("Not bound · choose an output").into()),
+            ));
     for row in binding_choices::sink_rows(snapshot, entry) {
         view = match row {
             binding_choices::BindingRow::Choice(choice) => {
@@ -166,7 +142,7 @@ pub(super) fn plugin_section(
         .as_ref()
         .and_then(|assignment| snapshot.plugins.get(&assignment.id))
         .map(|plugin| plugin.descriptor.name.clone());
-    view = view.child(heading(t!("Plugin"))).child(label(
+    view = view.child(inspector_caption(t!("Plugin"))).child(label(
         assigned.unwrap_or_else(|| t!("Not assigned · choose a plugin").into()),
     ));
     for choice in binding_choices::plugin_choices(snapshot, entry) {
@@ -228,7 +204,7 @@ fn preset_picker(
         (None, false) => t!("Factory default").into_owned(),
     };
     view = view
-        .child(heading(t!("Preset")))
+        .child(inspector_caption(t!("Preset")))
         .child(detail(&t!("Preset"), current));
     let id = entry.id;
     let rebind = |assignment: PluginAssignment| {
@@ -289,160 +265,43 @@ fn preset_picker(
 }
 
 pub(super) fn gain_section(
-    mut view: Stateful<Div>,
+    view: Stateful<Div>,
     shell: &StudioShell,
-    entry: &crate::service::GraphNodeState,
     id: moiren_core::graph::NodeId,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
-    view = view
-        .child(heading(t!("Gain")))
-        .child(detail_editable(
-            &t!("Requested"),
-            SharedString::from(format!("inspector-node-gain-{id:?}")),
-            db_text(entry.gain),
-            shell.mixer.presentation.editing_node_gain == Some(id),
-            &shell.mixer.presentation.node_gain_inputs[&id],
-            start_value_edit(
-                cx.entity(),
-                EditableValueFamily::NodeGain,
-                id,
-                move |graph| {
-                    graph
-                        .node(id)
-                        .map(|node| gain_db_text(node.gain))
-                        .unwrap_or_default()
-                },
-            ),
-        ))
-        .child(
-            div()
-                .flex()
-                .gap(px(theme::SPACE_1))
-                .child(button("node-gain-down", t!("−1 dB")).on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetGain {
-                        node: id,
-                        gain: step_db(entry.gain, -1., 0., 16.),
-                    },
-                )))
-                .child(button("node-gain-up", t!("+1 dB")).on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetGain {
-                        node: id,
-                        // Silence cannot be multiplied into something
-                        // audible: the first up-step seeds a finite value.
-                        gain: if entry.gain == 0. {
-                            0.01
-                        } else {
-                            step_db(entry.gain, 1., 0., 16.)
-                        },
-                    },
-                )))
-                .child(
-                    button("node-unity", t!("Unity"))
-                        .on_click(edit(cx.entity(), GraphEdit::SetGain { node: id, gain: 1. })),
-                ),
-        )
-        .child(
-            button("node-silence", t!("Silence"))
-                .on_click(edit(cx.entity(), GraphEdit::SetGain { node: id, gain: 0. })),
-        );
-    view
+    view.child(dial_control(Dial::Gain(id), shell, cx))
 }
 
 pub(super) fn pan_section(
-    mut view: Stateful<Div>,
+    view: Stateful<Div>,
     shell: &StudioShell,
     entry: &crate::service::GraphNodeState,
     id: moiren_core::graph::NodeId,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
-    view = view
-        .child(heading(t!("Stereo controls")))
-        .child(detail_editable(
-            &t!("Balance"),
-            SharedString::from(format!("inspector-node-pan-{id:?}")),
-            format!("{:+.2}", entry.pan),
-            shell.mixer.presentation.editing_node_pan == Some(id),
-            &shell.mixer.presentation.node_pan_inputs[&id],
-            start_value_edit(
-                cx.entity(),
-                EditableValueFamily::NodePan,
-                id,
-                move |graph| {
-                    graph
-                        .node(id)
-                        .map(|node| format!("{:+.2}", node.pan))
-                        .unwrap_or_default()
-                },
-            ),
-        ))
-        .child(
-            div()
-                .flex()
-                .gap(px(theme::SPACE_1))
-                .child(button("node-left", t!("Left")).on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetPan {
-                        node: id,
-                        pan: (entry.pan - 0.1).max(-1.),
-                    },
-                )))
-                .child(
-                    button("node-center", t!("Center"))
-                        .on_click(edit(cx.entity(), GraphEdit::SetPan { node: id, pan: 0. })),
-                )
-                .child(button("node-right", t!("Right")).on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetPan {
-                        node: id,
-                        pan: (entry.pan + 0.1).min(1.),
-                    },
-                ))),
-        )
-        .child(stereo_controls(entry, cx));
-    view
+    view.child(inspector_caption(t!("Stereo controls")))
+        .child(dial_control(Dial::Pan(id), shell, cx))
+        .child(stereo_controls(entry, cx))
 }
 
 pub(super) fn compressor_section(
-    mut view: Stateful<Div>,
+    view: Stateful<Div>,
     shell: &StudioShell,
-    entry: &crate::service::GraphNodeState,
     id: moiren_core::graph::NodeId,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
-    view = view.child(heading(t!("Compressor"))).child(label(t!(
-        "Linked peak detector · Enter or leave a field to apply"
-    )));
-    for parameter in crate::service::CompressorParameter::ALL {
-        view = view.child(
-            div()
-                .id(format!("compressor-{:?}", parameter.id()))
-                .flex()
-                .flex_col()
-                .gap(px(theme::SPACE_1))
-                .child(detail(
-                    &t!(parameter.label()),
-                    parameter.display(entry.compressor.value(parameter)),
-                ))
-                .child(
-                    component::input::Input::new(
-                        &shell.inspector.compressor.inputs[&(id, parameter)],
-                    )
-                    .id(format!("compressor-input-{}", parameter.id().0))
-                    .bg(theme::controls::RAISED)
-                    .text_color(theme::TEXT)
-                    .border_color(theme::BORDER),
-                )
-                .child({
-                    let slot = &shell.inspector.compressor.sliders[&(id, parameter)];
-                    hslider(&slot.state, &slot.behavior, cx)
-                })
-                .gpui_test_observe(),
-        );
-    }
-    view
+    use crate::service::CompressorParameter::*;
+    view.child(inspector_caption(t!("Compressor")))
+        .child(dial_bank(
+            shell,
+            &[
+                Threshold, Ratio, Knee, Attack, Release, Hold, InputGain, MakeupGain, OutputGain,
+                Mix,
+            ]
+            .map(|p| Dial::Compressor(id, p)),
+            cx,
+        ))
 }
 
 /// One shared-list choice rendered as the inspector's pick button

@@ -458,33 +458,15 @@ _version: 2
 "Requested":
   en: Requested
   zh-CN: 请求值
-"Unity":
-  en: Unity
-  zh-CN: "0 dB"
-"Silence":
-  en: Silence
-  zh-CN: 静音
 "Stereo controls":
   en: Stereo controls
   zh-CN: 立体声控制
 "Balance":
   en: Balance
   zh-CN: 平衡
-"Left":
-  en: Left
-  zh-CN: 左
-"Center":
-  en: Center
-  zh-CN: 中
-"Right":
-  en: Right
-  zh-CN: 右
 "Compressor":
   en: Compressor
   zh-CN: 压缩器
-"Linked peak detector · Enter or leave a field to apply":
-  en: Linked peak detector · Enter or leave a field to apply
-  zh-CN: 联动峰值检测 · 输入或离开输入框即生效
 "Ports":
   en: Ports
   zh-CN: 端口
@@ -524,30 +506,18 @@ _version: 2
 "Parametric EQ":
   en: Parametric EQ
   zh-CN: 参量均衡器
-"One peaking band · apply to prepare the new kernel":
-  en: One peaking band · apply to prepare the new kernel
-  zh-CN: 单个峰值频段 · 应用后准备新内核
 "Q":
   en: Q
   zh-CN: Q
 "Gate":
   en: Gate
   zh-CN: 噪声门
-"Linked downward expander":
-  en: Linked downward expander
-  zh-CN: 联动向下扩展器
 "Limiter":
   en: Limiter
   zh-CN: 限制器
-"Zero-latency peak limiter":
-  en: Zero-latency peak limiter
-  zh-CN: 零延迟峰值限制器
 "Delay":
   en: Delay
   zh-CN: 延迟
-"Bounded feedback delay":
-  en: Bounded feedback delay
-  zh-CN: 有界反馈延迟
 "Identity routing":
   en: Identity routing
   zh-CN: 恒等路由
@@ -737,18 +707,6 @@ _version: 2
 "Mute route":
   en: Mute route
   zh-CN: 路由静音
-"−1 dB":
-  en: "−1 dB"
-  zh-CN: "−1 dB"
-"+1 dB":
-  en: "+1 dB"
-  zh-CN: "+1 dB"
-"−10 Hz":
-  en: "−10 Hz"
-  zh-CN: "−10 Hz"
-"+10 Hz":
-  en: "+10 Hz"
-  zh-CN: "+10 Hz"
 "Not connected":
   en: Not connected
   zh-CN: 未连接
@@ -1965,3 +1923,10 @@ _version: 2
 "Requested settings":
   en: "Requested settings"
   zh-CN: "请求的设置"
+
+"Drag or scroll to adjust · double-click to reset":
+  en: "Drag or scroll to adjust · double-click to reset"
+  zh-CN: "拖动或滚动调节，双击复位"
+"Send":
+  en: Send
+  zh-CN: 发送

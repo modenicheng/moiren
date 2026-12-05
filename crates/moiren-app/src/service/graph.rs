@@ -158,7 +158,7 @@ pub(crate) fn primary_node_of(
 
 /// Single-field graph controls apply against the current candidate, so queued
 /// gestures do not overwrite neighboring settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BuiltinParameter {
     DelayTime,
     DelayMix,
@@ -166,6 +166,14 @@ pub enum BuiltinParameter {
     EqGain,
     GateThreshold,
     LimiterThreshold,
+    DelayFeedback,
+    EqQ,
+    GateAttack,
+    GateRelease,
+    GateHold,
+    GateRange,
+    LimiterRelease,
+    LimiterInputGain,
 }
 
 impl BuiltinParameter {
@@ -178,6 +186,14 @@ impl BuiltinParameter {
             Self::EqGain => Eq::GAIN,
             Self::GateThreshold => Gate::THRESHOLD,
             Self::LimiterThreshold => Limiter::THRESHOLD,
+            Self::DelayFeedback => Delay::FEEDBACK,
+            Self::EqQ => Eq::Q,
+            Self::GateAttack => Gate::ATTACK,
+            Self::GateRelease => Gate::RELEASE,
+            Self::GateHold => Gate::HOLD,
+            Self::GateRange => Gate::RANGE,
+            Self::LimiterRelease => Limiter::RELEASE,
+            Self::LimiterInputGain => Limiter::INPUT_GAIN,
         }
     }
 }

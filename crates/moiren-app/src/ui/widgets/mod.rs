@@ -9,6 +9,7 @@ pub mod meters;
 pub mod navigation;
 pub mod occluding_page;
 pub mod overlay_scrollbar;
+pub(crate) mod rotary;
 pub mod scroll_step;
 
 #[cfg(all(test, feature = "gpui-test"))]

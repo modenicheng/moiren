@@ -2,6 +2,7 @@
 
 pub(crate) mod devices;
 pub(crate) mod graph;
+pub(crate) mod inspector_dials;
 pub(crate) mod matrix;
 pub(crate) mod mixer;
 pub(crate) mod settings;

@@ -757,7 +757,7 @@ fn graph_delete_disconnects_selected_wire_without_removing_nodes(
 fn compressor_inspector_edits_only_its_selected_node_and_hides_on_other_selection(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use crate::service::{CompressorParameter, GraphEdit};
+    use crate::service::GraphEdit;
     use moiren_core::graph::NodeKind;
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
@@ -792,10 +792,16 @@ fn compressor_inspector_edits_only_its_selected_node_and_hides_on_other_selectio
         cx.notify();
     });
     render(cx);
-    cx.update(|window, _| assert!(window.find("compressor-input-0").visible()));
+    cx.update(|window, cx| {
+        assert!(window.find("compressor-1").visible());
+        assert!(window.try_find("compressor-input-0").is_none());
+        window.click("compressor-1", cx);
+        window.render_frame(cx);
+    });
     cx.update(|window, cx| {
         view.update(cx, |shell, cx| {
-            let input = &shell.inspector.compressor.inputs[&(id, CompressorParameter::Threshold)];
+            assert!(shell.inspector.dials.editing.is_some());
+            let input = shell.inspector.dials.input.clone();
             input.update(cx, |state, cx| {
                 state.set_value("-30", window, cx);
                 cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
@@ -841,7 +847,7 @@ fn compressor_inspector_edits_only_its_selected_node_and_hides_on_other_selectio
         cx.notify();
     });
     render(cx);
-    cx.update(|window, _| assert!(window.try_find("compressor-input-0").is_none()));
+    cx.update(|window, _| assert!(window.try_find("compressor-1").is_none()));
     finish_service(runtime);
 }
 
@@ -1112,8 +1118,21 @@ fn builtin_library_creation_opens_real_inspector_controls_and_updates_candidate_
         })
     });
 
-    cx.update(|window, _| assert!(window.find("eq-frequency-up").visible()));
-    cx.update(|window, cx| window.click("eq-frequency-up", cx));
+    cx.update(|window, cx| {
+        assert!(window.find("eq-frequency-dial").visible());
+        window.click("eq-frequency", cx);
+        window.render_frame(cx);
+        view.update(cx, |shell, cx| {
+            assert!(shell.inspector.dials.editing.is_some());
+            shell.inspector.dials.input.update(cx, |input, cx| {
+                input.set_value("1100 Hz", window, cx);
+                cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        });
+    });
     wait_for_graph(&view, cx, |graph| {
         graph
             .node(id)
@@ -2524,8 +2543,13 @@ fn graph_curved_wire_click_after_fit_selects_real_edge_without_changing_topology
     // The freshly opened panel is still springing open; let it settle before
     // clicking controls inside it.
     settle_panels(cx);
-    cx.update(|window, cx| {
-        window.click("route-up", cx);
+    let dial = cx.update(|window, _| window.find("route-gain-dial").bounds().center());
+    cx.simulate_mouse_move(dial, None, Modifiers::default());
+    cx.simulate_event(ScrollWheelEvent {
+        position: dial,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
     });
     wait_for_graph(&view, cx, |graph| graph.graph.edges()[0].params().gain > 1.);
     view.update(cx, |shell, cx| {
@@ -4933,6 +4957,66 @@ fn plugin_picker_assignment_adapts_unwired_node_width(cx: &mut gpui_kit::TestApp
                 .is_some_and(|assignment| assignment.id == key)
                 && snapshot.graph.graph.get_node(id).unwrap().channels() == 6
         })
+    });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn inspector_balance_rotates_relative_to_its_start_and_resets_to_center(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime) = test_shell(cx);
+    let id = view.update(cx, |shell, cx| {
+        let id = shell.state.read(cx).snapshot.graph.nodes[1].id;
+        shell.selection.node = Some(id);
+        shell.open_inspector();
+        cx.notify();
+        id
+    });
+    settle_panels(cx);
+    let (dial, meter) = cx.update(|window, _| {
+        (
+            window
+                .find(format!("inspector-balance-{id:?}-dial"))
+                .bounds()
+                .center(),
+            window.find(format!("inspector-meter-{id:?}")).bounds(),
+        )
+    });
+    assert!(meter.size.height > meter.size.width);
+    let mods = Modifiers::default();
+    cx.simulate_mouse_down(dial, MouseButton::Left, mods);
+    cx.simulate_mouse_move(dial - point(px(0.), px(10.)), Some(MouseButton::Left), mods);
+    render(cx);
+    let end = dial - point(px(0.), px(45.));
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    wait_for_graph(&view, cx, |graph| {
+        (graph.node(id).unwrap().mixer.balance - 0.5).abs() < 1e-6
+    });
+    cx.simulate_click(dial, mods);
+    assert_eq!(
+        view.read_with(cx, |shell, cx| shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(id)
+            .unwrap()
+            .mixer
+            .balance),
+        0.5
+    );
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        position: dial,
+        modifiers: mods,
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(dial, MouseButton::Left, mods);
+    wait_for_graph(&view, cx, |graph| {
+        graph.node(id).unwrap().mixer.balance == 0.
     });
     finish_service(runtime);
 }
