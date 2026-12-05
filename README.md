@@ -4,7 +4,13 @@ A real-time audio graph for Windows.
 
 Moiren 是 Rust 2024 音频工作区。桌面界面使用 gpui-kit，Graph、Mixer 和 Matrix 读取同一份真实 `LogicalGraph`。正式 Windows 路径使用 `EngineHost` 管理图编译、兼容热更新、资源等待和控制侧回收。
 
-## 运行
+## 安装
+
+Windows 11 x64 用户可从 GitHub Releases 下载 `Moiren-<版本>-windows-x64-setup.exe`。安装到当前用户后，从开始菜单打开 Moiren。安装和卸载保留用户项目与偏好设置。PR 和 `main` 的构建可从对应 Actions 运行下载 `Moiren-Windows-x64`。
+
+应用安装包目前未签名，VAD 驱动需单独安装。下载校验、本地打包与发版流程见[安装与发行](docs/development/release.md)。
+
+## 从源码运行
 
 ```powershell
 cargo run --locked -p moiren-app

@@ -1,0 +1,161 @@
+name: Windows installer and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing draft tag to publish, or leave empty for an Actions download
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: release-please-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          target-branch: main
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+  release-source:
+    needs: release-please
+    if: >-
+      !cancelled() &&
+      (needs.release-please.outputs.tag != '' ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # Draft releases are visible only with push access.
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag || inputs.release_tag }}
+          RELEASE_SHA: ${{ needs.release-please.outputs.sha }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
+          [[ "$draft" == true ]]
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object | select(.type == "commit") | .sha')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$RELEASE_SHA" || "$sha" == "$RELEASE_SHA" ]]
+          status=$(gh api "repos/$GH_REPO/compare/$sha...main" --jq '.status')
+          [[ "$status" == ahead || "$status" == identical ]]
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  installer:
+    needs: release-source
+    if: >-
+      !cancelled() &&
+      (needs.release-source.result == 'success' ||
+      (needs.release-source.result == 'skipped' &&
+      (github.event_name != 'workflow_dispatch' || inputs.release_tag == '')))
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      filename: ${{ steps.build.outputs.filename }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.release-source.outputs.sha || github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@6fd3edff6979b79f87531400ad694fb7f2c84b1f
+        with:
+          key: windows-installer-crt-static
+      - name: Install Inno Setup
+        id: inno
+        shell: pwsh
+        run: |
+          $version = '6.5.4'
+          $setup = Join-Path $env:RUNNER_TEMP "innosetup-$version.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-$version.exe"
+          Invoke-WebRequest -Uri $url -OutFile $setup
+          if ((Get-FileHash -LiteralPath $setup).Hash -ne 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1') {
+            throw 'Inno Setup checksum mismatch.'
+          }
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/CURRENTUSER', "/DIR=`"$installDir`"")
+          $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Inno Setup exited with code $($process.ExitCode)." }
+          "iscc=$installDir\ISCC.exe" >> $env:GITHUB_OUTPUT
+      - name: Build installer and checksum
+        id: build
+        shell: pwsh
+        env:
+          ISCC: ${{ steps.inno.outputs.iscc }}
+          RELEASE_TAG: ${{ needs.release-source.outputs.tag }}
+        run: |
+          ./packaging/windows/build-installer.ps1 -Iscc $env:ISCC -ReleaseTag $env:RELEASE_TAG
+      - name: Verify install, reinstall, offline audio and uninstall
+        shell: pwsh
+        env:
+          FILENAME: ${{ steps.build.outputs.filename }}
+        run: ./packaging/windows/test-installer.ps1 -Installer "target/installer/$env:FILENAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Moiren-Windows-x64
+          path: |
+            target/installer/${{ steps.build.outputs.filename }}
+            target/installer/${{ steps.build.outputs.filename }}.sha256
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+          compression-level: 0
+
+  publish:
+    needs: [release-source, installer]
+    if: needs.release-source.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ needs.release-source.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Moiren-Windows-x64
+      - name: Upload assets and publish draft
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-source.outputs.tag }}
+          SHA: ${{ needs.release-source.outputs.sha }}
+          FILENAME: ${{ needs.installer.outputs.filename }}
+        run: |
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object | select(.type == "commit") | .sha')" == "$SHA" ]]
+          draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
+          if [[ "$draft" == false ]]; then
+            echo "Release $TAG was already published."
+            exit 0
+          fi
+          [[ "$draft" == true && "$FILENAME" == "Moiren-${TAG#v}-windows-x64-setup.exe" ]]
+          sha256sum --check "$FILENAME.sha256"
+          gh release upload "$TAG" "$FILENAME" "$FILENAME.sha256" --clobber
+          gh release edit "$TAG" --verify-tag --draft=false
