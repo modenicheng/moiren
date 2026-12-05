@@ -709,7 +709,7 @@ fn every_t_literal_key_exists_in_the_zh_cn_catalog() {
 ///
 /// When one of these keys gains a literal call site, remove it here — the
 /// guard fails on stale entries on purpose.
-const DYNAMIC_KEY_EXCEPTIONS: [&str; 133] = [
+const DYNAMIC_KEY_EXCEPTIONS: [&str; 126] = [
     // AudioConfigError Display strings looked up at paint from the enum payload
     // (UiFailure::InvalidAudioSettings); mirrored in tests/i18n_ledger.rs
     // ALLOWED_RUNTIME_KEYS.
@@ -730,7 +730,6 @@ const DYNAMIC_KEY_EXCEPTIONS: [&str; 133] = [
     "An audio device is absent or was removed",
     "An audio resource is temporarily unavailable",
     "Application audio",
-    "Attack",
     "Audio preparation was cancelled",
     "Balanced",
     "Bus dynamic input ports",
@@ -750,15 +749,11 @@ const DYNAMIC_KEY_EXCEPTIONS: [&str; 133] = [
     "Delete this channel and re-add one of the same type",
     "Device native",
     "Device output",
-    "Devices",
     "Dry / wet",
     "Each device or application source can feed one channel; unbind the other one first",
     "Faders cover −∞ to +24 dB; cycle the channel-mode button back to a valid setting",
-    "Feedback",
     "Graph",
-    "Hold",
     "INPUTS",
-    "Input gain",
     "Knee",
     "Linked peak dynamics",
     "Low",
@@ -792,8 +787,6 @@ const DYNAMIC_KEY_EXCEPTIONS: [&str; 133] = [
     "Prepared sine-wave source",
     "Project node states do not match the topology identity",
     "ROUTING",
-    "Range",
-    "Release",
     "Request ~10 ms device buffers (512 frames at 48 kHz).",
     "Request ~5 ms device buffers (256 frames at 48 kHz).",
     "SOURCES",

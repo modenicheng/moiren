@@ -690,6 +690,7 @@ fn inspector_hint(
         "device-inspector",
         &shell.inspector.scroll,
         panel("device-inspector", &shell.inspector.scroll)
+            .child(inspector_caption(t!("Devices")))
             .child(empty_state("device-inspector-empty", icon, None, sentence))
             .gpui_test_observe(),
     )

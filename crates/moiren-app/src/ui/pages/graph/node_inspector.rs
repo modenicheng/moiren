@@ -3,8 +3,7 @@
 //! channel strip, ports, and the delete action — and owns the runtime
 //! observation readout whose sampled snapshot (issue #118) keys the cached
 //! panel. The per-`NodeKind` sections live in [`sections`]; the builtin
-//! processor's controls and their table-driven field schema live in
-//! [`builtin_controls`] and [`builtin_fields`].
+//! processor's controls live in [`builtin_controls`].
 
 use rust_i18n::t;
 
@@ -13,13 +12,16 @@ use crate::service::GraphEdit;
 use crate::ui::editors::{
     EditableValueFamily, fader_readout_gain, gain_db_text, reset_clip_on_click, start_value_edit,
 };
+use crate::ui::pages::inspector_dials::{Dial, dial_control};
 use crate::ui::presentation::{db_text, dbfs_text};
-use crate::ui::widgets::fader::hslider;
+use crate::ui::widgets::{
+    fader::{fader, ruler},
+    meters::channel_meter_width,
+};
 use controls::*;
 use moiren_core::graph::NodeKind;
 
 mod builtin_controls;
-mod builtin_fields;
 mod sections;
 
 pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
@@ -31,10 +33,10 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         .nodes()
         .iter()
         .find(|node| shell.selection.node == Some(node.id()));
-    let mut view =
-        panel("graph-inspector", &shell.inspector.scroll).child(heading(t!("Inspector")));
+    let mut view = panel("graph-inspector", &shell.inspector.scroll);
     let Some(node) = selected else {
         let view = view
+            .child(inspector_caption(t!("Inspector")))
             .child(
                 div()
                     .id("inspector-empty")
@@ -138,99 +140,56 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .into_any_element()
     };
     view = view
-        .child(
-            div()
-                .pb(px(theme::SPACE_3))
-                .border_b_1()
-                .border_color(theme::BORDER)
-                .child(name_control)
-                .child(label(t!(node_catalog::kind_title(node.kind())))),
-        )
-        .child(detail(&t!("Channels"), node.channels().to_string()));
+        .child(inspector_identity(
+            t!(node_catalog::kind_title(node.kind())),
+            node_catalog::kind_tint(node.kind()),
+            name_control,
+        ))
+        .child(channel_strip(shell, entry, node.channels(), cx));
+    let mut properties = div()
+        .id("node-properties")
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_2))
+        .flex_none();
     // The headline visualization (design 18 B4) leads the kind-specific
     // sections: the EQ's draggable control point and the dynamics family's
     // transfer curve render here.
-    view = match node.kind() {
-        NodeKind::Eq => view.child(headline::eq_section(
+    properties = match node.kind() {
+        NodeKind::Eq => properties.child(headline::eq_section(
             id,
             entry,
             cx,
             headline::EQ_INSPECTOR_HEIGHT,
         )),
-        NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => view.child(
+        NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => properties.child(
             headline::dynamics_section(node.kind(), entry, headline::DYNAMICS_INSPECTOR_HEIGHT),
         ),
-        _ => view,
+        _ => properties,
     };
-    view = view
-        .child(heading(t!("Channel strip")))
-        .child(detail_editable(
-            &t!("Fader"),
-            SharedString::from(format!("inspector-fader-{id:?}")),
-            db_text(fader_readout_gain(
-                shell.mixer.presentation.inspector_faders.get(&id),
-                entry.mixer.gain,
-                cx,
-            )),
-            shell.mixer.presentation.editing_value == Some(id),
-            &shell.mixer.presentation.value_inputs[&id],
-            start_value_edit(cx.entity(), EditableValueFamily::Fader, id, move |graph| {
-                graph
-                    .node(id)
-                    .map(|node| gain_db_text(node.mixer.gain))
-                    .unwrap_or_default()
-            }),
-        ))
-        .child(hslider(
-            &shell.mixer.presentation.inspector_faders[&id].state,
-            &shell.mixer.presentation.inspector_faders[&id].behavior,
-            cx,
-        ))
-        // Live bars are the sidebar hot surface's job; this painting-free
-        // canvas only registers where this node's meter tracks sit.
-        .child(inspector_meter_track(
-            shell,
-            cx.entity(),
-            id,
-            node.channels(),
-        ))
-        .when(node.channels() == 2, |view| {
-            view.child(crate::ui::shell::mixer::strip_controls::balance(
-                shell,
-                entry,
-                node.channels(),
-                cx,
-            ))
-        })
-        .child(crate::ui::shell::mixer::node_controls(
-            shell,
-            entry,
-            node.channels(),
-            cx,
-        ));
     if node.kind() == NodeKind::Source {
         // The class filter's stored half: which template created this node
         // (or what a restored project remembered). The live binding can
         // still override it — see `effective_source_class`.
         let stored = shell.graph_view.source_classes.get(&id).copied();
-        view = sections::source_section(view, snapshot, entry, stored, id, cx);
+        properties = sections::source_section(properties, snapshot, entry, stored, id, shell, cx);
     }
     if node.kind() == NodeKind::Sink {
-        view = sections::sink_section(view, snapshot, entry, id, cx);
+        properties = sections::sink_section(properties, snapshot, entry, id, cx);
     }
     if node.kind() == NodeKind::Plugin {
-        view = sections::plugin_section(view, snapshot, entry, cx);
+        properties = sections::plugin_section(properties, snapshot, entry, cx);
     }
     if node.kind() == NodeKind::Gain {
-        view = sections::gain_section(view, shell, entry, id, cx);
+        properties = sections::gain_section(properties, shell, id, cx);
     }
     if node.kind() == NodeKind::Pan {
-        view = sections::pan_section(view, shell, entry, id, cx);
+        properties = sections::pan_section(properties, shell, entry, id, cx);
     }
     if node.kind() == NodeKind::Compressor {
-        view = sections::compressor_section(view, shell, entry, id, cx);
+        properties = sections::compressor_section(properties, shell, id, cx);
     }
-    view = view.child(builtin_controls::builtin_controls(
+    properties = properties.child(builtin_controls::builtin_controls(
         id,
         node,
         &entry.builtin,
@@ -238,27 +197,31 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         shell,
         cx,
     ));
+    if !matches!(node.kind(), NodeKind::Bus) {
+        view = view.child(inspector_group().child(properties));
+    }
     view = view.child(node_observation(shell, node, cx));
-    view = view.child(heading(t!("Ports")));
+    let mut ports = inspector_group().child(inspector_caption(t!("Ports")));
     for (index, port) in node.inputs().iter().enumerate() {
-        view = view.child(detail(
+        ports = ports.child(detail(
             &t!("Input %{index}", index = index + 1),
             t!("%{channels} ch", channels = port.channels()).into_owned(),
         ));
     }
     for (index, port) in node.outputs().iter().enumerate() {
-        view = view.child(detail(
+        ports = ports.child(detail(
             &t!("Output %{index}", index = index + 1),
             t!("%{channels} ch", channels = port.channels()).into_owned(),
         ));
     }
-    view.child(
-        button("remove-node", t!("Delete node"))
-            .variant(ButtonVariant::Danger)
-            .on_click(edit(cx.entity(), GraphEdit::RemoveNode(id))),
-    )
-    .gpui_test_observe()
-    .into_any_element()
+    view.child(ports)
+        .child(
+            button("remove-node", t!("Delete node"))
+                .variant(ButtonVariant::Danger)
+                .on_click(edit(cx.entity(), GraphEdit::RemoveNode(id))),
+        )
+        .gpui_test_observe()
+        .into_any_element()
 }
 
 /// The inspector's runtime-observation readout, sampled for the cache key
@@ -319,12 +282,12 @@ fn node_observation(
     } else {
         t!("Unavailable for this node").to_string()
     };
-    let mut view = div()
+    let mut view = inspector_group()
         .id("node-observation")
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_1_5))
-        .child(heading(t!("Runtime observation")))
+        .child(inspector_caption(t!("Runtime observation")))
         .child(
             div()
                 .id("node-observation-status")
@@ -360,7 +323,7 @@ fn node_observation(
         }
         view = view.child(readings);
     }
-    panel_host("graph-inspector", &shell.inspector.scroll, view).into_any_element()
+    view.into_any_element()
 }
 
 impl StudioShell {
@@ -433,6 +396,83 @@ impl StudioShell {
     }
 }
 
+fn channel_strip(
+    shell: &StudioShell,
+    entry: &crate::service::GraphNodeState,
+    channels: usize,
+    cx: &Context<StudioShell>,
+) -> Div {
+    let id = entry.id;
+    let slot = &shell.mixer.presentation.inspector_faders[&id];
+    let meter_and_fader = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_none()
+        .gap(px(theme::SPACE_1))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_1))
+                .h(px(140.))
+                .my(px(theme::SPACE_3))
+                .child(ruler())
+                .child(inspector_meter_track(shell, cx.entity(), id, channels))
+                .child(fader(&slot.state, &slot.behavior, cx)),
+        )
+        .child(inspector_caption(t!("Fader")))
+        .child(
+            editable_value(
+                format!("inspector-fader-{id:?}"),
+                db_text(fader_readout_gain(Some(slot), entry.mixer.gain, cx)),
+                shell.mixer.presentation.editing_value == Some(id),
+                &shell.mixer.presentation.value_inputs[&id],
+                start_value_edit(cx.entity(), EditableValueFamily::Fader, id, move |graph| {
+                    graph
+                        .node(id)
+                        .map(|node| gain_db_text(node.mixer.gain))
+                        .unwrap_or_default()
+                }),
+                px(theme::TEXT_CAPTION),
+                TextAlign::Center,
+            )
+            .w_full()
+            .font_family(theme::FONT_MONO)
+            .gpui_test_observe(),
+        );
+    inspector_group()
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(inspector_caption(t!("Channel strip")))
+                .child(label(t!("%{channels} ch", channels = channels))),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(theme::SPACE_2))
+                .child(meter_and_fader)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .justify_center()
+                        .gap(px(theme::SPACE_3))
+                        .when(channels == 2, |col| {
+                            col.child(dial_control(Dial::Balance(id), shell, cx).flex_none())
+                        })
+                        .child(crate::ui::shell::mixer::node_controls(
+                            shell, entry, channels, cx,
+                        )),
+                ),
+        )
+}
+
 /// The inspector's meter footprint: a painting-free canvas that registers
 /// where this node's meter tracks sit, for the sidebar hot surface to paint
 /// live bars at. Sized like the DOM meter it replaced.
@@ -446,8 +486,8 @@ fn inspector_meter_track(
     // Clicking the meter resets the clip latch, like every meter surface.
     div()
         .id(SharedString::from(format!("inspector-meter-{id:?}")))
-        .w_full()
-        .h(px(if channels >= 2 { 15. } else { 9. }))
+        .w(px(channel_meter_width(channels)))
+        .h_full()
         .flex_none()
         .on_mouse_down(
             MouseButton::Left,
@@ -463,4 +503,5 @@ fn inspector_meter_track(
             )
             .size_full(),
         )
+        .gpui_test_observe()
 }

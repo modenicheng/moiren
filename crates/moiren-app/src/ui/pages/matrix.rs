@@ -9,9 +9,10 @@
 //! headers read the clamped offset instead.
 use rust_i18n::t;
 
+use super::inspector_dials::{Dial, dial_bank};
 use super::*;
 use crate::service::GraphEdit;
-use crate::ui::presentation::{db_text, step_db};
+use crate::ui::presentation::db_text;
 use crate::ui::widgets::overlay_scrollbar::{clamped_offset, notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
@@ -301,26 +302,43 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
 pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot.graph;
-    let mut view =
-        panel("matrix-inspector", &shell.inspector.scroll).child(heading(t!("Connection")));
-    if let Some((source, destination)) = shell.selection.route {
-        if let Some((src, dst, channels)) = find_nodes(snapshot, source, destination) {
-            view = view
-                .child(detail(&t!("From"), src))
-                .child(detail(&t!("To"), dst))
-                .child(detail(&t!("Channels"), channels.to_string()));
-            if let Some(edge) = snapshot
-                .graph
-                .edges()
-                .iter()
-                .find(|e| e.src_port() == source && e.dst_port() == destination)
-            {
-                let id = edge.id();
-                let params = *edge.params();
-                view = view
-                    .child(badge(t!("Connected"), theme::controls::FOCUS))
-                    .child(detail(&t!("Route gain"), db_text(params.gain)))
-                    .child(detail(&t!("Route balance"), format!("{:+.2}", params.pan)))
+    let mut view = panel("matrix-inspector", &shell.inspector.scroll);
+    if let Some((source, destination)) = shell.selection.route
+        && let Some((src, dst, channels)) = find_nodes(snapshot, source, destination)
+    {
+        let edge = snapshot
+            .graph
+            .edges()
+            .iter()
+            .find(|e| e.src_port() == source && e.dst_port() == destination);
+        view = view
+            .child(inspector_identity(
+                t!("Connection"),
+                theme::controls::FOCUS,
+                heading(dst.clone()),
+            ))
+            .child(
+                inspector_group()
+                    .child(detail(&t!("From"), src))
+                    .child(detail(&t!("To"), dst))
+                    .child(label(t!("%{channels} ch", channels = channels)))
+                    .child(div().flex().child(match edge {
+                        Some(edge) if edge.params().mute => badge(t!("Muted"), theme::WARNING),
+                        Some(_) => badge(t!("Connected"), theme::controls::FOCUS),
+                        None => badge(t!("Not connected"), theme::TEXT_MUTED),
+                    })),
+            );
+        if let Some(edge) = edge {
+            let id = edge.id();
+            let params = *edge.params();
+            view = view.child(
+                inspector_group()
+                    .child(inspector_caption(t!("Send")))
+                    .child(dial_bank(
+                        shell,
+                        &[Dial::SendGain(id), Dial::SendPan(id)],
+                        cx,
+                    ))
                     .child(detail(
                         &t!("Tap"),
                         match params.tap {
@@ -328,11 +346,6 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                             moiren_core::graph::SendTap::PostFader => t!("Post-fader"),
                         },
                     ))
-                    .child(
-                        button("disconnect-route", t!("Disconnect"))
-                            .variant(ButtonVariant::Danger)
-                            .on_click(edit(cx.entity(), GraphEdit::Disconnect(id))),
-                    )
                     .child(
                         button(
                             "mute-route",
@@ -352,71 +365,54 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                                 },
                             },
                         )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(theme::SPACE_1_5))
-                            // Route sends have no upper gain limit by design
-                            // (SendParams deliberately accepts any finite
-                            // headroom), so the +1 dB step never clamps.
-                            .child(button("route-down", t!("−1 dB")).on_click(edit(
-                                cx.entity(),
-                                GraphEdit::SetSend {
-                                    edge: id,
-                                    params: SendParams {
-                                        gain: step_db(params.gain, -1., 0., f64::INFINITY),
-                                        ..params
-                                    },
-                                },
-                            )))
-                            .child(button("route-up", t!("+1 dB")).on_click(edit(
-                                cx.entity(),
-                                GraphEdit::SetSend {
-                                    edge: id,
-                                    params: SendParams {
-                                        gain: step_db(params.gain, 1., 0., f64::INFINITY),
-                                        ..params
-                                    },
-                                },
-                            ))),
-                    );
-            } else {
-                view = view
-                    .child(badge(t!("Not connected"), theme::TEXT_FAINT))
-                    .child(
-                        button("connect-route", t!("Connect"))
-                            .variant(ButtonVariant::Primary)
-                            .on_click(edit(
-                                cx.entity(),
-                                GraphEdit::Connect {
-                                    source,
-                                    destination,
-                                },
-                            )),
-                    );
-            }
-            let this = cx.entity();
-            view = view.when(shell.presentation.page() != Page::Graph, |view| {
-                view.child(button("show-in-graph", t!("Show in Graph")).on_click(
-                    move |_, _, cx| {
-                        this.update(cx, |s, cx| {
-                            s.selection.node = None;
-                            s.set_page(Page::Graph, cx);
-                            s.open_inspector();
-                        })
-                    },
-                ))
-            });
+                    ),
+            );
         } else {
-            view = view.child(label(t!(
-                "This connection no longer exists. Select a cell."
-            )));
+            view = view.child(
+                button("connect-route", t!("Connect"))
+                    .variant(ButtonVariant::Primary)
+                    .on_click(edit(
+                        cx.entity(),
+                        GraphEdit::Connect {
+                            source,
+                            destination,
+                        },
+                    )),
+            );
+        }
+        let this = cx.entity();
+        view = view.when(shell.presentation.page() != Page::Graph, |view| {
+            view.child(
+                button("show-in-graph", t!("Show in Graph")).on_click(move |_, _, cx| {
+                    this.update(cx, |s, cx| {
+                        s.selection.node = None;
+                        s.set_page(Page::Graph, cx);
+                        s.open_inspector();
+                    })
+                }),
+            )
+        });
+        if let Some(edge) = edge {
+            view = view.child(
+                button("disconnect-route", t!("Disconnect"))
+                    .variant(ButtonVariant::Danger)
+                    .on_click(edit(cx.entity(), GraphEdit::Disconnect(edge.id()))),
+            );
         }
     } else {
-        view = view.child(label(t!(
-            "Select an intersection to inspect or change a direct connection."
-        )));
+        let message = if shell.selection.route.is_some() {
+            t!("This connection no longer exists. Select a cell.")
+        } else {
+            t!("Select an intersection to inspect or change a direct connection.")
+        };
+        view = view
+            .child(inspector_caption(t!("Connection")))
+            .child(empty_state(
+                "route-inspector-empty",
+                "icons/arrows-horizontal.svg",
+                None,
+                message,
+            ));
     }
     panel_host(
         "matrix-inspector",

@@ -527,7 +527,7 @@ impl StudioShell {
             inspector: sidebar::InspectorState {
                 node_name,
                 node_name_editing: None,
-                compressor: graph::CompressorControls::default(),
+                dials: pages::inspector_dials::InspectorDials::new(window, cx),
                 meters: inspector_meters,
                 meter_layer: inspector_meter_layer,
                 scroll: ScrollHandle::new(),
@@ -922,7 +922,7 @@ mod tray_mixer;
 impl StudioShell {
     /// Render-time reconciliation passes (design 20 §5, PR10): one entry
     /// point for the per-frame sync hooks that reconcile nested model
-    /// entities (settings save completion, mixer/compressor/editor
+    /// entities (settings save completion, mixer/inspector/editor
     /// controls, the binding menu, the fault popover, focus keeping) with
     /// shell state before the tree is built. The order is load-bearing —
     /// each pass may read what an earlier one wrote — and is preserved
@@ -938,7 +938,7 @@ impl StudioShell {
         self.keep_graph_focus(window, cx);
         self.sync_export_controls(window, cx);
         self.sync_mixer_controls(window, cx);
-        self.sync_compressor_controls(window, cx);
+        self.sync_inspector_dials(window, cx);
     }
 }
 
@@ -1051,7 +1051,9 @@ impl Render for StudioShell {
                 let shell = cx.entity();
                 move |_, _, cx| {
                     shell.update(cx, |shell, cx| {
-                        if editors::commit_active_editor(shell, cx) {
+                        if editors::commit_active_editor(shell, cx)
+                            | shell.commit_inspector_dial(cx)
+                        {
                             cx.notify();
                         }
                         shell.status_dismiss_outside(cx);
@@ -1127,20 +1129,20 @@ impl StudioShell {
 
     /// Every text-input entity the shell renders nested in a cached panel:
     /// the inline node rename, the mixer's click-to-type families, the
-    /// compressor parameter fields, and the export drafts. [`Self::typing_focus`]
+    /// inspector rotary editor, and the export drafts. [`Self::typing_focus`]
     /// and the inspector panel's nested observers consume this single walk,
     /// so a new editor family cannot land in one enumeration site and miss
     /// the other (the shared root cause of audit SD-1/SD-2).
     pub(crate) fn text_input_entities(&self) -> Vec<Entity<component::input::InputState>> {
         let mut inputs = vec![self.inspector.node_name.clone()];
         inputs.extend(self.mixer.presentation.text_input_entities().cloned());
-        inputs.extend(self.inspector.compressor.inputs.values().cloned());
+        inputs.push(self.inspector.dials.input.clone());
         inputs.extend(self.devices.export_controls.input_entities());
         inputs
     }
 
     /// Every mixer-style slider slot the shell owns in one walk: the strip
-    /// faders, the sends, the inspector's fader rows, and the compressor
+    /// faders, the sends, the inspector's faders and rotary
     /// parameters (the tray flyout keeps its own slots in its own window,
     /// whose shortcuts never reach this shell). [`Self::cancel_active_drags`]
     /// consumes this single walk so a new slot family cannot land in one
@@ -1153,7 +1155,7 @@ impl StudioShell {
             .values()
             .chain(self.mixer.presentation.sends.values())
             .chain(self.mixer.presentation.inspector_faders.values())
-            .chain(self.inspector.compressor.sliders.values())
+            .chain(self.inspector.dials.slots.values())
     }
 
     /// Cancels every in-flight slider drag: a journal step landing under a
@@ -1166,7 +1168,7 @@ impl StudioShell {
     pub(crate) fn cancel_active_drags(&self) -> bool {
         let mut cancelled = false;
         for slot in self.slider_slots() {
-            if slot.dragging.get() {
+            if slot.dragging.get() || slot.rotary_press.get().is_some() {
                 slot.cancel_drag();
                 cancelled = true;
             }

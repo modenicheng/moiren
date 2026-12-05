@@ -361,7 +361,8 @@ impl StudioShell {
         self.graph_view.source_classes.clear();
         self.graph_view.pending_node_spawn = None;
         self.inspector.node_name_editing = None;
-        self.inspector.compressor = graph::CompressorControls::default();
+        self.inspector.dials.editing = None;
+        self.inspector.dials.slots.clear();
         self.mixer.presentation.order.clear();
         if let Some(graph) = &document.graph {
             let restored = graph.to_graph()?;

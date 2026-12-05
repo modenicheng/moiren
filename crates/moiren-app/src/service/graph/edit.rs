@@ -113,6 +113,16 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 (BuiltinState::Limiter(settings), LimiterThreshold) => {
                     settings.threshold_db = value
                 }
+                (BuiltinState::Delay(settings), DelayFeedback) => settings.feedback = value,
+                (BuiltinState::Eq(settings), EqQ) => settings.q = value,
+                (BuiltinState::Gate(settings), GateAttack) => settings.attack_ms = value,
+                (BuiltinState::Gate(settings), GateRelease) => settings.release_ms = value,
+                (BuiltinState::Gate(settings), GateHold) => settings.hold_ms = value,
+                (BuiltinState::Gate(settings), GateRange) => settings.range_db = value,
+                (BuiltinState::Limiter(settings), LimiterRelease) => settings.release_ms = value,
+                (BuiltinState::Limiter(settings), LimiterInputGain) => {
+                    settings.input_gain_db = value
+                }
                 _ => return Err("Parameter does not belong to this processor".into()),
             }
             validate_edited_node(next, node)?;

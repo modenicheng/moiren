@@ -36,6 +36,7 @@ use moiren_core::graph::{EdgeId, NodeId, SendParams};
 pub(crate) struct SliderSlot {
     pub state: Entity<base::slider::SliderState>,
     pub dragging: Rc<Cell<bool>>,
+    pub rotary_press: Rc<Cell<Option<(Pixels, f32)>>>,
     cancelled: Rc<Cell<bool>>,
     gate: Rc<RefCell<DispatchGate>>,
     dispatch: Rc<SliderDispatch>,
@@ -53,6 +54,7 @@ impl SliderSlot {
     /// its publish clears the fence while older echoes of the drag cannot.
     pub(crate) fn cancel_drag(&self) {
         self.dragging.set(false);
+        self.rotary_press.set(None);
         self.cancelled.set(true);
         self.gate.borrow_mut().discard();
     }
@@ -243,13 +245,13 @@ fn parse_gain_db(text: &str) -> Option<f64> {
 /// Parses a balance label entry (`C`, `L 50`, `R25`, `-25`, `+100`) into the
 /// −1..=1 mixer balance. Numbers outside 0..=100 after the optional
 /// left/right sign are rejected, never clamped (e.g. "150" is `None`).
-fn parse_balance(text: &str) -> Option<f64> {
+pub(crate) fn parse_balance(text: &str) -> Option<f64> {
     parse_centered(&fold_minus(text.trim()), true)
 }
 
 /// Parses a pan-node position entry: a bare finite number in −1..=1, or the
 /// same `C`/`L`/`R` percent grammar as [`parse_balance`].
-fn parse_pan(text: &str) -> Option<f64> {
+pub(crate) fn parse_pan(text: &str) -> Option<f64> {
     // The bare-number path also accepts the other minus spellings, so a
     // typed raw position like "−0.5" reads as a position and never as the
     // percent grammar's left-0.5%.
@@ -845,6 +847,7 @@ pub(crate) fn sync_slider_range<K: Ord + Clone, T: 'static>(
                 behavior: behavior(&id, &dispatch, slider.clone()),
                 state: slider,
                 dragging,
+                rotary_press: Default::default(),
                 cancelled,
                 gate,
                 dispatch,

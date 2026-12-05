@@ -26,7 +26,7 @@ pub(crate) struct MixerPresentation {
     /// The inspector's channel-strip fader row gets its own slider slot per
     /// node: the kit's `SliderState` stores the pointer-mapping bounds of
     /// whichever view registered last, so the strip's vertical fader and the
-    /// inspector's horizontal row cannot share one state — the row's
+    /// inspector's vertical fader cannot share one state — the row's
     /// horizontal bounds would own the strip's vertical drag and slam it to
     /// a rail (the selected-strip -inf lock). Two slots, one snapshot: both
     /// dispatch the same edits and the published graph reconciles them,

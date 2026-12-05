@@ -7,7 +7,6 @@ use super::*;
 mod arrange;
 mod binding_choices;
 mod binding_menu;
-mod compressor;
 mod context_menu;
 pub mod graph_canvas;
 pub mod graph_canvas_view;
@@ -18,7 +17,6 @@ pub mod node_catalog;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
-pub(crate) use compressor::CompressorControls;
 mod node_inspector;
 pub(crate) use context_menu::overlay as context_menu_overlay;
 pub(crate) mod page;

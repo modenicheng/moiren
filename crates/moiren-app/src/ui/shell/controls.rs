@@ -71,6 +71,51 @@ pub(crate) fn detail_mono(key: &str, value: impl Into<SharedString>) -> Div {
         )
 }
 
+/// Consistent identity and group hierarchy for the right-hand console.
+pub(crate) fn inspector_identity(
+    kicker: impl Into<SharedString>,
+    accent: Hsla,
+    title: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(theme::SPACE_1))
+        .border_l_2()
+        .border_color(accent)
+        .pl(px(theme::SPACE_3))
+        .child(
+            div()
+                .text_size(px(theme::TEXT_XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(accent)
+                .child(kicker.into()),
+        )
+        .child(title)
+}
+
+pub(crate) fn inspector_group() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(theme::SPACE_2))
+        .p(px(theme::SPACE_3))
+        .border_1()
+        .border_color(theme::BORDER)
+        .rounded(px(theme::RADIUS_MD))
+        .bg(theme::controls::RAISED)
+}
+
+pub(crate) fn inspector_caption(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(theme::TEXT_CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::TEXT_MUTED)
+        .child(text.into())
+}
+
 /// A 1px horizontal rule separating an inspector panel's sections.
 pub(crate) fn hairline() -> Div {
     div()
@@ -132,29 +177,6 @@ pub(crate) fn empty_state(
                 .child(title)
         }))
         .child(label(hint))
-}
-
-/// A [`detail`] row whose value side is a click-to-type editable readout.
-pub(crate) fn detail_editable(
-    key: &str,
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    editing: bool,
-    input: &Entity<component::input::InputState>,
-    on_start: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Div {
-    div()
-        .flex()
-        .justify_between()
-        .gap(px(theme::SPACE_3))
-        .py(px(theme::SPACE_1_5))
-        .child(label(key.to_string()))
-        .child(
-            editable_value(id, text, editing, input, on_start, px(12.), TextAlign::Left)
-                .min_w_0()
-                .flex_1()
-                .text_color(theme::TEXT),
-        )
 }
 
 /// The click-to-type editor chrome: a transparent, borderless

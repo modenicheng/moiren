@@ -1,0 +1,663 @@
+//! Inspector dials: one selected target, shared drag slots and one inline editor.
+use super::*;
+use crate::service::{
+    AppRequest, BuiltinParameter, CompressorParameter, CompressorState, GraphEdit, GraphSnapshot,
+    InputSelection,
+};
+use crate::ui::editors::{
+    EditableValueFamily, SliderEdit, SliderSlot, balance_text, commit_closure, fold_minus,
+    gain_db_text, parse_pan, start_value_edit, sync_slider_range,
+};
+use crate::ui::presentation::db_text;
+use crate::ui::widgets::{fader::SliderBehavior, rotary::rotary};
+use controls::editable_value;
+use moiren_core::graph::{EdgeId, NodeId, NodeKind, SendParams};
+use moiren_core::protocol::ProcessorId;
+use moiren_engine::{
+    control::ParamDomain,
+    processor::{
+        Delay, DelaySettings, Eq, EqSettings, Gate, GateSettings, Limiter, LimiterSettings,
+    },
+};
+use rust_i18n::t;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Dial {
+    Balance(NodeId),
+    Gain(NodeId),
+    Pan(NodeId),
+    Tone(NodeId),
+    Compressor(NodeId, CompressorParameter),
+    Builtin(NodeId, BuiltinParameter),
+    SendGain(EdgeId),
+    SendPan(EdgeId),
+}
+
+#[derive(Clone, Copy)]
+enum Units {
+    Db,
+    Gain,
+    Hz,
+    Ms,
+    Ratio,
+    Percent,
+    Pan,
+    Plain,
+}
+
+#[derive(Clone, Copy)]
+struct Domain {
+    min: f64,
+    max: f64,
+    default: f64,
+    curved: bool,
+    units: Units,
+}
+
+impl Domain {
+    fn new(min: f64, max: f64, default: f64, curved: bool, units: Units) -> Self {
+        Self {
+            min,
+            max,
+            default: default.clamp(min, max),
+            curved,
+            units,
+        }
+    }
+
+    fn position(self, value: f64) -> f32 {
+        let span = self.max - self.min;
+        if span == 0. {
+            return 0.;
+        }
+        let offset = value.clamp(self.min, self.max) - self.min;
+        (if self.curved {
+            offset.ln_1p() / span.ln_1p()
+        } else {
+            offset / span
+        }) as f32
+    }
+
+    fn value(self, position: f32) -> f64 {
+        let span = self.max - self.min;
+        let position = f64::from(position.clamp(0., 1.));
+        let offset = if self.curved {
+            (position * span.ln_1p()).exp_m1()
+        } else {
+            position * span
+        };
+        (self.min + offset).clamp(self.min, self.max)
+    }
+
+    fn readout(self, value: f64) -> String {
+        match self.units {
+            Units::Db => format!("{value:.1} dB"),
+            Units::Gain => db_text(gain_from_db(value)),
+            Units::Hz => format!("{value:.1} Hz"),
+            Units::Ms => format!("{value:.1} ms"),
+            Units::Ratio => format!("{value:.2}:1"),
+            Units::Percent => format!("{:.1}%", value * 100.),
+            Units::Pan => balance_text(value),
+            Units::Plain => format!("{value:.2}"),
+        }
+    }
+
+    fn parse(self, text: &str, unlimited_gain: bool) -> Option<f64> {
+        let text = fold_minus(text.trim());
+        if matches!(self.units, Units::Pan) {
+            return parse_pan(&text);
+        }
+        let suffix = match self.units {
+            Units::Db | Units::Gain => "dB",
+            Units::Hz => "Hz",
+            Units::Ms => "ms",
+            Units::Ratio => ":1",
+            Units::Percent => "%",
+            _ => "",
+        };
+        let stripped = text.strip_suffix(suffix).unwrap_or(&text).trim_end();
+        if matches!(self.units, Units::Gain)
+            && (stripped.eq_ignore_ascii_case("-inf") || stripped == "-∞")
+        {
+            return Some(f64::NEG_INFINITY);
+        }
+        let mut value = stripped.parse::<f64>().ok()?;
+        if matches!(self.units, Units::Percent) && text.ends_with('%') {
+            value /= 100.;
+        }
+        let valid = if unlimited_gain {
+            10f64.powf(value / 20.).is_finite()
+        } else {
+            (self.min..=self.max).contains(&value)
+        };
+        (value.is_finite() && valid).then_some(value)
+    }
+}
+
+fn gain_from_db(db: f64) -> f64 {
+    if db == f64::NEG_INFINITY {
+        0.
+    } else {
+        10f64.powf(db / 20.)
+    }
+}
+fn gain_to_db(gain: f64) -> f64 {
+    20. * gain.log10()
+}
+
+impl Dial {
+    fn key(self) -> String {
+        use BuiltinParameter::*;
+        match self {
+            Self::Balance(id) => format!("inspector-balance-{id:?}"),
+            Self::Gain(id) => format!("inspector-node-gain-{id:?}"),
+            Self::Pan(id) => format!("inspector-node-pan-{id:?}"),
+            Self::Tone(_) => "tone-frequency".into(),
+            Self::Compressor(_, parameter) => format!("compressor-{}", parameter.id().0),
+            Self::SendGain(_) => "route-gain".into(),
+            Self::SendPan(_) => "route-balance".into(),
+            Self::Builtin(_, parameter) => match parameter {
+                DelayTime => "delay-time",
+                DelayFeedback => "delay-feedback",
+                DelayMix => "delay-mix",
+                EqFrequency => "eq-frequency",
+                EqGain => "eq-gain",
+                EqQ => "eq-q",
+                GateThreshold => "gate-threshold",
+                GateAttack => "gate-attack",
+                GateRelease => "gate-release",
+                GateHold => "gate-hold",
+                GateRange => "gate-range",
+                LimiterThreshold => "limiter-threshold",
+                LimiterRelease => "limiter-release",
+                LimiterInputGain => "limiter-input-gain",
+            }
+            .into(),
+        }
+    }
+
+    fn label(self) -> std::borrow::Cow<'static, str> {
+        use BuiltinParameter::*;
+        match self {
+            Self::Balance(_) | Self::Pan(_) => t!("Balance"),
+            Self::Gain(_) | Self::Builtin(_, EqGain) => t!("Gain"),
+            Self::Tone(_) | Self::Builtin(_, EqFrequency) => t!("Frequency"),
+            Self::Compressor(_, parameter) => t!(parameter.label()),
+            Self::SendGain(_) => t!("Route gain"),
+            Self::SendPan(_) => t!("Route balance"),
+            Self::Builtin(_, parameter) => match parameter {
+                EqQ => t!("Q"),
+                DelayTime => t!("Time"),
+                DelayFeedback => t!("Feedback"),
+                DelayMix => t!("Wet mix"),
+                GateThreshold | LimiterThreshold => t!("Threshold"),
+                GateAttack => t!("Attack"),
+                GateRelease | LimiterRelease => t!("Release"),
+                GateHold => t!("Hold"),
+                GateRange => t!("Range"),
+                LimiterInputGain => t!("Input gain"),
+                EqFrequency | EqGain => unreachable!("handled above"),
+            },
+        }
+    }
+
+    fn read(self, graph: &GraphSnapshot) -> Option<(Domain, f64)> {
+        use BuiltinParameter::*;
+        use Units::*;
+        let pan = Domain::new(-1., 1., 0., false, Pan);
+        let gain = Domain::new(-72., 24., 0., false, Gain);
+        let (domain, value) = match self {
+            Self::Balance(id) => (pan, graph.node(id)?.mixer.balance),
+            Self::Gain(id) => (gain, gain_to_db(graph.node(id)?.gain)),
+            Self::Pan(id) => (pan, graph.node(id)?.pan),
+            Self::Tone(id) => {
+                let Some(InputSelection::Tone { frequency_hz }) = graph.node(id)?.source else {
+                    return None;
+                };
+                (Domain::new(1., 23_999., 440., true, Hz), frequency_hz)
+            }
+            Self::Compressor(id, parameter) => {
+                use CompressorParameter::*;
+                let (min, max) = parameter.range();
+                let (units, curved) = match parameter {
+                    Attack | Release | Hold => (Ms, true),
+                    Ratio => (Units::Ratio, true),
+                    Mix => (Percent, false),
+                    _ => (Db, false),
+                };
+                (
+                    Domain::new(
+                        min,
+                        max,
+                        CompressorState::default().value(parameter),
+                        curved,
+                        units,
+                    ),
+                    graph.node(id)?.compressor.value(parameter),
+                )
+            }
+            Self::Builtin(id, parameter) => {
+                let state = &graph.node(id)?.builtin;
+                let processor = ProcessorId(0);
+                let (spec, default, value, units, curved) = match parameter {
+                    EqFrequency | EqGain | EqQ => {
+                        let s = state.eq()?;
+                        let d = EqSettings::default();
+                        let params = Eq::parameters(processor, *s);
+                        match parameter {
+                            EqFrequency => (params[0], d.frequency_hz, s.frequency_hz, Hz, true),
+                            EqGain => (params[1], d.gain_db, s.gain_db, Db, false),
+                            _ => (params[2], d.q, s.q, Plain, true),
+                        }
+                    }
+                    DelayTime | DelayFeedback | DelayMix => {
+                        let s = state.delay()?;
+                        let d = DelaySettings::default();
+                        let params = Delay::parameters(processor, *s);
+                        match parameter {
+                            DelayTime => (params[0], d.delay_ms, s.delay_ms, Ms, true),
+                            DelayFeedback => (params[1], d.feedback, s.feedback, Percent, false),
+                            _ => (params[2], d.mix, s.mix, Percent, false),
+                        }
+                    }
+                    GateThreshold | GateAttack | GateRelease | GateHold | GateRange => {
+                        let s = state.gate()?;
+                        let d = GateSettings::default();
+                        let params = Gate::parameters(processor, *s);
+                        match parameter {
+                            GateThreshold => (params[0], d.threshold_db, s.threshold_db, Db, false),
+                            GateAttack => (params[1], d.attack_ms, s.attack_ms, Ms, true),
+                            GateRelease => (params[2], d.release_ms, s.release_ms, Ms, true),
+                            GateHold => (params[3], d.hold_ms, s.hold_ms, Ms, true),
+                            _ => (params[4], d.range_db, s.range_db, Db, false),
+                        }
+                    }
+                    LimiterThreshold | LimiterRelease | LimiterInputGain => {
+                        let s = state.limiter()?;
+                        let d = LimiterSettings::default();
+                        let params = Limiter::parameters(processor, *s);
+                        match parameter {
+                            LimiterThreshold => {
+                                (params[0], d.threshold_db, s.threshold_db, Db, false)
+                            }
+                            LimiterRelease => (params[1], d.release_ms, s.release_ms, Ms, true),
+                            _ => (params[2], d.input_gain_db, s.input_gain_db, Db, false),
+                        }
+                    }
+                };
+                let ParamDomain::Float { min, max } = spec.domain else {
+                    return None;
+                };
+                (Domain::new(min, max, default, curved, units), value)
+            }
+            Self::SendGain(id) => (
+                gain,
+                gain_to_db(graph.graph.get_edge(id).ok()?.params().gain),
+            ),
+            Self::SendPan(id) => (pan, graph.graph.get_edge(id).ok()?.params().pan),
+        };
+        Some((domain, value))
+    }
+
+    fn request(self, graph: &GraphSnapshot, value: f64) -> Option<AppRequest> {
+        let edit = match self {
+            Self::Balance(id) => {
+                let mut state = graph.node(id)?.mixer;
+                state.balance = value;
+                GraphEdit::SetMixer { node: id, state }
+            }
+            Self::Gain(node) => GraphEdit::SetGain {
+                node,
+                gain: gain_from_db(value),
+            },
+            Self::Pan(node) => GraphEdit::SetPan { node, pan: value },
+            Self::Tone(node) => GraphEdit::BindSource {
+                node,
+                source: InputSelection::Tone {
+                    frequency_hz: value,
+                },
+            },
+            Self::Compressor(node, parameter) => GraphEdit::SetCompressor {
+                node,
+                parameter,
+                value,
+            },
+            Self::Builtin(node, parameter) => GraphEdit::SetBuiltinParameter {
+                node,
+                parameter,
+                value,
+            },
+            Self::SendGain(edge) | Self::SendPan(edge) => {
+                let mut params: SendParams = *graph.graph.get_edge(edge).ok()?.params();
+                match self {
+                    Self::SendGain(_) => params.gain = gain_from_db(value),
+                    _ => params.pan = value,
+                }
+                GraphEdit::SetSend { edge, params }
+            }
+        };
+        Some(AppRequest::EditGraph(edit))
+    }
+}
+
+pub(crate) struct InspectorDials {
+    pub(crate) input: Entity<component::input::InputState>,
+    pub(crate) editing: Option<Dial>,
+    pub(crate) slots: BTreeMap<Dial, SliderSlot>,
+}
+
+impl InspectorDials {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<StudioShell>) -> Self {
+        let input = cx.new(|cx| component::input::InputState::new(window, cx));
+        cx.subscribe(
+            &input,
+            |shell, _, event: &component::input::InputEvent, cx| {
+                if matches!(
+                    event,
+                    component::input::InputEvent::PressEnter { .. }
+                        | component::input::InputEvent::Blur
+                ) && shell.commit_inspector_dial(cx)
+                {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        Self {
+            input,
+            editing: None,
+            slots: BTreeMap::new(),
+        }
+    }
+}
+
+impl StudioShell {
+    pub(crate) fn commit_inspector_dial(&mut self, cx: &mut App) -> bool {
+        let Some(dial) = self.inspector.dials.editing.take() else {
+            return false;
+        };
+        let text = self.inspector.dials.input.read(cx).value().to_string();
+        self.state.update(cx, |state, _| {
+            let graph = &state.snapshot.graph;
+            if let Some((domain, current)) = dial.read(graph)
+                && let Some(value) = domain.parse(&text, matches!(dial, Dial::SendGain(_)))
+                && value != current
+                && let Some(request) = dial.request(graph, value)
+            {
+                state.dispatch(request);
+            }
+        });
+        true
+    }
+
+    pub(crate) fn sync_inspector_dials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = self.state.read(cx).snapshot.clone();
+        let graph = &snapshot.graph;
+        let mut dials = Vec::new();
+        if self.chrome.inspector_open && !self.presentation.workspace.is_settings() {
+            let page = self.presentation.page();
+            if matches!(page, Page::Graph | Page::Mixer)
+                && let Some(id) = self.selection.node
+                && let Ok(node) = graph.graph.get_node(id)
+            {
+                if node.channels() == 2 {
+                    dials.push(Dial::Balance(id));
+                }
+                use BuiltinParameter::*;
+                let builtin: &[_] = match node.kind() {
+                    NodeKind::Source => {
+                        dials.push(Dial::Tone(id));
+                        &[]
+                    }
+                    NodeKind::Gain => {
+                        dials.push(Dial::Gain(id));
+                        &[]
+                    }
+                    NodeKind::Pan => {
+                        dials.push(Dial::Pan(id));
+                        &[]
+                    }
+                    NodeKind::Compressor => {
+                        dials.extend(CompressorParameter::ALL.map(|p| Dial::Compressor(id, p)));
+                        &[]
+                    }
+                    NodeKind::Eq => &[EqFrequency, EqGain, EqQ],
+                    NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
+                    NodeKind::Gate => {
+                        &[GateThreshold, GateAttack, GateRelease, GateHold, GateRange]
+                    }
+                    NodeKind::Limiter => &[LimiterThreshold, LimiterRelease, LimiterInputGain],
+                    _ => &[],
+                };
+                dials.extend(builtin.iter().map(|p| Dial::Builtin(id, *p)));
+            } else if matches!(page, Page::Graph | Page::Mixer | Page::Matrix)
+                && let Some((src, dst)) = self.selection.route
+                && let Some(edge) = graph
+                    .graph
+                    .edges()
+                    .iter()
+                    .find(|e| e.src_port() == src && e.dst_port() == dst)
+            {
+                dials.extend([Dial::SendGain(edge.id()), Dial::SendPan(edge.id())]);
+            }
+        }
+        let rows: Vec<_> = dials
+            .into_iter()
+            .filter_map(|dial| {
+                let (domain, current) = dial.read(graph)?;
+                let edit = Box::new(move |position, graph: &GraphSnapshot| {
+                    let (domain, _) = dial.read(graph)?;
+                    let mut value = domain.value(position);
+                    if position == 0. && matches!(domain.units, Units::Gain) {
+                        value = f64::NEG_INFINITY;
+                    }
+                    dial.request(graph, value)
+                }) as SliderEdit;
+                Some((dial, domain.position(current), edit))
+            })
+            .collect();
+        self.inspector.dials.slots.retain(|dial, slot| {
+            let keep = rows.iter().any(|(key, _, _)| key == dial);
+            if !keep {
+                slot.cancel_drag();
+            }
+            keep
+        });
+        if self
+            .inspector
+            .dials
+            .editing
+            .is_some_and(|key| !rows.iter().any(|(dial, _, _)| *dial == key))
+        {
+            self.inspector.dials.editing = None;
+        }
+        sync_slider_range(
+            window,
+            cx,
+            &self.state,
+            &mut self.inspector.dials.slots,
+            rows,
+            [0., 1., 0.001],
+            |dial, dispatch, slider| {
+                let (domain, _) = dial.read(graph).expect("visible dial domain");
+                let step = if matches!(domain.units, Units::Pan) {
+                    0.025
+                } else {
+                    0.01
+                };
+                SliderBehavior {
+                    step: std::rc::Rc::new(move |current, notches| {
+                        (current + notches * step).clamp(0., 1.)
+                    }),
+                    reset: domain.position(domain.default),
+                    commit: commit_closure(dispatch, &slider),
+                }
+            },
+        );
+    }
+}
+
+pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
+    let graph = &shell.state.read(cx).snapshot.graph;
+    let Some(slot) = shell.inspector.dials.slots.get(&dial) else {
+        return div();
+    };
+    let (domain, published) = dial.read(graph).expect("visible dial value");
+    let value = slot.leading_value(cx).map_or(published, |position| {
+        if position == 0. && matches!(domain.units, Units::Gain) {
+            f64::NEG_INFINITY
+        } else {
+            domain.value(position)
+        }
+    });
+    let key = dial.key();
+    let this = cx.entity();
+    let legacy = match dial {
+        Dial::Balance(id) => Some((id, EditableValueFamily::Balance)),
+        Dial::Gain(id) => Some((id, EditableValueFamily::NodeGain)),
+        Dial::Pan(id) => Some((id, EditableValueFamily::NodePan)),
+        _ => None,
+    };
+    let readout = domain.readout(value);
+    let label = if let Some((id, family)) = legacy {
+        let (editing, input) = match family {
+            EditableValueFamily::Balance => (
+                shell.mixer.presentation.editing_balance,
+                &shell.mixer.presentation.balance_inputs[&id],
+            ),
+            EditableValueFamily::NodeGain => (
+                shell.mixer.presentation.editing_node_gain,
+                &shell.mixer.presentation.node_gain_inputs[&id],
+            ),
+            EditableValueFamily::NodePan => (
+                shell.mixer.presentation.editing_node_pan,
+                &shell.mixer.presentation.node_pan_inputs[&id],
+            ),
+            EditableValueFamily::Fader => unreachable!(),
+        };
+        let label_key = if matches!(dial, Dial::Balance(_)) {
+            format!("balance-label-{id:?}")
+        } else {
+            key.clone()
+        };
+        editable_value(
+            label_key,
+            readout,
+            editing == Some(id),
+            input,
+            start_value_edit(this, family, id, move |graph| {
+                let (_, current) = dial.read(graph).expect("editing current dial");
+                match family {
+                    EditableValueFamily::Balance => balance_text(current),
+                    EditableValueFamily::NodeGain => gain_db_text(gain_from_db(current)),
+                    _ => current.to_string(),
+                }
+            }),
+            px(theme::TEXT_CAPTION),
+            TextAlign::Center,
+        )
+    } else {
+        editable_value(
+            key.clone(),
+            readout,
+            shell.inspector.dials.editing == Some(dial),
+            &shell.inspector.dials.input,
+            move |_, window, cx| {
+                let input = this.update(cx, |shell, cx| {
+                    let (domain, value) = dial.read(&shell.state.read(cx).snapshot.graph)?;
+                    shell.inspector.dials.editing = Some(dial);
+                    let input = shell.inspector.dials.input.clone();
+                    let text = match domain.units {
+                        Units::Gain if !value.is_finite() => "-inf".into(),
+                        Units::Pan => value.to_string(),
+                        _ => value.to_string(),
+                    };
+                    input.update(cx, |state, cx| {
+                        state.set_value(text, window, cx);
+                        state.select_all(window, cx);
+                    });
+                    cx.notify();
+                    Some(input)
+                });
+                if let Some(input) = input {
+                    window.focus(&input.read(cx).focus_handle(cx), cx);
+                }
+            },
+            px(theme::TEXT_CAPTION),
+            TextAlign::Center,
+        )
+    };
+    let neutral = if domain.min < 0. && domain.max > 0. {
+        domain.position(0.)
+    } else {
+        0.
+    };
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .gap(px(theme::SPACE_0_5))
+        .child(
+            div()
+                .text_size(px(theme::TEXT_CAPTION))
+                .text_color(theme::TEXT_MUTED)
+                .truncate()
+                .max_w_full()
+                .child(dial.label()),
+        )
+        .child(rotary(format!("{key}-dial"), slot, neutral, cx))
+        .child(
+            label
+                .w_full()
+                .max_w(px(88.))
+                .font_family(theme::FONT_MONO)
+                .text_color(theme::TEXT)
+                .hover(|style| style.text_color(theme::controls::FOCUS))
+                .gpui_test_observe(),
+        )
+}
+
+pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioShell>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_2))
+        .children(rows.chunks(3).map(|row| {
+            div()
+                .flex()
+                .gap(px(theme::SPACE_1))
+                .children(row.iter().map(|dial| dial_control(*dial, shell, cx)))
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Domain, Units};
+
+    #[test]
+    fn rotary_mapping_preserves_zero_and_resolves_short_times() {
+        let domain = Domain::new(0., 5000., 30., true, Units::Ms);
+        assert_eq!(domain.value(0.), 0.);
+        assert_eq!(domain.value(1.), 5000.);
+        assert!((domain.value(domain.position(2.)) - 2.).abs() < 0.0001);
+        assert!(domain.position(2.) > 0.1);
+    }
+
+    #[test]
+    fn dial_parser_accepts_units_but_rejects_invalid_values() {
+        let time = Domain::new(0., 5000., 30., true, Units::Ms);
+        assert_eq!(time.parse("1.25 ms", false), Some(1.25));
+        assert_eq!(time.parse("－2 ms", false), None);
+        assert_eq!(time.parse("NaN", false), None);
+        let pan = Domain::new(-1., 1., 0., false, Units::Pan);
+        assert_eq!(pan.parse("R 25", false), Some(0.25));
+        assert_eq!(pan.parse("101", false), None);
+        let gain = Domain::new(-72., 24., 0., false, Units::Gain);
+        assert_eq!(gain.parse("-∞ dB", true), Some(f64::NEG_INFINITY));
+        assert_eq!(gain.parse("30 dB", true), Some(30.));
+        assert_eq!(gain.parse("1e20", true), None);
+    }
+}

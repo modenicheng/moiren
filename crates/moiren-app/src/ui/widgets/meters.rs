@@ -69,21 +69,10 @@ pub(crate) fn paint_channel_meter(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_channel_tracks(bounds, levels, channels, clips, window);
     let (width, gap) = channel_track_layout(channels);
     for index in 0..channels {
         let left = bounds.left() + px(index as f32 * (width + gap));
-        let track = Bounds::new(
-            point(left, bounds.top()),
-            size(px(width), bounds.size.height),
-        );
-        let level = levels.and_then(|levels| levels.get(index));
-        if let Some(level) = level {
-            paint_meter_fill(track, *level, theme::BORDER, window);
-        }
-        // A held display marker is not a new overload. Trust the
-        // raw-window latch so clicking reset clears it immediately.
-        let clip = clips.get(index).copied().unwrap_or(false);
-        paint_clip_lamp(track, Axis::Vertical, clip, window);
         if width + gap >= 5. {
             // The labels are static short texts from a fixed population, so
             // they are spelled on the stack and painted through the shared
@@ -121,6 +110,35 @@ pub(crate) fn paint_channel_meter(
             None,
             window,
             cx,
+        );
+    }
+}
+
+pub(crate) fn paint_channel_tracks(
+    bounds: Bounds<Pixels>,
+    levels: Option<&[DisplayLevel]>,
+    channels: usize,
+    clips: &[bool],
+    window: &mut Window,
+) {
+    let (width, gap) = channel_track_layout(channels);
+    for index in 0..channels {
+        let left = bounds.left() + px(index as f32 * (width + gap));
+        let track = Bounds::new(
+            point(left, bounds.top()),
+            size(px(width), bounds.size.height),
+        );
+        if let Some(level) = levels.and_then(|levels| levels.get(index)) {
+            paint_meter_fill(track, *level, theme::BORDER, window);
+        } else {
+            window.paint_quad(fill(track, theme::BORDER));
+        }
+        // A held marker is not a new overload: trust the raw clip latch.
+        paint_clip_lamp(
+            track,
+            Axis::Vertical,
+            clips.get(index).copied().unwrap_or(false),
+            window,
         );
     }
 }

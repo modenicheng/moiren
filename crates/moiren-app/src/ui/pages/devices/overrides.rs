@@ -47,40 +47,40 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     } else {
         snapshot.audio_settings.effective_output(id)
     };
-    let mut content = div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_3))
-        .child(heading(name))
-        .children(settings::open_failure_panel(snapshot, Some((id, input))))
-        .child(label(if input {
+    let identity = inspector_identity(
+        if input {
             t!("Input configuration")
         } else {
             t!("Output configuration")
-        }))
+        },
+        if input {
+            theme::NODE_SOURCE
+        } else {
+            theme::NODE_SINK
+        },
+        heading(name),
+    );
+    let mut requested = inspector_group()
+        .child(inspector_caption(t!("Requested settings")))
         .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(theme::SPACE_1_5))
-                .child(badge(
-                    if custom {
-                        t!("Device override")
-                    } else {
-                        t!("Using global defaults")
-                    },
-                    theme::controls::FOCUS,
-                )),
+            label(settings::stream_summary(
+                snapshot.audio_settings.backend,
+                saved,
+            ))
+            .font_family(theme::FONT_MONO),
         )
-        .child(hairline())
-        .child(detail_mono(
-            &t!("Requested settings"),
-            settings::stream_summary(snapshot.audio_settings.backend, saved),
-        ));
+        .child(div().flex().child(badge(
+            if custom {
+                t!("Device override")
+            } else {
+                t!("Using global defaults")
+            },
+            theme::controls::FOCUS,
+        )));
     let this = cx.entity();
     let defaults_id = id.to_owned();
     let override_id = id.to_owned();
-    content = content.child(
+    requested = requested.child(
         div()
             .flex()
             .flex_wrap()
@@ -126,13 +126,13 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             ),
     );
     if draft.audio.backend == moiren_engine::audio_config::AudioBackend::Asio {
-        content = content.child(label(t!("ASIO input and output share one driver session. Their sample rate and buffer requests must agree.")));
+        requested = requested.child(label(t!("ASIO input and output share one driver session. Their sample rate and buffer requests must agree.")));
     }
     if custom {
-        content = content.child(settings::stream_editor(shell, Editor::Device, direction, Some(id), cx))
+        requested = requested.child(settings::stream_editor(shell, Editor::Device, direction, Some(id), cx))
             .child(label(t!("This complete override stays independent of global defaults. Use defaults removes it when saved.")));
     } else {
-        content = content.child(label(t!("This device follows the current global defaults. Choose Override to customize all its stream settings.")));
+        requested = requested.child(label(t!("This device follows the current global defaults. Choose Override to customize all its stream settings.")));
     }
     // The monitor section (design 23 §3.3): the candidate graph's users
     // merged with the engine's live streams — two independent facts about
@@ -143,9 +143,9 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         input,
     };
     let users = monitor::device_users(snapshot, &device);
-    content = content.child(hairline()).child(section_title(t!("Users")));
+    let mut users_group = inspector_group().child(inspector_caption(t!("Users")));
     if users.is_empty() {
-        content = content.child(label(t!("No nodes are bound to this device.")));
+        users_group = users_group.child(label(t!("No nodes are bound to this device.")));
     } else {
         for row in user_rows(
             snapshot,
@@ -158,7 +158,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             },
             cx,
         ) {
-            content = content.child(row);
+            users_group = users_group.child(row);
         }
         // The request the running engine actually honored on this device —
         // only meaningful while a stream is live here.
@@ -175,12 +175,20 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             } else {
                 active.effective_output(id)
             };
-            content = content.child(detail_mono(
+            users_group = users_group.child(detail_mono(
                 &t!("Active request"),
                 settings::stream_summary(active.backend, active_stream),
             ));
         }
     }
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_3))
+        .child(identity)
+        .children(settings::open_failure_panel(snapshot, Some((id, input))))
+        .child(requested)
+        .child(users_group);
     div()
         .id("device-override-inspector")
         .flex_none()

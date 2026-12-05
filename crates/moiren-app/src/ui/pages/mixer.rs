@@ -256,6 +256,7 @@ fn strip_body(
             move |_, _, cx| {
                 this.update(cx, |shell, cx| {
                     shell.selection.node = Some(id);
+                    shell.selection.route = None;
                     // Single click selects the strip; a double click also
                     // opens the inspector.
                     if shell.element_double_clicked(StudioShell::element_key("node", id)) {
