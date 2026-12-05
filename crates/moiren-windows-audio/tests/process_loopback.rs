@@ -6,6 +6,7 @@ use std::time::Duration;
 
 fn options(pid: u32, creation_time_100ns: u64) -> ProcessLoopbackOptions {
     ProcessLoopbackOptions {
+        buffer_duration_frames: None,
         latency_telemetry: moiren_windows_audio::latency::TelemetryMode::Summary,
         target: ProcessIdentity {
             pid,
@@ -42,4 +43,22 @@ fn identity_uses_creation_time_rather_than_name() {
     reopened = selected.clone();
     reopened.pid = 124;
     assert!(!selected.same_process(&reopened));
+}
+
+#[test]
+fn options_accept_presets_but_reject_explicit_zero() {
+    let mut options = options(123, 1);
+    for frames in [
+        None,
+        Some(128),
+        Some(256),
+        Some(512),
+        Some(1024),
+        Some(2048),
+    ] {
+        options.buffer_duration_frames = frames;
+        assert_eq!(options.validate(), Ok(()));
+    }
+    options.buffer_duration_frames = Some(0);
+    assert_eq!(options.validate(), Err(CaptureError::InvalidBufferDuration));
 }

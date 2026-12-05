@@ -11,6 +11,8 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+mod application_routing;
 mod driver;
 mod lifecycle;
 mod meters;
@@ -117,6 +119,8 @@ impl PluginScanState {
 const AUTO_APPLY_DELAY: Duration = Duration::from_millis(200);
 
 pub struct ManagedDriver {
+    #[cfg(windows)]
+    application_routing: Option<application_routing::Worker>,
     exports_runtime: super::exports::runtime::Runtime,
     factory: Arc<Factory<f32>>,
     f64_factory: Option<Arc<Factory<f64>>>,
@@ -181,6 +185,8 @@ impl ManagedDriver {
         + 'static,
     ) -> Self {
         Self {
+            #[cfg(windows)]
+            application_routing: None,
             exports_runtime: Default::default(),
             factory: Arc::new(move |profile, _| factory(profile)),
             f64_factory: None,
@@ -284,6 +290,11 @@ impl ManagedDriver {
             Ok(Box::new(backend))
         }));
         driver.professional_observations = Some(professional_observations);
+        driver.application_routing = application_routing::Worker::start()
+            .map_err(|error| {
+                log::warn!("Could not start application routing worker: {error}");
+            })
+            .ok();
         driver.virtual_provider = virtual_provider;
         if let Some(provider) = &driver.virtual_provider {
             driver.exports_runtime.adapter = Some(Arc::new(

@@ -6,6 +6,7 @@ use serde::Serialize;
 
 #[cfg(windows)]
 pub(crate) mod activation;
+mod buffer;
 #[cfg(windows)]
 mod identity;
 #[cfg(windows)]
@@ -36,6 +37,9 @@ pub struct ProcessLoopbackOptions {
     pub latency_telemetry: crate::latency::TelemetryMode,
     pub target: ProcessIdentity,
     pub duration: SessionDuration,
+    /// Requested native buffer duration in 48 kHz frames. `None` uses the
+    /// native default. The request does not set a WASAPI scheduling period.
+    pub buffer_duration_frames: Option<u32>,
 }
 impl ProcessLoopbackOptions {
     pub fn validate(&self) -> Result<(), CaptureError> {
@@ -44,6 +48,9 @@ impl ProcessLoopbackOptions {
         }
         if self.target.pid == std::process::id() {
             return Err(CaptureError::FeedbackTarget);
+        }
+        if buffer::duration_100ns(self.buffer_duration_frames).is_none() {
+            return Err(CaptureError::InvalidBufferDuration);
         }
         crate::capture::validate_duration(self.duration)
     }

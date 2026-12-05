@@ -116,6 +116,8 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
         | GraphEdit::SetMono { node: id, .. }
         | GraphEdit::SetSwap { node: id, .. }
         | GraphEdit::BindSource { node: id, .. }
+        | GraphEdit::SetApplicationCaptureBuffer { node: id, .. }
+        | GraphEdit::SetApplicationKeepOriginalOutput { node: id, .. }
         | GraphEdit::BindOutput { node: id, .. }
         | GraphEdit::BindPlugin { node: id, .. }
         | GraphEdit::ConnectBusInput { bus: id, .. }
@@ -186,6 +188,8 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::SetBuiltin { .. }
         | GraphEdit::ToggleChannelRoute { .. }
         | GraphEdit::BindSource { .. }
+        | GraphEdit::SetApplicationCaptureBuffer { .. }
+        | GraphEdit::SetApplicationKeepOriginalOutput { .. }
         | GraphEdit::BindOutput { .. }
         | GraphEdit::BindPlugin { .. }
         | GraphEdit::ClearBinding(_) => true,
@@ -216,6 +220,16 @@ pub fn validate_node_state(
     channels: usize,
 ) -> Result<(), String> {
     state.builtin.validate(kind, input_channels, channels)?;
+    if (!state.application_capture.is_default() && kind != NodeKind::Source)
+        || state
+            .application_capture
+            .buffer_frames
+            .is_some_and(|frames| {
+                !super::ApplicationCaptureSettings::BUFFER_CHOICES.contains(&frames)
+            })
+    {
+        return Err("The application capture settings are invalid".into());
+    }
     if kind != NodeKind::Pan && (state.mono || state.swap) {
         return Err("Mono and Swap only apply to Balance nodes".into());
     }

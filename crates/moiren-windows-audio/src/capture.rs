@@ -5,6 +5,8 @@ use crate::process_loopback::ProcessIdentity;
 use serde::Serialize;
 use thiserror::Error;
 
+#[cfg(any(all(windows, debug_assertions), test))]
+pub(crate) mod process_debug;
 #[cfg(windows)]
 pub(crate) mod wasapi;
 #[cfg(windows)]
@@ -19,6 +21,8 @@ pub enum CaptureError {
     InvalidEndpoint,
     #[error("capture duration must be between 1 and 600 seconds")]
     InvalidDuration,
+    #[error("explicit process capture buffer duration must be nonzero")]
+    InvalidBufferDuration,
     #[error("invalid native capture packet pointer or frame count")]
     InvalidPacket,
     #[error("native capture buffer exceeds the 8 MiB preparation budget")]
