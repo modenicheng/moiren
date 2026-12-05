@@ -534,9 +534,9 @@ fn select_format(
     }
     if exclusive && !supported(client, &format.Format)? {
         if options.device.sample_format != SampleFormat::Native {
-            return Err(unsupported(
-                "requested Exclusive rate/sample format is not supported",
-            ));
+            return Err(BackendError::ExclusiveFormatUnsupported {
+                sample_rate: options.sample_rate,
+            });
         }
         let mut selected = None;
         for candidate in [
@@ -552,8 +552,9 @@ fn select_format(
                 break;
             }
         }
-        format = selected
-            .ok_or_else(|| unsupported("no supported Exclusive format at requested rate"))?;
+        format = selected.ok_or(BackendError::ExclusiveFormatUnsupported {
+            sample_rate: options.sample_rate,
+        })?;
     }
     let (sample_format, codec) = codec_for(&format)?;
     Ok(SelectedFormat {
@@ -594,10 +595,6 @@ fn negotiate_exclusive(
             .is_ok_and(|requested| requested < u64::from(minimum_frames))
     {
         let next_preset = next_exclusive_preset(minimum_frames);
-        let suggestion = next_preset.map_or_else(
-            || "no configured buffer preset is large enough".to_owned(),
-            |frames| format!("choose {frames} frames or larger"),
-        );
         log::warn!(
             target: "moiren::audio::wasapi",
             "WASAPI exclusive period rejected before Initialize: endpoint={:?} name={:?} rate={} requested_frames={} minimum_frames={} next_preset={:?}",
@@ -608,11 +605,12 @@ fn negotiate_exclusive(
             minimum_frames,
             next_preset,
         );
-        return Err(unsupported(format!(
-            "requested Exclusive buffer {requested_frames} frames ({:.2} ms) is below the device minimum {minimum_frames} frames ({:.2} ms) at {rate} Hz; {suggestion}",
-            frames_milliseconds(requested_frames as u32, rate),
-            frames_milliseconds(minimum_frames, rate),
-        )));
+        return Err(BackendError::ExclusiveBufferBelowMinimum {
+            requested_frames,
+            minimum_frames,
+            sample_rate: rate,
+            next_preset,
+        });
     }
     let selected_channels = format.Format.nChannels;
     let selected_bits = format.Format.wBitsPerSample;
@@ -949,6 +947,7 @@ impl Drop for WasapiStream {
     }
 }
 
+#[cfg(test)]
 fn frames_milliseconds(frames: u32, rate: u32) -> f64 {
     f64::from(frames) * 1000.0 / f64::from(rate)
 }

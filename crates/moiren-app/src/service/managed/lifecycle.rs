@@ -18,6 +18,7 @@ impl ManagedDriver {
         c.signals.topics.node_reductions = Arc::default();
         c.active_latency_profile = None;
         c.active_audio_settings = None;
+        c.stream_open_failures = Arc::default();
         c.active_execution = None;
         #[cfg(windows)]
         {
@@ -83,33 +84,32 @@ impl ManagedDriver {
             self.apply = false;
             return;
         }
-        let settings = self
-            .apply_audio_settings
+        let (settings, profile) = self
+            .apply_configuration
             .as_ref()
             .expect("Apply captures the requested audio configuration")
             .clone();
         let block = settings.processing.block_frames as usize;
-        let project =
-            match preparation.configured_engine_project(block, &settings, c.latency_profile) {
-                Ok(project) => project,
-                Err(failure) => {
-                    if self.owner.is_none() && self.cleaning == 0 {
-                        c.core.failed(c.core.generation(), failure.cause.clone());
-                    }
-                    // A node-aimed failure (an unbound device, a duplicate
-                    // binding) lands on that node's card and strip; only a
-                    // genuinely graph-wide failure stays with the status bar.
-                    match failure.node {
-                        Some(node) => c.graph.record_error_with_subject(
-                            crate::service::GraphSubject::Node(node),
-                            &failure.cause,
-                        ),
-                        None => c.graph.record_error(failure.cause),
-                    }
-                    self.apply = false;
-                    return;
+        let project = match preparation.configured_engine_project(block, &settings, profile) {
+            Ok(project) => project,
+            Err(failure) => {
+                if self.owner.is_none() && self.cleaning == 0 {
+                    c.core.failed(c.core.generation(), failure.cause.clone());
                 }
-            };
+                // A node-aimed failure (an unbound device, a duplicate
+                // binding) lands on that node's card and strip; only a
+                // genuinely graph-wide failure stays with the status bar.
+                match failure.node {
+                    Some(node) => c.graph.record_error_with_subject(
+                        crate::service::GraphSubject::Node(node),
+                        &failure.cause,
+                    ),
+                    None => c.graph.record_error(failure.cause),
+                }
+                self.apply = false;
+                return;
+            }
+        };
         // A failed PCM worker can drain while its PDO stays healthy/Present.
         // Waiting for transport admission before replacing that host would
         // strand Apply: only a fresh preparation can create its PCM session.
@@ -126,10 +126,12 @@ impl ManagedDriver {
         });
         if self.owner.as_ref().is_some_and(|o| {
             o.document != self.document
-                || o.profile != c.latency_profile
+                || o.profile != profile
                 || o.audio_settings != settings
                 || o.exports != preparation.exports
                 || stranded_virtual_transport
+                || (c.core.phase() == SessionPhase::Failed
+                    && c.active_execution == Some(ExecutionState::Dormant))
         }) {
             if let Ok(summary) = c.graph.managed_session_spec(c.core.desired()) {
                 let _ = c.core.restart_managed_graph(summary);
@@ -216,7 +218,7 @@ impl ManagedDriver {
                 return;
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.open_host(c.latency_profile, &settings, project)
+                self.open_host(profile, &settings, project)
             }))
             .unwrap_or_else(|_| {
                 Err(host::BackendError::Failed(
@@ -250,7 +252,7 @@ impl ManagedDriver {
                         observer,
                         generation,
                         document: self.document,
-                        profile: c.latency_profile,
+                        profile,
                         audio_settings: settings,
                         exports: preparation.exports.clone(),
                         active_revision: (1, preparation.revision),

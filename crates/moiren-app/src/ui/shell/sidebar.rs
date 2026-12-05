@@ -34,6 +34,8 @@ pub(crate) struct InspectorKey {
     /// revision (`Draft::revision`) keys them here — see `DevicesKey`'s
     /// field for why the revision stands in for the draft value.
     device_revision: u64,
+    saving_audio: bool,
+    pending_request: bool,
     /// The sampled runtime-observation readout (issue #118): the metering
     /// pump stores this on the inspector state and notifies when it
     /// changes — a status transition immediately, the Peak/RMS texts on
@@ -72,6 +74,8 @@ impl CachedPanel for InspectorPanel {
             device_tab: shell.devices.device_tab,
             selected_device: shell.devices.selected_device.clone(),
             device_revision: shell.settings.editor.device.revision,
+            saving_audio: shell.settings.editor.busy(),
+            pending_request: state.pending_request,
             observation: shell.inspector.observation.clone(),
             node_name_editing: shell.inspector.node_name_editing,
             editing_value: shell.mixer.presentation.editing_value,

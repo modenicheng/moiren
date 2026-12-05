@@ -1091,6 +1091,74 @@ fn wasapi_stream_project(
 }
 
 #[test]
+fn concurrent_open_rejections_keep_both_stream_requests() {
+    struct RejectStreams;
+    impl NativeDevices for RejectStreams {
+        fn resolve(
+            &self,
+            selector: &EndpointSelector,
+            device: DeviceOptions,
+            input: bool,
+        ) -> Result<Resolved, BackendError> {
+            native_devices(Faults::default()).resolve(selector, device, input)
+        }
+
+        fn factory(&self, group: &Group, _: u32) -> Result<StreamFactory, BackendError> {
+            let error = if group.input.is_some() {
+                BackendError::ExclusiveFormatUnsupported {
+                    sample_rate: 96_000,
+                }
+            } else {
+                BackendError::ExclusiveBufferBelowMinimum {
+                    requested_frames: 128,
+                    minimum_frames: 288,
+                    sample_rate: 96_000,
+                    next_preset: Some(512),
+                }
+            };
+            Ok(Box::new(move || Err(error.clone())))
+        }
+    }
+    let (project, source, sink) = wasapi_stream_project("input", "output");
+    let backend = ProfessionalBackend::<f64>::new().unwrap();
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let result = backend.prepare_with_native(
+        request(&project, &host),
+        &CancellationToken::default(),
+        &RejectStreams,
+    );
+    let Err(BackendError::StreamOpenFailures(failures)) = result else {
+        panic!("both native open failures must reach the caller");
+    };
+    assert_eq!(failures.len(), 2);
+    assert!(failures.iter().any(|failure| {
+        failure.node == source
+            && failure.input
+            && failure.endpoint == "input"
+            && failure.requested.hardware_sample_rate == Some(96_000)
+            && matches!(
+                failure.reason,
+                BackendError::ExclusiveFormatUnsupported { .. }
+            )
+    }));
+    assert!(failures.iter().any(|failure| {
+        failure.node == sink
+            && !failure.input
+            && failure.endpoint == "output"
+            && failure.requested.period_frames == Some(128)
+            && matches!(
+                failure.reason,
+                BackendError::ExclusiveBufferBelowMinimum {
+                    minimum_frames: 288,
+                    next_preset: Some(512),
+                    ..
+                }
+            )
+    }));
+}
+
+#[test]
 fn absent_capture_prepares_a_silent_null_stream() {
     // A missing device keeps its graph binding: the source binds constant
     // silence instead of failing the session, the observation carries the

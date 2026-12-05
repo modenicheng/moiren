@@ -153,15 +153,27 @@ impl ManagedDriver {
         // catalog key (translated at paint); the payload the diagnostic
         // carries is service-log detail and never enters user-visible text
         // (issue #86).
-        let diagnosis = if snapshot.state.execution == ExecutionState::WaitingForResources {
-            match &snapshot.state.update {
-                UpdateState::Blocked { reason, .. } => Some(reason),
-                _ => snapshot.state.fault.as_ref(),
-            }
-        } else {
-            None
+        let blocked = match &snapshot.state.update {
+            UpdateState::Blocked { reason, .. } => Some(reason),
+            _ => None,
         };
-        let error = diagnosis.map(fault_causes::diagnostic_cause);
+        let diagnosis = blocked.or(snapshot.state.fault.as_ref());
+        let stream_open_failures =
+            match blocked {
+                Some(host::Diagnostic::Backend(host::BackendError::StreamOpenFailures(
+                    failures,
+                ))) if owner.document == self.document => failures.clone(),
+                _ => Arc::default(),
+            };
+        c.stream_open_failures = stream_open_failures;
+        let error = match snapshot.state.execution {
+            ExecutionState::WaitingForResources => Some(waiting_cause(
+                &snapshot.state.update,
+                snapshot.state.fault.as_ref(),
+            )),
+            ExecutionState::Dormant => diagnosis.map(fault_causes::diagnostic_cause),
+            _ => None,
+        };
         if let Some(cause) = error
             && c.core.error() != Some(cause)
         {

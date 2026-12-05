@@ -71,9 +71,6 @@ _version: 2
 "Compact":
   en: Compact
   zh-CN: 紧凑
-"Saved request":
-  en: Saved request
-  zh-CN: 已保存的请求
 "Processing":
   en: Processing
   zh-CN: 处理
@@ -134,21 +131,12 @@ _version: 2
 "Unsaved changes":
   en: Unsaved changes
   zh-CN: 有未保存的更改
-"Saved requests and active audio are shown separately in Diagnostics.":
-  en: Saved requests and active audio are shown separately in Diagnostics.
-  zh-CN: 已保存的请求与活动音频在诊断页中分别显示。
-"Audio is stopped. Save keeps it stopped.":
-  en: Audio is stopped. Save keeps it stopped.
-  zh-CN: 音频已停止。保存后仍保持停止。
 "Discard changes":
   en: Discard changes
   zh-CN: 放弃更改
 "Save":
   en: Save
   zh-CN: 保存
-"Restart Audio":
-  en: Restart Audio
-  zh-CN: 重启音频
 "Saved. Audio settings apply on the next start.":
   en: Saved. Audio settings apply on the next start.
   zh-CN: 已保存。音频设置将在下次启动时生效。
@@ -170,24 +158,6 @@ _version: 2
 "Audio settings were rejected.":
   en: Audio settings were rejected.
   zh-CN: 音频设置被拒绝。
-"Latency policy was rejected.":
-  en: Latency policy was rejected.
-  zh-CN: 延迟策略被拒绝。
-"Audio did not restart. Your draft is retained.":
-  en: Audio did not restart. Your draft is retained.
-  zh-CN: 音频未重启。草稿已保留。
-"Restarting audio; waiting for the active session...":
-  en: Restarting audio; waiting for the active session...
-  zh-CN: 正在重启音频；等待活动会话…
-"Saving latency policy...":
-  en: Saving latency policy...
-  zh-CN: 正在保存延迟策略…
-"Could not apply audio settings: %{error}":
-  en: "Could not apply audio settings: %{error}"
-  zh-CN: "无法应用音频设置：%{error}"
-"Audio restarted with the saved settings.":
-  en: Audio restarted with the saved settings.
-  zh-CN: 音频已使用保存的设置重启。
 "User configuration directory is unavailable":
   en: User configuration directory is unavailable
   zh-CN: 用户配置目录不可用
@@ -1956,3 +1926,42 @@ _version: 2
 "Choose application audio":
   en: Choose application audio
   zh-CN: 选择应用音频
+"Save stores your settings. Apply Audio tries them on the current graph.":
+  en: "Save stores your settings. Apply Audio tries them on the current graph."
+  zh-CN: "保存会存储设置。点击「应用音频」可在当前路由图上尝试这些设置。"
+"Apply Audio":
+  en: "Apply Audio"
+  zh-CN: "应用音频"
+"Requested settings and active audio are shown separately in Diagnostics.":
+  en: "Requested settings and active audio are shown separately in Diagnostics."
+  zh-CN: "诊断页分别显示请求的设置和当前运行的音频。"
+"One or more audio streams could not be opened":
+  en: "One or more audio streams could not be opened"
+  zh-CN: "一个或多个音频流无法打开"
+"Device configuration failed":
+  en: "Device configuration failed"
+  zh-CN: "设备配置失败"
+"Edit the settings, save, then apply audio again.":
+  en: "Edit the settings, save, then apply audio again."
+  zh-CN: "修改设置并保存，然后重新应用音频。"
+"%{direction} · %{device}":
+  en: "%{direction} · %{device}"
+  zh-CN: "%{direction} · %{device}"
+"The device does not support the requested exclusive format at %{rate}. Try a different rate or format, or switch to Shared mode.":
+  en: "The device does not support the requested exclusive format at %{rate}. Try a different rate or format, or switch to Shared mode."
+  zh-CN: "设备在 %{rate} 下不支持请求的独占格式。请尝试其他采样率或格式，或切换到共享模式。"
+"%{requested} frames is below the device minimum of %{minimum} frames at %{rate}.":
+  en: "%{requested} frames is below the device minimum of %{minimum} frames at %{rate}."
+  zh-CN: "在 %{rate} 下，请求的 %{requested} 帧低于设备要求的最小值 %{minimum} 帧。"
+"Choose %{frames} frames or larger, or use Driver default.":
+  en: "Choose %{frames} frames or larger, or use Driver default."
+  zh-CN: "请选择 %{frames} 帧或更大的缓冲区，或使用驱动默认值。"
+"Use Driver default or choose another stream mode.":
+  en: "Use Driver default or choose another stream mode."
+  zh-CN: "请使用驱动默认值，或切换流模式。"
+"Device open failed: %{detail}":
+  en: "Device open failed: %{detail}"
+  zh-CN: "设备打开失败：%{detail}"
+"Requested settings":
+  en: "Requested settings"
+  zh-CN: "请求的设置"

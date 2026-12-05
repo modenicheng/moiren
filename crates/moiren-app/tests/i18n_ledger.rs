@@ -244,6 +244,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "An audio device is absent or was removed",
     "The audio backend does not support this configuration",
     "The audio backend failed",
+    "One or more audio streams could not be opened",
     "Audio preparation was cancelled",
     "The audio backend worker crashed",
     "The audio engine rejected the routing plan",

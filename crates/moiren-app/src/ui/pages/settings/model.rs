@@ -93,28 +93,20 @@ impl PartialEq for Draft {
 }
 
 #[derive(Clone)]
-pub(crate) struct Pending {
-    // NOTE: deliberately not `PartialEq`; the draft comparison below treats
-    // any pending save as equal to any other so the panel key only rebuilds
-    // on value changes (the pending stage renders through the shell's save
-    // notifications via the `feedback` field instead).
-    pub request: RequestId,
-    pub stage: Stage,
-    pub restart: bool,
-    pub(super) submitted: Submission,
+pub(crate) enum Pending {
+    Acceptance {
+        request: RequestId,
+        submitted: Submission,
+    },
+    Write {
+        revision: u64,
+    },
 }
 
 #[derive(Clone)]
-pub(super) struct Submission {
+pub(crate) struct Submission {
     pub audio: AudioSettings,
     pub profile: AudioLatencyProfile,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Stage {
-    Audio,
-    Profile,
-    Restart,
 }
 
 /// The settings draft's status payload (design 21 §4): [`Draft`] stores what
@@ -130,36 +122,14 @@ pub(crate) enum DraftFeedback {
     Saved,
     /// The save request is in flight.
     SavingRequested,
-    /// The latency-policy request is in flight.
-    SavingLatencyPolicy,
-    /// Audio is restarting; the active session is being waited on.
-    RestartingAudio,
-    /// Audio restarted with the saved settings.
-    Restarted,
     /// The user configuration directory is unavailable; the draft is kept.
     PreferencesDirUnavailable,
     /// The service accepted the request but kept its previous settings and
     /// reported no diagnostic.
-    Rejected { what: Rejection },
-    /// The service reported a typed control-plane failure while the save was
-    /// pending (captured from `UiState.dispatch_error`); translated at paint
-    /// through `crate::ui::presentation::failure_text`.
-    Failure {
-        failure: crate::ui::state::UiFailure,
-    },
-    /// The service reported free-form diagnostic prose (`snapshot.error` /
-    /// `graph.last_error`); kept as data and rendered untranslated like the
-    /// other service diagnostics.
-    Diagnostic { cause: String },
+    Rejected,
     /// The settings-save dispatch was declined outright; the failure is the
     /// typed service refusal and the wrapper sentence is chosen at paint.
     SaveDispatchFailed {
-        failure: crate::ui::state::UiFailure,
-    },
-    /// A follow-up dispatch (latency policy or restart) was declined
-    /// outright; the failure is the typed service refusal and the wrapper
-    /// sentence is chosen at paint.
-    ApplyDispatchFailed {
         failure: crate::ui::state::UiFailure,
     },
     /// A value changed elsewhere while editing; `domain` names the
@@ -180,24 +150,8 @@ impl DraftFeedback {
     /// draft-keeping for `dirty` (Save/Discard stay enabled), exactly where
     /// the old `error`/`message` field split decided it.
     pub(crate) fn is_error(&self) -> bool {
-        !matches!(
-            self,
-            Self::Saved
-                | Self::SavingRequested
-                | Self::SavingLatencyPolicy
-                | Self::RestartingAudio
-                | Self::Restarted
-        )
+        !matches!(self, Self::Saved | Self::SavingRequested)
     }
-}
-
-/// Which request the service ignored without a diagnostic, or which restart
-/// outcome failed ([`Rejection::NoRestart`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rejection {
-    AudioSettings,
-    LatencyPolicy,
-    NoRestart,
 }
 
 /// The saved domain a conflicting edit touches; free of rendered labels so
@@ -231,38 +185,14 @@ pub(super) fn feedback_text_in(feedback: &DraftFeedback, locale: &str) -> String
         DraftFeedback::SavingRequested => {
             t!("Saving requested settings...", locale = locale).to_string()
         }
-        DraftFeedback::SavingLatencyPolicy => {
-            t!("Saving latency policy...", locale = locale).to_string()
-        }
-        DraftFeedback::RestartingAudio => {
-            t!("Restarting audio; waiting for the active session...", locale = locale).to_string()
-        }
-        DraftFeedback::Restarted => {
-            t!("Audio restarted with the saved settings.", locale = locale).to_string()
-        }
         DraftFeedback::PreferencesDirUnavailable => t!(
             "User configuration directory is unavailable. Your draft is retained.",
             locale = locale
         )
         .to_string(),
-        DraftFeedback::Rejected { what } => match what {
-            Rejection::AudioSettings => t!("Audio settings were rejected.", locale = locale),
-            Rejection::LatencyPolicy => t!("Latency policy was rejected.", locale = locale),
-            Rejection::NoRestart => t!("Audio did not restart. Your draft is retained.", locale = locale),
-        }
-        .to_string(),
-        DraftFeedback::Failure { failure } => {
-            crate::ui::presentation::failure_text_in(failure, locale)
-        }
-        DraftFeedback::Diagnostic { cause } => cause.clone(),
+        DraftFeedback::Rejected => t!("Audio settings were rejected.", locale = locale).to_string(),
         DraftFeedback::SaveDispatchFailed { failure } => t!(
             "Could not save audio settings: %{error}",
-            locale = locale,
-            error = crate::ui::presentation::failure_text_in(failure, locale)
-        )
-        .to_string(),
-        DraftFeedback::ApplyDispatchFailed { failure } => t!(
-            "Could not apply audio settings: %{error}",
             locale = locale,
             error = crate::ui::presentation::failure_text_in(failure, locale)
         )
@@ -361,10 +291,6 @@ impl Draft {
     }
 }
 
-pub(super) fn expected_active_profile(profile: AudioLatencyProfile) -> Option<AudioLatencyProfile> {
-    Some(profile)
-}
-
 /// Merge one domain. The error carries the conflicting domain as data; the
 /// footer composes its label at paint ([`domain_label`]).
 fn merge_value<T: PartialEq>(
@@ -456,7 +382,6 @@ pub(crate) struct SettingsEditor {
     pub focus: FocusHandle,
     pub previous_focus: Option<FocusHandle>,
     pub section: Section,
-    pub save_revision: Option<(u64, Editor)>,
 }
 
 impl SettingsEditor {
@@ -468,7 +393,6 @@ impl SettingsEditor {
             focus: cx.focus_handle(),
             previous_focus: None,
             section: Section::Audio,
-            save_revision: None,
         }
     }
 

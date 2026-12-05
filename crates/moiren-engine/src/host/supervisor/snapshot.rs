@@ -24,11 +24,9 @@ impl<S: ProcessingSample> Supervisor<S> {
             || matches!(
                 &update,
                 UpdateState::Blocked {
-                    reason: Diagnostic::Backend(
-                        BackendError::ResourceUnavailable(_) | BackendError::ResourceAbsent(_),
-                    ),
+                    reason: Diagnostic::Backend(error),
                     ..
-                }
+                } if error.is_resource_wait()
             );
         let timeline = active.and_then(|active| {
             active

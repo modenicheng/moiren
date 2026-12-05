@@ -63,7 +63,8 @@ impl ManagedDriver {
                                     c.audio_settings.backend,
                                 ) {
                                     let _ = c.graph.configure_session(&spec);
-                                    self.apply_audio_settings = Some(c.audio_settings.clone());
+                                    self.apply_configuration =
+                                        Some((c.audio_settings.clone(), c.latency_profile));
                                     self.apply = true;
                                 }
                                 // Known divergence: managed automatic startup
@@ -100,7 +101,7 @@ impl ManagedDriver {
     /// and reports the degradation, so the node returns by itself once the
     /// device is back.
     pub(super) fn resume_restored(&mut self, c: &mut ServiceContext) {
-        self.apply_audio_settings = Some(c.audio_settings.clone());
+        self.apply_configuration = Some((c.audio_settings.clone(), c.latency_profile));
         self.apply = true;
     }
 }

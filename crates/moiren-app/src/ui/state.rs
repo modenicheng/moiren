@@ -308,13 +308,10 @@ impl UiState {
             self.dispatch_error = Some(UiFailure::InvalidAudioSettings(error));
             return;
         }
-        if self
-            .try_dispatch(AppRequest::SetAudioSettings(preferences.audio.clone()))
-            .is_err()
-        {
-            return;
-        }
-        let _ = self.try_dispatch(AppRequest::SetLatencyProfile(preferences.latency_profile));
+        let _ = self.try_dispatch(AppRequest::SetAudioConfiguration {
+            settings: preferences.audio.clone(),
+            profile: preferences.latency_profile,
+        });
     }
 
     /// Start is start-by-graph (design 23 §4.2): the candidate graph is the

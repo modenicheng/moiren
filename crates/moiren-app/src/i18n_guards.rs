@@ -709,7 +709,7 @@ fn every_t_literal_key_exists_in_the_zh_cn_catalog() {
 ///
 /// When one of these keys gains a literal call site, remove it here — the
 /// guard fails on stale entries on purpose.
-const DYNAMIC_KEY_EXCEPTIONS: [&str; 132] = [
+const DYNAMIC_KEY_EXCEPTIONS: [&str; 133] = [
     // AudioConfigError Display strings looked up at paint from the enum payload
     // (UiFailure::InvalidAudioSettings); mirrored in tests/i18n_ledger.rs
     // ALLOWED_RUNTIME_KEYS.
@@ -820,6 +820,7 @@ const DYNAMIC_KEY_EXCEPTIONS: [&str; 132] = [
     "The apply request identity space is exhausted",
     "The audio backend does not support this configuration",
     "The audio backend failed",
+    "One or more audio streams could not be opened",
     "The audio backend worker crashed",
     "The audio engine rejected the routing plan",
     "The audio engine reported an internal fault",

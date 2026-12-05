@@ -16,6 +16,10 @@ come to rest, and the device catalog is a fixed fixture. The wait, its
 exceptions and the fixture are documented in the
 [crate guide's Verification section](../../../development/crates/moiren-app.md#verification).
 
+Set `MOIREN_CAPTURE_AUDIO_RECOVERY=1` on Windows to capture
+`{comfortable,compact}-audio-recovery.png` with simulated input format and
+output buffer rejections. The capture uses the native UI and fixture devices.
+
 The `mixer-*.png`, `platform-*.json` and `meter-frames.json` files are the
 2026-10-28 mixer display-cadence measurements. Regenerate with:
 
