@@ -26,9 +26,7 @@ pub(crate) fn open_failure_panel(
             device.is_none_or(|(id, input)| failure.endpoint == id && failure.input == input)
         })
         .peekable();
-    if failures.peek().is_none() {
-        return None;
-    }
+    failures.peek()?;
     Some(
         div()
             .id("audio-open-failures")
