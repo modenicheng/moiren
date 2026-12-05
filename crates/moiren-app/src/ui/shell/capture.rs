@@ -1191,6 +1191,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             Default::default(),
                         ),
                         source: None,
+                        application_capture: Default::default(),
                         output_endpoint_id: None,
                         plugin: None,
                         tint: None,

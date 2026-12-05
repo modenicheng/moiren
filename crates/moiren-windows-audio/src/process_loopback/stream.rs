@@ -1,5 +1,5 @@
 //! Owner-local virtual-client activation and Shared format preparation.
-use super::{ProcessLoopbackOptions, activation, identity};
+use super::{ProcessLoopbackOptions, activation, buffer::duration_100ns, identity};
 use crate::{
     ActivationGate, StopSignal,
     capture::{
@@ -54,8 +54,24 @@ pub fn prepare_process_capture_with_gate(
         let mut report = CaptureReport::new(CaptureSource::ProcessLoopback, options.duration);
         report.latency = crate::latency::LatencyRecorder::new(options.latency_telemetry).snapshot();
         report.process = Some(options.target.clone());
-        let result = owner(&options, &stop, &sender, &mut report, &gate, &started);
-        stream::finish(result, &stop, &sender, report)
+        #[cfg(debug_assertions)]
+        let mut debug = crate::capture::process_debug::ProcessCaptureDebug::from_env();
+        let result = owner(
+            &options,
+            &stop,
+            &sender,
+            &mut report,
+            &gate,
+            &started,
+            #[cfg(debug_assertions)]
+            debug.as_mut(),
+        );
+        let report = stream::finish(result, &stop, &sender, report);
+        #[cfg(debug_assertions)]
+        if let Some(debug) = debug {
+            debug.log(&report, options.buffer_duration_frames);
+        }
+        report
     })
 }
 fn cancelled(stop: &StdHandle) -> Result<(), CaptureError> {
@@ -85,6 +101,7 @@ fn owner(
     report: &mut CaptureReport,
     gate: &ActivationGate,
     started: &AtomicBool,
+    #[cfg(debug_assertions)] debug: Option<&mut crate::capture::process_debug::ProcessCaptureDebug>,
 ) -> Result<CaptureStatus, CaptureError> {
     cancelled(stop)?;
     let _apartment = api("CoInitializeEx(process capture)", Apartment::new())?;
@@ -105,13 +122,21 @@ fn owner(
     check()?;
     let event = api("CreateEvent(process audio)", OwnedHandle::event())?;
     let format = capture_format();
+    let buffer_duration = duration_100ns(options.buffer_duration_frames)
+        .ok_or(CaptureError::InvalidBufferDuration)?;
+    let stage = if options.buffer_duration_frames.is_some() {
+        "Initialize(process Shared, requested buffer duration)"
+    } else {
+        "Initialize(process Shared)"
+    };
     // Virtual process loopback is not an endpoint-native capture. Request a
     // fixed bridge format and allow Windows to convert the target's streams.
-    api("Initialize(process Shared)", unsafe {
+    // SAFETY: The activated client and format are valid on this owner thread.
+    api(stage, unsafe {
         client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             process_loopback_stream_flags(),
-            0,
+            buffer_duration,
             0,
             &format,
             None,
@@ -132,6 +157,8 @@ fn owner(
             latency_telemetry: options.latency_telemetry,
             sample_rate: crate::NATIVE_SAMPLE_RATE,
             channels: 2,
+            #[cfg(debug_assertions)]
+            debug,
         },
         sender,
         report,
@@ -185,6 +212,7 @@ mod tests {
         let stop = StopSignal::new().unwrap();
         stop.request_stop().unwrap();
         let options = ProcessLoopbackOptions {
+            buffer_duration_frames: None,
             latency_telemetry: crate::latency::TelemetryMode::Summary,
             target: super::super::ProcessIdentity {
                 pid: u32::MAX,

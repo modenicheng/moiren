@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{PersistenceError, SourceDocument};
 use crate::service::{
-    BuiltinState, CompressorState, GraphNodeState, GraphSnapshot, MixerState, PluginAssignment,
-    validate_node_state,
+    ApplicationCaptureSettings, BuiltinState, CompressorState, GraphNodeState, GraphSnapshot,
+    MixerState, PluginAssignment, validate_node_state,
 };
 
 const MAX_PROJECT_NODES: usize = 4096;
@@ -50,6 +50,11 @@ pub struct GraphNodeDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<u8>,
     pub source: Option<SourceDocument>,
+    #[serde(
+        default,
+        skip_serializing_if = "ApplicationCaptureSettings::is_default"
+    )]
+    pub application_capture: ApplicationCaptureSettings,
     pub output_endpoint_id: Option<String>,
     /// The Plugin node's assignment; absence keeps the node unassigned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,6 +189,7 @@ impl GraphDocument {
                     compressor: state.compressor,
                     builtin: state.builtin.resolved(node.kind()),
                     source: state.source.as_ref().map(Into::into),
+                    application_capture: state.application_capture,
                     output_endpoint_id: state.output_endpoint_id.clone(),
                     plugin: state.plugin.clone(),
                 })
@@ -317,6 +323,7 @@ impl GraphDocument {
                 compressor: node.compressor,
                 builtin: node.builtin.clone(),
                 source: node.source.as_ref().map(SourceDocument::to_selection),
+                application_capture: node.application_capture,
                 output_endpoint_id: node.output_endpoint_id.clone(),
                 plugin: node.plugin.clone(),
             };
@@ -396,6 +403,7 @@ impl GraphDocument {
                 compressor: node.compressor,
                 builtin: node.builtin.resolved(node.kind.into()),
                 source: node.source.as_ref().map(SourceDocument::to_selection),
+                application_capture: node.application_capture,
                 output_endpoint_id: node.output_endpoint_id.clone(),
                 plugin: node.plugin.clone(),
             })

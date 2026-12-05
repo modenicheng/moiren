@@ -40,11 +40,6 @@ pub(super) fn source_section(
     // the chip menu offers, rendered as this panel's pick buttons. The
     // class filter (2026-11-13 split) narrows it to this node's class.
     let class = binding_choices::effective_source_class(snapshot, entry, stored);
-    if class == super::node_catalog::SourceClass::Application {
-        view = view.child(label(t!(
-            "Moiren listens to a copy. The application keeps playing through its original output."
-        )));
-    }
     let choices = binding_choices::source_choices(snapshot, entry, class);
     let has_resources = choices.iter().any(|choice| {
         matches!(
@@ -84,6 +79,103 @@ pub(super) fn source_section(
         if is_tone && matches!(entry.source, Some(InputSelection::Tone { .. })) {
             view = view.child(dial_control(Dial::Tone(id), shell, cx));
         }
+    }
+    if let Some(InputSelection::Process {
+        pid,
+        creation_time_100ns,
+    }) = &entry.source
+    {
+        view = application_capture_section(view, snapshot, entry, (*pid, *creation_time_100ns), cx);
+    }
+    view
+}
+
+fn application_capture_section(
+    mut view: Stateful<Div>,
+    snapshot: &crate::service::AppSnapshot,
+    entry: &crate::service::GraphNodeState,
+    identity: (u32, u64),
+    cx: &Context<StudioShell>,
+) -> Stateful<Div> {
+    use crate::service::{ApplicationCaptureSettings, ApplicationRouteStatus};
+    use crate::ui::widgets::actions::ButtonVariant;
+    let variant = |selected| {
+        if selected {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        }
+    };
+    let node = entry.id;
+    let settings = entry.application_capture;
+    let observed = snapshot
+        .application_routes
+        .iter()
+        .find(|route| (route.pid, route.creation_time_100ns) == identity);
+    let status = match observed.map(|route| route.status) {
+        Some(ApplicationRouteStatus::Starting) => t!("Starting silent output…"),
+        Some(ApplicationRouteStatus::AwaitingSession) => {
+            t!("Silent output requested. The application may need to reopen its audio stream.")
+        }
+        Some(ApplicationRouteStatus::OnSilentEndpoint) => t!("Active on silent output"),
+        Some(ApplicationRouteStatus::Unavailable) => t!("Silent output unavailable"),
+        None if settings.keep_original_output => t!("Keep original output"),
+        None => t!("Waiting for a live capture connected to an output"),
+    };
+    view = view
+        .child(inspector_caption(t!("Application output")))
+        .child(label(status))
+        .child(
+            button("application-keep-output", t!("Keep original output"))
+                .variant(variant(settings.keep_original_output))
+                .on_click(edit(
+                    cx.entity(),
+                    GraphEdit::SetApplicationKeepOriginalOutput {
+                        node,
+                        keep: !settings.keep_original_output,
+                    },
+                )),
+        )
+        .child(inspector_caption(t!("Requested capture buffer")));
+    #[cfg(windows)]
+    {
+        use moiren_windows_audio::engine_backend::StreamEndpoint;
+        let actual = snapshot
+            .professional_observations
+            .as_ref()
+            .and_then(|value| {
+                value.observation.streams.iter().find_map(|stream| {
+                    (stream.node == node
+                        && stream.endpoint
+                            == (StreamEndpoint::Application {
+                                pid: identity.0,
+                                creation_time_100ns: identity.1,
+                            }))
+                    .then(|| stream.actual_buffer_frames())
+                    .flatten()
+                })
+            });
+        let frames = actual
+            .map(|frames| t!("%{frames} frames", frames = frames.get()).to_string())
+            .unwrap_or_else(|| "—".into());
+        view = view.child(label(t!("Actual capture buffer: %{size}", size = frames)));
+    }
+    for (index, frames) in std::iter::once(None)
+        .chain(ApplicationCaptureSettings::BUFFER_CHOICES.map(Some))
+        .enumerate()
+    {
+        let title = match frames {
+            Some(frames) => t!("%{frames} frames", frames = frames),
+            None => t!("Driver default"),
+        };
+        view = view.child(
+            button(("application-capture-buffer", index), title)
+                .variant(variant(settings.buffer_frames == frames))
+                .on_click(edit(
+                    cx.entity(),
+                    GraphEdit::SetApplicationCaptureBuffer { node, frames },
+                )),
+        );
     }
     view
 }

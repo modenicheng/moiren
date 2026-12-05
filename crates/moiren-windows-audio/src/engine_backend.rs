@@ -28,7 +28,7 @@ use absence::{
 use moiren_core::graph::NodeId;
 use moiren_engine::{
     audio_config::{AudioBackend, SAMPLE_RATES, SampleFormat},
-    boundary::{CaptureIntent, ClockRole, ConstantSource, DiscardSink},
+    boundary::{ClockRole, ConstantSource, DiscardSink},
     compiler::NodeBindings,
     host::{
         BackendError, CancellationToken, EngineBackend, NodeConfig, PrepareMode, PrepareRequest,
@@ -455,21 +455,19 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                             .map_err(unsupported)?;
                         continue;
                     }
-                    InputSource::Application { executable, intent } => {
-                        if *intent != CaptureIntent::PassiveTap
-                            || input.device.mode != DeviceMode::Shared
+                    InputSource::Application { executable, .. } => {
+                        if input.device.mode != DeviceMode::Shared
                             || input
                                 .device
                                 .hardware_sample_rate
                                 .is_some_and(|r| r != 48000 && r != rate)
-                            || input.device.period_frames.is_some()
                             || !matches!(
                                 input.device.sample_format,
                                 SampleFormat::Native | SampleFormat::Float32
                             )
                         {
                             return Err(unsupported(
-                                "process loopback is a default-buffer Shared 48 kHz f32 stream",
+                                "process loopback requires a Shared 48 kHz f32 stream",
                             ));
                         }
                         let identity = process_selector(executable)?;
@@ -1233,6 +1231,7 @@ fn prepare_process<S: ProcessingSample>(
         crate::process_loopback::ProcessLoopbackOptions {
             target,
             duration: crate::SessionDuration::UntilStopped,
+            buffer_duration_frames: device.period_frames.map(|frames| frames as u32),
             latency_telemetry: crate::latency::TelemetryMode::Summary,
         },
         stop.clone(),
@@ -1246,6 +1245,7 @@ fn prepare_process<S: ProcessingSample>(
     };
     let channels = prepared.channels;
     let sample_rate = prepared.sample_rate;
+    let buffer_frames = prepared.buffer_frames;
     let target_exited = prepared.session.target_exit_flag();
     transport.auxiliaries.push(Box::new(ProcessOwner {
         capture: Some(prepared.session),
@@ -1262,7 +1262,18 @@ fn prepare_process<S: ProcessingSample>(
     };
     bindings.bind_source(node, source).map_err(unsupported)?;
     transport.streams.push((
-        process_observation(node, device, identity, sample_rate, channels, false),
+        process_observation(
+            node,
+            device,
+            identity,
+            NativeStreamInfo {
+                sample_rate,
+                format: SampleFormat::Float32,
+                buffer_frames: buffer_frames.unwrap_or(0),
+                channels,
+            },
+            false,
+        ),
         Arc::new(Counters::for_process(prepared.observer, target_exited)),
     ));
     Ok(())
@@ -1302,7 +1313,18 @@ fn bind_absent_process<S: ProcessingSample>(
         )
         .map_err(unsupported)?;
     transport.streams.push((
-        process_observation(node, device, identity, crate::NATIVE_SAMPLE_RATE, 2, true),
+        process_observation(
+            node,
+            device,
+            identity,
+            NativeStreamInfo {
+                sample_rate: crate::NATIVE_SAMPLE_RATE,
+                format: SampleFormat::Float32,
+                buffer_frames: 0,
+                channels: 2,
+            },
+            true,
+        ),
         Arc::default(),
     ));
     Ok(())
@@ -1312,8 +1334,7 @@ fn process_observation(
     node: NodeId,
     device: DeviceOptions,
     identity: (u32, u64),
-    sample_rate: u32,
-    channels: usize,
+    actual: NativeStreamInfo,
     absent: bool,
 ) -> ProfessionalStreamObservation {
     ProfessionalStreamObservation {
@@ -1325,13 +1346,7 @@ fn process_observation(
         input: true,
         master: false,
         requested: device,
-        // Virtual loopback has no measured hardware device buffer/period.
-        actual: NativeStreamInfo {
-            sample_rate,
-            format: SampleFormat::Float32,
-            buffer_frames: 0,
-            channels,
-        },
+        actual,
         dropped_frames: 0,
         silent_frames: 0,
         xruns: 0,

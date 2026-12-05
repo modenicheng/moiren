@@ -13,6 +13,10 @@ use windows::Win32::Media::Audio::IAudioCaptureClient;
 pub(super) struct CaptureTransfer {
     pub native_frames: u32,
     pub accepted_frames: usize,
+    #[cfg(debug_assertions)]
+    pub flags: u32,
+    #[cfg(debug_assertions)]
+    pub qpc_100ns: u64,
 }
 
 pub(super) fn transfer_packet(
@@ -59,5 +63,9 @@ pub(super) fn transfer_packet(
     Ok(CaptureTransfer {
         native_frames: frames,
         accepted_frames,
+        #[cfg(debug_assertions)]
+        flags,
+        #[cfg(debug_assertions)]
+        qpc_100ns: qpc,
     })
 }

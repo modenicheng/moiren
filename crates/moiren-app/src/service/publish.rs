@@ -12,6 +12,7 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
     // duration stays out of it entirely (graph-page keys must stay 1 Hz-free).
     graph.recording = c.recordings.cards();
     AppSnapshot {
+        application_routes: c.application_routes.clone(),
         loaded_project: c.loaded_project.clone(),
         exports: c.exports.statuses(&graph),
         export_plan: c.exports.reconcile(&graph),
@@ -119,6 +120,7 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         last.active_audio_settings.as_ref() == projected
     };
     loaded_project_same
+        && last.application_routes == c.application_routes
         && observations_same
         && active_settings_same
         && last.latency_profile == c.latency_profile

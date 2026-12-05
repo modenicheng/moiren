@@ -1,6 +1,7 @@
 use super::*;
 use moiren_core::graph::NodeKind;
 use moiren_engine::{
+    boundary::CaptureIntent,
     compiler::{compile, compile_update},
     host::{BackendOwner, EngineProject, OwnerStatus},
     node::{InputConfig, OutputConfig, VirtualEndpointId},
@@ -1199,6 +1200,15 @@ fn absent_capture_prepares_a_silent_null_stream() {
 
 #[test]
 fn missing_process_binds_silence_while_other_routes_activate() {
+    assert_missing_process_binds_silence(CaptureIntent::PassiveTap, None);
+}
+
+#[test]
+fn routed_process_with_buffer_request_prepares_as_silence_when_absent() {
+    assert_missing_process_binds_silence(CaptureIntent::RoutedInput, Some(2048));
+}
+
+fn assert_missing_process_binds_silence(intent: CaptureIntent, period_frames: Option<usize>) {
     let (mut project, healthy_source, sink) = wasapi_stream_project("native-input", "native");
     let process = project.graph.create_node(NodeKind::Source, 2).unwrap();
     project.nodes.insert(
@@ -1206,10 +1216,13 @@ fn missing_process_binds_silence_while_other_routes_activate() {
         NodeConfig::Input(InputConfig {
             source: InputSource::Application {
                 executable: format!("moiren:process:{}:1", u32::MAX),
-                intent: CaptureIntent::PassiveTap,
+                intent,
             },
             channels: 2,
-            device: DeviceOptions::default(),
+            device: DeviceOptions {
+                period_frames,
+                ..DeviceOptions::default()
+            },
         }),
     );
     let native = native_devices(Default::default());
@@ -1224,11 +1237,13 @@ fn missing_process_binds_silence_while_other_routes_activate() {
     owner.activate().unwrap();
     wait_until(|| matches!(owner.status(), OwnerStatus::Running));
     let streams = &backend.observations().snapshot().unwrap().streams;
-    assert!(
-        streams
-            .iter()
-            .any(|stream| stream.node == process && stream.absent)
-    );
+    let process = streams
+        .iter()
+        .find(|stream| stream.node == process)
+        .unwrap();
+    assert!(process.absent);
+    assert_eq!(process.requested.period_frames, period_frames);
+    assert_eq!(process.actual_buffer_frames(), None);
     for node in [healthy_source, sink] {
         assert!(
             streams

@@ -160,12 +160,15 @@ pub struct PreparedCapture {
     pub observer: BridgeObserver,
     pub sample_rate: u32,
     pub channels: usize,
+    /// Capacity returned by the native client, when available.
+    pub buffer_frames: Option<u32>,
 }
 pub(crate) struct Startup {
     source: ClockSource,
     observer: BridgeObserver,
     sample_rate: u32,
     channels: usize,
+    buffer_frames: Option<u32>,
 }
 /// Deadline for the startup handshake (issue #105 open bound): the worker
 /// holds the negotiation, process-loopback activation (itself bounded at
@@ -225,6 +228,7 @@ pub(crate) fn start_owner(
             observer: ready.observer,
             sample_rate: ready.sample_rate,
             channels: ready.channels,
+            buffer_frames: ready.buffer_frames,
         }),
         Ok(Err(error)) => {
             drop(session);

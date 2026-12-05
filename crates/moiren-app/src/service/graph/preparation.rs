@@ -186,9 +186,17 @@ impl GraphPreparation {
                             // into an exclusive or ASIO capture endpoint.
                             device.hardware_sample_rate = Some(48_000);
                             device.sample_format = crate::service::SampleFormat::Float32;
+                            device.period_frames = state
+                                .application_capture
+                                .buffer_frames
+                                .map(|frames| frames as usize);
                             InputSource::Application {
                                 executable,
-                                intent: CaptureIntent::PassiveTap,
+                                intent: if state.application_capture.keep_original_output {
+                                    CaptureIntent::PassiveTap
+                                } else {
+                                    CaptureIntent::RoutedInput
+                                },
                             }
                         }
                         InputSelection::Tone { frequency_hz } => InputSource::Software {

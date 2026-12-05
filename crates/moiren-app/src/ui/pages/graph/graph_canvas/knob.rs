@@ -481,6 +481,7 @@ mod tests {
             compressor: CompressorState::default(),
             builtin: BuiltinState::None,
             source: None,
+            application_capture: Default::default(),
             output_endpoint_id: None,
             plugin: None,
             tint: None,

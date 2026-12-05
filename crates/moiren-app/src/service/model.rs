@@ -189,8 +189,24 @@ pub struct StartingProgress {
 /// Successful mailbox enqueue order; zero means no ordinary request consumed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RequestId(pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplicationRouteStatus {
+    Starting,
+    AwaitingSession,
+    OnSilentEndpoint,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApplicationRouteObservation {
+    pub pid: u32,
+    pub creation_time_100ns: u64,
+    pub status: ApplicationRouteStatus,
+}
+
 #[derive(Debug, Clone)]
 pub struct AppSnapshot {
+    pub application_routes: Arc<[ApplicationRouteObservation]>,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
     pub exports: Vec<super::ExportStatus>,
     pub export_plan: super::ExportReconcilePlan,
@@ -260,6 +276,7 @@ impl PartialEq for AppSnapshot {
             && (Arc::ptr_eq(&self.plugins, &other.plugins) || self.plugins == other.plugins)
             && self.exports == other.exports
             && self.export_plan == other.export_plan
+            && self.application_routes == other.application_routes
             && self.latency_profile == other.latency_profile
             && self.active_latency_profile == other.active_latency_profile
             && self.audio_settings == other.audio_settings

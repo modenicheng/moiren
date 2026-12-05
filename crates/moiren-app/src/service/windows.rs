@@ -52,6 +52,13 @@ impl CatalogBackend for WindowsBackend {
                     pids.insert(process.process_id);
                 }
             }
+            if endpoint.flow == "render"
+                && endpoint.name.as_deref().is_some_and(|name| {
+                    name.contains(moiren_windows_audio::silent_endpoint::PRODUCT_NAME)
+                })
+            {
+                continue;
+            }
             let row = DeviceRow {
                 name: endpoint.name.unwrap_or_else(|| endpoint.id.clone()),
                 endpoint_id: endpoint.id,
