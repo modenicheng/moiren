@@ -20,13 +20,10 @@ use moiren_core::graph::{NodeId, NodeKind};
 
 use super::node_catalog::SourceClass;
 
-/// What picking a choice does: dispatch one graph edit, or reload the
-/// catalog the list is built from. The refresh keeps the picker mounted;
-/// an edit also closes the chip menu.
+/// A picker choice edits a binding or requests a plugin scan.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum BindingAction {
     Edit(GraphEdit),
-    Refresh,
     /// Kick a sandboxed plugin scan; the list re-renders from the replaced
     /// library when the scan lands. Unchanged roots are served from the
     /// on-disk scan cache unless `force` bypasses it.
@@ -45,7 +42,6 @@ pub(crate) enum BindingTarget {
     Input { endpoint_id: String },
     PlaybackExport { endpoint_id: String },
     Process { pid: u32, creation_time_100ns: u64 },
-    Refresh,
     Output { endpoint_id: String },
     MicrophoneExport { endpoint_id: String },
     Plugin { id: String },
@@ -64,7 +60,6 @@ impl BindingTarget {
                 format!("bind-playback-export-{endpoint_id}").into()
             }
             Self::Process { pid, .. } => format!("bind-process-{pid}").into(),
-            Self::Refresh => "refresh".into(),
             Self::Output { endpoint_id } => format!("bind-output-{endpoint_id}").into(),
             Self::MicrophoneExport { endpoint_id } => {
                 format!("bind-microphone-export-{endpoint_id}").into()
@@ -156,7 +151,7 @@ pub(crate) fn effective_source_class(
 }
 
 /// The source picker's ordered list for one class: clear (only when
-/// something is bound), the class's resource rows, refresh. The tone
+/// something is bound), then the class's resource rows. The tone
 /// generator is a class of its own, so it appears only on tone nodes.
 pub(crate) fn source_choices(
     snapshot: &AppSnapshot,
@@ -292,12 +287,6 @@ pub(crate) fn source_choices(
             });
         }
     }
-    choices.push(BindingChoice {
-        target: BindingTarget::Refresh,
-        label: t!("Refresh sources").to_string(),
-        current: false,
-        action: BindingAction::Refresh,
-    });
     choices
 }
 
@@ -736,10 +725,7 @@ mod tests {
             source_choices(&snapshot, source_entry(&snapshot), SourceClass::Application);
         // The default rig's source stays tone-bound, so its Clear entry
         // leads even under another class's list.
-        assert_eq!(
-            labels(&application),
-            vec!["Clear binding", "Player", "Refresh sources"]
-        );
+        assert_eq!(labels(&application), vec!["Clear binding", "Player"]);
     }
 
     /// The virtual class lists the managed export row plus any owned
@@ -756,7 +742,7 @@ mod tests {
             let choices = source_choices(&snapshot, &entry, SourceClass::Virtual);
             assert_eq!(
                 labels(&choices),
-                vec!["VAD device", "Refresh sources"],
+                vec!["VAD device"],
                 "an unclaimed owned endpoint is offered directly"
             );
         }
@@ -765,7 +751,7 @@ mod tests {
         let choices = source_choices(&with_export, &entry, SourceClass::Virtual);
         assert_eq!(
             labels(&choices),
-            vec!["Game sink", "Refresh sources"],
+            vec!["Game sink"],
             "the export row claims its endpoint; the raw row does not repeat it"
         );
         // Binding the raw endpoint of the same device is current-marker
@@ -818,11 +804,7 @@ mod tests {
         let tone = source_choices(&snapshot, entry, SourceClass::Tone);
         assert_eq!(
             labels(&tone),
-            vec![
-                "Clear binding",
-                "Tone generator · 440 Hz",
-                "Refresh sources"
-            ]
+            vec!["Clear binding", "Tone generator · 440 Hz"]
         );
         let physical = source_choices(&snapshot, entry, SourceClass::Physical);
         assert!(!labels(&physical).contains(&"Tone generator · 440 Hz"));

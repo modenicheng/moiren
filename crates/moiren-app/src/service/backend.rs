@@ -16,9 +16,17 @@ impl BackendError {
     }
 }
 
-/// Device enumeration source injected into ManagedDriver. The retired legacy
-/// driver carried its whole prepare/activate lifecycle through this trait;
-/// only the catalog contract survives it.
+/// Device enumeration and automatic refresh hints for the managed catalog.
 pub trait CatalogBackend: Send + Sync + 'static {
     fn catalog(&self) -> Result<DeviceCatalog, BackendError>;
+
+    /// Nonblocking, coalesced notification consumed on the service thread.
+    fn take_change(&self) -> bool {
+        false
+    }
+
+    /// Reconcile sources that do not have endpoint notifications.
+    fn refresh_interval(&self) -> Option<std::time::Duration> {
+        None
+    }
 }

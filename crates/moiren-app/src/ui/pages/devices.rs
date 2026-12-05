@@ -12,7 +12,7 @@ pub(crate) mod monitor;
 use monitor::DeviceKey;
 mod overrides;
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeviceTab {
     Inputs,
     #[default]
@@ -218,25 +218,9 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                 .flex_none()
                 .h(px(theme::PAGE_TOOLBAR_HEIGHT))
                 .items_center()
-                .justify_between()
+                .justify_center()
                 .px(px(theme::SPACE_4))
-                .gap(px(theme::SPACE_2))
-                .child(tabs)
-                .child(
-                    button("refresh-devices", t!("Refresh devices"))
-                        .disabled(state.pending_request)
-                        .on_click({
-                            let this = cx.entity();
-                            move |_, _, cx| {
-                                this.update(cx, |s, cx| {
-                                    s.state.update(cx, |state, _| {
-                                        state.dispatch(AppRequest::RefreshCatalog)
-                                    });
-                                    cx.notify();
-                                })
-                            }
-                        }),
-                ),
+                .child(tabs.gpui_test_observe()),
         )
         .when_some(catalog.asio_error.clone(), |view, error| {
             view.child(
@@ -247,10 +231,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                     .py(px(theme::SPACE_2))
                     .bg(theme::soft(theme::DANGER))
                     .text_color(theme::DANGER)
-                    .child(t!(
-                        "ASIO discovery failed: %{error}. Refresh devices to retry.",
-                        error = error
-                    ))
+                    .child(t!("ASIO discovery failed: %{error}", error = error))
                     .gpui_test_observe(),
             )
         })
@@ -258,23 +239,13 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
             div()
                 .flex()
                 .flex_1()
+                .justify_center()
                 .min_h_0()
                 .min_w_0()
                 .p(px(theme::SPACE_4))
                 .child(
-                    // The reading column: one capped measure, left-anchored
-                    // like the mixer's strips. Deliberately not centered: the
-                    // inspector column opens and closes beside this row, and
-                    // a centered column would slide the whole list sideways
-                    // on every toggle (the settings page can center because
-                    // nothing resizes its host). The wrapper mirrors the
-                    // list's own flex sizing: in a real viewport the pair
-                    // stretches to the padded row, in a degenerate replay
-                    // layout the rows' content height keeps them visible
-                    // (percentage heights would collapse to zero there). The
-                    // tab decides which list and bar are mounted — stacking
-                    // both bars' viewport hitboxes would deafen the list
-                    // beneath them to the wheel.
+                    // Mount only the active list's scrollbar so its viewport
+                    // hitbox cannot intercept another list's wheel events.
                     scroll_region(
                         match shell.devices.device_tab {
                             DeviceTab::Exports => "scrollbar-virtual-export-list",
@@ -519,9 +490,9 @@ fn physical_device_list(
             "icons/devices.svg",
             Some(t!("No devices available").into()),
             if asio {
-                t!("Refresh to discover installed ASIO drivers.")
+                t!("Install an ASIO driver to make it available here.")
             } else {
-                t!("Refresh to discover connected Windows audio endpoints.")
+                t!("Connect or enable a Windows audio device to make it available here.")
             },
         ));
     }

@@ -10,7 +10,7 @@ use std::{
 fn full_mailbox_cannot_lose_exit() {
     let (h, m) = ServiceMailbox::new(thread::current());
     for _ in 0..64 {
-        h.try_request(AppRequest::RefreshCatalog).unwrap();
+        h.try_request(AppRequest::RedoGraph).unwrap();
     }
     assert_eq!(
         h.try_request(AppRequest::UndoGraph),
@@ -178,7 +178,7 @@ impl ServiceDriver for BlockedAckDriver {
     }
     fn request(&mut self, c: &mut ServiceContext, _: &mut JobPool, r: AppRequest) {
         match r {
-            AppRequest::RefreshCatalog => {
+            AppRequest::RedoGraph => {
                 self.entered.send(()).unwrap();
                 self.gate.wait();
             }
@@ -201,14 +201,14 @@ fn bounded_rounds_continue_until_backlog_is_empty() {
     })
     .unwrap();
     let h = runtime.handle();
-    let refresh = h.try_request_tracked(AppRequest::RefreshCatalog).unwrap();
+    let blocked = h.try_request_tracked(AppRequest::RedoGraph).unwrap();
     erx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(
         h.try_snapshot().unwrap().consumed_request_id,
         RequestId(0),
         "a dequeued request blocked inside its hook is not published as consumed"
     );
-    let mut last = refresh;
+    let mut last = blocked;
     for _ in 0..64 {
         last = h.try_request_tracked(AppRequest::Start(spec())).unwrap();
     }

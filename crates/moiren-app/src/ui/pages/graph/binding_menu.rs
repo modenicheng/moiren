@@ -71,11 +71,6 @@ fn row(this: Entity<StudioShell>, choice: BindingChoice) -> impl IntoElement {
                             .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
                         shell.graph_view.binding_menu = None;
                     }
-                    // The list re-renders from the refreshed catalog; the
-                    // menu stays open for the pick.
-                    BindingAction::Refresh => shell
-                        .state
-                        .update(cx, |state, _| state.dispatch(AppRequest::RefreshCatalog)),
                     // The list re-renders from the replaced plugin library
                     // once the sandboxed scan lands.
                     BindingAction::ScanPlugins { force } => shell.state.update(cx, |state, _| {
@@ -142,6 +137,7 @@ pub(crate) fn overlay(
     // bottom is too close, and keep it inside the window sideways.
     let viewport = window.viewport_size();
     let width = MENU_WIDTH.max(f32::from(menu.anchor.size.width));
+    let empty = rows.is_empty();
     let content_height: f32 = rows
         .iter()
         .map(|row| match row {
@@ -150,7 +146,7 @@ pub(crate) fn overlay(
             BindingRow::SinkGroup { empty: true, .. } => GROUP_EMPTY_H + theme::SPACE_0_5,
         })
         .sum();
-    let height = (content_height + 2. * MENU_PAD).min(MAX_HEIGHT);
+    let height = (content_height.max(ROW_H) + 2. * MENU_PAD).min(MAX_HEIGHT);
     let placed = anchored_popover::under_anchor(menu.anchor, width, height, viewport);
     let rows = rows.into_iter().map(|entry| match entry {
         BindingRow::Choice(choice) => row(this.clone(), choice).into_any_element(),
@@ -200,6 +196,16 @@ pub(crate) fn overlay(
                             .track_scroll(&shell.graph_view.binding_menu_scroll)
                             .restrict_scroll_to_axis()
                             .overflow_y_scroll()
+                            .when(empty, |list| {
+                                list.child(
+                                    div()
+                                        .h(px(ROW_H))
+                                        .flex()
+                                        .items_center()
+                                        .px(px(theme::SPACE_2))
+                                        .child(controls::label(t!("None available"))),
+                                )
+                            })
                             .children(rows),
                     )
                     .max_h(px(height)),

@@ -87,7 +87,8 @@ pub mod swdevice;
 mod catalog;
 #[cfg(windows)]
 pub use catalog::{
-    CatalogSnapshot, DefaultEndpoint, EndpointSnapshot, owned_snapshot as catalog_snapshot,
+    CatalogListing, CatalogNotifications, CatalogSnapshot, DefaultEndpoint, EndpointSnapshot,
+    owned_snapshot as catalog_snapshot,
 };
 #[cfg(windows)]
 mod win32_raii;

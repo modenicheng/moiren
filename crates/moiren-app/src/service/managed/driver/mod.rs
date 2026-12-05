@@ -65,7 +65,6 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::SetAudioSettings(settings) => {
                 c.set_audio_settings(settings);
             }
-            AppRequest::RefreshCatalog => self.catalog.request(),
             AppRequest::ScanPlugins { force } => self.plugin_scan.request(force),
             AppRequest::Start(spec) => {
                 self.cancel_startup_automation();

@@ -54,6 +54,9 @@ impl ManagedDriver {
                             catalog
                                 .vad_endpoints
                                 .extend(c.catalog.vad_endpoints.clone());
+                            if catalog.asio_error.is_some() {
+                                catalog.asio_drivers.clone_from(&c.catalog.asio_drivers);
+                            }
                             c.replace_catalog(catalog);
                             c.catalog_error = None;
                             if self.automatic_startup {
@@ -77,11 +80,14 @@ impl ManagedDriver {
                             }
                         }
                         Err(error) => {
-                            log::error!(
-                                target: "moiren::audio::catalog",
-                                "audio device catalog refresh failed: {error}"
-                            );
-                            c.catalog_error = Some(error.to_string());
+                            let message = error.to_string();
+                            if c.catalog_error.as_ref() != Some(&message) {
+                                log::error!(
+                                    target: "moiren::audio::catalog",
+                                    "audio device catalog refresh failed: {message}"
+                                );
+                                c.catalog_error = Some(message);
+                            }
                         }
                     }
                 }

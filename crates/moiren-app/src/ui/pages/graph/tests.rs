@@ -1260,7 +1260,7 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
             window.try_find("bind-tone").is_none(),
             "the generator belongs to tone nodes only"
         );
-        assert!(window.find("refresh").visible());
+        assert!(window.try_find("refresh").is_none());
     });
     // The card icon is identity-driven, not binding-driven: the node wears
     // the virtual glyph while unbound.
@@ -3868,7 +3868,7 @@ fn binding_menu_and_inspector_list_the_same_source_choices(cx: &mut gpui_kit::Te
         expected
     };
     // The default rig binds its source to the tone generator, so the
-    // picker leads with the matching Clear entry and closes with refresh.
+    // picker leads with the matching Clear entry.
     let expected = assert_parity(cx);
     assert_eq!(
         expected.first().map(|choice| choice.label.as_str()),
@@ -3878,10 +3878,6 @@ fn binding_menu_and_inspector_list_the_same_source_choices(cx: &mut gpui_kit::Te
         expected
             .iter()
             .any(|choice| choice.label == "Tone generator · 440 Hz")
-    );
-    assert_eq!(
-        expected.last().map(|choice| choice.label.as_str()),
-        Some("Refresh sources")
     );
     // Clearing the binding shrinks both lists the same way: the Clear
     // entry disappears and the tone generator leads. The rig's source was
@@ -3903,10 +3899,6 @@ fn binding_menu_and_inspector_list_the_same_source_choices(cx: &mut gpui_kit::Te
     assert_eq!(
         expected.first().map(|choice| choice.label.as_str()),
         Some("Tone generator · 440 Hz")
-    );
-    assert_eq!(
-        expected.last().map(|choice| choice.label.as_str()),
-        Some("Refresh sources")
     );
     finish_service(runtime);
 }

@@ -115,7 +115,6 @@ fn run_app(handle: AppHandle, startup: crate::project::DesktopPreferences) -> an
             let state = cx.new(|_| UiState::new(handle.clone(), initial));
             state.update(cx, |s, _| {
                 s.restore_preferences(&startup.preferences);
-                s.dispatch(AppRequest::RefreshCatalog);
             });
 
             let desktop = cx.new(|cx| {

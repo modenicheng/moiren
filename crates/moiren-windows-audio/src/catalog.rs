@@ -4,14 +4,18 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{BTreeSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    sync::{Arc, Mutex},
 };
 use windows::{
     Win32::Media::Audio::{Endpoints::IAudioEndpointVolume, *},
     Win32::System::Com::{CLSCTX_ALL, CoCreateInstance},
     core::{Interface, Result},
 };
+
+mod notifications;
+pub use notifications::CatalogNotifications;
 
 #[derive(Serialize)]
 pub struct ApiFailure {
@@ -121,7 +125,64 @@ pub fn owned_snapshot() -> Result<CatalogSnapshot> {
     snapshot()
 }
 
-fn sessions(device: &IMMDevice) -> Result<Vec<SessionSnapshot>> {
+/// Recurring app discovery needs names and audio-session PIDs only.
+#[derive(Default)]
+pub struct CatalogListing {
+    probing: Arc<Mutex<BTreeSet<String>>>,
+}
+
+impl CatalogListing {
+    pub fn snapshot(&self) -> Result<CatalogSnapshot> {
+        let _apartment = crate::win32_raii::Apartment::new()?;
+        let probing = self.probing.clone();
+        snapshot_with(Arc::new(move |id, flow| {
+            let Some(_probe) = ListingProbe::enter(&probing, id) else {
+                return Ok(not_responding(id.to_owned(), flow));
+            };
+            probe_endpoint(id, |device| {
+                let mut row = bare_endpoint(id.to_owned(), flow, Vec::new());
+                row.name = record("friendly name", &mut row.errors, friendly_name(device));
+                if flow == "render" {
+                    row.sessions = record(
+                        "session enumeration",
+                        &mut row.errors,
+                        sessions(device, false),
+                    )
+                    .unwrap_or_default();
+                }
+                Ok(row)
+            })
+        }))
+    }
+}
+
+/// A timed-out Windows call can still be running after its snapshot returns.
+/// Do not stack more native calls for that endpoint on later refreshes.
+struct ListingProbe<'a> {
+    probing: &'a Mutex<BTreeSet<String>>,
+    id: &'a str,
+}
+
+impl<'a> ListingProbe<'a> {
+    fn enter(probing: &'a Mutex<BTreeSet<String>>, id: &'a str) -> Option<Self> {
+        probing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id.to_owned())
+            .then_some(Self { probing, id })
+    }
+}
+
+impl Drop for ListingProbe<'_> {
+    fn drop(&mut self) {
+        self.probing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(self.id);
+    }
+}
+
+fn sessions(device: &IMMDevice, diagnostics: bool) -> Result<Vec<SessionSnapshot>> {
     unsafe {
         let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let enumerator = manager.GetSessionEnumerator()?;
@@ -135,6 +196,19 @@ fn sessions(device: &IMMDevice) -> Result<Vec<SessionSnapshot>> {
                 &mut process_id,
             );
             pid_result.ok()?;
+            if !diagnostics {
+                result.push(SessionSnapshot {
+                    process_id,
+                    pid_query_hresult: format!("0x{:08X}", pid_result.0 as u32),
+                    process_name: None,
+                    instance_key: String::new(),
+                    state: None,
+                    volume_scalar: None,
+                    muted: None,
+                    errors: Vec::new(),
+                });
+                continue;
+            }
             let identifier = take_string(session.GetSessionInstanceIdentifier()?)?;
             let mut hash = DefaultHasher::new();
             identifier.hash(&mut hash);
@@ -228,7 +302,7 @@ fn endpoint(device: &IMMDevice, flow: &'static str) -> Result<EndpointSnapshot> 
             .as_ref()
             .and_then(|v| record("endpoint mute", &mut errors, v.GetMute()).map(|v| v.as_bool()));
         let sessions = if flow == "render" {
-            record("session enumeration", &mut errors, sessions(device)).unwrap_or_default()
+            record("session enumeration", &mut errors, sessions(device, true)).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -291,8 +365,7 @@ fn not_responding(id: String, flow: &'static str) -> EndpointSnapshot {
 }
 
 /// One endpoint's full probe, apartment-private on whichever thread runs it.
-type EndpointProbe =
-    std::sync::Arc<dyn Fn(&str, &'static str) -> Result<EndpointSnapshot> + Send + Sync>;
+type EndpointProbe = Arc<dyn Fn(&str, &'static str) -> Result<EndpointSnapshot> + Send + Sync>;
 
 /// Probe each enumerated endpoint on its own thread with its own apartment
 /// and a shared deadline. Threads that miss the deadline are abandoned — the
@@ -369,17 +442,26 @@ fn collect_endpoints(
 
 /// One endpoint's full probe: apartment-private COM on whichever thread runs
 /// it, so a hung activation only ever blocks its own probe thread.
-fn probe_endpoint(id: &str, flow: &'static str) -> Result<EndpointSnapshot> {
+fn probe_endpoint(
+    id: &str,
+    probe: impl FnOnce(&IMMDevice) -> Result<EndpointSnapshot>,
+) -> Result<EndpointSnapshot> {
     unsafe {
         let _apartment = crate::win32_raii::Apartment::new()?;
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = enumerator.GetDevice(&windows::core::HSTRING::from(id))?;
-        endpoint(&device, flow)
+        probe(&device)
     }
 }
 
 pub fn snapshot() -> Result<CatalogSnapshot> {
+    snapshot_with(Arc::new(|id, flow| {
+        probe_endpoint(id, |device| endpoint(device, flow))
+    }))
+}
+
+fn snapshot_with(probe: EndpointProbe) -> Result<CatalogSnapshot> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -428,7 +510,7 @@ pub fn snapshot() -> Result<CatalogSnapshot> {
                 }
             }
         }
-        result.endpoints = collect_endpoints(ids, std::sync::Arc::new(probe_endpoint));
+        result.endpoints = collect_endpoints(ids, probe);
         result.endpoints.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(result)
     }

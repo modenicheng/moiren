@@ -50,6 +50,59 @@ fn devices_page_sources_never_name_a_binding_edit() {
 #[cfg(feature = "gpui-test")]
 use gpui_kit::{Entity, VisualTestContext};
 
+#[cfg(feature = "gpui-test")]
+#[gpui_kit::test]
+fn device_lists_stay_centered_and_fit_the_page(cx: &mut gpui_kit::TestAppContext) {
+    use super::{DeviceTab, theme};
+    use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{px, size};
+
+    let (view, cx, runtime) = test_shell(cx);
+    view.update(cx, |shell, cx| {
+        shell.set_page(crate::ui::pages::Page::Devices, cx);
+    });
+    for (width, height) in [(1440., 900.), (1024., 720.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for (tab, list_id) in [
+            (DeviceTab::Inputs, "device-list"),
+            (DeviceTab::Outputs, "device-list"),
+            (DeviceTab::Exports, "virtual-export-list"),
+            (DeviceTab::Clock, "device-list"),
+        ] {
+            view.update(cx, |shell, cx| {
+                shell.devices.device_tab = tab;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.render_frame(cx));
+            settle_panels(cx);
+            let (page, tabs, list) = cx.update(|window, _| {
+                assert!(window.try_find("refresh-devices").is_none());
+                (
+                    window.find("devices-page").bounds(),
+                    window.find("devices-tabs").bounds(),
+                    window.find(list_id).bounds(),
+                )
+            });
+            let available = page.size.width - px(2. * theme::SPACE_4);
+            let expected = available.min(px(theme::READING_COLUMN));
+            assert!(
+                (list.size.width - expected).abs() <= px(1.),
+                "{tab:?} at {width}px: expected width {expected:?}, got {list:?}"
+            );
+            assert!(
+                (list.center().x - page.center().x).abs() <= px(1.),
+                "{tab:?} at {width}px: list {list:?} is not centered in {page:?}"
+            );
+            assert!(
+                (tabs.center().x - page.center().x).abs() <= px(1.),
+                "{tab:?} at {width}px: tabs {tabs:?} are not centered in {page:?}"
+            );
+        }
+    }
+    finish_service(runtime);
+}
+
 /// One cached-path frame: notified views re-render, unnotified cached
 /// subtrees replay their paint. `render_frame` refreshes the whole window and
 /// would rebuild every panel regardless of the caches.

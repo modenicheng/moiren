@@ -150,12 +150,14 @@ mod headless {
     use crate::service::{AppSnapshot, ExportDirection, GraphEdit, GraphSnapshot, ServiceRuntime};
     use crate::ui::pages::Page;
     use crate::ui::pages::{self, devices};
+    use crate::ui::shell::test_harness::settle_panels;
     use crate::ui::shell::{StudioShell, UiState};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AppContext, Entity, ScrollDelta, SharedString, VisualTestContext, point, px, size,
     };
 
+    #[track_caller]
     fn wait_for(
         view: &Entity<StudioShell>,
         cx: &mut VisualTestContext,
@@ -209,10 +211,7 @@ mod headless {
                 } else {
                     -100.
                 };
-                // Wheel the reading column's own scroll container, not the
-                // page: the column is left-anchored and capped, so the page's
-                // center can fall beside it and a page-centered wheel would
-                // never reach the list.
+                // Target the scroll container that owns the list offset.
                 window.scroll(
                     "virtual-export-list",
                     ScrollDelta::Pixels(point(px(0.), px(delta))),
@@ -356,6 +355,10 @@ mod headless {
         cx.update(|window, cx| {
             window.resize(size(px(1440.), px(1600.)));
             window.render_frame(cx);
+        });
+        // Sidebar animation also moves the centered column horizontally.
+        settle_panels(cx);
+        cx.update(|window, cx| {
             for control in [
                 "export-create-playback",
                 "export-create-microphone",
@@ -465,6 +468,7 @@ mod headless {
             shell.devices.device_tab = devices::DeviceTab::Exports;
             cx.notify();
         });
+        settle_panels(cx);
         cx.update(|window, cx| {
             window.render_frame(cx);
             window.click(key("mono"), cx);
@@ -582,6 +586,10 @@ mod headless {
         });
         cx.update(|window, cx| {
             window.resize(size(px(1440.), px(1600.)));
+            window.render_frame(cx);
+        });
+        settle_panels(cx);
+        cx.update(|window, cx| {
             view.update(cx, |shell, cx| {
                 shell
                     .devices

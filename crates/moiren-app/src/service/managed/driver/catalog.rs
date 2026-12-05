@@ -43,7 +43,7 @@ pub(super) fn update_vad_catalog(context: &mut ServiceContext) {
 }
 
 impl ManagedDriver {
-    /// Kick a catalog refresh when the refresh interval elapsed.
+    /// Run pending device discovery on the prepare lane.
     pub(super) fn poll_catalog(&mut self, pool: &mut JobPool) {
         let completions = self
             .completions

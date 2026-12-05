@@ -191,12 +191,12 @@ _version: 2
 "No devices available":
   en: No devices available
   zh-CN: 没有可用设备
-"Refresh to discover installed ASIO drivers.":
-  en: Refresh to discover installed ASIO drivers.
-  zh-CN: 刷新以发现已安装的 ASIO 驱动。
-"Refresh to discover connected Windows audio endpoints.":
-  en: Refresh to discover connected Windows audio endpoints.
-  zh-CN: 刷新以发现已连接的 Windows 音频端点。
+"Install an ASIO driver to make it available here.":
+  en: Install an ASIO driver to make it available here.
+  zh-CN: 安装 ASIO 驱动后，驱动会自动出现在这里。
+"Connect or enable a Windows audio device to make it available here.":
+  en: Connect or enable a Windows audio device to make it available here.
+  zh-CN: 连接或启用 Windows 音频设备后，设备会自动出现在这里。
 "Override":
   en: Override
   zh-CN: 覆盖配置
@@ -218,15 +218,9 @@ _version: 2
 "Source":
   en: Source
   zh-CN: 音源
-"Refresh devices":
-  en: Refresh devices
-  zh-CN: 刷新设备
 "Select a device to view its configuration and monitoring.":
   en: Select a device to view its configuration and monitoring.
   zh-CN: 选择一个设备查看其配置与监控。
-"ASIO discovery failed: %{error}. Refresh devices to retry.":
-  en: "ASIO discovery failed: %{error}. Refresh devices to retry."
-  zh-CN: "ASIO 发现失败：%{error}。刷新设备以重试。"
 "Unavailable device":
   en: Unavailable device
   zh-CN: 设备不可用
@@ -434,9 +428,6 @@ _version: 2
 "Frequency":
   en: Frequency
   zh-CN: 频率
-"Refresh sources":
-  en: Refresh sources
-  zh-CN: 刷新音源
 "Output device":
   en: Output device
   zh-CN: 输出设备
@@ -857,12 +848,12 @@ _version: 2
 "Process loopback source":
   en: Process loopback source
   zh-CN: 进程回环音源
-"No physical input is available. Connect or enable a device, then refresh.":
-  en: No physical input is available. Connect or enable a device, then refresh.
-  zh-CN: 当前没有可用的物理输入。连接或启用设备后刷新。
-"No virtual device exists yet. Create one on the Devices page, then refresh.":
-  en: No virtual device exists yet. Create one on the Devices page, then refresh.
-  zh-CN: 还没有虚拟设备。请先在设备页创建一个，然后刷新。
+"No physical input is available. Connect or enable a device.":
+  en: No physical input is available. Connect or enable a device.
+  zh-CN: 当前没有可用的物理输入。请连接或启用设备。
+"No virtual device exists yet. Create one on the Devices page.":
+  en: No virtual device exists yet. Create one on the Devices page.
+  zh-CN: 还没有虚拟设备。请先在设备页创建一个。
 "Moiren listens to a copy. The application keeps playing through its original output.":
   en: Moiren listens to a copy. The application keeps playing through its original output.
   zh-CN: Moiren 监听的是音频副本。应用仍通过原输出播放。
