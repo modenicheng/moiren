@@ -13,6 +13,39 @@ use moiren_core::graph::NodeId;
 /// Full vertical sweep of a knob drag, in window pixels.
 pub const DRAG_SWEEP_PX: f64 = 200.;
 
+/// Screen-space fader travel. The cap stays inside the hit area at both stops.
+#[derive(Clone, Copy)]
+pub struct FaderAxis {
+    left: f32,
+    span: f32,
+    half_cap: f32,
+}
+
+impl FaderAxis {
+    pub fn new(left: f32, width: f32, scale: f32) -> Self {
+        let half_cap = crate::ui::theme::card::FADER_CAP_W * scale / 2.;
+        Self {
+            left: left + half_cap,
+            span: width - 2. * half_cap,
+            half_cap,
+        }
+    }
+
+    pub fn center(self, fraction: f32) -> f32 {
+        self.left + self.span * fraction
+    }
+
+    pub fn fraction(self, x: f32) -> f64 {
+        f64::from(((x - self.left) / self.span).clamp(0., 1.))
+    }
+
+    /// Keep the press offset when grabbing the cap; a track press jumps.
+    pub fn grab_offset(self, x: f32, fraction: f32) -> Option<f32> {
+        let offset = x - self.center(fraction);
+        (offset.abs() <= self.half_cap).then_some(offset)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KnobControl {
     /// Gain processor level, worked in dB.
@@ -353,6 +386,26 @@ impl KnobControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fader_cap_stays_hittable_at_both_stops_and_preserves_its_grab_offset() {
+        for scale in [0.25, 0.73, 1., 2.] {
+            let left = 50.;
+            let width = 240. * scale;
+            let axis = FaderAxis::new(left, width, scale);
+            assert_eq!(axis.fraction(left), 0.);
+            assert_eq!(axis.fraction(left + width), 1.);
+            for end in [0., 1.] {
+                let x = axis.center(end);
+                assert_eq!(axis.grab_offset(x, end), Some(0.));
+                assert!((axis.fraction(x) - f64::from(end)).abs() < 1e-5);
+            }
+            let press = axis.center(0.5) + 5. * scale;
+            let offset = axis.grab_offset(press, 0.5).unwrap();
+            assert!((axis.fraction(press - offset) - 0.5).abs() < 1e-5);
+            assert!(axis.grab_offset(axis.center(0.8), 0.5).is_none());
+        }
+    }
 
     #[test]
     fn gain_round_trips_through_db_and_respects_the_domain() {

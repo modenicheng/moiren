@@ -198,8 +198,8 @@ pub(super) fn background_move(
                     // Vertical drag on the dial; up increases. The value
                     // math is anchored to the press so mid-drag camera or
                     // concurrent edits cannot feedback-loop the knob.
-                    let value = if let Some((left, width)) = fader {
-                        control.value_at(f64::from(((x - left) / width).clamp(0., 1.)))
+                    let value = if let Some((travel, offset)) = fader {
+                        control.value_at(travel.fraction(x - offset))
                     } else {
                         control.drag(start_value, f64::from(y - start_axis))
                     };
@@ -731,29 +731,30 @@ pub(super) fn knob_down(
                             .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
                     }
                 } else {
+                    let offset = fader
+                        .and_then(|travel| travel.grab_offset(axis, control.position(current)));
                     shell.graph_gestures.knob_drag = Some(super::KnobDrag {
                         node: node_id,
                         control,
                         start_axis: axis,
                         start_value: current,
-                        fader,
+                        fader: fader.map(|travel| (travel, offset.unwrap_or_default())),
                     });
-                    if let Some((left, width)) = fader {
-                        let fraction = ((axis - left) / width).clamp(0., 1.);
-                        if (fraction - control.position(current)).abs() * width > 5. {
-                            let value = control.value_at(f64::from(fraction));
-                            let edit = shell
+                    if let Some(travel) = fader
+                        && offset.is_none()
+                    {
+                        let value = control.value_at(travel.fraction(axis));
+                        let edit = shell
+                            .state
+                            .read(cx)
+                            .snapshot
+                            .graph
+                            .node(node_id)
+                            .and_then(|entry| control.edit(node_id, entry, value));
+                        if let Some(edit) = edit {
+                            shell
                                 .state
-                                .read(cx)
-                                .snapshot
-                                .graph
-                                .node(node_id)
-                                .and_then(|entry| control.edit(node_id, entry, value));
-                            if let Some(edit) = edit {
-                                shell.state.update(cx, |state, _| {
-                                    state.dispatch(AppRequest::EditGraph(edit))
-                                });
-                            }
+                                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
                         }
                     }
                     shell.sync_drag_demand();

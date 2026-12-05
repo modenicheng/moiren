@@ -480,7 +480,7 @@ fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestA
 }
 
 #[gpui_kit::test]
-fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camera(
+fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (view, cx, runtime) = test_shell(cx);
@@ -498,7 +498,9 @@ fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camer
     });
     settle_panels(cx);
     let before = canvas_frame(&view, cx);
-    // The gain card's dial: the default rig starts it at digital zero.
+    use crate::ui::pages::graph::graph_canvas::{FaderAxis, KnobControl};
+
+    // The default rig starts its gain fader at digital zero.
     let dial = before.nodes[1].knobs[0].dial;
     let dial_center = before.bounds.origin
         + point(
@@ -522,10 +524,10 @@ fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camer
     assert_eq!(
         before.world.nodes[1].knobs.len(),
         1,
-        "the gain card projects its knob"
+        "the gain card projects its fader"
     );
 
-    // Wheel-up over the dial steps the value up one dB from digital zero
+    // Wheel-up over the track steps the value up one dB from digital zero
     // and never reaches the canvas zoom policy.
     cx.simulate_mouse_move(dial_center, None, Modifiers::default());
     cx.simulate_event(ScrollWheelEvent {
@@ -544,22 +546,43 @@ fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camer
     assert_close(after_wheel.camera.pan_x, before.camera.pan_x);
     assert_close(after_wheel.camera.pan_y, before.camera.pan_y);
 
-    // A vertical drag on the dial sweeps the value without moving the
-    // node or the camera.
-    let release = dial_center - point(px(0.), px(40.));
-    cx.simulate_mouse_down(dial_center, MouseButton::Left, Modifiers::default());
+    let axis = FaderAxis::new(
+        f32::from(before.bounds.origin.x) + dial.origin.x,
+        dial.size.width,
+        before.nodes[1].scale,
+    );
+    let position = |fraction| point(px(axis.center(fraction)), dial_center.y);
+    let gain_at = |fraction| 10_f64.powf(KnobControl::GainLevel.value_at(fraction) / 20.);
+    let matches_gain = |graph: &crate::service::GraphSnapshot, expected: f64| {
+        graph
+            .node(gain_node)
+            .is_some_and(|entry| (entry.gain - expected).abs() < 1e-5_f64)
+    };
+
+    // A track press sets the value. Grabbing the visible cap off-center
+    // keeps that same offset during the horizontal drag.
+    cx.simulate_click(position(0.5), Modifiers::default());
+    wait_for_graph(&view, cx, |graph| matches_gain(graph, gain_at(0.5)));
+    let separate_clicks = |cx: &mut VisualTestContext| {
+        view.update(cx, |shell, _| {
+            shell.element_double_clicked(StudioShell::element_key("test", "unrelated press"));
+        });
+    };
+    separate_clicks(cx);
+    let grip = point(px(5.), px(0.));
+    let release = position(0.65) + grip;
+    cx.simulate_mouse_down(
+        position(0.5) + grip,
+        MouseButton::Left,
+        Modifiers::default(),
+    );
     cx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
     render(cx);
     cx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
-    // 40 px up the 200 px sweep lifts the value about 17 dB from wherever
-    // the wheel left it; assert the sweep moved it up materially.
-    wait_for_graph(&view, cx, |graph| {
-        graph
-            .node(gain_node)
-            .is_some_and(|entry| entry.gain > 0.005)
-    });
+    wait_for_graph(&view, cx, |graph| matches_gain(graph, gain_at(0.65)));
 
     // Double-click resets to the control's default: unity gain.
+    separate_clicks(cx);
     cx.simulate_mouse_down(dial_center, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(dial_center, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_down(dial_center, MouseButton::Left, Modifiers::default());

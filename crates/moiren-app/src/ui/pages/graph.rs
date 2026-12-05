@@ -35,7 +35,7 @@ pub(crate) struct KnobDrag {
     control: graph_canvas::KnobControl,
     start_axis: f32,
     start_value: f64,
-    fader: Option<(f32, f32)>,
+    fader: Option<(graph_canvas::FaderAxis, f32)>,
 }
 
 /// The graph canvas's in-flight pointer gestures (design 20 §4): node

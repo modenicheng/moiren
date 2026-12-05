@@ -17,7 +17,7 @@ mod wire;
 pub use camera::Camera;
 pub use curves::CurveSpec;
 pub use frame::{CanvasFrame, HitTarget, PortDirection, PortTarget};
-pub use knob::{CardKnob, KnobControl};
+pub use knob::{CardKnob, FaderAxis, KnobControl};
 pub(super) use layout::matrix_cell;
 pub use layout::{ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout};
 pub use overlays::{OverlayRects, carve};

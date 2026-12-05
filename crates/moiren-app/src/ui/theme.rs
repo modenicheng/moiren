@@ -137,6 +137,10 @@ pub mod card {
     pub const BODY_H: f32 = 34.;
     /// Knob bodies: one dial row with label and value beside it.
     pub const KNOB_BODY_H: f32 = 44.;
+    pub const FADER_CAP_W: f32 = 16.;
+    pub const FADER_CAP_H: f32 = 20.;
+    pub const FADER_CAP_RADIUS: f32 = 3.;
+    pub const FADER_TRACK_H: f32 = 10.;
     pub const DIAL_SIZE: f32 = 40.;
     pub const DIAL_TRACK_W: f32 = 3.;
     /// The dial's sweep in screen degrees (y down): from bottom-left over

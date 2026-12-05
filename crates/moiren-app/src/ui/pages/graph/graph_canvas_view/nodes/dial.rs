@@ -1,8 +1,8 @@
-use gpui_kit::{App, Bounds, FontWeight, Pixels, Window, point, px, size};
+use gpui_kit::{App, BorderStyle, Bounds, FontWeight, PaintQuad, Pixels, Window, point, px, size};
 
 use crate::ui::monitoring::DisplayLevel;
 
-use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CardKnob, KnobLayout};
+use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CardKnob, FaderAxis, KnobLayout};
 use crate::ui::theme;
 
 use super::geometry::{arc_capsule_path, capsule_path};
@@ -113,61 +113,97 @@ pub(in crate::ui) fn paint_fader_track(
     levels: Option<&[DisplayLevel; 2]>,
     window: &mut Window,
 ) {
-    let inset = px(5. * scale);
-    let left = dial.origin.x + inset;
-    let span = dial.size.width - 2. * inset;
+    use theme::card::{FADER_CAP_H, FADER_CAP_RADIUS, FADER_CAP_W, FADER_TRACK_H};
+
+    let axis = FaderAxis::new(f32::from(dial.left()), f32::from(dial.size.width), scale);
+    let left = px(axis.center(0.));
+    let span = px(axis.center(1.)) - left;
     let center_y = dial.origin.y + dial.size.height / 2.;
-    let at = |part: f32| left + span * part;
-    let unity = at(knob.origin);
-    let position = at(knob.position);
+    let unity = px(axis.center(knob.origin));
+    let position = px(axis.center(knob.position));
+    let track_h = px(FADER_TRACK_H * scale);
     let track = Bounds {
-        origin: point(left, center_y - px(4. * scale)),
-        size: size(span, px(8. * scale)),
+        origin: point(left - px(2. * scale), center_y - track_h / 2.),
+        size: size(span + px(4. * scale), track_h),
     };
+    window.paint_quad(PaintQuad {
+        bounds: track,
+        corner_radii: (3. * scale).into(),
+        background: theme::WINDOW_BG.into(),
+        border_widths: scale.into(),
+        border_color: theme::BORDER,
+        border_style: BorderStyle::default(),
+    });
     if let Some(levels) = levels {
-        let lane_h = px(3.5 * scale);
-        rounded(track, theme::WINDOW_BG, scale, window);
+        let lane_h = px(3. * scale);
         for (channel, level) in levels.iter().enumerate() {
             crate::ui::widgets::meters::paint_meter_fill_horizontal(
                 Bounds {
-                    origin: track.origin + point(px(0.), px(channel as f32 * 4.5 * scale)),
-                    size: size(span, lane_h),
+                    origin: point(left, track.top() + px((1.5 + channel as f32 * 4.) * scale)),
+                    size: size(span - px(2.), lane_h),
                 },
                 *level,
                 theme::WINDOW_BG,
                 window,
             );
         }
-    } else {
-        rounded(track, theme::WINDOW_BG, scale, window);
-        if (unity - position).abs() > px(scale) {
-            rounded(
-                Bounds {
-                    origin: point(unity.min(position), center_y - px(2. * scale)),
-                    size: size((unity - position).abs(), px(4. * scale)),
-                },
-                theme::TRACK_FILL,
-                scale,
-                window,
-            );
-        }
+    } else if (unity - position).abs() > px(scale) {
+        rounded(
+            Bounds {
+                origin: point(unity.min(position), center_y - px(1.5 * scale)),
+                size: size((unity - position).abs(), px(3. * scale)),
+            },
+            theme::TRACK_FILL,
+            scale,
+            window,
+        );
     }
+    // Mark unity outside the signal lanes so it cannot read as a peak.
+    for top in [track.top() - px(4. * scale), track.bottom() + px(scale)] {
+        rounded(
+            Bounds::new(
+                point(unity - px(scale / 2.), top),
+                size(px(scale), px(3. * scale)),
+            ),
+            theme::TEXT_FAINT,
+            scale / 2.,
+            window,
+        );
+    }
+    let cap = Bounds::new(
+        point(
+            position - px(FADER_CAP_W * scale / 2.),
+            center_y - px(FADER_CAP_H * scale / 2.),
+        ),
+        size(px(FADER_CAP_W * scale), px(FADER_CAP_H * scale)),
+    );
+    window.paint_quad(PaintQuad {
+        bounds: cap,
+        corner_radii: (FADER_CAP_RADIUS * scale).into(),
+        background: theme::SURFACE.into(),
+        border_widths: scale.max(0.6).into(),
+        border_color: theme::TEXT_FAINT,
+        border_style: BorderStyle::default(),
+    });
+    // A smaller face leaves a dark rim; the light index marks the exact value.
+    let bevel = px(2. * scale);
     rounded(
-        Bounds {
-            origin: point(unity - px(scale / 2.), center_y - px(6. * scale)),
-            size: size(px(scale), px(12. * scale)),
-        },
-        theme::TEXT_FAINT,
+        Bounds::new(
+            cap.origin + point(bevel, bevel),
+            cap.size - size(2. * bevel, 2. * bevel),
+        ),
+        theme::TRACK_FILL,
         scale,
         window,
     );
+    let index_w = px((1.4 * scale).max(0.7));
     rounded(
         Bounds {
-            origin: point(position - px(4. * scale), center_y - px(8. * scale)),
-            size: size(px(8. * scale), px(16. * scale)),
+            origin: point(position - index_w / 2., center_y - px(5. * scale)),
+            size: size(index_w, px(10. * scale)),
         },
-        theme::card::THUMB,
-        2. * scale,
+        theme::TEXT,
+        f32::from(index_w / 2.),
         window,
     );
 }

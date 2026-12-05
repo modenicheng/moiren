@@ -18,4 +18,5 @@
 ## 原生截图
 
 - [Gain 与三输入 Bus](screenshots/application/graph-node-controls/bus-73.png)在 73% 缩放下同屏展示细线圆环，以及已连接与空闲的端口。
-- 首版卡片截图记录了软件音源驱动的[压缩器](screenshots/application/graph-node-controls/compressor.png)、[限幅器](screenshots/application/graph-node-controls/limiter.png)和[增益节点](screenshots/application/graph-node-controls/gain.png)，以及 73% 缩放下的[声道映射](screenshots/application/graph-node-controls/channel-mapper-73.png)。
+- [增益推子](screenshots/application/graph-node-controls/gain.png)展示带中心刻线的新推子帽，以及软件音源驱动的双声道电平轨道。
+- 首版卡片截图记录了软件音源驱动的[压缩器](screenshots/application/graph-node-controls/compressor.png)、[限幅器](screenshots/application/graph-node-controls/limiter.png)，以及 73% 缩放下的[声道映射](screenshots/application/graph-node-controls/channel-mapper-73.png)。

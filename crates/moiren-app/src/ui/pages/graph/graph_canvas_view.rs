@@ -95,7 +95,7 @@ pub(super) struct KnobPress {
     pub node: String,
     pub control: KnobControl,
     pub axis: f32,
-    pub fader: Option<(f32, f32)>,
+    pub fader: Option<super::graph_canvas::FaderAxis>,
 }
 
 pub struct CanvasCallbacks {
@@ -761,10 +761,10 @@ pub fn graph_canvas_view(
                                             .and_then(|(_, layout)| {
                                                 layout.knobs.first().map(|knob| {
                                                     let dial = frame.window_rect(knob.dial);
-                                                    let inset = 5. * layout.scale;
-                                                    (
-                                                        f32::from(dial.origin.x) + inset,
-                                                        f32::from(dial.size.width) - 2. * inset,
+                                                    super::graph_canvas::FaderAxis::new(
+                                                        f32::from(dial.origin.x),
+                                                        f32::from(dial.size.width),
+                                                        layout.scale,
                                                     )
                                                 })
                                             })
