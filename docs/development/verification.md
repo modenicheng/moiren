@@ -34,10 +34,11 @@ cargo test --locked -p moiren-app --features gpui-test
 | rt-check 影子测试 | `cargo test --locked --manifest-path tools/rt-check/Cargo.toml` |
 | VAD driver 便携测试 | `bash driver/vad/test-portable.sh` |
 | VAD driver 构建/测试 | Windows + Visual C++ + WDK 10.0.28000.0：`.\driver\vad\build.ps1`、`.\driver\vad\test.ps1` |
+| Windows 安装与发行 | `actionlint .github/workflows/windows-release.yml`、锁定依赖的 x64 release 构建、静默安装/覆盖安装/离线运行/卸载、Release 资产 SHA-256 校验。命令见[安装与发行](release.md) |
 
 ## CI 机制
 
-- 单 workflow：`.github/workflows/runtime-foundation.yml`。
+- 运行时门禁由 `.github/workflows/runtime-foundation.yml` 执行。安装包构建与发版由 `.github/workflows/windows-release.yml` 执行。
 - PR 由 `.github/scripts/detect-changes.sh` 把 diff 映射到测试面（含 crate 依赖闭包）；push 到 main 恒全量。
 - 门禁包含：fmt、Ubuntu/Windows 的 test 与 clippy、4 个 crate 的 Miri（stacked 与 Tree Borrows 两种）、rt-check、VAD driver 便携测试。
 - `moiren-plugins` 与 `moiren-app` 不进 Miri：前者测试 spawn rustc 并加载真实 dylib，后者需要桌面栈。

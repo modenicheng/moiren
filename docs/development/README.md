@@ -23,6 +23,7 @@
 | [architecture.md](architecture.md) | 实时约束、逻辑图/plan/transport 分层、NodeKind checklist、扩展点 | 改引擎、图模型、节点、平台边界 |
 | [code-style.md](code-style.md) | 命名、格式、unsafe/COM 注释、i18n 字符串、测试命名 | 写任何 Rust 代码 |
 | [workflow.md](workflow.md) | worktree、分支、提交、PR、合并、跨机与网络 | 开始任务；提交；合并 |
+| [release.md](release.md) | Windows 安装包、Release Please 发版、草稿恢复 | 构建安装包或发布版本 |
 | [verification.md](verification.md) | 本地/CI 验证门、功能门控命令、Miri、跨机环境与硬件验收 | 声明"已验证"之前 |
 | [app-ui.md](app-ui.md) | app 服务/UI 的数据真相、i18n、gpui 约定、测试陷阱 | 改 `crates/moiren-app` |
 | [documentation.md](documentation.md) | 文档体系、设计/审计/证据、语言与生命周期、本地记忆 | 写文档；做审计；更新 README |
