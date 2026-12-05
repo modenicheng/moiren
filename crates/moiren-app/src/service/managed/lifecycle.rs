@@ -15,6 +15,7 @@ impl ManagedDriver {
         c.tone_session = false;
         c.levels.retire(&mut c.signals.topics);
         c.signals.clear_node_spectra();
+        c.signals.topics.node_reductions = Arc::default();
         c.active_latency_profile = None;
         c.active_audio_settings = None;
         c.active_execution = None;

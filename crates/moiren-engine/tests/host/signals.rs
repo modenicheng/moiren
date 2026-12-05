@@ -3,12 +3,71 @@ use moiren_core::graph::{NodeKind, SendParams};
 use moiren_engine::{
     host::*,
     meter::MeterSettings,
-    processor::CompressorSettings,
+    processor::{CompressorSettings, LimiterSettings},
     rack::{RackRoute, RackSettings},
     recorder::RecorderSettings,
     spectrum::SpectrumSettings,
 };
 use std::{sync::atomic::Ordering, time::Duration};
+
+#[test]
+fn gain_reduction_sources_report_rendered_dynamics() {
+    for (kind, config, expected_db) in [
+        (
+            NodeKind::Compressor,
+            NodeConfig::Compressor(CompressorSettings {
+                threshold_db: -12.0,
+                ratio: 2.0,
+                attack_ms: 0.0,
+                knee_db: 0.0,
+                makeup_gain_db: 3.0,
+                ..Default::default()
+            }),
+            6.0,
+        ),
+        (
+            NodeKind::Limiter,
+            NodeConfig::Limiter(LimiterSettings {
+                threshold_db: -6.0,
+                input_gain_db: 3.0,
+                ..Default::default()
+            }),
+            9.0,
+        ),
+    ] {
+        let (mut project, input, gain, output) = project();
+        project.graph.remove_node(gain).unwrap();
+        project.nodes.remove(&gain);
+        let node = project.graph.create_node(kind, 1).unwrap();
+        project.nodes.insert(node, config);
+        for (from, to) in [(input, node), (node, output)] {
+            let from = project.graph.get_node(from).unwrap().outputs()[0].id();
+            let to = project.graph.get_node(to).unwrap().inputs()[0].id();
+            project
+                .graph
+                .connect(from, to, SendParams::default())
+                .unwrap();
+        }
+        let host = EngineHost::<f64>::open(HostConfig::default(), project, FakeBackend::default())
+            .unwrap();
+        let observer = host.observer();
+        wait(&observer, |state| {
+            state.execution == ExecutionState::Running
+        });
+        let sources = observer.gain_reduction_sources();
+        assert_eq!(sources.len(), 1);
+        let source = &sources[&node];
+        assert_eq!(source.kind(), kind);
+        let mut reading = source.subscribe().unwrap();
+        let db = wait_until("DSP gain reduction did not publish", TIMEOUT, || {
+            reading.read_latest()
+        });
+        assert!((db - expected_db).abs() < 1e-4, "{kind:?}: {db}");
+        drop(host);
+        assert!(!reading.publisher_present());
+        assert!(source.subscribe().is_err());
+    }
+}
 
 #[test]
 fn implicit_ui_level_windows_follow_processing_rate_and_explicit_meter_windows_stay_exact() {

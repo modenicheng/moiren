@@ -4063,87 +4063,45 @@ fn input_dropdown_closes_on_an_outside_press(cx: &mut TestAppContext) {
     finish_service(runtime);
 }
 
-/// At the node's input cap the unchecked candidates are dead rows: clicking
-/// them connects nothing, while the checked row still releases its input.
 #[gpui_kit::test]
-fn input_dropdown_rows_go_dead_at_the_port_cap(cx: &mut TestAppContext) {
+fn mixer_bus_checks_add_inputs_and_unchecking_removes_only_its_port(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
-    // A bus starts without input ports; one AddBusInput gives it exactly
-    // one, so a single connection saturates the cap.
     let bus = add_node(&view, cx, NodeKind::Bus, 2);
-    view.update(cx, |shell, cx| {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(crate::service::AppRequest::EditGraph(
-                crate::service::GraphEdit::AddBusInput(bus),
-            ));
-        });
+    let feeders = view.update(cx, |shell, cx| {
+        let snapshot = &shell.state.read(cx).snapshot.graph;
+        assert!(snapshot.graph.get_node(bus).unwrap().inputs().is_empty());
+        [
+            snapshot.graph.nodes()[0].id(),
+            snapshot.graph.nodes()[1].id(),
+        ]
     });
-    poll(&view, cx);
-    let second_source = add_node(&view, cx, NodeKind::Source, 2);
-    let (sources, port) = view.update(cx, |shell, cx| {
-        let graph = &shell.state.read(cx).snapshot.graph;
-        (
-            graph
-                .graph
-                .nodes()
-                .iter()
-                .filter(|node| node.kind() == NodeKind::Source)
-                .map(|node| node.id())
-                .collect::<Vec<_>>(),
-            graph.graph.get_node(bus).unwrap().inputs()[0].id(),
-        )
-    });
-    assert!(sources.len() >= 2, "two candidates with outputs are needed");
     open_input_dropdown(cx, bus);
-    let first = sources[0];
-    cx.update(|window, cx| {
-        window.click(SharedString::from(format!("input-pop-row-{first:?}")), cx);
+    let click = |cx: &mut VisualTestContext, node| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(SharedString::from(format!("input-pop-row-{node:?}")), cx);
+        });
+        poll(&view, cx);
+    };
+    for feeder in feeders {
+        click(cx, feeder);
+    }
+    let retained = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let inputs = graph.get_node(bus).unwrap().inputs();
+        assert_eq!(inputs.len(), 2);
+        inputs[1].id()
     });
-    poll(&view, cx);
+    click(cx, feeders[0]);
     view.update(cx, |shell, cx| {
-        let graph = shell.state.read(cx).snapshot.graph.clone();
-        let edge = graph
-            .graph
-            .edges()
-            .iter()
-            .find(|edge| edge.dst() == bus)
-            .expect("the first check connects");
-        assert_eq!(edge.dst_port(), port);
-    });
-    // The cap is reached: the second source's unchecked row is dead.
-    cx.update(|window, cx| {
-        window.click(
-            SharedString::from(format!("input-pop-row-{second_source:?}")),
-            cx,
-        );
-    });
-    poll(&view, cx);
-    view.update(cx, |shell, cx| {
-        let graph = shell.state.read(cx).snapshot.graph.clone();
-        assert_eq!(
-            graph
-                .graph
-                .edges()
-                .iter()
-                .filter(|edge| edge.dst() == bus)
-                .count(),
-            1,
-            "a dead row must not connect"
-        );
-    });
-    // The checked row keeps working: unchecking releases the port.
-    cx.update(|window, cx| {
-        window.click(SharedString::from(format!("input-pop-row-{first:?}")), cx);
-    });
-    poll(&view, cx);
-    view.update(cx, |shell, cx| {
-        let graph = shell.state.read(cx).snapshot.graph.clone();
-        assert!(
-            graph.graph.edges().iter().all(|edge| edge.dst() != bus),
-            "the checked row still releases its input"
-        );
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let inputs = graph.get_node(bus).unwrap().inputs();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].id(), retained);
+        let feed = graph.edges().iter().find(|edge| edge.dst() == bus).unwrap();
+        assert_eq!((feed.src(), feed.dst_port()), (feeders[1], retained));
     });
     finish_service(runtime);
 }
@@ -4159,16 +4117,6 @@ fn input_dropdown_rows_go_dead_for_loops_and_channel_mismatches(cx: &mut TestApp
     cx.simulate_resize(size(px(1600.), px(900.)));
     show_mixer(&view, cx);
     let bus = add_node(&view, cx, NodeKind::Bus, 2);
-    for _ in 0..2 {
-        view.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| {
-                state.dispatch(crate::service::AppRequest::EditGraph(
-                    crate::service::GraphEdit::AddBusInput(bus),
-                ));
-            });
-        });
-        poll(&view, cx);
-    }
     // The bus feeds a new gain: the gain now listens to the bus.
     let downstream = add_node(&view, cx, NodeKind::Gain, 2);
     view.update(cx, |shell, cx| {

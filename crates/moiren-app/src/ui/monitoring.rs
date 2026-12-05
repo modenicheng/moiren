@@ -36,6 +36,7 @@ pub(super) const REST_DB: f32 = SCALE_TICK_DB - REST_BELOW_TICK_DB;
 
 mod ballistics;
 pub(crate) mod perf;
+mod reduction;
 pub(crate) mod runtime;
 mod spectrum;
 mod table;
@@ -43,6 +44,7 @@ use crate::project::MeterDisplayPreferences;
 use ballistics::ChannelBallistics;
 #[cfg(test)]
 use ballistics::{PEAK_HOLD, RMS_INTEGRATION};
+pub use reduction::NodeReductions;
 pub use spectrum::{NodeSpectra, OctaveGrid, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
 use table::{SubscriptionTable, TopicSubscription};
 

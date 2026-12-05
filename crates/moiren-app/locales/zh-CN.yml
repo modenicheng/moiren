@@ -470,6 +470,15 @@ _version: 2
 "Output device":
   en: Output device
   zh-CN: 输出设备
+"Physical outputs":
+  en: Physical outputs
+  zh-CN: 物理输出
+"Virtual microphones":
+  en: Virtual microphones
+  zh-CN: 虚拟麦克风
+"None available":
+  en: None available
+  zh-CN: 暂无可用设备
 "Not bound · choose an output":
   en: Not bound · choose an output
   zh-CN: 未绑定 · 请选择输出
@@ -515,12 +524,9 @@ _version: 2
 "Output %{index}":
   en: "Output %{index}"
   zh-CN: "输出 %{index}"
-"Add bus input":
-  en: Add bus input
-  zh-CN: 添加总线输入
-"Remove last input":
-  en: Remove last input
-  zh-CN: 移除最后一个输入
+"Drop a cable here to add an input":
+  en: Drop a cable here to add an input
+  zh-CN: 拖入连线以添加输入
 "Delete node":
   en: Delete node
   zh-CN: 删除节点
@@ -1262,6 +1268,9 @@ _version: 2
 "Check to connect to the next free input":
   en: Check to connect to the next free input
   zh-CN: 勾选即连接到下一个空闲输入口
+"Check to connect to a new input":
+  en: Check to connect to a new input
+  zh-CN: 勾选即连接到新的输入口
 "Send enabled — click to mute; the gain is preserved":
   en: Send enabled — click to mute; the gain is preserved
   zh-CN: 发送已启用 — 点击箭头静音（保留电平）
@@ -1931,3 +1940,19 @@ _version: 2
 "Program %{index}":
   en: "Program %{index}"
   zh-CN: "程序 %{index}"
+
+"Edit routing":
+  en: Edit routing
+  zh-CN: 编辑路由
+"Edit rack":
+  en: Edit rack
+  zh-CN: 编辑处理链
+"Plugin settings":
+  en: Plugin settings
+  zh-CN: 插件设置
+"Choose virtual input":
+  en: Choose virtual input
+  zh-CN: 选择虚拟输入
+"Choose application audio":
+  en: Choose application audio
+  zh-CN: 选择应用音频

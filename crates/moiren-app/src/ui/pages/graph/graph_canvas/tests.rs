@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    Camera, CanvasFrame, CanvasWire, CanvasWorld, HitTarget, MeterLayout, NodeLayout, WireCurve,
-    node,
+    Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget, HitTarget, NodeLayout,
+    WireCurve, node,
 };
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};
@@ -48,7 +48,7 @@ fn world() -> Arc<CanvasWorld> {
         .ports(true, false);
     source.input_count = 0;
     sink.input_count = 1;
-    let ((src, _src_port), (dst, dst_port)) = id_fixture();
+    let ((src, src_port), (dst, dst_port)) = id_fixture();
     sink.input_count = 1;
     sink.input_ports = vec![super::CanvasPort {
         id: dst_port,
@@ -60,8 +60,9 @@ fn world() -> Arc<CanvasWorld> {
         destination: sink.id.clone(),
         src,
         dst,
+        src_port,
         dst_port,
-        from: NodeLayout::new(&source).output.unwrap(),
+        from: NodeLayout::new(&source).outputs[0],
         to: NodeLayout::new(&sink).inputs[0],
         tint: None,
     };
@@ -256,7 +257,7 @@ fn nonfinite_input_cannot_poison_camera_geometry() {
 #[test]
 fn fit_uses_actual_graph_bounds_without_including_world_origin() {
     let mut source = node("source", "Input", "Device").at(5000., 6000.);
-    source.has_output = true;
+    source.output_count = 1;
     let graph = CanvasWorld::new(vec![source], Vec::new());
     let mut camera = Camera::default();
     camera.fit(viewport().size, graph.graph_bounds);
@@ -311,81 +312,32 @@ fn layout_scales_fonts_ports_and_card_together_without_font_floors() {
             assert_position(*anchor, camera.world_to_canvas(world.inputs[index]));
             assert!(layout.card.contains(&point(anchor.0, anchor.1)));
         }
-        assert_position(
-            layout.output.unwrap(),
-            camera.world_to_canvas(world.output.unwrap()),
-        );
+        assert_position(layout.outputs[0], camera.world_to_canvas(world.outputs[0]));
     }
 }
 
 #[test]
-fn node_layout_matches_design18_header_body_and_port_measurements() {
-    let card = node("input", "Physical Input", "48kHz L/R").ports(false, true);
-    let layout = NodeLayout::new(&card);
-    // Header + one-line body: the ports settle at the base rail and the
-    // card closes one PORT_BOTTOM below them.
-    assert_eq!(layout.card.size, size(270., 94.));
-    assert_eq!(
-        layout.icon,
-        Bounds {
-            origin: point(11., 7.),
-            size: size(16., 16.)
+fn header_and_vertical_meter_leave_the_lower_port_band_clear() {
+    let mut card = node("compressor", "Compressor", "L/R").ports(true, true);
+    for reduction in [false, true] {
+        card.gain_reduction = reduction;
+        let layout = NodeLayout::new(&card);
+        assert_close(layout.header.size.width, layout.card.size.width);
+        assert_close(layout.header.size.height, theme::card::HEADER_H);
+        assert_close(layout.icon.left(), layout.body.left());
+        assert!(layout.title.bounds.right() < layout.badge.left());
+        assert!(layout.badge.right() < layout.expand.left());
+        assert!(layout.body.right() < layout.meter.left());
+        assert!(layout.meter.size.height > layout.meter.size.width);
+        assert_close(layout.meter.top(), layout.body.top());
+        assert_close(layout.meter.bottom(), layout.body.bottom());
+        assert!(layout.input_hints[0].bounds.top() > layout.meter.bottom());
+        assert_close(layout.inputs[0].1, layout.outputs[0].1);
+        if let Some(rail) = layout.reduction {
+            assert!(layout.body.right() < rail.left());
+            assert!(rail.right() < layout.meter.left());
         }
-    );
-    assert_position(
-        (layout.title.bounds.origin.x, layout.title.bounds.origin.y),
-        (33., 8.),
-    );
-    assert_close(layout.title.font_size, 12.);
-    assert_close(layout.detail.font_size, 10.);
-    assert_close(layout.detail.bounds.origin.y, theme::card::BODY_TOP);
-    let MeterLayout::Horizontal { bounds: meter } = layout.meter else {
-        panic!("shell bodies use the horizontal meter");
-    };
-    assert_close(
-        meter.origin.y,
-        theme::card::BODY_TOP + card.body_height + theme::card::METER_CHANNEL_GAP,
-    );
-    assert_close(
-        meter.size.width,
-        270. - theme::card::RAIL_W - 2. * theme::card::PADDING,
-    );
-    assert_eq!(
-        layout.rail,
-        Bounds {
-            origin: point(0., 0.),
-            size: size(theme::card::RAIL_W, 94.)
-        }
-    );
-    assert_position(layout.output.unwrap(), (270., 80.));
-    assert_eq!(
-        layout.badge,
-        Bounds {
-            origin: point(228., 8.),
-            size: size(14., 14.)
-        }
-    );
-    assert_eq!(
-        layout.expand,
-        Bounds {
-            origin: point(246., 8.),
-            size: size(14., 14.)
-        }
-    );
-    // A taller body pushes the port rail below the meter strip.
-    let mut tall = node("eq", "EQ", "1 kHz").ports(true, true);
-    tall.body_height = 96.;
-    tall.meter_vertical = true;
-    let layout = NodeLayout::new(&tall);
-    let MeterLayout::Vertical { .. } = layout.meter else {
-        panic!("curve bodies use the vertical meter");
-    };
-    let meter_total =
-        theme::card::METER_CHANNELS as f32 * theme::card::METER_H + theme::card::METER_CHANNEL_GAP;
-    assert_close(
-        layout.inputs[0].1,
-        (theme::card::BODY_TOP + 96. + meter_total + theme::card::PORT_BOTTOM).max(80.),
-    );
+    }
 }
 
 #[test]
@@ -399,7 +351,7 @@ fn ports_ride_the_card_wherever_it_sits_in_the_world() {
         let layout = NodeLayout::new(&card);
         let expected = y + card.port_offset();
         assert_position(layout.inputs[0], (x, expected));
-        assert_position(layout.output.unwrap(), (x + card.width(), expected));
+        assert_position(layout.outputs[0], (x + card.width(), expected));
         assert_close(
             layout.card.origin.y + layout.card.size.height,
             expected + theme::card::PORT_BOTTOM,
@@ -409,6 +361,51 @@ fn ports_ride_the_card_wherever_it_sits_in_the_world() {
             expected - theme::card::HINT_SIZE / 2. - 1.,
         );
         assert!(layout.card.contains(&point(x + 1., expected)));
+    }
+}
+
+#[test]
+fn second_output_is_visible_and_has_its_own_hit_target_at_fit_zoom() {
+    use super::{CanvasPort, PortDirection, PortTarget};
+    use moiren_core::graph::{LogicalGraph, NodeKind};
+    let mut graph = LogicalGraph::new();
+    let id = graph.create_node(NodeKind::Rack, 2).unwrap();
+    let second = graph.add_output_port(id, 1).unwrap();
+    let mut rack = node("rack", "Rack", "").at(80., 150.).ports(true, true);
+    rack.node_id = Some(id);
+    rack.output_ports = graph
+        .get_node(id)
+        .unwrap()
+        .outputs()
+        .iter()
+        .map(|port| CanvasPort {
+            id: port.id(),
+            channels: port.channels(),
+        })
+        .collect();
+    rack.output_count = rack.output_ports.len();
+    let world = Arc::new(CanvasWorld::new(vec![rack], vec![]));
+    for zoom in [0.25, 0.73, 1.0] {
+        let camera = Camera {
+            zoom,
+            ..Camera::default()
+        };
+        let frame = CanvasFrame::new(world.clone(), camera, viewport());
+        let layout = &frame.nodes[0];
+        let target = PortTarget {
+            id: second,
+            direction: PortDirection::Output,
+        };
+        let anchor = layout.outputs[1];
+        assert!(anchor.1 < layout.card.bottom());
+        assert_position(frame.port_position(target).unwrap(), anchor);
+        assert_eq!(
+            frame.hit_test((
+                anchor.0 + f32::from(frame.bounds.origin.x),
+                anchor.1 + f32::from(frame.bounds.origin.y)
+            )),
+            Some(HitTarget::Port(target))
+        );
     }
 }
 
@@ -497,13 +494,14 @@ fn first_frame_fit_and_hits_use_the_same_camera_and_window_origin() {
 #[test]
 fn wire_hits_keep_a_screen_pixel_tolerance_at_fractional_zoom() {
     for zoom in [0.25, 0.89, 2.] {
-        let ((src, _src_port), (dst, dst_port)) = id_fixture();
+        let ((src, src_port), (dst, dst_port)) = id_fixture();
         let wire = CanvasWire {
             id: "wire".into(),
             source: "source".into(),
             destination: "sink".into(),
             src,
             dst,
+            src_port,
             dst_port,
             from: (0., 0.),
             to: (200., 0.),
@@ -568,13 +566,14 @@ fn overview_uses_camera_visible_world_and_stays_centered_inside_its_viewport() {
 
 #[test]
 fn graph_bounds_include_reversed_wire_handle_excursions() {
-    let ((src, _src_port), (dst, dst_port)) = id_fixture();
+    let ((src, src_port), (dst, dst_port)) = id_fixture();
     let wire = CanvasWire {
         id: "wire".into(),
         source: "source".into(),
         destination: "sink".into(),
         src,
         dst,
+        src_port,
         dst_port,
         from: (500., 0.),
         to: (0., 100.),
@@ -611,7 +610,7 @@ fn painted_wire_endpoints_match_projected_node_ports_after_drag() {
     let mut world = Arc::try_unwrap(world()).ok().unwrap();
     world.nodes[0].x += 73.5;
     world.nodes[0].y -= 39.;
-    world.wires[0].from = NodeLayout::new(&world.nodes[0]).output.unwrap();
+    world.wires[0].from = NodeLayout::new(&world.nodes[0]).outputs[0];
     for zoom in [0.25, 0.89, 2.] {
         let frame = CanvasFrame::new(
             Arc::new(CanvasWorld::new(world.nodes.clone(), world.wires.clone())),
@@ -622,7 +621,7 @@ fn painted_wire_endpoints_match_projected_node_ports_after_drag() {
             },
             viewport(),
         );
-        assert_position(frame.wires[0].points[0], frame.nodes[0].output.unwrap());
+        assert_position(frame.wires[0].points[0], frame.nodes[0].outputs[0]);
         assert_position(
             *frame.wires[0].points.last().unwrap(),
             frame.nodes[1].inputs[0],
@@ -695,10 +694,15 @@ fn chain_world() -> ChainWorld {
                 channels: port.channels(),
             })
             .collect();
-        card.output_port = logical.outputs().first().map(|port| CanvasPort {
-            id: port.id(),
-            channels: port.channels(),
-        });
+        card.output_ports = logical
+            .outputs()
+            .iter()
+            .map(|port| CanvasPort {
+                id: port.id(),
+                channels: port.channels(),
+            })
+            .collect();
+        card.output_count = card.output_ports.len();
         nodes.push(card);
     }
     let wires = graph
@@ -719,8 +723,9 @@ fn chain_world() -> ChainWorld {
                 destination: b.id.clone(),
                 src: edge.src(),
                 dst: edge.dst(),
+                src_port: edge.src_port(),
                 dst_port: edge.dst_port(),
-                from: NodeLayout::new(a).output.unwrap(),
+                from: NodeLayout::new(a).outputs[0],
                 to: NodeLayout::new(b).inputs[0],
                 tint: None,
             }
@@ -841,7 +846,7 @@ fn connection_candidate_resolves_body_drops_to_the_nearest_input() {
         .connection_candidate(center, chain.source_out)
         .unwrap();
     assert!(candidate.from_body);
-    assert_eq!(candidate.port.id, chain.gain_in.id);
+    assert_eq!(candidate.target, ConnectionTarget::Port(chain.gain_in));
     // A release over the source card (no inputs) resolves nothing.
     let source_card = frame.nodes[0].card;
     let source_center = (
@@ -863,12 +868,10 @@ fn spectrum_card_is_four_by_three_with_a_vertical_meter_and_a_clear_plot() {
     let mut card = node("spectrum", "Spectrum analyzer", "FFT 1024 · hop 512");
     card.spectrum = true;
     card.body_height = theme::card::SPECTRUM_BODY_H;
-    card.meter_vertical = true;
     card.input_count = 1;
-    card.has_output = true;
+    card.output_count = 1;
     card.x = 120.;
     card.y = -40.;
-    assert_close(theme::card::SPECTRUM_BODY_H, 198.);
     assert_close(card.width(), theme::card::SPECTRUM_W);
     assert_close(card.height(), theme::NODE_WIDTH);
     assert_close(card.width() / card.height(), 4. / 3.);
@@ -877,21 +880,15 @@ fn spectrum_card_is_four_by_three_with_a_vertical_meter_and_a_clear_plot() {
     let layout = NodeLayout::new(&card);
     assert_close(layout.card.size.width, theme::card::SPECTRUM_W);
     // The output port rides the wide card's right edge.
-    assert_close(
-        layout.output.expect("output port").0,
-        card.x + theme::card::SPECTRUM_W,
-    );
+    assert_close(layout.outputs[0].0, card.x + theme::card::SPECTRUM_W);
     let plot = layout.spectrum.expect("the analyzer lays out a plot");
     assert!(layout.curve.is_none(), "a plot is not a curve thumbnail");
-    let MeterLayout::Vertical { bounds: meter } = layout.meter else {
-        panic!("the analyzer's meter runs vertically");
-    };
-    let stride = theme::card::METER_H + theme::card::METER_CHANNEL_GAP;
+    let meter = layout.meter;
     assert_close(plot.origin.x, layout.body.origin.x);
     assert_close(plot.origin.y, layout.body.origin.y);
     assert_close(plot.size.height, theme::card::SPECTRUM_BODY_H);
     assert!(
-        plot.origin.x + plot.size.width <= meter.origin.x - stride,
+        plot.origin.x + plot.size.width < meter.origin.x,
         "the plot stops short of the second meter channel"
     );
     assert_close(meter.size.height, plot.size.height);
@@ -1001,7 +998,7 @@ fn translated_layout_matches_the_projection_of_the_moved_node() {
             assert_close(a.size.height, b.size.height);
         };
         close(shifted.card, moved.card);
-        close(shifted.rail, moved.rail);
+        close(shifted.header, moved.header);
         close(shifted.icon, moved.icon);
         close(shifted.badge, moved.badge);
         close(shifted.expand, moved.expand);
@@ -1009,13 +1006,11 @@ fn translated_layout_matches_the_projection_of_the_moved_node() {
         close(shifted.title.bounds, moved.title.bounds);
         assert_close(shifted.title.font_size, moved.title.font_size);
         close(shifted.detail.bounds, moved.detail.bounds);
-        match (&shifted.meter, &moved.meter) {
-            (MeterLayout::Horizontal { bounds: a }, MeterLayout::Horizontal { bounds: b })
-            | (MeterLayout::Vertical { bounds: a }, MeterLayout::Vertical { bounds: b }) => {
-                close(*a, *b)
-            }
-            _ => panic!("meter axis changed"),
-        }
+        close(shifted.meter, moved.meter);
+        close(
+            shifted.reduction.unwrap_or(shifted.meter),
+            moved.reduction.unwrap_or(moved.meter),
+        );
         assert_eq!(shifted.knobs.len(), moved.knobs.len(), "knobs");
         for (shifted, moved) in shifted.knobs.iter().zip(&moved.knobs) {
             close(shifted.dial, moved.dial);
@@ -1036,10 +1031,9 @@ fn translated_layout_matches_the_projection_of_the_moved_node() {
         for (shifted, moved) in shifted.inputs.iter().zip(&moved.inputs) {
             assert_position(*shifted, *moved);
         }
-        match (shifted.output, moved.output) {
-            (Some(shifted), Some(moved)) => assert_position(shifted, moved),
-            (None, None) => {}
-            _ => panic!("output anchor presence changed"),
+        assert_eq!(shifted.outputs.len(), moved.outputs.len());
+        for (&shifted, &moved) in shifted.outputs.iter().zip(&moved.outputs) {
+            assert_position(shifted, moved);
         }
         close(
             shifted.matrix.unwrap_or(shifted.body),
@@ -1062,8 +1056,8 @@ fn recorder_strip_lays_out_status_line_name_and_transport_slots() {
     });
     let layout = NodeLayout::new(&recorder);
     let strip = layout.recording.as_ref().expect("recorder card strip");
-    let left = 32. + theme::card::RAIL_W + theme::card::PADDING;
-    let inner = theme::NODE_WIDTH - theme::card::RAIL_W - 2. * theme::card::PADDING;
+    let left = layout.body.left();
+    let inner = layout.body.size.width;
     let body_top = 80. + theme::card::BODY_TOP;
     // The status line leads with the dot; the phase word and the live clock
     // share it.

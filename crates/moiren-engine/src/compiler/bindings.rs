@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, PortRole};
 use moiren_core::protocol::{ParamValue, ParameterId};
+use moiren_signal::{LatestValue, PreparedPublisher};
 
 use super::CompileError;
 use crate::{
@@ -30,11 +31,11 @@ pub(super) enum Binding<S: ProcessingSample> {
     },
     Compressor(
         CompressorSettings,
-        Option<moiren_signal::PreparedPublisher<moiren_signal::LatestValue<f32>>>,
+        Option<PreparedPublisher<LatestValue<f32>>>,
     ),
     Eq(EqSettings),
     Gate(GateSettings),
-    Limiter(LimiterSettings),
+    Limiter(LimiterSettings, Option<PreparedPublisher<LatestValue<f32>>>),
     Delay(DelaySettings),
     ChannelMapper(ChannelMapperSettings),
     Rack(crate::rack::RackSettings),
@@ -175,7 +176,7 @@ impl<S: ProcessingSample> NodeBindings<S> {
                 (NodeKind::Compressor, Binding::Compressor(_, _)) => true,
                 (NodeKind::Eq, Binding::Eq(_))
                 | (NodeKind::Gate, Binding::Gate(_))
-                | (NodeKind::Limiter, Binding::Limiter(_))
+                | (NodeKind::Limiter, Binding::Limiter(_, _))
                 | (NodeKind::Delay, Binding::Delay(_))
                 | (NodeKind::ChannelMapper, Binding::ChannelMapper(_))
                 | (NodeKind::Rack, Binding::Rack(_)) => true,
@@ -290,7 +291,16 @@ impl<S: ProcessingSample> NodeBindings<S> {
         node: NodeId,
         settings: LimiterSettings,
     ) -> Result<(), CompileError> {
-        self.insert(node, Binding::Limiter(settings))
+        self.insert(node, Binding::Limiter(settings, None))
+    }
+
+    pub(crate) fn bind_limiter_with_signal(
+        &mut self,
+        node: NodeId,
+        settings: LimiterSettings,
+        publisher: PreparedPublisher<LatestValue<f32>>,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Limiter(settings, Some(publisher)))
     }
     pub fn bind_delay(
         &mut self,

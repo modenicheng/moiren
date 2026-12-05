@@ -9,7 +9,7 @@ use rust_i18n::t;
 use super::*;
 use crate::service::{GraphEdit, InputSelection};
 use crate::ui::editors::{EditableValueFamily, gain_db_text, start_value_edit};
-use crate::ui::pages::graph::binding_choices;
+use crate::ui::pages::graph::{binding_choices, binding_menu};
 use crate::ui::presentation::{db_text, step_db};
 use crate::ui::widgets::fader::hslider;
 
@@ -138,9 +138,15 @@ pub(super) fn sink_section(
             })
             .unwrap_or_else(|| t!("Not bound · choose an output").into()),
     ));
-    // The shared sink choice list, same as the chip menu (issue #119).
-    for choice in binding_choices::sink_choices(snapshot, entry) {
-        view = view.child(binding_choice_button(cx.entity(), choice));
+    for row in binding_choices::sink_rows(snapshot, entry) {
+        view = match row {
+            binding_choices::BindingRow::Choice(choice) => {
+                view.child(binding_choice_button(cx.entity(), choice))
+            }
+            binding_choices::BindingRow::SinkGroup { group, empty } => {
+                view.child(binding_menu::sink_group_heading(group, empty))
+            }
+        };
     }
     view
 }

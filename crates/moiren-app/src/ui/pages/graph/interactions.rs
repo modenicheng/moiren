@@ -129,6 +129,7 @@ pub(super) fn background_move(
                             | HitTarget::Knob { node: id, .. }
                             | HitTarget::Expand { node: id }
                             | HitTarget::Chip { node: id }
+                            | HitTarget::MatrixCell { node: id, .. }
                             | HitTarget::CardAction { node: id, .. }
                             | HitTarget::Badge { node: id } => id.to_owned(),
                             HitTarget::Port(port) => return frame.world.node_of_port(port),
@@ -186,11 +187,22 @@ pub(super) fn background_move(
                     shell.sync_drag_demand();
                     return;
                 }
-                if let Some((id, control, start_y, start_value)) = shell.graph_gestures.knob_drag {
+                if let Some(super::KnobDrag {
+                    node: id,
+                    control,
+                    start_axis,
+                    start_value,
+                    fader,
+                }) = shell.graph_gestures.knob_drag
+                {
                     // Vertical drag on the dial; up increases. The value
                     // math is anchored to the press so mid-drag camera or
                     // concurrent edits cannot feedback-loop the knob.
-                    let value = control.drag(start_value, (y - start_y) as f64);
+                    let value = if let Some((travel, offset)) = fader {
+                        control.value_at(travel.fraction(x - offset))
+                    } else {
+                        control.drag(start_value, f64::from(y - start_axis))
+                    };
                     let edit = {
                         let state = shell.state.read(cx);
                         state
@@ -611,66 +623,57 @@ pub(super) fn port_up(
     let this = this.clone();
     Rc::new(move |candidate, _, cx| {
         this.update(cx, |shell, cx| {
-            use crate::ui::pages::graph::graph_canvas::{CandidateStatus, PortDirection};
+            use crate::service::GraphEdit;
+            use crate::ui::pages::graph::graph_canvas::{
+                CandidateStatus, ConnectionTarget, PortDirection,
+            };
             let Some(drag) = shell.graph_gestures.connection_drag.take() else {
                 return;
             };
-            if let Some(picked) = drag.detached {
-                match candidate {
-                    // Back on a connectable input: its own port restores the
-                    // edge untouched, any other reroutes it in one atomic
-                    // edit.
-                    Some(candidate)
-                        if matches!(
-                            candidate.status,
-                            CandidateStatus::Valid | CandidateStatus::Displacing
-                        ) =>
-                    {
-                        if candidate.port.id != picked.destination {
-                            shell.state.update(cx, |state, _| {
-                                state.dispatch(AppRequest::EditGraph(
-                                    crate::service::GraphEdit::Reconnect {
-                                        edge: picked.edge,
-                                        destination: candidate.port.id,
-                                    },
-                                ))
-                            });
+            let edit = match (drag.detached, candidate) {
+                (Some(picked), None) => Some(GraphEdit::Disconnect(picked.edge)),
+                (picked, Some(candidate))
+                    if matches!(
+                        candidate.status,
+                        CandidateStatus::Valid | CandidateStatus::Displacing
+                    ) =>
+                {
+                    match (picked, candidate.target) {
+                        (Some(picked), ConnectionTarget::Port(port)) => {
+                            (port.id != picked.destination).then_some(GraphEdit::Reconnect {
+                                edge: picked.edge,
+                                destination: port.id,
+                            })
+                        }
+                        (Some(picked), ConnectionTarget::NewBusInput) => {
+                            Some(GraphEdit::ReconnectBusInput {
+                                edge: picked.edge,
+                                bus: candidate.node,
+                            })
+                        }
+                        (None, ConnectionTarget::NewBusInput) => Some(GraphEdit::ConnectBusInput {
+                            source: drag.port.id,
+                            bus: candidate.node,
+                        }),
+                        (None, ConnectionTarget::Port(port)) => {
+                            let (source, destination) = match drag.port.direction {
+                                PortDirection::Output => (drag.port.id, port.id),
+                                PortDirection::Input => (port.id, drag.port.id),
+                            };
+                            Some(GraphEdit::ConnectReplacing {
+                                source,
+                                destination,
+                            })
                         }
                     }
-                    // A picked head released in the void — or on an
-                    // incompatible target — disconnects the edge: that is
-                    // the drag-to-disconnect gesture. Escape restores
-                    // instead.
-                    _ => shell.state.update(cx, |state, _| {
-                        state.dispatch(AppRequest::EditGraph(
-                            crate::service::GraphEdit::Disconnect(picked.edge),
-                        ))
-                    }),
                 }
-                cx.notify();
-                return;
-            }
-            if let Some(candidate) = candidate
-                && matches!(
-                    candidate.status,
-                    CandidateStatus::Valid | CandidateStatus::Displacing
-                )
-            {
-                let (source, destination) = match drag.port.direction {
-                    PortDirection::Output => (drag.port.id, candidate.port.id),
-                    PortDirection::Input => (candidate.port.id, drag.port.id),
-                };
-                // Both port drops and node-body drops go through the
-                // displacing connect so an occupied input reroutes instead
-                // of faulting (design 18 A1/A2).
-                shell.state.update(cx, |state, _| {
-                    state.dispatch(AppRequest::EditGraph(
-                        crate::service::GraphEdit::ConnectReplacing {
-                            source,
-                            destination,
-                        },
-                    ))
-                });
+                // An invalid target cancels rather than silently removing an input.
+                _ => None,
+            };
+            if let Some(edit) = edit {
+                shell
+                    .state
+                    .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
             }
             cx.notify();
         })
@@ -680,56 +683,86 @@ pub(super) fn port_up(
 pub(super) fn knob_down(
     this: &Entity<StudioShell>,
     world: &std::sync::Arc<CanvasWorld>,
-) -> Rc<
-    WindowAppCallback<(
-        String,
-        crate::ui::pages::graph::graph_canvas::KnobControl,
-        f32,
-    )>,
-> {
+) -> Rc<WindowAppCallback<super::graph_canvas_view::KnobPress>> {
+    use super::graph_canvas_view::KnobPress;
     let this = this.clone();
     let nodes = world.clone();
-    Rc::new(move |(id, control, y), window, cx| {
-        this.update(cx, |shell, cx| {
-            if shell.begin_pointer_session(window) {
-                return;
-            }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
-                return;
-            };
-            let current = shell
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .node(node_id)
-                .map(|entry| control.current(entry));
-            let Some(current) = current else {
-                return;
-            };
-            // Double-click resets to the control's default, mirroring the
-            // element sliders' behavior.
-            if shell.element_double_clicked(StudioShell::element_key("knob", (node_id, control))) {
-                let edit = {
-                    let state = shell.state.read(cx);
-                    state
-                        .snapshot
-                        .graph
-                        .node(node_id)
-                        .and_then(|entry| control.edit(node_id, entry, control.spec().default))
-                };
-                if let Some(edit) = edit {
-                    shell
-                        .state
-                        .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+    Rc::new(
+        move |KnobPress {
+                  node: id,
+                  control,
+                  axis,
+                  fader,
+              },
+              window,
+              cx| {
+            this.update(cx, |shell, cx| {
+                if shell.begin_pointer_session(window) {
+                    return;
                 }
-            } else {
-                shell.graph_gestures.knob_drag = Some((node_id, control, y, current));
-                shell.sync_drag_demand();
-            }
-            cx.notify();
-        })
-    })
+                let Some(node_id) = resolve_node(&nodes, &id) else {
+                    return;
+                };
+                let current = shell
+                    .state
+                    .read(cx)
+                    .snapshot
+                    .graph
+                    .node(node_id)
+                    .map(|entry| control.current(entry));
+                let Some(current) = current else {
+                    return;
+                };
+                // Double-click resets to the control's default, mirroring the
+                // element sliders' behavior.
+                if shell
+                    .element_double_clicked(StudioShell::element_key("knob", (node_id, control)))
+                {
+                    let edit =
+                        {
+                            let state = shell.state.read(cx);
+                            state.snapshot.graph.node(node_id).and_then(|entry| {
+                                control.edit(node_id, entry, control.spec().default)
+                            })
+                        };
+                    if let Some(edit) = edit {
+                        shell
+                            .state
+                            .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+                    }
+                } else {
+                    let offset = fader
+                        .and_then(|travel| travel.grab_offset(axis, control.position(current)));
+                    shell.graph_gestures.knob_drag = Some(super::KnobDrag {
+                        node: node_id,
+                        control,
+                        start_axis: axis,
+                        start_value: current,
+                        fader: fader.map(|travel| (travel, offset.unwrap_or_default())),
+                    });
+                    if let Some(travel) = fader
+                        && offset.is_none()
+                    {
+                        let value = control.value_at(travel.fraction(axis));
+                        let edit = shell
+                            .state
+                            .read(cx)
+                            .snapshot
+                            .graph
+                            .node(node_id)
+                            .and_then(|entry| control.edit(node_id, entry, value));
+                        if let Some(edit) = edit {
+                            shell
+                                .state
+                                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+                        }
+                    }
+                    shell.sync_drag_demand();
+                }
+                cx.notify();
+            })
+        },
+    )
 }
 
 pub(super) fn chip(
@@ -752,11 +785,47 @@ pub(super) fn chip(
             shell.selection.nodes.insert(node_id);
             shell.selection.node = Some(node_id);
             shell.selection.route = None;
-            shell.graph_view.binding_menu = Some(BindingMenu {
-                node: node_id,
-                anchor,
-            });
+            if nodes
+                .nodes
+                .iter()
+                .any(|card| card.id == id && card.opens_details)
+            {
+                shell.open_inspector();
+            } else {
+                shell.graph_view.binding_menu = Some(BindingMenu {
+                    node: node_id,
+                    anchor,
+                });
+            }
             cx.notify();
+        })
+    })
+}
+
+pub(super) fn matrix_cell(
+    this: &Entity<StudioShell>,
+    world: &std::sync::Arc<CanvasWorld>,
+) -> Rc<WindowAppCallback<(String, usize, usize)>> {
+    let this = this.clone();
+    let nodes = world.clone();
+    Rc::new(move |(id, output, input), window, cx| {
+        this.update(cx, |shell, cx| {
+            if shell.begin_pointer_session(window) {
+                return;
+            }
+            if let Some(node) = resolve_node(&nodes, &id) {
+                shell.select_single_node(node);
+                shell.state.update(cx, |state, _| {
+                    state.dispatch(AppRequest::EditGraph(
+                        crate::service::GraphEdit::ToggleChannelRoute {
+                            node,
+                            output,
+                            input,
+                        },
+                    ));
+                });
+                cx.notify();
+            }
         })
     })
 }

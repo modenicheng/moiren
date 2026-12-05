@@ -8,9 +8,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::graph_canvas::{
-    Camera, CanvasFrame, CanvasNode, CanvasWire, CanvasWorld, ConnectionCandidate, DragGuides,
-    HitTarget, KnobControl, OverlayRects, PortDirection, PortTarget, RecordAction, WireCurve,
-    WireGeometry,
+    Camera, CanvasFrame, CanvasNode, CanvasWire, CanvasWorld, ConnectionCandidate,
+    ConnectionTarget, DragGuides, HitTarget, KnobControl, OverlayRects, PortDirection, PortTarget,
+    RecordAction, WireCurve, WireGeometry,
 };
 use crate::ui::monitoring::{DisplayLevel, SpectrumCurve};
 use crate::ui::observe::TestObserve;
@@ -21,7 +21,7 @@ mod nodes;
 
 pub(in crate::ui) use nodes::{CanvasShapesHandle, Paint};
 pub(in crate::ui) use nodes::{
-    paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
+    paint_fader_track, paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
     paint_recording_duration, paint_spectrum_body,
 };
 /// The file-row and transport-look decisions, re-exported for the canvas
@@ -42,8 +42,9 @@ pub(in crate::ui) type ZoomFn = dyn Fn((f32, Point<Pixels>), &mut Window, &mut A
 /// the graph.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::ui) struct NodeMeterReading {
-    pub levels: [DisplayLevel; 2],
+    pub levels: Option<[DisplayLevel; 2]>,
     pub clips: [bool; 2],
+    pub reduction_db: Option<f32>,
 }
 
 pub(in crate::ui) type NodeLevelsFn =
@@ -90,6 +91,13 @@ struct LiveReaders<'a> {
 /// rebuilds, exactly like the canvas painted them.
 pub(in crate::ui) type PreparedFrame = SharedFrame<CanvasFrame>;
 
+pub(super) struct KnobPress {
+    pub node: String,
+    pub control: KnobControl,
+    pub axis: f32,
+    pub fader: Option<super::graph_canvas::FaderAxis>,
+}
+
 pub struct CanvasCallbacks {
     pub focus: FocusHandle,
     /// The connection drag in flight: the port it pulls from, the cursor in
@@ -106,8 +114,9 @@ pub struct CanvasCallbacks {
     pub on_port_up: Rc<WindowAppCallback<Option<ConnectionCandidate>>>,
     /// A knob dial press: canvas node id, control, window y. Starts a
     /// value drag (or a double-click reset).
-    pub on_knob_down: Rc<WindowAppCallback<(String, KnobControl, f32)>>,
+    pub(super) on_knob_down: Rc<WindowAppCallback<KnobPress>>,
     /// Wheel notches over a knob dial: positive = up = increase.
+    pub on_matrix_cell: Rc<WindowAppCallback<(String, usize, usize)>>,
     pub on_knob_wheel: Rc<WindowAppCallback<(String, KnobControl, f32)>>,
     /// The expander glyph was pressed; opens the detail window.
     pub on_expand: Rc<WindowAppCallback<String>>,
@@ -136,31 +145,45 @@ pub struct CanvasCallbacks {
 
 fn paint_grid(frame: &CanvasFrame, window: &mut Window) {
     let zoom = frame.camera.zoom;
-    let grid = theme::CANVAS_GRID * (1. / zoom).log2().ceil().exp2().max(1.);
-    let step = grid * zoom;
+    let minor = theme::CANVAS_GRID * zoom;
+    let minor_alpha = ((zoom - 0.5) / 0.35).clamp(0., 1.);
     let viewport = frame.viewport();
-    let mut left = frame.camera.pan_x.rem_euclid(step);
-    while left < viewport.size.width {
-        window.paint_quad(fill(
-            frame.window_rect(Bounds {
-                origin: point(left, 0.),
-                size: size(1., viewport.size.height),
-            }),
-            theme::GRID_LINE,
-        ));
-        left += step;
+    for (spacing, color) in [
+        (minor, theme::GRID_LINE.opacity(minor_alpha)),
+        (major_grid_step(zoom), theme::GRID_MAJOR_LINE),
+    ] {
+        if color.a <= 0. {
+            continue;
+        }
+        let mut left = frame.camera.pan_x.rem_euclid(spacing);
+        while left < viewport.size.width {
+            window.paint_quad(fill(
+                frame.window_rect(Bounds {
+                    origin: point(left.round(), 0.),
+                    size: size(1., viewport.size.height),
+                }),
+                color,
+            ));
+            left += spacing;
+        }
+        let mut top = frame.camera.pan_y.rem_euclid(spacing);
+        while top < viewport.size.height {
+            window.paint_quad(fill(
+                frame.window_rect(Bounds {
+                    origin: point(0., top.round()),
+                    size: size(viewport.size.width, 1.),
+                }),
+                color,
+            ));
+            top += spacing;
+        }
     }
-    let mut top = frame.camera.pan_y.rem_euclid(step);
-    while top < viewport.size.height {
-        window.paint_quad(fill(
-            frame.window_rect(Bounds {
-                origin: point(0., top),
-                size: size(viewport.size.width, 1.),
-            }),
-            theme::GRID_LINE,
-        ));
-        top += step;
-    }
+}
+
+fn major_grid_step(zoom: f32) -> f32 {
+    // Keep major lines on the same world lattice when fit zooms below 25%.
+    let level = (0.25 / zoom).log2().ceil().max(0.);
+    theme::CANVAS_GRID * 4. * level.exp2() * zoom
 }
 
 /// The snap alignment guides (item F): world-space vertical/horizontal
@@ -344,7 +367,7 @@ pub(in crate::ui) fn paint_connection_drag(
                 CandidateStatus::Valid | CandidateStatus::Displacing
             )
         })
-        .and_then(|candidate| frame.port_position(candidate.port));
+        .and_then(|candidate| frame.candidate_position(*candidate));
     let (from, to) = match port.direction {
         PortDirection::Output => (anchor, snap.unwrap_or(cursor)),
         PortDirection::Input => (snap.unwrap_or(cursor), anchor),
@@ -376,7 +399,7 @@ pub(in crate::ui) fn paint_connection_drag(
         CandidateStatus::Displacing => theme::WARNING,
         CandidateStatus::Incompatible | CandidateStatus::Cycles => theme::DANGER,
     };
-    if let Some(anchor) = frame.port_position(candidate.port) {
+    if let Some(anchor) = frame.candidate_position(candidate) {
         let radius = 9.;
         window.paint_quad(fill(
             frame.window_rect(Bounds {
@@ -407,11 +430,15 @@ pub(in crate::ui) fn paint_connection_drag(
     // A displacing drop fades the wire it would replace before the
     // release commits it.
     if candidate.status == CandidateStatus::Displacing
-        && let Some(index) = frame
-            .world
-            .wires
-            .iter()
-            .position(|wire| wire.dst_port == candidate.port.id)
+        && let ConnectionTarget::Port(target) = candidate.target
+        && let Some(index) = frame.world.wires.iter().position(|wire| {
+            wire.dst_port
+                == if port.direction == PortDirection::Input {
+                    port.id
+                } else {
+                    target.id
+                }
+        })
         && let Ok(path) = frame.wires[index].stroke(3., origin)
     {
         window.paint_path(path, theme::dim(theme::WINDOW_BG));
@@ -434,7 +461,10 @@ pub(in crate::ui) fn node_drag_preview(
     let tint = template.tint();
     // A fresh card's port shape: sources only output, the sink only inputs.
     let (input_count, has_output) = match template {
-        NodeTemplate::Input | NodeTemplate::Application | NodeTemplate::Tone => (0, true),
+        NodeTemplate::Input
+        | NodeTemplate::Application
+        | NodeTemplate::Tone
+        | NodeTemplate::Bus => (0, true),
         NodeTemplate::Output => (1, false),
         _ => (1, true),
     };
@@ -443,6 +473,7 @@ pub(in crate::ui) fn node_drag_preview(
     let spectrum = template == NodeTemplate::Spectrum;
     let node = CanvasNode {
         node_id: None,
+        is_bus: template == NodeTemplate::Bus,
         id: "drag-preview".into(),
         name: t!(template.title()).to_string(),
         detail: match template {
@@ -455,8 +486,8 @@ pub(in crate::ui) fn node_drag_preview(
         y: PREVIEW_PORT_PAD,
         input_count,
         input_ports: Vec::new(),
-        output_port: None,
-        has_output,
+        output_ports: Vec::new(),
+        output_count: usize::from(has_output),
         tint: Some(tint),
         faulted: false,
         preparing: false,
@@ -466,10 +497,11 @@ pub(in crate::ui) fn node_drag_preview(
         } else {
             theme::card::BODY_H
         },
-        meter_vertical: spectrum,
+        gain_reduction: false,
         channels: 2,
         knobs: Vec::new(),
         binding: None,
+        opens_details: false,
         matrix: None,
         rack_stages: Vec::new(),
         curve: None,
@@ -601,6 +633,7 @@ pub fn graph_canvas_view(
         on_port_down,
         on_port_up,
         on_knob_down,
+        on_matrix_cell,
         on_knob_wheel,
         on_expand,
         on_chip,
@@ -691,6 +724,7 @@ pub fn graph_canvas_view(
                     let prepared = prepared.clone();
                     let on_background_down = on_background_down.clone();
                     let on_knob_down = on_knob_down.clone();
+                    let on_matrix_cell = on_matrix_cell.clone();
                     let on_expand = on_expand.clone();
                     let on_chip = on_chip.clone();
                     let on_record = on_record.clone();
@@ -714,11 +748,49 @@ pub fn graph_canvas_view(
                                 window,
                                 cx,
                             ),
-                            Some(HitTarget::Knob { node, control }) => on_knob_down(
-                                (node.to_string(), control, f32::from(event.position.y)),
-                                window,
-                                cx,
-                            ),
+                            Some(HitTarget::Knob { node, control }) => {
+                                let fader = control
+                                    .horizontal()
+                                    .then(|| {
+                                        frame
+                                            .world
+                                            .nodes
+                                            .iter()
+                                            .zip(&frame.nodes)
+                                            .find(|(card, _)| card.id == node)
+                                            .and_then(|(_, layout)| {
+                                                layout.knobs.first().map(|knob| {
+                                                    let dial = frame.window_rect(knob.dial);
+                                                    super::graph_canvas::FaderAxis::new(
+                                                        f32::from(dial.origin.x),
+                                                        f32::from(dial.size.width),
+                                                        layout.scale,
+                                                    )
+                                                })
+                                            })
+                                    })
+                                    .flatten();
+                                let axis = if fader.is_some() {
+                                    event.position.x
+                                } else {
+                                    event.position.y
+                                };
+                                on_knob_down(
+                                    KnobPress {
+                                        node: node.to_string(),
+                                        control,
+                                        axis: f32::from(axis),
+                                        fader,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                            Some(HitTarget::MatrixCell {
+                                node,
+                                output,
+                                input,
+                            }) => on_matrix_cell((node.to_string(), output, input), window, cx),
                             Some(HitTarget::Expand { node }) => {
                                 on_expand(node.to_string(), window, cx)
                             }

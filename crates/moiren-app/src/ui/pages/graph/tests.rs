@@ -173,7 +173,7 @@ fn graph_port_drag_connects_real_topology_in_both_directions(cx: &mut gpui_kit::
             )
         });
         let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-        let output = position(frame.nodes[source_index].output.unwrap());
+        let output = position(frame.nodes[source_index].outputs[0]);
         let input = position(frame.nodes[destination_index].inputs[input_index]);
         let (start, end) = if reverse {
             (input, output)
@@ -250,7 +250,7 @@ fn graph_port_drag_onto_occupied_input_displaces_the_old_edge(cx: &mut gpui_kit:
         )
     });
     let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-    let from = position(frame.nodes[source_index].output.unwrap());
+    let from = position(frame.nodes[source_index].outputs[0]);
     let to = position(frame.nodes[pan_index].inputs[0]);
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
@@ -278,6 +278,120 @@ fn graph_port_drag_onto_occupied_input_displaces_the_old_edge(cx: &mut gpui_kit:
 }
 
 #[gpui_kit::test]
+fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let bus = add_node(&view, cx, NodeKind::Bus);
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        let ids: Vec<_> = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .map(|node| node.id())
+            .collect();
+        for (id, position) in ids.into_iter().zip([
+            (30., 30.),
+            (420., 30.),
+            (810., 30.),
+            (30., 350.),
+            (575., 350.),
+        ]) {
+            shell.graph_view.node_positions.insert(id, position);
+        }
+        shell.graph_view.camera = Camera {
+            zoom: 0.73,
+            adjusted: true,
+            ..Default::default()
+        };
+        cx.notify();
+    });
+    settle_panels(cx);
+    let bus_index = |frame: &CanvasFrame| {
+        frame
+            .world
+            .nodes
+            .iter()
+            .position(|node| node.node_id == Some(bus))
+            .unwrap()
+    };
+    let drag = |cx: &mut VisualTestContext, from, to| {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        render(cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    };
+    let routed = |snapshot: &crate::service::GraphSnapshot, count| {
+        snapshot.graph.get_node(bus).unwrap().inputs().len() == count
+            && snapshot
+                .graph
+                .edges()
+                .iter()
+                .filter(|edge| edge.dst() == bus)
+                .count()
+                == count
+    };
+    assert!(
+        canvas_frame(&view, cx)
+            .world
+            .nodes
+            .iter()
+            .find(|node| node.node_id == Some(bus))
+            .unwrap()
+            .input_ports
+            .is_empty()
+    );
+    for index in 0..2 {
+        let frame = canvas_frame(&view, cx);
+        let card = frame.nodes[bus_index(&frame)].card;
+        let anchor = frame.nodes[index].outputs[0];
+        drag(
+            cx,
+            frame.bounds.origin + point(px(anchor.0), px(anchor.1)),
+            frame.bounds.origin
+                + point(
+                    px(card.origin.x + card.size.width / 2.),
+                    px(card.origin.y + card.size.height / 2.),
+                ),
+        );
+        wait_for_graph(&view, cx, |snapshot| routed(snapshot, index + 1));
+    }
+    let frame = canvas_frame(&view, cx);
+    let bus_index = bus_index(&frame);
+    let first = frame.world.nodes[bus_index].input_ports[0].id;
+    let second = frame.world.nodes[bus_index].input_ports[1].id;
+    let replacement = frame.world.nodes[2].output_ports[0].id;
+    let window = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
+    let target = window(frame.nodes[bus_index].inputs[0]);
+    drag(cx, window(frame.nodes[2].outputs[0]), target);
+    wait_for_graph(&view, cx, |snapshot| {
+        routed(snapshot, 2)
+            && snapshot
+                .graph
+                .edges()
+                .iter()
+                .any(|edge| edge.src_port() == replacement && edge.dst_port() == first)
+    });
+
+    let void = frame.bounds.origin + point(px(40.), frame.bounds.size.height - px(40.));
+    drag(cx, target, void);
+    wait_for_graph(&view, cx, |snapshot| {
+        routed(snapshot, 1) && snapshot.graph.get_port(first).is_err()
+    });
+    let frame = canvas_frame(&view, cx);
+    assert_eq!(frame.world.nodes[bus_index].input_ports[0].id, second);
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
 fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
@@ -297,7 +411,7 @@ fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext
         let pan = &graph.nodes()[2];
         (source.outputs()[0].id(), pan.inputs()[0].id())
     });
-    let source_anchor = frame.nodes[0].output.unwrap();
+    let source_anchor = frame.nodes[0].outputs[0];
     let pan_card = frame.nodes[2].card;
     let from = frame.bounds.origin + point(px(source_anchor.0), px(source_anchor.1));
     let body = frame.bounds.origin
@@ -342,7 +456,7 @@ fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestA
     // Pan's output into gain's body closes pan -> gain -> pan; the hover
     // verdict is Cycles and the release must not dispatch anything.
     let frame = canvas_frame(&view, cx);
-    let pan_anchor = frame.nodes[2].output.unwrap();
+    let pan_anchor = frame.nodes[2].outputs[0];
     let gain_card = frame.nodes[1].card;
     let from = frame.bounds.origin + point(px(pan_anchor.0), px(pan_anchor.1));
     let body = frame.bounds.origin
@@ -366,7 +480,7 @@ fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestA
 }
 
 #[gpui_kit::test]
-fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camera(
+fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (view, cx, runtime) = test_shell(cx);
@@ -384,7 +498,9 @@ fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camer
     });
     settle_panels(cx);
     let before = canvas_frame(&view, cx);
-    // The gain card's dial: the default rig starts it at digital zero.
+    use crate::ui::pages::graph::graph_canvas::{FaderAxis, KnobControl};
+
+    // The default rig starts its gain fader at digital zero.
     let dial = before.nodes[1].knobs[0].dial;
     let dial_center = before.bounds.origin
         + point(
@@ -408,10 +524,10 @@ fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camer
     assert_eq!(
         before.world.nodes[1].knobs.len(),
         1,
-        "the gain card projects its knob"
+        "the gain card projects its fader"
     );
 
-    // Wheel-up over the dial steps the value up one dB from digital zero
+    // Wheel-up over the track steps the value up one dB from digital zero
     // and never reaches the canvas zoom policy.
     cx.simulate_mouse_move(dial_center, None, Modifiers::default());
     cx.simulate_event(ScrollWheelEvent {
@@ -430,22 +546,43 @@ fn graph_knob_wheel_drag_and_double_click_adjust_gain_without_touching_the_camer
     assert_close(after_wheel.camera.pan_x, before.camera.pan_x);
     assert_close(after_wheel.camera.pan_y, before.camera.pan_y);
 
-    // A vertical drag on the dial sweeps the value without moving the
-    // node or the camera.
-    let release = dial_center - point(px(0.), px(40.));
-    cx.simulate_mouse_down(dial_center, MouseButton::Left, Modifiers::default());
+    let axis = FaderAxis::new(
+        f32::from(before.bounds.origin.x) + dial.origin.x,
+        dial.size.width,
+        before.nodes[1].scale,
+    );
+    let position = |fraction| point(px(axis.center(fraction)), dial_center.y);
+    let gain_at = |fraction| 10_f64.powf(KnobControl::GainLevel.value_at(fraction) / 20.);
+    let matches_gain = |graph: &crate::service::GraphSnapshot, expected: f64| {
+        graph
+            .node(gain_node)
+            .is_some_and(|entry| (entry.gain - expected).abs() < 1e-5_f64)
+    };
+
+    // A track press sets the value. Grabbing the visible cap off-center
+    // keeps that same offset during the horizontal drag.
+    cx.simulate_click(position(0.5), Modifiers::default());
+    wait_for_graph(&view, cx, |graph| matches_gain(graph, gain_at(0.5)));
+    let separate_clicks = |cx: &mut VisualTestContext| {
+        view.update(cx, |shell, _| {
+            shell.element_double_clicked(StudioShell::element_key("test", "unrelated press"));
+        });
+    };
+    separate_clicks(cx);
+    let grip = point(px(5.), px(0.));
+    let release = position(0.65) + grip;
+    cx.simulate_mouse_down(
+        position(0.5) + grip,
+        MouseButton::Left,
+        Modifiers::default(),
+    );
     cx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
     render(cx);
     cx.simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
-    // 40 px up the 200 px sweep lifts the value about 17 dB from wherever
-    // the wheel left it; assert the sweep moved it up materially.
-    wait_for_graph(&view, cx, |graph| {
-        graph
-            .node(gain_node)
-            .is_some_and(|entry| entry.gain > 0.005)
-    });
+    wait_for_graph(&view, cx, |graph| matches_gain(graph, gain_at(0.65)));
 
     // Double-click resets to the control's default: unity gain.
+    separate_clicks(cx);
     cx.simulate_mouse_down(dial_center, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(dial_center, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_down(dial_center, MouseButton::Left, Modifiers::default());
@@ -556,8 +693,8 @@ fn graph_port_drag_cancel_and_invalid_targets_preserve_topology(cx: &mut gpui_ki
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     let frame = canvas_frame(&view, cx);
     let position = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
-    let output = position(frame.nodes[0].output.unwrap());
-    let other_output = position(frame.nodes[1].output.unwrap());
+    let output = position(frame.nodes[0].outputs[0]);
+    let other_output = position(frame.nodes[1].outputs[0]);
     let background = frame.bounds.origin + point(px(80.), px(20.));
     for target in [
         other_output,
@@ -2223,12 +2360,13 @@ fn graph_fractional_zoom_drag_hand_pan_and_fit_share_rendered_geometry(
     let id = frame.world.nodes[0].node_id.expect("projected node id");
     let start = node_position(&frame, 0);
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
-    let finish = start + point(px(89.), px(-44.5));
+    // Keep this free-drag check away from the other cards' resized edges.
+    let finish = start + point(px(89.), px(-108. * frame.camera.zoom));
     cx.simulate_mouse_move(finish, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(finish, MouseButton::Left, Modifiers::default());
     let dragged = canvas_frame(&view, cx);
     assert_close(dragged.world.nodes[0].x, frame.world.nodes[0].x + 100.);
-    assert_close(dragged.world.nodes[0].y, frame.world.nodes[0].y - 50.);
+    assert_close(dragged.world.nodes[0].y, frame.world.nodes[0].y - 108.);
     assert_close(
         dragged.wires[0].points[0].0,
         frame.wires[0].points[0].0 + 89.,
@@ -3434,10 +3572,7 @@ fn graph_dragging_an_occupied_input_picks_the_wire_up_to_move_drop_or_restore_it
     // source's output connects source -> gain.
     let frame = canvas_frame(&view, cx);
     let gain_input = position(&frame, frame.nodes[index_of(&frame, gain.0)].inputs[0]);
-    let source_output = position(
-        &frame,
-        frame.nodes[index_of(&frame, source.0)].output.unwrap(),
-    );
+    let source_output = position(&frame, frame.nodes[index_of(&frame, source.0)].outputs[0]);
     cx.simulate_mouse_down(gain_input, MouseButton::Left, Modifiers::default());
     view.update(cx, |shell, _| {
         let drag = shell

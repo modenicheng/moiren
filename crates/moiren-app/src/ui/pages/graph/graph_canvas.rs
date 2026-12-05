@@ -17,8 +17,9 @@ mod wire;
 pub use camera::Camera;
 pub use curves::CurveSpec;
 pub use frame::{CanvasFrame, HitTarget, PortDirection, PortTarget};
-pub use knob::{CardKnob, KnobControl};
-pub use layout::{ChipLayout, KnobLayout, MeterLayout, NodeLayout, RecordingLayout, TextLayout};
+pub use knob::{CardKnob, FaderAxis, KnobControl};
+pub(super) use layout::matrix_cell;
+pub use layout::{ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout};
 pub use overlays::{OverlayRects, carve};
 pub use wire::{WireCurve, WireGeometry};
 
@@ -38,12 +39,18 @@ pub struct CanvasPort {
 /// validation stays authoritative.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConnectionCandidate {
-    pub port: PortTarget,
+    pub target: ConnectionTarget,
     /// The drop resolved through the node body rather than the port dot.
     pub from_body: bool,
     /// Node the candidate port belongs to, for the body halo.
     pub node: moiren_core::graph::NodeId,
     pub status: CandidateStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionTarget {
+    Port(PortTarget),
+    NewBusInput,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +69,7 @@ pub enum CandidateStatus {
 #[derive(Debug, Clone)]
 pub struct CanvasNode {
     pub node_id: Option<moiren_core::graph::NodeId>,
+    pub is_bus: bool,
     pub id: String,
     pub name: String,
     pub detail: String,
@@ -70,8 +78,8 @@ pub struct CanvasNode {
     pub y: f32,
     pub input_count: usize,
     pub input_ports: Vec<CanvasPort>,
-    pub output_port: Option<CanvasPort>,
-    pub has_output: bool,
+    pub output_ports: Vec<CanvasPort>,
+    pub output_count: usize,
     pub tint: Option<Hsla>,
     /// Card states beyond selection: a fault landed on this node, or the
     /// engine is re-preparing it (design 18 B1). Both speak only through
@@ -85,15 +93,14 @@ pub struct CanvasNode {
     /// Body region height in world units; kinds with richer bodies extend
     /// this and the port rail follows.
     pub body_height: f32,
-    /// Curve-style nodes run their meter vertically along the body's
-    /// right edge; everything else uses the horizontal strip.
-    pub meter_vertical: bool,
+    pub gain_reduction: bool,
     pub channels: usize,
     /// Knob controls exposed on the body (design 18 B3); empty for kinds
     /// whose body is informational.
     pub knobs: Vec<CardKnob>,
     /// IO binding chip for source/sink cards.
     pub binding: Option<BindingChip>,
+    pub opens_details: bool,
     /// Channel-mapper preview weights, rows × cols (capped at 8 × 8).
     pub matrix: Option<Vec<Vec<f64>>>,
     /// Rack stage icon names, in chain order.
@@ -191,14 +198,12 @@ impl CanvasNode {
     /// Relative to the card so the layout and the card height agree
     /// wherever the node sits in the world.
     pub fn port_offset(&self) -> f32 {
-        let meter_total = theme::card::METER_CHANNELS as f32 * theme::card::METER_H
-            + theme::card::METER_CHANNEL_GAP;
-        let body_bottom = theme::card::BODY_TOP + self.body_height;
-        (body_bottom + meter_total + theme::card::PORT_BOTTOM).max(theme::card::PORT_Y)
+        theme::card::BODY_TOP + self.body_height + theme::card::PORT_GAP
     }
     pub fn height(&self) -> f32 {
         self.port_offset()
-            + self.input_count.saturating_sub(1) as f32 * theme::card::PORT_SPACING
+            + self.input_count.max(self.output_count).saturating_sub(1) as f32
+                * theme::card::PORT_SPACING
             + theme::card::PORT_BOTTOM
     }
     pub fn tint(&self) -> Hsla {
@@ -210,6 +215,7 @@ impl CanvasNode {
 fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
     CanvasNode {
         node_id: None,
+        is_bus: false,
         id: id.into(),
         name: name.into(),
         detail: detail.into(),
@@ -218,17 +224,18 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         y: 0.,
         input_count: 0,
         input_ports: Vec::new(),
-        output_port: None,
-        has_output: false,
+        output_ports: Vec::new(),
+        output_count: 0,
         tint: Some(theme::controls::FOCUS),
         faulted: false,
         preparing: false,
         faults: Vec::new(),
         body_height: theme::card::BODY_H,
-        meter_vertical: false,
+        gain_reduction: false,
         channels: 2,
         knobs: Vec::new(),
         binding: None,
+        opens_details: false,
         matrix: None,
         rack_stages: Vec::new(),
         curve: None,
@@ -245,6 +252,7 @@ pub struct CanvasWire {
     pub destination: String,
     pub src: moiren_core::graph::NodeId,
     pub dst: moiren_core::graph::NodeId,
+    pub src_port: moiren_core::graph::PortId,
     pub dst_port: moiren_core::graph::PortId,
     pub from: (f32, f32),
     pub to: (f32, f32),
@@ -441,6 +449,9 @@ impl CanvasWorld {
                 .with_tint(state.tint.and_then(theme::node_tint).unwrap_or(tint));
             card.input_count = logical.inputs().len();
             card.node_id = Some(id);
+            card.is_bus = logical.kind() == NodeKind::Bus;
+            card.gain_reduction =
+                matches!(logical.kind(), NodeKind::Compressor | NodeKind::Limiter);
             card.faults = faulted.remove(&id).unwrap_or_default();
             card.faulted = !card.faults.is_empty();
             card.preparing = preparing.contains(&id);
@@ -456,6 +467,19 @@ impl CanvasWorld {
                 }
             };
             match logical.kind() {
+                NodeKind::Source | NodeKind::Sink | NodeKind::Bus => {
+                    card.knobs
+                        .push(knob(KnobControl::StripLevel, t!("Gain").to_string()));
+                    if matches!(
+                        state.source,
+                        Some(crate::service::InputSelection::Tone { .. })
+                    ) {
+                        card.knobs.push(knob(
+                            KnobControl::ToneFrequency,
+                            t!("Frequency").to_string(),
+                        ));
+                    }
+                }
                 NodeKind::Gain => {
                     card.knobs
                         .push(knob(KnobControl::GainLevel, t!("Gain").to_string()));
@@ -467,22 +491,40 @@ impl CanvasWorld {
                 NodeKind::Delay => {
                     card.knobs
                         .push(knob(KnobControl::DelayTime, t!("Time").to_string()));
+                    card.knobs
+                        .push(knob(KnobControl::DelayMix, t!("Wet mix").to_string()));
                 }
-                NodeKind::Source
-                    if matches!(
-                        state.source,
-                        Some(crate::service::InputSelection::Tone { .. })
-                    ) =>
-                {
+                NodeKind::Eq => {
+                    card.knobs
+                        .push(knob(KnobControl::EqFrequency, t!("Frequency").to_string()));
+                    card.knobs
+                        .push(knob(KnobControl::EqGain, t!("Gain").to_string()));
+                }
+                NodeKind::Compressor => {
                     card.knobs.push(knob(
-                        KnobControl::ToneFrequency,
-                        t!("Frequency").to_string(),
+                        KnobControl::CompressorThreshold,
+                        t!("Threshold").to_string(),
                     ));
+                    card.knobs
+                        .push(knob(KnobControl::CompressorRatio, t!("Ratio").to_string()));
                 }
+                NodeKind::Gate => card.knobs.push(knob(
+                    KnobControl::GateThreshold,
+                    t!("Threshold").to_string(),
+                )),
+                NodeKind::Limiter => card.knobs.push(knob(
+                    KnobControl::LimiterThreshold,
+                    t!("Threshold").to_string(),
+                )),
                 _ => {}
             }
             if !card.knobs.is_empty() {
-                card.body_height = theme::card::KNOB_BODY_H;
+                card.body_height = theme::card::KNOB_BODY_H
+                    * if card.knobs[0].control.horizontal() {
+                        card.knobs.len() as f32
+                    } else {
+                        1.
+                    };
             }
             if logical.kind() == NodeKind::Recorder {
                 let state = recording.remove(&id);
@@ -495,7 +537,17 @@ impl CanvasWorld {
             // IO binding chips: sources and sinks name what they are wired
             // to; tone sources show their frequency knob instead.
             let catalog = &snapshot.catalog;
+            let bound_export = super::binding_choices::bound_export(snapshot, id);
             match logical.kind() {
+                NodeKind::Source | NodeKind::Sink if bound_export.is_some() => {
+                    if let Some(export) = bound_export {
+                        card.binding = Some(BindingChip {
+                            label: export.name.clone(),
+                            icon: super::node_catalog::VIRTUAL_DEVICE_ICON,
+                            unbound: false,
+                        });
+                    }
+                }
                 NodeKind::Source => match &state.source {
                     Some(crate::service::InputSelection::Physical { endpoint_id }) => {
                         card.binding = Some(BindingChip {
@@ -504,7 +556,7 @@ impl CanvasWorld {
                                 .iter()
                                 .find(|row| &row.endpoint_id == endpoint_id)
                                 .map_or(endpoint_id.clone(), |row| row.name.clone()),
-                            icon: "devices",
+                            icon,
                             unbound: false,
                         });
                     }
@@ -528,8 +580,17 @@ impl CanvasWorld {
                     Some(crate::service::InputSelection::Tone { .. }) | None => {
                         if state.source.is_none() {
                             card.binding = Some(BindingChip {
-                                label: t!("Choose a source").to_string(),
-                                icon: "devices",
+                                label: match source_class {
+                                    Some(super::node_catalog::SourceClass::Virtual) => {
+                                        t!("Choose virtual input")
+                                    }
+                                    Some(super::node_catalog::SourceClass::Application) => {
+                                        t!("Choose application audio")
+                                    }
+                                    _ => t!("Choose a source"),
+                                }
+                                .into_owned(),
+                                icon,
                                 unbound: true,
                             });
                         }
@@ -556,42 +617,20 @@ impl CanvasWorld {
                 _ => {}
             }
             if card.binding.is_some() {
-                card.body_height = theme::card::CHIP_BODY_H;
+                card.body_height += theme::card::CHIP_BODY_H;
             }
             // Channel-mapper preview: the explicit weighted matrix, or the
             // mapping rendered as a permutation matrix; capped at 8 × 8.
             if logical.kind() == NodeKind::ChannelMapper
                 && let Some(settings) = state.builtin.channel_mapper()
             {
-                let preview = if !settings.matrix.is_empty() {
-                    settings.matrix.clone()
-                } else if !settings.mapping.is_empty() {
-                    let cols = settings.mapping.iter().copied().max().map_or(0, |m| m + 1);
-                    (0..settings.mapping.len())
-                        .map(|row| {
-                            (0..cols)
-                                .map(|col| usize::from(settings.mapping[row] == col) as f64)
-                                .collect()
-                        })
-                        .collect()
-                } else {
-                    let width = logical
-                        .inputs()
-                        .first()
-                        .map_or(logical.channels(), |port| port.channels());
-                    (0..logical.channels())
-                        .map(|row| {
-                            (0..width)
-                                .map(|col| usize::from(row == col) as f64)
-                                .collect()
-                        })
-                        .collect()
-                };
-                let rows = preview.len().min(8);
-                let cols = preview.first().map_or(0, |row| row.len().min(8));
+                let width = logical.inputs().first().map_or(0, |port| port.channels());
+                let preview = crate::service::channel_weights(settings, width, logical.channels());
+                let shown_rows = preview.len().min(theme::card::MATRIX_LIMIT);
                 card.matrix = Some(preview);
-                card.body_height = theme::card::MATRIX_CELL * rows as f32 + 4.;
-                let _ = cols;
+                card.body_height = theme::card::MATRIX_LABEL_H
+                    + theme::card::MATRIX_STRIDE * shown_rows as f32
+                    + 8.;
             }
             // Curve thumbnails (design 18 B3): EQ response and the
             // dynamics family's transfer curve, with a vertical meter.
@@ -623,8 +662,12 @@ impl CanvasWorld {
                 _ => {}
             }
             if card.curve.is_some() {
-                card.body_height = theme::card::CURVE_BODY_H;
-                card.meter_vertical = true;
+                card.body_height = theme::card::CURVE_BODY_H
+                    + if card.knobs.is_empty() {
+                        0.
+                    } else {
+                        theme::card::KNOB_BODY_H + 8.
+                    };
             }
             // The spectrum analyzer's live body (design 18 B3): a square
             // card with a log-frequency plot the hot layer paints into, and
@@ -632,7 +675,6 @@ impl CanvasWorld {
             if logical.kind() == NodeKind::SpectrumAnalyzer {
                 card.spectrum = true;
                 card.body_height = theme::card::SPECTRUM_BODY_H;
-                card.meter_vertical = true;
             }
             // Rack chain: one glyph per stage.
             if logical.kind() == NodeKind::Rack
@@ -645,6 +687,28 @@ impl CanvasWorld {
                     .collect();
                 card.body_height = theme::card::CHIP_BODY_H;
             }
+            let details = match logical.kind() {
+                NodeKind::ChannelMapper => Some((t!("Edit routing"), "route")),
+                NodeKind::Rack => Some((t!("Edit rack"), "route")),
+                NodeKind::Plugin => Some((t!("Plugin settings"), "settings")),
+                NodeKind::Meter | NodeKind::SpectrumAnalyzer => Some((t!("Settings"), "settings")),
+                _ => None,
+            };
+            if let Some((label, icon)) = details {
+                card.binding = Some(BindingChip {
+                    label: label.into_owned(),
+                    icon,
+                    unbound: false,
+                });
+                card.opens_details = true;
+                if matches!(
+                    logical.kind(),
+                    NodeKind::ChannelMapper | NodeKind::SpectrumAnalyzer
+                ) || !card.rack_stages.is_empty()
+                {
+                    card.body_height += theme::card::CHIP_BODY_H;
+                }
+            }
             card.input_ports = logical
                 .inputs()
                 .iter()
@@ -653,10 +717,15 @@ impl CanvasWorld {
                     channels: port.channels(),
                 })
                 .collect();
-            card.output_port = logical.outputs().first().map(|port| CanvasPort {
-                id: port.id(),
-                channels: port.channels(),
-            });
+            card.output_count = logical.outputs().len();
+            card.output_ports = logical
+                .outputs()
+                .iter()
+                .map(|port| CanvasPort {
+                    id: port.id(),
+                    channels: port.channels(),
+                })
+                .collect();
             nodes.push(card);
         }
         let wires = graph
@@ -673,14 +742,19 @@ impl CanvasWorld {
                     .inputs()
                     .iter()
                     .position(|p| p.id() == edge.dst_port())?;
+                let output = a
+                    .output_ports
+                    .iter()
+                    .position(|port| port.id == edge.src_port())?;
                 Some(CanvasWire {
                     id: format!("{:?}", edge.id()),
                     source: a.id.clone(),
                     destination: b.id.clone(),
                     src: edge.src(),
                     dst: edge.dst(),
+                    src_port: edge.src_port(),
                     dst_port: edge.dst_port(),
-                    from: NodeLayout::new(a).output?,
+                    from: *NodeLayout::new(a).outputs.get(output)?,
                     to: *NodeLayout::new(b).inputs.get(input)?,
                     tint: Some(if edge.params().mute {
                         theme::TEXT_FAINT
@@ -723,7 +797,7 @@ impl CanvasWorld {
             .iter()
             .find(|node| match port.direction {
                 PortDirection::Input => node.input_ports.iter().any(|p| p.id == port.id),
-                PortDirection::Output => node.output_port.is_some_and(|p| p.id == port.id),
+                PortDirection::Output => node.output_ports.iter().any(|p| p.id == port.id),
             })
             .and_then(|node| node.node_id)
     }
@@ -737,8 +811,9 @@ impl CanvasWorld {
                 .find(|p| p.id == port.id)
                 .map(|p| p.channels),
             PortDirection::Output => node
-                .output_port
-                .filter(|p| p.id == port.id)
+                .output_ports
+                .iter()
+                .find(|p| p.id == port.id)
                 .map(|p| p.channels),
         })
     }
@@ -811,8 +886,27 @@ impl CanvasWorld {
             }
         };
         ConnectionCandidate {
-            port: target,
+            target: ConnectionTarget::Port(target),
             from_body,
+            node,
+            status,
+        }
+    }
+
+    fn resolve_bus_append(
+        &self,
+        drag: PortTarget,
+        node: moiren_core::graph::NodeId,
+        channels: usize,
+    ) -> ConnectionCandidate {
+        let status = match self.node_of_port(drag) {
+            Some(source) if self.would_cycle(source, node) => CandidateStatus::Cycles,
+            Some(_) if self.channels_of(drag) == Some(channels) => CandidateStatus::Valid,
+            _ => CandidateStatus::Incompatible,
+        };
+        ConnectionCandidate {
+            target: ConnectionTarget::NewBusInput,
+            from_body: true,
             node,
             status,
         }
@@ -831,7 +925,7 @@ impl CanvasNode {
     }
     fn ports(mut self, input: bool, output: bool) -> Self {
         self.input_count = usize::from(input);
-        self.has_output = output;
+        self.output_count = usize::from(output);
         self
     }
     fn with_tint(mut self, tint: Hsla) -> Self {

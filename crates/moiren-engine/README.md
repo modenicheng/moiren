@@ -130,3 +130,10 @@ oversampling. Meter reports Sample Peak/RMS, not LUFS or True Peak. Rack leaf
 kernels currently have one input stream and one output stream; plugin buses and
 plugin hosting are not implemented. See [backend acceptance](../../docs/validation/backend-nodes.md)
 for the precise scope and verification commands.
+
+`EngineObserver::gain_reduction_sources` exposes passive topics for confirmed
+Compressor and Limiter nodes. Subscribers receive fresh, positive dB attenuation
+from the end of each processed block. Compressor reports its smoothed wet-path
+reduction before makeup gain and wet/dry mixing. Limiter reports its applied
+gain after input trim and release smoothing. A reading of `0.0` means unity
+dynamics gain. Publication runs only while subscribed.

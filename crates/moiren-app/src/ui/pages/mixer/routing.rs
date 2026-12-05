@@ -251,11 +251,9 @@ fn input_row(
     let id = entry.id;
     // The node's own input ports are the cap: each port is single-connection,
     // so "n/max" is how many of them are wired.
-    let cap = graph
-        .graph
-        .get_node(id)
-        .map(|node| node.inputs().len())
-        .unwrap_or(0);
+    let node = graph.graph.get_node(id).ok();
+    let dynamic = node.is_some_and(|node| node.kind() == moiren_core::graph::NodeKind::Bus);
+    let cap = node.map_or(0, |node| node.inputs().len());
     let ins: Vec<_> = graph
         .graph
         .edges()
@@ -266,7 +264,7 @@ fn input_row(
     // The row's window rect, registered at paint: the dropdown hangs from it.
     let row_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
 
-    if cap == 0 {
+    if cap == 0 && !dynamic {
         // A source cannot take input; the row states that instead of hinting
         // at an operation that does not exist.
         return div()
@@ -308,14 +306,14 @@ fn input_row(
         .map(crate::ui::presentation::display_label)
         .unwrap_or_else(|| t!("No inputs").into_owned());
 
-    let multi = cap > 1;
+    let multi = dynamic || cap > 1;
     let manage_tip = t!(
         "Manage inputs (%{used} of %{max})",
         used = ins.len(),
         max = cap
     )
     .into_owned();
-    let chip = (multi && !ins.is_empty()).then(|| {
+    let chip = (!dynamic && multi && !ins.is_empty()).then(|| {
         let this = this.clone();
         let bounds = row_bounds.clone();
         let tip = manage_tip.clone();
@@ -340,7 +338,9 @@ fn input_row(
             .gpui_test_observe()
     });
     let button = if ins.is_empty() || multi {
-        let tip = if ins.is_empty() {
+        let tip = if dynamic {
+            t!("Choose inputs").into_owned()
+        } else if ins.is_empty() {
             t!("Add input (up to %{max})", max = cap).into_owned()
         } else {
             manage_tip
@@ -791,6 +791,7 @@ pub(crate) fn input_popover_overlay(
         return div().into_any_element();
     };
     let cap = node.inputs().len();
+    let dynamic = node.kind() == moiren_core::graph::NodeKind::Bus;
     let ins: Vec<_> = graph
         .graph
         .edges()
@@ -799,7 +800,20 @@ pub(crate) fn input_popover_overlay(
         .collect();
     // The input the next check connects to: every row is judged against the
     // exact connection its check would make.
-    let free = lowest_free_input(&graph.graph, pop.node);
+    // Validate every row against the same prospective Bus input without
+    // publishing it or cloning the graph once per row.
+    let probe = dynamic.then(|| bus_input_probe(&graph.graph, pop.node));
+    let (routing, free) = match probe.as_ref() {
+        Some(Some((routing, port))) => (routing, Some(*port)),
+        Some(None) => (&graph.graph, None),
+        None => (&graph.graph, lowest_free_input(&graph.graph, pop.node)),
+    };
+    let target = InputChoice {
+        dynamic,
+        cap,
+        free,
+        routing,
+    };
     let full = free.is_none();
     let mut count = 0usize;
     let mut rows: Vec<AnyElement> = Vec::new();
@@ -816,7 +830,7 @@ pub(crate) fn input_popover_overlay(
             continue;
         }
         count += 1;
-        rows.push(pop_row(&graph, pop.node, cap, free, *candidate, cx).into_any_element());
+        rows.push(pop_row(&graph, pop.node, &target, *candidate, cx).into_any_element());
     }
     let height = (count as f32 * POPOVER_ROW_H + POPOVER_CHROME_H).min(POPOVER_MAX_H);
     let placed =
@@ -842,7 +856,11 @@ pub(crate) fn input_popover_overlay(
                 } else {
                     theme::TEXT_FAINT
                 })
-                .child(format!("{}/{}", ins.len(), cap)),
+                .child(if dynamic && !full {
+                    ins.len().to_string()
+                } else {
+                    format!("{}/{}", ins.len(), cap)
+                }),
         );
     occluding_page(
         "mixer-input-popover-page",
@@ -921,6 +939,23 @@ fn lowest_free_input(
         .find(|port| graph.edges().iter().all(|edge| edge.dst_port() != *port))
 }
 
+fn bus_input_probe(
+    graph: &moiren_core::graph::LogicalGraph,
+    bus: NodeId,
+) -> Option<(moiren_core::graph::LogicalGraph, moiren_core::graph::PortId)> {
+    let channels = graph.get_node(bus).ok()?.channels();
+    let mut probe = graph.clone();
+    let port = probe.add_input_port(bus, channels).ok()?;
+    Some((probe, port))
+}
+
+struct InputChoice<'a> {
+    dynamic: bool,
+    cap: usize,
+    free: Option<moiren_core::graph::PortId>,
+    routing: &'a moiren_core::graph::LogicalGraph,
+}
+
 /// Whether checking `candidate` could connect its first output to `free`,
 /// the node's next free input: `None` when it can.
 fn connect_blocker(
@@ -956,8 +991,7 @@ fn connect_blocker(
 fn pop_row(
     graph: &crate::service::GraphSnapshot,
     node: NodeId,
-    cap: usize,
-    free: Option<moiren_core::graph::PortId>,
+    target: &InputChoice<'_>,
     candidate: NodeId,
     cx: &Context<StudioShell>,
 ) -> impl IntoElement {
@@ -974,7 +1008,7 @@ fn pop_row(
     let blocked = if connected {
         None
     } else {
-        connect_blocker(&graph.graph, candidate, free)
+        connect_blocker(target.routing, candidate, target.free)
     };
     let disabled = blocked.is_some();
     let name = graph
@@ -1001,7 +1035,7 @@ fn pop_row(
         match blocked {
             Some(Blocked::Full) => t!(
                 "Input limit reached (%{max}) — release one first",
-                max = cap
+                max = target.cap
             ),
             Some(Blocked::Loop) => {
                 t!("Would close a feedback loop — this source already listens to the strip")
@@ -1014,6 +1048,7 @@ fn pop_row(
                 )
             }
             Some(Blocked::Refused) => t!("This connection is not possible"),
+            None if target.dynamic => t!("Check to connect to a new input"),
             None => t!("Check to connect to the next free input"),
         }
     };
@@ -1119,20 +1154,32 @@ fn toggle_connect(this: &Entity<StudioShell>, node: NodeId, candidate: NodeId, c
             // Connect to the node's lowest free input port from the
             // candidate's first output — and only a connection the graph
             // takes, the same judgment that keeps blocked rows dead.
-            let free = lowest_free_input(&graph.graph, node);
             let source = graph
                 .graph
                 .get_node(candidate)
                 .ok()
                 .and_then(|node| node.outputs().first().map(|port| port.id()));
-            if let (Some(source), Some(destination)) = (source, free)
-                && graph.graph.can_connect(source, destination).is_ok()
-            {
-                shell.state.update(cx, |state, _| {
-                    state.dispatch(AppRequest::EditGraph(GraphEdit::Connect {
+            let dynamic = graph
+                .graph
+                .get_node(node)
+                .is_ok_and(|node| node.kind() == moiren_core::graph::NodeKind::Bus);
+            let edit = source.and_then(|source| {
+                if dynamic {
+                    let (probe, destination) = bus_input_probe(&graph.graph, node)?;
+                    probe.can_connect(source, destination).ok()?;
+                    Some(GraphEdit::ConnectBusInput { source, bus: node })
+                } else {
+                    let destination = lowest_free_input(&graph.graph, node)?;
+                    graph.graph.can_connect(source, destination).ok()?;
+                    Some(GraphEdit::Connect {
                         source,
                         destination,
-                    }));
+                    })
+                }
+            });
+            if let Some(edit) = edit {
+                shell.state.update(cx, |state, _| {
+                    state.dispatch(AppRequest::EditGraph(edit));
                 });
             }
         }

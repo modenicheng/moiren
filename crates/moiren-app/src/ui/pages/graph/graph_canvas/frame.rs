@@ -3,7 +3,8 @@ use std::sync::Arc;
 use gpui_kit::{Bounds, Pixels, Size, point, px, size};
 
 use super::{
-    Camera, CanvasWorld, ConnectionCandidate, NodeLayout, RecordAction, WireCurve, WireGeometry,
+    Camera, CanvasWorld, ConnectionCandidate, ConnectionTarget, NodeLayout, RecordAction,
+    WireCurve, WireGeometry,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +23,11 @@ pub enum HitTarget<'a> {
     /// A source/sink card's binding chip; opens the endpoint menu.
     Chip {
         node: &'a str,
+    },
+    MatrixCell {
+        node: &'a str,
+        output: usize,
+        input: usize,
     },
     /// A recorder card's transport slot; the action is the affordance the
     /// phase offers at this position, so the click and the paint agree.
@@ -96,6 +102,44 @@ impl CanvasFrame {
         }
     }
 
+    fn port_at(&self, index: usize, local: (f32, f32)) -> Option<PortTarget> {
+        let node = &self.world.nodes[index];
+        let layout = &self.nodes[index];
+        let radius = (crate::ui::theme::card::PORT_SOCKET * layout.scale / 2. + 3.).max(8.);
+        node.input_ports
+            .iter()
+            .zip(&layout.inputs)
+            .map(|(port, &anchor)| {
+                (
+                    PortTarget {
+                        id: port.id,
+                        direction: PortDirection::Input,
+                    },
+                    anchor,
+                )
+            })
+            .chain(
+                node.output_ports
+                    .iter()
+                    .zip(&layout.outputs)
+                    .map(|(port, &anchor)| {
+                        (
+                            PortTarget {
+                                id: port.id,
+                                direction: PortDirection::Output,
+                            },
+                            anchor,
+                        )
+                    }),
+            )
+            .filter_map(|(target, anchor)| {
+                let distance = (anchor.0 - local.0).hypot(anchor.1 - local.1);
+                (distance <= radius).then_some((target, distance))
+            })
+            .min_by(|(_, left), (_, right)| left.total_cmp(right))
+            .map(|(target, _)| target)
+    }
+
     pub fn hit_test(&self, window: (f32, f32)) -> Option<HitTarget<'_>> {
         let local = self.local_position(window);
         if !self.viewport().contains(&point(local.0, local.1)) {
@@ -103,23 +147,8 @@ impl CanvasFrame {
         }
         for (index, layout) in self.nodes.iter().enumerate().rev() {
             let node = &self.world.nodes[index];
-            // Ports straddle the card edge. Keep their hit area usable at low zoom.
-            let near = |anchor: (f32, f32)| (anchor.0 - local.0).hypot(anchor.1 - local.1) <= 8.;
-            for (port, anchor) in node.input_ports.iter().zip(&layout.inputs) {
-                if near(*anchor) {
-                    return Some(HitTarget::Port(PortTarget {
-                        id: port.id,
-                        direction: PortDirection::Input,
-                    }));
-                }
-            }
-            if let Some(port) = node.output_port
-                && layout.output.is_some_and(near)
-            {
-                return Some(HitTarget::Port(PortTarget {
-                    id: port.id,
-                    direction: PortDirection::Output,
-                }));
+            if let Some(port) = self.port_at(index, local) {
+                return Some(HitTarget::Port(port));
             }
             if layout.expand.contains(&point(local.0, local.1)) {
                 return Some(HitTarget::Expand { node: &node.id });
@@ -138,6 +167,22 @@ impl CanvasFrame {
                 .is_some_and(|chip| chip.bounds.contains(&point(local.0, local.1)))
             {
                 return Some(HitTarget::Chip { node: &node.id });
+            }
+            if let Some((matrix, bounds)) = node.matrix.as_ref().zip(layout.matrix) {
+                let cap = crate::ui::theme::card::MATRIX_LIMIT;
+                for (output, row) in matrix.iter().enumerate().take(cap) {
+                    for input in 0..row.len().min(cap) {
+                        if super::matrix_cell(bounds, layout.scale, output, input)
+                            .contains(&point(local.0, local.1))
+                        {
+                            return Some(HitTarget::MatrixCell {
+                                node: &node.id,
+                                output,
+                                input,
+                            });
+                        }
+                    }
+                }
             }
             // Transport slots only hit while the phase offers them; the
             // strip paints the others dimmed, so a muted button never
@@ -196,9 +241,11 @@ impl CanvasFrame {
                     .position(|candidate| candidate.id == port.id)
                     .and_then(|index| layout.inputs.get(index).copied()),
                 PortDirection::Output => node
-                    .output_port
-                    .filter(|candidate| candidate.id == port.id)
-                    .and(layout.output),
+                    .output_ports
+                    .iter()
+                    .zip(&layout.outputs)
+                    .find(|(candidate, _)| candidate.id == port.id)
+                    .map(|(_, &anchor)| anchor),
             })
     }
 
@@ -206,7 +253,7 @@ impl CanvasFrame {
     /// port under the cursor when one is hit (any direction —
     /// same-direction targets come back `Incompatible` so the verdict can
     /// be painted), else the topmost card under the cursor resolves to its
-    /// compatible port: the input nearest the cursor for an output drag,
+    /// compatible port (or creates a new Bus input): the input nearest the cursor for an output drag,
     /// the output for an input drag (design 18 A2). `None` when nothing
     /// compatible is under the cursor; the drag simply cancels, as before.
     pub fn connection_candidate(
@@ -218,39 +265,17 @@ impl CanvasFrame {
         if !self.viewport().contains(&point(local.0, local.1)) {
             return None;
         }
-        let near = |anchor: (f32, f32)| (anchor.0 - local.0).hypot(anchor.1 - local.1) <= 8.;
         for (index, layout) in self.nodes.iter().enumerate().rev() {
             let node = &self.world.nodes[index];
-            let port_target = node
-                .input_ports
-                .iter()
-                .zip(&layout.inputs)
-                .map(|(port, anchor)| {
-                    (
-                        PortTarget {
-                            id: port.id,
-                            direction: PortDirection::Input,
-                        },
-                        *anchor,
-                    )
-                })
-                .chain(node.output_port.zip(layout.output).map(|(port, anchor)| {
-                    (
-                        PortTarget {
-                            id: port.id,
-                            direction: PortDirection::Output,
-                        },
-                        anchor,
-                    )
-                }))
-                .find(|(_, anchor)| near(*anchor))
-                .map(|(target, _)| target);
-            if let Some(target) = port_target {
+            if let Some(target) = self.port_at(index, local) {
                 let node_id = node.node_id?;
                 return Some(self.world.resolve_candidate(drag, target, node_id, false));
             }
             if layout.card.contains(&point(local.0, local.1)) {
                 let node_id = node.node_id?;
+                if node.is_bus && drag.direction == PortDirection::Output {
+                    return Some(self.world.resolve_bus_append(drag, node_id, node.channels));
+                }
                 let target = match drag.direction {
                     PortDirection::Output => node
                         .input_ports
@@ -265,15 +290,41 @@ impl CanvasFrame {
                             id: port.id,
                             direction: PortDirection::Input,
                         }),
-                    PortDirection::Input => node.output_port.map(|port| PortTarget {
-                        id: port.id,
-                        direction: PortDirection::Output,
-                    }),
+                    PortDirection::Input => node
+                        .output_ports
+                        .iter()
+                        .zip(&layout.outputs)
+                        .min_by(|(_, a), (_, b)| {
+                            (a.1 - local.1).abs().total_cmp(&(b.1 - local.1).abs())
+                        })
+                        .map(|(port, _)| PortTarget {
+                            id: port.id,
+                            direction: PortDirection::Output,
+                        }),
                 }?;
                 return Some(self.world.resolve_candidate(drag, target, node_id, true));
             }
         }
         None
+    }
+
+    pub fn candidate_position(&self, candidate: ConnectionCandidate) -> Option<(f32, f32)> {
+        match candidate.target {
+            ConnectionTarget::Port(port) => self.port_position(port),
+            ConnectionTarget::NewBusInput => self
+                .world
+                .nodes
+                .iter()
+                .find(|node| node.node_id == Some(candidate.node))
+                .map(|node| {
+                    self.camera.world_to_canvas((
+                        node.x,
+                        node.y
+                            + node.port_offset()
+                            + node.input_ports.len() as f32 * crate::ui::theme::card::PORT_SPACING,
+                    ))
+                }),
+        }
     }
 
     pub fn overview(&self, viewport: Size<f32>) -> Overview {

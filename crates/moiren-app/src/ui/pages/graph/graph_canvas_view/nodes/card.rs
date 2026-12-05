@@ -1,6 +1,7 @@
 use gpui_kit::{
-    App, Bounds, ContentMask, FontWeight, Hsla, PaintQuad, TransformationMatrix, point, px, size,
+    App, Bounds, ContentMask, FontWeight, PaintQuad, TransformationMatrix, point, px, size,
 };
+use rust_i18n::t;
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout};
 use crate::ui::theme;
@@ -21,8 +22,8 @@ use super::spectrum::paint_spectrum_body;
 /// `HitTarget::Badge`; clicking opens the fault detail popover.
 fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>, cx: &mut App) {
     let Paint { shapes, window } = paint;
-    const GLYPH: f32 = theme::card::BADGE_SIZE * 0.72;
     let bounds = frame.window_rect(*badge);
+    let glyph_size = f32::from(bounds.size.width) * 0.72;
     window.paint_quad(PaintQuad {
         bounds,
         corner_radii: (f32::from(bounds.size.width) / 2.).into(),
@@ -35,19 +36,19 @@ fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>,
         window,
         "!",
         ShapeStyle::new(
-            GLYPH,
+            glyph_size,
             theme::FONT_UI,
             FontWeight::SEMIBOLD,
             theme::controls::ON_ACCENT,
         ),
-        GLYPH,
+        f32::from(bounds.size.width),
     );
     let left =
         f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - f32::from(glyph.width())) / 2.;
-    let top = f32::from(bounds.origin.y) + (f32::from(bounds.size.height) - GLYPH) / 2.;
+    let top = f32::from(bounds.origin.y) + (f32::from(bounds.size.height) - glyph_size) / 2.;
     let _ = glyph.paint(
         point(px(left), px(top)),
-        px(GLYPH),
+        px(glyph_size),
         gpui_kit::TextAlign::Left,
         None,
         window,
@@ -55,11 +56,9 @@ fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>,
     );
 }
 
-/// One port anchor: the dot straddles the card edge (filled disc when
-/// occupied, ring otherwise) with a channel-count hint inside the card.
+/// A socket straddles the card edge, with the channel count on the inside.
 struct PortPaint<'a> {
     anchor: (f32, f32),
-    ring: &'static str,
     hint: Option<&'a TextLayout>,
     hint_text: String,
     hint_right: bool,
@@ -68,28 +67,37 @@ struct PortPaint<'a> {
 
 fn paint_port(
     frame: &CanvasFrame,
-    tint: Hsla,
     scale: f32,
     port: PortPaint<'_>,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
-    let radius = 4. * scale;
-    let bounds = frame.window_rect(Bounds {
-        origin: point(port.anchor.0 - radius, port.anchor.1 - radius),
-        size: size(radius * 2., radius * 2.),
+    let diameter = (theme::card::PORT_SOCKET * scale).max(4.);
+    let radius = diameter / 2.;
+    let (x, y) = port.anchor;
+    let socket = frame.window_rect(Bounds {
+        origin: point(x - radius, y - radius),
+        size: size(diameter, diameter),
+    });
+    window.paint_quad(PaintQuad {
+        bounds: socket,
+        corner_radii: radius.into(),
+        background: theme::WINDOW_BG.into(),
+        border_widths: theme::card::PORT_OUTLINE.into(),
+        border_color: theme::TEXT_FAINT,
+        border_style: gpui_kit::BorderStyle::default(),
     });
     if port.occupied {
-        rounded(bounds, tint, radius, window);
-    } else {
-        let _ = window.paint_svg(
-            bounds,
-            format!("figma-nodes/{}.svg", port.ring).into(),
-            None,
-            TransformationMatrix::unit(),
-            tint,
-            cx,
+        let pin = (theme::card::PORT_CONTACT * scale).max(1.);
+        rounded(
+            frame.window_rect(Bounds {
+                origin: point(x - pin / 2., y - pin / 2.),
+                size: size(pin, pin),
+            }),
+            theme::TEXT_FAINT,
+            pin / 2.,
+            window,
         );
     }
     if let Some(hint) = port.hint {
@@ -112,10 +120,8 @@ fn paint_port(
     }
 }
 
-/// The design 18 node card: header with icon, display name and the
-/// expander glyph; full-height tint rail; per-kind body (the detail line
-/// until the body widgets land); the meter strip; and port rails with
-/// channel hints. Every card wears a gray outline so stacked cards keep
+/// The node card's category header, task-specific body and right-hand meters.
+/// Every card wears a gray outline so stacked cards keep
 /// their edges, and the outline carries state — danger while a fault names
 /// the node, warning while the engine re-prepares it, the primary highlight
 /// while selected — so a card's body never changes with its state except
@@ -146,32 +152,12 @@ pub(in crate::ui) fn paint_node(
     };
     rounded(card, theme::controls::RAISED, radius, window);
     if node.faulted {
-        // The faint red wash over the card's own surface, under the rail
-        // and body that the masked paint lays on top of it.
         rounded(card, theme::DANGER_WASH, radius, window);
     }
     window.with_content_mask(Some(ContentMask { bounds: card }), |window| {
-        // Tint rail: the card's own left edge just inside the outline. A
-        // rail-wide quad cannot carry the card's corner radius (gpui clamps
-        // radii to the quad's size and the corners poke out square), so
-        // paint the inset card in tint and mask it down to the rail strip.
-        let inset = px(theme::card::OUTLINE_W);
-        let inner = Bounds {
-            origin: card.origin + point(inset, inset),
-            size: size(card.size.width - inset * 2., card.size.height - inset * 2.),
-        };
-        let rail = frame.window_rect(layout.rail);
-        let strip = Bounds {
-            origin: inner.origin,
-            size: size(rail.size.width, inner.size.height),
-        };
-        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
-            rounded(
-                inner,
-                tint,
-                (radius - theme::card::OUTLINE_W).max(0.),
-                window,
-            );
+        let header = frame.window_rect(layout.header);
+        window.with_content_mask(Some(ContentMask { bounds: header }), |window| {
+            rounded(card, tint.opacity(0.25), radius, window);
         });
         // Header.
         // Every kind icon is a Tabler glyph (24-unit box, 2-unit padding,
@@ -231,6 +217,7 @@ pub(in crate::ui) fn paint_node(
                     knob_layout,
                     knob,
                     layout.scale,
+                    live.meters.and_then(|meter| meter.levels.as_ref()),
                     Paint {
                         shapes: &mut *shapes,
                         window: &mut *window,
@@ -238,22 +225,32 @@ pub(in crate::ui) fn paint_node(
                     cx,
                 );
             }
-        } else if let Some(chip) = node.binding.as_ref().zip(layout.chip.as_ref()) {
+        }
+        if let Some(chip) = node.binding.as_ref().zip(layout.chip.as_ref()) {
             let (chip, chip_layout) = chip;
             paint_binding_chip(
                 frame,
                 chip_layout,
                 chip,
                 tint,
-                layout.scale,
+                layout,
                 Paint {
                     shapes: &mut *shapes,
                     window: &mut *window,
                 },
                 cx,
             );
-        } else if let (Some(matrix), Some(bounds)) = (&node.matrix, layout.matrix) {
-            paint_matrix_preview(frame, bounds, matrix, tint, layout.scale, window);
+        }
+        if let (Some(matrix), Some(bounds)) = (&node.matrix, layout.matrix) {
+            paint_matrix_preview(
+                frame,
+                bounds,
+                matrix,
+                tint,
+                layout.scale,
+                Paint { shapes, window },
+                cx,
+            );
         } else if let (Some(bounds), false) = (layout.rack, node.rack_stages.is_empty()) {
             paint_rack_chain(
                 frame,
@@ -296,7 +293,21 @@ pub(in crate::ui) fn paint_node(
                 },
                 cx,
             );
-        } else {
+        } else if node.is_bus && node.input_count == 0 {
+            paint_label(
+                frame,
+                &layout.detail,
+                Label {
+                    text: &t!("Drop a cable here to add an input"),
+                    family: theme::FONT_UI,
+                    color: theme::TEXT_MUTED,
+                    right_aligned: false,
+                    weight: FontWeight::NORMAL,
+                },
+                Paint { shapes, window },
+                cx,
+            );
+        } else if !node.is_bus && node.knobs.is_empty() && node.binding.is_none() {
             paint_label(
                 frame,
                 &layout.detail,
@@ -326,10 +337,7 @@ pub(in crate::ui) fn paint_node(
         border_color: outline,
         border_style: gpui_kit::BorderStyle::default(),
     });
-    // Port dots straddle the card edge, outside the content mask; the
-    // channel hints sit just inside. Occupied inputs render as filled
-    // discs — the single-connection rule makes occupancy meaningful only
-    // on the input side.
+    // Draw the sockets after the outline, outside the card content mask.
     let scale = layout.scale;
     for ((anchor, port), hint) in layout
         .inputs
@@ -340,11 +348,9 @@ pub(in crate::ui) fn paint_node(
     {
         paint_port(
             frame,
-            tint,
             scale,
             PortPaint {
                 anchor,
-                ring: "input-port",
                 hint: Some(hint),
                 hint_text: format!("{}ch", port.channels),
                 hint_right: false,
@@ -361,23 +367,23 @@ pub(in crate::ui) fn paint_node(
             cx,
         );
     }
-    if let Some(anchor) = layout.output {
+    for (index, (&anchor, hint)) in layout.outputs.iter().zip(&layout.output_hints).enumerate() {
+        let port = node.output_ports.get(index);
         paint_port(
             frame,
-            tint,
             scale,
             PortPaint {
                 anchor,
-                ring: "output-port",
-                hint: layout.output_hint.as_ref(),
-                hint_text: format!(
-                    "{}ch",
-                    node.output_port
-                        .map(|port| port.channels)
-                        .unwrap_or(node.channels)
-                ),
                 hint_right: true,
-                occupied: false,
+                hint: Some(hint),
+                hint_text: format!("{}ch", port.map_or(node.channels, |port| port.channels)),
+                occupied: port.is_some_and(|port| {
+                    frame
+                        .world
+                        .wires
+                        .iter()
+                        .any(|wire| wire.src_port == port.id)
+                }),
             },
             Paint {
                 shapes: &mut *shapes,

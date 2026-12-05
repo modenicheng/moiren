@@ -22,11 +22,8 @@ pub const BORDER: Hsla = hsla(0.604167, 0.16, 0.196078, 1.0); // #2a303a
 pub const BORDER_STRONG: Hsla = hsla(0.562500, 0.142857, 0.219608, 1.0);
 pub const HAIRLINE: Hsla = hsla(0.560606, 0.169231, 0.127451, 1.0);
 pub const GRIP: Hsla = hsla(0.578431, 0.104294, 0.319608, 1.0);
-/// Barely-there graph paper for the routing canvas.
-pub const GRID_LINE: Hsla = Hsla {
-    a: 0.03,
-    ..WINDOW_BG
-};
+pub const GRID_LINE: Hsla = hsla(0.60, 0.19, 0.085, 0.32);
+pub const GRID_MAJOR_LINE: Hsla = hsla(0.60, 0.19, 0.125, 0.35);
 
 // --- Stroke widths (design 21 §1.3) -----------------------------------------
 /// A 1px rule: dividers, separators and underline strokes. (Borders drawn
@@ -114,12 +111,11 @@ pub fn compact<T>(is_compact: bool, tight: T, roomy: T) -> T {
     if is_compact { tight } else { roomy }
 }
 
-// Graph node card metrics (design 18): header + tint rail + per-kind
-// body + meter strip + port rails, all in world units.
+// Graph card metrics in world units.
 pub mod card {
     pub const PADDING: f32 = 10.;
-    pub const HEADER_H: f32 = 30.;
-    pub const RAIL_W: f32 = 3.;
+    pub const HEADER_H: f32 = 32.;
+    pub const HEADER_GAP: f32 = 6.;
     pub const RADIUS: f32 = 6.;
     /// Card outline in window pixels, unscaled so stacked cards keep a
     /// crisp edge at every zoom. A card at rest or re-preparing wears the
@@ -127,21 +123,25 @@ pub mod card {
     /// stand out from the graph without any other change to the card.
     pub const OUTLINE_W: f32 = 1.5;
     pub const OUTLINE_REST_W: f32 = 1.;
-    pub const ICON_SIZE: f32 = 16.;
+    pub const ICON_SIZE: f32 = super::ICON_MD;
     /// Aliases of the theme type ladder (design 21 §1.2): the card header's
     /// title is a body-size label and its hint is the tiny readout size, so
     /// the canvas and the chrome track one source.
-    pub use super::{TEXT_SM as TITLE_SIZE, TEXT_TINY as HINT_SIZE};
-    pub const TITLE_WIDTH: f32 = 170.;
+    pub use super::{TEXT_MD as TITLE_SIZE, TEXT_XS as HINT_SIZE};
     /// Status glyph slots at the header's right edge; the badge is the
     /// error/loading marker, the expander opens the detail window.
     pub const BADGE_SIZE: f32 = 14.;
-    pub const BODY_TOP: f32 = HEADER_H + 6.;
+    pub const BODY_TOP: f32 = HEADER_H + 9.;
     /// Shell body: one detail line. Kinds with richer bodies extend the
     /// node's `body_height` and the ports follow.
-    pub const BODY_H: f32 = 18.;
+    pub const BODY_H: f32 = 34.;
     /// Knob bodies: one dial row with label and value beside it.
     pub const KNOB_BODY_H: f32 = 44.;
+    pub const FADER_CAP_W: f32 = 10.;
+    pub const FADER_CAP_H: f32 = 18.;
+    pub const FADER_CAP_RADIUS: f32 = 3.;
+    pub const FADER_GRAB_W: f32 = 16.;
+    pub const FADER_TRACK_H: f32 = 10.;
     pub const DIAL_SIZE: f32 = 40.;
     pub const DIAL_TRACK_W: f32 = 3.;
     /// The dial's sweep in screen degrees (y down): from bottom-left over
@@ -150,8 +150,8 @@ pub mod card {
     pub const DIAL_SWEEP_START: f32 = 135.;
     pub const DIAL_SWEEP_DEG: f32 = 270.;
     /// Binding-chip bodies (source/sink cards, rack chains).
-    pub const CHIP_BODY_H: f32 = 26.;
-    pub const CHIP_H: f32 = 22.;
+    pub const CHIP_BODY_H: f32 = 34.;
+    pub const CHIP_H: f32 = 24.;
     pub const CHIP_ICON: f32 = 14.;
     /// Curve-thumbnail bodies (EQ response, dynamics transfer).
     pub const CURVE_BODY_H: f32 = 64.;
@@ -161,22 +161,28 @@ pub mod card {
     /// Its plot height, sized so the card stands as tall as a strip is wide
     /// (header, body, meter reserve and port margins add up to the strip
     /// width), which with `SPECTRUM_W` makes the card 4:3.
-    pub const SPECTRUM_BODY_H: f32 = super::NODE_WIDTH
-        - BODY_TOP
-        - (METER_CHANNELS as f32 * METER_H + METER_CHANNEL_GAP)
-        - 2. * PORT_BOTTOM;
+    pub const SPECTRUM_BODY_H: f32 = super::NODE_WIDTH - BODY_TOP - PORT_GAP - PORT_BOTTOM;
     /// Matrix-preview cells.
-    pub const MATRIX_CELL: f32 = 9.;
+    pub const MATRIX_CELL: f32 = 18.;
     pub const MATRIX_GAP: f32 = 2.;
-    pub const METER_H: f32 = 3.;
-    pub const METER_CHANNEL_GAP: f32 = 2.;
+    pub const MATRIX_STRIDE: f32 = MATRIX_CELL + MATRIX_GAP;
+    pub const MATRIX_LIMIT: usize = 8;
+    pub const MATRIX_LABEL_H: f32 = 24.;
+    pub const MATRIX_LABEL_W: f32 = 42.;
+    pub const METER_W: f32 = 5.;
+    pub const METER_CHANNEL_GAP: f32 = 3.;
     pub const METER_CHANNELS: usize = 2;
+    pub const METER_STRIDE: f32 = METER_W + METER_CHANNEL_GAP;
+    pub const METER_SPAN: f32 = METER_W + (METER_CHANNELS - 1) as f32 * METER_STRIDE;
+    pub const METER_GUTTER: f32 = METER_SPAN + 10.;
+    pub const REDUCTION_GUTTER: f32 = METER_STRIDE;
+    pub const REDUCTION_RANGE_DB: f32 = 24.;
     /// Recording-strip bodies (recorder cards): the status line (phase word
     /// and the live clock), the output file name, and the transport bar. The
     /// clock shares the status line but is painted by the hot layer.
-    pub const RECORD_BODY_H: f32 = 60.;
+    pub const RECORD_BODY_H: f32 = 64.;
     /// One transport glyph slot on the recording strip.
-    pub const REC_BTN: f32 = 18.;
+    pub const REC_BTN: f32 = 22.;
     /// Gap between the transport slots.
     pub const REC_BTN_GAP: f32 = 6.;
     /// The status dot beside the phase word.
@@ -194,7 +200,7 @@ pub mod card {
     /// The transport bar row's offset from the body top (recorder strip redesign).
     pub const REC_ROW_TRANSPORT: f32 = 36.;
     /// The transport bar's height: its slots plus the hairline rim.
-    pub const REC_TRANSPORT_H: f32 = 20.;
+    pub const REC_TRANSPORT_H: f32 = REC_BTN + 2. * REC_BAR_INSET;
     /// The transport bar's width, derived so the slots' stride can drift
     /// without the container silently growing stale.
     pub const REC_TRANSPORT_W: f32 = 2. * REC_BAR_INSET + 3. * REC_BTN + 2. * REC_BTN_GAP;
@@ -202,8 +208,12 @@ pub mod card {
     pub const REC_BAR_INSET: f32 = 1.;
     /// Base distance from the card top to the first port anchor; taller
     /// bodies push the port rail down instead of overlapping the meter.
-    pub const PORT_Y: f32 = 80.;
+    pub const PORT_GAP: f32 = 14.;
     pub const PORT_SPACING: f32 = 18.;
+    pub const PORT_SOCKET: f32 = 9.;
+    pub const PORT_OUTLINE: f32 = 0.85;
+    pub const PORT_CONTACT: f32 = 2.5;
+    pub const PORT_HINT_INSET: f32 = 6.;
     pub const PORT_BOTTOM: f32 = 14.;
     /// Neutral knob pointer (same neutral as slider thumbs).
     pub const THUMB: super::Hsla = gpui_kit::hsla(0., 0., 0.85098, 1.);

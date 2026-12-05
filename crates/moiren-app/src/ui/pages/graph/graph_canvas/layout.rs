@@ -11,7 +11,7 @@ pub struct TextLayout {
 }
 
 impl TextLayout {
-    fn new(left: f32, top: f32, width: f32, font_size: f32) -> Self {
+    pub(in crate::ui) fn new(left: f32, top: f32, width: f32, font_size: f32) -> Self {
         Self {
             bounds: Bounds {
                 origin: point(left, top),
@@ -39,34 +39,6 @@ impl TextLayout {
     }
 }
 
-/// Where a card's level meter strip sits and which way it runs. The hot
-/// layer repaints these from the shared frame, so the geometry must round
-/// trip through [`Camera::project_rect`] like every other card region.
-#[derive(Debug, Clone, Copy)]
-pub enum MeterLayout {
-    Horizontal { bounds: Bounds<f32> },
-    Vertical { bounds: Bounds<f32> },
-}
-
-impl MeterLayout {
-    pub fn bounds(&self) -> Bounds<f32> {
-        match self {
-            Self::Horizontal { bounds } | Self::Vertical { bounds } => *bounds,
-        }
-    }
-
-    fn project(&self, camera: Camera) -> Self {
-        match *self {
-            Self::Horizontal { bounds } => Self::Horizontal {
-                bounds: camera.project_rect(bounds),
-            },
-            Self::Vertical { bounds } => Self::Vertical {
-                bounds: camera.project_rect(bounds),
-            },
-        }
-    }
-}
-
 /// One knob on the body: the dial circle plus its label and value text
 /// beside it.
 #[derive(Debug, Clone)]
@@ -84,6 +56,7 @@ pub struct ChipLayout {
     pub icon: Bounds<f32>,
     pub label: TextLayout,
     pub chevron: Bounds<f32>,
+    pub opens_details: bool,
 }
 
 /// A recorder card's session strip: the status line (dot, phase word, and
@@ -107,20 +80,19 @@ pub struct RecordingLayout {
     pub stop: Bounds<f32>,
 }
 
-/// Design 18 card anatomy: header (icon, name, status glyphs), tint rail,
-/// per-kind body, meter strip, port rails with channel hints. World-space
-/// units; [`NodeLayout::project`] scales everything with the camera.
+/// Card geometry shared by the cached and hot paint layers and hit testing.
 #[derive(Debug, Clone)]
 pub struct NodeLayout {
     pub card: Bounds<f32>,
-    pub rail: Bounds<f32>,
+    pub header: Bounds<f32>,
     pub icon: Bounds<f32>,
     pub title: TextLayout,
     pub badge: Bounds<f32>,
     pub expand: Bounds<f32>,
     pub body: Bounds<f32>,
     pub detail: TextLayout,
-    pub meter: MeterLayout,
+    pub meter: Bounds<f32>,
+    pub reduction: Option<Bounds<f32>>,
     pub knobs: Vec<KnobLayout>,
     pub chip: Option<ChipLayout>,
     pub recording: Option<RecordingLayout>,
@@ -132,26 +104,53 @@ pub struct NodeLayout {
     pub spectrum: Option<Bounds<f32>>,
     pub inputs: Vec<(f32, f32)>,
     pub input_hints: Vec<TextLayout>,
-    pub output: Option<(f32, f32)>,
-    pub output_hint: Option<TextLayout>,
+    pub outputs: Vec<(f32, f32)>,
+    pub output_hints: Vec<TextLayout>,
     pub scale: f32,
+}
+
+pub fn matrix_cell(bounds: Bounds<f32>, scale: f32, output: usize, input: usize) -> Bounds<f32> {
+    Bounds {
+        origin: bounds.origin
+            + point(
+                (theme::card::MATRIX_LABEL_W + input as f32 * theme::card::MATRIX_STRIDE) * scale,
+                (theme::card::MATRIX_LABEL_H + output as f32 * theme::card::MATRIX_STRIDE) * scale,
+            ),
+        size: size(
+            theme::card::MATRIX_CELL * scale,
+            theme::card::MATRIX_CELL * scale,
+        ),
+    }
 }
 
 impl NodeLayout {
     pub fn new(node: &CanvasNode) -> Self {
         let width = node.width();
         let body_top = node.y + theme::card::BODY_TOP;
-        let body_bottom = body_top + node.body_height;
         let height = node.height();
         let port_y = node.y + node.port_offset();
         let padding = theme::card::PADDING;
+        let left = node.x + padding;
+        let right = node.x + width - padding;
+        let body_width = width
+            - 2. * padding
+            - theme::card::METER_GUTTER
+            - if node.gain_reduction {
+                theme::card::REDUCTION_GUTTER
+            } else {
+                0.
+            };
+        let body = Bounds {
+            origin: point(left, body_top),
+            size: size(body_width, node.body_height),
+        };
         let inputs = (0..node.input_count)
             .map(|index| (node.x, port_y + index as f32 * theme::card::PORT_SPACING))
             .collect::<Vec<_>>();
         let input_hints = (0..node.input_count)
             .map(|index| {
                 TextLayout::new(
-                    node.x + theme::card::RAIL_W + padding,
+                    left + theme::card::PORT_HINT_INSET,
                     port_y + index as f32 * theme::card::PORT_SPACING
                         - theme::card::HINT_SIZE / 2.
                         - 1.,
@@ -160,50 +159,85 @@ impl NodeLayout {
                 )
             })
             .collect();
-        let output_hint = node.has_output.then(|| {
-            TextLayout::new(
-                node.x + width - theme::card::RAIL_W - padding - 48.,
-                port_y - theme::card::HINT_SIZE / 2. - 1.,
-                48.,
-                theme::card::HINT_SIZE,
-            )
-        });
-        let meter = if node.meter_vertical {
-            MeterLayout::Vertical {
-                bounds: Bounds {
-                    origin: point(
-                        node.x + width - theme::card::RAIL_W - padding - theme::card::METER_H,
-                        body_top,
-                    ),
-                    size: size(theme::card::METER_H, body_bottom - body_top),
-                },
-            }
-        } else {
-            MeterLayout::Horizontal {
-                bounds: Bounds {
-                    origin: point(
-                        node.x + theme::card::RAIL_W + padding,
-                        body_bottom + theme::card::METER_CHANNEL_GAP,
-                    ),
-                    size: size(
-                        width - theme::card::RAIL_W - 2. * padding,
-                        theme::card::METER_H,
-                    ),
-                },
-            }
+        let outputs = (0..node.output_count)
+            .map(|index| {
+                (
+                    node.x + width,
+                    port_y + index as f32 * theme::card::PORT_SPACING,
+                )
+            })
+            .collect();
+        let output_hints = (0..node.output_count)
+            .map(|index| {
+                TextLayout::new(
+                    right - theme::card::PORT_HINT_INSET - 48.,
+                    port_y + index as f32 * theme::card::PORT_SPACING
+                        - theme::card::HINT_SIZE / 2.
+                        - 1.,
+                    48.,
+                    theme::card::HINT_SIZE,
+                )
+            })
+            .collect();
+        let meter = Bounds {
+            origin: point(right - theme::card::METER_SPAN, body_top),
+            size: size(theme::card::METER_SPAN, node.body_height),
         };
+        let reduction = node.gain_reduction.then_some(Bounds {
+            origin: meter.origin - point(theme::card::REDUCTION_GUTTER, 0.),
+            size: size(theme::card::METER_W, node.body_height),
+        });
+        let has_fader = node
+            .knobs
+            .first()
+            .is_some_and(|knob| knob.control.horizontal());
+        let knob_top = body_top
+            + if node.binding.is_some() && !node.opens_details {
+                theme::card::CHIP_BODY_H
+            } else {
+                0.
+            }
+            + if node.curve.is_some() {
+                theme::card::CURVE_BODY_H + 8.
+            } else {
+                0.
+            };
+        let knob_cell = body_width / (node.knobs.len() - usize::from(has_fader)).max(1) as f32;
         let knobs = node
             .knobs
             .iter()
             .enumerate()
-            .map(|(index, _)| {
-                let dial_x = node.x
-                    + theme::card::RAIL_W
-                    + padding
-                    + index as f32 * (theme::card::DIAL_SIZE + 16.);
-                let dial_y = body_top + (node.body_height - theme::card::DIAL_SIZE) / 2.;
+            .map(|(index, knob)| {
+                if knob.control.horizontal() {
+                    return KnobLayout {
+                        dial: Bounds {
+                            origin: point(left, knob_top + 16.),
+                            size: size(body_width, 24.),
+                        },
+                        label: TextLayout::new(
+                            left,
+                            knob_top + 1.,
+                            body_width / 2.,
+                            theme::card::HINT_SIZE,
+                        ),
+                        value: TextLayout::new(
+                            left + body_width / 2.,
+                            knob_top,
+                            body_width / 2.,
+                            11.,
+                        ),
+                    };
+                }
+                let dial_x = left + (index - usize::from(has_fader)) as f32 * knob_cell;
+                let dial_y = knob_top
+                    + if has_fader {
+                        theme::card::KNOB_BODY_H
+                    } else {
+                        0.
+                    }
+                    + (theme::card::KNOB_BODY_H - theme::card::DIAL_SIZE) / 2.;
                 let text_left = dial_x + theme::card::DIAL_SIZE + 8.;
-                let text_width = node.x + width - padding - text_left;
+                let text_width = dial_x + knob_cell - 4. - text_left;
                 KnobLayout {
                     dial: Bounds {
                         origin: point(dial_x, dial_y),
@@ -227,15 +261,17 @@ impl NodeLayout {
         let chip = node.binding.as_ref().map(|_| {
             let bounds = Bounds {
                 origin: point(
-                    node.x + theme::card::RAIL_W + padding,
-                    body_top + (node.body_height - theme::card::CHIP_H) / 2.,
+                    left,
+                    if node.opens_details {
+                        body_top + node.body_height - theme::card::CHIP_H - 4.
+                    } else {
+                        body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.
+                    },
                 ),
-                size: size(
-                    width - theme::card::RAIL_W - 2. * padding,
-                    theme::card::CHIP_H,
-                ),
+                size: size(body_width, theme::card::CHIP_H),
             };
             ChipLayout {
+                opens_details: node.opens_details,
                 icon: Bounds {
                     origin: point(
                         bounds.origin.x + 5.,
@@ -259,13 +295,17 @@ impl NodeLayout {
                 bounds,
             }
         });
-        let matrix = node.matrix.as_ref().map(|_| Bounds {
-            origin: point(node.x + theme::card::RAIL_W + padding, body_top),
-            size: size(width - theme::card::RAIL_W - 2. * padding, node.body_height),
-        });
+        let body_without_details =
+            if node.opens_details && node.body_height > theme::card::CHIP_BODY_H {
+                Bounds {
+                    size: size(body_width, node.body_height - theme::card::CHIP_BODY_H),
+                    ..body
+                }
+            } else {
+                body
+            };
+        let matrix = node.matrix.as_ref().map(|_| body_without_details);
         let recording = node.recording.as_ref().map(|_| {
-            let left = node.x + theme::card::RAIL_W + padding;
-            let inner = width - theme::card::RAIL_W - 2. * padding;
             // Status-line columns (recorder strip redesign): the phase word leads, the
             // live clock closes the line flush with the strip's right edge.
             let phase_w = 96.;
@@ -304,13 +344,13 @@ impl NodeLayout {
                 duration: TextLayout::new(
                     left + clock_x,
                     body_top,
-                    inner - clock_x,
+                    body_width - clock_x,
                     theme::card::REC_CLOCK_SIZE,
                 ),
                 file_name: TextLayout::new(
                     left,
                     body_top + theme::card::REC_ROW_FILE,
-                    inner,
+                    body_width,
                     theme::card::REC_FILE_SIZE,
                 ),
                 bar,
@@ -319,67 +359,71 @@ impl NodeLayout {
                 stop,
             }
         });
-        let rack = (!node.rack_stages.is_empty()).then(|| Bounds {
-            origin: point(node.x + theme::card::RAIL_W + padding, body_top),
-            size: size(width - theme::card::RAIL_W - 2. * padding, node.body_height),
-        });
-        let meter_stride = theme::card::METER_H + theme::card::METER_CHANNEL_GAP;
-        let plot = Bounds {
-            origin: point(node.x + theme::card::RAIL_W + padding, body_top),
+        let rack = (!node.rack_stages.is_empty()).then_some(body_without_details);
+        let curve = node.curve.is_some().then_some(Bounds {
             size: size(
-                width - theme::card::RAIL_W - 2. * padding - 2. * meter_stride - 4.,
-                node.body_height,
+                body.size.width,
+                theme::card::CURVE_BODY_H.min(body.size.height),
             ),
-        };
-        let curve = node.curve.is_some().then_some(plot);
-        let spectrum = node.spectrum.then_some(plot);
+            ..body
+        });
+        let spectrum = node.spectrum.then_some(body_without_details);
+        let title_left = left + theme::card::ICON_SIZE + theme::card::HEADER_GAP;
+        let expand_left = right - theme::card::BADGE_SIZE;
+        let badge_left = expand_left - theme::card::HEADER_GAP - theme::card::BADGE_SIZE;
         Self {
             card: Bounds {
                 origin: point(node.x, node.y),
                 size: size(width, height),
             },
-            rail: Bounds {
+            header: Bounds {
                 origin: point(node.x, node.y),
-                size: size(theme::card::RAIL_W, height),
+                size: size(width, theme::card::HEADER_H),
             },
             icon: Bounds {
                 origin: point(
-                    node.x + theme::card::RAIL_W + 8.,
+                    left,
                     node.y + (theme::card::HEADER_H - theme::card::ICON_SIZE) / 2.,
                 ),
                 size: size(theme::card::ICON_SIZE, theme::card::ICON_SIZE),
             },
             title: TextLayout::new(
-                node.x + theme::card::RAIL_W + 8. + theme::card::ICON_SIZE + 6.,
+                title_left,
                 node.y + (theme::card::HEADER_H - theme::card::TITLE_SIZE - 2.) / 2.,
-                theme::card::TITLE_WIDTH,
+                badge_left - theme::card::HEADER_GAP - title_left,
                 theme::card::TITLE_SIZE,
             ),
             badge: Bounds {
                 origin: point(
-                    node.x + width - padding - theme::card::BADGE_SIZE - 18.,
+                    badge_left,
                     node.y + (theme::card::HEADER_H - theme::card::BADGE_SIZE) / 2.,
                 ),
                 size: size(theme::card::BADGE_SIZE, theme::card::BADGE_SIZE),
             },
             expand: Bounds {
                 origin: point(
-                    node.x + width - padding - theme::card::BADGE_SIZE,
+                    expand_left,
                     node.y + (theme::card::HEADER_H - theme::card::BADGE_SIZE) / 2.,
                 ),
                 size: size(theme::card::BADGE_SIZE, theme::card::BADGE_SIZE),
             },
-            body: Bounds {
-                origin: point(node.x + theme::card::RAIL_W + padding, body_top),
-                size: size(width - theme::card::RAIL_W - 2. * padding, node.body_height),
-            },
+            body,
             detail: TextLayout::new(
-                node.x + theme::card::RAIL_W + padding,
-                body_top,
-                width - theme::card::RAIL_W - 2. * padding,
-                theme::TEXT_XS,
+                left,
+                if node.is_bus {
+                    port_y - theme::card::HINT_SIZE / 2. - 1.
+                } else {
+                    body_top + (node.body_height - theme::TEXT_CAPTION - 2.) / 2.
+                },
+                body_width,
+                if node.is_bus {
+                    theme::card::HINT_SIZE
+                } else {
+                    theme::TEXT_CAPTION
+                },
             ),
             meter,
+            reduction,
             knobs,
             chip,
             recording,
@@ -389,8 +433,8 @@ impl NodeLayout {
             spectrum,
             inputs,
             input_hints,
-            output: node.has_output.then_some((node.x + width, port_y)),
-            output_hint,
+            outputs,
+            output_hints,
             scale: 1.,
         }
     }
@@ -398,14 +442,15 @@ impl NodeLayout {
     pub fn project(&self, camera: Camera) -> Self {
         Self {
             card: camera.project_rect(self.card),
-            rail: camera.project_rect(self.rail),
+            header: camera.project_rect(self.header),
             icon: camera.project_rect(self.icon),
             title: self.title.project(camera),
             badge: camera.project_rect(self.badge),
             expand: camera.project_rect(self.expand),
             body: camera.project_rect(self.body),
             detail: self.detail.project(camera),
-            meter: self.meter.project(camera),
+            meter: camera.project_rect(self.meter),
+            reduction: self.reduction.map(|bounds| camera.project_rect(bounds)),
             knobs: self
                 .knobs
                 .iter()
@@ -416,6 +461,7 @@ impl NodeLayout {
                 })
                 .collect(),
             chip: self.chip.as_ref().map(|chip| ChipLayout {
+                opens_details: chip.opens_details,
                 bounds: camera.project_rect(chip.bounds),
                 icon: camera.project_rect(chip.icon),
                 label: chip.label.project(camera),
@@ -445,8 +491,16 @@ impl NodeLayout {
                 .iter()
                 .map(|hint| hint.project(camera))
                 .collect(),
-            output: self.output.map(|anchor| camera.world_to_canvas(anchor)),
-            output_hint: self.output_hint.as_ref().map(|hint| hint.project(camera)),
+            outputs: self
+                .outputs
+                .iter()
+                .map(|&anchor| camera.world_to_canvas(anchor))
+                .collect(),
+            output_hints: self
+                .output_hints
+                .iter()
+                .map(|hint| hint.project(camera))
+                .collect(),
             scale: camera.zoom,
         }
     }
@@ -466,11 +520,7 @@ impl NodeLayout {
                 shift(&mut card);
                 card
             },
-            rail: {
-                let mut rail = self.rail;
-                shift(&mut rail);
-                rail
-            },
+            header: self.header + point(dx, dy),
             icon: {
                 let mut icon = self.icon;
                 shift(&mut icon);
@@ -493,22 +543,8 @@ impl NodeLayout {
                 body
             },
             detail: text(&self.detail),
-            meter: match self.meter {
-                MeterLayout::Horizontal { bounds } => MeterLayout::Horizontal {
-                    bounds: {
-                        let mut bounds = bounds;
-                        shift(&mut bounds);
-                        bounds
-                    },
-                },
-                MeterLayout::Vertical { bounds } => MeterLayout::Vertical {
-                    bounds: {
-                        let mut bounds = bounds;
-                        shift(&mut bounds);
-                        bounds
-                    },
-                },
-            },
+            meter: self.meter + point(dx, dy),
+            reduction: self.reduction.map(|bounds| bounds + point(dx, dy)),
             knobs: self
                 .knobs
                 .iter()
@@ -523,6 +559,7 @@ impl NodeLayout {
                 })
                 .collect(),
             chip: self.chip.as_ref().map(|chip| ChipLayout {
+                opens_details: chip.opens_details,
                 bounds: {
                     let mut bounds = chip.bounds;
                     shift(&mut bounds);
@@ -588,8 +625,8 @@ impl NodeLayout {
             }),
             inputs: self.inputs.iter().map(anchor).collect(),
             input_hints: self.input_hints.iter().map(text).collect(),
-            output: self.output.map(|a| anchor(&a)),
-            output_hint: self.output_hint.as_ref().map(text),
+            outputs: self.outputs.iter().map(anchor).collect(),
+            output_hints: self.output_hints.iter().map(text).collect(),
             scale: self.scale,
         }
     }

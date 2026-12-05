@@ -1,5 +1,5 @@
 use moiren_core::graph::NodeId;
-use moiren_engine::spectrum::SpectrumWindow;
+use moiren_engine::{host::ManagedReductionSource, spectrum::SpectrumWindow};
 use moiren_signal::{
     BlockInit, Bus, BusConfig, PumpBudget, PumpReport, RegisterError, Shape, StreamBlock,
     SubscribeError, Subscriber, SubscriptionOptions, Topic,
@@ -52,6 +52,8 @@ pub struct SignalTopics {
     /// One topic per spectrum analyzer node of the running graph, at the
     /// shape its active configuration publishes.
     pub node_spectra: BTreeMap<NodeId, Topic<SpectrumTopic>>,
+    /// Passive topic identities for dynamics nodes in the confirmed plan.
+    pub node_reductions: Arc<BTreeMap<NodeId, ManagedReductionSource>>,
     pub monitor_input: LevelSource,
     pub monitor_output: LevelSource,
     pub tone_output: LevelSource,
@@ -134,6 +136,7 @@ impl SignalTopics {
         Self {
             node_levels: Default::default(),
             node_spectra: Default::default(),
+            node_reductions: Arc::default(),
             monitor_input: LevelSource::new(),
             monitor_output: LevelSource::new(),
             tone_output: LevelSource::new(),

@@ -29,6 +29,15 @@ pub(crate) use node_inspector::{
     OBSERVATION_SAMPLE_CADENCE, ObservationSnapshot, observation_snapshot,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct KnobDrag {
+    node: moiren_core::graph::NodeId,
+    control: graph_canvas::KnobControl,
+    start_axis: f32,
+    start_value: f64,
+    fader: Option<(graph_canvas::FaderAxis, f32)>,
+}
+
 /// The graph canvas's in-flight pointer gestures (design 20 §4): node
 /// drags (with their live offset and alignment guides), the rubber-band
 /// selection, connection drags, knob drags, background pan/click state,
@@ -45,12 +54,7 @@ pub(crate) struct GraphInteractionState {
     pub(crate) node_drag_offset: (f32, f32),
     pub(crate) selection_drag: Option<SelectionDrag>,
     pub(crate) connection_drag: Option<ConnectionDrag>,
-    pub(crate) knob_drag: Option<(
-        moiren_core::graph::NodeId,
-        crate::ui::pages::graph::graph_canvas::KnobControl,
-        f32,
-        f64,
-    )>,
+    pub(crate) knob_drag: Option<KnobDrag>,
     pub(crate) pan_grab: Option<(f32, f32)>,
     background_click: Option<(f32, f32)>,
     right_press: Option<(f32, f32)>,
@@ -588,6 +592,7 @@ pub(crate) fn page(
             on_connection_move: interactions::connection_move(&this),
             on_port_up: interactions::port_up(&this),
             on_knob_down: interactions::knob_down(&this, &world),
+            on_matrix_cell: interactions::matrix_cell(&this, &world),
             on_chip: interactions::chip(&this, &world),
             on_record: interactions::record(&this, &world),
             on_badge: interactions::badge(&this, &world),

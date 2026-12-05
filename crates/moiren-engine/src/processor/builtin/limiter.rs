@@ -1,7 +1,7 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::dynamics::{
-    db_to_gain, float_specs, resolve_float, sanitize_sample_rate, smooth, validate_float_domains,
-    validate_linked_io,
+    ReductionSignal, db_to_gain, float_specs, resolve_float, sanitize_sample_rate, smooth,
+    validate_float_domains, validate_linked_io,
 };
 use crate::{
     buffer::{FrameIo, PreparedIo, ProcessIo},
@@ -9,6 +9,7 @@ use crate::{
     sample::ProcessingSample,
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
+use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher};
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -32,11 +33,15 @@ impl Default for LimiterSettings {
 #[derive(Debug)]
 pub struct Limiter {
     gain: f64,
+    signal: Option<ReductionSignal>,
 }
 
 impl Default for Limiter {
     fn default() -> Self {
-        Self { gain: 1.0 }
+        Self {
+            gain: 1.0,
+            signal: None,
+        }
     }
 }
 
@@ -49,6 +54,13 @@ impl Limiter {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn with_signal(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+        Self {
+            signal: Some(ReductionSignal::new(publisher)),
+            ..Self::default()
+        }
     }
 
     pub fn parameters(id: ProcessorId, settings: LimiterSettings) -> [ParamSpec; 3] {
@@ -119,6 +131,10 @@ impl Limiter {
 }
 
 impl<S: ProcessingSample> RtProcessor<S> for Limiter {
+    fn signal_bindings(&self) -> &[ErasedBinding] {
+        ReductionSignal::bindings(&self.signal)
+    }
+
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
         validate_linked_io(io)
     }
@@ -137,7 +153,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Limiter {
         ctx: &ProcessContext,
         io: ProcessIo<'_, S>,
         params: ProcessParameters<'_>,
-        _signals: crate::signal::ProcessSignals<'_>,
+        signals: crate::signal::ProcessSignals<'_>,
     ) {
         let threshold = params
             .float(Self::THRESHOLD)
@@ -156,6 +172,11 @@ impl<S: ProcessingSample> RtProcessor<S> for Limiter {
             release,
             input_gain,
             ctx.processing_sr
-        )
+        );
+        if ctx.frames != 0
+            && let Some(signal) = &self.signal
+        {
+            signal.publish(signals, || (-20.0 * self.gain.log10()).max(0.0) as f32);
+        }
     }
 }

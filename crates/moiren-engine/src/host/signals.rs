@@ -3,7 +3,7 @@ use std::{
     io::{self, Seek, Write},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -20,10 +20,10 @@ use crate::{
     },
     spectrum::{SpectrumSettings, SpectrumWindow},
 };
-use moiren_core::graph::{NodeId, PortId};
+use moiren_core::graph::{NodeId, NodeKind, PortId};
 use moiren_signal::{
-    BlockInit, Bus, HostControl, LatestBlock, LatestValue, PreparedPublisher, RtHost, Shape,
-    Subscriber, Topic,
+    BlockInit, Bus, HostControl, LatestBlock, LatestValue, PreparedPublisher, PublisherStatus,
+    RtHost, Shape, Subscriber, Topic,
 };
 
 pub type ManagedLevelTopic = LatestBlock<AudioWindow, ChannelLevel>;
@@ -43,6 +43,89 @@ pub type ManagedSignalSubscription = ManagedSubscription<LatestValue<f32>>;
 pub type ManagedSpectrumSubscription = ManagedSubscription<ManagedSpectrumTopic>;
 
 use super::{BackendError, EngineProject, NodeConfig};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ReductionKind {
+    Compressor,
+    Limiter,
+}
+
+impl ReductionKind {
+    fn of(config: &NodeConfig) -> Option<Self> {
+        match config {
+            NodeConfig::Compressor(_) => Some(Self::Compressor),
+            NodeConfig::Limiter(_) => Some(Self::Limiter),
+            _ => None,
+        }
+    }
+}
+
+/// One confirmed node's reduction topic. Holding it does not create demand.
+#[derive(Debug, Clone)]
+pub struct ManagedReductionSource {
+    hub: Weak<SignalHub>,
+    node: NodeId,
+    kind: ReductionKind,
+    topic: Topic<LatestValue<f32>>,
+}
+
+impl PartialEq for ManagedReductionSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.topic == other.topic
+    }
+}
+
+impl Eq for ManagedReductionSource {}
+
+impl ManagedReductionSource {
+    pub fn kind(&self) -> NodeKind {
+        match self.kind {
+            ReductionKind::Compressor => NodeKind::Compressor,
+            ReductionKind::Limiter => NodeKind::Limiter,
+        }
+    }
+
+    /// Subscribe off RT. Only publications after this demand count as readings.
+    pub fn subscribe(&self) -> Result<ManagedReductionSubscription, String> {
+        let hub = self.hub.upgrade().ok_or("gain reduction owner is closed")?;
+        let mut dir = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
+        if dir.active_reductions.get(&self.node) != Some(self) {
+            return Err("gain reduction signal is not active".into());
+        }
+        let subscriber = dir
+            .bus
+            .subscribe(&self.topic, Default::default())
+            .map_err(|error| error.to_string())?;
+        // Latest subscriptions can be seeded while other readers have demand.
+        // Capture the watermark after subscribing to exclude that replay.
+        let after_sequence = self.topic.stats().attempts;
+        Ok(ManagedReductionSubscription {
+            subscriber,
+            after_sequence,
+        })
+    }
+}
+
+/// Control-side reader of positive dB attenuation at the end of a DSP block.
+pub struct ManagedReductionSubscription {
+    subscriber: Subscriber<LatestValue<f32>>,
+    after_sequence: u64,
+}
+
+impl ManagedReductionSubscription {
+    pub fn publisher_present(&self) -> bool {
+        self.subscriber.status().publisher == PublisherStatus::Bound
+    }
+
+    pub fn read_latest(&mut self) -> Option<f32> {
+        let message = self.subscriber.read_latest()?;
+        (self.publisher_present()
+            && message.meta.sequence > self.after_sequence
+            && message.value.is_finite()
+            && message.value >= 0.0)
+            .then_some(message.value)
+    }
+}
 
 type ReaderSlot<T> = Arc<Mutex<Option<(u64, T)>>>;
 
@@ -361,7 +444,8 @@ pub(crate) struct PreparedReaders {
 struct Directory {
     bus: Bus,
     generation: u64,
-    topics: BTreeMap<NodeId, Topic<LatestValue<f32>>>,
+    reductions: BTreeMap<(NodeId, ReductionKind), Topic<LatestValue<f32>>>,
+    active_reductions: Arc<BTreeMap<NodeId, ManagedReductionSource>>,
     // Prepared/retired shapes coexist with the active shape until all plan
     // leases retire. Preparation never changes the public subscription target.
     levels: BTreeMap<(NodeId, PortId, usize), Topic<ManagedLevelTopic>>,
@@ -384,7 +468,8 @@ impl SignalHub {
             directory: Mutex::new(Directory {
                 bus: Bus::new(config).map_err(|error| error.to_string())?,
                 generation: 0,
-                topics: BTreeMap::new(),
+                reductions: BTreeMap::new(),
+                active_reductions: Arc::default(),
                 levels: BTreeMap::new(),
                 active_levels: BTreeMap::new(),
                 spectra: BTreeMap::new(),
@@ -405,7 +490,11 @@ impl SignalHub {
         let directory = &mut *guard;
         directory.active_levels.clear();
         directory.active_spectra.clear();
-        unregister_topics(&mut directory.bus, std::mem::take(&mut directory.topics))?;
+        directory.active_reductions = Arc::default();
+        unregister_topics(
+            &mut directory.bus,
+            std::mem::take(&mut directory.reductions),
+        )?;
         directory.generation = generation;
         unregister_topics(&mut directory.bus, std::mem::take(&mut directory.levels))?;
         unregister_topics(&mut directory.bus, std::mem::take(&mut directory.spectra))?;
@@ -547,13 +636,14 @@ impl SignalHub {
         install_slots(&mut directory.recorders, generation, &mut recorders);
     }
 
-    pub(crate) fn activate(&self, generation: u64, project: &EngineProject) {
+    pub(crate) fn activate(self: &Arc<Self>, generation: u64, project: &EngineProject) {
         let mut directory = self.directory.lock().unwrap_or_else(|p| p.into_inner());
         if directory.generation != generation {
             return;
         }
         let mut levels = BTreeMap::new();
         let mut spectra = BTreeMap::new();
+        let mut reductions = BTreeMap::new();
         for node in project.graph.nodes() {
             let port = match node.kind() {
                 moiren_core::graph::NodeKind::Sink => node.inputs().first(),
@@ -566,9 +656,23 @@ impl SignalHub {
                 let topic = &directory.spectra[&(node.id(), node.channels(), settings.fft_size)];
                 spectra.insert(node.id(), topic.clone());
             }
+            if let Some(kind) = project.nodes.get(&node.id()).and_then(ReductionKind::of) {
+                reductions.insert(
+                    node.id(),
+                    ManagedReductionSource {
+                        hub: Arc::downgrade(self),
+                        node: node.id(),
+                        kind,
+                        topic: directory.reductions[&(node.id(), kind)].clone(),
+                    },
+                );
+            }
         }
         directory.active_levels = levels;
         directory.active_spectra = spectra;
+        if *directory.active_reductions != reductions {
+            directory.active_reductions = Arc::new(reductions);
+        }
     }
 
     pub(crate) fn clear_readers(&self, generation: u64) {
@@ -580,6 +684,9 @@ impl SignalHub {
         if directory.generation == generation {
             directory.active_levels.clear();
             directory.active_spectra.clear();
+            if !directory.active_reductions.is_empty() {
+                directory.active_reductions = Arc::default();
+            }
         }
     }
 
@@ -613,9 +720,10 @@ impl SignalHub {
             subscriber,
         })
     }
-    pub(crate) fn prepare(
+    pub(crate) fn prepare_reduction(
         &self,
         node: NodeId,
+        kind: ReductionKind,
         host: &HostControl,
     ) -> Result<PreparedPublisher<LatestValue<f32>>, BackendError> {
         let mut guard = self
@@ -624,16 +732,28 @@ impl SignalHub {
             .unwrap_or_else(|poison| poison.into_inner());
         let directory = &mut *guard;
         let generation = directory.generation;
-        let topic = topic_or_register(&mut directory.bus, &mut directory.topics, node, |bus| {
-            bus.register_latest_value(
-                &format!("owner/{generation}/node/{node:?}/compressor/reduction"),
-                0.0_f32,
-            )
-        })?;
+        let family = match kind {
+            ReductionKind::Compressor => "compressor",
+            ReductionKind::Limiter => "limiter",
+        };
+        let topic = topic_or_register(
+            &mut directory.bus,
+            &mut directory.reductions,
+            (node, kind),
+            |bus| {
+                bus.register_latest_value(
+                    &format!("owner/{generation}/node/{node:?}/{family}/reduction"),
+                    0.0_f32,
+                )
+            },
+        )?;
         host.prepare(&topic, host.new_binding().map_err(failed)?)
             .map_err(failed)
     }
-    pub(crate) fn subscribe(&self, node: NodeId) -> Result<ManagedSignalSubscription, String> {
+    pub(crate) fn subscribe_compressor(
+        &self,
+        node: NodeId,
+    ) -> Result<ManagedSignalSubscription, String> {
         let mut guard = self
             .directory
             .lock()
@@ -642,13 +762,25 @@ impl SignalHub {
         let (owner_generation, subscriber) = subscribe_active(
             &mut directory.bus,
             directory.generation,
-            directory.topics.get(&node),
+            directory
+                .active_reductions
+                .get(&node)
+                .filter(|source| source.kind == ReductionKind::Compressor)
+                .map(|source| &source.topic),
             "compressor signal is not prepared",
         )?;
         Ok(ManagedSignalSubscription {
             owner_generation,
             subscriber,
         })
+    }
+
+    pub(crate) fn gain_reduction_sources(&self) -> Arc<BTreeMap<NodeId, ManagedReductionSource>> {
+        self.directory
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .active_reductions
+            .clone()
     }
 
     pub(crate) fn pump(&self) {
@@ -688,7 +820,8 @@ impl SignalHub {
         // active-topic map while the bus mutates independently.
         let Directory {
             bus,
-            topics,
+            reductions,
+            active_reductions,
             levels,
             active_levels,
             spectra,
@@ -696,11 +829,8 @@ impl SignalHub {
             recorders,
             ..
         } = &mut *directory;
-        unregister_stale(bus, topics, |node, _| {
-            !matches!(
-                project.and_then(|p| p.nodes.get(node)),
-                Some(NodeConfig::Compressor(_))
-            )
+        unregister_stale(bus, reductions, |(node, _), topic| {
+            active_reductions.get(node).map(|source| &source.topic) != Some(topic)
         });
         unregister_stale(bus, spectra, |(node, ..), topic| {
             active_spectra.get(node) != Some(topic)
@@ -884,6 +1014,52 @@ fn prune_slots<T>(
 mod scheduling_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn new_reduction_demand_excludes_replay_from_another_reader() {
+        let hub = Arc::new(SignalHub::new(Default::default()).unwrap());
+        let (control, mut host) = hub.create_host(1, 1).unwrap();
+        let mut graph = moiren_core::graph::LogicalGraph::new();
+        let node = graph.create_node(NodeKind::Limiter, 1).unwrap();
+        let publisher = hub
+            .prepare_reduction(node, ReductionKind::Limiter, &control)
+            .unwrap();
+        assert!(hub.gain_reduction_sources().is_empty());
+        let source = {
+            let mut directory = hub.directory.lock().unwrap();
+            let source = ManagedReductionSource {
+                hub: Arc::downgrade(&hub),
+                node,
+                kind: ReductionKind::Limiter,
+                topic: directory.reductions[&(node, ReductionKind::Limiter)].clone(),
+            };
+            directory.active_reductions = Arc::new(BTreeMap::from([(node, source.clone())]));
+            source
+        };
+        let binding = publisher.erase();
+        let update = control
+            .prepare_update(std::slice::from_ref(&binding))
+            .unwrap();
+        let operation = update.op_bindings(binding.key()).unwrap();
+        drop(host.activate(update).unwrap());
+        assert!(!hub.has_demand());
+        let mut first = source.subscribe().unwrap();
+        let mut publish = |db| {
+            host.begin_block();
+            host.scope(&operation)
+                .publish(&publisher.handle(), db)
+                .unwrap();
+            hub.pump();
+        };
+        publish(4.0);
+        assert_eq!(first.read_latest(), Some(4.0));
+        let mut second = source.subscribe().unwrap();
+        assert_eq!(second.read_latest(), None);
+        publish(0.0);
+        assert_eq!(second.read_latest(), Some(0.0));
+        drop((first, second));
+        assert!(!hub.has_demand());
+    }
 
     #[test]
     fn sparse_large_directory_delivers_a_level_in_one_pump() {

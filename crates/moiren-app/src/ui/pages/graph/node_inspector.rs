@@ -252,23 +252,6 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             t!("%{channels} ch", channels = port.channels()).into_owned(),
         ));
     }
-    if node.kind() == NodeKind::Bus {
-        view = view.child(
-            button("add-bus-input", t!("Add bus input"))
-                .on_click(edit(cx.entity(), GraphEdit::AddBusInput(id))),
-        );
-        if let Some(port) = node.inputs().last() {
-            view = view.child(
-                button("remove-bus-input", t!("Remove last input")).on_click(edit(
-                    cx.entity(),
-                    GraphEdit::RemoveBusInput {
-                        node: id,
-                        port: port.id(),
-                    },
-                )),
-            );
-        }
-    }
     view.child(
         button("remove-node", t!("Delete node"))
             .variant(ButtonVariant::Danger)

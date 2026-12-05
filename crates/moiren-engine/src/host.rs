@@ -14,8 +14,9 @@ pub use backend::*;
 pub use model::*;
 pub use project::*;
 pub use signals::{
-    ManagedLevelSubscription, ManagedLevelTopic, ManagedRecorderReader, ManagedSignalSubscription,
-    ManagedSpectrumSubscription, ManagedSpectrumTopic,
+    ManagedLevelSubscription, ManagedLevelTopic, ManagedRecorderReader, ManagedReductionSource,
+    ManagedReductionSubscription, ManagedSignalSubscription, ManagedSpectrumSubscription,
+    ManagedSpectrumTopic,
 };
 pub use snapshot::*;
 
@@ -315,7 +316,13 @@ impl EngineObserver {
         &self,
         node: moiren_core::graph::NodeId,
     ) -> Result<ManagedSignalSubscription, String> {
-        self.shared.signals.subscribe(node)
+        self.shared.signals.subscribe_compressor(node)
+    }
+    /// Topic identities for confirmed dynamics nodes. Unsubscribed sources are idle.
+    pub fn gain_reduction_sources(
+        &self,
+    ) -> Arc<std::collections::BTreeMap<moiren_core::graph::NodeId, ManagedReductionSource>> {
+        self.shared.signals.gain_reduction_sources()
     }
     pub fn subscribe_level(
         &self,

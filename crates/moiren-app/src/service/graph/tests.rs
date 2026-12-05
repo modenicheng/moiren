@@ -72,6 +72,90 @@ fn builtin_settings_default_by_kind_and_invalid_edits_are_atomic() {
 }
 
 #[test]
+fn card_edits_preserve_other_parameters_and_routes() {
+    use moiren_engine::processor::{ChannelMapperSettings, DelaySettings};
+
+    let mut service = ServiceGraph::default();
+    for kind in [NodeKind::Delay, NodeKind::ChannelMapper] {
+        service
+            .edit(GraphEdit::AddNode { kind, channels: 2 })
+            .unwrap();
+    }
+    let snapshot = service.snapshot();
+    let id = |kind| {
+        snapshot
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap()
+            .id()
+    };
+    let delay = id(NodeKind::Delay);
+    for (parameter, value) in [
+        (BuiltinParameter::DelayTime, 680.),
+        (BuiltinParameter::DelayMix, 0.24),
+    ] {
+        let structural = service
+            .edit(GraphEdit::SetBuiltinParameter {
+                node: delay,
+                parameter,
+                value,
+            })
+            .unwrap();
+        assert!(!structural);
+    }
+    assert_eq!(
+        service.snapshot().node(delay).unwrap().builtin.delay(),
+        Some(&DelaySettings {
+            delay_ms: 680.,
+            mix: 0.24,
+            ..DelaySettings::default()
+        })
+    );
+
+    let mapper = id(NodeKind::ChannelMapper);
+    service
+        .edit(GraphEdit::SetBuiltin {
+            node: mapper,
+            state: BuiltinState::ChannelMapper(ChannelMapperSettings {
+                mapping: vec![],
+                matrix: vec![vec![0.3, 0.], vec![0., -0.75]],
+            }),
+        })
+        .unwrap();
+    assert!(
+        service
+            .edit(GraphEdit::ToggleChannelRoute {
+                node: mapper,
+                output: 0,
+                input: 1
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        service
+            .snapshot()
+            .node(mapper)
+            .unwrap()
+            .builtin
+            .channel_mapper()
+            .unwrap()
+            .matrix,
+        vec![vec![0.3, 1.], vec![0., -0.75]]
+    );
+    assert!(
+        service
+            .edit(GraphEdit::ToggleChannelRoute {
+                node: mapper,
+                output: 0,
+                input: 2
+            })
+            .is_err()
+    );
+}
+
+#[test]
 fn compressor_edits_are_node_local_and_reject_invalid_domains_transactionally() {
     let mut service = ServiceGraph::default();
     for _ in 0..2 {
@@ -960,6 +1044,172 @@ fn reconnect_onto_its_own_input_keeps_the_edge() {
         routes(&service),
         vec![(source, gain), (gain, pan), (pan, sink)]
     );
+}
+
+#[test]
+fn bus_inputs_follow_connections_and_replacement_keeps_the_target_port() {
+    let mut service = ServiceGraph::default();
+    let (source, gain, pan, _) = ids(&service);
+    let output = |service: &ServiceGraph, node| {
+        service.snapshot.graph.get_node(node).unwrap().outputs()[0].id()
+    };
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Bus,
+            channels: 2,
+        })
+        .unwrap();
+    let bus = service.snapshot.graph.nodes().last().unwrap().id();
+    let inputs = |service: &ServiceGraph| {
+        service
+            .snapshot
+            .graph
+            .get_node(bus)
+            .unwrap()
+            .inputs()
+            .iter()
+            .map(|port| port.id())
+            .collect::<Vec<_>>()
+    };
+    assert!(inputs(&service).is_empty());
+    let before = service.snapshot.graph.clone();
+    let revision = service.snapshot.candidate_revision;
+    service
+        .edit(GraphEdit::ConnectBusInput {
+            source: output(&service, source),
+            bus,
+        })
+        .unwrap();
+    assert_eq!(service.snapshot.candidate_revision, revision + 1);
+    let first = inputs(&service)[0];
+    assert!(service.undo());
+    assert_eq!(service.snapshot.graph, before);
+    assert!(service.redo());
+    assert_eq!(inputs(&service), [first]);
+
+    service
+        .edit(GraphEdit::ConnectBusInput {
+            source: output(&service, gain),
+            bus,
+        })
+        .unwrap();
+    let second = inputs(&service)[1];
+    service
+        .edit(GraphEdit::ConnectReplacing {
+            source: output(&service, pan),
+            destination: first,
+        })
+        .unwrap();
+    assert_eq!(inputs(&service), [first, second]);
+    let replaced = service
+        .snapshot
+        .graph
+        .edges()
+        .iter()
+        .find(|edge| edge.dst_port() == first)
+        .unwrap();
+    assert_eq!(replaced.src(), pan);
+
+    let before = service.snapshot.graph.clone();
+    service.edit(GraphEdit::Disconnect(replaced.id())).unwrap();
+    assert_eq!(inputs(&service), [second]);
+    assert!(service.undo());
+    assert_eq!(service.snapshot.graph, before);
+    assert!(service.redo());
+    service.edit(GraphEdit::RemoveNode(gain)).unwrap();
+    assert!(
+        inputs(&service).is_empty(),
+        "deleting the feeder also releases its Bus input"
+    );
+}
+
+#[test]
+fn bus_reroute_releases_only_the_old_socket_and_rolls_back_on_failure() {
+    let mut service = ServiceGraph::default();
+    let (source, gain, _, _) = ids(&service);
+    let output = |service: &ServiceGraph, node| {
+        service.snapshot.graph.get_node(node).unwrap().outputs()[0].id()
+    };
+    let mut add_bus = |channels| {
+        service
+            .edit(GraphEdit::AddNode {
+                kind: NodeKind::Bus,
+                channels,
+            })
+            .unwrap();
+        service.snapshot.graph.nodes().last().unwrap().id()
+    };
+    let bus = add_bus(2);
+    let mono_bus = add_bus(1);
+    for node in [source, gain] {
+        service
+            .edit(GraphEdit::ConnectBusInput {
+                source: output(&service, node),
+                bus,
+            })
+            .unwrap();
+    }
+    let graph = &service.snapshot.graph;
+    let ports = graph.get_node(bus).unwrap().inputs();
+    let (old_port, target_port) = (ports[0].id(), ports[1].id());
+    let edge = graph
+        .edges()
+        .iter()
+        .find(|edge| edge.dst_port() == old_port)
+        .unwrap()
+        .id();
+    let params = SendParams {
+        gain: 0.5,
+        ..Default::default()
+    };
+    service.edit(GraphEdit::SetSend { edge, params }).unwrap();
+    let before = service.snapshot.graph.clone();
+    let revision = service.snapshot.candidate_revision;
+    assert!(
+        service
+            .edit(GraphEdit::ReconnectBusInput {
+                edge,
+                bus: mono_bus
+            })
+            .is_err()
+    );
+    assert!(
+        service
+            .edit(GraphEdit::ConnectBusInput {
+                source: output(&service, bus),
+                bus
+            })
+            .is_err()
+    );
+    assert_eq!(service.snapshot.graph, before);
+    assert_eq!(service.snapshot.candidate_revision, revision);
+
+    service
+        .edit(GraphEdit::Reconnect {
+            edge,
+            destination: target_port,
+        })
+        .unwrap();
+    let graph = &service.snapshot.graph;
+    assert!(graph.get_port(old_port).is_err());
+    assert_eq!(graph.get_node(bus).unwrap().inputs()[0].id(), target_port);
+    let replacement = graph
+        .edges()
+        .iter()
+        .find(|edge| edge.dst_port() == target_port)
+        .unwrap();
+    assert_eq!(replacement.src(), source);
+    assert_eq!(*replacement.params(), params);
+    service
+        .edit(GraphEdit::ReconnectBusInput {
+            edge: replacement.id(),
+            bus,
+        })
+        .unwrap();
+    let graph = &service.snapshot.graph;
+    assert_eq!(graph.get_node(bus).unwrap().inputs().len(), 1);
+    assert!(graph.get_port(target_port).is_err());
+    assert_eq!(*graph.edges().last().unwrap().params(), params);
 }
 
 #[test]

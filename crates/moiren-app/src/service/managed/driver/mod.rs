@@ -105,7 +105,9 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::EditGraph(edit) => {
                 let values = graph::edit_parameter_values(&edit);
                 let edited_strip = match &edit {
-                    GraphEdit::SetMixer { node, .. } => Some(*node),
+                    GraphEdit::SetMixer { node, .. } | GraphEdit::SetStripGain { node, .. } => {
+                        Some(*node)
+                    }
                     _ => None,
                 };
                 if let Ok(structural) = c.graph.edit(edit) {
@@ -190,6 +192,7 @@ impl ServiceDriver for ManagedDriver {
             self.poll_parameters(c);
             self.pump_parameters(c, budget);
             self.finish_apply_confirmation(c, &snapshot);
+            self.poll_reductions(c, &snapshot);
             self.poll_meters(c);
         }
         self.poll_exports(c, pool);
@@ -225,6 +228,18 @@ impl ServiceDriver for ManagedDriver {
 }
 
 impl ManagedDriver {
+    fn poll_reductions(&self, c: &mut ServiceContext, snapshot: &host::ProjectSnapshot) {
+        // A replacement document can reuse node IDs while the old owner runs.
+        if let Some(owner) = self.owner.as_ref()
+            && owner.document == self.document
+            && snapshot.state.execution == ExecutionState::Running
+        {
+            c.signals.topics.node_reductions = owner.observer.gain_reduction_sources();
+        } else if !c.signals.topics.node_reductions.is_empty() {
+            c.signals.topics.node_reductions = Arc::default();
+        }
+    }
+
     /// Pump the meter surfaces from the owner's observer: the spectrum
     /// relay, then the level subscription registry.
     fn poll_meters(&mut self, c: &mut ServiceContext) {

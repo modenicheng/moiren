@@ -20,6 +20,11 @@ pub(crate) fn edit_parameter_values(edit: &GraphEdit) -> Vec<(ParameterTarget, P
     };
     let node = |node, parameter, value| vec![(ParameterTarget::Node { node, parameter }, value)];
     match edit {
+        GraphEdit::SetBuiltinParameter {
+            node: id,
+            parameter,
+            value,
+        } => node(*id, parameter.id(), ParamValue::Float(*value)),
         GraphEdit::SetCompressor {
             node: id,
             parameter,
@@ -96,7 +101,10 @@ pub(super) fn node_of_port(graph: &LogicalGraph, port: PortId) -> Option<NodeId>
 fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
     let node = |node: &NodeId| GraphSubject::Node(*node);
     match edit {
-        GraphEdit::SetBuiltin { node: id, .. }
+        GraphEdit::SetBuiltinParameter { node: id, .. }
+        | GraphEdit::ToggleChannelRoute { node: id, .. }
+        | GraphEdit::SetStripGain { node: id, .. }
+        | GraphEdit::SetBuiltin { node: id, .. }
         | GraphEdit::SetCompressor { node: id, .. }
         | GraphEdit::ClearBinding(id)
         | GraphEdit::SetMixer { node: id, .. }
@@ -110,6 +118,8 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
         | GraphEdit::BindSource { node: id, .. }
         | GraphEdit::BindOutput { node: id, .. }
         | GraphEdit::BindPlugin { node: id, .. }
+        | GraphEdit::ConnectBusInput { bus: id, .. }
+        | GraphEdit::ReconnectBusInput { bus: id, .. }
         | GraphEdit::AddBusInput(id)
         | GraphEdit::RemoveBusInput { node: id, .. } => node(id),
         GraphEdit::Connect {
@@ -165,13 +175,16 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::RemoveNode(_)
         | GraphEdit::Connect { .. }
         | GraphEdit::ConnectReplacing { .. }
+        | GraphEdit::ConnectBusInput { .. }
         | GraphEdit::Reconnect { .. }
+        | GraphEdit::ReconnectBusInput { .. }
         | GraphEdit::Disconnect(_)
         | GraphEdit::AddBusInput(_)
         | GraphEdit::RemoveBusInput { .. }
         | GraphEdit::SetExports(_)
         | GraphEdit::BindExport { .. }
         | GraphEdit::SetBuiltin { .. }
+        | GraphEdit::ToggleChannelRoute { .. }
         | GraphEdit::BindSource { .. }
         | GraphEdit::BindOutput { .. }
         | GraphEdit::BindPlugin { .. }
@@ -180,6 +193,8 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
             .get_edge(*edge)
             .is_ok_and(|edge| edge.params().tap != params.tap),
         GraphEdit::SetMixer { .. }
+        | GraphEdit::SetStripGain { .. }
+        | GraphEdit::SetBuiltinParameter { .. }
         | GraphEdit::SetCompressor { .. }
         | GraphEdit::SetGain { .. }
         | GraphEdit::SetPan { .. }
@@ -299,12 +314,6 @@ impl ServiceGraph {
                 GraphSubject::Route(source, destination) => {
                     pending.extend(node_of_port(&previous, *source));
                     pending.extend(node_of_port(&previous, *destination));
-                    // A reroute also re-prepares the node it departs from.
-                    if let GraphEdit::Reconnect { edge, .. } = &edit
-                        && let Ok(moved) = previous.get_edge(*edge)
-                    {
-                        pending.extend(node_of_port(&previous, moved.dst_port()));
-                    }
                 }
                 GraphSubject::Graph => {
                     // AddNode and export changes: the topology diff.
@@ -318,6 +327,23 @@ impl ServiceGraph {
                             .filter(|id| !before.contains(id)),
                     );
                 }
+            }
+            match edit {
+                GraphEdit::ConnectBusInput { source, .. } => {
+                    pending.extend(node_of_port(&previous, source));
+                }
+                GraphEdit::Reconnect { edge, .. } | GraphEdit::ReconnectBusInput { edge, .. } => {
+                    if let Ok(moved) = previous.get_edge(edge) {
+                        pending.extend([moved.src(), moved.dst()]);
+                    }
+                }
+                GraphEdit::RemoveNode(node) => {
+                    pending.extend(previous.edges().iter().filter_map(|edge| {
+                        (edge.src() == node && next.graph.get_node(edge.dst()).is_ok())
+                            .then_some(edge.dst())
+                    }));
+                }
+                _ => {}
             }
             next.preparing_nodes = pending.into_iter().collect();
         }

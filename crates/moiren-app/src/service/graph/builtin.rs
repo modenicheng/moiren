@@ -27,6 +27,25 @@ pub enum BuiltinState {
     Rack(RackSettings),
 }
 
+/// Materialize the candidate routing as one row per output and column per input.
+pub fn channel_weights(
+    settings: &ChannelMapperSettings,
+    inputs: usize,
+    outputs: usize,
+) -> Vec<Vec<f64>> {
+    if !settings.matrix.is_empty() {
+        return settings.matrix.clone();
+    }
+    (0..outputs)
+        .map(|output| {
+            let input = settings.mapping.get(output).copied().unwrap_or(output);
+            (0..inputs)
+                .map(|column| f64::from(column == input))
+                .collect()
+        })
+        .collect()
+}
+
 impl BuiltinState {
     pub fn for_kind(kind: NodeKind) -> Self {
         match kind {

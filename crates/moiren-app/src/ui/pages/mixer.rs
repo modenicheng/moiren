@@ -75,13 +75,21 @@ impl StudioShell {
                 } else {
                     state.node_spectra.update(&state.snapshot, [])
                 };
-                meters || spectra
+                let reduction = if spectra_visible {
+                    state
+                        .node_reductions
+                        .update(&state.snapshot, points.iter().copied())
+                } else {
+                    state.node_reductions.update(&state.snapshot, [])
+                };
+                meters || spectra || reduction
             } else {
                 // Nothing is registered and the inspector demand (above)
                 // cannot exist without visibility: release everything.
                 let meters = state.node_meters.update(&state.snapshot, []);
                 let spectra = state.node_spectra.update(&state.snapshot, []);
-                meters || spectra
+                let reduction = state.node_reductions.update(&state.snapshot, []);
+                meters || spectra || reduction
             }
         });
         self.sample_inspector_observation(inspector_selected, observation_status_before, cx);
