@@ -339,6 +339,8 @@ Geometry：`radius/none = 0`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 
 
 Devices 区分 Inputs、Outputs、Virtual devices、Clock。它只回答三件事：有哪些设备、每台设备用什么流参数打开、每台设备此刻实际跑成什么样（设备行的使用/绑定徽标、详情页的使用者三态与流明细）。绑定只有一个入口族：Graph 的 IO 节点（画布 chip 下拉与节点 Inspector）；Devices 页没有任何路由或走带控制。应用音源不是设备，在 Source 节点下拉里选。设备消失后保留稳定身份与不可用原因；刷新失败保留最后一次成功数据。
 
+四个页签和限宽内容列分别在设备主区水平居中，窄窗下内容列随主区收缩。设备页和 Graph 绑定入口都消费服务自动更新的目录快照。
+
 Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏好。关闭后回到原工作区并恢复选择、相机与面板状态。设备选择、路由与 Session 参数留在各自工作区，避免重复入口。
 
 ### 7.5 2026 年 10 月下旬落地的交互形态

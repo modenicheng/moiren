@@ -2982,6 +2982,8 @@ fn undo_on_a_running_session_restores_the_candidate_and_reapplies_it() {
 struct FakeCatalog {
     failure: AtomicBool,
     empty: AtomicBool,
+    changed: AtomicBool,
+    periodic: Option<Duration>,
     calls: AtomicUsize,
 }
 
@@ -2990,12 +2992,26 @@ impl FakeCatalog {
         Self {
             failure: AtomicBool::new(false),
             empty: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
+            periodic: None,
             calls: AtomicUsize::new(0),
         }
+    }
+
+    fn notify(&self) {
+        self.changed.store(true, Ordering::Release);
     }
 }
 
 impl crate::service::CatalogBackend for FakeCatalog {
+    fn take_change(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    fn refresh_interval(&self) -> Option<Duration> {
+        self.periodic
+    }
+
     fn catalog(&self) -> Result<crate::service::DeviceCatalog, crate::service::BackendError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.failure.load(Ordering::SeqCst) {
@@ -3043,7 +3059,8 @@ fn catalog_rig(catalog: Arc<FakeCatalog>, automatic_startup: bool) -> Rig {
 
 #[test]
 fn automatic_startup_uses_catalog_defaults_once_and_catalog_refreshes_do_not_restart() {
-    let mut rig = catalog_rig(Arc::new(FakeCatalog::filled()), true);
+    let catalog = Arc::new(FakeCatalog::filled());
+    let mut rig = catalog_rig(catalog.clone(), true);
     rig.tick();
     rig.wait(|r| r.c.core.phase() == SessionPhase::Running);
     let desired = rig.c.core.desired().expect("default session").clone();
@@ -3056,11 +3073,24 @@ fn automatic_startup_uses_catalog_defaults_once_and_catalog_refreshes_do_not_res
     );
     assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
     let generation = rig.c.core.generation();
-    rig.request(AppRequest::RefreshCatalog);
-    rig.wait(|r| r.c.catalog_error.is_none() && r.c.catalog.outputs.len() == 1);
+    catalog.empty.store(true, Ordering::SeqCst);
+    catalog.notify();
+    rig.wait(|r| r.c.catalog_error.is_none() && r.c.catalog.outputs.is_empty());
     assert_eq!(rig.c.core.generation(), generation);
     assert!(rig.c.core.desired().is_some());
     assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn catalog_reconciles_without_an_endpoint_notification() {
+    let catalog = Arc::new(FakeCatalog {
+        periodic: Some(Duration::from_millis(20)),
+        ..FakeCatalog::filled()
+    });
+    let mut rig = catalog_rig(catalog.clone(), false);
+    rig.wait(|r| r.c.catalog.outputs.len() == 1);
+    catalog.empty.store(true, Ordering::SeqCst);
+    rig.wait(|r| r.c.catalog.outputs.is_empty());
 }
 
 /// A service whose context already holds a restored project, the way
@@ -3312,7 +3342,7 @@ fn catalog_failure_is_visible_and_refresh_preserves_running_session_and_last_row
     assert!(rig.c.catalog.outputs.is_empty());
     assert_eq!(rig.c.core.error(), None);
     catalog.failure.store(false, Ordering::SeqCst);
-    rig.request(AppRequest::RefreshCatalog);
+    catalog.notify();
     rig.wait(|r| r.c.catalog_error.is_none() && !r.c.catalog.outputs.is_empty());
     let rows = rig.c.catalog.clone();
     rig.request(AppRequest::Start(crate::service::SessionSpec {
@@ -3326,13 +3356,13 @@ fn catalog_failure_is_visible_and_refresh_preserves_running_session_and_last_row
     }));
     rig.wait(|r| r.c.core.phase() == SessionPhase::Running);
     catalog.failure.store(true, Ordering::SeqCst);
-    rig.request(AppRequest::RefreshCatalog);
+    catalog.notify();
     rig.wait(|r| r.c.catalog_error.is_some());
     assert!(Arc::ptr_eq(&rows, &rig.c.catalog));
     assert_eq!(rig.c.core.phase(), SessionPhase::Running);
     assert_eq!(rig.c.core.error(), None);
     catalog.failure.store(false, Ordering::SeqCst);
-    rig.request(AppRequest::RefreshCatalog);
+    catalog.notify();
     rig.wait(|r| r.c.catalog_error.is_none());
     assert_eq!(rig.c.core.phase(), SessionPhase::Running);
     assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);

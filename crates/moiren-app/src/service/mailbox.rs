@@ -415,7 +415,7 @@ mod tests {
         drop(guard);
         for expected in 1..=REQUEST_CAPACITY as u64 {
             assert_eq!(
-                handle.try_request_tracked(AppRequest::RefreshCatalog),
+                handle.try_request_tracked(AppRequest::RedoGraph),
                 Ok(RequestId(expected))
             );
         }
@@ -423,7 +423,7 @@ mod tests {
             handle.try_request_tracked(AppRequest::UndoGraph),
             Err(DispatchError::Busy)
         );
-        assert_eq!(mailbox.try_request(), Some(AppRequest::RefreshCatalog));
+        assert_eq!(mailbox.try_request(), Some(AppRequest::RedoGraph));
         assert_eq!(
             handle.try_request_tracked(AppRequest::UndoGraph),
             Ok(RequestId(65))
@@ -509,7 +509,7 @@ mod tests {
     fn queue_full_rejections_are_counted_into_the_published_snapshot() {
         let (handle, mailbox) = ServiceMailbox::new(std::thread::current());
         for _ in 0..REQUEST_CAPACITY {
-            handle.try_request(AppRequest::RefreshCatalog).unwrap();
+            handle.try_request(AppRequest::RedoGraph).unwrap();
         }
         // The bounded queue rejects without consuming an id, but the fact
         // is counted and merges into the next publish.
@@ -532,7 +532,7 @@ mod tests {
         let (handle, _mailbox) =
             ServiceMailbox::with_snapshot(std::thread::current(), snapshot(&context));
         for _ in 0..64 {
-            handle.try_request(AppRequest::RefreshCatalog).unwrap();
+            handle.try_request(AppRequest::RedoGraph).unwrap();
         }
         assert!(matches!(
             handle.subscribe_topic(topic.clone(), Default::default()),

@@ -631,7 +631,6 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
             // agree in captures without writing the user's preferences.
             state.update(cx, |s, _| {
                 if !meter_capture && !live_cards { s.restore_preferences(&preferences); }
-                s.dispatch(AppRequest::RefreshCatalog);
             });
             let displays = cx.displays();
             for display in &displays { eprintln!("Capture display {:?}: {:?}", display.id(), display.bounds()); }

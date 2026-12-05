@@ -260,7 +260,7 @@ impl ManagedDriver {
         let provider_for_factory = virtual_provider.clone();
         let provider_for_f64 = virtual_provider.clone();
         let mut driver = Self::new(|_| unreachable!("Windows factory replaced before use"))
-            .with_catalog(Arc::new(WindowsBackend));
+            .with_catalog(Arc::new(WindowsBackend::default()));
         driver.factory = Arc::new(move |_, _| {
             let backend = moiren_windows_audio::engine_backend::ProfessionalBackend::<f32>::new()?;
             let backend = if let Some(provider) = provider_for_factory.as_ref() {

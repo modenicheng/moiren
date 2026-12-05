@@ -26,7 +26,7 @@ fn pure_presentation_hide_and_recreate_leaves_idle_service_untouched() {
 #[test]
 fn full_ordinary_mailbox_cannot_hide_exit() {
     let (handle, mailbox) = ServiceMailbox::new(std::thread::current());
-    while handle.try_request(AppRequest::RefreshCatalog).is_ok() {}
+    while handle.try_request(AppRequest::RedoGraph).is_ok() {}
     assert_eq!(
         handle.try_request(AppRequest::UndoGraph),
         Err(DispatchError::Busy)

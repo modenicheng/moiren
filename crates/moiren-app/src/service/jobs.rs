@@ -216,14 +216,12 @@ impl<T> Drop for CompletionPermit<T> {
         }
     }
 }
-/// Shared catalog-refresh job shape for both audio drivers: reserve a
-/// completion credit, query the backend off-thread, and track exactly one
-/// in-flight refresh. A refused submission releases its credit immediately;
-/// only an admitted job flips `running`. The completion consumer owns the
-/// driver-specific result handling (including any automatic-startup retry).
+/// Serialize initial discovery, notifications, and periodic reconciliation
+/// through one background job. A refused submission leaves a refresh pending.
 pub struct CatalogRefresher {
     requested: bool,
     running: bool,
+    last_started: Option<std::time::Instant>,
 }
 
 impl CatalogRefresher {
@@ -231,13 +229,11 @@ impl CatalogRefresher {
         Self {
             requested,
             running: false,
+            last_started: None,
         }
     }
     pub fn request(&mut self) {
         self.requested = true;
-    }
-    pub fn cancel(&mut self) {
-        self.requested = false;
     }
     pub fn is_running(&self) -> bool {
         self.running
@@ -254,12 +250,20 @@ impl CatalogRefresher {
         pool: &mut JobPool,
         wrap: impl Fn(Result<DeviceCatalog, BackendError>) -> T + Send + 'static,
     ) {
-        if exiting || !self.requested || self.running {
+        if exiting || self.running {
             return;
         }
         let Some(backend) = backend else {
             return;
         };
+        self.requested |= backend.take_change()
+            || backend.refresh_interval().is_some_and(|interval| {
+                self.last_started
+                    .is_some_and(|start| start.elapsed() >= interval)
+            });
+        if !self.requested {
+            return;
+        }
         let Ok(credit) = queue.port().try_reserve() else {
             return;
         };
@@ -273,6 +277,7 @@ impl CatalogRefresher {
         if pool.try_submit_owned(JobPriority::Prepare, job).is_ok() {
             self.running = true;
             self.requested = false;
+            self.last_started = Some(std::time::Instant::now());
         }
     }
 }

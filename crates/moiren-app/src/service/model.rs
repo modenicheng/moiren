@@ -93,7 +93,6 @@ pub enum AppRequest {
     },
     ApplyGraph,
     Start(SessionSpec),
-    RefreshCatalog,
     /// Scan plugin directories in the sandboxed scanner subprocesses and
     /// replace the published plugin library. Unchanged scan roots are served
     /// from the on-disk cache unless `force` bypasses it (the picker's

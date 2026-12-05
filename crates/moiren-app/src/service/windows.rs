@@ -1,14 +1,47 @@
 //! Windows device enumeration: WASAPI endpoints, ASIO drivers, audio processes.
 use super::backend::{BackendError, CatalogBackend};
 use super::model::{DefaultEndpointRow, DeviceCatalog, DeviceRow, ProcessRow};
+use moiren_windows_audio::{CatalogListing, CatalogNotifications};
 use std::collections::BTreeSet;
+use std::time::Duration;
 
-#[derive(Default)]
-pub struct WindowsBackend;
+pub struct WindowsBackend {
+    notifications: Option<CatalogNotifications>,
+    listing: CatalogListing,
+}
+
+impl Default for WindowsBackend {
+    fn default() -> Self {
+        let notifications = match CatalogNotifications::start() {
+            Ok(listener) => Some(listener),
+            Err(error) => {
+                log::warn!("Could not start MMDevice catalog listener: {error}");
+                None
+            }
+        };
+        Self {
+            notifications,
+            listing: CatalogListing::default(),
+        }
+    }
+}
 
 impl CatalogBackend for WindowsBackend {
+    fn take_change(&self) -> bool {
+        self.notifications
+            .as_ref()
+            .is_some_and(CatalogNotifications::take_change)
+    }
+
+    fn refresh_interval(&self) -> Option<Duration> {
+        // ASIO registrations and process sessions are independent of MMDevice.
+        Some(Duration::from_secs(5))
+    }
+
     fn catalog(&self) -> Result<DeviceCatalog, BackendError> {
-        let native = moiren_windows_audio::catalog_snapshot()
+        let native = self
+            .listing
+            .snapshot()
             .map_err(|e| BackendError::new("catalog", e))?;
         let mut result = DeviceCatalog::default();
         update_asio_catalog(&mut result, moiren_windows_audio::asio::list_drivers());

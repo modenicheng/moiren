@@ -397,7 +397,6 @@ impl ServiceDriver for CoreDriver {
                 let _ = c.core.start(s);
             }
             AppRequest::SetGainPan { gain, pan } => c.control.pending_gain_pan = Some((gain, pan)),
-            AppRequest::RefreshCatalog => {}
             // The core driver owns no workers; only the managed driver runs
             // sandboxed scans.
             AppRequest::ScanPlugins { .. } => {

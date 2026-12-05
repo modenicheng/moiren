@@ -60,12 +60,10 @@ pub(super) fn source_section(
         // working (a runtime-key lookup would need a dynamic exception).
         let empty_copy = match class {
             super::node_catalog::SourceClass::Physical => {
-                t!("No physical input is available. Connect or enable a device, then refresh.")
-                    .to_string()
+                t!("No physical input is available. Connect or enable a device.").to_string()
             }
             super::node_catalog::SourceClass::Virtual => {
-                t!("No virtual device exists yet. Create one on the Devices page, then refresh.")
-                    .to_string()
+                t!("No virtual device exists yet. Create one on the Devices page.").to_string()
             }
             super::node_catalog::SourceClass::Application => {
                 t!("No application is producing audio right now.").to_string()
@@ -320,13 +318,6 @@ fn binding_choice_button(
                         shell
                             .state
                             .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
-                    }
-                    // The refresh keeps the section mounted: the list
-                    // re-renders from the refreshed catalog.
-                    binding_choices::BindingAction::Refresh => {
-                        shell
-                            .state
-                            .update(cx, |state, _| state.dispatch(AppRequest::RefreshCatalog));
                     }
                     binding_choices::BindingAction::ScanPlugins { force } => {
                         shell.state.update(cx, |state, _| {
