@@ -52,6 +52,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         .flex_col()
         .gap(px(theme::SPACE_3))
         .child(heading(name))
+        .children(settings::open_failure_panel(snapshot, Some((id, input))))
         .child(label(if input {
             t!("Input configuration")
         } else {
@@ -73,7 +74,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         )
         .child(hairline())
         .child(detail_mono(
-            &t!("Saved request"),
+            &t!("Requested settings"),
             settings::stream_summary(snapshot.audio_settings.backend, saved),
         ));
     let this = cx.entity();

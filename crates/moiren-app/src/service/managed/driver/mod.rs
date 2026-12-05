@@ -30,8 +30,8 @@ impl ServiceDriver for ManagedDriver {
                                     != c.exports.allow_default(intent.endpoint_id)
                         })
                     }) {
-                        self.apply_audio_settings
-                            .get_or_insert_with(|| c.audio_settings.clone());
+                        self.apply_configuration
+                            .get_or_insert_with(|| (c.audio_settings.clone(), c.latency_profile));
                         if let Ok(summary) = c.graph.managed_session_spec(c.core.desired()) {
                             let _ = c.core.restart_managed_graph(summary);
                         }
@@ -52,10 +52,15 @@ impl ServiceDriver for ManagedDriver {
                     self.edits.clear();
                     c.graph.clear_pending();
                     self.apply = false;
-                    self.apply_audio_settings = None;
+                    self.apply_configuration = None;
                 }
                 Err(error) => c.graph.record_error(error),
             },
+            AppRequest::SetAudioConfiguration { settings, profile } => {
+                if c.set_audio_settings(settings) {
+                    c.latency_profile = profile;
+                }
+            }
             AppRequest::SetLatencyProfile(profile) => c.latency_profile = profile,
             AppRequest::SetAudioSettings(settings) => {
                 c.set_audio_settings(settings);
@@ -80,14 +85,14 @@ impl ServiceDriver for ManagedDriver {
                     c.graph.record_error(error);
                 } else if c.core.managed_desired(spec).is_ok() {
                     c.audio_settings = settings;
-                    self.apply_audio_settings = Some(c.audio_settings.clone());
+                    self.apply_configuration = Some((c.audio_settings.clone(), c.latency_profile));
                     self.apply = true;
                 }
             }
             AppRequest::ApplyGraph => {
                 self.cancel_startup_automation();
                 self.auto_apply_deadline = None;
-                self.apply_audio_settings = Some(c.audio_settings.clone());
+                self.apply_configuration = Some((c.audio_settings.clone(), c.latency_profile));
                 self.apply = true;
             }
             AppRequest::ReplaceGraph { graph, nodes } => {
@@ -176,8 +181,8 @@ impl ServiceDriver for ManagedDriver {
             && deadline <= Instant::now()
         {
             self.auto_apply_deadline = None;
-            self.apply_audio_settings
-                .get_or_insert_with(|| c.audio_settings.clone());
+            self.apply_configuration
+                .get_or_insert_with(|| (c.audio_settings.clone(), c.latency_profile));
             self.apply = true;
         }
         if self.apply {
@@ -208,7 +213,7 @@ impl ServiceDriver for ManagedDriver {
     fn begin_exit(&mut self, c: &mut ServiceContext, _: &mut JobPool) {
         self.exiting = true;
         self.apply = false;
-        self.apply_audio_settings = None;
+        self.apply_configuration = None;
         self.auto_apply_deadline = None;
         self.retire(c);
     }

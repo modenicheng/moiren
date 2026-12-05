@@ -33,6 +33,7 @@ pub struct State {
     pub sources: AtomicUsize,
     pub last_sample: AtomicU64,
     pub unavailable: AtomicBool,
+    pub unsupported: AtomicBool,
     pub block_update: AtomicBool,
     pub ignore_update_cancel: AtomicBool,
     pub panic_prepare: AtomicBool,
@@ -64,6 +65,11 @@ impl<S: ProcessingSample> EngineBackend<S> for FakeBackend {
         if self.0.unavailable.load(Ordering::SeqCst) {
             return Err(BackendError::ResourceUnavailable(
                 "selected endpoint".into(),
+            ));
+        }
+        if self.0.unsupported.load(Ordering::SeqCst) {
+            return Err(BackendError::Unsupported(
+                "injected stream format rejection".into(),
             ));
         }
         if request.mode == PrepareMode::Update {

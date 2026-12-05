@@ -28,6 +28,7 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
             .clone()
             .filter(|_| c.fresh(c.core.generation())),
         graph: Arc::new(graph),
+        stream_open_failures: c.stream_open_failures.clone(),
         consumed_request_id: RequestId::default(),
         generation: c.core.generation(),
         phase: c.core.phase(),
@@ -125,7 +126,11 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         && last.audio_settings == c.audio_settings
         && last.catalog_error == c.catalog_error
         && last.control == c.control
+        && last.stream_open_failures == c.stream_open_failures
         && last.starting_progress == c.starting_progress
+        && last.waiting
+            == (c.active_execution
+                == Some(moiren_engine::host::ExecutionState::WaitingForResources))
         && last.signal_topics == c.signals.topics
         && last.tone_session == c.tone_session
 }

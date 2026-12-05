@@ -144,7 +144,7 @@ pub struct ManagedDriver {
     automatic_resume: bool,
     exiting: bool,
     apply: bool,
-    apply_audio_settings: Option<AudioSettings>,
+    apply_configuration: Option<(AudioSettings, AudioLatencyProfile)>,
     /// Last submitted effective strip values (dim-folded gain, solo-audible
     /// mute) per node; diffs against the candidate drive live submissions.
     strip_live: BTreeMap<NodeId, (f64, bool)>,
@@ -214,7 +214,7 @@ impl ManagedDriver {
             automatic_resume: false,
             exiting: false,
             apply: false,
-            apply_audio_settings: None,
+            apply_configuration: None,
             spectra: None,
             #[cfg(windows)]
             professional_observations: None,

@@ -134,25 +134,14 @@ impl StudioShell {
                 return;
             }
             let _ = this.update(cx, |shell, cx| {
-                if shell.preferences.save_revision == revision {
-                    if report
-                        && let Err(error) = &result
-                        && let Some((saved_revision, editor)) = shell.settings.editor.save_revision
-                        && saved_revision == revision
-                    {
-                        let draft = shell.settings.editor.draft_mut(editor);
-                        draft.feedback = Some(DraftFeedback::PreferencesSaveFailed {
-                            cause: error.clone(),
-                        });
-                    }
-                    if report {
-                        shell.project_io.message = Some(match result {
-                            Ok(()) => project::ProjectMessage::PreferencesSaved,
-                            Err(cause) => project::ProjectMessage::PreferencesSaveFailed { cause },
-                        });
-                        cx.notify();
-                    }
+                shell.finish_settings_write(revision, &result);
+                if report && shell.preferences.save_revision == revision {
+                    shell.project_io.message = Some(match result {
+                        Ok(()) => project::ProjectMessage::PreferencesSaved,
+                        Err(cause) => project::ProjectMessage::PreferencesSaveFailed { cause },
+                    });
                 }
+                cx.notify();
             });
         })
         .detach();

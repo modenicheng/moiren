@@ -101,7 +101,8 @@ impl AppHandle {
                     .map_err(|_| DispatchError::InvalidConfig)?
             }
             AppRequest::Start(spec) => spec.validate()?,
-            AppRequest::SetAudioSettings(settings) => settings
+            AppRequest::SetAudioSettings(settings)
+            | AppRequest::SetAudioConfiguration { settings, .. } => settings
                 .validate()
                 .map_err(|_| DispatchError::InvalidConfig)?,
             AppRequest::SetGainPan { gain, pan } if !model::valid_gain_pan(*gain, *pan) => {

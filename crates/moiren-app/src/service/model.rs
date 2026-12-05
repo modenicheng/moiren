@@ -78,6 +78,10 @@ pub enum AppRequest {
     SetExportAuthorizations(Vec<super::ExportAuthorization>),
     SetLatencyProfile(super::AudioLatencyProfile),
     SetAudioSettings(super::AudioSettings),
+    SetAudioConfiguration {
+        settings: super::AudioSettings,
+        profile: super::AudioLatencyProfile,
+    },
     EditGraph(super::GraphEdit),
     /// Restore the candidate content recorded before the last user edit.
     UndoGraph,
@@ -197,6 +201,7 @@ pub struct AppSnapshot {
     pub active_latency_profile: Option<super::AudioLatencyProfile>,
     pub audio_settings: super::AudioSettings,
     pub active_audio_settings: Option<super::AudioSettings>,
+    pub stream_open_failures: Arc<[moiren_engine::host::StreamOpenFailure]>,
     pub graph: Arc<super::GraphSnapshot>,
     /// Consumption is published with the phase produced by those requests.
     pub consumed_request_id: RequestId,
@@ -266,6 +271,8 @@ impl PartialEq for AppSnapshot {
             && self.phase == other.phase
             && self.desired == other.desired
             && self.error == other.error
+            && self.waiting == other.waiting
+            && self.stream_open_failures == other.stream_open_failures
             && self.starting_progress == other.starting_progress
             && self.recordings == other.recordings
             && self.catalog_error == other.catalog_error

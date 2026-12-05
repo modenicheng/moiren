@@ -127,23 +127,6 @@ fn failed_submission_rebase_does_not_turn_unedited_defaults_into_owned_edits() {
 }
 
 #[test]
-fn restart_confirmation_expects_the_saved_profile_for_every_configuration() {
-    use crate::service::AudioLatencyProfile;
-    assert_eq!(
-        expected_active_profile(AudioLatencyProfile::Low),
-        Some(AudioLatencyProfile::Low)
-    );
-    assert_eq!(
-        expected_active_profile(AudioLatencyProfile::Balanced),
-        Some(AudioLatencyProfile::Balanced)
-    );
-    assert_eq!(
-        expected_active_profile(AudioLatencyProfile::Compatible),
-        Some(AudioLatencyProfile::Compatible)
-    );
-}
-
-#[test]
 fn draft_feedback_translates_at_paint_per_locale() {
     use crate::i18n::{ENGLISH, SIMPLIFIED_CHINESE};
     use crate::service::DispatchError;
@@ -159,13 +142,8 @@ fn draft_feedback_translates_at_paint_per_locale() {
         "已保存。音频设置将在下次启动时生效。"
     );
     assert_eq!(
-        feedback_text_in(
-            &DraftFeedback::Rejected {
-                what: Rejection::NoRestart
-            },
-            SIMPLIFIED_CHINESE
-        ),
-        "音频未重启。草稿已保留。"
+        feedback_text_in(&DraftFeedback::Rejected, SIMPLIFIED_CHINESE),
+        "音频设置被拒绝。"
     );
     // The changed-elsewhere label composes at paint; the device id stays data.
     let changed = DraftFeedback::DomainChanged {

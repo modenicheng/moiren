@@ -937,7 +937,7 @@ fn settings_controls_are_drafts_until_save_and_stopped_save_never_starts_audio(
         window.render_frame(cx);
         assert!(window.try_find("default-input-mode-0").is_none());
         assert!(window.try_find("default-input-format-0").is_none());
-        assert!(window.try_find("settings-restart").is_none());
+        assert!(window.try_find("settings-apply").is_some());
     });
     view.update(cx, |shell, cx| {
         assert!(shell.settings.editor.global.dirty());
@@ -1187,11 +1187,11 @@ fn device_inspection_and_overrides_are_independent_from_candidate_bindings(
             "input-b",
         )
         .buffer_frames = Some(512);
-        shell.save_audio_settings(Editor::Global, false, cx);
+        shell.save_audio_settings(Editor::Global, cx);
     });
     settle_settings(&view, cx);
     view.update(cx, |shell, cx| {
-        shell.save_audio_settings(Editor::Device, false, cx)
+        shell.save_audio_settings(Editor::Device, cx)
     });
     settle_settings(&view, cx);
     let saved = crate::project::load_preferences_at(&path).unwrap();
@@ -1239,12 +1239,23 @@ impl crate::service::ServiceDriver for SettingsConfirmationDriver {
             AppRequest::SetAudioSettings(settings) => {
                 context.set_audio_settings(settings);
             }
+            AppRequest::SetAudioConfiguration { settings, profile } => {
+                if context.set_audio_settings(settings) {
+                    context.latency_profile = profile;
+                }
+            }
             AppRequest::SetLatencyProfile(profile) => context.latency_profile = profile,
             AppRequest::ApplyGraph => {
                 if self.fail.load(std::sync::atomic::Ordering::Acquire) {
-                    context
-                        .graph
-                        .record_error("Device format rejected by test driver");
+                    let generation = context.core.generation();
+                    context.core.managed_execution(
+                        generation,
+                        false,
+                        Some("The audio backend does not support this configuration".into()),
+                    );
+                    context.graph.stopped();
+                    context.active_audio_settings = None;
+                    context.active_latency_profile = None;
                 } else {
                     let revision = context.graph.snapshot().candidate_revision;
                     context.graph.preparing(context.core.generation(), revision);
@@ -1283,7 +1294,9 @@ impl crate::service::ServiceDriver for SettingsConfirmationDriver {
         if self.awaiting && self.confirm.load(std::sync::atomic::Ordering::Acquire) {
             self.awaiting = false;
             let revision = context.graph.snapshot().candidate_revision;
-            context.graph.running(context.core.generation(), revision);
+            let generation = context.core.generation();
+            context.core.managed_execution(generation, true, None);
+            context.graph.running(generation, revision);
             context.active_audio_settings = Some(context.audio_settings.clone());
             context.active_latency_profile = Some(context.latency_profile);
         }
@@ -1305,9 +1318,7 @@ impl crate::service::ServiceDriver for SettingsConfirmationDriver {
 }
 
 #[gpui_kit::test]
-fn running_settings_save_and_restart_wait_for_confirmation_and_keep_failed_draft(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn settings_can_be_saved_again_after_audio_apply_fails(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, AudioLatencyProfile};
     use crate::ui::pages::settings::DraftFeedback;
     use std::sync::{
@@ -1370,28 +1381,29 @@ fn running_settings_save_and_restart_wait_for_confirmation_and_keep_failed_draft
     });
     cx.update(|window, cx| window.click("processing-rate-0", cx));
     scroll_settings_to_bottom(cx);
-    cx.update(|window, cx| window.click("settings-restart", cx));
+    cx.update(|window, cx| window.click("settings-save", cx));
+    settle_settings(&view, cx);
+    assert!(
+        matches!(log.lock().unwrap().last(), Some(AppRequest::SetAudioConfiguration { settings, profile: AudioLatencyProfile::Balanced }) if settings.processing.sample_rate == 44_100)
+    );
+    let stored_rate = || {
+        crate::project::load_preferences_at(&path)
+            .unwrap()
+            .audio
+            .processing
+            .sample_rate
+    };
+    assert_eq!(stored_rate(), 44_100);
+    cx.update(|window, cx| window.click("settings-apply", cx));
     wait_until(Duration::from_secs(3), || {
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
-        });
-        cx.update(|window, cx| window.render_frame(cx));
-        log.lock()
-            .unwrap()
-            .iter()
-            .any(|request| matches!(request, AppRequest::ApplyGraph))
+            let snapshot = &shell.state.read(cx).snapshot;
+            snapshot.graph.pending_revision.is_some()
+        })
     });
-    let requests = log.lock().unwrap().clone();
-    assert!(
-        matches!(&requests[requests.len()-3], AppRequest::SetAudioSettings(settings) if settings.processing.sample_rate == 44_100)
-    );
-    assert_eq!(
-        requests[requests.len() - 2],
-        AppRequest::SetLatencyProfile(AudioLatencyProfile::Balanced)
-    );
-    assert_eq!(requests[requests.len() - 1], AppRequest::ApplyGraph);
     view.update(cx, |shell, cx| {
-        assert!(shell.settings.editor.global.pending.is_some());
+        assert!(!shell.settings.editor.busy());
         assert_eq!(
             shell
                 .state
@@ -1404,62 +1416,61 @@ fn running_settings_save_and_restart_wait_for_confirmation_and_keep_failed_draft
                 .sample_rate,
             48_000
         );
-        assert_eq!(
-            shell.preferences.values.audio.processing.sample_rate,
-            96_000
-        );
     });
     confirm.store(true, Ordering::Release);
-    settle_settings(&view, cx);
-    assert_eq!(
-        crate::project::load_preferences_at(&path)
-            .unwrap()
-            .audio
-            .processing
-            .sample_rate,
-        44_100
-    );
+    wait_until(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            let snapshot = &shell.state.read(cx).snapshot;
+            snapshot.graph.pending_revision.is_none()
+                && snapshot.active_latency_profile == Some(AudioLatencyProfile::Balanced)
+        })
+    });
     fail.store(true, Ordering::Release);
     cx.update(|window, cx| window.click("processing-rate-3", cx));
     scroll_settings_to_bottom(cx);
-    cx.update(|window, cx| window.click("settings-restart", cx));
+    cx.update(|window, cx| window.click("settings-save", cx));
     settle_settings(&view, cx);
+    assert_eq!(stored_rate(), 96_000);
+    cx.update(|window, cx| window.click("settings-apply", cx));
+    wait_until(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell.state.read(cx).snapshot.phase == crate::service::SessionPhase::Failed
+        })
+    });
     view.update(cx, |shell, cx| {
-        assert!(shell.settings.editor.global.dirty());
-        assert_eq!(
-            shell.settings.editor.global.audio.processing.sample_rate,
-            96_000
-        );
+        assert!(!shell.settings.editor.global.dirty());
         assert!(matches!(
             shell.settings.editor.global.feedback,
-            Some(DraftFeedback::Diagnostic { ref cause })
-                if cause.contains("Device format rejected")
+            Some(DraftFeedback::Saved)
         ));
-        assert_eq!(
+        assert!(
             shell
                 .state
                 .read(cx)
                 .snapshot
                 .active_audio_settings
-                .as_ref()
-                .unwrap()
-                .processing
-                .sample_rate,
-            44_100
-        );
-        assert_eq!(
-            shell.preferences.values.audio.processing.sample_rate,
-            44_100
+                .is_none()
         );
     });
-    assert_eq!(
-        crate::project::load_preferences_at(&path)
-            .unwrap()
-            .audio
-            .processing
-            .sample_rate,
-        44_100
-    );
+    fail.store(false, Ordering::Release);
+    cx.update(|window, cx| window.click("processing-rate-0", cx));
+    scroll_settings_to_bottom(cx);
+    cx.update(|window, cx| window.click("settings-save", cx));
+    settle_settings(&view, cx);
+    assert_eq!(stored_rate(), 44_100);
+    cx.update(|window, cx| window.click("settings-apply", cx));
+    wait_until(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            let snapshot = &shell.state.read(cx).snapshot;
+            snapshot
+                .active_audio_settings
+                .as_ref()
+                .is_some_and(|settings| settings.processing.sample_rate == 44_100)
+        })
+    });
     finish_service(runtime);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

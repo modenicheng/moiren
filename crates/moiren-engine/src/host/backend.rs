@@ -13,6 +13,7 @@ use thiserror::Error;
 use super::{EngineProject, NodeConfig};
 use crate::{
     compiler::{CompiledBindings, NodeBindings},
+    node::DeviceOptions,
     runtime::Engine,
     sample::ProcessingSample,
 };
@@ -97,12 +98,50 @@ pub enum BackendError {
     ResourceAbsent(String),
     #[error("unsupported backend configuration: {0}")]
     Unsupported(String),
+    #[error("no supported exclusive sample format at {sample_rate} Hz")]
+    ExclusiveFormatUnsupported { sample_rate: u32 },
+    #[error(
+        "exclusive buffer of {requested_frames} frames is below the device minimum of {minimum_frames} frames at {sample_rate} Hz (next preset: {next_preset:?})"
+    )]
+    ExclusiveBufferBelowMinimum {
+        requested_frames: usize,
+        minimum_frames: u32,
+        sample_rate: u32,
+        next_preset: Option<u32>,
+    },
+    #[error("device streams could not be opened: {0:?}")]
+    StreamOpenFailures(Arc<[StreamOpenFailure]>),
     #[error("backend failed: {0}")]
     Failed(String),
     #[error("preparation cancelled")]
     Cancelled,
     #[error("backend worker panicked")]
     WorkerPanicked,
+}
+
+/// The physical stream request that reached the backend, before negotiation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamOpenFailure {
+    pub node: NodeId,
+    pub endpoint: String,
+    pub input: bool,
+    pub requested: DeviceOptions,
+    pub reason: BackendError,
+}
+
+impl BackendError {
+    pub(super) fn is_resource_wait(&self) -> bool {
+        match self {
+            Self::ResourceUnavailable(_) | Self::ResourceAbsent(_) => true,
+            Self::StreamOpenFailures(failures) => {
+                !failures.is_empty()
+                    && failures
+                        .iter()
+                        .all(|failure| failure.reason.is_resource_wait())
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

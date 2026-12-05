@@ -2397,6 +2397,34 @@ fn profile_selection_waits_until_apply_and_replaces_the_host() {
 }
 
 #[test]
+fn unsupported_start_settles_and_a_corrected_configuration_can_be_applied() {
+    let mut r = Rig::new();
+    r.state.unsupported.store(true, Ordering::SeqCst);
+    r.request(AppRequest::Start(SessionSpec {
+        source: InputSelection::Tone {
+            frequency_hz: 440.0,
+        },
+        output_endpoint_id: "output".into(),
+        gain: 0.0,
+        pan: 0.0,
+        max_block_frames: 256,
+    }));
+    r.wait(|r| r.c.graph.snapshot().last_error.is_some());
+    assert_eq!(r.c.core.phase(), SessionPhase::Failed);
+    assert_eq!(r.c.active_audio_settings, None);
+
+    r.state.unsupported.store(false, Ordering::SeqCst);
+    let mut settings = AudioSettings::default();
+    settings.processing.block_frames = 512;
+    r.request(AppRequest::SetAudioSettings(settings.clone()));
+    assert_eq!(r.c.core.phase(), SessionPhase::Failed);
+    r.request(AppRequest::ApplyGraph);
+    r.wait(|r| r.c.core.phase() == SessionPhase::Running);
+    assert_eq!(r.c.active_audio_settings, Some(settings));
+    assert_eq!(r.c.core.error(), None);
+}
+
+#[test]
 fn unavailable_resources_report_diagnostics_and_exit_drains_the_host() {
     let mut r = Rig::new();
     r.state.unavailable.store(true, Ordering::SeqCst);

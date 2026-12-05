@@ -32,7 +32,7 @@ use moiren_engine::{
     compiler::NodeBindings,
     host::{
         BackendError, CancellationToken, EngineBackend, NodeConfig, PrepareMode, PrepareRequest,
-        PreparedBackend,
+        PreparedBackend, StreamOpenFailure,
     },
     node::{DeviceMode, DeviceOptions, EndpointSelector, InputSource, OutputTarget},
     sample::ProcessingSample,
@@ -173,6 +173,20 @@ struct Group {
     output: Option<Direction>,
 }
 impl Group {
+    fn open_failures(&self, reason: BackendError) -> impl Iterator<Item = StreamOpenFailure> + '_ {
+        self.input
+            .iter()
+            .map(|direction| (direction, true))
+            .chain(self.output.iter().map(|direction| (direction, false)))
+            .map(move |(direction, input)| StreamOpenFailure {
+                node: direction.node,
+                endpoint: direction.endpoint.clone(),
+                input,
+                requested: direction.device,
+                reason: reason.clone(),
+            })
+    }
+
     fn master(&self) -> bool {
         self.output
             .as_ref()
@@ -761,6 +775,7 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             info: NativeStreamInfo,
         }
         let mut settled: Vec<OpenedGroup> = Vec::with_capacity(pending.len());
+        let mut failures = Vec::new();
         let groups_total = pending.len();
         if groups_total > 0 {
             self.observations
@@ -852,13 +867,17 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                     );
                 }
                 Some(Err(error)) => {
-                    // A hard open failure fails the whole preparation exactly
-                    // as before: settled workers unwind through the dropped
-                    // transport, unsettled ones are abandoned.
-                    for open in pending.drain(..) {
-                        open.opening.abandon();
-                    }
-                    return Err(error);
+                    // Other groups are already opening. Collect their failures
+                    // within the same deadline so one bad stream cannot hide another.
+                    let open = pending.remove(0);
+                    open.opening.abandon();
+                    failures.extend(open.group.open_failures(error));
+                    self.observations.publish_progress(
+                        request.owner_generation,
+                        groups_total,
+                        settled.len(),
+                        pending.first().map(|next| next.group.id.clone()),
+                    );
                 }
                 None => {
                     // Fair rotation: poll the next unsettled group.
@@ -867,6 +886,15 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             }
         }
         self.observations.clear_progress(request.owner_generation);
+        if !failures.is_empty() {
+            failures.sort_by(|left, right| {
+                right
+                    .input
+                    .cmp(&left.input)
+                    .then_with(|| left.endpoint.cmp(&right.endpoint))
+            });
+            return Err(BackendError::StreamOpenFailures(failures.into()));
+        }
         let clock = select_clock(
             &request,
             &absent

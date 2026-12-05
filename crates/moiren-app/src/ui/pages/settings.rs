@@ -17,6 +17,7 @@ mod menu;
 mod model;
 #[cfg(test)]
 mod model_tests;
+mod open_failures;
 mod persistence;
 mod transaction;
 use fields::{choices, pref_choices, rate_title, row_with_note, rows, select_trigger};
@@ -25,10 +26,12 @@ use fields::{choices, pref_choices, rate_title, row_with_note, rows, select_trig
 pub(crate) use fields::{footer, row, stream_editor};
 use menu::ValueField;
 pub(crate) use menu::{ValueMenu, menu_overlay};
+#[cfg(all(test, feature = "gpui-test"))]
+pub(crate) use model::DraftFeedback;
 pub(crate) use model::{
-    Direction, Draft, DraftFeedback, Editor, Section, SettingsEditor, StreamTarget,
-    device_stream_mut,
+    Direction, Draft, Editor, Section, SettingsEditor, StreamTarget, device_stream_mut,
 };
+pub(crate) use open_failures::open_failure_panel;
 
 /// The settings workspace: rebuilt only when the published snapshot
 /// (diagnostics), the active section, the audio draft, or one of the
@@ -49,6 +52,7 @@ pub(crate) struct SettingsKey {
     density: Density,
     restore_last_project: bool,
     pending_request: bool,
+    saving_audio: bool,
     project_message: Option<project::ProjectMessage>,
 }
 
@@ -69,6 +73,7 @@ impl CachedPanel for SettingsPanel {
             density: shell.chrome.density,
             restore_last_project: shell.preferences.values.restore_last_project,
             pending_request: state.pending_request,
+            saving_audio: settings.busy(),
             project_message: shell.project_io.message.clone(),
             scroll: shell.settings.scroll.offset().y,
         }
@@ -362,6 +367,7 @@ fn audio(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .flex_col()
         .gap(px(theme::SPACE_4))
         .child(heading(t!("Audio")))
+        .children(open_failures::audio_apply_feedback(&shell.state.read(cx).snapshot))
         .child(group(
             t!("Processing"),
             rows([
@@ -795,7 +801,7 @@ pub(crate) fn stream_summary(backend: AudioBackend, stream: StreamSettings) -> S
         encoding,
         stream
             .buffer_frames
-            .map(|frames| format!("{frames} frames"))
+            .map(|frames| t!("%{frames} frames", frames = frames).into_owned())
             .unwrap_or_else(|| t!("Driver default").into())
     )
 }

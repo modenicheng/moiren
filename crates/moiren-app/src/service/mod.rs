@@ -136,6 +136,7 @@ pub struct ServiceContext {
     pub active_latency_profile: Option<AudioLatencyProfile>,
     pub audio_settings: AudioSettings,
     pub active_audio_settings: Option<AudioSettings>,
+    pub stream_open_failures: Arc<[moiren_engine::host::StreamOpenFailure]>,
     pub graph: ServiceGraph,
     pub core: ServiceCore,
     /// Runtime recording state per node; see [`recording`] for why it stays
@@ -189,6 +190,7 @@ impl Default for ServiceContext {
             active_latency_profile: None,
             audio_settings: AudioSettings::default(),
             active_audio_settings: None,
+            stream_open_failures: Arc::default(),
             graph: ServiceGraph::default(),
             core: ServiceCore::default(),
             recordings: RecordingService::default(),
@@ -401,6 +403,11 @@ impl ServiceDriver for CoreDriver {
             AppRequest::ScanPlugins { .. } => {
                 c.graph
                     .record_error("Plugin scanning requires the managed audio service");
+            }
+            AppRequest::SetAudioConfiguration { settings, profile } => {
+                if c.set_audio_settings(settings) {
+                    c.latency_profile = profile;
+                }
             }
             AppRequest::SetLatencyProfile(profile) => c.latency_profile = profile,
             AppRequest::SetAudioSettings(settings) => {

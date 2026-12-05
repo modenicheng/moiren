@@ -42,7 +42,7 @@ fn segmented_group(
 }
 
 /// Draft-backed segmented group for the audio transaction: clicks land in the
-/// draft and stay there until Save/Restart Audio.
+/// draft and stay there until Save.
 pub(crate) fn choices<T: Copy + PartialEq + 'static>(
     shell: &StudioShell,
     editor: Editor,
@@ -369,18 +369,16 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
     let draft = shell.settings.editor.draft(editor);
     let state = shell.state.read(cx);
     let running = state.snapshot.phase == SessionPhase::Running;
-    let needs_restart = state.snapshot.active_audio_settings.as_ref() != Some(&draft.audio)
-        || state.snapshot.active_latency_profile
-            != super::model::expected_active_profile(draft.profile);
-    let busy = shell.settings.editor.busy()
-        || state.pending_request
+    let saving = shell.settings.editor.busy();
+    let exiting = matches!(
+        state.snapshot.phase,
+        SessionPhase::Exiting | SessionPhase::Exited
+    );
+    let applying = state.pending_request
         || state.snapshot.graph.pending_revision.is_some()
         || matches!(
             state.snapshot.phase,
-            SessionPhase::Starting
-                | SessionPhase::Stopping
-                | SessionPhase::Exiting
-                | SessionPhase::Exited
+            SessionPhase::Starting | SessionPhase::Stopping
         );
     let prefix = if editor == Editor::Global {
         "settings"
@@ -388,7 +386,7 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
         "device-settings"
     };
     let this = cx.entity();
-    let restart_this = this.clone();
+    let apply_this = this.clone();
     div()
         .w_full()
         .flex()
@@ -412,11 +410,11 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                             t!("Unsaved changes").into_owned()
                         } else if running {
                             t!(
-                                "Saved requests and active audio are shown separately in Diagnostics."
+                                "Requested settings and active audio are shown separately in Diagnostics."
                             )
                             .into_owned()
                         } else {
-                            t!("Audio is stopped. Save keeps it stopped.").into_owned()
+                            t!("Save stores your settings. Apply Audio tries them on the current graph.").into_owned()
                         }
                     }
                 })
@@ -433,7 +431,7 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                         SharedString::from(format!("{prefix}-discard")),
                         t!("Discard changes"),
                     )
-                    .disabled(busy || !draft.dirty())
+                    .disabled(saving || exiting || !draft.dirty())
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
                             *shell.settings.editor.draft_mut(editor) =
@@ -444,35 +442,37 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                 )
                 .child(
                     button(SharedString::from(format!("{prefix}-save")), t!("Save"))
-                        .variant(if running {
-                            ButtonVariant::Secondary
-                        } else {
+                        .variant(if draft.dirty() {
                             ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
                         })
-                        .disabled(busy || !draft.dirty())
+                        .disabled(saving || exiting || !draft.dirty())
                         .on_click({
                             let this = cx.entity();
                             move |_, _, cx| {
                                 this.update(cx, |shell, cx| {
-                                    shell.save_audio_settings(editor, false, cx)
+                                    shell.save_audio_settings(editor, cx)
                                 })
                             }
                         }),
                 )
-                .when(running, |view| {
-                    view.child(
-                        button(
-                            SharedString::from(format!("{prefix}-restart")),
-                            t!("Restart Audio"),
-                        )
-                        .variant(ButtonVariant::Primary)
-                        .disabled(busy || !needs_restart)
-                        .on_click(move |_, _, cx| {
-                            restart_this.update(cx, |shell, cx| {
-                                shell.save_audio_settings(editor, true, cx)
-                            })
-                        }),
+                .child(
+                    button(
+                        SharedString::from(format!("{prefix}-apply")),
+                        t!("Apply Audio"),
                     )
-                }),
+                    .variant(if draft.dirty() {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Primary
+                    })
+                    .disabled(saving || exiting || applying || draft.dirty())
+                    .on_click(move |_, _, cx| {
+                        apply_this.update(cx, |shell, cx| {
+                            shell.state.update(cx, |state, _| state.dispatch(AppRequest::ApplyGraph));
+                        })
+                    }),
+                ),
         )
 }

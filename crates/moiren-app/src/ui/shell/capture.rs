@@ -3,6 +3,67 @@ use super::*;
 use crate::service::test_backend as meter_backend;
 mod mixer_states;
 
+#[cfg(windows)]
+fn audio_recovery_fixture(snapshot: &crate::service::AppSnapshot) -> crate::service::AppSnapshot {
+    use moiren_core::graph::NodeKind;
+    use moiren_engine::{
+        host::{BackendError, StreamOpenFailure},
+        node::{DeviceMode, DeviceOptions},
+    };
+    let mut snapshot = snapshot.clone();
+    let failures = [true, false].map(|input| {
+        let kind = if input {
+            NodeKind::Source
+        } else {
+            NodeKind::Sink
+        };
+        let node = snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap()
+            .id();
+        let endpoint = if input {
+            &snapshot.catalog.inputs
+        } else {
+            &snapshot.catalog.outputs
+        };
+        let period = if input { 64 } else { 128 };
+        StreamOpenFailure {
+            node,
+            endpoint: endpoint
+                .first()
+                .expect("capture catalog")
+                .endpoint_id
+                .clone(),
+            input,
+            requested: DeviceOptions {
+                mode: DeviceMode::Exclusive,
+                hardware_sample_rate: Some(96_000),
+                period_frames: Some(period),
+                ..Default::default()
+            },
+            reason: if input {
+                BackendError::ExclusiveFormatUnsupported {
+                    sample_rate: 96_000,
+                }
+            } else {
+                BackendError::ExclusiveBufferBelowMinimum {
+                    requested_frames: period,
+                    minimum_frames: 288,
+                    sample_rate: 96_000,
+                    next_preset: Some(512),
+                }
+            },
+        }
+    });
+    snapshot.phase = crate::service::SessionPhase::Failed;
+    snapshot.stream_open_failures = failures.into();
+    snapshot
+}
+
 fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
     use crate::service::{GraphEdit, InputSelection, ManagedDriver, ServiceGraph, SessionSpec};
     use moiren_core::graph::NodeKind;
@@ -518,6 +579,8 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
     std::fs::create_dir_all(&directory)?;
     let meter_capture = std::env::var_os("MOIREN_CAPTURE_METERS").is_some();
     let live_cards = std::env::var_os("MOIREN_CAPTURE_GRAPH_LIVE").is_some();
+    let recovery_capture =
+        cfg!(windows) && std::env::var_os("MOIREN_CAPTURE_AUDIO_RECOVERY").is_some();
     #[cfg(feature = "ui-profiler")]
     if meter_capture {
         profiler::set_trace_enabled(true);
@@ -541,7 +604,20 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
     };
     let handle = service.handle();
     let initial = crate::ui::state::initial_snapshot(&handle)?;
-    let preferences = crate::project::load_preferences().unwrap_or_default();
+    let preferences = if recovery_capture {
+        let mut preferences = crate::project::AppPreferences::default();
+        for (stream, period) in [
+            (&mut preferences.audio.input, 64),
+            (&mut preferences.audio.output, 128),
+        ] {
+            stream.mode = moiren_engine::node::DeviceMode::Exclusive;
+            stream.sample_rate = Some(96_000);
+            stream.buffer_frames = Some(period);
+        }
+        preferences
+    } else {
+        crate::project::load_preferences().unwrap_or_default()
+    };
     let mut owned = OwnedService(Some(service));
     let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let capture_failure = failed.clone();
@@ -950,6 +1026,22 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         });
                         settle(window, &shell, None, &capture_failure, cx).await;
                         capture(cx, directory.join(format!("{name}-{suffix}.png")));
+                    }
+                    #[cfg(windows)]
+                    if recovery_capture {
+                        let previous = shell.update(cx, |s, cx| {
+                            s.settings.editor.section = settings::Section::Audio;
+                            let previous = s.state.read(cx).snapshot.clone();
+                            let failed = audio_recovery_fixture(&previous);
+                            s.state.update(cx, |state, _| state.snapshot = std::sync::Arc::new(failed));
+                            cx.notify();
+                            previous
+                        });
+                        capture(cx, directory.join(format!("{name}-audio-recovery.png")));
+                        shell.update(cx, |s, cx| {
+                            s.state.update(cx, |state, _| state.snapshot = previous);
+                            cx.notify();
+                        });
                     }
                 }
                 // `MOIREN_CAPTURE_STATUS` opens each status bar panel for a
