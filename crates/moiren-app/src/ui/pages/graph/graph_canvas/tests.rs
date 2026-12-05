@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use super::{Camera, CanvasFrame, CanvasWire, CanvasWorld, HitTarget, NodeLayout, WireCurve, node};
+use super::{
+    Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget, HitTarget, NodeLayout,
+    WireCurve, node,
+};
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};
 
@@ -843,7 +846,7 @@ fn connection_candidate_resolves_body_drops_to_the_nearest_input() {
         .connection_candidate(center, chain.source_out)
         .unwrap();
     assert!(candidate.from_body);
-    assert_eq!(candidate.port.id, chain.gain_in.id);
+    assert_eq!(candidate.target, ConnectionTarget::Port(chain.gain_in));
     // A release over the source card (no inputs) resolves nothing.
     let source_card = frame.nodes[0].card;
     let source_center = (

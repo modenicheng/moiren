@@ -524,12 +524,9 @@ _version: 2
 "Output %{index}":
   en: "Output %{index}"
   zh-CN: "输出 %{index}"
-"Add bus input":
-  en: Add bus input
-  zh-CN: 添加总线输入
-"Remove last input":
-  en: Remove last input
-  zh-CN: 移除最后一个输入
+"Drop a cable here to add an input":
+  en: Drop a cable here to add an input
+  zh-CN: 拖入连线以添加输入
 "Delete node":
   en: Delete node
   zh-CN: 删除节点
@@ -1271,6 +1268,9 @@ _version: 2
 "Check to connect to the next free input":
   en: Check to connect to the next free input
   zh-CN: 勾选即连接到下一个空闲输入口
+"Check to connect to a new input":
+  en: Check to connect to a new input
+  zh-CN: 勾选即连接到新的输入口
 "Send enabled — click to mute; the gain is preserved":
   en: Send enabled — click to mute; the gain is preserved
   zh-CN: 发送已启用 — 点击箭头静音（保留电平）

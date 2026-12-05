@@ -623,66 +623,57 @@ pub(super) fn port_up(
     let this = this.clone();
     Rc::new(move |candidate, _, cx| {
         this.update(cx, |shell, cx| {
-            use crate::ui::pages::graph::graph_canvas::{CandidateStatus, PortDirection};
+            use crate::service::GraphEdit;
+            use crate::ui::pages::graph::graph_canvas::{
+                CandidateStatus, ConnectionTarget, PortDirection,
+            };
             let Some(drag) = shell.graph_gestures.connection_drag.take() else {
                 return;
             };
-            if let Some(picked) = drag.detached {
-                match candidate {
-                    // Back on a connectable input: its own port restores the
-                    // edge untouched, any other reroutes it in one atomic
-                    // edit.
-                    Some(candidate)
-                        if matches!(
-                            candidate.status,
-                            CandidateStatus::Valid | CandidateStatus::Displacing
-                        ) =>
-                    {
-                        if candidate.port.id != picked.destination {
-                            shell.state.update(cx, |state, _| {
-                                state.dispatch(AppRequest::EditGraph(
-                                    crate::service::GraphEdit::Reconnect {
-                                        edge: picked.edge,
-                                        destination: candidate.port.id,
-                                    },
-                                ))
-                            });
+            let edit = match (drag.detached, candidate) {
+                (Some(picked), None) => Some(GraphEdit::Disconnect(picked.edge)),
+                (picked, Some(candidate))
+                    if matches!(
+                        candidate.status,
+                        CandidateStatus::Valid | CandidateStatus::Displacing
+                    ) =>
+                {
+                    match (picked, candidate.target) {
+                        (Some(picked), ConnectionTarget::Port(port)) => {
+                            (port.id != picked.destination).then_some(GraphEdit::Reconnect {
+                                edge: picked.edge,
+                                destination: port.id,
+                            })
+                        }
+                        (Some(picked), ConnectionTarget::NewBusInput) => {
+                            Some(GraphEdit::ReconnectBusInput {
+                                edge: picked.edge,
+                                bus: candidate.node,
+                            })
+                        }
+                        (None, ConnectionTarget::NewBusInput) => Some(GraphEdit::ConnectBusInput {
+                            source: drag.port.id,
+                            bus: candidate.node,
+                        }),
+                        (None, ConnectionTarget::Port(port)) => {
+                            let (source, destination) = match drag.port.direction {
+                                PortDirection::Output => (drag.port.id, port.id),
+                                PortDirection::Input => (port.id, drag.port.id),
+                            };
+                            Some(GraphEdit::ConnectReplacing {
+                                source,
+                                destination,
+                            })
                         }
                     }
-                    // A picked head released in the void — or on an
-                    // incompatible target — disconnects the edge: that is
-                    // the drag-to-disconnect gesture. Escape restores
-                    // instead.
-                    _ => shell.state.update(cx, |state, _| {
-                        state.dispatch(AppRequest::EditGraph(
-                            crate::service::GraphEdit::Disconnect(picked.edge),
-                        ))
-                    }),
                 }
-                cx.notify();
-                return;
-            }
-            if let Some(candidate) = candidate
-                && matches!(
-                    candidate.status,
-                    CandidateStatus::Valid | CandidateStatus::Displacing
-                )
-            {
-                let (source, destination) = match drag.port.direction {
-                    PortDirection::Output => (drag.port.id, candidate.port.id),
-                    PortDirection::Input => (candidate.port.id, drag.port.id),
-                };
-                // Both port drops and node-body drops go through the
-                // displacing connect so an occupied input reroutes instead
-                // of faulting (design 18 A1/A2).
-                shell.state.update(cx, |state, _| {
-                    state.dispatch(AppRequest::EditGraph(
-                        crate::service::GraphEdit::ConnectReplacing {
-                            source,
-                            destination,
-                        },
-                    ))
-                });
+                // An invalid target cancels rather than silently removing an input.
+                _ => None,
+            };
+            if let Some(edit) = edit {
+                shell
+                    .state
+                    .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
             }
             cx.notify();
         })
@@ -793,21 +784,7 @@ pub(super) fn chip(
             shell.selection.nodes.insert(node_id);
             shell.selection.node = Some(node_id);
             shell.selection.route = None;
-            let is_bus = shell
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .graph
-                .get_node(node_id)
-                .is_ok_and(|node| node.kind() == moiren_core::graph::NodeKind::Bus);
-            if is_bus {
-                shell.state.update(cx, |state, _| {
-                    state.dispatch(AppRequest::EditGraph(
-                        crate::service::GraphEdit::AddBusInput(node_id),
-                    ));
-                });
-            } else if nodes
+            if nodes
                 .nodes
                 .iter()
                 .any(|card| card.id == id && card.opens_details)

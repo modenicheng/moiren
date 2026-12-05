@@ -39,12 +39,18 @@ pub struct CanvasPort {
 /// validation stays authoritative.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConnectionCandidate {
-    pub port: PortTarget,
+    pub target: ConnectionTarget,
     /// The drop resolved through the node body rather than the port dot.
     pub from_body: bool,
     /// Node the candidate port belongs to, for the body halo.
     pub node: moiren_core::graph::NodeId,
     pub status: CandidateStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionTarget {
+    Port(PortTarget),
+    NewBusInput,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +69,7 @@ pub enum CandidateStatus {
 #[derive(Debug, Clone)]
 pub struct CanvasNode {
     pub node_id: Option<moiren_core::graph::NodeId>,
+    pub is_bus: bool,
     pub id: String,
     pub name: String,
     pub detail: String,
@@ -208,6 +215,7 @@ impl CanvasNode {
 fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
     CanvasNode {
         node_id: None,
+        is_bus: false,
         id: id.into(),
         name: name.into(),
         detail: detail.into(),
@@ -441,6 +449,7 @@ impl CanvasWorld {
                 .with_tint(state.tint.and_then(theme::node_tint).unwrap_or(tint));
             card.input_count = logical.inputs().len();
             card.node_id = Some(id);
+            card.is_bus = logical.kind() == NodeKind::Bus;
             card.gain_reduction =
                 matches!(logical.kind(), NodeKind::Compressor | NodeKind::Limiter);
             card.faults = faulted.remove(&id).unwrap_or_default();
@@ -680,7 +689,6 @@ impl CanvasWorld {
             }
             let details = match logical.kind() {
                 NodeKind::ChannelMapper => Some((t!("Edit routing"), "route")),
-                NodeKind::Bus => Some((t!("Add bus input"), "plus")),
                 NodeKind::Rack => Some((t!("Edit rack"), "route")),
                 NodeKind::Plugin => Some((t!("Plugin settings"), "settings")),
                 NodeKind::Meter | NodeKind::SpectrumAnalyzer => Some((t!("Settings"), "settings")),
@@ -695,7 +703,7 @@ impl CanvasWorld {
                 card.opens_details = true;
                 if matches!(
                     logical.kind(),
-                    NodeKind::Bus | NodeKind::ChannelMapper | NodeKind::SpectrumAnalyzer
+                    NodeKind::ChannelMapper | NodeKind::SpectrumAnalyzer
                 ) || !card.rack_stages.is_empty()
                 {
                     card.body_height += theme::card::CHIP_BODY_H;
@@ -878,8 +886,27 @@ impl CanvasWorld {
             }
         };
         ConnectionCandidate {
-            port: target,
+            target: ConnectionTarget::Port(target),
             from_body,
+            node,
+            status,
+        }
+    }
+
+    fn resolve_bus_append(
+        &self,
+        drag: PortTarget,
+        node: moiren_core::graph::NodeId,
+        channels: usize,
+    ) -> ConnectionCandidate {
+        let status = match self.node_of_port(drag) {
+            Some(source) if self.would_cycle(source, node) => CandidateStatus::Cycles,
+            Some(_) if self.channels_of(drag) == Some(channels) => CandidateStatus::Valid,
+            _ => CandidateStatus::Incompatible,
+        };
+        ConnectionCandidate {
+            target: ConnectionTarget::NewBusInput,
+            from_body: true,
             node,
             status,
         }

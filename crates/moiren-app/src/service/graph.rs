@@ -231,6 +231,11 @@ pub enum GraphEdit {
         source: PortId,
         destination: PortId,
     },
+    /// Create a Bus input and connect it in the same candidate revision.
+    ConnectBusInput {
+        source: PortId,
+        bus: NodeId,
+    },
     /// Move an existing edge's destination, displacing whatever feeds the
     /// new one: the drag-a-wire-head-off-an-input gesture commits as one
     /// atomic edit, so a reroute is a single undo step and a failed
@@ -239,6 +244,11 @@ pub enum GraphEdit {
     Reconnect {
         edge: EdgeId,
         destination: PortId,
+    },
+    /// Move an edge to a new Bus input, releasing its former Bus input.
+    ReconnectBusInput {
+        edge: EdgeId,
+        bus: NodeId,
     },
     Disconnect(EdgeId),
     SetSend {

@@ -666,9 +666,13 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             if kind == NodeKind::Bus {
                                 shell.update(cx, |shell, cx| shell.state.update(cx, |state, _| {
                                     if let Some(node) = state.snapshot.graph.graph.nodes().iter().rev().find(|node| node.kind() == kind) {
-                                        let node = node.id();
-                                        for _ in 0..3 {
-                                            state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::AddBusInput(node)));
+                                        let bus = node.id();
+                                        let sources: Vec<_> = state.snapshot.graph.graph.nodes().iter()
+                                            .filter(|node| node.id() != bus)
+                                            .filter_map(|node| node.outputs().first().map(|port| port.id()))
+                                            .take(3).collect();
+                                        for source in sources {
+                                            state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::ConnectBusInput { source, bus }));
                                         }
                                     }
                                 }));
@@ -688,11 +692,24 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 adjusted: true,
                             };
                             let graph = &shell.state.read(cx).snapshot.graph.graph;
+                            let comparison_gain = if kind == NodeKind::Bus {
+                                graph.nodes().iter().find(|node| node.kind() == NodeKind::Gain)
+                                    .map(|node| node.id())
+                            } else {
+                                None
+                            };
                             let mut found = false;
                             for node in graph.nodes().iter().rev() {
                                 let focused = !found && node.kind() == kind;
                                 found |= focused;
-                                let position = if focused { (160. / zoom, 132. / zoom) } else { (-1000. / zoom, -1000. / zoom) };
+                                let position = if focused {
+                                    let x = if comparison_gain.is_some() { 540. } else { 160. };
+                                    (x / zoom, 132. / zoom)
+                                } else if Some(node.id()) == comparison_gain {
+                                    (160. / zoom, 132. / zoom)
+                                } else {
+                                    (-1000. / zoom, -1000. / zoom)
+                                };
                                 shell.graph_view.node_positions.insert(node.id(), position);
                             }
                             if !found {

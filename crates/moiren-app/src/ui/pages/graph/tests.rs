@@ -278,6 +278,120 @@ fn graph_port_drag_onto_occupied_input_displaces_the_old_edge(cx: &mut gpui_kit:
 }
 
 #[gpui_kit::test]
+fn graph_bus_body_adds_inputs_but_port_replaces_and_dragging_off_removes(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let bus = add_node(&view, cx, NodeKind::Bus);
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        let ids: Vec<_> = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .map(|node| node.id())
+            .collect();
+        for (id, position) in ids.into_iter().zip([
+            (30., 30.),
+            (420., 30.),
+            (810., 30.),
+            (30., 350.),
+            (575., 350.),
+        ]) {
+            shell.graph_view.node_positions.insert(id, position);
+        }
+        shell.graph_view.camera = Camera {
+            zoom: 0.73,
+            adjusted: true,
+            ..Default::default()
+        };
+        cx.notify();
+    });
+    settle_panels(cx);
+    let bus_index = |frame: &CanvasFrame| {
+        frame
+            .world
+            .nodes
+            .iter()
+            .position(|node| node.node_id == Some(bus))
+            .unwrap()
+    };
+    let drag = |cx: &mut VisualTestContext, from, to| {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        render(cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    };
+    let routed = |snapshot: &crate::service::GraphSnapshot, count| {
+        snapshot.graph.get_node(bus).unwrap().inputs().len() == count
+            && snapshot
+                .graph
+                .edges()
+                .iter()
+                .filter(|edge| edge.dst() == bus)
+                .count()
+                == count
+    };
+    assert!(
+        canvas_frame(&view, cx)
+            .world
+            .nodes
+            .iter()
+            .find(|node| node.node_id == Some(bus))
+            .unwrap()
+            .input_ports
+            .is_empty()
+    );
+    for index in 0..2 {
+        let frame = canvas_frame(&view, cx);
+        let card = frame.nodes[bus_index(&frame)].card;
+        let anchor = frame.nodes[index].outputs[0];
+        drag(
+            cx,
+            frame.bounds.origin + point(px(anchor.0), px(anchor.1)),
+            frame.bounds.origin
+                + point(
+                    px(card.origin.x + card.size.width / 2.),
+                    px(card.origin.y + card.size.height / 2.),
+                ),
+        );
+        wait_for_graph(&view, cx, |snapshot| routed(snapshot, index + 1));
+    }
+    let frame = canvas_frame(&view, cx);
+    let bus_index = bus_index(&frame);
+    let first = frame.world.nodes[bus_index].input_ports[0].id;
+    let second = frame.world.nodes[bus_index].input_ports[1].id;
+    let replacement = frame.world.nodes[2].output_ports[0].id;
+    let window = |anchor: (f32, f32)| frame.bounds.origin + point(px(anchor.0), px(anchor.1));
+    let target = window(frame.nodes[bus_index].inputs[0]);
+    drag(cx, window(frame.nodes[2].outputs[0]), target);
+    wait_for_graph(&view, cx, |snapshot| {
+        routed(snapshot, 2)
+            && snapshot
+                .graph
+                .edges()
+                .iter()
+                .any(|edge| edge.src_port() == replacement && edge.dst_port() == first)
+    });
+
+    let void = frame.bounds.origin + point(px(40.), frame.bounds.size.height - px(40.));
+    drag(cx, target, void);
+    wait_for_graph(&view, cx, |snapshot| {
+        routed(snapshot, 1) && snapshot.graph.get_port(first).is_err()
+    });
+    let frame = canvas_frame(&view, cx);
+    assert_eq!(frame.world.nodes[bus_index].input_ports[0].id, second);
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
 fn graph_connection_drop_on_node_body_connects(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));

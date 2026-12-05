@@ -205,8 +205,9 @@ pub mod card {
     /// bodies push the port rail down instead of overlapping the meter.
     pub const PORT_GAP: f32 = 14.;
     pub const PORT_SPACING: f32 = 18.;
-    pub const PORT_SOCKET: f32 = 11.;
-    pub const PORT_STEM: f32 = 10.;
+    pub const PORT_SOCKET: f32 = 9.;
+    pub const PORT_OUTLINE: f32 = 0.85;
+    pub const PORT_CONTACT: f32 = 2.5;
     pub const PORT_HINT_INSET: f32 = 6.;
     pub const PORT_BOTTOM: f32 = 14.;
     /// Neutral knob pointer (same neutral as slider thumbs).

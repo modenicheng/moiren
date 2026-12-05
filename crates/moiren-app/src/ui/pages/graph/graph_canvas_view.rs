@@ -8,9 +8,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::graph_canvas::{
-    Camera, CanvasFrame, CanvasNode, CanvasWire, CanvasWorld, ConnectionCandidate, DragGuides,
-    HitTarget, KnobControl, OverlayRects, PortDirection, PortTarget, RecordAction, WireCurve,
-    WireGeometry,
+    Camera, CanvasFrame, CanvasNode, CanvasWire, CanvasWorld, ConnectionCandidate,
+    ConnectionTarget, DragGuides, HitTarget, KnobControl, OverlayRects, PortDirection, PortTarget,
+    RecordAction, WireCurve, WireGeometry,
 };
 use crate::ui::monitoring::{DisplayLevel, SpectrumCurve};
 use crate::ui::observe::TestObserve;
@@ -367,7 +367,7 @@ pub(in crate::ui) fn paint_connection_drag(
                 CandidateStatus::Valid | CandidateStatus::Displacing
             )
         })
-        .and_then(|candidate| frame.port_position(candidate.port));
+        .and_then(|candidate| frame.candidate_position(*candidate));
     let (from, to) = match port.direction {
         PortDirection::Output => (anchor, snap.unwrap_or(cursor)),
         PortDirection::Input => (snap.unwrap_or(cursor), anchor),
@@ -399,7 +399,7 @@ pub(in crate::ui) fn paint_connection_drag(
         CandidateStatus::Displacing => theme::WARNING,
         CandidateStatus::Incompatible | CandidateStatus::Cycles => theme::DANGER,
     };
-    if let Some(anchor) = frame.port_position(candidate.port) {
+    if let Some(anchor) = frame.candidate_position(candidate) {
         let radius = 9.;
         window.paint_quad(fill(
             frame.window_rect(Bounds {
@@ -430,11 +430,15 @@ pub(in crate::ui) fn paint_connection_drag(
     // A displacing drop fades the wire it would replace before the
     // release commits it.
     if candidate.status == CandidateStatus::Displacing
-        && let Some(index) = frame
-            .world
-            .wires
-            .iter()
-            .position(|wire| wire.dst_port == candidate.port.id)
+        && let ConnectionTarget::Port(target) = candidate.target
+        && let Some(index) = frame.world.wires.iter().position(|wire| {
+            wire.dst_port
+                == if port.direction == PortDirection::Input {
+                    port.id
+                } else {
+                    target.id
+                }
+        })
         && let Ok(path) = frame.wires[index].stroke(3., origin)
     {
         window.paint_path(path, theme::dim(theme::WINDOW_BG));
@@ -457,7 +461,10 @@ pub(in crate::ui) fn node_drag_preview(
     let tint = template.tint();
     // A fresh card's port shape: sources only output, the sink only inputs.
     let (input_count, has_output) = match template {
-        NodeTemplate::Input | NodeTemplate::Application | NodeTemplate::Tone => (0, true),
+        NodeTemplate::Input
+        | NodeTemplate::Application
+        | NodeTemplate::Tone
+        | NodeTemplate::Bus => (0, true),
         NodeTemplate::Output => (1, false),
         _ => (1, true),
     };
@@ -466,6 +473,7 @@ pub(in crate::ui) fn node_drag_preview(
     let spectrum = template == NodeTemplate::Spectrum;
     let node = CanvasNode {
         node_id: None,
+        is_bus: template == NodeTemplate::Bus,
         id: "drag-preview".into(),
         name: t!(template.title()).to_string(),
         detail: match template {

@@ -3,7 +3,8 @@ use std::sync::Arc;
 use gpui_kit::{Bounds, Pixels, Size, point, px, size};
 
 use super::{
-    Camera, CanvasWorld, ConnectionCandidate, NodeLayout, RecordAction, WireCurve, WireGeometry,
+    Camera, CanvasWorld, ConnectionCandidate, ConnectionTarget, NodeLayout, RecordAction,
+    WireCurve, WireGeometry,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -252,7 +253,7 @@ impl CanvasFrame {
     /// port under the cursor when one is hit (any direction —
     /// same-direction targets come back `Incompatible` so the verdict can
     /// be painted), else the topmost card under the cursor resolves to its
-    /// compatible port: the input nearest the cursor for an output drag,
+    /// compatible port (or creates a new Bus input): the input nearest the cursor for an output drag,
     /// the output for an input drag (design 18 A2). `None` when nothing
     /// compatible is under the cursor; the drag simply cancels, as before.
     pub fn connection_candidate(
@@ -272,6 +273,9 @@ impl CanvasFrame {
             }
             if layout.card.contains(&point(local.0, local.1)) {
                 let node_id = node.node_id?;
+                if node.is_bus && drag.direction == PortDirection::Output {
+                    return Some(self.world.resolve_bus_append(drag, node_id, node.channels));
+                }
                 let target = match drag.direction {
                     PortDirection::Output => node
                         .input_ports
@@ -302,6 +306,25 @@ impl CanvasFrame {
             }
         }
         None
+    }
+
+    pub fn candidate_position(&self, candidate: ConnectionCandidate) -> Option<(f32, f32)> {
+        match candidate.target {
+            ConnectionTarget::Port(port) => self.port_position(port),
+            ConnectionTarget::NewBusInput => self
+                .world
+                .nodes
+                .iter()
+                .find(|node| node.node_id == Some(candidate.node))
+                .map(|node| {
+                    self.camera.world_to_canvas((
+                        node.x,
+                        node.y
+                            + node.port_offset()
+                            + node.input_ports.len() as f32 * crate::ui::theme::card::PORT_SPACING,
+                    ))
+                }),
+        }
     }
 
     pub fn overview(&self, viewport: Size<f32>) -> Overview {

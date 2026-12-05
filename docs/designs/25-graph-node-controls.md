@@ -1,6 +1,6 @@
 # Graph 节点卡片与操作
 
-节点卡片保留通栏分类色标题、右侧纵向电平与下方端口。输入和输出带绑定选择与水平增益推子，左右声道实时电平嵌在推子轨道里。物理、虚拟、应用音频与音调采用各自的输入模板，输出选择器分别列出物理端点与虚拟麦克风。Bus 卡片提供增益和添加输入。
+节点卡片保留通栏分类色标题、右侧纵向电平与下方端口。输入和输出带绑定选择与水平增益推子，左右声道实时电平嵌在推子轨道里。物理、虚拟、应用音频与音调采用各自的输入模板，输出选择器分别列出物理端点与虚拟麦克风。Bus 卡片提供增益；拖线到卡片本体会增加输入，落在已有输入插座上则替换连接，断线时收回对应输入。
 
 | 节点 | 卡片操作 |
 | --- | --- |
@@ -17,5 +17,5 @@
 
 ## 原生截图
 
-- [压缩器](screenshots/application/graph-node-controls/compressor.png)、[限幅器](screenshots/application/graph-node-controls/limiter.png)和[增益节点](screenshots/application/graph-node-controls/gain.png)来自软件音源驱动的测试会话。
-- [三输入 Bus](screenshots/application/graph-node-controls/bus-73.png)和[声道映射](screenshots/application/graph-node-controls/channel-mapper-73.png)以 73% 缩放显示端口和画布网格。
+- [Gain 与三输入 Bus](screenshots/application/graph-node-controls/bus-73.png)在 73% 缩放下同屏展示细线圆环，以及已连接与空闲的端口。
+- 首版卡片截图记录了软件音源驱动的[压缩器](screenshots/application/graph-node-controls/compressor.png)、[限幅器](screenshots/application/graph-node-controls/limiter.png)和[增益节点](screenshots/application/graph-node-controls/gain.png)，以及 73% 缩放下的[声道映射](screenshots/application/graph-node-controls/channel-mapper-73.png)。

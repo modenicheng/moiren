@@ -1,6 +1,7 @@
 use gpui_kit::{
-    App, Bounds, ContentMask, FontWeight, Hsla, PaintQuad, TransformationMatrix, point, px, size,
+    App, Bounds, ContentMask, FontWeight, PaintQuad, TransformationMatrix, point, px, size,
 };
+use rust_i18n::t;
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout};
 use crate::ui::theme;
@@ -55,10 +56,9 @@ fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>,
     );
 }
 
-/// A socket straddles the edge with a stem into the card and a channel count.
+/// A socket straddles the card edge, with the channel count on the inside.
 struct PortPaint<'a> {
     anchor: (f32, f32),
-    output: bool,
     hint: Option<&'a TextLayout>,
     hint_text: String,
     hint_right: bool,
@@ -67,7 +67,6 @@ struct PortPaint<'a> {
 
 fn paint_port(
     frame: &CanvasFrame,
-    tint: Hsla,
     scale: f32,
     port: PortPaint<'_>,
     paint: Paint<'_>,
@@ -76,52 +75,27 @@ fn paint_port(
     let Paint { shapes, window } = paint;
     let diameter = (theme::card::PORT_SOCKET * scale).max(4.);
     let radius = diameter / 2.;
-    let corner = if port.output { radius } else { 2.2 * scale };
     let (x, y) = port.anchor;
-    let stem = (theme::card::PORT_STEM * scale).max(radius);
-    let stem_height = (4. * scale).max(1.);
-    let mark = if port.occupied {
-        tint
-    } else {
-        tint.opacity(0.82)
-    };
-    rounded(
-        frame.window_rect(Bounds {
-            origin: point(if port.output { x - stem } else { x }, y - stem_height / 2.),
-            size: size(stem, stem_height),
-        }),
-        mark,
-        stem_height / 2.,
-        window,
-    );
     let socket = frame.window_rect(Bounds {
         origin: point(x - radius, y - radius),
         size: size(diameter, diameter),
     });
-    rounded(socket, mark, corner, window);
-    let inset = (1.5 * scale).clamp(0.8, radius * 0.5);
-    let hole = diameter - inset * 2.;
-    rounded(
-        frame.window_rect(Bounds {
-            origin: point(x - hole / 2., y - hole / 2.),
-            size: size(hole, hole),
-        }),
-        if port.occupied {
-            tint
-        } else {
-            theme::WINDOW_BG
-        },
-        (corner - inset).max(0.),
-        window,
-    );
+    window.paint_quad(PaintQuad {
+        bounds: socket,
+        corner_radii: radius.into(),
+        background: theme::WINDOW_BG.into(),
+        border_widths: theme::card::PORT_OUTLINE.into(),
+        border_color: theme::TEXT_FAINT,
+        border_style: gpui_kit::BorderStyle::default(),
+    });
     if port.occupied {
-        let pin = (2.8 * scale).max(1.);
+        let pin = (theme::card::PORT_CONTACT * scale).max(1.);
         rounded(
             frame.window_rect(Bounds {
                 origin: point(x - pin / 2., y - pin / 2.),
                 size: size(pin, pin),
             }),
-            theme::WINDOW_BG,
+            theme::TEXT_FAINT,
             pin / 2.,
             window,
         );
@@ -319,7 +293,21 @@ pub(in crate::ui) fn paint_node(
                 },
                 cx,
             );
-        } else if node.knobs.is_empty() && node.binding.is_none() {
+        } else if node.is_bus && node.input_count == 0 {
+            paint_label(
+                frame,
+                &layout.detail,
+                Label {
+                    text: &t!("Drop a cable here to add an input"),
+                    family: theme::FONT_UI,
+                    color: theme::TEXT_MUTED,
+                    right_aligned: false,
+                    weight: FontWeight::NORMAL,
+                },
+                Paint { shapes, window },
+                cx,
+            );
+        } else if !node.is_bus && node.knobs.is_empty() && node.binding.is_none() {
             paint_label(
                 frame,
                 &layout.detail,
@@ -360,11 +348,9 @@ pub(in crate::ui) fn paint_node(
     {
         paint_port(
             frame,
-            tint,
             scale,
             PortPaint {
                 anchor,
-                output: false,
                 hint: Some(hint),
                 hint_text: format!("{}ch", port.channels),
                 hint_right: false,
@@ -385,11 +371,9 @@ pub(in crate::ui) fn paint_node(
         let port = node.output_ports.get(index);
         paint_port(
             frame,
-            tint,
             scale,
             PortPaint {
                 anchor,
-                output: true,
                 hint_right: true,
                 hint: Some(hint),
                 hint_text: format!("{}ch", port.map_or(node.channels, |port| port.channels)),

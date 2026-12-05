@@ -18,6 +18,56 @@ fn validate_edited_node(next: &GraphSnapshot, node: NodeId) -> Result<(), String
     )
 }
 
+fn add_bus_input(graph: &mut LogicalGraph, bus: NodeId) -> Result<PortId, String> {
+    let node = graph.get_node(bus).map_err(|e| e.to_string())?;
+    if node.kind() != NodeKind::Bus {
+        return Err(moiren_core::graph::GraphError::FixedPortLayout.to_string());
+    }
+    graph
+        .add_input_port(bus, node.channels())
+        .map_err(|e| e.to_string())
+}
+
+fn release_bus_input(graph: &mut LogicalGraph, node: NodeId, port: PortId) -> Result<(), String> {
+    if graph
+        .get_node(node)
+        .is_ok_and(|node| node.kind() == NodeKind::Bus)
+    {
+        graph
+            .remove_input_port(node, port)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn reconnect(graph: &mut LogicalGraph, edge: EdgeId, destination: PortId) -> Result<(), String> {
+    let moved = graph.get_edge(edge).map_err(|e| e.to_string())?;
+    if moved.dst_port() == destination {
+        return Ok(());
+    }
+    let (source, old_node, old_port, params) = (
+        moved.src_port(),
+        moved.dst(),
+        moved.dst_port(),
+        *moved.params(),
+    );
+    if let Some(displaced) = graph
+        .edges()
+        .iter()
+        .find(|e| e.dst_port() == destination)
+        .map(|e| e.id())
+    {
+        // The destination keeps its identity. Only the input we leave may go away.
+        graph.disconnect(displaced).map_err(|e| e.to_string())?;
+    }
+    graph.disconnect(edge).map_err(|e| e.to_string())?;
+    release_bus_input(graph, old_node, old_port)?;
+    graph
+        .connect(source, destination, params)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Result<(), String> {
     match edit {
         GraphEdit::SetExports(exports) => {
@@ -175,7 +225,17 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
             }
         }
         GraphEdit::RemoveNode(node) => {
+            let released: Vec<_> = next
+                .graph
+                .edges()
+                .iter()
+                .filter(|edge| edge.src() == node)
+                .map(|edge| (edge.dst(), edge.dst_port()))
+                .collect();
             next.graph.remove_node(node).map_err(|e| e.to_string())?;
+            for (destination, port) in released {
+                release_bus_input(&mut next.graph, destination, port)?;
+            }
             next.nodes.retain(|s| s.id != node);
             for export in &mut next.exports {
                 if export.binding == Some(node) {
@@ -210,33 +270,22 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 .connect(source, destination, SendParams::default())
                 .map_err(|e| e.to_string())?;
         }
-        GraphEdit::Disconnect(edge) => {
-            next.graph.disconnect(edge).map_err(|e| e.to_string())?;
-        }
-        GraphEdit::Reconnect { edge, destination } => {
-            // The candidate only swaps in on full success: a failed
-            // connect half leaves the moved edge feeding its old input and
-            // the displaced edge untouched.
-            let source = next
-                .graph
-                .get_edge(edge)
-                .map_err(|e| e.to_string())?
-                .src_port();
-            if let Some(displaced) = next
-                .graph
-                .edges()
-                .iter()
-                .find(|existing| existing.dst_port() == destination && existing.id() != edge)
-                .map(|existing| existing.id())
-            {
-                next.graph
-                    .disconnect(displaced)
-                    .map_err(|e| e.to_string())?;
-            }
-            next.graph.disconnect(edge).map_err(|e| e.to_string())?;
+        GraphEdit::ConnectBusInput { source, bus } => {
+            let destination = add_bus_input(&mut next.graph, bus)?;
             next.graph
                 .connect(source, destination, SendParams::default())
                 .map_err(|e| e.to_string())?;
+        }
+        GraphEdit::Disconnect(edge) => {
+            let removed = next.graph.disconnect(edge).map_err(|e| e.to_string())?;
+            release_bus_input(&mut next.graph, removed.dst(), removed.dst_port())?;
+        }
+        GraphEdit::Reconnect { edge, destination } => {
+            reconnect(&mut next.graph, edge, destination)?;
+        }
+        GraphEdit::ReconnectBusInput { edge, bus } => {
+            let destination = add_bus_input(&mut next.graph, bus)?;
+            reconnect(&mut next.graph, edge, destination)?;
         }
         GraphEdit::SetSend { edge, params } => {
             next.graph

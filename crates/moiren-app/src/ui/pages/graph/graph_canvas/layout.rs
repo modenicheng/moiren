@@ -410,9 +410,17 @@ impl NodeLayout {
             body,
             detail: TextLayout::new(
                 left,
-                body_top + (node.body_height - theme::TEXT_CAPTION - 2.) / 2.,
+                if node.is_bus {
+                    port_y - theme::card::HINT_SIZE / 2. - 1.
+                } else {
+                    body_top + (node.body_height - theme::TEXT_CAPTION - 2.) / 2.
+                },
                 body_width,
-                theme::TEXT_CAPTION,
+                if node.is_bus {
+                    theme::card::HINT_SIZE
+                } else {
+                    theme::TEXT_CAPTION
+                },
             ),
             meter,
             reduction,
