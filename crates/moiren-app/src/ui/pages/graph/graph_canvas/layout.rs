@@ -56,6 +56,7 @@ pub struct ChipLayout {
     pub icon: Bounds<f32>,
     pub label: TextLayout,
     pub chevron: Bounds<f32>,
+    pub app_volume: Option<Bounds<f32>>,
     pub opens_details: bool,
 }
 
@@ -257,6 +258,13 @@ impl NodeLayout {
             })
             .collect();
         let chip = node.binding.as_ref().map(|_| {
+            let app_volume = node.vad_playback.is_some();
+            let button_width = 96.;
+            let chip_width = if app_volume {
+                body_width - button_width - theme::SPACE_1
+            } else {
+                body_width
+            };
             let bounds = Bounds {
                 origin: point(
                     left,
@@ -266,10 +274,14 @@ impl NodeLayout {
                         body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.
                     },
                 ),
-                size: size(body_width, theme::card::CHIP_H),
+                size: size(chip_width, theme::card::CHIP_H),
             };
             ChipLayout {
                 opens_details: node.opens_details,
+                app_volume: app_volume.then_some(Bounds {
+                    origin: point(left + body_width - button_width, bounds.origin.y),
+                    size: size(button_width, theme::card::CHIP_H),
+                }),
                 icon: Bounds {
                     origin: point(
                         bounds.origin.x + 5.,
@@ -468,6 +480,7 @@ impl NodeLayout {
                 icon: camera.project_rect(chip.icon),
                 label: chip.label.project(camera),
                 chevron: camera.project_rect(chip.chevron),
+                app_volume: chip.app_volume.map(|bounds| camera.project_rect(bounds)),
             }),
             recording: self.recording.as_ref().map(|strip| RecordingLayout {
                 dot: camera.project_rect(strip.dot),
@@ -562,6 +575,7 @@ impl NodeLayout {
                 .collect(),
             chip: self.chip.as_ref().map(|chip| ChipLayout {
                 opens_details: chip.opens_details,
+                app_volume: chip.app_volume.map(|bounds| bounds + point(dx, dy)),
                 bounds: {
                     let mut bounds = chip.bounds;
                     shift(&mut bounds);

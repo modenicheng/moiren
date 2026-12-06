@@ -244,6 +244,7 @@ impl StudioShell {
         // any page, and on the graph page this is the Escape path that
         // reaches them.
         let dismissed = self.graph_view.binding_menu.take().is_some()
+            | self.graph_view.app_volume.take().is_some()
             | std::mem::take(&mut self.graph_view.context_menu).is_some()
             | std::mem::take(&mut self.graph_gestures.right_press).is_some()
             | std::mem::take(&mut self.chrome.project_menu);
@@ -594,6 +595,7 @@ pub(crate) fn page(
             on_knob_down: interactions::knob_down(&this, &world),
             on_matrix_cell: interactions::matrix_cell(&this, &world),
             on_chip: interactions::chip(&this, &world),
+            on_app_volume: graph_canvas_view::app_volume::open(&this),
             on_record: interactions::record(&this, &world),
             on_badge: interactions::badge(&this, &world),
             on_knob_wheel: interactions::knob_wheel(&this, &world),

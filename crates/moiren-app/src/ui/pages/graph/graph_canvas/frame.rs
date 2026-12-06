@@ -24,6 +24,10 @@ pub enum HitTarget<'a> {
     Chip {
         node: &'a str,
     },
+    /// A VAD playback card's application volume button.
+    AppVolume {
+        node: &'a str,
+    },
     MatrixCell {
         node: &'a str,
         output: usize,
@@ -161,12 +165,17 @@ impl CanvasFrame {
                     });
                 }
             }
-            if layout
-                .chip
-                .as_ref()
-                .is_some_and(|chip| chip.bounds.contains(&point(local.0, local.1)))
-            {
-                return Some(HitTarget::Chip { node: &node.id });
+            if let Some(chip) = &layout.chip {
+                let cursor = point(local.0, local.1);
+                if chip.bounds.contains(&cursor) {
+                    return Some(HitTarget::Chip { node: &node.id });
+                }
+                if chip
+                    .app_volume
+                    .is_some_and(|bounds| bounds.contains(&cursor))
+                {
+                    return Some(HitTarget::AppVolume { node: &node.id });
+                }
             }
             if let Some((matrix, bounds)) = node.matrix.as_ref().zip(layout.matrix) {
                 let cap = crate::ui::theme::card::MATRIX_LIMIT;

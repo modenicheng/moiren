@@ -494,6 +494,7 @@ impl StudioShell {
                 context_menu: None,
                 binding_menu: None,
                 binding_menu_scroll: ScrollHandle::new(),
+                app_volume: None,
                 pending_node_spawn: None,
                 node_search,
                 controls: graph_controls,
@@ -958,6 +959,7 @@ impl Render for StudioShell {
         // full tree construction forever (#38). The first render after
         // restore rebuilds the real tree.
         if native::window_is_iconic(window) {
+            self.graph_view.app_volume = None;
             return div().into_any_element();
         }
         #[cfg(feature = "gpui-test")]
@@ -971,6 +973,7 @@ impl Render for StudioShell {
                 WorkspaceView::Page(_) => WorkspaceView::Page(page),
             };
         }
+        graph::graph_canvas_view::app_volume::sync(self, window, cx);
         let compact = f32::from(window.viewport_size().width) < theme::COMPACT_BREAKPOINT;
         // Design 21 §2: the breakpoint adaptation is enter-only. Crossing
         // below the breakpoint collapses the side panels; growing back above
@@ -1071,6 +1074,10 @@ impl Render for StudioShell {
             .when(self.graph_view.binding_menu.is_some(), |v| {
                 v.child(graph::binding_menu_overlay(self, window, cx))
             })
+            .when_some(
+                graph::graph_canvas_view::app_volume::overlay(self, window, cx),
+                |v, popup| v.child(popup),
+            )
             .when(self.settings.menu.is_some(), |v| {
                 v.child(settings::menu_overlay(self, window, cx))
             })
@@ -1223,7 +1230,8 @@ impl StudioShell {
         if !matches!(
             self.presentation.workspace,
             WorkspaceView::Page(Page::Graph)
-        ) || self.graph_view.focus.contains_focused(window, cx)
+        ) || self.graph_view.app_volume.is_some()
+            || self.graph_view.focus.contains_focused(window, cx)
         {
             return;
         }

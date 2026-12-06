@@ -129,6 +129,7 @@ pub(super) fn background_move(
                             | HitTarget::Knob { node: id, .. }
                             | HitTarget::Expand { node: id }
                             | HitTarget::Chip { node: id }
+                            | HitTarget::AppVolume { node: id }
                             | HitTarget::MatrixCell { node: id, .. }
                             | HitTarget::CardAction { node: id, .. }
                             | HitTarget::Badge { node: id } => id.to_owned(),

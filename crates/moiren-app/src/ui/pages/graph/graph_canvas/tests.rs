@@ -39,6 +39,91 @@ fn viewport() -> Bounds<Pixels> {
     }
 }
 
+#[test]
+fn app_volume_hit_is_separate_from_binding_and_only_on_bound_playback_sources() {
+    use crate::service::{ExportDirection, ExportIntent};
+    use moiren_core::graph::NodeKind;
+    use moiren_engine::node::VirtualEndpointId;
+
+    let mut snapshot = crate::service::snapshot(&crate::service::ServiceContext::default());
+    let graph = Arc::make_mut(&mut snapshot.graph);
+    let source = graph.node_of_kind(NodeKind::Source).unwrap().0.id();
+    let sink = graph.node_of_kind(NodeKind::Sink).unwrap().0.id();
+    graph.exports = vec![
+        ExportIntent {
+            endpoint_id: VirtualEndpointId::from_bytes([1; 16]),
+            direction: ExportDirection::Playback,
+            name: "Game audio".into(),
+            channels: 2,
+            enabled: true,
+            binding: Some(source),
+        },
+        ExportIntent {
+            endpoint_id: VirtualEndpointId::from_bytes([2; 16]),
+            direction: ExportDirection::Microphone,
+            name: "Virtual microphone".into(),
+            channels: 2,
+            enabled: true,
+            binding: Some(sink),
+        },
+    ];
+    let project = |snapshot: &crate::service::AppSnapshot| {
+        let positions = [(source, (32., 80.)), (sink, (350., 80.))].into();
+        let world = Arc::new(CanvasWorld::positioned(
+            snapshot,
+            &positions,
+            &Default::default(),
+        ));
+        let camera = Camera {
+            pan_x: 13.,
+            pan_y: 21.,
+            zoom: 0.75,
+            adjusted: true,
+        };
+        CanvasFrame::new(world, camera, viewport())
+    };
+    let frame = project(&snapshot);
+    let index = |node| {
+        frame
+            .world
+            .nodes
+            .iter()
+            .position(|card| card.node_id == Some(node))
+            .unwrap()
+    };
+    let source_index = index(source);
+    let chip = frame.nodes[source_index].chip.as_ref().unwrap();
+    let app_volume = chip
+        .app_volume
+        .expect("VAD playback card has an app volume button");
+    let hit = |bounds| {
+        let center = frame.window_rect(bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    let node = frame.world.nodes[source_index].id.as_str();
+    assert_eq!(hit(chip.bounds), Some(HitTarget::Chip { node }));
+    assert_eq!(hit(app_volume), Some(HitTarget::AppVolume { node }));
+    assert!(
+        frame.nodes[index(sink)]
+            .chip
+            .as_ref()
+            .unwrap()
+            .app_volume
+            .is_none()
+    );
+
+    for binding in [Some(source), None] {
+        let export = &mut Arc::make_mut(&mut snapshot.graph).exports[0];
+        export.enabled = binding.is_none();
+        export.binding = binding;
+        assert!(project(&snapshot).nodes.iter().all(|card| {
+            card.chip
+                .as_ref()
+                .is_none_or(|chip| chip.app_volume.is_none())
+        }));
+    }
+}
+
 fn world() -> Arc<CanvasWorld> {
     let mut source = node("source", "Input", "Device")
         .at(-200., 40.)

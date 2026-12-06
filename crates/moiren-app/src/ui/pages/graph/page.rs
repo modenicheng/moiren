@@ -227,6 +227,7 @@ pub(crate) struct GraphViewState {
     pub(crate) context_menu: Option<super::ContextMenu>,
     pub(crate) binding_menu: Option<super::BindingMenu>,
     pub(crate) binding_menu_scroll: ScrollHandle,
+    pub(in crate::ui) app_volume: Option<super::graph_canvas_view::app_volume::Popover>,
     pub(crate) pending_node_spawn: Option<super::PendingNodeSpawn>,
     pub(crate) node_search: Entity<component::input::InputState>,
     pub(crate) controls: Entity<GraphPanelHost>,
