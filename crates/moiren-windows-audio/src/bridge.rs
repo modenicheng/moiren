@@ -65,6 +65,9 @@ impl<S: ProcessingSample> RtAudioSink<S> for RingSink<S> {
         2
     }
     fn write(&mut self, _: &ProcessContext, input: AudioBlock<'_, S>) -> BoundaryReport {
+        if self.counters.native_absent() {
+            return report(input.frames(), input.frames());
+        }
         let count = if self.tx.is_abandoned() {
             0
         } else {
@@ -218,6 +221,10 @@ impl<S: ProcessingSample> RtAudioSource<S> for RingSource<S> {
         2
     }
     fn read(&mut self, _: &ProcessContext, mut output: AudioBlockMut<'_, S>) -> BoundaryReport {
+        if self.counters.native_absent() {
+            output.clear();
+            return report(output.frames(), output.frames());
+        }
         let stamp = self.clock.snapshot();
         let queued = self.rx.slots() + self.src.queued_frames();
         if !self.primed && queued >= self.servo.target() {
@@ -349,7 +356,7 @@ impl<S: ProcessingSample> RtAudioSource<S> for Tone {
 #[cfg(windows)]
 pub(super) struct ProcessSource<S: ProcessingSample> {
     pub source: crate::clock_bridge::ClockSource,
-    pub target_exited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub unavailable: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub src: StereoResampler,
     pub scratch: Box<[f32]>,
     pub marker: PhantomData<S>,
@@ -360,12 +367,8 @@ impl<S: ProcessingSample> RtAudioSource<S> for ProcessSource<S> {
         2
     }
     fn read(&mut self, _: &ProcessContext, mut output: AudioBlockMut<'_, S>) -> BoundaryReport {
-        if self
-            .target_exited
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            // The selected process instance ended. Keep the graph clock
-            // running and supply deliberate silence for this source alone.
+        if self.unavailable.load(std::sync::atomic::Ordering::Acquire) {
+            // Don't play stale queued frames after the capture boundary fails.
             output.clear();
             return BoundaryReport {
                 transferred_frames: output.frames(),
@@ -510,6 +513,62 @@ mod tests {
             })
             .unwrap();
         samples
+    }
+
+    #[test]
+    fn absent_native_capture_ignores_nonzero_audio_already_in_the_ring() {
+        let (mut source, mut tx) = source(4096);
+        for _ in 0..2048 {
+            tx.push([0.5, -0.5]).unwrap();
+        }
+        assert!(read(&mut source, 128).iter().any(|&sample| sample > 0.0));
+        let queued = source.rx.slots();
+        assert!(queued > 0);
+        source.counters.mark_native_absent();
+        assert!(read(&mut source, 128).iter().all(|&sample| sample == 0.0));
+        assert_eq!(source.rx.slots(), queued);
+    }
+
+    #[test]
+    fn absent_native_render_discards_without_queuing_or_reporting_an_xrun() {
+        let (tx, rx) = rtrb::RingBuffer::new(16);
+        let counters = Arc::new(Counters::default());
+        counters.mark_native_absent();
+        let mut sink = RingSink::<f32> {
+            tx,
+            counters,
+            marker: PhantomData,
+        };
+        let mut arena = BufferArena::<f32>::new(
+            &[BufferSlotLayout {
+                channels: 2,
+                capacity_frames: 32,
+            }],
+            4096,
+        )
+        .unwrap();
+        let io = arena
+            .prepare_io(&[PortAccess::Read {
+                port: 0,
+                slot: arena.slot(0).unwrap(),
+            }])
+            .unwrap();
+        let ctx = ProcessContext {
+            timeline_epoch: 1,
+            timeline_start: 0,
+            frames: 32,
+            processing_sr: f64::from(RATE),
+        };
+        let outcome = arena
+            .with_io(&io, 0..32, |io| {
+                let ProcessIo::ReadOnly { inputs } = io else {
+                    panic!("expected a read-only input port");
+                };
+                sink.write(&ctx, inputs.get(0).unwrap())
+            })
+            .unwrap();
+        assert_eq!(outcome, report(32, 32));
+        assert_eq!(rx.slots(), 0);
     }
 
     #[test]

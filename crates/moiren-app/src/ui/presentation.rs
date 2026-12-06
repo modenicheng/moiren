@@ -66,7 +66,7 @@ pub(crate) fn output_streams(snapshot: &AppSnapshot) -> Vec<OutputStream> {
     let mut streams: Vec<OutputStream> = observations
         .streams
         .iter()
-        .filter(|stream| !stream.input)
+        .filter(|stream| !stream.input && !stream.absent)
         .map(|stream| OutputStream {
             node: stream.node,
             master: stream.master,

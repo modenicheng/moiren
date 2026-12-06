@@ -7,19 +7,42 @@ use moiren_engine::{
     node::{InputSource, OutputTarget},
 };
 use moiren_windows_audio::{
-    application_route::ApplicationRoute, engine_backend::StreamEndpoint,
-    process_loopback::inspect_process, silent_endpoint::SilentEndpoint,
+    application_route::{ApplicationRoute, RouteObservation},
+    engine_backend::StreamEndpoint,
+    process_loopback::inspect_process,
+    silent_endpoint::{SilentEndpoint, SilentEndpointError},
 };
 use std::{collections::BTreeSet, sync::Mutex, thread::JoinHandle};
 
 type Identity = (u32, u64);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
-const ENDPOINT_RETRY: Duration = Duration::from_secs(5);
+const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(5);
+const SHUTDOWN_RESTORE_PASSES: usize = 3;
+const LOG_TARGET: &str = "moiren::audio::application_route";
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Request {
-    targets: BTreeSet<Identity>,
+    targets: BTreeMap<Identity, u64>,
+    revision: u64,
+    epoch: u64,
     stop: bool,
+}
+
+impl Request {
+    fn set_targets(&mut self, targets: BTreeSet<Identity>) -> bool {
+        if self.stop || self.targets.keys().copied().eq(targets.iter().copied()) {
+            return false;
+        }
+        self.revision += 1;
+        if targets.is_empty() {
+            self.epoch += 1;
+        }
+        self.targets.retain(|id, _| targets.contains(id));
+        for id in targets {
+            self.targets.entry(id).or_insert(self.revision);
+        }
+        true
+    }
 }
 
 #[derive(Default)]
@@ -57,8 +80,7 @@ impl Worker {
             .request
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if !request.stop && request.targets != targets {
-            request.targets = targets;
+        if request.set_targets(targets) {
             *self
                 .shared
                 .observations
@@ -202,111 +224,350 @@ fn wanted_targets(
     targets
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointHealth {
+    Present,
+    Lost,
+    Unknown,
+}
+
+impl EndpointHealth {
+    fn from_status(status: &Result<bool, SilentEndpointError>) -> Self {
+        match status {
+            Ok(true) => Self::Present,
+            Ok(false) | Err(SilentEndpointError::DefaultRenderEndpoint { .. }) => Self::Lost,
+            Err(_) => Self::Unknown,
+        }
+    }
+}
+
+enum EndpointSlot<S> {
+    Ready,
+    Attached(S),
+    Blocked,
+}
+
+impl<S> EndpointSlot<S> {
+    fn start_if_ready(
+        &mut self,
+        start: impl FnOnce() -> Result<S, SilentEndpointError>,
+    ) -> Result<(), SilentEndpointError> {
+        if matches!(self, Self::Ready) {
+            *self = Self::Blocked;
+            *self = Self::Attached(start()?);
+        }
+        Ok(())
+    }
+
+    fn retire(&mut self, next: Self, restore: impl FnOnce()) {
+        restore();
+        *self = next;
+    }
+}
+
+enum LeaseState<R> {
+    Active(R),
+    Recovering(R),
+    Blocked,
+}
+
+impl<R> LeaseState<R> {
+    fn release(&mut self) {
+        if matches!(self, Self::Active(_))
+            && let Self::Active(route) = std::mem::replace(self, Self::Blocked)
+        {
+            *self = Self::Recovering(route);
+        }
+    }
+
+    fn retry(&mut self, restore: impl FnOnce(&mut R) -> bool) {
+        if let Self::Recovering(route) = self
+            && restore(route)
+        {
+            *self = Self::Blocked;
+        }
+    }
+}
+
+struct RouteEntry {
+    binding: u64,
+    state: LeaseState<Box<ApplicationRoute>>,
+    last_restore_error: Option<String>,
+}
+
+type Routes = BTreeMap<Identity, RouteEntry>;
+
+fn restore_pending(routes: &mut Routes, diagnostics_due: bool) {
+    for (id, entry) in routes {
+        let error = &mut entry.last_restore_error;
+        entry.state.retry(|route| match route.restore() {
+            Ok(_) => {
+                if error.take().is_some() {
+                    log::info!(target: LOG_TARGET, "target {id:?}: no further safe restore attempts needed");
+                }
+                true
+            }
+            Err(failure) => {
+                let message = failure.to_string();
+                if diagnostics_due || error.as_ref() != Some(&message) {
+                    log::warn!(target: LOG_TARGET, "target {id:?}: {message}");
+                }
+                *error = Some(message);
+                false
+            }
+        });
+    }
+}
+
+fn has_recovery(routes: &Routes) -> bool {
+    routes
+        .values()
+        .any(|entry| matches!(entry.state, LeaseState::Recovering(_)))
+}
+
+fn retire_endpoint(
+    endpoint: &mut EndpointSlot<SilentEndpoint>,
+    next: EndpointSlot<SilentEndpoint>,
+    routes: &mut Routes,
+    diagnostics_due: bool,
+) {
+    endpoint.retire(next, || {
+        for entry in routes.values_mut() {
+            entry.state.release();
+        }
+        restore_pending(routes, diagnostics_due);
+    });
+}
+
 fn run(shared: &Shared) {
-    let mut endpoint = None::<SilentEndpoint>;
-    let mut retry_endpoint_at = Instant::now();
-    // A failed policy write is not retried until the capture leaves or the
-    // endpoint is recreated. In particular, don't fight preference changes.
-    let mut leases = BTreeMap::<Identity, Option<ApplicationRoute>>::new();
+    let mut endpoint = EndpointSlot::Ready;
+    // Leases outlive the sink if the first restoration pass fails. Declare
+    // them last so even unwinding attempts restoration before detach.
+    let mut routes = Routes::new();
+    let mut epoch = 0;
     let mut next_diagnostics = Instant::now();
+    let mut last_health_error = None;
     loop {
-        let (stop, targets) = {
-            let request = shared.request.lock().unwrap_or_else(|p| p.into_inner());
-            (request.stop, request.targets.clone())
-        };
-        leases.retain(|identity, _| !stop && targets.contains(identity));
-        if stop {
+        let request = shared
+            .request
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let now = Instant::now();
+        let diagnostics_due = now >= next_diagnostics;
+        if diagnostics_due {
+            next_diagnostics = now + DIAGNOSTICS_INTERVAL;
+        }
+        if request.stop {
+            retire_endpoint(&mut endpoint, EndpointSlot::Blocked, &mut routes, true);
+            for _ in 1..SHUTDOWN_RESTORE_PASSES {
+                if !has_recovery(&routes) {
+                    break;
+                }
+                thread::sleep(POLL_INTERVAL);
+                restore_pending(&mut routes, true);
+            }
             break;
         }
-        let present = endpoint.as_ref().is_none_or(|sink| {
-            sink.is_present().unwrap_or_else(|error| {
-                log::warn!("Silent endpoint status: {error}");
-                false
-            })
+        if epoch != request.epoch {
+            retire_endpoint(
+                &mut endpoint,
+                EndpointSlot::Ready,
+                &mut routes,
+                diagnostics_due,
+            );
+            epoch = request.epoch;
+            last_health_error = None;
+        } else {
+            for (id, entry) in &mut routes {
+                if request.targets.get(id) != Some(&entry.binding) {
+                    entry.state.release();
+                }
+            }
+            restore_pending(&mut routes, diagnostics_due);
+        }
+        routes.retain(|id, entry| {
+            request.targets.get(id) == Some(&entry.binding)
+                || matches!(entry.state, LeaseState::Recovering(_))
         });
-        if targets.is_empty() || !present {
-            leases.clear();
-            endpoint = None;
-        }
-        if targets.is_empty() {
-            retry_endpoint_at = Instant::now();
-        }
-        if !targets.is_empty() && endpoint.is_none() && Instant::now() >= retry_endpoint_at {
-            report(shared, &targets, |_| ApplicationRouteStatus::Starting);
-            match SilentEndpoint::start() {
-                Ok(sink) => endpoint = Some(sink),
-                Err(error) => {
-                    log::warn!("Silent endpoint unavailable: {error}");
-                    retry_endpoint_at = Instant::now() + ENDPOINT_RETRY;
-                }
+        if !request.targets.is_empty()
+            && matches!(endpoint, EndpointSlot::Ready)
+            && !has_recovery(&routes)
+        {
+            if !is_current(shared, &request) {
+                continue;
+            }
+            report(shared, &request, |_| ApplicationRouteStatus::Starting);
+            if let Err(error) = endpoint.start_if_ready(SilentEndpoint::start) {
+                log::warn!(target: LOG_TARGET, "silent endpoint startup failed: {error}; clear and re-enable routing to retry");
             }
         }
-        // Startup can take seconds. Read the latest intent again before
-        // changing persisted Windows preferences.
-        let current = shared.request.lock().unwrap_or_else(|p| p.into_inner());
-        if current.stop || current.targets != targets {
-            continue;
-        }
-        drop(current);
-        if let Some(sink) = &endpoint {
-            let mut names = BTreeMap::<_, usize>::new();
-            let identities: BTreeMap<_, _> = targets
-                .iter()
-                .filter_map(|&(pid, started)| {
-                    let identity = inspect_process(pid).ok()?;
-                    if identity.creation_time_100ns != started {
-                        return None;
+        let mut statuses = BTreeMap::new();
+        if let EndpointSlot::Attached(sink) = &endpoint {
+            let status = sink.is_present();
+            let health = EndpointHealth::from_status(&status);
+            let error = status.err().map(|error| error.to_string());
+            if let Some(message) = &error
+                && (diagnostics_due || last_health_error.as_ref() != Some(message))
+            {
+                log::warn!(target: LOG_TARGET, "silent endpoint health {health:?}: {message}");
+            }
+            last_health_error = error;
+            match health {
+                EndpointHealth::Lost => {
+                    log::warn!(target: LOG_TARGET, "retiring silent endpoint; clear and re-enable routing to retry");
+                    retire_endpoint(
+                        &mut endpoint,
+                        EndpointSlot::Blocked,
+                        &mut routes,
+                        diagnostics_due,
+                    );
+                }
+                EndpointHealth::Unknown => (),
+                EndpointHealth::Present => {
+                    if diagnostics_due && let Some(pcm) = sink.diagnostics().pcm {
+                        log::info!(target: "moiren::audio::silent_endpoint", "{pcm:?}");
                     }
-                    let name = identity.executable_name.to_lowercase();
-                    *names.entry(name.clone()).or_default() += 1;
-                    Some(((pid, started), name))
-                })
-                .collect();
-            // PID-based policy can share a persisted key across instances
-            // of one application. Avoid competing leases for either PID.
-            let eligible = |id: &Identity| {
-                identities
-                    .get(id)
-                    .is_some_and(|name| names.get(name) == Some(&1))
-            };
-            leases.retain(|id, _| eligible(id));
-            for &(pid, started) in targets.iter().filter(|id| eligible(id)) {
-                leases.entry((pid, started)).or_insert_with(|| {
-                    ApplicationRoute::apply(pid, started, sink.endpoint_id())
-                        .map_err(|error| log::warn!("Application route unavailable: {error}"))
-                        .ok()
-                });
-            }
-            if Instant::now() >= next_diagnostics {
-                if let Some(pcm) = sink.diagnostics().pcm {
-                    log::info!(target: "moiren::audio::silent_endpoint", "{pcm:?}");
+                    // Startup and health queries can block. Do not apply a
+                    // stale snapshot after a newer request has arrived.
+                    if !is_current(shared, &request) {
+                        continue;
+                    }
+                    reconcile_routes(
+                        shared,
+                        &request,
+                        sink,
+                        &mut routes,
+                        diagnostics_due,
+                        &mut statuses,
+                    );
                 }
-                next_diagnostics = Instant::now() + ENDPOINT_RETRY;
             }
         }
-        report(shared, &targets, |identity| {
-            let Some(Some(route)) = leases.get(identity) else {
-                return ApplicationRouteStatus::Unavailable;
-            };
-            match route.is_observed() {
-                Ok(true) => ApplicationRouteStatus::OnSilentEndpoint,
-                Ok(false) | Err(_) => ApplicationRouteStatus::AwaitingSession,
-            }
+        report(shared, &request, |id| {
+            statuses
+                .get(id)
+                .copied()
+                .unwrap_or(ApplicationRouteStatus::Unavailable)
         });
         thread::park_timeout(POLL_INTERVAL);
     }
-    // Restore the preferences while the silent endpoint still exists.
-    drop(leases);
-    drop(endpoint);
+}
+
+fn reconcile_routes(
+    shared: &Shared,
+    request: &Request,
+    sink: &SilentEndpoint,
+    routes: &mut Routes,
+    diagnostics_due: bool,
+    statuses: &mut BTreeMap<Identity, ApplicationRouteStatus>,
+) {
+    let mut names = BTreeMap::<_, usize>::new();
+    let identities: BTreeMap<_, _> = request.targets.keys().filter_map(|&(pid, started)| {
+        match inspect_process(pid) {
+            Ok(identity) if identity.creation_time_100ns == started => {
+                let name = identity.executable_name.to_lowercase();
+                *names.entry(name.clone()).or_default() += 1;
+                Some(((pid, started), name))
+            }
+            Ok(_) => None,
+            Err(error) => {
+                if diagnostics_due {
+                    log::warn!(target: LOG_TARGET, "target ({pid}, {started}): cannot inspect identity: {error}");
+                }
+                None
+            }
+        }
+    }).collect();
+    // PID-based policy can share a persisted key across instances. Do not
+    // apply while any requested target has unknown identity or while old
+    // restoration debt may refer to the same persisted key.
+    let can_apply = identities.len() == request.targets.len();
+    for (id, entry) in routes.iter_mut() {
+        if identities.get(id).is_some_and(|name| names[name] > 1)
+            && matches!(entry.state, LeaseState::Active(_))
+        {
+            log::warn!(target: LOG_TARGET, "target {id:?}: multiple requested instances; releasing app render override");
+            entry.state.release();
+        }
+        let LeaseState::Active(route) = &entry.state else {
+            continue;
+        };
+        let status = match route.observe() {
+            Ok(RouteObservation::OnSink) => ApplicationRouteStatus::OnSilentEndpoint,
+            Ok(RouteObservation::AwaitingSession) => ApplicationRouteStatus::AwaitingSession,
+            Ok(RouteObservation::PreferenceChanged(role)) => {
+                log::info!(target: LOG_TARGET, "target {id:?}: {role} override changed outside Moiren; releasing lease");
+                entry.state.release();
+                ApplicationRouteStatus::Unavailable
+            }
+            Err(error) => {
+                if diagnostics_due || error.target_exited() {
+                    log::warn!(target: LOG_TARGET, "target {id:?}: observation failed: {error}");
+                }
+                if error.target_exited() {
+                    entry.state.release();
+                }
+                ApplicationRouteStatus::Unavailable
+            }
+        };
+        statuses.insert(*id, status);
+    }
+    if !can_apply || has_recovery(routes) {
+        return;
+    }
+    for (&(pid, started), &binding) in &request.targets {
+        let id = (pid, started);
+        if routes.contains_key(&id) || names[&identities[&id]] > 1 {
+            continue;
+        }
+        if !is_current(shared, request) {
+            break;
+        }
+        let state = match ApplicationRoute::apply(pid, started, sink.endpoint_id()) {
+            Ok(route) => {
+                statuses.insert(id, ApplicationRouteStatus::AwaitingSession);
+                LeaseState::Active(Box::new(route))
+            }
+            Err(failure) => {
+                log::warn!(target: LOG_TARGET, "target {id:?}: apply failed: {}", failure.apply);
+                failure
+                    .recovery
+                    .map_or(LeaseState::Blocked, LeaseState::Recovering)
+            }
+        };
+        let recovering = matches!(state, LeaseState::Recovering(_));
+        routes.insert(
+            id,
+            RouteEntry {
+                binding,
+                state,
+                last_restore_error: None,
+            },
+        );
+        if recovering {
+            // Roll back immediately, but retain any changes that still need
+            // reconciliation instead of letting Drop discard the snapshot.
+            restore_pending(routes, diagnostics_due);
+            if has_recovery(routes) {
+                break;
+            }
+        }
+    }
+}
+
+fn is_current(shared: &Shared, request: &Request) -> bool {
+    *shared.request.lock().unwrap_or_else(|p| p.into_inner()) == *request
 }
 
 fn report(
     shared: &Shared,
-    targets: &BTreeSet<Identity>,
+    snapshot: &Request,
     mut status: impl FnMut(&Identity) -> ApplicationRouteStatus,
 ) {
-    let observations: Arc<[_]> = targets
-        .iter()
+    let observations: Arc<[_]> = snapshot
+        .targets
+        .keys()
         .map(|id| ApplicationRouteObservation {
             pid: id.0,
             creation_time_100ns: id.1,
@@ -314,7 +575,7 @@ fn report(
         })
         .collect();
     let request = shared.request.lock().unwrap_or_else(|p| p.into_inner());
-    if !request.stop && &request.targets == targets {
+    if !request.stop && *request == *snapshot {
         *shared
             .observations
             .lock()
@@ -330,6 +591,95 @@ mod tests {
     use moiren_windows_audio::{
         engine_backend::ProfessionalStreamObservation, native::NativeStreamInfo,
     };
+
+    #[test]
+    fn clear_and_reenable_rearms_even_if_worker_misses_the_empty_snapshot() {
+        let target = (12, 34);
+        let mut request = Request::default();
+        assert!(request.set_targets(BTreeSet::from([target])));
+        let previous = request.clone();
+        assert!(!request.set_targets(BTreeSet::from([target])));
+        assert!(request.set_targets(BTreeSet::new()));
+        assert!(request.set_targets(BTreeSet::from([target])));
+        assert_ne!(request.epoch, previous.epoch);
+        assert_ne!(request.targets[&target], previous.targets[&target]);
+    }
+
+    #[test]
+    fn changing_other_targets_does_not_rearm_or_invalidate_an_existing_binding() {
+        let target = (12, 34);
+        let mut request = Request::default();
+        request.set_targets(BTreeSet::from([target]));
+        let previous = request.clone();
+        request.set_targets(BTreeSet::from([target, (56, 78)]));
+        assert_eq!(request.epoch, previous.epoch);
+        assert_eq!(request.targets[&target], previous.targets[&target]);
+    }
+
+    #[test]
+    fn only_confirmed_endpoint_loss_retires_the_sink() {
+        use EndpointHealth::*;
+        assert_eq!(EndpointHealth::from_status(&Ok(true)), Present);
+        assert_eq!(EndpointHealth::from_status(&Ok(false)), Lost);
+        assert_eq!(
+            EndpointHealth::from_status(&Err(SilentEndpointError::DefaultRenderEndpoint {
+                role: "console"
+            })),
+            Lost
+        );
+        assert_eq!(
+            EndpointHealth::from_status(&Err(SilentEndpointError::Enumeration("test".into()))),
+            Unknown
+        );
+    }
+
+    #[test]
+    fn startup_default_conflict_is_latched_until_rearmed() {
+        let mut endpoint = EndpointSlot::<()>::Ready;
+        assert!(matches!(
+            endpoint.start_if_ready(|| Err(SilentEndpointError::DefaultRenderEndpoint {
+                role: "console"
+            })),
+            Err(SilentEndpointError::DefaultRenderEndpoint { .. })
+        ));
+        assert!(matches!(endpoint, EndpointSlot::Blocked));
+        assert!(
+            endpoint
+                .start_if_ready(|| panic!("unchanged demand must not reattach"))
+                .is_ok()
+        );
+        endpoint.retire(EndpointSlot::Ready, || {});
+        assert!(endpoint.start_if_ready(|| Ok(())).is_ok());
+        assert!(matches!(endpoint, EndpointSlot::Attached(())));
+    }
+
+    #[test]
+    fn retirement_restores_before_detach_and_keeps_failed_debt() {
+        use std::cell::RefCell;
+
+        struct Sink<'a>(&'a RefCell<Vec<&'static str>>);
+        impl Drop for Sink<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("detach");
+            }
+        }
+
+        let events = RefCell::new(Vec::new());
+        let mut endpoint = EndpointSlot::Attached(Sink(&events));
+        let mut lease = LeaseState::Active(42);
+        endpoint.retire(EndpointSlot::Blocked, || {
+            lease.release();
+            lease.retry(|_| {
+                events.borrow_mut().push("restore failed");
+                false
+            });
+        });
+        assert_eq!(*events.borrow(), ["restore failed", "detach"]);
+        assert!(matches!(endpoint, EndpointSlot::Blocked));
+        assert!(matches!(lease, LeaseState::Recovering(42)));
+        lease.retry(|_| true);
+        assert!(matches!(lease, LeaseState::Blocked));
+    }
 
     #[test]
     fn routing_needs_a_matching_live_capture_and_a_reachable_live_output() {

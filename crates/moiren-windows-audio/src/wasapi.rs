@@ -23,14 +23,14 @@ use std::sync::{
 use std::{ptr, time::Duration};
 use windows::{
     Win32::{
-        Foundation::{PROPERTYKEY, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Foundation::{ERROR_NOT_FOUND, PROPERTYKEY, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Audio::{IMMNotificationClient_Impl, *},
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance, IAgileObject, IAgileObject_Impl},
             Threading::WaitForSingleObject,
         },
     },
-    core::{HSTRING, Interface, PCWSTR, implement},
+    core::{HRESULT, HSTRING, Interface, PCWSTR, implement},
 };
 
 #[derive(Debug, Clone)]
@@ -77,13 +77,16 @@ fn api<T>(stage: &'static str, result: windows::core::Result<T>) -> Result<T, Ba
             BackendError::ResourceUnavailable(format!(
                 "{message}; the endpoint is already owned by another exclusive stream"
             ))
-        } else if code == AUDCLNT_E_DEVICE_INVALIDATED.0 || code == AUDCLNT_E_SERVICE_NOT_RUNNING.0
+        } else if code == AUDCLNT_E_DEVICE_INVALIDATED.0
+            || code == AUDCLNT_E_SERVICE_NOT_RUNNING.0
+            || (matches!(stage, "GetDevice" | "resolve endpoint")
+                && code == HRESULT::from_win32(ERROR_NOT_FOUND.0).0)
         {
             // The endpoint's device is gone (unplugged, disabled, reconfigured)
             // or the audio service that drives it stopped: absence-class at
             // every stage — a running owner degrades this endpoint to a null
             // stream instead of parking the session (issue #105 runtime
-            // unplug), and an open that hits it still reports a resource wait.
+            // unplug). Open can lose the device after successful enumeration.
             BackendError::ResourceAbsent(message)
         } else {
             BackendError::ResourceUnavailable(message)
@@ -124,18 +127,16 @@ pub(super) fn resolve_endpoint(
             )
         },
     };
-    let device = match device {
+    let device = match api("resolve endpoint", device) {
         Ok(device) => device,
-        Err(error) => {
-            let failure = StageError::new("resolve endpoint", error);
+        Err(error @ BackendError::ResourceAbsent(_)) => {
             log::debug!(
                 target: "moiren::audio::wasapi",
-                "endpoint resolve reports absence: {} (HRESULT 0x{:08X})",
-                failure.stage,
-                failure.hresult as u32
+                "endpoint resolve reports absence: {error}"
             );
             return Ok(None);
         }
+        Err(error) => return Err(error),
     };
     let endpoint: IMMEndpoint = api("IMMEndpoint", device.cast())?;
     if api("GetState", unsafe { device.GetState() })? != DEVICE_STATE_ACTIVE
@@ -359,7 +360,7 @@ impl WasapiStream {
             device.GetState()
         })? != DEVICE_STATE_ACTIVE
         {
-            return Err(BackendError::ResourceUnavailable(
+            return Err(BackendError::ResourceAbsent(
                 "selected WASAPI endpoint became inactive during stream preparation".into(),
             ));
         }

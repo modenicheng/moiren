@@ -97,6 +97,7 @@ fn native_devices_absent(faults: Faults, absent: Vec<String>) -> FakeNativeDevic
         probe: Arc::default(),
         faults,
         absent,
+        absent_on_open: Vec::new(),
         unplug: Vec::new(),
         hang: Vec::new(),
         hang_gate: Gate::default(),
@@ -123,6 +124,7 @@ fn native_devices_hanging(faults: Faults, hang: Vec<String>) -> (FakeNativeDevic
             probe: Arc::default(),
             faults,
             absent: Vec::new(),
+            absent_on_open: Vec::new(),
             unplug: Vec::new(),
             hang,
             hang_gate: gate.clone(),
@@ -556,7 +558,7 @@ fn physical_master_keeps_one_engine_and_reports_virtual_session_errors() {
     wait_until(|| {
         owner.status() == OwnerStatus::Running && owner.timeline().is_some_and(|t| t.frame > 0)
     });
-    assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 0);
+    assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
     assert_eq!(native.probe.master_groups.load(Ordering::Acquire), 1);
     probe.fail_session.store(true, Ordering::Release);
     assert_eq!(owner.status(), OwnerStatus::Failed(session_error()));
@@ -938,7 +940,7 @@ fn physical_asio_duplex_with_virtual_microphone_opens_one_native_session() {
     assert_eq!(owner.stop_and_join().error, None);
     assert_eq!(native.probe.opened.load(Ordering::Acquire), 1);
     assert_eq!(native.probe.master_groups.load(Ordering::Acquire), 1);
-    assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 0);
+    assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
     assert_sessions_joined(&probe, 1);
 }
 
@@ -1002,7 +1004,7 @@ fn mono_virtual_boundaries_can_follow_a_stereo_physical_master() {
     wait_until(|| owner.timeline().is_some_and(|t| t.frame >= 512));
     owner.cancel();
     assert_eq!(owner.stop_and_join().error, None);
-    assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 0);
+    assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
     assert_sessions_joined(&probe, 2);
 }
 
@@ -1200,22 +1202,117 @@ fn absent_capture_prepares_a_silent_null_stream() {
 
 #[test]
 fn missing_process_binds_silence_while_other_routes_activate() {
-    assert_missing_process_binds_silence(CaptureIntent::PassiveTap, None);
+    assert_missing_process_binds_silence(CaptureIntent::PassiveTap, None, u32::MAX, 1);
 }
 
 #[test]
 fn routed_process_with_buffer_request_prepares_as_silence_when_absent() {
-    assert_missing_process_binds_silence(CaptureIntent::RoutedInput, Some(2048));
+    assert_missing_process_binds_silence(CaptureIntent::RoutedInput, Some(2048), u32::MAX, 1);
 }
 
-fn assert_missing_process_binds_silence(intent: CaptureIntent, period_frames: Option<usize>) {
+#[test]
+fn recycled_process_id_is_absent_even_if_its_new_owner_would_be_a_feedback_target() {
+    let pid = std::process::id();
+    let live = crate::win32_raii::Process::open(pid).unwrap().identity;
+    assert_missing_process_binds_silence(
+        CaptureIntent::PassiveTap,
+        None,
+        pid,
+        live.creation_time_100ns - 1,
+    );
+}
+
+#[test]
+fn process_device_invalidation_does_not_fail_its_auxiliary_owner() {
+    use crate::capture::CaptureError;
+    use windows::Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED;
+
+    let error = CaptureError::Api {
+        stage: "Start(capture)",
+        hresult: AUDCLNT_E_DEVICE_INVALIDATED.0,
+    };
+    let mut owner = process_owner_with_result(move || Err(error));
+    assert_eq!(owner.status(), OwnerStatus::Running);
+    let session = owner.capture.as_ref().unwrap();
+    assert!(session.unavailable_flag().load(Ordering::Acquire));
+    assert_eq!(session.outcome(), Some(Err(error)));
+    assert_eq!(owner.join(Instant::now()), Ok(()));
+}
+
+#[test]
+fn process_invalid_packet_and_worker_panic_remain_owner_failures() {
+    use crate::capture::CaptureError;
+
+    let mut owner = process_owner_with_result(|| Err(CaptureError::InvalidPacket));
+    let invalid_packet = BackendError::Failed(CaptureError::InvalidPacket.to_string());
+    assert_eq!(owner.status(), OwnerStatus::Failed(invalid_packet.clone()));
+    assert_eq!(owner.join(Instant::now()), Err(invalid_packet));
+
+    let mut owner = process_owner_with_result(|| panic!("injected capture worker panic"));
+    assert_eq!(
+        owner.status(),
+        OwnerStatus::Failed(BackendError::WorkerPanicked)
+    );
+    assert_eq!(
+        owner.join(Instant::now()),
+        Err(BackendError::WorkerPanicked)
+    );
+}
+
+fn process_owner_with_result(
+    finish: impl FnOnce() -> crate::capture::wasapi::CaptureOutcome + Send + 'static,
+) -> ProcessOwner {
+    use crate::capture::{
+        CaptureReport, CaptureSource,
+        wasapi::{Startup, start_owner},
+    };
+
+    let stop = crate::StopSignal::new().unwrap();
+    let gate = crate::ActivationGate::new(stop.clone()).unwrap();
+    let worker_gate = gate.clone();
+    let prepared = start_owner(stop.clone(), move |_, startup, _| {
+        let (_ingress, source, observer) =
+            crate::clock_bridge::capture_bridge(Default::default()).unwrap();
+        startup
+            .send(Ok(Startup {
+                source,
+                observer,
+                sample_rate: 48_000,
+                channels: 2,
+                buffer_frames: Some(256),
+            }))
+            .unwrap();
+        assert_eq!(worker_gate.wait().unwrap(), crate::Activation::Start);
+        let report = CaptureReport::new(
+            CaptureSource::ProcessLoopback,
+            crate::SessionDuration::UntilStopped,
+        );
+        (report, finish())
+    })
+    .unwrap();
+    let owner = ProcessOwner {
+        capture: Some(prepared.session),
+        gate,
+        stop,
+    };
+    owner.activate().unwrap();
+    wait_until(|| owner.capture.as_ref().unwrap().is_finished());
+    owner
+}
+
+fn assert_missing_process_binds_silence(
+    intent: CaptureIntent,
+    period_frames: Option<usize>,
+    pid: u32,
+    creation_time_100ns: u64,
+) {
     let (mut project, healthy_source, sink) = wasapi_stream_project("native-input", "native");
     let process = project.graph.create_node(NodeKind::Source, 2).unwrap();
     project.nodes.insert(
         process,
         NodeConfig::Input(InputConfig {
             source: InputSource::Application {
-                executable: format!("moiren:process:{}:1", u32::MAX),
+                executable: format!("moiren:process:{pid}:{creation_time_100ns}"),
                 intent,
             },
             channels: 2,
@@ -1242,6 +1339,13 @@ fn assert_missing_process_binds_silence(intent: CaptureIntent, period_frames: Op
         .find(|stream| stream.node == process)
         .unwrap();
     assert!(process.absent);
+    assert_eq!(
+        process.endpoint,
+        StreamEndpoint::Application {
+            pid,
+            creation_time_100ns
+        }
+    );
     assert_eq!(process.requested.period_frames, period_frames);
     assert_eq!(process.actual_buffer_frames(), None);
     for node in [healthy_source, sink] {
@@ -1291,6 +1395,104 @@ fn an_absent_master_output_degrades_to_the_virtual_clock() {
     owner.cancel();
     assert_eq!(owner.stop_and_join().error, None);
     assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn device_lost_during_open_uses_the_same_fallback_as_a_missing_endpoint() {
+    for (missing, drops_master) in [("{input}", false), ("{output}", true)] {
+        let (project, source, sink) = wasapi_stream_project("{input}", "{output}");
+        let missing_node = if drops_master { sink } else { source };
+        let native = FakeNativeDevices {
+            absent_on_open: vec![missing.into()],
+            ..native_devices(Default::default())
+        };
+        let backend = backend::<f64>(&Arc::new(Probe::default()));
+        let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+        let (host, _rt) = bus.create_host(8).unwrap();
+        let cancel = CancellationToken::default();
+        let prepared = backend
+            .prepare_with_native(request(&project, &host), &cancel, &native)
+            .expect("device loss during open must not block the graph");
+        let owner = attach(&project, prepared, cancel);
+        owner.activate().unwrap();
+        wait_until(|| {
+            owner.status() == OwnerStatus::Running
+                && owner.timeline().is_some_and(|timeline| timeline.frame > 0)
+        });
+        let snapshot = backend.observations().snapshot().unwrap();
+        let stream = snapshot
+            .streams
+            .iter()
+            .find(|s| s.node == missing_node)
+            .unwrap();
+        assert!(stream.absent);
+        assert!(!stream.master);
+        assert_eq!(stream.actual_buffer_frames(), None);
+        assert_eq!(stream.queued_boundary, None);
+        assert_eq!(native.probe.started.load(Ordering::Acquire), 1);
+        owner.cancel();
+        assert_eq!(owner.stop_and_join().error, None);
+    }
+}
+
+fn two_physical_outputs() -> (EngineProject, NodeId, NodeId) {
+    let (mut project, source, master) = wasapi_stream_project("{input}", "{master}");
+    let follower = project.graph.create_node(NodeKind::Sink, 2).unwrap();
+    project
+        .graph
+        .connect(
+            project.graph.get_node(source).unwrap().outputs()[0].id(),
+            project.graph.get_node(follower).unwrap().inputs()[0].id(),
+            Default::default(),
+        )
+        .unwrap();
+    let NodeConfig::Output(master_config) = &project.nodes[&master] else {
+        unreachable!();
+    };
+    let mut follower_config = master_config.clone();
+    follower_config.device.clock_role = ClockRole::Follower;
+    follower_config.target = OutputTarget::Physical(endpoint("{follower}"));
+    project
+        .nodes
+        .insert(follower, NodeConfig::Output(follower_config));
+    (project, master, follower)
+}
+
+#[test]
+fn qpc_fallback_keeps_a_present_physical_output_running() {
+    let (project, master, follower) = two_physical_outputs();
+    let native = native_devices_absent(Default::default(), vec!["{master}".into()]);
+    let probe = Arc::new(Probe::default());
+    let backend = backend::<f64>(&probe);
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let cancel = CancellationToken::default();
+    let prepared = backend
+        .prepare_with_native(request(&project, &host), &cancel, &native)
+        .expect("the active follower must admit QPC fallback");
+    let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| {
+        owner.status() == OwnerStatus::Running
+            && owner.timeline().is_some_and(|timeline| timeline.frame > 0)
+    });
+    let snapshot = backend.observations().snapshot().unwrap();
+    assert!(
+        snapshot
+            .streams
+            .iter()
+            .any(|s| s.node == master && s.absent)
+    );
+    assert!(
+        snapshot
+            .streams
+            .iter()
+            .any(|s| s.node == follower && !s.absent && !s.master)
+    );
+    assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
+    assert_eq!(native.probe.started.load(Ordering::Acquire), 2);
+    owner.cancel();
+    assert_eq!(owner.stop_and_join().error, None);
 }
 
 #[test]
@@ -1551,6 +1753,7 @@ fn group_opens_run_concurrently() {
         probe: Arc::default(),
         faults: Faults::default(),
         absent: Vec::new(),
+        absent_on_open: Vec::new(),
         unplug: Vec::new(),
         hang: Vec::new(),
         hang_gate: Gate::default(),
@@ -1637,6 +1840,7 @@ fn native_devices_wedged_teardown(faults: Faults) -> (FakeNativeDevices, Gate) {
             probe: Arc::default(),
             faults,
             absent: Vec::new(),
+            absent_on_open: Vec::new(),
             unplug: Vec::new(),
             hang: Vec::new(),
             hang_gate: Gate::default(),
@@ -1753,14 +1957,14 @@ fn presence_probe(endpoint: &str, present: &Arc<std::sync::atomic::AtomicBool>) 
 
 #[test]
 fn a_runtime_unplug_degrades_to_a_null_stream_and_upgrades_on_return() {
-    // The capture device is yanked mid-run while it still enumerates: the
-    // owner fails absence-class, the immediate re-prepare binds the endpoint
-    // as a null stream WITHOUT reopening it (the suppress verdict), the
-    // healthy master keeps its native stream, and the watch upgrades the
-    // null stream only after the device is seen missing once and returns —
-    // the same re-plug contract as a stuck endpoint.
+    // The capture device fails while it still enumerates. The master and
+    // timeline continue until a confirmed return triggers re-prepare.
     let (project, source, sink) = wasapi_stream_project("{yanked-input}", "{sink}");
-    let native = native_devices_unplugging(vec!["{yanked-input}".into()]);
+    let (mut native, teardown) = native_devices_wedged_teardown(Faults {
+        hang_stop: true,
+        ..Default::default()
+    });
+    native.unplug.push("{yanked-input}".into());
     let present = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let backend = ProfessionalBackend::<f64>::new()
         .unwrap()
@@ -1773,47 +1977,38 @@ fn a_runtime_unplug_degrades_to_a_null_stream_and_upgrades_on_return() {
         .unwrap();
     let owner = attach(&project, prepared, cancel.clone());
     owner.activate().unwrap();
+    wait_until(|| teardown.entered() == 1);
     wait_until(|| {
-        matches!(
-            owner.status(),
-            OwnerStatus::Failed(error) if matches!(error, BackendError::ResourceAbsent(_))
-        )
+        let status = owner.status();
+        assert!(!matches!(status, OwnerStatus::Failed(_)), "{status:?}");
+        status == OwnerStatus::Running
+            && owner.timeline().is_some_and(|timeline| timeline.frame > 0)
     });
-    let returned = owner.stop_and_join();
-    assert_eq!(returned.error, Some(absence_error()));
     assert_eq!(native.probe.opened.load(Ordering::Acquire), 2);
-    assert_eq!(native.probe.dropped.load(Ordering::Acquire), 2);
-
-    // Degrade re-prepare while the invalidated endpoint still enumerates: it
-    // must not be reopened — it prepares as a null stream — while the healthy
-    // master reopens natively.
-    let healthy = native_devices(Default::default());
-    let prepared = backend
-        .prepare_with_native(request(&project, &host), &cancel, &healthy)
-        .expect("the unplugged endpoint degrades instead of failing the prepare");
-    assert_eq!(
-        healthy.probe.opened.load(Ordering::Acquire),
-        1,
-        "only the healthy master is reopened"
-    );
-    let owner = attach(&project, prepared, cancel.clone());
-    owner.activate().unwrap();
-    wait_until(|| healthy.probe.started.load(Ordering::Acquire) == 1);
+    assert_eq!(native.probe.dropped.load(Ordering::Acquire), 0);
+    let before = owner.timeline().unwrap();
     let streams = &backend.observations().snapshot().unwrap().streams;
     let degraded = streams
         .iter()
         .find(|stream| stream.node == source)
         .expect("the degraded endpoint keeps its observation");
     assert!(degraded.absent);
-    assert_eq!(degraded.actual.buffer_frames, 0);
+    assert_eq!(degraded.actual_buffer_frames(), None);
     assert!(
         streams
             .iter()
             .any(|stream| stream.node == sink && !stream.absent),
         "the healthy master keeps its native stream"
     );
-    owner.cancel();
-    assert_eq!(owner.stop_and_join().error, None);
+
+    // A replug which occurs during teardown must not reopen a device still
+    // owned by the retiring worker.
+    present.store(false, Ordering::Release);
+    assert!(poll_resource_settled(&backend, Duration::from_millis(50)).is_none());
+    present.store(true, Ordering::Release);
+    assert!(poll_resource_settled(&backend, Duration::from_millis(50)).is_none());
+    teardown.open();
+    wait_until(|| native.probe.dropped.load(Ordering::Acquire) == 1);
 
     // A still-enumerating endpoint has not "returned": the suppress verdict
     // holds, exactly like a stuck endpoint.
@@ -1838,6 +2033,13 @@ fn a_runtime_unplug_degrades_to_a_null_stream_and_upgrades_on_return() {
     assert_eq!(event.node, source);
     assert_eq!(event.configuration, project.nodes[&source]);
     assert!(event.available);
+    assert_eq!(owner.status(), OwnerStatus::Running);
+    let after = owner.timeline().unwrap();
+    assert_eq!(after.epoch, before.epoch);
+    assert!(after.frame > before.frame);
+    assert_eq!(native.probe.dropped.load(Ordering::Acquire), 1);
+    owner.cancel();
+    assert_eq!(owner.stop_and_join().error, None);
 
     // The upgrade re-prepare opens the real stream again: both endpoints are
     // native and nothing is absent.
@@ -1859,70 +2061,106 @@ fn a_runtime_unplug_degrades_to_a_null_stream_and_upgrades_on_return() {
 }
 
 #[test]
-fn a_runtime_unplug_that_leaves_enumeration_upgrades_without_a_second_cycle() {
-    // The device is gone from enumeration by the time the degrade re-prepare
-    // resolves it: the resolve itself is the missing sighting that consumes
-    // the suppress verdict, so the returning device upgrades immediately —
-    // no extra unplug cycle may be required to lift the verdict.
-    let (project, source, _sink) = wasapi_stream_project("{gone-input}", "{sink}");
-    let native = native_devices_unplugging(vec!["{gone-input}".into()]);
-    let present = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let backend = ProfessionalBackend::<f64>::new()
-        .unwrap()
-        .with_absence_probe(presence_probe("{gone-input}", &present));
+fn runtime_unplug_of_render_follower_keeps_master_writing() {
+    let (project, _, follower) = two_physical_outputs();
+    let native = native_devices_unplugging(vec!["{follower}".into()]);
+    let backend = ProfessionalBackend::<f64>::new().unwrap();
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
     let (host, _rt) = bus.create_host(8).unwrap();
     let cancel = CancellationToken::default();
     let prepared = backend
         .prepare_with_native(request(&project, &host), &cancel, &native)
         .unwrap();
-    let owner = attach(&project, prepared, cancel.clone());
+    let owner = attach(&project, prepared, cancel);
     owner.activate().unwrap();
-    wait_until(|| matches!(owner.status(), OwnerStatus::Failed(_)));
-    assert_eq!(owner.stop_and_join().error, Some(absence_error()));
-
-    // Degrade re-prepare with the endpoint missing from enumeration: the
-    // null stream registers the watch carrying the last native id.
-    let missing = native_devices_absent(Default::default(), vec!["{gone-input}".into()]);
-    let prepared = backend
-        .prepare_with_native(request(&project, &host), &cancel, &missing)
-        .expect("the missing endpoint prepares as a null stream");
-    assert_eq!(missing.probe.opened.load(Ordering::Acquire), 1);
-    let owner = attach(&project, prepared, cancel.clone());
-    owner.activate().unwrap();
-    wait_until(|| missing.probe.started.load(Ordering::Acquire) == 1);
-    assert!(
-        backend
-            .observations()
-            .snapshot()
-            .expect("the degraded owner still observes its streams")
+    wait_until(|| native.probe.dropped.load(Ordering::Acquire) > 0);
+    let written = native.probe.written.load(Ordering::Acquire);
+    wait_until(|| {
+        let status = owner.status();
+        assert!(!matches!(status, OwnerStatus::Failed(_)), "{status:?}");
+        status == OwnerStatus::Running && native.probe.written.load(Ordering::Acquire) > written
+    });
+    let snapshot = backend.observations().snapshot().unwrap();
+    assert!(snapshot.running);
+    assert_eq!(
+        snapshot
             .streams
             .iter()
-            .any(|stream| stream.node == source && stream.absent)
+            .filter(|s| s.absent)
+            .map(|s| s.node)
+            .collect::<Vec<_>>(),
+        vec![follower]
     );
+    assert_eq!(native.probe.dropped.load(Ordering::Acquire), 1);
     owner.cancel();
     assert_eq!(owner.stop_and_join().error, None);
+}
 
-    // The device reappears: the first sighting after the throttle interval
-    // emits the upgrade event — the verdict was consumed at resolve time.
+#[test]
+fn master_unplug_hands_over_the_same_engine_before_native_teardown() {
+    let (project, master, follower) = two_physical_outputs();
+    let gate = Gate::default();
+    let native = FakeNativeDevices {
+        faults: Faults {
+            hang_stop: true,
+            ..Default::default()
+        },
+        teardown_gate: gate.clone(),
+        ..native_devices_unplugging(vec!["{master}".into()])
+    };
+    let present = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let backend = ProfessionalBackend::<f64>::new()
+        .unwrap()
+        .with_absence_probe(presence_probe("{master}", &present));
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let cancel = CancellationToken::default();
+    let prepared = backend
+        .prepare_with_native(request(&project, &host), &cancel, &native)
+        .unwrap();
+    let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| gate.entered() == 1 && owner.status() == OwnerStatus::Running);
+    let previous = owner.timeline().unwrap();
+    let written = native.probe.written.load(Ordering::Acquire);
+    wait_until(|| {
+        owner.timeline().is_some_and(|t| t.frame > previous.frame)
+            && native.probe.written.load(Ordering::Acquire) > written
+    });
+    assert_eq!(owner.timeline().unwrap().epoch, previous.epoch);
+    assert_eq!(native.probe.dropped.load(Ordering::Acquire), 0);
+    assert!(backend.poll_resource().is_none());
+    let snapshot = backend.observations().snapshot().unwrap();
+    assert!(
+        snapshot
+            .streams
+            .iter()
+            .any(|s| s.node == master && s.absent && !s.master)
+    );
+    assert!(
+        snapshot
+            .streams
+            .iter()
+            .any(|s| s.node == follower && !s.absent)
+    );
+    gate.open();
+    wait_until(|| native.probe.dropped.load(Ordering::Acquire) == 1);
+    assert!(poll_resource_settled(&backend, Duration::from_millis(350)).is_none());
     present.store(true, Ordering::Release);
     std::thread::sleep(Duration::from_millis(1100));
     let event = poll_resource_settled(&backend, Duration::from_secs(1))
-        .expect("the returning device upgrades without a second unplug cycle");
-    assert_eq!(event.node, source);
-    assert_eq!(event.configuration, project.nodes[&source]);
+        .expect("the original master returned");
+    assert_eq!(event.node, master);
+    assert_eq!(event.configuration, project.nodes[&master]);
     assert!(event.available);
-
-    let restored = native_devices(Default::default());
-    let prepared = backend
-        .prepare_with_native(request(&project, &host), &cancel, &restored)
-        .expect("the recovered endpoint opens for real");
-    assert_eq!(restored.probe.opened.load(Ordering::Acquire), 2);
-    let owner = attach(&project, prepared, cancel);
-    owner.activate().unwrap();
-    wait_until(|| restored.probe.started.load(Ordering::Acquire) == 2);
     owner.cancel();
-    assert_eq!(owner.stop_and_join().error, None);
+    let returned = owner.stop_and_join();
+    assert!(
+        returned
+            .engine
+            .is_some_and(|engine| engine.epoch() == previous.epoch)
+    );
+    assert_eq!(returned.error, None);
 }
 
 #[test]

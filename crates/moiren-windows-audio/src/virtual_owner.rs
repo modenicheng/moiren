@@ -2,7 +2,7 @@
 //!
 //! Transport factories run on control, transport workers own driver operations,
 //! and graph callbacks see only bounded preallocated audio bridges. A virtual
-//! clock is selected only when the project has no physical render master.
+//! clock drives the project while no physical render master is available.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectClock {

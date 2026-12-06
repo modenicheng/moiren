@@ -3,7 +3,7 @@ use moiren_core::graph::NodeId;
 use moiren_engine::node::{DeviceOptions, VirtualEndpointId};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
 #[cfg(any(windows, test))]
@@ -80,9 +80,8 @@ pub struct ProfessionalStreamObservation {
     pub engine_over_budget: u64,
     pub driver_latency: Option<NativeLatency>,
     pub queued_boundary: Option<QueuedBoundaryTiming>,
-    /// The endpoint's device is missing: the stream is a silent null stream
-    /// binding, not a native worker, and returns automatically once the
-    /// device comes back.
+    /// This binding supplies silence or discards output instead of transferring
+    /// live audio. Native telemetry is not current while this is set.
     pub absent: bool,
 }
 
@@ -117,11 +116,15 @@ pub struct ProfessionalPrepareProgress {
     pub endpoint: Option<String>,
 }
 
+const NATIVE_ABSENT: u8 = 1;
+const NATIVE_ABSENCE_SETTLED: u8 = 2;
+
 #[derive(Default)]
 pub(crate) struct Counters {
     #[cfg(windows)]
     queued_boundary: Option<QueuedBoundaryProbe>,
-    process_exited: Option<Arc<AtomicBool>>,
+    process_unavailable: Option<Arc<AtomicBool>>,
+    native_absence: AtomicU8,
     pub dropped: AtomicU64,
     pub silent: AtomicU64,
     pub xruns: AtomicU64,
@@ -145,14 +148,31 @@ pub(crate) struct Counters {
 }
 
 impl Counters {
+    pub(crate) fn mark_native_absent(&self) {
+        self.native_absence.store(NATIVE_ABSENT, Ordering::Release);
+    }
+
+    pub(super) fn finish_native_absence(&self) {
+        self.native_absence
+            .store(NATIVE_ABSENCE_SETTLED, Ordering::Release);
+    }
+
+    pub(crate) fn native_absent(&self) -> bool {
+        self.native_absence.load(Ordering::Acquire) != 0
+    }
+
+    pub(super) fn native_absence_settled(&self) -> bool {
+        self.native_absence.load(Ordering::Acquire) == NATIVE_ABSENCE_SETTLED
+    }
+
     #[cfg(windows)]
     pub(super) fn for_process(
         bridge: crate::clock_bridge::BridgeObserver,
-        process_exited: Arc<AtomicBool>,
+        process_unavailable: Arc<AtomicBool>,
     ) -> Self {
         Self {
             queued_boundary: Some(QueuedBoundaryProbe::Process(bridge)),
-            process_exited: Some(process_exited),
+            process_unavailable: Some(process_unavailable),
             ..Self::default()
         }
     }
@@ -247,6 +267,11 @@ impl ProfessionalObservations {
                 .iter()
                 .map(|(stream, counters)| {
                     let mut stream = stream.clone();
+                    stream.absent |= counters.native_absent();
+                    if stream.absent {
+                        stream.master = false;
+                        return stream;
+                    }
                     stream.dropped_frames = counters.dropped.load(Ordering::Relaxed);
                     stream.silent_frames = counters.silent.load(Ordering::Relaxed);
                     stream.xruns = counters.xruns.load(Ordering::Relaxed);
@@ -263,10 +288,14 @@ impl ProfessionalObservations {
                     #[cfg(windows)]
                     {
                         stream.absent |= counters
-                            .process_exited
+                            .process_unavailable
                             .as_ref()
                             .is_some_and(|exited| exited.load(Ordering::Acquire));
-                        stream.queued_boundary = counters.queued_boundary();
+                        if stream.absent {
+                            stream.queued_boundary = None;
+                        } else {
+                            stream.queued_boundary = counters.queued_boundary();
+                        }
                     }
                     stream
                 })
