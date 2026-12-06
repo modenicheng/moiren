@@ -76,8 +76,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     let entry = snapshot.graph.node(id).expect("service node metadata");
     let display = crate::ui::presentation::display_label(entry);
     let editing = shell.inspector.node_name_editing == Some(id);
-    // One inline name control: a plain heading until clicked, then the editor
-    // in the same place. There is no separate rename row.
+    // The pencil replaces the heading with an editor in the same row.
     let name_control: AnyElement = if editing {
         div()
             .id("node-name-editor")
@@ -91,18 +90,30 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .text_color(theme::TEXT)
                     .border_color(theme::BORDER),
             )
-            .child(button("node-name-confirm", "✓").on_click({
-                let this = cx.entity();
-                move |_, _, cx| {
-                    this.update(cx, |shell, cx| shell.confirm_node_rename(cx));
-                }
-            }))
-            .child(button("node-name-cancel", "✗").on_click({
-                let this = cx.entity();
-                move |_, _, cx| {
-                    this.update(cx, |shell, cx| shell.cancel_node_rename(cx));
-                }
-            }))
+            .child(
+                button("node-name-confirm", t!("Confirm rename"))
+                    .icon(ActionIcon::Check)
+                    .icon_only()
+                    .tooltip(t!("Confirm rename"))
+                    .on_click({
+                        let this = cx.entity();
+                        move |_, _, cx| {
+                            this.update(cx, |shell, cx| shell.confirm_node_rename(cx));
+                        }
+                    }),
+            )
+            .child(
+                button("node-name-cancel", t!("Cancel rename"))
+                    .icon(ActionIcon::Cancel)
+                    .icon_only()
+                    .tooltip(t!("Cancel rename"))
+                    .on_click({
+                        let this = cx.entity();
+                        move |_, _, cx| {
+                            this.update(cx, |shell, cx| shell.cancel_node_rename(cx));
+                        }
+                    }),
+            )
             .into_any_element()
     } else {
         div()
@@ -110,42 +121,87 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1_5))
-            .cursor_pointer()
-            .child(heading(display.clone()))
+            .child(heading(display))
             .child(
-                div()
-                    .id("node-name-edit-hint")
-                    .text_size(px(theme::TEXT_XS))
-                    .text_color(theme::TEXT_FAINT)
-                    .child(t!("rename")),
+                button("node-name-rename", t!("Rename"))
+                    .variant(ButtonVariant::Ghost)
+                    .icon(ActionIcon::Pencil)
+                    .icon_only()
+                    .tooltip(t!("Rename"))
+                    .track_focus(&shell.inspector.rename_focus)
+                    .on_click({
+                        let this = cx.entity();
+                        move |_, window, cx| {
+                            this.update(cx, |shell, cx| {
+                                shell.begin_node_rename(id, window, cx);
+                                cx.notify();
+                            });
+                        }
+                    }),
             )
-            .on_click({
-                let this = cx.entity();
-                let initial = display.clone();
-                move |_, window, cx| {
-                    this.update(cx, |shell, cx| {
-                        shell.inspector.node_name_editing = Some(id);
-                        shell
-                            .inspector
-                            .node_name
-                            .update(cx, |input, cx| input.set_value(initial.clone(), window, cx));
-                        cx.notify();
-                    });
-                    let input = this.read(cx).inspector.node_name.clone();
-                    let handle = input.read(cx).focus_handle(cx);
-                    window.focus(&handle, cx);
-                }
-            })
             .gpui_test_observe()
             .into_any_element()
     };
-    view = view
-        .child(inspector_identity(
-            t!(node_catalog::kind_title(node.kind())),
-            node_catalog::kind_tint(node.kind()),
-            name_control,
+    view = view.child(inspector_identity(
+        t!(node_catalog::kind_title(node.kind())),
+        node_catalog::kind_tint(node.kind()),
+        name_control,
+    ));
+    let mut groups = inspector_sections().child(inspector_section(
+        shell,
+        cx,
+        InspectorSection::ChannelStrip,
+        t!("Channel strip"),
+        Some(t!("%{channels} ch", channels = node.channels()).into()),
+        || channel_strip(shell, entry, node.channels(), cx),
+    ));
+    if node.kind() != NodeKind::Bus {
+        groups = groups.child(inspector_section(
+            shell,
+            cx,
+            InspectorSection::NodeParameters,
+            t!("Node parameters"),
+            None,
+            || node_properties(shell, snapshot, node, entry, cx),
+        ));
+    }
+    groups = groups
+        .child(inspector_section(
+            shell,
+            cx,
+            InspectorSection::RuntimeObservation,
+            t!("Runtime observation"),
+            None,
+            || node_observation(shell, node, cx),
         ))
-        .child(channel_strip(shell, entry, node.channels(), cx));
+        .child(inspector_section(
+            shell,
+            cx,
+            InspectorSection::Ports,
+            t!("Ports"),
+            None,
+            || node_ports(node),
+        ))
+        .child(hairline());
+    view.child(groups)
+        .child(
+            button("remove-node", t!("Delete node"))
+                .icon(ActionIcon::Trash)
+                .variant(ButtonVariant::Danger)
+                .on_click(edit(cx.entity(), GraphEdit::RemoveNode(id))),
+        )
+        .gpui_test_observe()
+        .into_any_element()
+}
+
+fn node_properties(
+    shell: &StudioShell,
+    snapshot: &crate::service::AppSnapshot,
+    node: &moiren_core::graph::Node,
+    entry: &crate::service::GraphNodeState,
+    cx: &Context<StudioShell>,
+) -> gpui_kit::Stateful<Div> {
+    let id = node.id();
     let mut properties = div()
         .id("node-properties")
         .flex()
@@ -189,19 +245,18 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     if node.kind() == NodeKind::Compressor {
         properties = sections::compressor_section(properties, shell, id, cx);
     }
-    properties = properties.child(builtin_controls::builtin_controls(
+    properties.child(builtin_controls::builtin_controls(
         id,
         node,
         &entry.builtin,
         snapshot,
         shell,
         cx,
-    ));
-    if !matches!(node.kind(), NodeKind::Bus) {
-        view = view.child(inspector_group().child(properties));
-    }
-    view = view.child(node_observation(shell, node, cx));
-    let mut ports = inspector_group().child(inspector_caption(t!("Ports")));
+    ))
+}
+
+fn node_ports(node: &moiren_core::graph::Node) -> Div {
+    let mut ports = inspector_section_body();
     for (index, port) in node.inputs().iter().enumerate() {
         ports = ports.child(detail(
             &t!("Input %{index}", index = index + 1),
@@ -214,14 +269,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             t!("%{channels} ch", channels = port.channels()).into_owned(),
         ));
     }
-    view.child(ports)
-        .child(
-            button("remove-node", t!("Delete node"))
-                .variant(ButtonVariant::Danger)
-                .on_click(edit(cx.entity(), GraphEdit::RemoveNode(id))),
-        )
-        .gpui_test_observe()
-        .into_any_element()
+    ports
 }
 
 /// The inspector's runtime-observation readout, sampled for the cache key
@@ -282,12 +330,11 @@ fn node_observation(
     } else {
         t!("Unavailable for this node").to_string()
     };
-    let mut view = inspector_group()
+    let mut view = div()
         .id("node-observation")
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_1_5))
-        .child(inspector_caption(t!("Runtime observation")))
         .child(
             div()
                 .id("node-observation-status")
@@ -441,35 +488,24 @@ fn channel_strip(
             .font_family(theme::FONT_MONO)
             .gpui_test_observe(),
         );
-    inspector_group()
+    div()
+        .flex()
+        .gap(px(theme::SPACE_2))
+        .child(meter_and_fader)
         .child(
             div()
                 .flex()
-                .justify_between()
-                .items_center()
-                .child(inspector_caption(t!("Channel strip")))
-                .child(label(t!("%{channels} ch", channels = channels))),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(theme::SPACE_2))
-                .child(meter_and_fader)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .justify_center()
-                        .gap(px(theme::SPACE_3))
-                        .when(channels == 2, |col| {
-                            col.child(dial_control(Dial::Balance(id), shell, cx).flex_none())
-                        })
-                        .child(crate::ui::shell::mixer::node_controls(
-                            shell, entry, channels, cx,
-                        )),
-                ),
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .gap(px(theme::SPACE_3))
+                .when(channels == 2, |col| {
+                    col.child(dial_control(Dial::Balance(id), shell, cx).flex_none())
+                })
+                .child(crate::ui::shell::mixer::node_controls(
+                    shell, entry, channels, cx,
+                )),
         )
 }
 

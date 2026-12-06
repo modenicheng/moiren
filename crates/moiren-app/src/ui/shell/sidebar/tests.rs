@@ -79,6 +79,52 @@ fn select_first_node(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
     cached_frame(cx);
 }
 
+#[gpui_kit::test]
+fn inspector_sections_open_independently_and_respond_to_enter(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    open_graph_page(cx);
+    select_first_node(&view, cx);
+    let meter = view.read_with(cx, |shell, _| {
+        SharedString::from(format!(
+            "inspector-meter-{:?}",
+            shell.selection.node.unwrap()
+        ))
+    });
+    let contents = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            (
+                window.try_find(meter.clone()).is_some(),
+                window.try_find("node-observation-status").is_some(),
+            )
+        })
+    };
+    assert_eq!(contents(cx), (true, true));
+
+    cx.update(|window, cx| window.click("inspector-channel-strip-toggle", cx));
+    cached_frame(cx);
+    assert_eq!(contents(cx), (false, true));
+
+    cx.update(|window, cx| window.click("inspector-observation-toggle", cx));
+    cached_frame(cx);
+    assert_eq!(contents(cx), (false, false));
+
+    use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke};
+    let keystroke = Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    cached_frame(cx);
+    assert_eq!(contents(cx), (false, true));
+
+    cx.update(|window, cx| window.click("inspector-channel-strip-toggle", cx));
+    cached_frame(cx);
+    assert_eq!(contents(cx), (true, true));
+    finish_service(runtime);
+}
+
 /// The project name is shell state the inspector never renders: the edit plus
 /// its notifications must leave the inspector on its cached paint. Selecting
 /// a node afterwards is a key input and must repaint exactly once.

@@ -1,6 +1,7 @@
 //! Small, shared workstation building blocks. Actions always use ActionButton.
 use rust_i18n::t;
 
+pub(crate) use super::sidebar::InspectorSection;
 use super::*;
 use crate::ui::widgets::overlay_scrollbar::scroll_region;
 use gpui_kit::base::ScrollbarAxis;
@@ -95,17 +96,87 @@ pub(crate) fn inspector_identity(
         .child(title)
 }
 
-pub(crate) fn inspector_group() -> Div {
+pub(crate) fn inspector_sections() -> Div {
+    // The accordion's rules span the panel, while its contents keep their inset.
+    div().flex().flex_col().flex_none().mx(px(-theme::SPACE_4))
+}
+
+pub(crate) fn inspector_section<E: IntoElement>(
+    shell: &StudioShell,
+    cx: &Context<StudioShell>,
+    section: InspectorSection,
+    title: impl Into<SharedString>,
+    summary: Option<SharedString>,
+    content: impl FnOnce() -> E,
+) -> Div {
+    let open = shell.inspector.section_open(section);
+    let title = title.into();
+    let this = cx.entity();
     div()
         .flex()
         .flex_col()
         .flex_none()
-        .gap(px(theme::SPACE_2))
-        .p(px(theme::SPACE_3))
-        .border_1()
-        .border_color(theme::BORDER)
-        .rounded(px(theme::RADIUS_MD))
-        .bg(theme::controls::RAISED)
+        .child(hairline())
+        .child(
+            base::Button::new(section.trigger_id())
+                .track_focus(shell.inspector.section_focus(section))
+                .aria_expanded(open)
+                .accessibility_label(title.clone())
+                .w_full()
+                .justify_between()
+                .gap(px(theme::SPACE_2))
+                .px(px(theme::SPACE_4 + theme::SPACE_2))
+                .py(px(theme::SPACE_2))
+                .min_h(px(ControlSize::Small.metrics(Density::default()).height))
+                .text_size(px(theme::TEXT_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if open { theme::TEXT } else { theme::TEXT_MUTED })
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::controls::RAISED).text_color(theme::TEXT))
+                .focus_visible(|s| {
+                    s.bg(theme::controls::RAISED)
+                        .text_color(theme::controls::FOCUS)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .text_color(theme::TEXT_MUTED)
+                        .child(section.icon().element()),
+                )
+                .child(div().flex_1().min_w_0().child(title))
+                .children(summary.map(|text| label(text).flex_none()))
+                .child(
+                    component::Icon::default()
+                        .path(if open {
+                            "icons/chevron-down.svg"
+                        } else {
+                            "icons/chevron-right.svg"
+                        })
+                        .size(px(theme::TEXT_SM))
+                        .text_color(theme::TEXT_MUTED)
+                        .flex_none(),
+                )
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |shell, cx| {
+                        shell.inspector.toggle_section(section);
+                        cx.notify();
+                    });
+                }),
+        )
+        .when(open, |section| {
+            section.child(
+                div()
+                    .px(px(theme::SPACE_4 + theme::SPACE_2))
+                    .pt(px(theme::SPACE_1))
+                    .pb(px(theme::SPACE_3))
+                    .child(content()),
+            )
+        })
+}
+
+pub(crate) fn inspector_section_body() -> Div {
+    div().flex().flex_col().gap(px(theme::SPACE_2))
 }
 
 pub(crate) fn inspector_caption(text: impl Into<SharedString>) -> Div {

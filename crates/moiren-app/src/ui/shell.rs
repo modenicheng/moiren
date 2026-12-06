@@ -525,12 +525,15 @@ impl StudioShell {
             trace: Default::default(),
             inspector: sidebar::InspectorState {
                 node_name,
+                rename_focus: cx.focus_handle(),
                 node_name_editing: None,
                 dials: pages::inspector_dials::InspectorDials::new(window, cx),
                 meters: inspector_meters,
                 meter_layer: inspector_meter_layer,
                 scroll: ScrollHandle::new(),
                 panel: inspector_panel,
+                collapsed_sections: Default::default(),
+                section_focus: std::array::from_fn(|_| cx.focus_handle()),
                 observation: None,
                 observation_sampled: None,
             },
@@ -1212,8 +1215,8 @@ impl StudioShell {
         cx.notify();
     }
 
-    /// Keeps Delete/Escape alive on the graph page: whenever no text field of
-    /// the page (and no modal) owns focus, the canvas key handler gets it back.
+    /// Keeps Delete/Escape alive on the graph page: the canvas key handler
+    /// gets focus back unless a text field or inspector disclosure owns it.
     /// Without this, clicking any button or panel leaves keystrokes routed to
     /// a stale focus target and Delete appears dead.
     fn keep_graph_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1225,8 +1228,13 @@ impl StudioShell {
             return;
         }
         let focused = window.focused(cx);
-        let text_input_focused = focused.is_some_and(|focused| self.typing_focus(&focused, cx));
-        if !text_input_focused {
+        let editor_focused = focused.is_some_and(|focused| {
+            self.typing_focus(&focused, cx)
+                || (self.chrome.inspector_open
+                    && (self.inspector.rename_focus == focused
+                        || self.inspector.section_focus.contains(&focused)))
+        });
+        if !editor_focused {
             window.focus(&self.graph_view.focus, cx);
         }
     }
