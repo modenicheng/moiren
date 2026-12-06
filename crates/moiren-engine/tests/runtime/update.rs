@@ -1061,5 +1061,9 @@ fn eq_live_ramps_and_filter_history_survive_compatible_plan_reuse() {
         samples
     }
 
-    assert_eq!(render(true), render(false));
+    // Each run prepares its own filter coefficients; allow math rounding,
+    // not an audible discontinuity or a reset of the filter or ramp.
+    for (frame, (a, b)) in render(true).into_iter().zip(render(false)).enumerate() {
+        assert!((a - b).abs() < 1e-12, "frame {frame}: {a} != {b}");
+    }
 }

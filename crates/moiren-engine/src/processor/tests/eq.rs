@@ -248,7 +248,14 @@ fn eq_rendered_response_matches_the_shared_magnitude_for_all_shapes() {
         };
         let whole = render::<f64>(&[4096], false, &settings);
         let split = render::<f64>(&[13, 100, 3983], true, &settings);
-        assert_eq!(whole, split);
+        assert_eq!(whole.len(), split.len());
+        // Miri may round independently prepared transcendental coefficients differently.
+        for (frame, (&a, &b)) in whole.iter().zip(&split).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-12,
+                "{shape:?}, frame {frame}: {a} != {b}"
+            );
+        }
         for frequency in [400.0, 1_300.0, 5_000.0] {
             let omega = std::f64::consts::TAU * frequency / sample_rate;
             let (real, imaginary) =
@@ -307,6 +314,6 @@ fn eq_empty_disabled_and_neutral_bands_preserve_the_signal() {
         EqSettings::default(),
     ] {
         assert_eq!(render::<f32>(&[4], true, &settings), [1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(settings.magnitude_db(48_000.0, 500.0), 0.0);
+        assert!(settings.magnitude_db(48_000.0, 500.0).abs() < 1e-12);
     }
 }
