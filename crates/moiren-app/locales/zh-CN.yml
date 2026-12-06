@@ -269,8 +269,8 @@ _version: 2
 "No active native timing. Start audio to inspect the actual stream clocks.":
   en: No active native timing. Start audio to inspect the actual stream clocks.
   zh-CN: 暂无活动的原生时序。启动音频后即可查看实际流时钟。
-"Default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.":
-  en: Default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.
+"Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.":
+  en: Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.
   zh-CN: 默认资格仅是本机上的许可，不会保存到项目中。关闭时既阻止 Windows 自动选择默认，也阻止用户手动设为默认。开启只表示允许成为默认，并不会设置 Windows 默认设备。
 "Playback":
   en: Playback
@@ -1930,9 +1930,24 @@ _version: 2
 "App volume":
   en: App volume
   zh-CN: 应用音量
-"Moiren virtual audio driver unavailable":
-  en: Moiren virtual audio driver unavailable
-  zh-CN: Moiren 虚拟音频驱动不可用
+"Virtual playback unavailable":
+  en: Virtual playback unavailable
+  zh-CN: 虚拟播放设备不可用
+"usbip-win2 was not found. Install it, then disable and enable this device.":
+  en: usbip-win2 was not found. Install it, then disable and enable this device.
+  zh-CN: 未找到 usbip-win2。安装后，停用再启用此设备。
+"Windows chose this device as a default output. Select another default output, then disable and enable this device.":
+  en: Windows chose this device as a default output. Select another default output, then disable and enable this device.
+  zh-CN: Windows 将此设备选为默认输出。请在 Windows 中选择其他默认输出，然后停用再启用此设备。
+"The USB/IP playback device disconnected. Disable and enable it to reconnect.":
+  en: The USB/IP playback device disconnected. Disable and enable it to reconnect.
+  zh-CN: USB/IP 播放设备已断开。停用再启用此设备以重新连接。
+"Could not create the USB/IP playback device. Check the log, then disable and enable it to retry.":
+  en: Could not create the USB/IP playback device. Check the log, then disable and enable it to retry.
+  zh-CN: 无法创建 USB/IP 播放设备。请查看日志，然后停用再启用此设备重试。
+"Virtual playback uses usbip-win2. Moiren does not change the system default output or application output settings.":
+  en: Virtual playback uses usbip-win2. Moiren does not change the system default output or application output settings.
+  zh-CN: 虚拟播放设备使用 usbip-win2。Moiren 不会更改系统默认输出或应用的输出设备设置。
 "Waiting for virtual playback device":
   en: Waiting for virtual playback device
   zh-CN: 正在等待虚拟播放设备

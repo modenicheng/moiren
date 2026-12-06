@@ -44,6 +44,11 @@ same marker comment.
 | `moiren-vad-pcm` | `vad/provider.rs` `VadSession::spawn` | One worker per VAD device session. Overlapped PCM IO against the VAD driver plus fixed-size PCM conversion; feeds the RT boundary objects. |
 | `moiren-shared-capture` | `capture/wasapi.rs` `start_owner` | Standalone WASAPI shared capture session worker: the CLI capture path and process-loopback capture (the `ProcessOwner` auxiliary in `engine_backend.rs`). Publishes clock-stamped frames to consumers. |
 
+USB/IP virtual playback is not an Engine audio thread. The third-party
+`usbip-client` thread receives URBs and publishes PCM to a bounded carrier;
+it may allocate or lock for protocol processing. CLI and PnP work stay on
+control workers. The Engine only reads the existing RT-safe virtual boundary.
+
 Notes per thread:
 
 - **Master owner.** The master borrows `Engine` from `EngineSlot` for the

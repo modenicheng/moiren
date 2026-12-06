@@ -214,7 +214,10 @@ fn run(directory: &Path, started: Instant, options: &Options, shared: &Shared) -
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("fixture needs two stable IDs"))?;
             // Only the production factory discovers/opens the single control owner.
-            let service = ServiceRuntime::spawn_with_startup(ManagedDriver::windows(), startup)?;
+            let service = ServiceRuntime::spawn_with_startup(
+                ManagedDriver::windows_for_native_vad_probe(),
+                startup,
+            )?;
             let handle = service.handle();
             shared
                 .lock()

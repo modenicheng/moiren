@@ -8,6 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+mod usbip;
+#[cfg(windows)]
+pub(crate) use usbip::UsbipAdapter;
+
 type DriverStamp = [u64; 5];
 
 // Native adapters and portable fake adapters consume these work records.
@@ -32,6 +37,7 @@ struct NativeObservation {
     gate_open: bool,
     allow_default: bool,
     can_open: bool,
+    issue: Option<ExportIssue>,
     error: Option<String>,
 }
 pub(crate) struct Batch {
@@ -42,6 +48,12 @@ pub(crate) trait Adapter: Send + Sync {
     /// No IO, waiting, or locks shared with control/PCM workers.
     fn authorize(&self, revision: Option<u64>) -> u64;
     fn execute(&self, work: Work) -> Batch;
+    fn microphone_available(&self) -> bool {
+        true
+    }
+    fn playback_default_eligibility(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) struct Runtime {
@@ -89,7 +101,7 @@ impl Runtime {
                         o.resource == ExportResourceState::Present
                             && self.ready.contains(&intent.endpoint_id)
                             && same_resource(intent, &o.intent)
-                            && o.allow_default == service.allow_default(intent.endpoint_id)
+                            && o.allow_default == service.effective_default_eligibility(intent)
                     })
             })
     }
@@ -153,6 +165,7 @@ impl Runtime {
         // Rebuilt from the batch and swapped only on real change, so a
         // content-equal observation batch never churns the content token.
         let mut windows_names = std::collections::BTreeMap::new();
+        let mut issues = BTreeMap::new();
         self.native_empty = batch
             .observations
             .iter()
@@ -162,6 +175,9 @@ impl Runtime {
         let mut errors = batch.errors;
         for native in batch.observations {
             let id = native.intent.endpoint_id;
+            if let Some(issue) = native.issue {
+                issues.insert(id, issue);
+            }
             if native.resource == ExportResourceState::Absent {
                 // Confirmed absence needs no tombstone on the app side. A
                 // future desired export is reconciled as a fresh CREATE.
@@ -183,7 +199,10 @@ impl Runtime {
             }
             #[cfg(feature = "vad-integration-probe")]
             let native_stamp = native.snapshot.filter(|_| {
-                native.error.is_none() && native.resource != ExportResourceState::Unavailable
+                native.error.is_none()
+                    && native.resource != ExportResourceState::Unavailable
+                    && native.issue.is_none()
+                    && native.snapshot.is_some_and(|stamp| stamp[1] != 0)
             });
             if native.can_open && native.error.is_none() {
                 self.ready.insert(native.intent.endpoint_id);
@@ -218,6 +237,10 @@ impl Runtime {
             service.windows_names = windows_names;
             service.mark_changed();
         }
+        if issues != service.issues {
+            service.issues = issues;
+            service.mark_changed();
+        }
         errors
     }
 
@@ -232,6 +255,16 @@ impl Runtime {
         basis: Option<[u64; 5]>,
     ) {
         service.set_available(self.adapter.is_some());
+        service.set_microphone_available(
+            self.adapter
+                .as_ref()
+                .is_some_and(|a| a.microphone_available()),
+        );
+        service.set_playback_default_eligibility(
+            self.adapter
+                .as_ref()
+                .is_none_or(|a| a.playback_default_eligibility()),
+        );
         if self.basis != basis {
             self.ticket = self
                 .adapter
@@ -252,11 +285,13 @@ impl Runtime {
                 && let Some(basis) = basis
                 && active_revision == Some(basis[3])
                 && observation.allow_default
-                    == service
-                        .authorizations
-                        .get(&intent.endpoint_id)
-                        .copied()
-                        .unwrap_or(false)
+                    == ((!service.playback_default_unsupported
+                        || intent.direction != ExportDirection::Playback)
+                        && service
+                            .authorizations
+                            .get(&intent.endpoint_id)
+                            .copied()
+                            .unwrap_or(false))
             {
                 next = (Some(basis[3]), intent.binding);
             }
@@ -517,6 +552,7 @@ impl Adapter for WindowsAdapter {
                     gate_open: view.snapshot.is_some_and(|s| s.gate_open()),
                     allow_default: view.spec.allow_default,
                     can_open: native_can_open(view.transport_prepared, view.snapshot),
+                    issue: None,
                     error: view.error,
                 }
             })

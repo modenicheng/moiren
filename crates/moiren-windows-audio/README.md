@@ -85,11 +85,12 @@ not reused. The physical master keeps rendering, or the existing QPC clock
 continues when no physical master is available. Running on QPC does not imply
 that any physical output is audible.
 
-The app discovers the VAD provider at launch. If the driver was not available
-then, restart the app after installing it. Physical transport changes and the
-explicit default-device eligibility workflow still use their existing restart
-paths. Export admission is still fenced across Apply, so another VAD gate may
-briefly close and reopen on a graph edit even when the Engine keeps running.
+The app uses `usbip_playback` for virtual speakers, with the installed
+`usbip-win2` client and inbox UAC2 driver. The USB/IP server is loopback-only;
+its 48 kHz PCM feeds the same virtual playback boundary. Device attachment is
+independent of the Engine and of application sessions. Virtual microphones
+still use the VAD provider discovered at launch. Export admission is fenced
+across Apply, so gates can briefly close even when the Engine keeps running.
 
 The saved latency profile (Compatible / Balanced / Low) is an application-level
 setting: `moiren-app` maps it to `DeviceOptions.period_frames` device buffer

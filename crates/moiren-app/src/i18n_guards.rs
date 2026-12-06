@@ -748,7 +748,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Compressor parameters are outside their valid range",
     "Compressor parameters only apply to Compressor nodes",
     "DESTINATIONS",
-    "Default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.",
+    "Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.",
     "Delete this channel and re-add one of the same type",
     "Device native",
     "Device output",

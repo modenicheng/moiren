@@ -1,5 +1,5 @@
 use super::*;
-use crate::service::{AppSnapshot, ExportResourceState};
+use crate::service::{AppSnapshot, ExportIssue, ExportResourceState};
 use crate::ui::{shell::controls::label, theme};
 use moiren_core::graph::NodeId;
 
@@ -24,9 +24,10 @@ pub(super) fn panel(
                 .child(t!("Application volumes")),
         );
     let readiness = match status.map(|status| status.resource) {
-        Some(ExportResourceState::Unavailable) => {
-            Some(t!("Moiren virtual audio driver unavailable"))
-        }
+        Some(ExportResourceState::Unavailable) => status
+            .and_then(|status| status.issue)
+            .map(export_issue)
+            .or_else(|| Some(t!("Virtual playback unavailable"))),
         Some(ExportResourceState::Present) => None,
         _ => Some(t!("Waiting for virtual playback device")),
     };
@@ -140,6 +141,23 @@ pub(super) fn panel(
                     set,
                 ))
         })))
+    }
+}
+
+pub(in crate::ui) fn export_issue(issue: ExportIssue) -> std::borrow::Cow<'static, str> {
+    match issue {
+        ExportIssue::MissingUsbip => {
+            t!("usbip-win2 was not found. Install it, then disable and enable this device.")
+        }
+        ExportIssue::WindowsDefault => t!(
+            "Windows chose this device as a default output. Select another default output, then disable and enable this device."
+        ),
+        ExportIssue::UsbipDeviceLost => {
+            t!("The USB/IP playback device disconnected. Disable and enable it to reconnect.")
+        }
+        ExportIssue::UsbipAttachFailed => t!(
+            "Could not create the USB/IP playback device. Check the log, then disable and enable it to retry."
+        ),
     }
 }
 

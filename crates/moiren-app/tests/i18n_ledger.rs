@@ -158,7 +158,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "SENDS",
     // Export eligibility tooltip: `DEFAULT_ELIGIBILITY_HELP` in
     // src/ui/pages/devices/exports.rs.
-    "Default eligibility is permission on this computer only, not saved in the project. \
+    "Microphone default eligibility is permission on this computer only, not saved in the project. \
      Off prevents both Windows automatic and user manual default selection. On only permits \
      eligibility; it does not set a Windows default.",
     // Fault causes and hints produced by the service layer and translated at
