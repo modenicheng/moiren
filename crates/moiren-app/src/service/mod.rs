@@ -32,10 +32,10 @@ pub use backend::*;
 pub use exports::*;
 use graph::primary_node_of;
 pub use graph::{
-    ApplicationCaptureSettings, BuiltinParameter, BuiltinState, CompressorParameter,
-    CompressorState, EqBandEdit, GraphEdit, GraphFault, GraphNodeState, GraphPreparation,
-    GraphSnapshot, GraphSubject, MixerState, NODE_TINT_COUNT, ServiceGraph, channel_weights,
-    clock_master, default_label, validate_node_state,
+    BuiltinParameter, BuiltinState, CompressorParameter, CompressorState, EqBandEdit, GraphEdit,
+    GraphFault, GraphNodeState, GraphPreparation, GraphSnapshot, GraphSubject, MixerState,
+    NODE_TINT_COUNT, ServiceGraph, channel_weights, clock_master, default_label,
+    validate_node_state,
 };
 pub use latency::AudioLatencyProfile;
 use managed::LevelRegistry;
@@ -133,7 +133,6 @@ impl Default for RoundBudget {
 pub struct ServiceContext {
     #[cfg(windows)]
     vad_sessions: Option<vad_sessions::SessionSnapshot>,
-    pub application_routes: Arc<[ApplicationRouteObservation]>,
     pub exports: ExportService,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
     #[cfg(windows)]
@@ -188,7 +187,6 @@ impl Default for ServiceContext {
         let signals = signals::SignalService::new().expect("fixed application signal topics");
         let levels = LevelRegistry::new(&signals.topics);
         Self {
-            application_routes: Arc::default(),
             #[cfg(windows)]
             vad_sessions: None,
             exports: ExportService::default(),

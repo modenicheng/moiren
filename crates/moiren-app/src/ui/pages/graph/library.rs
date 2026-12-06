@@ -426,7 +426,6 @@ impl StudioShell {
             pending.template,
             NodeTemplate::Input
                 | NodeTemplate::VirtualDevice
-                | NodeTemplate::Application
                 | NodeTemplate::Tone
                 | NodeTemplate::Output
         );

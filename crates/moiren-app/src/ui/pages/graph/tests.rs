@@ -1195,11 +1195,6 @@ fn publish_class_catalog(view: &Entity<StudioShell>, cx: &mut VisualTestContext)
             moiren_engine::node::VirtualEndpointId::from_bytes([0x42; 16]),
             "probe-vad".into(),
         );
-        catalog.processes = vec![crate::service::ProcessRow {
-            pid: 42,
-            creation_time_100ns: 7,
-            name: "Player".into(),
-        }];
     });
 }
 
@@ -1275,10 +1270,6 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
         assert!(
             window.try_find("bind-input-probe-mic").is_none(),
             "physical rows stay out of the virtual class"
-        );
-        assert!(
-            window.try_find("bind-process-42").is_none(),
-            "processes stay out of the virtual class"
         );
         assert!(
             window.try_find("bind-tone").is_none(),
@@ -1366,7 +1357,7 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
 }
 
 /// The physical and tone templates keep their own picker classes: a
-/// physical node lists mic rows (never the VAD row, processes, or tone),
+/// physical node lists mic rows (never the VAD row or tone),
 /// and a tone node offers the generator alone.
 #[gpui_kit::test]
 fn physical_and_tone_templates_keep_their_own_picker_classes(cx: &mut gpui_kit::TestAppContext) {
@@ -1382,7 +1373,6 @@ fn physical_and_tone_templates_keep_their_own_picker_classes(cx: &mut gpui_kit::
             window.try_find("bind-input-probe-vad").is_none(),
             "owned endpoints stay out of the physical class"
         );
-        assert!(window.try_find("bind-process-42").is_none());
         assert!(window.try_find("bind-tone").is_none());
     });
 

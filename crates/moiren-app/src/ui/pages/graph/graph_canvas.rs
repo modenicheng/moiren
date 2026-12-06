@@ -514,32 +514,12 @@ impl CanvasWorld {
                             unbound: false,
                         });
                     }
-                    Some(crate::service::InputSelection::Process {
-                        pid,
-                        creation_time_100ns,
-                    }) => {
-                        card.binding = Some(BindingChip {
-                            label: catalog
-                                .processes
-                                .iter()
-                                .find(|row| {
-                                    row.pid == *pid
-                                        && row.creation_time_100ns == *creation_time_100ns
-                                })
-                                .map_or_else(|| format!("PID {pid}"), |row| row.name.clone()),
-                            icon: "app",
-                            unbound: false,
-                        });
-                    }
                     Some(crate::service::InputSelection::Tone { .. }) | None => {
                         if state.source.is_none() {
                             card.binding = Some(BindingChip {
                                 label: match source_class {
                                     Some(super::node_catalog::SourceClass::Virtual) => {
                                         t!("Choose virtual input")
-                                    }
-                                    Some(super::node_catalog::SourceClass::Application) => {
-                                        t!("Choose application audio")
                                     }
                                     _ => t!("Choose a source"),
                                 }

@@ -96,21 +96,10 @@ impl ManagedDriver {
                 .iter()
                 .filter(|stream| stream.absent)
             {
-                let endpoint = match &stream.endpoint {
-                    moiren_windows_audio::engine_backend::StreamEndpoint::Physical(id) => {
-                        id.clone()
-                    }
-                    moiren_windows_audio::engine_backend::StreamEndpoint::Application {
-                        ..
-                    } => {
-                        c.graph.record_fault(super::GraphFault {
-                            subject: super::GraphSubject::Node(stream.node),
-                            cause: "The selected application instance is unavailable. This source is silent.".into(),
-                            hint: Some("Select a running application instance to resume capture.".into()),
-                        });
-                        continue;
-                    }
-                    moiren_windows_audio::engine_backend::StreamEndpoint::Virtual(_) => continue,
+                let moiren_windows_audio::engine_backend::StreamEndpoint::Physical(endpoint) =
+                    &stream.endpoint
+                else {
+                    continue;
                 };
                 c.graph.record_fault(super::GraphFault {
                     subject: super::GraphSubject::Node(stream.node),

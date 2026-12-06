@@ -714,9 +714,13 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .child(card_shell().p(px(theme::SPACE_4)).child(columns))
         // The timing rows carry their own names, so the card stays untitled
         // rather than repeating one.
-        .child(card_shell().px(px(theme::SPACE_4)).pt(px(theme::SPACE_2)).pb(px(theme::SPACE_2)).child(rows(
-            native_timing_card_rows(snapshot),
-        )))
+        .child(
+            card_shell()
+                .px(px(theme::SPACE_4))
+                .pt(px(theme::SPACE_2))
+                .pb(px(theme::SPACE_2))
+                .child(rows(native_timing_card_rows(snapshot))),
+        )
         .child(group(
             t!("System"),
             div()
@@ -726,11 +730,10 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(rows([detail(
                     &t!("Catalog"),
                     t!(
-                        "%{inputs} inputs / %{outputs} outputs / %{asio} ASIO drivers / %{apps} applications",
+                        "%{inputs} inputs / %{outputs} outputs / %{asio} ASIO drivers",
                         inputs = snapshot.catalog.inputs.len(),
                         outputs = snapshot.catalog.outputs.len(),
-                        asio = snapshot.catalog.asio_drivers.len(),
-                        apps = snapshot.catalog.processes.len()
+                        asio = snapshot.catalog.asio_drivers.len()
                     ),
                 )]))
                 .child(

@@ -469,7 +469,6 @@ pub(in crate::ui) fn node_drag_preview(
     // A fresh card's port shape: sources only output, the sink only inputs.
     let (input_count, has_output) = match template {
         NodeTemplate::Input
-        | NodeTemplate::Application
         | NodeTemplate::Tone
         | NodeTemplate::Bus => (0, true),
         NodeTemplate::Output => (1, false),

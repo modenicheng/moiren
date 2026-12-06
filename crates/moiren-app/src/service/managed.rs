@@ -11,8 +11,6 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-#[cfg(windows)]
-mod application_routing;
 mod driver;
 mod lifecycle;
 mod meters;
@@ -121,8 +119,6 @@ const AUTO_APPLY_DELAY: Duration = Duration::from_millis(200);
 pub struct ManagedDriver {
     #[cfg(windows)]
     pub(super) vad_session_worker: Option<moiren_windows_audio::session_mixer::SessionMixer>,
-    #[cfg(windows)]
-    application_routing: Option<application_routing::Worker>,
     exports_runtime: super::exports::runtime::Runtime,
     factory: Arc<Factory<f32>>,
     f64_factory: Option<Arc<Factory<f64>>>,
@@ -189,8 +185,6 @@ impl ManagedDriver {
         Self {
             #[cfg(windows)]
             vad_session_worker: None,
-            #[cfg(windows)]
-            application_routing: None,
             exports_runtime: Default::default(),
             factory: Arc::new(move |profile, _| factory(profile)),
             f64_factory: None,
@@ -296,11 +290,6 @@ impl ManagedDriver {
         driver.professional_observations = Some(professional_observations);
         driver.vad_session_worker = moiren_windows_audio::session_mixer::SessionMixer::start()
             .map_err(|error| log::warn!("Could not start VAD audio session worker: {error}"))
-            .ok();
-        driver.application_routing = application_routing::Worker::start()
-            .map_err(|error| {
-                log::warn!("Could not start application routing worker: {error}");
-            })
             .ok();
         driver.virtual_provider = virtual_provider;
         if let Some(provider) = &driver.virtual_provider {

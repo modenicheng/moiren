@@ -72,7 +72,7 @@ impl GraphPreparation {
     ) -> Result<moiren_engine::host::EngineProject, PreparationFailure> {
         use moiren_core::protocol::ParamValue;
         use moiren_engine::{
-            boundary::{CaptureIntent, ClockRole},
+            boundary::ClockRole,
             host::{DesiredParameter, EngineProject, NodeConfig, ParameterTarget},
             node::{
                 DeviceOptions, EndpointSelector, InputConfig, InputSource, OutputConfig,
@@ -146,7 +146,7 @@ impl GraphPreparation {
                         )
                     })? {
                         InputSelection::Physical { endpoint_id } => {
-                            if !inputs.insert(format!("physical:{endpoint_id}")) {
+                            if !inputs.insert(endpoint_id) {
                                 return Err(PreparationFailure::at(
                                     node.id(),
                                     "Multiple Source nodes are bound to the same physical device",
@@ -163,41 +163,6 @@ impl GraphPreparation {
                                 device.period_frames = Some(frames);
                             }
                             InputSource::Physical(pinned(endpoint_id))
-                        }
-                        InputSelection::Process {
-                            pid,
-                            creation_time_100ns,
-                        } => {
-                            if *creation_time_100ns == 0 {
-                                return Err(PreparationFailure::at(
-                                    node.id(),
-                                    "The application source is missing a stable process identity",
-                                ));
-                            }
-                            let executable = format!("moiren:process:{pid}:{creation_time_100ns}");
-                            if !inputs.insert(executable.clone()) {
-                                return Err(PreparationFailure::at(
-                                    node.id(),
-                                    "Multiple Source nodes are bound to the same application source",
-                                ));
-                            }
-                            // Process loopback owns a fixed WASAPI Shared float
-                            // stream. Physical input defaults cannot turn it
-                            // into an exclusive or ASIO capture endpoint.
-                            device.hardware_sample_rate = Some(48_000);
-                            device.sample_format = crate::service::SampleFormat::Float32;
-                            device.period_frames = state
-                                .application_capture
-                                .buffer_frames
-                                .map(|frames| frames as usize);
-                            InputSource::Application {
-                                executable,
-                                intent: if state.application_capture.keep_original_output {
-                                    CaptureIntent::PassiveTap
-                                } else {
-                                    CaptureIntent::RoutedInput
-                                },
-                            }
                         }
                         InputSelection::Tone { frequency_hz } => InputSource::Software {
                             name: format!("moiren:tone:{frequency_hz}"),

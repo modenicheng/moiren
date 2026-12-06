@@ -5,7 +5,6 @@ pub struct SessionGeneration(pub u64);
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputSelection {
     Physical { endpoint_id: String },
-    Process { pid: u32, creation_time_100ns: u64 },
     Tone { frequency_hz: f64 },
 }
 impl InputSelection {
@@ -14,7 +13,6 @@ impl InputSelection {
     pub fn validate(&self) -> Result<(), DispatchError> {
         let source_valid = match self {
             InputSelection::Physical { endpoint_id } => endpoint_valid(endpoint_id),
-            InputSelection::Process { pid, .. } => *pid != 0,
             InputSelection::Tone { frequency_hz } => {
                 frequency_hz.is_finite() && *frequency_hz > 0.0 && *frequency_hz < 24000.0
             }
@@ -143,12 +141,6 @@ pub struct DeviceRow {
     pub endpoint_id: String,
     pub name: String,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessRow {
-    pub pid: u32,
-    pub creation_time_100ns: u64,
-    pub name: String,
-}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceCatalog {
     pub inputs: Vec<DeviceRow>,
@@ -160,7 +152,6 @@ pub struct DeviceCatalog {
     pub asio_drivers: Vec<DeviceRow>,
     /// ASIO discovery can fail independently of usable WASAPI endpoints.
     pub asio_error: Option<String>,
-    pub processes: Vec<ProcessRow>,
     pub default_input_endpoint_id: Option<String>,
     pub default_output_endpoint_id: Option<String>,
     pub default_roles: Vec<DefaultEndpointRow>,
@@ -202,26 +193,10 @@ pub struct StartingProgress {
 /// Successful mailbox enqueue order; zero means no ordinary request consumed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RequestId(pub u64);
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApplicationRouteStatus {
-    Starting,
-    AwaitingSession,
-    OnSilentEndpoint,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApplicationRouteObservation {
-    pub pid: u32,
-    pub creation_time_100ns: u64,
-    pub status: ApplicationRouteStatus,
-}
-
 #[derive(Debug, Clone)]
 pub struct AppSnapshot {
     #[cfg(windows)]
     pub vad_sessions: Option<super::vad_sessions::SessionSnapshot>,
-    pub application_routes: Arc<[ApplicationRouteObservation]>,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
     pub exports: Vec<super::ExportStatus>,
     pub export_plan: super::ExportReconcilePlan,
@@ -293,7 +268,6 @@ impl PartialEq for AppSnapshot {
             && (Arc::ptr_eq(&self.plugins, &other.plugins) || self.plugins == other.plugins)
             && self.exports == other.exports
             && self.export_plan == other.export_plan
-            && self.application_routes == other.application_routes
             && self.latency_profile == other.latency_profile
             && self.active_latency_profile == other.active_latency_profile
             && self.audio_settings == other.audio_settings

@@ -34,7 +34,6 @@ pub struct GraphNodeState {
     pub compressor: CompressorState,
     pub builtin: BuiltinState,
     pub source: Option<InputSelection>,
-    pub application_capture: ApplicationCaptureSettings,
     pub output_endpoint_id: Option<String>,
     /// The Plugin node's assignment, resolved against the service's plugin
     /// library at preparation time; `None` on every other kind.
@@ -42,21 +41,6 @@ pub struct GraphNodeState {
     /// User-chosen card tint as an index into the fixed theme palette
     /// (see [`NODE_TINT_COUNT`]); `None` keeps the category tint.
     pub tint: Option<u8>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ApplicationCaptureSettings {
-    pub buffer_frames: Option<u32>,
-    pub keep_original_output: bool,
-}
-
-impl ApplicationCaptureSettings {
-    pub const BUFFER_CHOICES: [u32; 5] = [128, 256, 512, 1024, 2048];
-
-    pub(crate) fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 /// How many entries the node tint palette has. The palette itself is a
@@ -344,14 +328,6 @@ pub enum GraphEdit {
         node: NodeId,
         source: InputSelection,
     },
-    SetApplicationCaptureBuffer {
-        node: NodeId,
-        frames: Option<u32>,
-    },
-    SetApplicationKeepOriginalOutput {
-        node: NodeId,
-        keep: bool,
-    },
     BindOutput {
         node: NodeId,
         endpoint_id: String,
@@ -472,7 +448,6 @@ impl Default for ServiceGraph {
                 source: (node.kind() == NodeKind::Source).then_some(InputSelection::Tone {
                     frequency_hz: 440.0,
                 }),
-                application_capture: Default::default(),
                 output_endpoint_id: None,
                 plugin: None,
                 tint: None,

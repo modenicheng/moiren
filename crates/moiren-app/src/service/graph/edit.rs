@@ -40,21 +40,6 @@ fn release_bus_input(graph: &mut LogicalGraph, node: NodeId, port: PortId) -> Re
     Ok(())
 }
 
-fn application_capture(
-    next: &mut GraphSnapshot,
-    node: NodeId,
-) -> Result<&mut ApplicationCaptureSettings, String> {
-    let entry = next
-        .nodes
-        .iter_mut()
-        .find(|entry| entry.id == node)
-        .ok_or("The node does not exist")?;
-    if !matches!(entry.source, Some(InputSelection::Process { .. })) {
-        return Err("Select a running application before configuring its capture".into());
-    }
-    Ok(&mut entry.application_capture)
-}
-
 fn reconnect(graph: &mut LogicalGraph, edge: EdgeId, destination: PortId) -> Result<(), String> {
     let moved = graph.get_edge(edge).map_err(|e| e.to_string())?;
     if moved.dst_port() == destination {
@@ -85,13 +70,6 @@ fn reconnect(graph: &mut LogicalGraph, edge: EdgeId, destination: PortId) -> Res
 
 pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Result<(), String> {
     match edit {
-        GraphEdit::SetApplicationCaptureBuffer { node, frames } => {
-            application_capture(next, node)?.buffer_frames = frames;
-            validate_edited_node(next, node)?;
-        }
-        GraphEdit::SetApplicationKeepOriginalOutput { node, keep } => {
-            application_capture(next, node)?.keep_original_output = keep;
-        }
         GraphEdit::SetExports(exports) => {
             validate_exports(&exports, &next.graph)?;
             next.exports = exports;
@@ -280,7 +258,6 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 compressor: super::CompressorState::default(),
                 builtin: super::BuiltinState::for_kind(kind),
                 source: None,
-                application_capture: Default::default(),
                 output_endpoint_id: None,
                 plugin: None,
                 tint: None,

@@ -329,7 +329,7 @@ pub fn native_timing_views(snapshot: &AppSnapshot) -> NativeTimingViews {
         let streams = observations
             .streams
             .iter()
-            .map(|stream| stream_timing_view(snapshot, stream))
+            .filter_map(|stream| stream_timing_view(snapshot, stream))
             .collect();
         NativeTimingViews {
             processing,
@@ -342,9 +342,37 @@ pub fn native_timing_views(snapshot: &AppSnapshot) -> NativeTimingViews {
 fn stream_timing_view(
     snapshot: &AppSnapshot,
     stream: &moiren_windows_audio::engine_backend::ProfessionalStreamObservation,
-) -> StreamTimingView {
+) -> Option<StreamTimingView> {
     use moiren_windows_audio::engine_backend::{QueuedBoundaryTiming, StreamEndpoint};
     let is_device = matches!(stream.endpoint, StreamEndpoint::Physical(_));
+    let (device_title, mode) = match &stream.endpoint {
+        StreamEndpoint::Physical(id) => {
+            let catalog = &snapshot.catalog;
+            let title = catalog
+                .inputs
+                .iter()
+                .chain(catalog.outputs.iter())
+                .chain(catalog.asio_drivers.iter())
+                .find(|row| &row.endpoint_id == id)
+                .map(|row| row.name.clone())
+                .unwrap_or_else(|| id.clone());
+            let mode = match stream.requested.backend {
+                AudioBackend::Asio => t!("ASIO driver (driver owns mode)").to_string(),
+                AudioBackend::Wasapi => format!("WASAPI / {}", t!(stream.requested.mode.title())),
+            };
+            (title, mode)
+        }
+        StreamEndpoint::Virtual(endpoint_id) => {
+            let title = snapshot
+                .exports
+                .iter()
+                .find(|status| status.intent.endpoint_id == *endpoint_id)
+                .map(|status| status.intent.name.clone())
+                .unwrap_or_else(|| endpoint_id.to_string());
+            (title, t!("Virtual device").to_string())
+        }
+        StreamEndpoint::Application { .. } => return None,
+    };
     let buffer = stream.actual_buffer_frames().map_or_else(
         || "—".to_owned(),
         |frames| {
@@ -365,19 +393,7 @@ fn stream_timing_view(
     };
     let mut rows = vec![
         (t!("Actual stream").to_string(), summary.clone()),
-        (
-            t!("Backend / mode").to_string(),
-            match &stream.endpoint {
-                StreamEndpoint::Application { .. } => t!("Process loopback source").to_string(),
-                StreamEndpoint::Virtual(_) => t!("Virtual device").to_string(),
-                StreamEndpoint::Physical(_) => match stream.requested.backend {
-                    AudioBackend::Asio => t!("ASIO driver (driver owns mode)").to_string(),
-                    AudioBackend::Wasapi => {
-                        format!("WASAPI / {}", t!(stream.requested.mode.title()))
-                    }
-                },
-            },
-        ),
+        (t!("Backend / mode").to_string(), mode),
         (
             t!("Requested buffer").to_string(),
             if is_device {
@@ -393,17 +409,6 @@ fn stream_timing_view(
         (
             t!("Bridge counters").to_string(),
             match stream.queued_boundary.filter(|_| !stream.absent) {
-                Some(QueuedBoundaryTiming::Process {
-                    fill_frames,
-                    dropped_frames,
-                    underrun_frames,
-                }) => t!(
-                    "Capture queue %{fill} frames · dropped %{dropped} · underrun %{underrun}",
-                    fill = fill_frames,
-                    dropped = dropped_frames,
-                    underrun = underrun_frames,
-                )
-                .to_string(),
                 Some(QueuedBoundaryTiming::Virtual(probe)) => t!(
                     "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}",
                     fill = probe.level_frames,
@@ -416,7 +421,7 @@ fn stream_timing_view(
                     silent = stream.silent_frames,
                 )
                 .to_string(),
-                None => "—".to_owned(),
+                _ => "—".to_owned(),
             },
         ),
     ];
@@ -446,11 +451,11 @@ fn stream_timing_view(
                 .unwrap_or_else(|| t!("Unavailable (not measured round-trip latency)").to_string()),
         ));
     }
-    StreamTimingView {
+    Some(StreamTimingView {
         node: stream.node,
         input: stream.input,
         master: stream.master,
-        device_title: stream_device_title(snapshot, stream),
+        device_title,
         node_label: snapshot
             .graph
             .node(stream.node)
@@ -458,7 +463,7 @@ fn stream_timing_view(
             .unwrap_or_else(|| format!("{:?}", stream.node)),
         summary,
         rows,
-    }
+    })
 }
 
 impl StreamTimingView {
@@ -472,47 +477,6 @@ impl StreamTimingView {
         } else {
             t!("Follower output")
         }
-    }
-}
-
-/// The display name of a stream's endpoint: the catalog row's name for a
-/// physical device, the process name for a loopback, the virtual device's
-/// own name. Falls back to the raw identity when the row has since left
-/// the catalog.
-#[cfg(windows)]
-fn stream_device_title(
-    snapshot: &AppSnapshot,
-    stream: &moiren_windows_audio::engine_backend::ProfessionalStreamObservation,
-) -> String {
-    use moiren_windows_audio::engine_backend::StreamEndpoint;
-    match &stream.endpoint {
-        StreamEndpoint::Physical(id) => {
-            let catalog = &snapshot.catalog;
-            catalog
-                .inputs
-                .iter()
-                .chain(catalog.outputs.iter())
-                .chain(catalog.asio_drivers.iter())
-                .find(|row| &row.endpoint_id == id)
-                .map(|row| row.name.clone())
-                .unwrap_or_else(|| id.clone())
-        }
-        StreamEndpoint::Application {
-            pid,
-            creation_time_100ns,
-        } => snapshot
-            .catalog
-            .processes
-            .iter()
-            .find(|row| row.pid == *pid && row.creation_time_100ns == *creation_time_100ns)
-            .map(|row| row.name.clone())
-            .unwrap_or_else(|| format!("PID {pid}")),
-        StreamEndpoint::Virtual(endpoint_id) => snapshot
-            .exports
-            .iter()
-            .find(|status| status.intent.endpoint_id == *endpoint_id)
-            .map(|status| status.intent.name.clone())
-            .unwrap_or_else(|| endpoint_id.to_string()),
     }
 }
 
@@ -678,16 +642,6 @@ pub fn source_name(snapshot: &AppSnapshot, source: &InputSelection) -> String {
                 .map(|row| row.name.clone())
                 .unwrap_or_else(|| t!("Unavailable input").into())
         }
-        InputSelection::Process {
-            pid,
-            creation_time_100ns,
-        } => snapshot
-            .catalog
-            .processes
-            .iter()
-            .find(|row| row.pid == *pid && row.creation_time_100ns == *creation_time_100ns)
-            .map(|row| t!("%{name} (PID %{pid})", name = row.name, pid = pid).to_string())
-            .unwrap_or_else(|| t!("Unavailable application (PID %{pid})", pid = pid).to_string()),
     }
 }
 

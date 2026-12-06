@@ -178,9 +178,8 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
 }
 
 /// The capture's desk. A shot reviews layout and states, not the machine it
-/// was taken on: which endpoints are plugged in, and which desktop
-/// applications hold an audio session at that moment, are live system state
-/// a same-commit recapture cannot reproduce (#150). The rows are a fixed,
+/// was taken on: attached endpoints are live system state a same-commit
+/// recapture cannot reproduce (#150). The rows are a fixed,
 /// plainly generic set, and the capture never opens any of them.
 #[cfg(windows)]
 struct CaptureCatalog;
@@ -188,7 +187,7 @@ struct CaptureCatalog;
 #[cfg(windows)]
 impl crate::service::CatalogBackend for CaptureCatalog {
     fn catalog(&self) -> Result<crate::service::DeviceCatalog, crate::service::BackendError> {
-        use crate::service::{DefaultEndpointRow, DeviceCatalog, DeviceRow, ProcessRow};
+        use crate::service::{DefaultEndpointRow, DeviceCatalog, DeviceRow};
         let row = |key: &str, name: &str| DeviceRow {
             endpoint_id: format!("capture-{key}"),
             name: name.to_owned(),
@@ -226,15 +225,6 @@ impl crate::service::CatalogBackend for CaptureCatalog {
                 endpoint_id: "asio:capture-interface".into(),
                 name: "USB Audio Interface ASIO".into(),
             }],
-            processes: ["player.exe", "browser.exe", "meeting.exe"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, name)| ProcessRow {
-                    pid: 4096 + index as u32 * 4,
-                    creation_time_100ns: 133_000_000_000_000 + index as u64,
-                    name: name.to_owned(),
-                })
-                .collect(),
             ..Default::default()
         })
     }
@@ -1223,7 +1213,6 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             Default::default(),
                         ),
                         source: None,
-                        application_capture: Default::default(),
                         output_endpoint_id: None,
                         plugin: None,
                         tint: None,

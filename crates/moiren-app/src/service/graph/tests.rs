@@ -457,7 +457,7 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
 }
 
 #[test]
-fn process_capture_and_software_tone_do_not_inherit_physical_stream_options() {
+fn software_tone_does_not_inherit_physical_stream_options() {
     use crate::service::{
         AudioBackend, AudioLatencyProfile, AudioSettings, SampleFormat, StreamSettings,
     };
@@ -481,109 +481,27 @@ fn process_capture_and_software_tone_do_not_inherit_physical_stream_options() {
         format: SampleFormat::Pcm24,
         buffer_frames: Some(64),
     };
-    for selection in [
-        InputSelection::Process {
-            pid: 42,
-            creation_time_100ns: 7,
-        },
-        InputSelection::Tone {
-            frequency_hz: 440.0,
-        },
-    ] {
-        let process = matches!(selection, InputSelection::Process { .. });
-        service
-            .edit(GraphEdit::BindSource {
-                node: source,
-                source: selection,
-            })
-            .unwrap();
-        let project = service
-            .preparation()
-            .configured_engine_project(256, &settings, AudioLatencyProfile::Compatible)
-            .unwrap();
-        assert_eq!(project.processing.engine.processing_sr, 44_100.0);
-        let NodeConfig::Input(input) = &project.nodes[&source] else {
-            panic!("input");
-        };
-        assert_eq!(input.device.backend, AudioBackend::Wasapi);
-        assert_eq!(input.device.mode, DeviceMode::Shared);
-        assert_eq!(input.device.period_frames, None);
-        assert_eq!(input.device.hardware_sample_rate, process.then_some(48_000));
-        assert_eq!(
-            input.device.sample_format,
-            if process {
-                SampleFormat::Float32
-            } else {
-                SampleFormat::Native
-            }
-        );
-    }
-}
-
-#[test]
-fn application_capture_options_round_trip_into_the_prepared_project() {
-    use crate::{project::GraphDocument, service::AudioSettings};
-    use moiren_engine::{boundary::CaptureIntent, host::NodeConfig, node::InputSource};
-    let mut service = ServiceGraph::default();
-    let (source, _, _, sink) = ids(&service);
-    service
-        .edit(GraphEdit::BindOutput {
-            node: sink,
-            endpoint_id: "render".into(),
-        })
-        .unwrap();
     service
         .edit(GraphEdit::BindSource {
             node: source,
-            source: InputSelection::Process {
-                pid: 42,
-                creation_time_100ns: 7,
+            source: InputSelection::Tone {
+                frequency_hz: 440.0,
             },
         })
         .unwrap();
-    assert!(
-        service
-            .edit(GraphEdit::SetApplicationCaptureBuffer {
-                node: source,
-                frames: Some(128),
-            })
-            .unwrap()
-    );
     let project = service
         .preparation()
-        .configured_engine_project(256, &AudioSettings::default(), Default::default())
+        .configured_engine_project(256, &settings, AudioLatencyProfile::Compatible)
         .unwrap();
+    assert_eq!(project.processing.engine.processing_sr, 44_100.0);
     let NodeConfig::Input(input) = &project.nodes[&source] else {
         panic!("input");
     };
-    assert_eq!(input.device.period_frames, Some(128));
-    assert!(matches!(
-        input.source,
-        InputSource::Application {
-            intent: CaptureIntent::RoutedInput,
-            ..
-        }
-    ));
-    assert!(
-        service
-            .edit(GraphEdit::SetApplicationCaptureBuffer {
-                node: source,
-                frames: Some(0)
-            })
-            .is_err()
-    );
-    service
-        .edit(GraphEdit::SetApplicationKeepOriginalOutput {
-            node: source,
-            keep: true,
-        })
-        .unwrap();
-    let doc = GraphDocument::from_snapshot(service.snapshot_ref()).unwrap();
-    let data = serde_json::to_string(&doc).unwrap();
-    let doc: GraphDocument = serde_json::from_str(&data).unwrap();
-    let (_, nodes) = doc.restore().unwrap();
-    assert_eq!(nodes[0].application_capture.buffer_frames, Some(128));
-    assert!(nodes[0].application_capture.keep_original_output);
+    assert_eq!(input.device.backend, AudioBackend::Wasapi);
+    assert_eq!(input.device.mode, DeviceMode::Shared);
+    assert_eq!(input.device.period_frames, None);
+    assert_eq!(input.device.hardware_sample_rate, None);
+    assert_eq!(input.device.sample_format, SampleFormat::Native);
 }
 
 #[test]

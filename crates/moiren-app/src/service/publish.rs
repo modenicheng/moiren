@@ -14,7 +14,6 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
     AppSnapshot {
         #[cfg(windows)]
         vad_sessions: c.vad_sessions.clone(),
-        application_routes: c.application_routes.clone(),
         loaded_project: c.loaded_project.clone(),
         exports: c.exports.statuses(&graph),
         export_plan: c.exports.reconcile(&graph),
@@ -131,7 +130,6 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         return false;
     }
     loaded_project_same
-        && last.application_routes == c.application_routes
         && observations_same
         && active_settings_same
         && last.latency_profile == c.latency_profile

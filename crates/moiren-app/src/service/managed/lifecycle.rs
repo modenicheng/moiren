@@ -22,10 +22,6 @@ impl ManagedDriver {
         c.active_execution = None;
         #[cfg(windows)]
         {
-            if let Some(worker) = &self.application_routing {
-                worker.publish(Default::default());
-            }
-            c.application_routes = Arc::default();
             if let Some(observations) = &self.professional_observations {
                 *observations.lock().unwrap_or_else(|p| p.into_inner()) = None;
             }

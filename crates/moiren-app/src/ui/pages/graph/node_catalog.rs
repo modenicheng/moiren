@@ -8,7 +8,6 @@ use crate::ui::theme;
 pub enum NodeTemplate {
     Input,
     VirtualDevice,
-    Application,
     Tone,
     Gain,
     Balance,
@@ -42,8 +41,6 @@ pub(crate) enum SourceClass {
     /// App-owned virtual (VAD) endpoints — playback exports and their
     /// Windows device rows.
     Virtual,
-    /// Per-process loopback capture.
-    Application,
     /// The prepared sine-wave generator.
     Tone,
 }
@@ -53,7 +50,6 @@ impl From<SourceClass> for crate::project::SourceClassDocument {
         match class {
             SourceClass::Physical => Self::Physical,
             SourceClass::Virtual => Self::Virtual,
-            SourceClass::Application => Self::Application,
             SourceClass::Tone => Self::Tone,
         }
     }
@@ -64,7 +60,6 @@ impl From<crate::project::SourceClassDocument> for SourceClass {
         match class {
             crate::project::SourceClassDocument::Physical => SourceClass::Physical,
             crate::project::SourceClassDocument::Virtual => SourceClass::Virtual,
-            crate::project::SourceClassDocument::Application => SourceClass::Application,
             crate::project::SourceClassDocument::Tone => SourceClass::Tone,
         }
     }
@@ -129,7 +124,6 @@ pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'
     match kind {
         Source => match source_class {
             Some(SourceClass::Virtual) => VIRTUAL_DEVICE_ICON,
-            Some(SourceClass::Application) => "app",
             Some(SourceClass::Tone) => "wave",
             // `None` only occurs on the frame before the render sync
             // materializes a class for a node that arrived without one;
@@ -160,10 +154,9 @@ pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'
 pub(crate) const VIRTUAL_DEVICE_ICON: &str = "repeat";
 
 impl NodeTemplate {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 18] = [
         Self::Input,
         Self::VirtualDevice,
-        Self::Application,
         Self::Tone,
         Self::Gain,
         Self::Balance,
@@ -186,7 +179,6 @@ impl NodeTemplate {
         match self {
             Self::Input => "Physical input",
             Self::VirtualDevice => "Virtual device",
-            Self::Application => "Application audio",
             Self::Tone => "Tone generator",
             Self::Gain => "Gain",
             Self::Balance => "Balance",
@@ -212,7 +204,6 @@ impl NodeTemplate {
         match self {
             Self::Input => Some(SourceClass::Physical),
             Self::VirtualDevice => Some(SourceClass::Virtual),
-            Self::Application => Some(SourceClass::Application),
             Self::Tone => Some(SourceClass::Tone),
             _ => None,
         }
@@ -220,7 +211,7 @@ impl NodeTemplate {
 
     pub fn group(self) -> &'static str {
         match self {
-            Self::Input | Self::VirtualDevice | Self::Application | Self::Tone => "SOURCES",
+            Self::Input | Self::VirtualDevice | Self::Tone => "SOURCES",
             Self::Gain
             | Self::Balance
             | Self::Compressor
@@ -239,7 +230,6 @@ impl NodeTemplate {
         match self {
             Self::Input => "WASAPI capture endpoint",
             Self::VirtualDevice => "VAD virtual capture endpoint",
-            Self::Application => "Process loopback source",
             Self::Tone => "Prepared sine-wave source",
             Self::Gain => "Adjust linear amplitude",
             Self::Balance => "Stereo balance, mono and swap",
@@ -261,7 +251,7 @@ impl NodeTemplate {
 
     pub fn kind(self) -> Option<NodeKind> {
         Some(match self {
-            Self::Input | Self::VirtualDevice | Self::Application | Self::Tone => NodeKind::Source,
+            Self::Input | Self::VirtualDevice | Self::Tone => NodeKind::Source,
             Self::Gain => NodeKind::Gain,
             Self::Balance => NodeKind::Pan,
             Self::Compressor => NodeKind::Compressor,
@@ -284,7 +274,6 @@ impl NodeTemplate {
         match self {
             Self::Input => "mic",
             Self::VirtualDevice => "repeat",
-            Self::Application => "app",
             Self::Tone => "wave",
             Self::Recorder => "radio",
             Self::Meter => "activity",
@@ -319,7 +308,6 @@ impl NodeTemplate {
         }
         let keys = [self.title(), self.description(), self.group()];
         let aliases: &[&str] = match self {
-            Self::Application => &["应用捕获", "process loopback"],
             Self::Input => &["麦克风", "microphone"],
             Self::Bus => &["总线", "mix bus"],
             _ => &[],
@@ -340,12 +328,10 @@ mod tests {
     #[test]
     fn search_matches_the_visible_localized_titles() {
         let locale = crate::i18n::SIMPLIFIED_CHINESE;
-        for template in [NodeTemplate::Gain, NodeTemplate::Application] {
+        for template in [NodeTemplate::Gain, NodeTemplate::VirtualDevice] {
             let title = t!(template.title(), locale = locale);
             assert!(template.matches_in(&title, locale));
         }
-        assert!(NodeTemplate::Application.matches_in("应用捕获", locale));
-        assert!(NodeTemplate::Application.matches_in("application audio", locale));
         assert!(!NodeTemplate::Gain.matches_in("应用音频", locale));
     }
 
@@ -353,7 +339,6 @@ mod tests {
     fn search_matches_names_groups_and_descriptions() {
         assert!(NodeTemplate::Gain.matches("GAIN"));
         assert!(NodeTemplate::Input.matches("source"));
-        assert!(NodeTemplate::Application.matches("process"));
         assert!(NodeTemplate::VirtualDevice.matches("vad"));
         assert!(!NodeTemplate::Output.matches("compressor"));
         assert!(NodeTemplate::Bus.matches("  "));
@@ -370,7 +355,7 @@ mod tests {
     }
 
     /// The OBS-style split (2026-11-13): every source template carries a
-    /// class, no other template does, and the three device classes plus the
+    /// class, no other template does, and the two device classes plus the
     /// generator each have exactly one template.
     #[test]
     fn source_templates_map_one_to_one_onto_classes() {
@@ -381,7 +366,6 @@ mod tests {
         for class in [
             SourceClass::Physical,
             SourceClass::Virtual,
-            SourceClass::Application,
             SourceClass::Tone,
         ] {
             assert_eq!(
@@ -397,10 +381,6 @@ mod tests {
         assert_eq!(
             NodeTemplate::VirtualDevice.source_class(),
             Some(SourceClass::Virtual)
-        );
-        assert_eq!(
-            NodeTemplate::Application.source_class(),
-            Some(SourceClass::Application)
         );
         assert_eq!(NodeTemplate::Tone.source_class(), Some(SourceClass::Tone));
         assert_eq!(NodeTemplate::Gain.source_class(), None);
