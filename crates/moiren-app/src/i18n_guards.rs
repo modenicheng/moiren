@@ -840,6 +840,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The node does not exist",
     "The virtual export and graph node have different channel counts",
     "The virtual export does not exist",
+    "This virtual playback device is already bound to another input",
     "These two switches only apply to Balance channels",
     "This channel is missing a usable processor configuration",
     "Tone generator",

@@ -96,6 +96,19 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
             validate_exports(&exports, &next.graph)?;
             next.exports = exports;
         }
+        GraphEdit::CreateVirtualPlayback { endpoint_id, node, name } => {
+            let channels = next.graph.get_node(node).map_err(|e| e.to_string())?.channels();
+            next.exports.push(ExportIntent {
+                endpoint_id,
+                direction: super::super::ExportDirection::Playback,
+                name,
+                channels,
+                enabled: true,
+                binding: None,
+            });
+            validate_exports(&next.exports, &next.graph)?;
+            edit_candidate(next, GraphEdit::BindExport { endpoint_id, node: Some(node) })?;
+        }
         GraphEdit::SetBuiltin { node, state } => {
             let (kind, input_channels, output_channels) = {
                 let topology = next
@@ -512,13 +525,18 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
             validate_edited_node(next, node)?;
         }
         GraphEdit::BindExport { endpoint_id, node } => {
-            let (direction, channels) = next
+            let (direction, channels, binding) = next
                 .exports
                 .iter()
                 .find(|export| export.endpoint_id == endpoint_id)
-                .map(|export| (export.direction, export.channels))
+                .map(|export| (export.direction, export.channels, export.binding))
                 .ok_or("The virtual export does not exist")?;
             if let Some(node) = node {
+                if direction == super::super::ExportDirection::Playback
+                    && binding.is_some_and(|bound| bound != node)
+                {
+                    return Err("This virtual playback device is already bound to another input".into());
+                }
                 let topology = next.graph.get_node(node).map_err(|e| e.to_string())?;
                 if topology.kind() != direction.node_kind() {
                     return Err(match direction {

@@ -21,6 +21,8 @@ mod recording;
 mod settings_tests;
 mod signals;
 mod startup;
+#[cfg(windows)]
+mod vad_sessions;
 #[cfg(any(test, feature = "gpui-test"))]
 #[path = "managed/test_backend.rs"]
 pub(crate) mod test_backend;
@@ -129,6 +131,8 @@ impl Default for RoundBudget {
     }
 }
 pub struct ServiceContext {
+    #[cfg(windows)]
+    vad_sessions: Option<vad_sessions::SessionSnapshot>,
     pub application_routes: Arc<[ApplicationRouteObservation]>,
     pub exports: ExportService,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
@@ -185,6 +189,8 @@ impl Default for ServiceContext {
         let levels = LevelRegistry::new(&signals.topics);
         Self {
             application_routes: Arc::default(),
+            #[cfg(windows)]
+            vad_sessions: None,
             exports: ExportService::default(),
             loaded_project: None,
             #[cfg(windows)]
@@ -418,6 +424,7 @@ impl ServiceDriver for CoreDriver {
             AppRequest::EditGraph(edit) => {
                 let _ = c.graph.edit(edit);
             }
+            AppRequest::SetVadApplicationVolume(_) => {}
             AppRequest::UndoGraph => {
                 c.graph.undo();
             }

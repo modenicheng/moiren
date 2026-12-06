@@ -131,6 +131,7 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
         | GraphEdit::SetMono { node: id, .. }
         | GraphEdit::SetSwap { node: id, .. }
         | GraphEdit::BindSource { node: id, .. }
+        | GraphEdit::CreateVirtualPlayback { node: id, .. }
         | GraphEdit::SetApplicationCaptureBuffer { node: id, .. }
         | GraphEdit::SetApplicationKeepOriginalOutput { node: id, .. }
         | GraphEdit::BindOutput { node: id, .. }
@@ -199,6 +200,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::AddBusInput(_)
         | GraphEdit::RemoveBusInput { .. }
         | GraphEdit::SetExports(_)
+        | GraphEdit::CreateVirtualPlayback { .. }
         | GraphEdit::BindExport { .. }
         | GraphEdit::EditEqBand { .. }
         | GraphEdit::SetBuiltin { .. }

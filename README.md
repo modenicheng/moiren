@@ -20,6 +20,8 @@ cargo run --locked -p moiren-app -- --gain 0.25
 
 Graph 中的每个 Source、Sink 独立绑定音源或设备，多个输入可通过 Bus 混合到多个输出。首个输出驱动主时钟，其他输出通过有界时钟桥跟随。Compatible 图修改在块边界更新；改变设备或 IO 集合可能重建音频 owner。界面区分候选与引擎确认的活动版本。
 
+要混合应用声音，添加一个「虚拟设备」Source，再创建或绑定一个 Moiren 虚拟播放设备。在 Windows 音量合成器或应用内选择该设备作为输出，随后可在节点卡片和右侧详情分别调节已接入的应用音量。Moiren 不会替用户更改应用的输出设备或系统默认输出。此功能使用单独安装的现有 Moiren VAD 驱动。
+
 Settings 中的 Compatible、Balanced、Low 保存期望的延迟档位，保存后下次启动生效。档位映射为设备 buffer 请求（Balanced ≈ 512 帧、Low ≈ 256 帧 @ 48 kHz，无显式配置时），不是队列模型；实际设备周期和初始化 fallback 来自原生观测，请求值不代表实测延迟。档位语义的 canonical 描述见[托管路由与低延迟](docs/designs/14-managed-routing-low-latency.md)。
 
 后端节点覆盖 Input/Output、Gain、Balance/Mono/Swap、Bus、Compressor、EQ、Gate、Limiter、Delay、Channel Mapper、Channel Splitter、Recorder、Meter 和 Spectrum Analyzer。Channel Splitter 将输入各声道拆成可独立连接的单声道输出；Routing 节点库同时提供 Channel Mapper。当前能力边界见[引擎说明](crates/moiren-engine/README.md#builtin-nodes)。
@@ -37,7 +39,7 @@ cargo test --locked --workspace
 
 ## 当前边界
 
-- Process Loopback 从选定的进程实例获取监听副本，实例退出后仅对应音源静音，需重新选择运行中的实例。USB/IP 静音路由仅在显式启用的 Debug 实验中可用；常规运行不挂载静音端点，也不修改应用输出偏好。见 [应用静音路由验收](docs/validation/application-silent-routing.md)。
+- 应用音量调节作用于该虚拟播放设备上的 Windows 共享模式会话；Source 收到的是混合后的 PCM，不是每个应用的独立轨道。虚拟播放设备仍使用 48 kHz。应用回环捕获和 USB/IP 静音路由已移除，不迁移旧应用捕获绑定。见 [虚拟播放设备与应用音量验收](docs/validation/vad-application-mixer.md)。
 - ProfessionalBackend 已接入 WASAPI Shared/Exclusive 和单驱动立体声 ASIO，支持 f32/f64 Engine；专业路径使用预计算 windowed-sinc SRC，旧 Clock Bridge 路径仍保留原有算法。没有承诺多输出延迟补偿、物理端到端时延或长期无 XRUN。
 - ASIO 已有能力查询、原生回调诊断和有界通知恢复；FL Studio ASIO 能力查询成功，但持续 IO 与正常停止验收尚未通过，不代表原生声卡已验证。任意多通道路由、多 ASIO 驱动并用、虚拟音频驱动、CLAP/VST3、Named Pipe 和远程控制仍属后续能力。
 - EQ 支持 24 个可增删、旁通和精调的频段；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。

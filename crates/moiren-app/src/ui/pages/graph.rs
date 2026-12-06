@@ -19,6 +19,7 @@ pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
 mod node_inspector;
+mod vad_sessions;
 pub(crate) use context_menu::overlay as context_menu_overlay;
 pub(crate) mod page;
 pub(crate) use library::PendingNodeSpawn;

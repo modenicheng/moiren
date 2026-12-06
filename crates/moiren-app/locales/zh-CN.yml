@@ -1978,3 +1978,63 @@ _version: 2
 "Remove band":
   en: Remove band
   zh-CN: 删除频段
+"Create virtual playback device":
+  en: Create virtual playback device
+  zh-CN: 创建虚拟播放设备
+"Moiren Playback %{number}":
+  en: Moiren Playback %{number}
+  zh-CN: Moiren 播放 %{number}
+"This virtual playback device is already bound to another input":
+  en: This virtual playback device is already bound to another input
+  zh-CN: 此虚拟播放设备已绑定到另一个输入
+"Application volumes":
+  en: Application volumes
+  zh-CN: 应用音量
+"Moiren virtual audio driver unavailable":
+  en: Moiren virtual audio driver unavailable
+  zh-CN: Moiren 虚拟音频驱动不可用
+"Waiting for virtual playback device":
+  en: Waiting for virtual playback device
+  zh-CN: 正在等待虚拟播放设备
+"Waiting for Windows to discover the device":
+  en: Waiting for Windows to discover the device
+  zh-CN: 正在等待 Windows 识别设备
+"Windows audio sessions unavailable":
+  en: Windows audio sessions unavailable
+  zh-CN: 无法访问 Windows 音频会话
+"Reading application volumes":
+  en: Reading application volumes
+  zh-CN: 正在读取应用音量
+"Virtual playback is not active in the graph":
+  en: Virtual playback is not active in the graph
+  zh-CN: 此虚拟播放设备尚未在图中生效
+"Could not read all audio sessions":
+  en: Could not read all audio sessions
+  zh-CN: 部分音频会话无法读取
+"Could not change all requested session volumes":
+  en: Could not change all requested session volumes
+  zh-CN: 未能调整所有选中会话的音量
+"Choose this device in Windows Volume Mixer or the application's audio settings.":
+  en: Choose this device in Windows Volume Mixer or the application's audio settings.
+  zh-CN: 请在 Windows 音量合成器或应用的音频设置中选择此设备。
+"Unidentified audio session":
+  en: Unidentified audio session
+  zh-CN: 未识别的音频会话
+"System sounds":
+  en: System sounds
+  zh-CN: 系统声音
+"Shared audio session":
+  en: Shared audio session
+  zh-CN: 跨进程音频会话
+"Mixed volumes":
+  en: Mixed volumes
+  zh-CN: 音量不一致
+"Muted · %{volume}":
+  en: Muted · %{volume}
+  zh-CN: 已静音 · %{volume}
+"Session active":
+  en: Session active
+  zh-CN: 活动
+"Session idle":
+  en: Session idle
+  zh-CN: 空闲

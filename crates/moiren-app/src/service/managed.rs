@@ -120,6 +120,8 @@ const AUTO_APPLY_DELAY: Duration = Duration::from_millis(200);
 
 pub struct ManagedDriver {
     #[cfg(windows)]
+    pub(super) vad_session_worker: Option<moiren_windows_audio::session_mixer::SessionMixer>,
+    #[cfg(windows)]
     application_routing: Option<application_routing::Worker>,
     exports_runtime: super::exports::runtime::Runtime,
     factory: Arc<Factory<f32>>,
@@ -185,6 +187,8 @@ impl ManagedDriver {
         + 'static,
     ) -> Self {
         Self {
+            #[cfg(windows)]
+            vad_session_worker: None,
             #[cfg(windows)]
             application_routing: None,
             exports_runtime: Default::default(),
@@ -290,6 +294,9 @@ impl ManagedDriver {
             Ok(Box::new(backend))
         }));
         driver.professional_observations = Some(professional_observations);
+        driver.vad_session_worker = moiren_windows_audio::session_mixer::SessionMixer::start()
+            .map_err(|error| log::warn!("Could not start VAD audio session worker: {error}"))
+            .ok();
         driver.application_routing = application_routing::Worker::start()
             .map_err(|error| {
                 log::warn!("Could not start application routing worker: {error}");

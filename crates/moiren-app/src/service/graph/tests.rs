@@ -661,6 +661,29 @@ fn managed_project_translates_every_io_and_stereo_parameter() {
 }
 
 #[test]
+fn create_virtual_playback_and_bind_is_one_undo_step() {
+    let mut service = ServiceGraph::default();
+    let (source, _, _, sink) = ids(&service);
+    let endpoint_id = moiren_engine::node::VirtualEndpointId::from_bytes([0x43; 16]);
+    let create = |node| GraphEdit::CreateVirtualPlayback {
+        endpoint_id,
+        node,
+        name: "Moiren Games".into(),
+    };
+    assert!(service.edit(create(sink)).is_err());
+    assert!(service.snapshot().exports.is_empty());
+    let previous = service.snapshot().node(source).unwrap().source.clone();
+    assert_eq!(service.edit(create(source)), Ok(true));
+    let snapshot = service.snapshot();
+    assert_eq!(snapshot.exports[0].binding, Some(source));
+    assert_eq!(snapshot.node(source).unwrap().source, None);
+    assert!(service.undo());
+    let restored = service.snapshot();
+    assert!(restored.exports.is_empty());
+    assert_eq!(restored.node(source).unwrap().source, previous);
+}
+
+#[test]
 fn clearing_virtual_io_releases_the_export_binding() {
     use crate::service::ExportDirection;
     for direction in [ExportDirection::Playback, ExportDirection::Microphone] {

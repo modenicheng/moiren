@@ -46,7 +46,7 @@ pub(super) fn source_section(
             choice.target,
             binding_choices::BindingTarget::Input { .. }
                 | binding_choices::BindingTarget::PlaybackExport { .. }
-                | binding_choices::BindingTarget::Process { .. }
+                | binding_choices::BindingTarget::CreateVirtualPlayback
                 | binding_choices::BindingTarget::Tone { .. }
         )
     });
@@ -58,10 +58,7 @@ pub(super) fn source_section(
                 t!("No physical input is available. Connect or enable a device.").to_string()
             }
             super::node_catalog::SourceClass::Virtual => {
-                t!("No virtual device exists yet. Create one on the Devices page.").to_string()
-            }
-            super::node_catalog::SourceClass::Application => {
-                t!("No application is producing audio right now.").to_string()
+                t!("No compatible virtual playback device is available.").to_string()
             }
             // The tone generator is itself the class's resource, so this
             // arm is unreachable; it exists to keep the match exhaustive.
@@ -80,102 +77,8 @@ pub(super) fn source_section(
             view = view.child(dial_control(Dial::Tone(id), shell, cx));
         }
     }
-    if let Some(InputSelection::Process {
-        pid,
-        creation_time_100ns,
-    }) = &entry.source
-    {
-        view = application_capture_section(view, snapshot, entry, (*pid, *creation_time_100ns), cx);
-    }
-    view
-}
-
-fn application_capture_section(
-    mut view: Stateful<Div>,
-    snapshot: &crate::service::AppSnapshot,
-    entry: &crate::service::GraphNodeState,
-    identity: (u32, u64),
-    cx: &Context<StudioShell>,
-) -> Stateful<Div> {
-    use crate::service::{ApplicationCaptureSettings, ApplicationRouteStatus};
-    use crate::ui::widgets::actions::ButtonVariant;
-    let variant = |selected| {
-        if selected {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        }
-    };
-    let node = entry.id;
-    let settings = entry.application_capture;
-    let observed = snapshot
-        .application_routes
-        .iter()
-        .find(|route| (route.pid, route.creation_time_100ns) == identity);
-    let status = match observed.map(|route| route.status) {
-        Some(ApplicationRouteStatus::Starting) => t!("Starting silent output…"),
-        Some(ApplicationRouteStatus::AwaitingSession) => {
-            t!("Silent output requested. The application may need to reopen its audio stream.")
-        }
-        Some(ApplicationRouteStatus::OnSilentEndpoint) => t!("Active on silent output"),
-        Some(ApplicationRouteStatus::Unavailable) => t!("Silent output unavailable"),
-        None if settings.keep_original_output => t!("Keep original output"),
-        None => t!("Waiting for a live capture connected to an output"),
-    };
-    view = view
-        .child(inspector_caption(t!("Application output")))
-        .child(label(status))
-        .child(
-            button("application-keep-output", t!("Keep original output"))
-                .variant(variant(settings.keep_original_output))
-                .on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetApplicationKeepOriginalOutput {
-                        node,
-                        keep: !settings.keep_original_output,
-                    },
-                )),
-        )
-        .child(inspector_caption(t!("Requested capture buffer")));
-    #[cfg(windows)]
-    {
-        use moiren_windows_audio::engine_backend::StreamEndpoint;
-        let actual = snapshot
-            .professional_observations
-            .as_ref()
-            .and_then(|value| {
-                value.observation.streams.iter().find_map(|stream| {
-                    (stream.node == node
-                        && stream.endpoint
-                            == (StreamEndpoint::Application {
-                                pid: identity.0,
-                                creation_time_100ns: identity.1,
-                            }))
-                    .then(|| stream.actual_buffer_frames())
-                    .flatten()
-                })
-            });
-        let frames = actual
-            .map(|frames| t!("%{frames} frames", frames = frames.get()).to_string())
-            .unwrap_or_else(|| "—".into());
-        view = view.child(label(t!("Actual capture buffer: %{size}", size = frames)));
-    }
-    for (index, frames) in std::iter::once(None)
-        .chain(ApplicationCaptureSettings::BUFFER_CHOICES.map(Some))
-        .enumerate()
-    {
-        let title = match frames {
-            Some(frames) => t!("%{frames} frames", frames = frames),
-            None => t!("Driver default"),
-        };
-        view = view.child(
-            button(("application-capture-buffer", index), title)
-                .variant(variant(settings.buffer_frames == frames))
-                .on_click(edit(
-                    cx.entity(),
-                    GraphEdit::SetApplicationCaptureBuffer { node, frames },
-                )),
-        );
+    if let Some(panel) = crate::ui::pages::graph::vad_sessions::panel(id, snapshot, cx) {
+        view = view.child(panel);
     }
     view
 }
@@ -410,6 +313,13 @@ fn binding_choice_button(
                         shell
                             .state
                             .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+                    }
+                    binding_choices::BindingAction::CreateVirtualPlayback(node) => {
+                        shell.state.update(cx, |state, _| {
+                            state.dispatch(AppRequest::EditGraph(
+                                binding_choices::create_virtual_playback(&state.snapshot, node),
+                            ));
+                        });
                     }
                     binding_choices::BindingAction::ScanPlugins { force } => {
                         shell.state.update(cx, |state, _| {

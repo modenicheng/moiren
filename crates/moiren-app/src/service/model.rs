@@ -73,6 +73,16 @@ pub enum DispatchError {
     RequestIdExhausted,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct VadApplicationVolume {
+    pub node: moiren_core::graph::NodeId,
+    pub device: moiren_engine::node::VirtualEndpointId,
+    pub endpoint: String,
+    pub generation: u64,
+    pub instances: Vec<String>,
+    pub volume: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum AppRequest {
     LoadProject(crate::project::ProjectDocument),
     SetExportAuthorizations(Vec<super::ExportAuthorization>),
@@ -83,6 +93,7 @@ pub enum AppRequest {
         profile: super::AudioLatencyProfile,
     },
     EditGraph(super::GraphEdit),
+    SetVadApplicationVolume(VadApplicationVolume),
     /// Restore the candidate content recorded before the last user edit.
     UndoGraph,
     /// Re-apply an undone edit; invalidated by any new edit.
@@ -208,6 +219,8 @@ pub struct ApplicationRouteObservation {
 
 #[derive(Debug, Clone)]
 pub struct AppSnapshot {
+    #[cfg(windows)]
+    pub vad_sessions: Option<super::vad_sessions::SessionSnapshot>,
     pub application_routes: Arc<[ApplicationRouteObservation]>,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
     pub exports: Vec<super::ExportStatus>,
@@ -262,7 +275,9 @@ impl PartialEq for AppSnapshot {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(windows)]
         {
-            if self.professional_observations != other.professional_observations {
+            if self.professional_observations != other.professional_observations
+                || !same_arc(&self.vad_sessions, &other.vad_sessions)
+            {
                 return false;
             }
         }
@@ -299,6 +314,20 @@ impl PartialEq for AppSnapshot {
             && self.signal_topics == other.signal_topics
             && self.tone_session == other.tone_session
             && self.elapsed == other.elapsed
+    }
+}
+
+impl AppSnapshot {
+    pub(crate) fn vad_session_device(
+        &self,
+        node: moiren_core::graph::NodeId,
+    ) -> Option<moiren_engine::node::VirtualEndpointId> {
+        self.graph.exports.iter().find_map(|export| {
+            (export.enabled
+                && export.direction == super::ExportDirection::Playback
+                && export.binding == Some(node))
+            .then_some(export.endpoint_id)
+        })
     }
 }
 #[cfg(windows)]

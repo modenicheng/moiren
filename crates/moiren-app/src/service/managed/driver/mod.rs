@@ -66,6 +66,12 @@ impl ServiceDriver for ManagedDriver {
                 c.set_audio_settings(settings);
             }
             AppRequest::ScanPlugins { force } => self.plugin_scan.request(force),
+            #[cfg(windows)]
+            AppRequest::SetVadApplicationVolume(request) => {
+                self.set_vad_application_volume(c, request);
+            }
+            #[cfg(not(windows))]
+            AppRequest::SetVadApplicationVolume(_) => {}
             AppRequest::Start(spec) => {
                 self.cancel_startup_automation();
                 self.auto_apply_deadline = None;
@@ -230,12 +236,21 @@ impl ServiceDriver for ManagedDriver {
         // and saw the same resource/name evidence, so a single trailing call
         // lands on the identical end-of-poll catalog state.
         catalog::update_vad_catalog(c);
+        #[cfg(windows)]
+        if !self.exiting {
+            self.poll_vad_sessions(c);
+        }
     }
     fn begin_exit(&mut self, c: &mut ServiceContext, _: &mut JobPool) {
         self.exiting = true;
         self.apply = false;
         self.apply_configuration = None;
         self.auto_apply_deadline = None;
+        #[cfg(windows)]
+        {
+            self.vad_session_worker = None;
+            c.vad_sessions = None;
+        }
         #[cfg(windows)]
         if let Some(worker) = &mut self.application_routing {
             worker.stop();

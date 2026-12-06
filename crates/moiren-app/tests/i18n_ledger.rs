@@ -185,6 +185,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Only Balance nodes have an adjustable position",
     // and src/service/graph/edit.rs,
     "The virtual export does not exist",
+    "This virtual playback device is already bound to another input",
     "A Playback export can only bind an input node",
     "A Microphone export can only bind an output node",
     "The virtual export and graph node have different channel counts",

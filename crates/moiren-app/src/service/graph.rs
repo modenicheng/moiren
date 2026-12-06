@@ -226,6 +226,11 @@ pub enum EqBandEdit {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphEdit {
     SetExports(Vec<ExportIntent>),
+    CreateVirtualPlayback {
+        endpoint_id: moiren_engine::node::VirtualEndpointId,
+        node: NodeId,
+        name: String,
+    },
     EditEqBand {
         node: NodeId,
         edit: EqBandEdit,

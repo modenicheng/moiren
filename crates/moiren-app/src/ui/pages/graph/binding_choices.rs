@@ -24,12 +24,27 @@ use super::node_catalog::SourceClass;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum BindingAction {
     Edit(GraphEdit),
+    CreateVirtualPlayback(NodeId),
     /// Kick a sandboxed plugin scan; the list re-renders from the replaced
     /// library when the scan lands. Unchanged roots are served from the
     /// on-disk scan cache unless `force` bypasses it.
     ScanPlugins {
         force: bool,
     },
+}
+
+pub(super) fn create_virtual_playback(snapshot: &AppSnapshot, node: NodeId) -> GraphEdit {
+    let name = (1..)
+        .map(|number| t!("Moiren Playback %{number}", number = number).into_owned())
+        .find(|name| !snapshot.graph.exports.iter().any(|export| export.name == *name))
+        .expect("a finite number of devices is already named");
+    GraphEdit::CreateVirtualPlayback {
+        endpoint_id: moiren_engine::node::VirtualEndpointId::from_bytes(
+            *gpui_kit::accesskit::Uuid::new_v4().as_bytes(),
+        ),
+        node,
+        name,
+    }
 }
 
 /// What one choice binds. Also the stable identity both surfaces derive
@@ -41,7 +56,7 @@ pub(crate) enum BindingTarget {
     Tone { frequency_hz: f64 },
     Input { endpoint_id: String },
     PlaybackExport { endpoint_id: String },
-    Process { pid: u32, creation_time_100ns: u64 },
+    CreateVirtualPlayback,
     Output { endpoint_id: String },
     MicrophoneExport { endpoint_id: String },
     Plugin { id: String },
@@ -59,7 +74,7 @@ impl BindingTarget {
             Self::PlaybackExport { endpoint_id } => {
                 format!("bind-playback-export-{endpoint_id}").into()
             }
-            Self::Process { pid, .. } => format!("bind-process-{pid}").into(),
+            Self::CreateVirtualPlayback => "create-virtual-playback".into(),
             Self::Output { endpoint_id } => format!("bind-output-{endpoint_id}").into(),
             Self::MicrophoneExport { endpoint_id } => {
                 format!("bind-microphone-export-{endpoint_id}").into()
@@ -132,7 +147,6 @@ pub(crate) fn effective_source_class(
         return class;
     }
     match entry.source.as_ref() {
-        Some(InputSelection::Process { .. }) => SourceClass::Application,
         Some(InputSelection::Physical { endpoint_id }) => {
             if crate::ui::state::is_virtual_endpoint(&snapshot.catalog, endpoint_id) {
                 SourceClass::Virtual
@@ -201,89 +215,28 @@ pub(crate) fn source_choices(
         }
     }
     if class == SourceClass::Virtual {
-        // Managed virtual devices first (the export names), then any owned
-        // endpoint row no enabled export currently claims — its Windows
-        // device is present but not offered as an export row.
-        let claimed: std::collections::BTreeSet<&str> = snapshot
-            .graph
-            .exports
-            .iter()
-            .filter(|export| export.enabled)
-            .filter_map(|export| {
-                snapshot
-                    .catalog
-                    .vad_endpoints
-                    .get(&export.endpoint_id)
-                    .map(String::as_str)
-            })
-            .collect();
-        for export in playback_exports(snapshot) {
-            // The export row is current either through its own binding or
-            // when the node holds a direct binding to the endpoint the
-            // export's device currently owns — the raw row is deduped away,
-            // so this row carries the marker for both.
-            let owned_endpoint = snapshot.catalog.vad_endpoints.get(&export.endpoint_id);
-            let current = export.binding == Some(id)
-                || matches!(
-                    (&entry.source, owned_endpoint),
-                    (Some(InputSelection::Physical { endpoint_id }), Some(owned))
-                        if endpoint_id == owned
-                );
+        let channels = node_channels(snapshot, id);
+        for export in playback_exports(snapshot).filter(|export| {
+            export.channels == channels && export.binding.is_none_or(|bound| bound == id)
+        }) {
             choices.push(BindingChoice {
                 target: BindingTarget::PlaybackExport {
                     endpoint_id: export.endpoint_id.to_string(),
                 },
                 label: export.name.clone(),
-                current,
+                current: export.binding == Some(id),
                 action: BindingAction::Edit(GraphEdit::BindExport {
                     endpoint_id: export.endpoint_id,
                     node: Some(id),
                 }),
             });
         }
-        for row in
-            crate::ui::state::virtual_input_rows(&snapshot.catalog, snapshot.audio_settings.backend)
-        {
-            if claimed.contains(row.endpoint_id.as_str()) {
-                continue;
-            }
+        if (1..=2).contains(&channels) && snapshot.graph.exports.len() < crate::service::MAX_EXPORTS {
             choices.push(BindingChoice {
-                target: BindingTarget::Input {
-                    endpoint_id: row.endpoint_id.clone(),
-                },
-                label: row.name.clone(),
-                current: matches!(
-                    &entry.source,
-                    Some(InputSelection::Physical { endpoint_id }) if *endpoint_id == row.endpoint_id
-                ),
-                action: BindingAction::Edit(GraphEdit::BindSource {
-                    node: id,
-                    source: InputSelection::Physical {
-                        endpoint_id: row.endpoint_id,
-                    },
-                }),
-            });
-        }
-    }
-    if class == SourceClass::Application {
-        for row in &snapshot.catalog.processes {
-            choices.push(BindingChoice {
-                target: BindingTarget::Process {
-                    pid: row.pid,
-                    creation_time_100ns: row.creation_time_100ns,
-                },
-                label: row.name.clone(),
-                current: matches!(
-                    &entry.source,
-                    Some(InputSelection::Process { pid, .. }) if *pid == row.pid
-                ),
-                action: BindingAction::Edit(GraphEdit::BindSource {
-                    node: id,
-                    source: InputSelection::Process {
-                        pid: row.pid,
-                        creation_time_100ns: row.creation_time_100ns,
-                    },
-                }),
+                target: BindingTarget::CreateVirtualPlayback,
+                label: t!("Create virtual playback device").into_owned(),
+                current: false,
+                action: BindingAction::CreateVirtualPlayback(id),
             });
         }
     }
@@ -521,11 +474,6 @@ mod tests {
                 endpoint_id: "asio:{driver}".into(),
                 name: "ASIO interface".into(),
             }],
-            processes: vec![crate::service::ProcessRow {
-                pid: 42,
-                creation_time_100ns: 7,
-                name: "Player".into(),
-            }],
             vad_endpoints: [(virtual_id, "vad-endpoint".into())].into_iter().collect(),
             ..Default::default()
         });
@@ -689,82 +637,15 @@ mod tests {
         source_entry(snapshot).clone()
     }
 
-    /// Design 23 §6 (audit fact F10): the engine constrains application
-    /// sources by the input node's own device options, not by the output
-    /// backend — the picker lists applications under ASIO too, and the old
-    /// devices-page tab that claimed otherwise is gone.
     #[test]
-    fn source_choices_list_applications_under_asio_as_well() {
-        let snapshot = snapshot(AudioBackend::Asio);
-        let choices = source_choices(&snapshot, source_entry(&snapshot), SourceClass::Application);
-        let labels = labels(&choices);
-        assert!(labels.contains(&"Player"), "ASIO lists the application row");
-        assert!(
-            !labels.contains(&"ASIO interface"),
-            "ASIO drivers belong to the physical class only"
-        );
-        assert!(!labels.contains(&"Microphone"), "WASAPI-only rows stay out");
-    }
-
-    #[test]
-    fn source_choices_list_physical_inputs_and_processes_under_wasapi() {
-        let snapshot = snapshot(AudioBackend::Wasapi);
-        let physical = source_choices(&snapshot, source_entry(&snapshot), SourceClass::Physical);
-        let physical_labels = labels(&physical);
-        assert!(physical_labels.contains(&"Microphone"));
-        assert!(
-            !physical_labels.contains(&"Player"),
-            "processes are another class"
-        );
-        assert!(!physical_labels.contains(&"ASIO interface"));
-        assert!(
-            !physical_labels.contains(&"VAD device"),
-            "virtual endpoints stay out of the physical class"
-        );
-        let application =
-            source_choices(&snapshot, source_entry(&snapshot), SourceClass::Application);
-        // The default rig's source stays tone-bound, so its Clear entry
-        // leads even under another class's list.
-        assert_eq!(labels(&application), vec!["Clear binding", "Player"]);
-    }
-
-    /// The virtual class lists the managed export row plus any owned
-    /// endpoint row no enabled export claims — never physical or process
-    /// rows.
-    #[test]
-    fn virtual_class_lists_exports_and_unclaimed_vad_rows_only() {
-        {
-            let mut snapshot = snapshot(AudioBackend::Wasapi);
-            // Detach the export from the endpoint: the raw VAD row then
-            // stands alone, which is the dedupe's other half.
-            let entry = unbound_entry(&mut snapshot);
-            std::sync::Arc::make_mut(&mut snapshot.graph).exports = Vec::new();
-            let choices = source_choices(&snapshot, &entry, SourceClass::Virtual);
-            assert_eq!(
-                labels(&choices),
-                vec!["VAD device"],
-                "an unclaimed owned endpoint is offered directly"
-            );
-        }
-        let mut with_export = snapshot(AudioBackend::Wasapi);
-        let entry = unbound_entry(&mut with_export);
-        let choices = source_choices(&with_export, &entry, SourceClass::Virtual);
-        assert_eq!(
-            labels(&choices),
-            vec!["Game sink"],
-            "the export row claims its endpoint; the raw row does not repeat it"
-        );
-        // Binding the raw endpoint of the same device is current-marker
-        // compatible: an export binding and a Physical binding are distinct
-        // targets for one device.
-        let bound = crate::service::GraphNodeState {
-            source: Some(InputSelection::Physical {
-                endpoint_id: "vad-endpoint".into(),
-            }),
-            ..entry.clone()
-        };
-        let choices = source_choices(&with_export, &bound, SourceClass::Virtual);
-        assert!(choices.iter().any(|choice| choice.current));
+    fn virtual_choices_only_offer_managed_devices_and_creation() {
+        let mut snapshot = snapshot(AudioBackend::Wasapi);
+        let entry = unbound_entry(&mut snapshot);
+        let choices = source_choices(&snapshot, &entry, SourceClass::Virtual);
+        assert_eq!(labels(&choices), vec!["Game sink", "Create virtual playback device"]);
+        std::sync::Arc::make_mut(&mut snapshot.graph).exports.clear();
+        let choices = source_choices(&snapshot, &entry, SourceClass::Virtual);
+        assert_eq!(labels(&choices), vec!["Create virtual playback device"]);
     }
 
     /// The bound-to text resolves a VAD endpoint through the virtual rows,
@@ -832,13 +713,6 @@ mod tests {
                 }),
                 SourceClass::Virtual,
             ),
-            (
-                Some(InputSelection::Process {
-                    pid: 42,
-                    creation_time_100ns: 7,
-                }),
-                SourceClass::Tone,
-            ),
         ] {
             let entry = crate::service::GraphNodeState {
                 source: source.clone(),
@@ -865,13 +739,6 @@ mod tests {
                     endpoint_id: "microphone".into(),
                 }),
                 SourceClass::Physical,
-            ),
-            (
-                Some(InputSelection::Process {
-                    pid: 42,
-                    creation_time_100ns: 7,
-                }),
-                SourceClass::Application,
             ),
             (
                 Some(InputSelection::Tone { frequency_hz: 440. }),
