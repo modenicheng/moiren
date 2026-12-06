@@ -120,7 +120,7 @@ impl GraphPreparation {
                 (
                     node.id(),
                     state.mixer.config(
-                        node.channels(),
+                        node.strip_channels(),
                         solos.is_empty() || audible.contains(&node.id()),
                     ),
                 )

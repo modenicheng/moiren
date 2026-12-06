@@ -8,6 +8,7 @@ mod arrange;
 mod binding_choices;
 mod binding_menu;
 mod context_menu;
+mod eq_editor;
 pub mod graph_canvas;
 pub mod graph_canvas_view;
 mod headline;

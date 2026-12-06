@@ -3,8 +3,7 @@ use moiren_core::graph::{NodeKind, SendParams};
 use moiren_engine::{
     host::*,
     meter::MeterSettings,
-    processor::{CompressorSettings, LimiterSettings},
-    rack::{RackRoute, RackSettings},
+    processor::{CompressorSettings, GateSettings, LimiterSettings},
     recorder::RecorderSettings,
     spectrum::SpectrumSettings,
 };
@@ -26,6 +25,17 @@ fn gain_reduction_sources_report_rendered_dynamics() {
             6.0,
         ),
         (
+            NodeKind::Gate,
+            NodeConfig::Gate(GateSettings {
+                threshold_db: 0.0,
+                attack_ms: 0.0,
+                release_ms: 0.0,
+                range_db: -24.0,
+                ..Default::default()
+            }),
+            24.0,
+        ),
+        (
             NodeKind::Limiter,
             NodeConfig::Limiter(LimiterSettings {
                 threshold_db: -6.0,
@@ -40,13 +50,18 @@ fn gain_reduction_sources_report_rendered_dynamics() {
         project.nodes.remove(&gain);
         let node = project.graph.create_node(kind, 1).unwrap();
         project.nodes.insert(node, config);
-        for (from, to) in [(input, node), (node, output)] {
-            let from = project.graph.get_node(from).unwrap().outputs()[0].id();
+        for (origin, to) in [(input, node), (node, output)] {
+            let from = project.graph.get_node(origin).unwrap().outputs()[0].id();
             let to = project.graph.get_node(to).unwrap().inputs()[0].id();
-            project
-                .graph
-                .connect(from, to, SendParams::default())
-                .unwrap();
+            let send = if kind == NodeKind::Gate && origin == input {
+                SendParams {
+                    gain: 0.1,
+                    ..Default::default()
+                }
+            } else {
+                SendParams::default()
+            };
+            project.graph.connect(from, to, send).unwrap();
         }
         let host = EngineHost::<f64>::open(HostConfig::default(), project, FakeBackend::default())
             .unwrap();
@@ -157,133 +172,6 @@ fn wait_spectrum(subscription: &mut ManagedSpectrumSubscription, fft_size: usize
         assert_eq!(block.elements().len(), fft_size);
         Some(())
     });
-}
-
-fn wait_level(subscription: &mut ManagedLevelSubscription, channels: usize, peak: f32) {
-    // A default 480-frame window needs 60 fake 8-frame callbacks. Windows may round
-    // each 1 ms callback wait to a timer tick, exceeding the ordinary 3 s bound.
-    wait_until(
-        "level did not publish",
-        TIMEOUT.max(Duration::from_secs(10)),
-        || {
-            let block = subscription.subscriber.read_latest()?;
-            assert_eq!(block.elements().len(), channels);
-            assert!(
-                block
-                    .elements()
-                    .iter()
-                    .all(|level| (level.peak - peak).abs() < 1e-5)
-            );
-            Some(())
-        },
-    );
-}
-
-#[test]
-fn levels_follow_rack_port_identity_and_width_only_after_activation() {
-    // Equal widths still require different topics when the observed port changes.
-    for primary_channels in [2, 1] {
-        let (mut project, input, gain, output) = project();
-        project.graph.remove_node(gain).unwrap();
-        project.nodes.remove(&gain);
-        let rack = project
-            .graph
-            .create_rack(&[2, 1], &[primary_channels, 1])
-            .unwrap();
-        project.nodes.insert(
-            rack,
-            NodeConfig::Rack(RackSettings {
-                routes: vec![RackRoute {
-                    input_port: 1,
-                    output_port: 1,
-                    slots: vec![],
-                }],
-                ..Default::default()
-            }),
-        );
-        let source = project.graph.get_node(input).unwrap().outputs()[0].id();
-        let destination = project.graph.get_node(output).unwrap().inputs()[0].id();
-        let node = project.graph.get_node(rack).unwrap();
-        let rack_input = node.inputs()[1].id();
-        let unused_output = node.outputs()[0].id();
-        let rack_output = node.outputs()[1].id();
-        project
-            .graph
-            .connect(source, rack_input, SendParams::default())
-            .unwrap();
-        project
-            .graph
-            .connect(rack_output, destination, SendParams::default())
-            .unwrap();
-        let backend = FakeBackend::default();
-        let state = backend.0.clone();
-        let config = HostConfig {
-            signal_bindings: 4,
-            signals: moiren_signal::BusConfig {
-                max_topics: 4,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let host = EngineHost::<f64>::open(config, project, backend).unwrap();
-        let observer = host.observer();
-        let initial = wait(&observer, |snapshot| snapshot.active_revision == Some(1));
-        let mut old = observer.subscribe_level(rack).unwrap();
-        wait_level(&mut old, primary_channels, 0.0);
-        state.pause_audio.store(true, Ordering::SeqCst);
-        let edit = host
-            .control()
-            .edit(move |project| {
-                project.graph.remove_output_port(rack, unused_output)?;
-                let NodeConfig::Rack(settings) = project.nodes.get_mut(&rack).unwrap() else {
-                    unreachable!()
-                };
-                settings.routes[0].output_port = 0;
-                Ok(())
-            })
-            .unwrap();
-        wait(&observer, |snapshot| {
-            matches!(
-                snapshot.update,
-                UpdateState::Pending(_) | UpdateState::Blocked { .. }
-            )
-        });
-        assert!(
-            matches!(observer.snapshot().update, UpdateState::Pending(_)),
-            "{:?}",
-            observer.snapshot()
-        );
-        let during = observer.subscribe_level(rack).unwrap();
-        assert_eq!(
-            during.subscriber.status().publisher,
-            moiren_signal::PublisherStatus::Bound
-        );
-        assert_eq!(
-            old.subscriber.status().lifecycle,
-            moiren_signal::TopicLifecycle::Registered
-        );
-        state.pause_audio.store(false, Ordering::SeqCst);
-        assert!(matches!(edit.wait(TIMEOUT), EditOutcome::Activated { .. }));
-        assert_eq!(
-            observer.snapshot().owner_generation,
-            initial.owner_generation
-        );
-        let mut active = observer.subscribe_level(rack).unwrap();
-        wait_level(&mut active, 1, 1.0);
-        wait(&observer, |_| {
-            old.subscriber.status().lifecycle == moiren_signal::TopicLifecycle::Closed
-        });
-        assert_eq!(
-            during.subscriber.status().lifecycle,
-            moiren_signal::TopicLifecycle::Closed
-        );
-        drop(host);
-        assert_eq!(
-            active.subscriber.status().lifecycle,
-            moiren_signal::TopicLifecycle::Closed
-        );
-        assert!(observer.subscribe_level(rack).is_err());
-    }
 }
 
 #[test]

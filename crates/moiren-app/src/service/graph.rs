@@ -178,12 +178,12 @@ pub(crate) fn primary_node_of(
 pub enum BuiltinParameter {
     DelayTime,
     DelayMix,
-    EqFrequency,
-    EqGain,
+    EqFrequency(u8),
+    EqGain(u8),
     GateThreshold,
     LimiterThreshold,
     DelayFeedback,
-    EqQ,
+    EqQ(u8),
     GateAttack,
     GateRelease,
     GateHold,
@@ -193,17 +193,17 @@ pub enum BuiltinParameter {
 }
 
 impl BuiltinParameter {
-    pub(super) fn id(self) -> moiren_core::protocol::ParameterId {
+    pub(crate) fn id(self) -> moiren_core::protocol::ParameterId {
         use moiren_engine::processor::{Delay, Eq, Gate, Limiter};
         match self {
             Self::DelayTime => Delay::DELAY,
             Self::DelayMix => Delay::MIX,
-            Self::EqFrequency => Eq::FREQUENCY,
-            Self::EqGain => Eq::GAIN,
+            Self::EqFrequency(band) => Eq::frequency(band),
+            Self::EqGain(band) => Eq::gain(band),
             Self::GateThreshold => Gate::THRESHOLD,
             Self::LimiterThreshold => Limiter::THRESHOLD,
             Self::DelayFeedback => Delay::FEEDBACK,
-            Self::EqQ => Eq::Q,
+            Self::EqQ(band) => Eq::q(band),
             Self::GateAttack => Gate::ATTACK,
             Self::GateRelease => Gate::RELEASE,
             Self::GateHold => Gate::HOLD,
@@ -214,9 +214,28 @@ impl BuiltinParameter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EqBandEdit {
+    Add(moiren_engine::processor::EqBand),
+    Remove(u8),
+    SetShape(u8, moiren_engine::processor::EqShape),
+    SetSlope(u8, moiren_engine::processor::EqSlope),
+    Toggle(u8),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GraphEdit {
     SetExports(Vec<ExportIntent>),
+    EditEqBand {
+        node: NodeId,
+        edit: EqBandEdit,
+    },
+    SetEqPoint {
+        node: NodeId,
+        band: u8,
+        frequency_hz: f64,
+        gain_db: Option<f64>,
+    },
     SetBuiltin {
         node: NodeId,
         state: BuiltinState,
@@ -371,6 +390,7 @@ impl GraphEdit {
             Self::SetBuiltinParameter {
                 node, parameter, ..
             } => Some(format!("builtin:{node:?}:{parameter:?}")),
+            Self::SetEqPoint { node, band, .. } => Some(format!("eq-point:{node:?}:{band}")),
             Self::SetBuiltin { node, .. } => Some(format!("builtin:{node:?}")),
             Self::SetLabel { node, .. } => Some(format!("label:{node:?}")),
             Self::SetNodeTint { node, .. } => Some(format!("tint:{node:?}")),
@@ -496,7 +516,7 @@ pub fn default_label(kind: NodeKind) -> &'static str {
         NodeKind::Recorder => "Recorder",
         NodeKind::Meter => "Meter",
         NodeKind::SpectrumAnalyzer => "Spectrum Analyzer",
-        NodeKind::Rack => "Rack",
+        NodeKind::ChannelSplitter => "Channel Splitter",
         NodeKind::Plugin => "Plugin",
     }
 }

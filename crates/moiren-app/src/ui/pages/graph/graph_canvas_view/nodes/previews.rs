@@ -1,10 +1,10 @@
-use gpui_kit::{App, Bounds, FontWeight, Hsla, TextAlign, point, px, size};
+use gpui_kit::{App, Bounds, FontWeight, Hsla};
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, TextLayout, matrix_cell};
 use crate::ui::theme;
 use rust_i18n::t;
 
-use super::shared::{Label, Paint, ShapeStyle, paint_label, rounded};
+use super::shared::{Label, Paint, paint_label, rounded};
 
 /// The channel-mapper preview: one intensity cell per weight, tint-filled
 /// over a dark grid so identity reads as a diagonal.
@@ -82,59 +82,5 @@ pub(super) fn paint_matrix_preview(
                 );
             }
         }
-    }
-}
-
-/// The rack chain: one glyph per stage in signal order, with a count when
-/// the chain outgrows the body.
-pub(super) fn paint_rack_chain(
-    frame: &CanvasFrame,
-    bounds: Bounds<f32>,
-    stages: &[&'static str],
-    tint: Hsla,
-    scale: f32,
-    paint: Paint<'_>,
-    cx: &mut App,
-) {
-    let Paint { shapes, window } = paint;
-    let grid = frame.window_rect(bounds);
-    let icon = 14. * scale;
-    let stride = 20. * scale;
-    let top = grid.origin.y + px((f32::from(grid.size.height) - icon) / 2.);
-    let shown = stages.len().min(12);
-    for (index, stage) in stages.iter().take(shown).enumerate() {
-        let _ = window.paint_svg(
-            Bounds {
-                origin: point(grid.origin.x + px(index as f32 * stride), top),
-                size: size(px(icon), px(icon)),
-            },
-            format!("icons/{stage}.svg").into(),
-            None,
-            gpui_kit::TransformationMatrix::unit(),
-            tint,
-            cx,
-        );
-    }
-    if stages.len() > shown {
-        let label = format!("+{}", stages.len() - shown);
-        let line = shapes.fitted(
-            window,
-            &label,
-            ShapeStyle::new(
-                theme::TEXT_XS * scale,
-                theme::FONT_MONO,
-                FontWeight::NORMAL,
-                theme::TEXT_FAINT,
-            ),
-            40. * scale,
-        );
-        let _ = line.paint(
-            point(grid.origin.x + px(shown as f32 * stride), top),
-            px(theme::TEXT_XS * scale + 2.),
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
     }
 }

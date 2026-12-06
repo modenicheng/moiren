@@ -9,7 +9,6 @@ pub mod host;
 pub mod meter;
 pub mod node;
 pub mod processor;
-pub mod rack;
 pub mod recorder;
 pub mod runtime;
 pub mod sample;

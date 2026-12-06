@@ -24,7 +24,7 @@ pub enum GraphError {
     InputAlreadyConnected,
     #[error("the connection would create a cycle")]
     CycleDetected,
-    #[error("only Bus inputs and Rack inputs/outputs can be added or removed")]
+    #[error("only Bus inputs can be added or removed independently")]
     FixedPortLayout,
     #[error("disconnect the port before removing it")]
     PortConnected,
@@ -50,7 +50,7 @@ pub enum NodeKind {
     Gain,
     /// Linked peak compressor with one input and output of matching width.
     Compressor,
-    /// One parametric peaking EQ band.
+    /// Parametric equalizer.
     Eq,
     /// Linked peak downward expander/gate.
     Gate,
@@ -63,14 +63,14 @@ pub enum NodeKind {
     Pan,
     /// Static channel routing/mixing matrix.
     ChannelMapper,
+    /// One multichannel input and one mono output for each input channel.
+    ChannelSplitter,
     /// Pass-through node whose prepared backend may consume recorded blocks.
     Recorder,
     /// Pass-through node with a level measurement tap.
     Meter,
     /// Pass-through node with a spectrum measurement tap.
     SpectrumAnalyzer,
-    /// Linear chain of built-in processors.
-    Rack,
     /// Third-party plugin instance (CLAP/VST2/VST3) loaded by the engine.
     Plugin,
 }
@@ -82,10 +82,22 @@ impl NodeKind {
         }
         Ok(())
     }
-    pub(super) fn initial_ports(self) -> (usize, usize) {
+    /// Width of each stream controlled by a node's shared channel strip.
+    pub fn strip_channels(self, channels: usize) -> usize {
+        self.port_width(channels, PortRole::Output)
+    }
+
+    pub(super) fn port_width(self, channels: usize, role: PortRole) -> usize {
+        match (self, role) {
+            (Self::ChannelSplitter, PortRole::Output) => 1,
+            _ => channels,
+        }
+    }
+    pub(super) fn initial_ports(self, channels: usize) -> (usize, usize) {
         match self {
             Self::Source | Self::Bus => (0, 1),
             Self::Sink => (1, 0),
+            Self::ChannelSplitter => (1, channels),
             Self::Gain
             | Self::Pan
             | Self::Compressor
@@ -97,7 +109,6 @@ impl NodeKind {
             | Self::Recorder
             | Self::Meter
             | Self::SpectrumAnalyzer
-            | Self::Rack
             | Self::Plugin => (1, 1),
         }
     }
@@ -144,6 +155,10 @@ impl Node {
     }
     pub fn channels(&self) -> usize {
         self.channels
+    }
+    /// Width of the streams a shared channel strip controls independently.
+    pub fn strip_channels(&self) -> usize {
+        self.kind.strip_channels(self.channels)
     }
     pub fn inputs(&self) -> &[Port] {
         &self.inputs

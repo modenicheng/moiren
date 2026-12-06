@@ -200,21 +200,41 @@ fn reference_amplitudes(samples: &[f64]) -> Vec<f64> {
 #[test]
 fn settings_defaults_bounds_and_bin_count_are_explicit() {
     assert_eq!(SpectrumSettings::default(), settings(8192, 1024));
-    for fft_size in 0..=16_385 {
+    for fft_size in 0..=65_537 {
         let config = settings(fft_size, 1);
         assert_eq!(
             config.valid(),
-            (16..=8192).contains(&fft_size) && fft_size.is_power_of_two()
+            (16..=65_536).contains(&fft_size) && fft_size.is_power_of_two()
         );
         assert_eq!(config.bins_per_channel(), fft_size / 2 + 1);
     }
-    for fft_size in [16, 32, 1024, 8192] {
+    for fft_size in [16, 32, 1024, 8192, 65_536] {
         assert!(settings(fft_size, 1).valid());
         assert!(settings(fft_size, fft_size).valid());
         assert!(!settings(fft_size, 0).valid());
         assert!(!settings(fft_size, fft_size + 1).valid());
     }
     assert!(!settings(usize::MAX, 1).valid());
+}
+
+#[test]
+fn selectable_fft_sizes_use_an_overlapping_display_hop() {
+    assert_eq!(
+        SpectrumSettings::SELECTABLE_FFT_SIZES,
+        [1024, 2048, 4096, 8192, 16_384, 32_768, 65_536]
+    );
+    for size in SpectrumSettings::SELECTABLE_FFT_SIZES {
+        let config = SpectrumSettings::for_fft_size(size).unwrap();
+        assert_eq!(config.fft_size, size);
+        assert!(config.valid());
+        assert_eq!(config.hop_frames, if size == 1024 { 512 } else { 1024 });
+    }
+    assert_eq!(
+        SpectrumSettings::for_fft_size(8192),
+        Some(SpectrumSettings::default())
+    );
+    assert_eq!(SpectrumSettings::for_fft_size(512), None);
+    assert_eq!(SpectrumSettings::for_fft_size(1500), None);
 }
 
 #[test]
@@ -253,7 +273,7 @@ fn invalid_channels_settings_and_publisher_capacity_are_rejected() {
         ),
         (1, settings(8, 4), 8, SpectrumError::InvalidSettings),
         (1, settings(17, 8), 17, SpectrumError::InvalidSettings),
-        (1, settings(16_384, 8), 16, SpectrumError::InvalidSettings),
+        (1, settings(131_072, 8), 16, SpectrumError::InvalidSettings),
         (1, settings(16, 0), 16, SpectrumError::InvalidSettings),
         (1, settings(16, 17), 16, SpectrumError::InvalidSettings),
         // The host topic carries frames, so the magnitude count no longer fits.
@@ -276,7 +296,7 @@ fn analysis_rejects_invalid_shapes_and_mismatched_blocks() {
         (usize::MAX, 16, SpectrumError::InvalidChannels),
         (1, 8, SpectrumError::InvalidSettings),
         (1, 17, SpectrumError::InvalidSettings),
-        (1, 16_384, SpectrumError::InvalidSettings),
+        (1, 131_072, SpectrumError::InvalidSettings),
     ] {
         assert_eq!(
             SpectrumAnalysis::new(channels, fft_size).err(),
@@ -593,17 +613,18 @@ fn prepared_observer_requires_exactly_one_input_with_configured_channels() {
 
 #[test]
 fn maximum_fft_size_is_prepared_observed_and_analyzed() {
-    let mut fixture = Fixture::<f32>::new(1, settings(8192, 8192));
+    let size = 65_536;
+    let mut fixture = Fixture::<f32>::new(1, settings(size, 1024));
     let mut subscriber = fixture
         .bus
         .subscribe(&fixture.topic, Default::default())
         .unwrap();
-    fixture.fill(8192, |_, _| 0.3);
-    fixture.observe(context(0, 8192));
+    fixture.fill(size, |_, _| 0.3);
+    fixture.observe(context(0, size));
     let read = subscriber.read_latest().unwrap();
-    assert_eq!(read.elements().len(), 8192);
+    assert_eq!(read.elements().len(), size);
     assert!(read.elements().iter().all(|&value| value == 0.3));
-    let magnitudes = analyze(1, 8192, read.elements());
-    assert_eq!(magnitudes.len(), 4097);
+    let magnitudes = analyze(1, size, read.elements());
+    assert_eq!(magnitudes.len(), size / 2 + 1);
     assert_near(magnitudes[0], 0.3);
 }

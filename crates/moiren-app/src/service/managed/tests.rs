@@ -1274,15 +1274,14 @@ fn spectrum_bridge_relays_fft_windows_only_on_demand() {
 
 #[test]
 fn fft_resize_reregisters_the_spectrum_topic() {
+    use moiren_engine::spectrum::SpectrumSettings;
+
     let (mut rig, spectrum) = spectrum_rig();
     let before = rig.c.signals.topics.node_spectra[&spectrum].clone();
     rig.request(AppRequest::EditGraph(GraphEdit::SetBuiltin {
         node: spectrum,
         state: crate::service::BuiltinState::SpectrumAnalyzer(
-            moiren_engine::spectrum::SpectrumSettings {
-                fft_size: 4096,
-                hop_frames: 2048,
-            },
+            SpectrumSettings::for_fft_size(65_536).unwrap(),
         ),
     }));
     rig.request(AppRequest::ApplyGraph);
@@ -1299,10 +1298,15 @@ fn fft_resize_reregisters_the_spectrum_topic() {
         crate::service::signals::subscription_request(after, Default::default());
     rig.c.signals.execute(request);
     let mut subscriber = ticket.try_take().unwrap().unwrap();
+    let mut first_end = None;
     wait_spectrum(&mut rig, &mut subscriber, |header, bins| {
-        assert_eq!(header.fft_size, 4096);
-        assert_eq!(bins.len(), 2 * 2049);
-        true
+        assert_eq!(header.fft_size, 65_536);
+        assert_eq!(header.frame_end - header.frame_start, 65_536);
+        assert_eq!(bins.len(), 2 * 32_769);
+        assert!((bins[0] - 1.).abs() < 0.02 && (bins[32_769] - 1.).abs() < 0.02);
+        first_end
+            .replace(header.frame_end)
+            .is_some_and(|end| header.frame_start < end && end < header.frame_end)
     });
     assert_eq!(rig.c.signals.topics.node_spectra.len(), 1);
 }
@@ -3393,6 +3397,53 @@ fn zero_signal_demand_still_applies_controls_and_retires_across_owner_swaps() {
     assert_eq!(source.business_subscribers(), 0);
 }
 
+#[cfg(windows)]
+#[test]
+fn recording_preview_probes_the_configured_target_before_audio_starts() {
+    use crate::service::RecordingFormat;
+
+    let mut rig = Rig::new();
+    let directory = std::env::temp_dir();
+    rig.request(AppRequest::SetRecordingPreviewDirectory(directory.clone()));
+    rig.wait(|r| r.c.recordings.preview.is_some());
+    assert!(rig.c.recordings.snapshots().is_empty());
+    let preview = rig.c.recordings.preview.as_ref().unwrap();
+    assert!(
+        preview
+            .estimate(
+                &directory,
+                RecordingFormat::Wav,
+                Default::default(),
+                48_000,
+                2
+            )
+            .is_some()
+    );
+    assert_eq!(
+        preview.estimate(
+            &directory,
+            RecordingFormat::Mp3,
+            Default::default(),
+            96_000,
+            2
+        ),
+        None
+    );
+    let unavailable = directory.join("invalid\0preview");
+    assert_eq!(
+        preview.estimate(
+            &unavailable,
+            RecordingFormat::Wav,
+            Default::default(),
+            48_000,
+            2
+        ),
+        None
+    );
+    rig.request(AppRequest::SetRecordingPreviewDirectory(unavailable));
+    assert!(rig.c.recordings.preview.is_none());
+}
+
 #[test]
 fn recording_requests_run_pause_and_finalize_through_the_service_domain() {
     let mut rig = Rig::new();
@@ -3416,6 +3467,13 @@ fn recording_requests_run_pause_and_finalize_through_the_service_domain() {
         flac: Default::default(),
     });
     rig.wait(|r| r.c.recordings.phase(recorder) == Some(RecordingPhase::Recording));
+    #[cfg(windows)]
+    rig.wait(|r| {
+        r.c.recordings
+            .snapshots()
+            .iter()
+            .any(|entry| entry.node == recorder && entry.remaining_secs.is_some())
+    });
     // A second start while live is ignored; the first file keeps running.
     rig.request(AppRequest::StartRecording {
         node: recorder,
@@ -3444,6 +3502,8 @@ fn recording_requests_run_pause_and_finalize_through_the_service_domain() {
         .into_iter()
         .find(|snapshot| snapshot.node == recorder)
         .expect("a terminal recording keeps its entry");
+    assert!(snapshot.elapsed_secs().is_some());
+    assert_eq!(snapshot.remaining_secs, None);
     assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
     assert!(
         snapshot.file_name.starts_with("moiren-rec-") && !snapshot.file_name.contains(' '),
@@ -3633,4 +3693,45 @@ fn flac_recording_start_finalizes_a_playable_file_through_the_service_domain() {
     let bytes = std::fs::read(&snapshot.path).unwrap();
     assert!(bytes.starts_with(b"fLaC"), "not a FLAC stream");
     let _ = std::fs::remove_file(&snapshot.path);
+}
+
+#[test]
+fn eq_point_edited_during_band_preparation_reaches_the_active_plan() {
+    use crate::service::EqBandEdit;
+    use moiren_engine::processor::{Eq, EqBand};
+
+    let mut rig = Rig::new();
+    rig.start();
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Eq,
+        channels: 2,
+    }));
+    rig.wait(|r| r.c.graph.snapshot_ref().preparing_nodes.is_empty());
+    let node = rig.node(NodeKind::Eq);
+    let edit = |edit| AppRequest::EditGraph(edit);
+    rig.request(edit(GraphEdit::EditEqBand {
+        node,
+        edit: EqBandEdit::Add(EqBand {
+            id: 1,
+            ..EqBand::default()
+        }),
+    }));
+    rig.request(edit(GraphEdit::SetEqPoint {
+        node,
+        band: 1,
+        frequency_hz: 1_700.,
+        gain_db: Some(-8.),
+    }));
+    let revision = rig.c.graph.snapshot_ref().candidate_revision;
+    rig.wait(|r| r.c.graph.snapshot_ref().active_revision == Some(revision));
+    assert!(rig.c.graph.snapshot_ref().faults.is_empty());
+    let active = rig.driver.owner.as_ref().unwrap().observer.read();
+    let settings = active.active.as_ref().unwrap();
+    let values = settings.parameter_values();
+    for (parameter, expected) in [(Eq::frequency(1), 1_700.), (Eq::gain(1), -8.)] {
+        assert!(values.iter().any(|value| {
+            value.target == ParameterTarget::Node { node, parameter }
+                && value.value == ParamValue::Float(expected)
+        }));
+    }
 }

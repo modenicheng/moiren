@@ -256,8 +256,7 @@ impl GraphPreparation {
                 | NodeKind::ChannelMapper
                 | NodeKind::Recorder
                 | NodeKind::Meter
-                | NodeKind::SpectrumAnalyzer
-                | NodeKind::Rack => state
+                | NodeKind::SpectrumAnalyzer => state
                     .builtin
                     .node_config(node.kind())
                     .map_err(|error| PreparationFailure::at(node.id(), error))?
@@ -268,6 +267,7 @@ impl GraphPreparation {
                         )
                     })?,
                 NodeKind::Bus => NodeConfig::Bus,
+                NodeKind::ChannelSplitter => NodeConfig::ChannelSplitter,
                 NodeKind::Plugin => {
                     // The assignment resolves against the service's current
                     // plugin library: preparation instantiates through the

@@ -43,7 +43,6 @@ pub(crate) struct PrepareJob {
     pub project: EngineProject,
     pub reuse: Vec<(NodeId, ProcessorId)>,
     pub edge_reuse: Vec<(EdgeId, ProcessorId)>,
-    pub rack_reuse: Vec<((NodeId, u32), ProcessorId)>,
     pub initial_parameters: Vec<ParameterTarget>,
     pub observer_reuse: Vec<(NodeId, ProcessorId)>,
     pub active: Option<PlanSnapshot>,
@@ -216,7 +215,7 @@ fn prepare_backend<S: ProcessingSample>(
 
 /// Node-binding phase: strips, one dispatch per node configuration (with
 /// recorded intent applied through each kernel's `resolve*` entry point),
-/// recorded rack-slot parameters, and the level-meter signal bindings.
+/// and the level-meter signal bindings.
 fn bind_host_processors<S: ProcessingSample>(
     shared: &Shared,
     job: &PrepareJob,
@@ -293,11 +292,16 @@ fn bind_host_processors<S: ProcessingSample>(
                 )
             }
             NodeConfig::Eq(settings) => {
-                bindings.bind_eq(node, Eq::resolve_settings(*settings, initial))
+                bindings.bind_eq(node, Eq::resolve_settings(settings, initial))
             }
-            NodeConfig::Gate(settings) => {
-                bindings.bind_gate(node, Gate::resolve_settings(*settings, initial))
-            }
+            NodeConfig::Gate(settings) => bindings.bind_gate_with_signal(
+                node,
+                Gate::resolve_settings(*settings, initial),
+                shared
+                    .signals
+                    .prepare_reduction(node, ReductionKind::Gate, signals)
+                    .map_err(Diagnostic::Backend)?,
+            ),
             NodeConfig::Limiter(settings) => bindings.bind_limiter_with_signal(
                 node,
                 Limiter::resolve_settings(*settings, initial),
@@ -343,7 +347,7 @@ fn bind_host_processors<S: ProcessingSample>(
                     .map_err(|_| compiler::CompileError::BindingKind { node })
                     .and_then(|analyzer| bindings.bind_spectrum(node, analyzer))
             }
-            NodeConfig::Rack(settings) => bindings.bind_rack(node, settings.clone()),
+            NodeConfig::ChannelSplitter => continue,
             NodeConfig::Plugin(settings) => {
                 // Instantiation runs control-side here; the activated
                 // instance is adapted straight onto the plugin binding.
@@ -364,18 +368,6 @@ fn bind_host_processors<S: ProcessingSample>(
             _ => unreachable!(),
         };
         result.map_err(|error| Diagnostic::Compile(error.to_string()))?;
-    }
-    for parameter in &job.project.parameters {
-        if let ParameterTarget::RackSlot {
-            node,
-            slot,
-            parameter: id,
-        } = parameter.target
-        {
-            bindings
-                .bind_rack_parameter(node, slot, id, parameter.value)
-                .map_err(|error| Diagnostic::Compile(error.to_string()))?;
-        }
     }
     shared
         .signals
@@ -450,7 +442,6 @@ fn compile_update_ready<S: ProcessingSample>(
         compiler::UpdateReuse {
             nodes: &job.reuse,
             edges: &job.edge_reuse,
-            rack_slots: &job.rack_reuse,
         },
         Some(&signals),
     )

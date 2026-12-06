@@ -78,7 +78,7 @@ pub enum GraphNodeKind {
     Recorder,
     Meter,
     SpectrumAnalyzer,
-    Rack,
+    ChannelSplitter,
     Plugin,
 }
 
@@ -99,7 +99,7 @@ impl From<NodeKind> for GraphNodeKind {
             NodeKind::Recorder => Self::Recorder,
             NodeKind::Meter => Self::Meter,
             NodeKind::SpectrumAnalyzer => Self::SpectrumAnalyzer,
-            NodeKind::Rack => Self::Rack,
+            NodeKind::ChannelSplitter => Self::ChannelSplitter,
             NodeKind::Plugin => Self::Plugin,
         }
     }
@@ -122,7 +122,7 @@ impl From<GraphNodeKind> for NodeKind {
             GraphNodeKind::Recorder => Self::Recorder,
             GraphNodeKind::Meter => Self::Meter,
             GraphNodeKind::SpectrumAnalyzer => Self::SpectrumAnalyzer,
-            GraphNodeKind::Rack => Self::Rack,
+            GraphNodeKind::ChannelSplitter => Self::ChannelSplitter,
             GraphNodeKind::Plugin => Self::Plugin,
         }
     }
@@ -278,9 +278,14 @@ impl GraphDocument {
                     "only a channel mapper may declare an independent input width",
                 ));
             }
-            total_ports = total_ports
-                .saturating_add(node.input_count)
-                .saturating_add(1);
+            total_ports =
+                total_ports
+                    .saturating_add(node.input_count)
+                    .saturating_add(match node.kind {
+                        GraphNodeKind::ChannelSplitter => node.channels,
+                        GraphNodeKind::Sink => 0,
+                        _ => 1,
+                    });
             if total_ports > MAX_PROJECT_PORTS {
                 return Err(PersistenceError::invalid(
                     "graph",

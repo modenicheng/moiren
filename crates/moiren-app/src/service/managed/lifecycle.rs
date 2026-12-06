@@ -35,7 +35,7 @@ impl ManagedDriver {
         self.clear_parameters(c);
         // Recording workers keep running without the host. An owner swap
         // parks every session on its open file for the rebind poll; only
-        // the exit path stops them and settles the domain.
+        // the exit path asks them to finalize and polls for the result.
         if self.exiting {
             self.retire_recordings(c);
         } else {

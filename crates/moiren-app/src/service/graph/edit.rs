@@ -115,6 +115,41 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 .ok_or("The node does not exist")?
                 .builtin = state.resolved(kind);
         }
+        GraphEdit::EditEqBand { node, edit } => {
+            use super::EqBandEdit::*;
+            let settings = eq_settings_mut(next, node)?;
+            match edit {
+                Add(band) => settings.bands.push(band),
+                Remove(id) => {
+                    let index = settings
+                        .bands
+                        .iter()
+                        .position(|band| band.id == id)
+                        .ok_or("The EQ band does not exist")?;
+                    settings.bands.remove(index);
+                }
+                SetShape(id, shape) => eq_band_mut(settings, id)?.shape = shape,
+                SetSlope(id, slope) => eq_band_mut(settings, id)?.slope = slope,
+                Toggle(id) => {
+                    let band = eq_band_mut(settings, id)?;
+                    band.enabled = !band.enabled;
+                }
+            }
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::SetEqPoint {
+            node,
+            band,
+            frequency_hz,
+            gain_db,
+        } => {
+            let band = eq_band_mut(eq_settings_mut(next, node)?, band)?;
+            band.frequency_hz = frequency_hz;
+            if let Some(gain_db) = gain_db {
+                band.gain_db = gain_db;
+            }
+            validate_edited_node(next, node)?;
+        }
         GraphEdit::SetBuiltinParameter {
             node,
             parameter,
@@ -129,14 +164,18 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
             match (&mut entry.builtin, parameter) {
                 (BuiltinState::Delay(settings), DelayTime) => settings.delay_ms = value,
                 (BuiltinState::Delay(settings), DelayMix) => settings.mix = value,
-                (BuiltinState::Eq(settings), EqFrequency) => settings.frequency_hz = value,
-                (BuiltinState::Eq(settings), EqGain) => settings.gain_db = value,
+                (BuiltinState::Eq(settings), EqFrequency(band)) => {
+                    eq_band_mut(settings, band)?.frequency_hz = value
+                }
+                (BuiltinState::Eq(settings), EqGain(band)) => {
+                    eq_band_mut(settings, band)?.gain_db = value
+                }
                 (BuiltinState::Gate(settings), GateThreshold) => settings.threshold_db = value,
                 (BuiltinState::Limiter(settings), LimiterThreshold) => {
                     settings.threshold_db = value
                 }
                 (BuiltinState::Delay(settings), DelayFeedback) => settings.feedback = value,
-                (BuiltinState::Eq(settings), EqQ) => settings.q = value,
+                (BuiltinState::Eq(settings), EqQ(band)) => eq_band_mut(settings, band)?.q = value,
                 (BuiltinState::Gate(settings), GateAttack) => settings.attack_ms = value,
                 (BuiltinState::Gate(settings), GateRelease) => settings.release_ms = value,
                 (BuiltinState::Gate(settings), GateHold) => settings.hold_ms = value,
@@ -519,4 +558,30 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
         }
     }
     Ok(())
+}
+
+fn eq_settings_mut(
+    next: &mut super::GraphSnapshot,
+    node: NodeId,
+) -> Result<&mut moiren_engine::processor::EqSettings, String> {
+    match next
+        .nodes
+        .iter_mut()
+        .find(|entry| entry.id == node)
+        .map(|entry| &mut entry.builtin)
+    {
+        Some(BuiltinState::Eq(settings)) => Ok(settings),
+        _ => Err("The EQ node does not exist".into()),
+    }
+}
+
+fn eq_band_mut(
+    settings: &mut moiren_engine::processor::EqSettings,
+    id: u8,
+) -> Result<&mut moiren_engine::processor::EqBand, String> {
+    settings
+        .bands
+        .iter_mut()
+        .find(|band| band.id == id)
+        .ok_or_else(|| "The EQ band does not exist".into())
 }

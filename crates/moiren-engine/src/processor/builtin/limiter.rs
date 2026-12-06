@@ -72,7 +72,7 @@ impl Limiter {
         float_specs(id, &Self::DOMAINS, values)
     }
 
-    /// Unified preparation entry used by rack expansion and node lowering:
+    /// Preparation entry used by node lowering:
     /// the kernel and its parameter schema come from one call, so a prepared
     /// kernel and its table cannot drift apart.
     pub fn prepare(id: ProcessorId, settings: LimiterSettings) -> (Self, Vec<ParamSpec>) {

@@ -5,7 +5,10 @@
 - Graph、Mixer、Matrix、Devices 共用服务端的 LogicalGraph。Settings 从齿轮进入，返回时保留工作区与选择。
 - Devices 配置各设备的流参数并查看设备与流的状态（含虚拟设备）；输入、输出与应用音源在 Graph 的 IO 节点上绑定。
 - Graph 添加、删除节点，Inspector 调参数与 Bus 输入；在 Matrix 选择端口交点并连接、断开或编辑路由增益。图编辑自动应用：兼容更新经 EngineHost 在块边界生效并保留原音频 owner，界面区分候选与引擎确认的活动 revision。设备或 IO 集合变化可以重建会话。
-- Node library 现在可创建 EQ、Gate、Limiter、Delay、Channel Mapper、Recorder、Meter、Spectrum Analyzer 和 Rack；Inspector 通过服务端候选图编辑真实配置。观察节点的 recording、metering 和 spectrum 资源由托管 host 自动准备，编辑期间保持 candidate 状态。
+- Node library 现在可创建 EQ、Gate、Limiter、Delay、Channel Mapper、Channel Splitter、Recorder、Meter 和 Spectrum Analyzer；Inspector 通过服务端候选图编辑真实配置。观察节点的 recording、metering 和 spectrum 资源由托管 host 自动准备，编辑期间保持 candidate 状态。
+- Routing 分组中的 Channel Splitter 默认接收立体声，并将各输入声道按顺序映射到独立的单声道端口。项目保存各边所连接的具体端口。旧项目中的 Rack 节点不再受支持，不提供自动迁移。
+- EQ 侧栏可增删、旁通和精调最多 24 段，双击曲线空白可新增，拖动频段点可改频率和增益。
+- Recorder 卡片与 Inspector 显示录音状态、已录时长和预计剩余时间，均隐藏文件名与路径。已录时长来自文件接收的音频帧，暂停间隔不计入。录音前和结束后按设定的目录与格式预估可录时长，录音期间按实际输出磁盘与当前文件编码估算。目录尚不存在或空间无法读取时显示 `—`。
 - `ui::monitoring::NodeReductions` 为 Graph 提供按 `NodeId` 查询的 Compressor / Limiter 实时增益衰减。调用方在监控 tick 传入完整可见节点集，隐藏、最小化或离开页面时传入空集。`Some(0.0)` 表示实际测得无衰减，`None` 表示当前没有新鲜读数。
 - Mixer 的推子、Balance、Mute、Dim、Mono、Swap 提交真实音频请求，反馈区分 Requested、Accepted、Applied。Peak、RMS 仅显示对应节点的真实观测。
 - 项目菜单可打开、保存完整候选图和布局；加载不启动音频。密度和延迟档位偏好保存在用户配置目录，项目缺失设备仍保留稳定身份。

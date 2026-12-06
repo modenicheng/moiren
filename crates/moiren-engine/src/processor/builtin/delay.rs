@@ -59,7 +59,7 @@ impl Delay {
 
     /// Single source for the delay storage contract: channel width, ms range,
     /// frame math that must stay representable, and a ring inside the byte
-    /// budget. `new` and the control-side rack precheck both route through
+    /// budget. `new` and the control-side storage precheck both route through
     /// here, so neither can accept storage the other would reject.
     pub(crate) fn validate_settings(
         channels: usize,
@@ -110,7 +110,7 @@ impl Delay {
         })
     }
 
-    /// Unified preparation entry used by rack expansion and node lowering:
+    /// Preparation entry used by node lowering:
     /// validate storage, build the ring, and emit the kernel's parameter
     /// schema in one step, so a prepared kernel and its table cannot drift
     /// apart. Storage is rejected before the ring is allocated.

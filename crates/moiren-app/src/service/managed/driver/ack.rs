@@ -123,9 +123,19 @@ impl ManagedDriver {
             else {
                 break;
             };
+            let ramp_frames = match target {
+                ParameterTarget::Node { node, .. }
+                    if live
+                        && c.graph.snapshot_ref().kind_of(node)
+                            == Some(moiren_core::graph::NodeKind::Eq) =>
+                {
+                    owner.audio_settings.processing.sample_rate / 200
+                }
+                _ => 0,
+            };
             match owner
                 .control
-                .parameter(target, value, ParameterTiming::NextBlock, 0)
+                .parameter(target, value, ParameterTiming::NextBlock, ramp_frames)
             {
                 Ok(receipt) => {
                     if live {

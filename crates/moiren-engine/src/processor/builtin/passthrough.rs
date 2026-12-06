@@ -5,7 +5,7 @@ use crate::{
     sample::ProcessingSample,
 };
 
-/// Audio continuity for explicitly bound measurement nodes and rack boundaries.
+/// Audio continuity for explicitly bound measurement nodes.
 /// Their side effects execute as separate prepared read-only operations.
 pub struct PassThrough;
 

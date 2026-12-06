@@ -1,11 +1,10 @@
 //! Persisted processor intent. Engine validation remains the authority for
-//! parameter domains, channel layouts, and nested rack settings.
+//! parameter domains and channel layouts.
 use moiren_core::graph::{LogicalGraph, NodeKind};
 use moiren_engine::{
     host::{EngineProject, NodeConfig},
     meter::MeterSettings,
     processor::{ChannelMapperSettings, DelaySettings, EqSettings, GateSettings, LimiterSettings},
-    rack::RackSettings,
     recorder::RecorderSettings,
     spectrum::SpectrumSettings,
 };
@@ -24,7 +23,6 @@ pub enum BuiltinState {
     Recorder(RecorderSettings),
     Meter(MeterSettings),
     SpectrumAnalyzer(SpectrumSettings),
-    Rack(RackSettings),
 }
 
 /// Materialize the candidate routing as one row per output and column per input.
@@ -57,7 +55,6 @@ impl BuiltinState {
             NodeKind::Recorder => Self::Recorder(RecorderSettings::default()),
             NodeKind::Meter => Self::Meter(MeterSettings::default()),
             NodeKind::SpectrumAnalyzer => Self::SpectrumAnalyzer(SpectrumSettings::default()),
-            NodeKind::Rack => Self::Rack(RackSettings::default()),
             _ => Self::None,
         }
     }
@@ -131,13 +128,6 @@ impl BuiltinState {
         }
     }
 
-    pub fn rack(&self) -> Option<&RackSettings> {
-        match self {
-            Self::Rack(settings) => Some(settings),
-            _ => None,
-        }
-    }
-
     pub(super) fn node_config(&self, kind: NodeKind) -> Result<Option<NodeConfig>, String> {
         let (expected, config) = match self.resolved(kind) {
             Self::None => return Ok(None),
@@ -154,7 +144,6 @@ impl BuiltinState {
                 NodeKind::SpectrumAnalyzer,
                 NodeConfig::SpectrumAnalyzer(settings),
             ),
-            Self::Rack(settings) => (NodeKind::Rack, NodeConfig::Rack(settings)),
         };
         if kind != expected {
             return Err(format!(

@@ -11,7 +11,7 @@ use super::chips::paint_binding_chip;
 use super::curve_thumb::paint_curve_thumb;
 use super::dial::paint_knob;
 use super::meters::paint_meter_bars;
-use super::previews::{paint_matrix_preview, paint_rack_chain};
+use super::previews::paint_matrix_preview;
 use super::recording::paint_recording_strip;
 use super::shared::{Label, Paint, ShapeStyle, paint_label, rounded};
 use super::spectrum::paint_spectrum_body;
@@ -251,19 +251,6 @@ pub(in crate::ui) fn paint_node(
                 Paint { shapes, window },
                 cx,
             );
-        } else if let (Some(bounds), false) = (layout.rack, node.rack_stages.is_empty()) {
-            paint_rack_chain(
-                frame,
-                bounds,
-                &node.rack_stages,
-                tint,
-                layout.scale,
-                Paint {
-                    shapes: &mut *shapes,
-                    window: &mut *window,
-                },
-                cx,
-            );
         } else if layout.spectrum.is_some() {
             paint_spectrum_body(
                 frame,
@@ -284,7 +271,6 @@ pub(in crate::ui) fn paint_node(
             paint_recording_strip(
                 frame,
                 recording,
-                &node.detail,
                 strip,
                 layout.scale,
                 Paint {
@@ -376,7 +362,11 @@ pub(in crate::ui) fn paint_node(
                 anchor,
                 hint_right: true,
                 hint: Some(hint),
-                hint_text: format!("{}ch", port.map_or(node.channels, |port| port.channels)),
+                hint_text: if node.channel_splitter {
+                    t!("CH %{n}", n = index + 1).into_owned()
+                } else {
+                    format!("{}ch", port.map_or(node.channels, |port| port.channels))
+                },
                 occupied: port.is_some_and(|port| {
                     frame
                         .world

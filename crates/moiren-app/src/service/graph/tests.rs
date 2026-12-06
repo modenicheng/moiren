@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn builtin_settings_default_by_kind_and_invalid_edits_are_atomic() {
-    use moiren_engine::processor::{ChannelMapperSettings, EqSettings};
+    use moiren_engine::processor::{ChannelMapperSettings, EqBand, EqSettings};
 
     let mut service = ServiceGraph::default();
     for kind in [
@@ -14,7 +14,7 @@ fn builtin_settings_default_by_kind_and_invalid_edits_are_atomic() {
         NodeKind::Recorder,
         NodeKind::Meter,
         NodeKind::SpectrumAnalyzer,
-        NodeKind::Rack,
+        NodeKind::ChannelSplitter,
     ] {
         service
             .edit(GraphEdit::AddNode { kind, channels: 2 })
@@ -39,8 +39,10 @@ fn builtin_settings_default_by_kind_and_invalid_edits_are_atomic() {
     let before = service.snapshot();
     for invalid in [
         BuiltinState::Eq(EqSettings {
-            q: 0.0,
-            ..EqSettings::default()
+            bands: vec![EqBand {
+                q: 0.,
+                ..EqBand::default()
+            }],
         }),
         BuiltinState::ChannelMapper(ChannelMapperSettings::default()),
     ] {
@@ -2622,4 +2624,72 @@ fn plugin_bind_adaptation_refuses_to_strand_connected_routes() {
     assert!(snapshot.node(plugin).unwrap().plugin.is_none());
     assert!(snapshot.node_faulted(plugin), "the rejection is reported");
     assert_eq!(snapshot.graph.edges().len(), edges_before);
+}
+
+#[test]
+fn eq_point_edits_address_one_band_and_undo_as_one_gesture() {
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::{
+        host::ParameterTarget,
+        processor::{Eq, EqBand},
+    };
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Eq,
+            channels: 2,
+        })
+        .unwrap();
+    let node = service.snapshot().graph.nodes().last().unwrap().id();
+    assert!(
+        service
+            .edit(GraphEdit::EditEqBand {
+                node,
+                edit: EqBandEdit::Add(EqBand {
+                    id: 4,
+                    ..EqBand::default()
+                })
+            })
+            .unwrap()
+    );
+    let edit = GraphEdit::SetEqPoint {
+        node,
+        band: 4,
+        frequency_hz: 2_400.,
+        gain_db: Some(-3.),
+    };
+    assert_eq!(
+        edit_parameter_values(&edit),
+        vec![
+            (
+                ParameterTarget::Node {
+                    node,
+                    parameter: Eq::frequency(4)
+                },
+                ParamValue::Float(2_400.)
+            ),
+            (
+                ParameterTarget::Node {
+                    node,
+                    parameter: Eq::gain(4)
+                },
+                ParamValue::Float(-3.)
+            ),
+        ]
+    );
+    assert!(!service.edit(edit).unwrap());
+    let snapshot = service.snapshot();
+    let bands = &snapshot.node(node).unwrap().builtin.eq().unwrap().bands;
+    assert_eq!(bands[0], EqBand::default());
+    assert_eq!((bands[1].frequency_hz, bands[1].gain_db), (2_400., -3.));
+    assert!(service.undo());
+    let snapshot = service.snapshot();
+    let bands = &snapshot.node(node).unwrap().builtin.eq().unwrap().bands;
+    assert_eq!(
+        bands[1],
+        EqBand {
+            id: 4,
+            ..EqBand::default()
+        }
+    );
 }

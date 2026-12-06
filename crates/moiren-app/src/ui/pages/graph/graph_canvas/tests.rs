@@ -336,6 +336,8 @@ fn header_and_vertical_meter_leave_the_lower_port_band_clear() {
         if let Some(rail) = layout.reduction {
             assert!(layout.body.right() < rail.left());
             assert!(rail.right() < layout.meter.left());
+            assert!(rail.size.width < theme::card::METER_W);
+            assert_close(layout.meter.left() - rail.right(), 1.);
         }
     }
 }
@@ -369,11 +371,13 @@ fn second_output_is_visible_and_has_its_own_hit_target_at_fit_zoom() {
     use super::{CanvasPort, PortDirection, PortTarget};
     use moiren_core::graph::{LogicalGraph, NodeKind};
     let mut graph = LogicalGraph::new();
-    let id = graph.create_node(NodeKind::Rack, 2).unwrap();
-    let second = graph.add_output_port(id, 1).unwrap();
-    let mut rack = node("rack", "Rack", "").at(80., 150.).ports(true, true);
-    rack.node_id = Some(id);
-    rack.output_ports = graph
+    let id = graph.create_node(NodeKind::ChannelSplitter, 2).unwrap();
+    let second = graph.get_node(id).unwrap().outputs()[1].id();
+    let mut splitter = node("splitter", "Channel Splitter", "")
+        .at(80., 150.)
+        .ports(true, true);
+    splitter.node_id = Some(id);
+    splitter.output_ports = graph
         .get_node(id)
         .unwrap()
         .outputs()
@@ -383,8 +387,8 @@ fn second_output_is_visible_and_has_its_own_hit_target_at_fit_zoom() {
             channels: port.channels(),
         })
         .collect();
-    rack.output_count = rack.output_ports.len();
-    let world = Arc::new(CanvasWorld::new(vec![rack], vec![]));
+    splitter.output_count = splitter.output_ports.len();
+    let world = Arc::new(CanvasWorld::new(vec![splitter], vec![]));
     for zoom in [0.25, 0.73, 1.0] {
         let camera = Camera {
             zoom,
@@ -1048,11 +1052,10 @@ fn translated_layout_matches_the_projection_of_the_moved_node() {
 }
 
 #[test]
-fn recorder_strip_lays_out_status_line_name_and_transport_slots() {
+fn recorder_strip_lays_out_status_clocks_and_transport_slots() {
     let mut recorder = node("rec", "Recorder", "48kHz L/R").at(32., 80.);
     recorder.recording = Some(super::CardRecording {
         phase: Some(crate::service::RecordingPhase::Recording),
-        file_name: "moiren-rec-20261111-150405.wav".into(),
     });
     let layout = NodeLayout::new(&recorder);
     let strip = layout.recording.as_ref().expect("recorder card strip");
@@ -1078,7 +1081,7 @@ fn recorder_strip_lays_out_status_line_name_and_transport_slots() {
     assert_close(strip.status.font_size, theme::card::REC_STATUS_SIZE);
     assert_eq!(
         strip.duration.bounds.origin,
-        point(left + 112., body_top),
+        point(left + 106., body_top),
         "the clock closes the status line"
     );
     assert_close(strip.duration.font_size, theme::card::REC_CLOCK_SIZE);
@@ -1086,13 +1089,20 @@ fn recorder_strip_lays_out_status_line_name_and_transport_slots() {
         strip.duration.bounds.origin.x + strip.duration.bounds.size.width,
         left + inner,
     );
-    // The file name takes its own row below, full width.
+    let remaining_y = body_top + theme::card::REC_ROW_REMAINING;
     assert_eq!(
-        strip.file_name.bounds.origin,
-        point(left, body_top + theme::card::REC_ROW_FILE)
+        strip.remaining_label.bounds.origin,
+        point(left, remaining_y)
     );
-    assert_close(strip.file_name.font_size, theme::card::REC_FILE_SIZE);
-    assert_close(strip.file_name.bounds.size.width, inner);
+    assert_eq!(
+        strip.remaining.bounds.origin,
+        point(left + 106., remaining_y)
+    );
+    assert_eq!(
+        strip.remaining.bounds.right(),
+        strip.duration.bounds.right()
+    );
+    assert!(strip.remaining.bounds.bottom() <= strip.bar.top());
     // Three side-by-side transport slots, one stride apart, inset in their
     // bar container on the transport row.
     let stride = theme::card::REC_BTN + theme::card::REC_BTN_GAP;
@@ -1155,10 +1165,7 @@ fn transport_slots_hold_their_geometry_in_every_phase() {
 
     let strip_for = |phase| {
         let mut recorder = node("rec", "Recorder", "48kHz L/R").at(32., 80.);
-        recorder.recording = Some(super::CardRecording {
-            phase,
-            file_name: String::new(),
-        });
+        recorder.recording = Some(super::CardRecording { phase });
         let layout = NodeLayout::new(&recorder);
         layout.recording.expect("recorder card strip").clone()
     };
@@ -1179,10 +1186,7 @@ fn transport_slots_hold_their_geometry_in_every_phase() {
     }
 }
 
-/// Every transport slot paints as a real button in every phase: the record
-/// key stays a red solid for the session's whole life, an unavailable pause
-/// or stop dims to a raised face with a muted glyph, and no slot ever
-/// renders the hollow outline the old ghost design drew.
+/// All three slots keep a filled face and distinguish enabled actions.
 #[test]
 fn transport_slots_paint_as_real_buttons_in_every_phase() {
     use super::RecordAction;
@@ -1199,27 +1203,26 @@ fn transport_slots_paint_as_real_buttons_in_every_phase() {
         Some(RecordingPhase::Failed),
     ];
 
-    // The record key is the strip's one loud element: red wash under a red
-    // glyph, in every phase — the button never disappears while a session
-    // runs, and the card's state dot carries the blink instead.
     for phase in phases {
         let look = transport_look(RecordAction::Record, phase);
+        let enabled = RecordAction::Record.available(phase).is_some();
         assert_eq!(
             look.background,
-            theme::DANGER_WASH,
-            "record face for {phase:?}"
+            if enabled {
+                theme::DANGER_WASH
+            } else {
+                theme::controls::RAISED
+            }
         );
         assert_eq!(
             look.glyph_color,
-            theme::DANGER,
-            "record glyph for {phase:?}"
+            if enabled {
+                theme::DANGER
+            } else {
+                theme::TEXT_MUTED
+            }
         );
-        assert_eq!(look.glyph, "player-record", "record glyph for {phase:?}");
-        assert_ne!(
-            look.background,
-            theme::controls::TRANSPARENT,
-            "the record key must never paint hollow, for {phase:?}"
-        );
+        assert_eq!(look.glyph, "player-record");
     }
 
     // The pause slot: ⏸ while running, ▶ while held, and its own ⏸ glyph
@@ -1282,41 +1285,13 @@ fn transport_slots_paint_as_real_buttons_in_every_phase() {
     }
 }
 
-/// The file row shows the session's output name while one is set; an idle
-/// card that never recorded falls back to the node's static detail, and a
-/// running session before its name is published paints nothing.
 #[test]
-fn recorder_strip_file_row_names_the_file_or_falls_back_to_detail() {
-    use crate::service::RecordingPhase;
-    use crate::ui::pages::graph::graph_canvas_view::strip_file_label;
+fn recorder_clock_distinguishes_unknown_from_zero_and_keeps_long_elapsed_times() {
+    use crate::ui::presentation::recording_clock_text;
 
-    let detail = "48000 frame buffer";
-    let idle = super::CardRecording {
-        phase: None,
-        file_name: String::new(),
-    };
-    assert_eq!(
-        strip_file_label(&idle, detail),
-        Some((detail, theme::TEXT_FAINT)),
-        "idle metadata is recovered onto the file row"
-    );
-    let named = super::CardRecording {
-        phase: Some(RecordingPhase::Recording),
-        file_name: "moiren-rec.wav".into(),
-    };
-    assert_eq!(
-        strip_file_label(&named, detail),
-        Some(("moiren-rec.wav", theme::TEXT_MUTED))
-    );
-    let unnamed = super::CardRecording {
-        phase: Some(RecordingPhase::Recording),
-        file_name: String::new(),
-    };
-    assert_eq!(
-        strip_file_label(&unnamed, detail),
-        None,
-        "a live session paints no fallback metadata"
-    );
+    assert_eq!(recording_clock_text(None), "\u{2014}");
+    assert_eq!(recording_clock_text(Some(0)), "00:00:00");
+    assert_eq!(recording_clock_text(Some(360_061)), "100:01:01");
 }
 
 #[test]
@@ -1329,10 +1304,7 @@ fn transport_hits_follow_the_phase_availability() {
 
     fn frame_with(phase: Option<RecordingPhase>) -> SlotCenters {
         let mut recorder = node("rec", "Recorder", "48kHz L/R").at(32., 80.);
-        recorder.recording = Some(super::CardRecording {
-            phase,
-            file_name: "f.wav".into(),
-        });
+        recorder.recording = Some(super::CardRecording { phase });
         let frame = CanvasFrame::new(
             Arc::new(CanvasWorld::new(vec![recorder], Vec::new())),
             Camera::default(),

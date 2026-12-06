@@ -114,9 +114,7 @@ fn compile_transform(kind: NodeKind) -> CompiledGraph<f64> {
             )
             .map(|_| ())
             .unwrap(),
-        NodeKind::Rack => bindings
-            .bind_rack(transform, moiren_engine::rack::RackSettings::default())
-            .unwrap(),
+        NodeKind::ChannelSplitter => {}
         NodeKind::SpectrumAnalyzer => panic!("test requires a prepared signal binding"),
         _ => unreachable!("test only covers new transform nodes"),
     }
@@ -131,144 +129,13 @@ fn planned_transform_nodes_lower_into_a_runnable_execution_plan() {
         NodeKind::Limiter,
         NodeKind::Delay,
         NodeKind::ChannelMapper,
-        NodeKind::Rack,
+        NodeKind::ChannelSplitter,
         NodeKind::Recorder,
         NodeKind::Meter,
     ] {
         let mut compiled = compile_transform(kind);
         compiled.engine.render(4).unwrap();
     }
-}
-
-#[test]
-fn rack_lowering_runs_empty_and_active_chains_and_resolves_slot_parameters() {
-    use moiren_engine::rack::{RackProcessor, RackSettings, RackSlot};
-
-    let mut graph = LogicalGraph::new();
-    let source = graph.create_node(NodeKind::Source, 1).unwrap();
-    let rack = graph.create_node(NodeKind::Rack, 1).unwrap();
-    let sink = graph.create_node(NodeKind::Sink, 1).unwrap();
-    connect(&mut graph, source, rack, Default::default());
-    connect(&mut graph, rack, sink, Default::default());
-    let make_bindings = |settings| {
-        let (writer, reader) = audio_bridge::<f64>(1, 8, 4096).unwrap();
-        let mut bindings = NodeBindings::new();
-        constant(&mut bindings, source, 1);
-        bindings.bind_sink(sink, writer).unwrap();
-        bindings.bind_rack(rack, settings).unwrap();
-        (bindings, reader)
-    };
-
-    let (bindings, mut empty_reader) = make_bindings(RackSettings::default());
-    let mut empty = compile(&graph, bindings, config()).unwrap();
-    empty.engine.render(2).unwrap();
-    let mut samples = [0.0; 2];
-    empty_reader.read_interleaved(&mut samples).unwrap();
-    assert_samples_close(&samples, &[0.375, 0.375]);
-
-    let settings = RackSettings {
-        slots: vec![
-            RackSlot {
-                id: 90,
-                bypass: false,
-                processor: RackProcessor::Gain { initial: 2.0 },
-            },
-            RackSlot {
-                id: 12,
-                bypass: false,
-                processor: RackProcessor::Gain { initial: 0.5 },
-            },
-        ],
-
-        ..Default::default()
-    };
-    let (bindings, mut reader) = make_bindings(settings.clone());
-    let mut compiled = compile(&graph, bindings, config()).unwrap();
-    let first_id = compiled.bindings.rack_slot(rack, 90).unwrap();
-    let second_id = compiled.bindings.rack_slot(rack, 12).unwrap();
-    assert_ne!(first_id, second_id);
-    assert!(compiled.bindings.rack_slot(rack, 999).is_none());
-
-    let response = compiled.control.submit(
-        ParameterRequest {
-            request_id: 4,
-            plan_revision: 7,
-            timeline_epoch: 3,
-            target: ParameterKey {
-                processor: first_id,
-                parameter: Gain::LEVEL,
-            },
-            at: ApplyAt::NextBlock,
-            value: ParamValue::Float(0.25),
-            ramp_frames: 0,
-        },
-        0,
-    );
-    assert_eq!(response.code, ReplyCode::Accepted);
-    compiled.engine.render(2).unwrap();
-    reader.read_interleaved(&mut samples).unwrap();
-    assert_samples_close(&samples, &[0.046875, 0.046875]);
-
-    let (bindings, mut bypass_reader) = make_bindings(RackSettings {
-        slots: vec![
-            RackSlot {
-                bypass: true,
-                ..settings.slots[0].clone()
-            },
-            settings.slots[1].clone(),
-        ],
-
-        ..Default::default()
-    });
-    let mut bypassed = compile(&graph, bindings, config()).unwrap();
-    assert_eq!(bypassed.bindings.rack_slot(rack, 90), None);
-    let bypassed_slot = bypassed.bindings.rack_slot(rack, 12).unwrap();
-    let response = bypassed.control.submit(
-        ParameterRequest {
-            request_id: 5,
-            plan_revision: 7,
-            timeline_epoch: 3,
-            target: ParameterKey {
-                processor: bypassed_slot,
-                parameter: Gain::LEVEL,
-            },
-            at: ApplyAt::NextBlock,
-            value: ParamValue::Float(0.25),
-            ramp_frames: 0,
-        },
-        0,
-    );
-    assert_eq!(response.code, ReplyCode::Accepted);
-    bypassed.engine.render(2).unwrap();
-    bypass_reader.read_interleaved(&mut samples).unwrap();
-    assert_samples_close(&samples, &[0.09375, 0.09375]);
-
-    let (bindings, mut reordered_reader) = make_bindings(RackSettings {
-        slots: settings.slots.iter().rev().cloned().collect(),
-
-        ..Default::default()
-    });
-    let mut reordered = compile(&graph, bindings, config()).unwrap();
-    let reordered_slot = reordered.bindings.rack_slot(rack, 90).unwrap();
-    let response = reordered.control.submit(
-        ParameterRequest {
-            request_id: 6,
-            plan_revision: 7,
-            timeline_epoch: 3,
-            target: ParameterKey {
-                processor: reordered_slot,
-                parameter: Gain::LEVEL,
-            },
-            at: ApplyAt::NextBlock,
-            value: ParamValue::Float(0.25),
-            ramp_frames: 0,
-        },
-        0,
-    );
-    assert_eq!(response.code, ReplyCode::Accepted);
-    reordered.engine.render(2).unwrap();
-    reordered_reader.read_interleaved(&mut samples).unwrap();
-    assert_samples_close(&samples, &[0.046875, 0.046875]);
 }
 
 #[test]
@@ -333,4 +200,61 @@ fn spectrum_node_lowers_with_an_explicit_publisher_binding() {
     let mut compiled = compile_with_signals(&graph, bindings, config(), &host_control).unwrap();
     compiled.engine.attach_signal_host(host).unwrap();
     compiled.engine.render(8).unwrap();
+}
+
+#[test]
+fn eq_plan_reuse_checks_band_layout_and_renders_without_heap_activity() {
+    let mut graph = LogicalGraph::new();
+    let node = graph.create_node(NodeKind::Eq, 1).unwrap();
+    let settings = EqSettings {
+        bands: vec![
+            EqBand::default(),
+            EqBand {
+                id: 5,
+                shape: EqShape::LowCut,
+                slope: EqSlope::Db24,
+                ..EqBand::default()
+            },
+        ],
+    };
+    let compile_eq = |settings: EqSettings, revision| {
+        let mut bindings = NodeBindings::<f64>::new();
+        bindings.bind_eq(node, settings).unwrap();
+        compile(
+            &graph,
+            bindings,
+            CompileConfig {
+                plan_revision: revision,
+                ..config()
+            },
+        )
+        .unwrap()
+    };
+    let mut active = compile_eq(settings.clone(), 7);
+    let (_, heap) = allocation::track_heap(|| active.engine.render(4).unwrap());
+    assert_eq!(heap, (0, 0, 0));
+    let basis = active.engine.plan_snapshot();
+    let old = active.bindings.node(node).unwrap();
+    let prepare_reuse = |settings| {
+        let candidate = compile_eq(settings, 8);
+        let new = candidate.bindings.node(node).unwrap();
+        PreparedPlan::new(candidate.engine)
+            .unwrap()
+            .with_reuse(&basis, &[ProcessorReuse { old, new }])
+    };
+    assert!(prepare_reuse(settings.clone()).is_ok());
+    for change in [
+        |settings: &mut EqSettings| settings.bands[1].shape = EqShape::HighCut,
+        |settings: &mut EqSettings| settings.bands[1].slope = EqSlope::Db48,
+        |settings: &mut EqSettings| settings.bands[1].id = 4,
+        |settings: &mut EqSettings| settings.bands[1].enabled = false,
+        |settings: &mut EqSettings| settings.bands.swap(0, 1),
+    ] {
+        let mut changed = settings.clone();
+        change(&mut changed);
+        assert!(matches!(
+            prepare_reuse(changed),
+            Err(PlanSwapError::IncompatibleProcessor)
+        ));
+    }
 }

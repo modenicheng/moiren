@@ -33,7 +33,7 @@ pub enum NodeConfig {
     Recorder(crate::recorder::RecorderSettings),
     Meter(crate::meter::MeterSettings),
     SpectrumAnalyzer(crate::spectrum::SpectrumSettings),
-    Rack(crate::rack::RackSettings),
+    ChannelSplitter,
     Plugin(crate::processor::PluginSettings),
     Bus,
 }
@@ -64,11 +64,6 @@ pub enum ParameterTarget {
         parameter: ParameterId,
     },
     /// Logical slot identity; runtime ProcessorIds are resolved per active plan.
-    RackSlot {
-        node: NodeId,
-        slot: u32,
-        parameter: ParameterId,
-    },
     Edge {
         edge: EdgeId,
         parameter: SendParameter,
@@ -170,7 +165,7 @@ fn node_specs(config: &NodeConfig) -> Vec<ParamSpec> {
             crate::processor::Pan::parameters(ID, *initial, false, false).to_vec()
         }
         NodeConfig::Compressor(settings) => Compressor::parameters(ID, *settings).to_vec(),
-        NodeConfig::Eq(settings) => EqProcessor::parameters(ID, *settings).to_vec(),
+        NodeConfig::Eq(settings) => EqProcessor::parameters(ID, settings),
         NodeConfig::Gate(settings) => Gate::parameters(ID, *settings).to_vec(),
         NodeConfig::Limiter(settings) => Limiter::parameters(ID, *settings).to_vec(),
         NodeConfig::Delay(settings) => Delay::parameters(ID, *settings).to_vec(),
@@ -228,7 +223,7 @@ impl EngineProject {
                 NodeConfig::Recorder(_) => NodeKind::Recorder,
                 NodeConfig::Meter(_) => NodeKind::Meter,
                 NodeConfig::SpectrumAnalyzer(_) => NodeKind::SpectrumAnalyzer,
-                NodeConfig::Rack(_) => NodeKind::Rack,
+                NodeConfig::ChannelSplitter => NodeKind::ChannelSplitter,
                 NodeConfig::Plugin(_) => NodeKind::Plugin,
                 NodeConfig::Bus => NodeKind::Bus,
             };
@@ -253,12 +248,15 @@ impl EngineProject {
                 NodeConfig::Gain { .. }
                 | NodeConfig::Pan { .. }
                 | NodeConfig::Compressor(_)
-                | NodeConfig::Eq(_)
                 | NodeConfig::Gate(_)
                 | NodeConfig::Limiter(_) => specs_accept_initials(&node_specs(config)),
+                NodeConfig::Eq(settings) => {
+                    settings.validate().is_ok() && node.channels() <= MAX_CHANNELS
+                }
                 NodeConfig::Delay(settings) => {
                     settings.storage_valid() && specs_accept_initials(&node_specs(config))
                 }
+                NodeConfig::ChannelSplitter => node.channels() <= MAX_CHANNELS,
                 NodeConfig::ChannelMapper(settings) => {
                     settings.valid_layout(node.inputs()[0].channels(), node.outputs()[0].channels())
                 }
@@ -269,18 +267,6 @@ impl EngineProject {
                 NodeConfig::SpectrumAnalyzer(settings) => {
                     settings.valid() && node.channels() <= MAX_CHANNELS
                 }
-                NodeConfig::Rack(settings) => settings.valid_layout(
-                    &node
-                        .inputs()
-                        .iter()
-                        .map(|port| port.channels())
-                        .collect::<Vec<_>>(),
-                    &node
-                        .outputs()
-                        .iter()
-                        .map(|port| port.channels())
-                        .collect::<Vec<_>>(),
-                ),
                 // The plugin table is finite and self-consistent, and the
                 // main-bus width matches the node's single port width.
                 NodeConfig::Plugin(settings) => settings.valid_for_channels(node.channels()),
@@ -324,14 +310,11 @@ impl EngineProject {
             }
         }
         // Keep newly introduced invalid targets for validation, but remove old
-        // intent when its node, edge or active rack slot disappears. Moving the
+        // intent when its node, edge or parameter disappears. Moving the
         // vector lets target checks borrow the complete control-side candidate.
         let mut parameters = std::mem::take(&mut candidate.parameters);
         parameters.retain(|parameter| match parameter.target {
-            ParameterTarget::Node { node, .. } => {
-                candidate.graph.get_node(node).is_ok() || self.graph.get_node(node).is_err()
-            }
-            ParameterTarget::RackSlot { .. } => {
+            ParameterTarget::Node { .. } => {
                 candidate.target_exists(parameter.target) || !self.target_exists(parameter.target)
             }
             ParameterTarget::Edge { edge, .. } => {
@@ -349,8 +332,13 @@ impl EngineProject {
 
     pub fn target_exists(&self, target: ParameterTarget) -> bool {
         match target {
-            ParameterTarget::Node { node, .. } => self.graph.get_node(node).is_ok(),
-            ParameterTarget::RackSlot { node, slot, .. } => self.rack_slot(node, slot).is_some(),
+            ParameterTarget::Node { node, parameter } => {
+                self.graph.get_node(node).is_ok()
+                    && match self.nodes.get(&node) {
+                        Some(NodeConfig::Eq(settings)) => settings.contains_parameter(parameter),
+                        _ => true,
+                    }
+            }
             ParameterTarget::Edge { edge, .. } => self.graph.get_edge(edge).is_ok(),
             ParameterTarget::Strip { node, .. } => self.strips.contains_key(&node),
         }
@@ -366,33 +354,6 @@ impl EngineProject {
             graph_node.outputs()
         };
         ports.iter().map(|port| port.channels()).min()
-    }
-
-    fn rack_slot(&self, node: NodeId, slot: u32) -> Option<(usize, &crate::rack::RackSlot)> {
-        let graph_node = self.graph.get_node(node).ok()?;
-        if graph_node.kind() != NodeKind::Rack {
-            return None;
-        }
-        let NodeConfig::Rack(settings) = self.nodes.get(&node)? else {
-            return None;
-        };
-        let slot = settings
-            .slots
-            .iter()
-            .find(|candidate| candidate.id == slot && !candidate.bypass)?;
-        let layout = settings.resolve_layout(
-            &graph_node
-                .inputs()
-                .iter()
-                .map(|port| port.channels())
-                .collect::<Vec<_>>(),
-            &graph_node
-                .outputs()
-                .iter()
-                .map(|port| port.channels())
-                .collect::<Vec<_>>(),
-        )?;
-        Some((layout.slots.get(&slot.id)?.input_channels, slot))
     }
 
     pub fn validate_parameter(
@@ -414,15 +375,6 @@ impl EngineProject {
                 ) => accepts_parameter(&node_specs(config), parameter, value),
                 _ => false,
             },
-            ParameterTarget::RackSlot {
-                node,
-                slot,
-                parameter,
-            } => self.rack_slot(node, slot).is_some_and(|(channels, slot)| {
-                slot.processor
-                    .checked_parameters(channels, ProcessorId(0))
-                    .is_ok_and(|specs| accepts_parameter(&specs, parameter, value))
-            }),
             ParameterTarget::Strip { node, parameter } => {
                 // Logical slot identity maps onto the strip kernel's own ids;
                 // width only shapes the Mode domain. PRE strips omit the gain
@@ -494,32 +446,12 @@ impl EngineProject {
         }
     }
 
-    /// Effective desired values: node/slot/edge configuration defaults overridden
+    /// Effective desired values: node and edge configuration defaults overridden
     /// by explicitly recorded parameter intent. This allocating control-side
     /// query does not report instantaneous runtime values or apply parameters.
     pub fn parameter_values(&self) -> Vec<DesiredParameter> {
         let mut values = Vec::new();
         for (&node, config) in &self.nodes {
-            if let NodeConfig::Rack(settings) = config {
-                for slot in settings.slots.iter().filter(|slot| !slot.bypass) {
-                    let Some((channels, slot)) = self.rack_slot(node, slot.id) else {
-                        continue;
-                    };
-                    // Control-side only: use the same checked schema as lowering,
-                    // without allocating a kernel or leaking plan-local identities.
-                    if let Ok(specs) = slot.processor.checked_parameters(channels, ProcessorId(0)) {
-                        values.extend(specs.into_iter().map(|spec| DesiredParameter {
-                            target: ParameterTarget::RackSlot {
-                                node,
-                                slot: slot.id,
-                                parameter: spec.key.parameter,
-                            },
-                            value: spec.initial,
-                        }));
-                    }
-                }
-                continue;
-            }
             let specs = match config {
                 NodeConfig::Gain { .. }
                 | NodeConfig::Pan { .. }

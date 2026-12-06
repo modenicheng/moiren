@@ -288,7 +288,7 @@ fn finish(pending: &Pending, outcome: ParameterOutcome) {
     }
 }
 /// Resolve a logical target to its physical parameter keys: exactly one for
-/// node, rack-slot and edge targets, and one per compiled strip instance
+/// node and edge targets, and one per compiled strip instance
 /// (PRE and POST) for strip targets.
 pub(crate) fn resolve_all(
     bindings: &CompiledBindings,
@@ -297,18 +297,6 @@ pub(crate) fn resolve_all(
     match target {
         ParameterTarget::Node { node, parameter } => bindings
             .node(node)
-            .map(|processor| ParameterKey {
-                processor,
-                parameter,
-            })
-            .into_iter()
-            .collect(),
-        ParameterTarget::RackSlot {
-            node,
-            slot,
-            parameter,
-        } => bindings
-            .rack_slot(node, slot)
             .map(|processor| ParameterKey {
                 processor,
                 parameter,

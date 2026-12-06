@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use moiren_core::graph::NodeId;
-use moiren_engine::spectrum::SpectrumWindow;
+use moiren_engine::spectrum::{SpectrumSettings, SpectrumWindow};
 use moiren_signal::{PublisherStatus, Subscriber, SubscriptionOptions, Topic, TopicLifecycle};
 
 use super::table::{SubscriptionTable, TopicSubscription};
@@ -162,13 +162,6 @@ pub fn project_spectrum(
     let bins_per_channel = header.fft_size / 2 + 1;
     let bin_hz = header.sample_rate / header.fft_size as f64;
     let half_bin = bin_hz / 2.;
-    let channel = |index: usize| -> Box<[f32]> {
-        bins[index * bins_per_channel..][..bins_per_channel]
-            .iter()
-            .copied()
-            .collect()
-    };
-    let channels: Vec<Box<[f32]>> = (0..header.channels).map(channel).collect();
     // One band's power for one channel; bins are amplitudes squared, the
     // DC bin never joins.
     let band_power = |amplitudes: &[f32], low: f64, high: f64| -> f64 {
@@ -196,8 +189,8 @@ pub fn project_spectrum(
         // less than ENBW bins, centered on its own center.
         let width = (high - low).max(params.enbw_bins * bin_hz);
         let (low, high) = (center - width / 2., center + width / 2.);
-        let level = channels
-            .iter()
+        let level = bins
+            .chunks_exact(bins_per_channel)
             .map(|amplitudes| level_of(band_power(amplitudes, low, high)))
             .fold(f32::MIN, f32::max);
         *point = level.clamp(params.floor_db, params.ceiling_db);
@@ -399,6 +392,7 @@ impl SpectrumSubscription {
             self.points = None;
             self.last_delivery = None;
             self.sequence_fence = self.topic.stats().attempts;
+            self.last_window = None;
             self.status = MeterStatus::NoPublisher;
             return raw_changed;
         }
@@ -437,15 +431,19 @@ impl SpectrumSubscription {
             ) {
                 continue;
             }
+            let epoch_changed = self
+                .last_window
+                .is_some_and(|(epoch, _)| epoch != header.timeline_epoch);
             self.sequence_fence = meta.sequence;
             self.last_window = Some((header.timeline_epoch, header.frame_end));
             self.last_delivery = Some(now);
             self.status = MeterStatus::Live;
             published = true;
-            if self
-                .grid
-                .as_ref()
-                .is_none_or(|(rate, _)| *rate != header.sample_rate)
+            if epoch_changed
+                || self
+                    .grid
+                    .as_ref()
+                    .is_none_or(|(rate, _)| *rate != header.sample_rate)
             {
                 self.grid = Some((
                     header.sample_rate,
@@ -453,6 +451,7 @@ impl SpectrumSubscription {
                 ));
                 self.targets = None;
                 self.points = None;
+                self.decayed_at = None;
             }
             let grid = &self.grid.as_ref().expect("grid built above").1;
             let len = grid.centers.len();
@@ -510,8 +509,12 @@ impl SpectrumSubscription {
             .min(0.25);
         self.decayed_at = Some(now);
         let release = RELEASE_DB_PER_SEC * elapsed;
-        for point in points.iter_mut() {
-            *point = (*point - release).max(REST_DB);
+        let targets = self
+            .targets
+            .as_deref()
+            .expect("a displayed curve has targets");
+        for (point, target) in points.iter_mut().zip(targets) {
+            *point = (*point - release).max(*target);
         }
     }
 }
@@ -525,16 +528,17 @@ fn valid_spectrum_window(
 ) -> bool {
     sequence > sequence_fence
         && header.timeline_epoch != 0
-        && header.frame_end > header.frame_start
+        && header.frame_end.checked_sub(header.frame_start) == Some(header.fft_size as u64)
         && header.sample_rate.is_finite()
         && header.sample_rate > 0.0
-        && header.fft_size.is_power_of_two()
-        && (16..=8192).contains(&header.fft_size)
+        && SpectrumSettings::valid_fft_size(header.fft_size)
         && header.channels > 0
-        && bins.len() == header.channels * (header.fft_size / 2 + 1)
+        && header.channels.checked_mul(header.fft_size / 2 + 1) == Some(bins.len())
         && bins.iter().all(|bin| bin.is_finite() && *bin >= 0.0)
-        && last_window
-            .is_none_or(|(epoch, end)| epoch != header.timeline_epoch || header.frame_start >= end)
+        // Overlapping windows are intentional; only the end must advance.
+        && last_window.is_none_or(|(epoch, end)| {
+            epoch < header.timeline_epoch || (epoch == header.timeline_epoch && end < header.frame_end)
+        })
 }
 
 #[cfg(test)]
@@ -557,6 +561,28 @@ mod tests {
     /// Channel-major bins, all zero.
     fn silence(fft_size: usize, channels: usize) -> Vec<f32> {
         vec![0.; channels * (fft_size / 2 + 1)]
+    }
+
+    #[test]
+    fn accepts_overlapping_maximum_size_windows_but_rejects_replays() {
+        let size = 65_536;
+        let first = header(size, 48_000., 2);
+        let next = SpectrumWindow {
+            frame_start: 1024,
+            frame_end: first.frame_end + 1024,
+            ..first
+        };
+        let bins = silence(size, 2);
+        let last = Some((first.timeline_epoch, first.frame_end));
+        assert!(valid_spectrum_window(2, 1, next, &bins, last));
+        assert!(!valid_spectrum_window(1, 1, next, &bins, last));
+        assert!(!valid_spectrum_window(2, 1, first, &bins, last));
+        assert!(!valid_spectrum_window(2, 1, next, &bins[1..], last));
+        let short = SpectrumWindow {
+            frame_start: next.frame_start + 1,
+            ..next
+        };
+        assert!(!valid_spectrum_window(2, 1, short, &bins, last));
     }
 
     #[test]
@@ -768,7 +794,7 @@ mod tests {
         let mut subscription = SpectrumSubscription::unsubscribed(topic.clone());
         subscription.subscriber = Some(subscriber);
 
-        let mut frame_end = 0;
+        let mut frame_start = 0;
         let mut publish = |bus: &mut Bus, tone: bool| {
             host.begin_block();
             {
@@ -776,13 +802,13 @@ mod tests {
                 let mut write = scope.try_write(&publisher.handle(), 2 * 513).unwrap();
                 *write.header_mut() = SpectrumWindow {
                     timeline_epoch: 1,
-                    frame_start: frame_end,
-                    frame_end: frame_end + 512,
+                    frame_start,
+                    frame_end: frame_start + 1024,
                     sample_rate: 48_000.,
                     fft_size: 1024,
                     channels: 2,
                 };
-                frame_end += 512;
+                frame_start += 512;
                 let bins = write.elements_mut();
                 bins.fill(0.);
                 if tone {
@@ -813,19 +839,18 @@ mod tests {
         assert_eq!(subscription.status, MeterStatus::Live);
         // Republishing the same tone must not: the curve already says this,
         // even while the decay keeps the pump busy between windows.
-        for _ in 0..24 {
+        for index in 1..=24 {
             publish(&mut bus, true);
             now += Duration::from_millis(20);
             assert!(!subscription.poll(now), "an unchanged curve must not wake");
+            assert_eq!(subscription.last_window, Some((1, 1024 + index * 512)));
         }
         assert!(!subscription.at_rest(), "a live tone is not at rest");
         // The display sits at the tone's band level — the band is narrower
         // than the transform's resolution, so it integrates the resolution
-        // bandwidth centered on 1 kHz, holding most of the tone's skirt
-        // and reading just under its own level — less the one decay step
-        // a poll takes after pinning (0.6 dB over 20 ms).
+        // bandwidth centered on 1 kHz, holding most of the tone's skirt.
         let shown = subscription.points.as_deref().unwrap()[68];
-        assert!((-8.6..=-7.7).contains(&shown), "{shown}");
+        assert_eq!(shown, subscription.targets.as_deref().unwrap()[68]);
         // Silence lifts the tone: that one change wakes, then the curve
         // falls at the release rate under a stream that keeps publishing
         // silence, and parks at the floor without waking again.

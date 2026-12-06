@@ -1,15 +1,20 @@
 //! Runtime recording domain. Sessions live in the managed driver against
 //! engine leases; this context-side state is what snapshots project. It is
 //! deliberately kept out of `ServiceGraph` so recording never enters the edit
-//! journal, and every continuously advancing value is quantized (whole
-//! seconds) so publishing stays at 1 Hz while a recording runs.
+//! journal. The clocks are quantized to whole seconds to limit UI updates.
 use moiren_core::graph::NodeId;
 use moiren_engine::recorder::{RecordingState, RecordingStatus};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-/// Encoded-output preference. WAV and FLAC are lossless; MP3 is CBR 256
-/// kbps, mono or stereo only. The format is resolved when a recording starts,
+mod space;
+pub(super) use space::{DiskProbe, DiskWorker, RecordingRate};
+
+/// Encoded-output preference. WAV and FLAC are lossless; MP3 is mono or
+/// stereo only. The format is resolved when a recording starts,
 /// so changing it never disturbs a running session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RecordingFormat {
@@ -31,7 +36,7 @@ impl RecordingFormat {
 }
 
 /// Discrete lifecycle of one node's recording. Terminal phases keep their
-/// entry until the next start replaces it, so the file name stays visible.
+/// entry until the next start replaces it, preserving the result and elapsed audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingPhase {
     Recording,
@@ -62,18 +67,24 @@ pub struct RecordingSnapshot {
     /// Whole seconds of recorded audio; pause gaps are excluded because the
     /// engine skips paused frames entirely.
     pub recorded_secs: u64,
+    /// Remaining whole seconds based on the last usable destination-space sample.
+    pub remaining_secs: Option<u64>,
     pub dropped_frames: u64,
     pub error: Option<String>,
 }
 
-/// Discrete per-node projection for the graph canvas: phase and file name
-/// only, never the ticking duration (graph-page cache keys must stay free of
-/// per-second values).
+impl RecordingSnapshot {
+    pub fn elapsed_secs(&self) -> Option<u64> {
+        (self.sample_rate != 0).then_some(self.recorded_secs)
+    }
+}
+
+/// Discrete per-node projection for the graph canvas. Clock values travel
+/// separately so they do not invalidate the cached card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingCard {
     pub node: NodeId,
     pub phase: RecordingPhase,
-    pub file_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +94,7 @@ struct RecordingEntry {
     path: PathBuf,
     sample_rate: u32,
     recorded_secs: u64,
+    remaining_secs: Option<u64>,
     dropped_frames: u64,
     error: Option<String>,
 }
@@ -95,6 +107,7 @@ impl RecordingEntry {
             path: PathBuf::new(),
             sample_rate: 0,
             recorded_secs: 0,
+            remaining_secs: None,
             dropped_frames: 0,
             error: Some(error),
         }
@@ -108,6 +121,7 @@ impl RecordingEntry {
             path: self.path.clone(),
             sample_rate: self.sample_rate,
             recorded_secs: self.recorded_secs,
+            remaining_secs: self.remaining_secs,
             dropped_frames: self.dropped_frames,
             error: self.error.clone(),
         }
@@ -117,14 +131,40 @@ impl RecordingEntry {
         RecordingCard {
             node,
             phase: self.phase,
-            file_name: self.file_name.clone(),
         }
+    }
+}
+
+/// Available disk space for a configured destination, independent of recordings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordingPreview {
+    directory: PathBuf,
+    free_bytes: u64,
+}
+
+impl RecordingPreview {
+    pub(crate) fn estimate(
+        &self,
+        directory: &Path,
+        format: RecordingFormat,
+        mp3: moiren_engine::recorder::Mp3Encoding,
+        sample_rate: u32,
+        channels: usize,
+    ) -> Option<u64> {
+        if self.directory != directory {
+            return None;
+        }
+        let rate = RecordingRate::new(format, mp3, sample_rate, channels)?;
+        Some(rate.remaining_secs(self.free_bytes, 0, 0))
     }
 }
 
 #[derive(Default)]
 pub struct RecordingService {
     entries: BTreeMap<NodeId, RecordingEntry>,
+    pub(super) disk_worker: DiskWorker,
+    preview_probe: Option<DiskProbe>,
+    pub(super) preview: Option<RecordingPreview>,
     state_epoch: u64,
 }
 
@@ -137,6 +177,36 @@ impl RecordingService {
 
     fn bump(&mut self) {
         self.state_epoch = self.state_epoch.wrapping_add(1);
+    }
+
+    pub(super) fn set_preview_directory(&mut self, directory: PathBuf) {
+        if let Some(probe) = &mut self.preview_probe {
+            if probe.directory() == directory {
+                return;
+            }
+            probe.set_directory(directory);
+        } else {
+            self.preview_probe = Some(DiskProbe::new(directory));
+        }
+        if self.preview.take().is_some() {
+            self.bump();
+        }
+    }
+
+    pub(super) fn poll_preview(&mut self) {
+        let Some(probe) = &mut self.preview_probe else {
+            return;
+        };
+        let bytes = probe
+            .poll(&self.disk_worker, 0)
+            .map(|sample| sample.free_bytes);
+        if self.preview.as_ref().map(|preview| preview.free_bytes) != bytes {
+            self.preview = bytes.map(|free_bytes| RecordingPreview {
+                directory: probe.directory().to_owned(),
+                free_bytes,
+            });
+            self.bump();
+        }
     }
 
     pub fn phase(&self, node: NodeId) -> Option<RecordingPhase> {
@@ -153,6 +223,7 @@ impl RecordingService {
                 path,
                 sample_rate,
                 recorded_secs: 0,
+                remaining_secs: None,
                 dropped_frames: 0,
                 error: None,
             },
@@ -184,8 +255,9 @@ impl RecordingService {
 
     pub fn set_stopping(&mut self, node: NodeId) {
         self.update(node, |entry| {
-            if !entry.phase.is_terminal() {
+            if !entry.phase.is_terminal() && entry.phase != RecordingPhase::Stopping {
                 entry.phase = RecordingPhase::Stopping;
+                entry.remaining_secs = None;
                 return true;
             }
             false
@@ -234,12 +306,16 @@ impl RecordingService {
                 RecordingState::Finished => RecordingPhase::Finished,
                 RecordingState::Failed => RecordingPhase::Failed,
             };
-            // A rebinding entry keeps its waiting phase across the paused
-            // observations; a terminal worker state still ends it.
-            let phase = if entry.phase == RecordingPhase::Rebinding && !phase.is_terminal() {
-                RecordingPhase::Rebinding
-            } else {
-                phase
+            // A worker snapshot may be older than the service's stop request
+            // or reflect a temporarily parked reader during rebind.
+            let phase = match (entry.phase, phase) {
+                (RecordingPhase::Stopping, RecordingPhase::Recording | RecordingPhase::Paused) => {
+                    RecordingPhase::Stopping
+                }
+                (RecordingPhase::Rebinding, RecordingPhase::Recording | RecordingPhase::Paused) => {
+                    RecordingPhase::Rebinding
+                }
+                (_, phase) => phase,
             };
             let recorded_secs = if entry.sample_rate > 0 {
                 status.written_frames / u64::from(entry.sample_rate)
@@ -252,6 +328,9 @@ impl RecordingService {
                 || entry.dropped_frames != status.stats.dropped_frames
                 || entry.error != error;
             entry.phase = phase;
+            if phase.is_terminal() || phase == RecordingPhase::Stopping {
+                entry.remaining_secs = None;
+            }
             entry.recorded_secs = recorded_secs;
             entry.dropped_frames = status.stats.dropped_frames;
             entry.error = error;
@@ -259,14 +338,12 @@ impl RecordingService {
         });
     }
 
-    /// Engine ownership went away (stop/retire): the workers finalize on
-    /// their own, so every live entry settles without further observations.
-    pub fn settle_all(&mut self) {
-        self.update_all(|entry| {
-            if entry.phase.is_terminal() {
+    pub fn set_remaining_secs(&mut self, node: NodeId, remaining_secs: Option<u64>) {
+        self.update(node, |entry| {
+            if entry.remaining_secs == remaining_secs {
                 return false;
             }
-            entry.phase = RecordingPhase::Finished;
+            entry.remaining_secs = remaining_secs;
             true
         });
     }
@@ -289,16 +366,6 @@ impl RecordingService {
         if let Some(entry) = self.entries.get_mut(&node)
             && change(entry)
         {
-            self.bump();
-        }
-    }
-
-    fn update_all(&mut self, change: impl Fn(&mut RecordingEntry) -> bool) {
-        let mut changed = false;
-        for entry in self.entries.values_mut() {
-            changed |= change(entry);
-        }
-        if changed {
             self.bump();
         }
     }
@@ -573,29 +640,45 @@ mod tests {
         assert_eq!(service.cards().len(), 1);
         assert_eq!(service.snapshots()[0].phase, RecordingPhase::Failed);
         assert_eq!(service.snapshots()[0].error.as_deref(), Some("no engine"));
-        service.settle_all();
-        assert_eq!(service.cards()[0].phase, RecordingPhase::Failed);
+        assert_eq!(service.snapshots()[0].elapsed_secs(), None);
+        assert_eq!(service.snapshots()[0].remaining_secs, None);
     }
 
     #[test]
-    fn settle_all_finalizes_live_entries_only() {
-        let ids = node_ids(2);
+    fn stopping_latches_until_worker_confirms_finalization() {
+        let node = node_ids(1)[0];
         let mut service = RecordingService::default();
-        service.begin(ids[0], "a.wav".into(), PathBuf::from("out/a.wav"), 48_000);
-        service.begin(ids[1], "b.wav".into(), PathBuf::from("out/b.wav"), 48_000);
-        service.set_stopping(ids[1]);
-        service.settle_all();
-        let phases: Vec<_> = service
-            .snapshots()
-            .iter()
-            .map(|snapshot| (snapshot.node, snapshot.phase))
-            .collect();
+        service.begin(node, "a.wav".into(), PathBuf::from("out/a.wav"), 48_000);
+        let cards = service.cards();
+        service.set_remaining_secs(node, Some(42));
         assert_eq!(
-            phases,
-            vec![
-                (ids[0], RecordingPhase::Finished),
-                (ids[1], RecordingPhase::Finished),
-            ]
+            service.cards(),
+            cards,
+            "remaining clock stays out of cached card"
         );
+        assert_eq!(service.snapshots()[0].remaining_secs, Some(42));
+        service.set_stopping(node);
+        let mut status = RecordingStatus {
+            state: RecordingState::Recording,
+            paused: false,
+            written_frames: 48_000 * 5,
+            stats: moiren_engine::recorder::RecorderStats {
+                accepted_frames: 0,
+                read_frames: 0,
+                dropped_frames: 0,
+                state: moiren_engine::recorder::RecorderState::Recording,
+            },
+            error: None,
+        };
+        service.observe(node, &status);
+        assert_eq!(service.phase(node), Some(RecordingPhase::Stopping));
+        assert_eq!(service.snapshots()[0].remaining_secs, None);
+        status.state = RecordingState::Finished;
+        status.written_frames += 48_000;
+        service.observe(node, &status);
+        let snapshot = &service.snapshots()[0];
+        assert_eq!(snapshot.phase, RecordingPhase::Finished);
+        assert_eq!(snapshot.elapsed_secs(), Some(6));
+        assert_eq!(snapshot.remaining_secs, None);
     }
 }

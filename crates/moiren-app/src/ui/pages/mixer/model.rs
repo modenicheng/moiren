@@ -220,7 +220,13 @@ impl StudioShell {
         // the send inputs; balance only exists for stereo nodes and the Gain
         // /Pan node fields only for their kind, mirroring the surfaces that
         // render them.
-        let channels_of = |id: NodeId| graph.graph.get_node(id).ok().map(|node| node.channels());
+        let channels_of = |id: NodeId| {
+            graph
+                .graph
+                .get_node(id)
+                .ok()
+                .map(|node| node.strip_channels())
+        };
         let kind_of = |id: NodeId| graph.kind_of(id);
         self.mixer
             .presentation

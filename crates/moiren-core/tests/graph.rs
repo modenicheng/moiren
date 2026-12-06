@@ -44,65 +44,39 @@ fn channel_mapper_has_explicit_input_and_output_widths() {
 }
 
 #[test]
-fn rack_ports_allow_independent_widths_and_require_disconnect_before_removal() {
+fn splitter_has_one_input_and_independently_routable_mono_outputs() {
     let mut graph = LogicalGraph::new();
-    let rack = graph.create_node(NodeKind::Rack, 2).unwrap();
-    let node = graph.get_node(rack).unwrap();
-    let main_input = node.inputs()[0].id();
-    let main_output = node.outputs()[0].id();
-    let sidechain = graph.add_input_port(rack, 1).unwrap();
-    let auxiliary = graph.add_output_port(rack, 4).unwrap();
-    assert_eq!(graph.get_port(main_input).unwrap().channels(), 2);
-    assert_eq!(graph.get_port(sidechain).unwrap().channels(), 1);
-    assert_eq!(graph.get_port(main_output).unwrap().channels(), 2);
-    assert_eq!(graph.get_port(auxiliary).unwrap().channels(), 4);
-    assert_eq!(
-        graph.remove_input_port(rack, sidechain).unwrap().id(),
-        sidechain
-    );
-    assert_eq!(
-        graph.remove_output_port(rack, auxiliary).unwrap().id(),
-        auxiliary
-    );
-    assert_eq!(graph.get_node(rack).unwrap().inputs()[0].id(), main_input);
-    assert_eq!(graph.get_node(rack).unwrap().outputs()[0].id(), main_output);
-    graph.validate().unwrap();
-}
-
-#[test]
-fn rack_ports_reject_zero_width_and_connected_removal() {
-    let mut graph = LogicalGraph::new();
-    let source = graph.create_node(NodeKind::Source, 1).unwrap();
-    let rack = graph.create_node(NodeKind::Rack, 2).unwrap();
-    let sink = graph.create_node(NodeKind::Sink, 4).unwrap();
-    assert_eq!(
-        graph.add_input_port(rack, 0),
-        Err(GraphError::InvalidChannelCount)
-    );
-    assert_eq!(
-        graph.add_output_port(rack, 0),
-        Err(GraphError::InvalidChannelCount)
-    );
-    let input = graph.add_input_port(rack, 1).unwrap();
-    let output = graph.add_output_port(rack, 4).unwrap();
-    let source_port = graph.get_node(source).unwrap().outputs()[0].id();
-    let sink_port = graph.get_node(sink).unwrap().inputs()[0].id();
+    let source = graph.create_node(NodeKind::Source, 3).unwrap();
+    let split = graph.create_node(NodeKind::ChannelSplitter, 3).unwrap();
+    let left = graph.create_node(NodeKind::Sink, 1).unwrap();
+    let right = graph.create_node(NodeKind::Sink, 1).unwrap();
+    let stereo = graph.create_node(NodeKind::Sink, 2).unwrap();
+    let node = graph.get_node(split).unwrap();
+    assert_eq!(node.channels(), 3);
+    assert_eq!(node.inputs().len(), 1);
+    assert_eq!(node.inputs()[0].channels(), 3);
+    assert_eq!(node.outputs().len(), 3);
+    assert!(node.outputs().iter().all(|port| port.channels() == 1));
+    let [first, _, third] = std::array::from_fn(|index| node.outputs()[index].id());
     graph
-        .connect(source_port, input, SendParams::default())
+        .connect(
+            output(&graph, source),
+            input(&graph, split),
+            Default::default(),
+        )
         .unwrap();
     graph
-        .connect(output, sink_port, SendParams::default())
+        .connect(third, input(&graph, left), Default::default())
+        .unwrap();
+    graph
+        .connect(first, input(&graph, right), Default::default())
         .unwrap();
     assert_eq!(
-        graph.remove_input_port(rack, input),
-        Err(GraphError::PortConnected)
+        graph.can_connect(third, input(&graph, stereo)),
+        Err(GraphError::ChannelMismatch)
     );
     assert_eq!(
-        graph.remove_output_port(rack, output),
-        Err(GraphError::PortConnected)
-    );
-    assert_eq!(
-        graph.add_output_port(source, 1),
+        graph.add_input_port(split, 3),
         Err(GraphError::FixedPortLayout)
     );
     graph.validate().unwrap();
@@ -529,35 +503,15 @@ fn deep_chains_use_iterative_traversal_and_remain_reconnectable() {
 }
 
 #[test]
-fn rack_layout_creation_and_last_port_removal_are_atomic() {
+fn splitter_rejects_invalid_width_without_mutating_the_graph() {
     let mut graph = LogicalGraph::new();
-    for (inputs, outputs) in [
-        (&[][..], &[2][..]),
-        (&[1][..], &[][..]),
-        (&[0][..], &[2][..]),
-    ] {
-        let before = graph.clone();
-        assert!(graph.create_rack(inputs, outputs).is_err());
+    let before = graph.clone();
+    for channels in [0, usize::from(u16::MAX) + 2] {
+        assert!(
+            graph
+                .create_node(NodeKind::ChannelSplitter, channels)
+                .is_err()
+        );
         assert_eq!(graph, before);
     }
-    let rack = graph.create_rack(&[1, 4], &[2, 8]).unwrap();
-    assert_eq!(graph.get_node(rack).unwrap().channels(), 2);
-    let input = graph.get_node(rack).unwrap().inputs()[1].id();
-    let output = graph.get_node(rack).unwrap().outputs()[0].id();
-    graph.remove_input_port(rack, input).unwrap();
-    graph.remove_output_port(rack, output).unwrap();
-    assert_eq!(graph.get_node(rack).unwrap().channels(), 8);
-    let input = graph.get_node(rack).unwrap().inputs()[0].id();
-    let output = graph.get_node(rack).unwrap().outputs()[0].id();
-    let before = graph.clone();
-    assert_eq!(
-        graph.remove_input_port(rack, input),
-        Err(GraphError::InvalidNodeLayout)
-    );
-    assert_eq!(
-        graph.remove_output_port(rack, output),
-        Err(GraphError::InvalidNodeLayout)
-    );
-    assert_eq!(graph, before);
-    graph.validate().unwrap();
 }

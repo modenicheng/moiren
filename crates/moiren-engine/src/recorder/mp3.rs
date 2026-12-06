@@ -82,6 +82,11 @@ impl Default for Mp3Encoding {
 }
 
 impl Mp3Encoding {
+    /// Whether the encoder can write this rate without resampling.
+    pub fn supports_sample_rate(sample_rate: u32) -> bool {
+        LAME_SAMPLE_RATES.contains(&sample_rate)
+    }
+
     pub fn valid(self) -> bool {
         MP3_BITRATE_KBPS.contains(&self.bitrate_kbps)
             && match self.mode {
@@ -163,7 +168,7 @@ impl Mp3Recording {
                 "MP3 supports mono or stereo only",
             ));
         }
-        if !LAME_SAMPLE_RATES.contains(&sample_rate) {
+        if !Mp3Encoding::supports_sample_rate(sample_rate) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "MP3 requires one of LAME's native sample rates",

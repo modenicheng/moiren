@@ -709,7 +709,11 @@ fn every_t_literal_key_exists_in_the_zh_cn_catalog() {
 ///
 /// When one of these keys gains a literal call site, remove it here — the
 /// guard fails on stale entries on purpose.
-const DYNAMIC_KEY_EXCEPTIONS: [&str; 126] = [
+const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
+    // Node identities come from the graph node-kind catalog.
+    "Channel Splitter",
+    "Parametric EQ",
+    "Recorder",
     // AudioConfigError Display strings looked up at paint from the enum payload
     // (UiFailure::InvalidAudioSettings); mirrored in tests/i18n_ledger.rs
     // ALLOWED_RUNTIME_KEYS.
@@ -773,12 +777,12 @@ const DYNAMIC_KEY_EXCEPTIONS: [&str; 126] = [
     "Node names cannot be empty and are limited to 256 bytes",
     "Node state count does not match the graph, or the graph exceeds 4096 nodes",
     "OBSERVATION",
-    "One parametric peaking band",
+    "Up to 24 parametric bands",
     "Only Balance nodes have an adjustable position",
     "Only Gain nodes have an adjustable gain",
     "Only Sink nodes can bind a valid output device",
     "Only Source nodes can bind an input source",
-    "Ordered processor chain",
+    "One mono output per input channel",
     "Output gain",
     "PROCESSING",
     "Parameters are outside their valid range",
@@ -801,6 +805,11 @@ const DYNAMIC_KEY_EXCEPTIONS: [&str; 126] = [
     "Spectrum analyzer streams could not be registered: publication payload too large",
     "Spectrum analyzer streams could not be registered: storage layout overflow",
     "Spectrum analyzer streams could not be registered: topic limit reached",
+    "Linked noise gate",
+    "Zero-latency peak limiter",
+    "Bounded feedback delay",
+    "Third-party effect from the plugin library",
+    "VST3/CLAP plug-in",
     "Static channel routing matrix",
     "Stereo balance, mono and swap",
     "The Balance node's position must be a finite value in -1..1",
@@ -846,7 +855,7 @@ fn every_zh_cn_key_is_referenced_by_a_literal_or_exempted() {
     let src_root = manifest_path(SRC_DIR);
     let catalog = parse_zh_cn_catalog();
     let referenced: BTreeSet<String> = collect_literal_t_calls(&src_root).keys().cloned().collect();
-    let exceptions: BTreeSet<&str> = DYNAMIC_KEY_EXCEPTIONS.into_iter().collect();
+    let exceptions: BTreeSet<&str> = DYNAMIC_KEY_EXCEPTIONS.iter().copied().collect();
 
     let orphaned: Vec<String> = catalog
         .keys()

@@ -379,7 +379,7 @@ mod tests {
             "icons/gauge.svg",         // status bar: buffer/latency item
         ];
         // Design 18 node-card glyphs: the per-kind icons, the chip dropdown,
-        // the rack markers, the recorder strip's transport affordances, and
+        // the recorder strip's transport affordances and
         // the alert the fault tooltip leads with.
         const DESIGN18_REQUESTS: &[&str] = &[
             "icons/alert-triangle.svg",

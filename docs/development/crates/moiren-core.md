@@ -8,7 +8,7 @@ Editable, transport-neutral `LogicalGraph` plus the control protocol. Non-RT onl
 
 ## Layout
 
-- `src/graph.rs`: `LogicalGraph`, with primitive mutations grouped by responsibility — construction (`create_node`, `create_channel_mapper`, `create_rack`), dynamic ports (`add_input_port`/`add_output_port`/`remove_input_port`/`remove_output_port`), wiring (`connect`, `disconnect`, `remove_node`), node configuration (`set_send_params`, `set_node_channels`), probing (`can_connect`), and graph inspection (`topological_order`, `validate`).
+- `src/graph.rs`: `LogicalGraph`, with primitive mutations grouped by responsibility — construction (`create_node`, `create_channel_mapper`), dynamic ports (`add_input_port`/`remove_input_port`), wiring (`connect`, `disconnect`, `remove_node`), node configuration (`set_send_params`, `set_node_channels`), probing (`can_connect`), and graph inspection (`topological_order`, `validate`).
 - `src/graph/model.rs`: `NodeKind` (closed enum), `Node`/`Port`/`Edge`, ID newtypes, `SendParams`, `GraphError`, and `initial_ports()`.
 - `src/graph/edit.rs`: composed non-RT editor commands (for example `connect_to_new_bus_input`) that roll back on failure; IDs stay monotonic even when an edit fails.
 - `src/graph/tests.rs` (`#[cfg(test)] mod tests`): unit coverage for the rejections that must leave the graph unchanged — atomic ID exhaustion, connect-rule rejections, the u16 port-index budget, `validate` cycle/layout detection, and `set_node_channels` resizing.
@@ -18,7 +18,7 @@ Editable, transport-neutral `LogicalGraph` plus the control protocol. Non-RT onl
 ## Invariants
 
 - `NodeKind` is closed and matched exhaustively across the workspace. Do not replace it with a runtime registry. The root checklist starts here: update `NodeKind` and `initial_ports()`, then follow the engine and app touchpoints in [architecture.md](../architecture.md).
-- Fixed port layouts are validated (`GraphError::FixedPortLayout`). Only Bus inputs and Rack inputs/outputs are dynamic; prepared port indices are u16-based, so keep the `MAX_INPUT_PORTS`/`MAX_OUTPUT_PORTS` address-space contract intact.
+- Fixed port layouts are validated (`GraphError::FixedPortLayout`). Only Bus inputs can be added or removed independently. A Channel Splitter has a fixed input width and one mono output per input channel. Prepared port indices are u16-based, so keep the `MAX_INPUT_PORTS`/`MAX_OUTPUT_PORTS` address-space contract intact.
 - `connect` rejects cycles, width/role mismatches, and occupied inputs. Any new validation rule belongs in `validate()` and in `tests/graph.rs`.
 - Keep the crate leaf-like: the only dependency is `thiserror`, and it must not pull in engine, platform, or UI crates.
 

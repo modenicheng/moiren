@@ -2,7 +2,6 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, PortRole};
-use moiren_core::protocol::{ParamValue, ParameterId};
 use moiren_signal::{LatestValue, PreparedPublisher};
 
 use super::CompileError;
@@ -34,11 +33,10 @@ pub(super) enum Binding<S: ProcessingSample> {
         Option<PreparedPublisher<LatestValue<f32>>>,
     ),
     Eq(EqSettings),
-    Gate(GateSettings),
+    Gate(GateSettings, Option<PreparedPublisher<LatestValue<f32>>>),
     Limiter(LimiterSettings, Option<PreparedPublisher<LatestValue<f32>>>),
     Delay(DelaySettings),
     ChannelMapper(ChannelMapperSettings),
-    Rack(crate::rack::RackSettings),
     /// A live plugin instance with the parameter schema it serves; the
     /// schema must reach the plan's spec table alongside the kernel.
     Plugin(crate::processor::plugin::PluginProcessor<S>),
@@ -51,7 +49,6 @@ pub(super) enum Binding<S: ProcessingSample> {
 pub struct NodeBindings<S: ProcessingSample> {
     pub(super) strips: BTreeMap<NodeId, crate::processor::StripConfig>,
     pub(super) observer_reuse: BTreeMap<NodeId, moiren_core::protocol::ProcessorId>,
-    pub(super) rack_initial: BTreeMap<(NodeId, u32, u32), ParamValue>,
     nodes: BTreeMap<NodeId, Binding<S>>,
     observers: BTreeMap<PortId, Vec<Box<dyn crate::processor::RtObserver<S>>>>,
     input_observers: BTreeMap<PortId, Vec<Box<dyn crate::processor::RtObserver<S>>>>,
@@ -66,7 +63,6 @@ impl<S: ProcessingSample> NodeBindings<S> {
         Self {
             strips: BTreeMap::new(),
             observer_reuse: BTreeMap::new(),
-            rack_initial: BTreeMap::new(),
             nodes: BTreeMap::new(),
             observers: BTreeMap::new(),
             input_observers: BTreeMap::new(),
@@ -79,25 +75,6 @@ impl<S: ProcessingSample> NodeBindings<S> {
 
     pub fn bind_strip(&mut self, node: NodeId, config: crate::processor::StripConfig) {
         self.strips.insert(node, config);
-    }
-
-    /// Set a slot's desired initial value before its plan can render. Stable
-    /// identities are resolved and domain-checked after rack expansion; this
-    /// does not change static kernel configuration or allocate on the RT path.
-    pub fn bind_rack_parameter(
-        &mut self,
-        node: NodeId,
-        slot: u32,
-        parameter: ParameterId,
-        value: ParamValue,
-    ) -> Result<(), CompileError> {
-        match self.rack_initial.entry((node, slot, parameter.0)) {
-            Entry::Vacant(entry) => {
-                entry.insert(value);
-                Ok(())
-            }
-            Entry::Occupied(_) => Err(CompileError::DuplicateBinding { node }),
-        }
     }
 
     /// Reuse a node's independent observer during compile_update. The caller
@@ -175,11 +152,10 @@ impl<S: ProcessingSample> NodeBindings<S> {
                 (NodeKind::Gain, Binding::Gain(_)) | (NodeKind::Pan, Binding::Pan { .. }) => true,
                 (NodeKind::Compressor, Binding::Compressor(_, _)) => true,
                 (NodeKind::Eq, Binding::Eq(_))
-                | (NodeKind::Gate, Binding::Gate(_))
+                | (NodeKind::Gate, Binding::Gate(..))
                 | (NodeKind::Limiter, Binding::Limiter(_, _))
                 | (NodeKind::Delay, Binding::Delay(_))
-                | (NodeKind::ChannelMapper, Binding::ChannelMapper(_))
-                | (NodeKind::Rack, Binding::Rack(_)) => true,
+                | (NodeKind::ChannelMapper, Binding::ChannelMapper(_)) => true,
                 // Plugin nodes bind their processor plus the schema it serves.
                 (NodeKind::Plugin, Binding::Plugin(_)) => true,
                 (kind, Binding::Unmanaged(expected)) => kind == *expected,
@@ -284,7 +260,16 @@ impl<S: ProcessingSample> NodeBindings<S> {
         self.insert(node, Binding::Eq(settings))
     }
     pub fn bind_gate(&mut self, node: NodeId, settings: GateSettings) -> Result<(), CompileError> {
-        self.insert(node, Binding::Gate(settings))
+        self.insert(node, Binding::Gate(settings, None))
+    }
+
+    pub(crate) fn bind_gate_with_signal(
+        &mut self,
+        node: NodeId,
+        settings: GateSettings,
+        publisher: PreparedPublisher<LatestValue<f32>>,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Gate(settings, Some(publisher)))
     }
     pub fn bind_limiter(
         &mut self,
@@ -315,13 +300,6 @@ impl<S: ProcessingSample> NodeBindings<S> {
         settings: ChannelMapperSettings,
     ) -> Result<(), CompileError> {
         self.insert(node, Binding::ChannelMapper(settings))
-    }
-    pub fn bind_rack(
-        &mut self,
-        node: NodeId,
-        settings: crate::rack::RackSettings,
-    ) -> Result<(), CompileError> {
-        self.insert(node, Binding::Rack(settings))
     }
     pub fn bind_plugin(
         &mut self,

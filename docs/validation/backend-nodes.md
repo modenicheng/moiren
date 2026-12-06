@@ -2,7 +2,10 @@
 
 For the later professional ASIO transport and FL Studio ASIO validation, see
 [ASIO v1 acceptance](asio-v1.md). The integration-branch record below is historical;
-it is not the current native-backend feature inventory.
+it is not the current native-backend feature inventory. Rack, described below as
+part of that historical delivery, has since been removed without project
+migration. For Channel Splitter and other current nodes, see the
+[engine guide](../../crates/moiren-engine/README.md#builtin-nodes).
 
 This record describes the backend node implementation on the
 `feat/backend-complete-local` integration branch. UI editing and new frontend
@@ -25,7 +28,7 @@ bindings are outside this change. The implementation worktree lives at
 | ChannelMapper | Explicit index mapping or signed weighted matrix; rectangular IO | No implicit normalization or surround semantic mapping |
 | Recorder | Read-only audio tap, bounded f32 SPSC, start/stop, overflow counters, automatic IEEE-f32 WAV file worker | Whole-block drops under backpressure; RIFF size limit; stopping/joining stays off RT |
 | Meter | Exact Sample Peak/RMS windows, reader and per-channel typed signal | Not BS.1770/LUFS or True Peak |
-| SpectrumAnalyzer | Per-channel FFT magnitude, periodic Hann window, one-sided amplitude normalization | FFT sizes 16 to 8192, powers of two; hop 1 to FFT size |
+| SpectrumAnalyzer | Per-channel FFT magnitude, periodic Hann window, one-sided amplitude normalization | Inspector offers powers of two from 1024 to 65536, default 8192; smaller legacy FFT sizes still load |
 | Rack | Real leaf-kernel expansion, up to 64 stable slots, multi-port streams and explicit nonbranching routes | No nested Rack, IO/observer slots, arbitrary internal graph or plugin multi-bus kernels |
 
 Rack supports Gain, Pan, Compressor, EQ, Gate, Limiter, Delay and ChannelMapper
@@ -70,6 +73,14 @@ Signal shape updates need enough topic and memory capacity for both active and
 candidate shapes. Subsequent preparation waits for cleanup to make capacity
 available, which can add update latency. Existing subscriptions to an old shape
 close after retirement; consumers subscribe again to receive the new shape.
+
+Changing the FFT size in the inspector saves the candidate setting and uses a
+512-frame hop at 1024 points or a 1024-frame hop at larger sizes. The live plot
+continues to use the active topic until a replacement activates. The first
+observation needs a complete window (about 1.37 s at 65536 points and 48 kHz);
+later windows overlap and the display accepts them in order of their end frame.
+The FFT runs off the audio thread. Wide streams and multiple large analyzers
+remain subject to the configured signal payload and memory budgets.
 
 ## Managed recording files
 
