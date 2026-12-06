@@ -7,6 +7,10 @@
 //! exclude it from physical-output selection. The serial is per attachment
 //! and the VID/PID are experimental. No persistent imports are requested.
 //!
+//! Automatic attachment is disabled unless a debug build is launched with
+//! `MOIREN_EXPERIMENTAL_USBIP_SILENT_ENDPOINT=1`. Windows can promote a new
+//! UAC2 endpoint to a system default before the first MMDevice observation.
+//!
 //! In debug builds, `MOIREN_SILENT_ENDPOINT_DIAGNOSTICS=1` enables aggregate
 //! PCM diagnostics. Without opt-in, `diagnostics().pcm` is `None`.
 //! `MOIREN_SILENT_ENDPOINT_96K=1` selects a fixed 96 kHz USB clock in debug
@@ -19,7 +23,7 @@ mod sink;
 #[cfg(test)]
 mod tests;
 
-use std::{cell::RefCell, io, sync::Arc};
+use std::{io, sync::Arc};
 
 use thiserror::Error;
 use usbip_audio::{
@@ -42,6 +46,10 @@ pub const PRODUCT_NAME: &str = "Moiren Silent Endpoint";
 
 #[derive(Debug, Error)]
 pub enum SilentEndpointError {
+    #[error(
+        "USB/IP silent routing is experimental: Windows can select a newly attached USB audio device as a system default"
+    )]
+    ExperimentalAttachmentDisabled,
     #[error("could not locate installed usbip.exe")]
     UsbipNotInstalled,
     #[error("could not generate a USB serial: {0}")]
@@ -78,7 +86,7 @@ pub struct SilentEndpointDiagnostics {
 }
 
 pub struct SilentEndpoint {
-    import: RefCell<Option<Import>>,
+    _import: Import,
     id: String,
     sink: Arc<Discard>,
     usbip_server_port: u16,
@@ -88,8 +96,13 @@ pub struct SilentEndpoint {
 
 impl SilentEndpoint {
     /// Start one loopback server, attach its device, and resolve the active
-    /// render endpoint back to that USB device's serial.
+    /// render endpoint back to the verified USB/IP import.
     pub fn start() -> Result<Self, SilentEndpointError> {
+        if !experimental_attach_enabled(
+            std::env::var_os("MOIREN_EXPERIMENTAL_USBIP_SILENT_ENDPOINT").as_deref(),
+        ) {
+            return Err(SilentEndpointError::ExperimentalAttachmentDisabled);
+        }
         let cli = Usbip::installed().ok_or(SilentEndpointError::UsbipNotInstalled)?;
         // usbip-win2 v0.9.8.1 allows at most 15 alphanumeric characters.
         let guid = GUID::new().map_err(SilentEndpointError::Serial)?.to_u128();
@@ -119,12 +132,15 @@ impl SilentEndpoint {
         if import.find_owned_port()?.is_none() {
             return Err(SilentEndpointError::UnverifiedAttach(port));
         }
-        let id = endpoint::resolve(&import.serial)?;
+        let id = endpoint::resolve(&import.serial, port)?;
+        if import.find_owned_port()?.is_none() {
+            return Err(SilentEndpointError::UnverifiedAttach(port));
+        }
         Ok(Self {
             usbip_server_port: import.server.port(),
             vhci_port: port,
             sample_rate,
-            import: RefCell::new(Some(import)),
+            _import: import,
             id,
             sink,
         })
@@ -135,20 +151,10 @@ impl SilentEndpoint {
         &self.id
     }
 
-    /// Query whether the exact endpoint is active. If Windows selected it as
-    /// a render default, shut down this import and return an error.
+    /// Observe the exact endpoint without tearing it down. The owner restores
+    /// app routes before dropping the import, including on default conflict.
     pub fn is_present(&self) -> Result<bool, SilentEndpointError> {
-        if self.import.borrow().is_none() {
-            return Ok(false);
-        }
-        let present = endpoint::is_active(&self.id);
-        if matches!(
-            present,
-            Err(SilentEndpointError::DefaultRenderEndpoint { .. })
-        ) {
-            drop(self.import.take());
-        }
-        present
+        endpoint::is_active(&self.id)
     }
 
     pub fn diagnostics(&self) -> SilentEndpointDiagnostics {
@@ -159,6 +165,23 @@ impl SilentEndpoint {
             pcm: self.sink.snapshot(),
         }
     }
+}
+
+fn experimental_attach_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    cfg!(debug_assertions) && value.is_some_and(|value| value == "1")
+}
+
+#[cfg(test)]
+#[test]
+fn usbip_attach_requires_debug_opt_in() {
+    use std::ffi::OsStr;
+
+    assert!(!experimental_attach_enabled(None));
+    assert!(!experimental_attach_enabled(Some(OsStr::new("0"))));
+    assert_eq!(
+        experimental_attach_enabled(Some(OsStr::new("1"))),
+        cfg!(debug_assertions)
+    );
 }
 
 fn render_config(serial: String, use_96k: bool) -> Uac2Config {

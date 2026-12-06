@@ -99,7 +99,8 @@ impl OwnedHString {
     fn preference(&self) -> Preference {
         let mut len = 0;
         // SAFETY: The handle is owned for the duration of the copy. WinRT also
-        // accepts a null HSTRING and reports zero length.
+        // accepts a null HSTRING and reports zero length. No override means
+        // the app follows Windows policy, not a snapshot of the system default.
         unsafe {
             let buffer = WindowsGetStringRawBuffer(self.0, &mut len);
             (len != 0).then(|| std::slice::from_raw_parts(buffer, len as usize).to_vec())
@@ -231,7 +232,7 @@ impl Policy for NativePolicy {
         self.ensure_alive()?;
         // SAFETY: The factory and optional input HSTRING stay live for the
         // call. The input is borrowed by the callee. Only eRender is passed.
-        unsafe {
+        let result = unsafe {
             (self.vtable().set)(
                 self.factory.as_raw(),
                 self.pid(),
@@ -239,8 +240,12 @@ impl Policy for NativePolicy {
                 role.native(),
                 value.0,
             )
-        }
-        .ok()
-        .map_err(|e| Error::native("SetPersistedDefaultAudioEndpoint", e))
+        };
+        // Check the held process again before trusting the result. This PID
+        // ABI cannot make the liveness check and setter atomic.
+        self.ensure_alive()?;
+        result
+            .ok()
+            .map_err(|e| Error::native("SetPersistedDefaultAudioEndpoint", e))
     }
 }

@@ -1,4 +1,4 @@
-use super::identity::{attach_port, matching_default_role, owned_port, usb_instance_matches};
+use super::identity::{attach_port, matching_default_role, owned_port, usb_instance_suffix};
 use super::sink::Discard;
 
 const SERIAL: &str = "MOIRENABC123";
@@ -71,18 +71,64 @@ fn ambiguous_or_malformed_ownership_does_not_authorize_detach() {
 
 #[test]
 fn pnp_identity_checks_the_whole_usb_device_and_serial() {
-    assert!(usb_instance_matches(
-        r"usb\vid_1209&pid_0001\moirenabc123",
-        SERIAL
-    ));
+    assert_eq!(
+        usb_instance_suffix(r"usb\vid_1209&pid_0001\moirenabc123"),
+        Some("moirenabc123"),
+    );
     for unrelated in [
         r"USB\VID_1209&PID_0001&MI_00\MOIRENABC123",
-        r"USB\VID_1209&PID_0001\MOIRENABC1234",
+        r"USB\VID_1209&PID_0001\MOIRENABC123\EXTRA",
         r"USB\VID_1209&PID_0002\MOIRENABC123",
         r"SWD\VID_1209&PID_0001\MOIRENABC123",
     ] {
-        assert!(!usb_instance_matches(unrelated, SERIAL));
+        assert_eq!(usb_instance_suffix(unrelated), None);
     }
+}
+
+#[test]
+fn attachment_matches_location_based_pnp_ids_only_on_the_owned_root_port() {
+    use super::identity::usb_attachment_matches;
+
+    let location_id = r"USB\VID_1209&PID_0001\2&3B7C36A2&0&1";
+    let serial_id = r"USB\VID_1209&PID_0001\MOIRENABC123";
+    let root = r"USB\ROOT_HUB30\1&2b53a856&0&0";
+    let controller = r"ROOT\USB\0000";
+    let matches = |instance, address, hub, parent, controllers: &[&str]| {
+        usb_attachment_matches(instance, SERIAL, 1, address, hub, parent, controllers)
+    };
+
+    assert!(matches(location_id, 1, root, controller, &[controller]));
+    assert!(matches(serial_id, 1, root, controller, &[controller]));
+    assert!(!matches(location_id, 2, root, controller, &[controller]));
+    assert!(!matches(location_id, 1, root, controller, &[]));
+    assert!(!matches(
+        location_id,
+        1,
+        root,
+        controller,
+        &[r"ROOT\USB\0001"],
+    ));
+    assert!(!matches(
+        location_id,
+        1,
+        root,
+        controller,
+        &[controller, r"ROOT\USB\0001"],
+    ));
+    assert!(!matches(
+        location_id,
+        1,
+        r"USB\VID_1234&PID_0001\HUB123",
+        controller,
+        &[controller],
+    ));
+    assert!(!matches(
+        r"USB\VID_1209&PID_0001\OTHERIMPORT",
+        1,
+        root,
+        controller,
+        &[controller],
+    ));
 }
 
 #[test]

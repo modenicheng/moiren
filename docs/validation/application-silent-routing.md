@@ -7,15 +7,25 @@
 
 ## 启动
 
-保留 Secure Boot 和 HVCI，使用现有已签名的 `usbip-win2` 安装。先在 Windows 音量混合器中记下测试应用的输出偏好，用一个可随时重开的应用和已知的非零测试音频。不要先从浏览器或多进程应用开始。
+常规运行不挂载 USB/IP 静音端点。Moiren 不写系统默认输出，但 Windows 可能在枚举新 USB 音频设备时自行将其设为默认，早于应用的首次查询。Microsoft 文档中的 [`NeverSetAsDefaultEndpoint`](https://learn.microsoft.com/windows-hardware/drivers/audio/pkey-audiodevice-neversetasdefaultendpoint) 由驱动接口的端点属性提供；此实验复用系统 UAC2 驱动，未提供该属性，事后检测不能替代枚举前的保护。
+
+仅在能接受上述风险的机器上用 Debug 版显式开启实验。保留 Secure Boot 和 HVCI，使用现有已签名的 `usbip-win2` 安装。先记下系统三个角色（console、multimedia、communications）的默认输出和测试应用的输出偏好，用一个可随时重开的应用和已知的非零测试音频。不要先从浏览器或多进程应用开始。
 
 ```powershell
 $env:MOIREN_PROCESS_CAPTURE_DEBUG = '1'
+$env:MOIREN_EXPERIMENTAL_USBIP_SILENT_ENDPOINT = '1'
 $env:MOIREN_SILENT_ENDPOINT_DIAGNOSTICS = '1'
 cargo run --locked -j 2 -p moiren-app
 ```
 
 在图里将「应用」源连接到真实监听输出，播放后选择应用，再观察 Inspector 的路由状态。已请求不等于已迁移；应用可能需要停止并重开音频流。手选固定设备、某些通讯流、共享会话以及多进程应用可能不会跟随该偏好。确认原输出上没有应用的活动流、静音端点电平有数据、图仍有信号且物理输出没有重叠。切换「保留原输出」、断开图输出、删除节点和正常退出时，检查前一个偏好是否恢复。另测手动更改 Windows 偏好、应用先退出、休眠及异常退出。按 PID 写入的是 Windows 的持久应用偏好，不一定隔离同应用的其他进程；进程先退出或 Moiren 被强退时不能保证自动恢复，在 Windows 音量混合器里手工还原该应用的输出，不要重置其他应用的设置。
+
+## 故障恢复回归
+
+1. 观察 Windows 音量混合器至少 30 秒。静音端点挂载后不应循环消失和重现。Windows 有时给 USB 设备分配基于位置的实例 ID；此时 Moiren 只在唯一的 USB/IP 控制器上，以已验证的导入口匹配活动端点，不按显示名认领设备。
+2. 分别在应用输出为「默认」和显式指定真实设备时启动路由，再切回「保留原输出」。核对前者重新跟随 Windows 默认、后者恢复原绑定，且其他应用及系统默认没有被改写。再验证绑定期间用户手动选择的不同设备不会被恢复操作覆盖。
+3. 保持另一条独立信号链在运行，退出被捕获的进程或移除目标 I/O 设备。检查受影响源输出静音、受影响输出停止送样，图仍推进且健康信号链不中止。拔掉主输出时核对 Engine 的 timeline epoch 不变且帧持续推进。重新插入时观察重新接入和可能的中断。重开应用后，显式重新选择新的进程实例。
+4. 不开启实验时，选中应用后确认未出现静音设备、所有系统角色及应用输出偏好不变。开启实验时，若发现静音设备被选为任一角色的默认输出，确认路由不再使用它、关联偏好先恢复、端点被释放且不会在同一请求下反复重挂。该检查只验证冲突处理，不保证 Windows 从未短暂切换默认输出。
 
 ## 低延时和信号质量
 
