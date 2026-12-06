@@ -125,7 +125,7 @@ pub fn owned_snapshot() -> Result<CatalogSnapshot> {
     snapshot()
 }
 
-/// Recurring app discovery needs names and audio-session PIDs only.
+/// Recurring app discovery needs endpoint names, not stream or session diagnostics.
 #[derive(Default)]
 pub struct CatalogListing {
     probing: Arc<Mutex<BTreeSet<String>>>,
@@ -142,14 +142,6 @@ impl CatalogListing {
             probe_endpoint(id, |device| {
                 let mut row = bare_endpoint(id.to_owned(), flow, Vec::new());
                 row.name = record("friendly name", &mut row.errors, friendly_name(device));
-                if flow == "render" {
-                    row.sessions = record(
-                        "session enumeration",
-                        &mut row.errors,
-                        sessions(device, false),
-                    )
-                    .unwrap_or_default();
-                }
                 Ok(row)
             })
         }))
@@ -182,7 +174,7 @@ impl Drop for ListingProbe<'_> {
     }
 }
 
-fn sessions(device: &IMMDevice, diagnostics: bool) -> Result<Vec<SessionSnapshot>> {
+fn sessions(device: &IMMDevice) -> Result<Vec<SessionSnapshot>> {
     unsafe {
         let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let enumerator = manager.GetSessionEnumerator()?;
@@ -196,19 +188,6 @@ fn sessions(device: &IMMDevice, diagnostics: bool) -> Result<Vec<SessionSnapshot
                 &mut process_id,
             );
             pid_result.ok()?;
-            if !diagnostics {
-                result.push(SessionSnapshot {
-                    process_id,
-                    pid_query_hresult: format!("0x{:08X}", pid_result.0 as u32),
-                    process_name: None,
-                    instance_key: String::new(),
-                    state: None,
-                    volume_scalar: None,
-                    muted: None,
-                    errors: Vec::new(),
-                });
-                continue;
-            }
             let identifier = take_string(session.GetSessionInstanceIdentifier()?)?;
             let mut hash = DefaultHasher::new();
             identifier.hash(&mut hash);
@@ -302,7 +281,7 @@ fn endpoint(device: &IMMDevice, flow: &'static str) -> Result<EndpointSnapshot> 
             .as_ref()
             .and_then(|v| record("endpoint mute", &mut errors, v.GetMute()).map(|v| v.as_bool()));
         let sessions = if flow == "render" {
-            record("session enumeration", &mut errors, sessions(device, true)).unwrap_or_default()
+            record("session enumeration", &mut errors, sessions(device)).unwrap_or_default()
         } else {
             Vec::new()
         };

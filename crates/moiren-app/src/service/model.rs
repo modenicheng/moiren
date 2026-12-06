@@ -5,7 +5,6 @@ pub struct SessionGeneration(pub u64);
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputSelection {
     Physical { endpoint_id: String },
-    Process { pid: u32, creation_time_100ns: u64 },
     Tone { frequency_hz: f64 },
 }
 impl InputSelection {
@@ -14,7 +13,6 @@ impl InputSelection {
     pub fn validate(&self) -> Result<(), DispatchError> {
         let source_valid = match self {
             InputSelection::Physical { endpoint_id } => endpoint_valid(endpoint_id),
-            InputSelection::Process { pid, .. } => *pid != 0,
             InputSelection::Tone { frequency_hz } => {
                 frequency_hz.is_finite() && *frequency_hz > 0.0 && *frequency_hz < 24000.0
             }
@@ -73,6 +71,16 @@ pub enum DispatchError {
     RequestIdExhausted,
 }
 #[derive(Debug, Clone, PartialEq)]
+pub struct VadApplicationVolume {
+    pub node: moiren_core::graph::NodeId,
+    pub device: moiren_engine::node::VirtualEndpointId,
+    pub endpoint: String,
+    pub generation: u64,
+    pub instances: Vec<String>,
+    pub volume: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum AppRequest {
     LoadProject(crate::project::ProjectDocument),
     SetExportAuthorizations(Vec<super::ExportAuthorization>),
@@ -83,6 +91,7 @@ pub enum AppRequest {
         profile: super::AudioLatencyProfile,
     },
     EditGraph(super::GraphEdit),
+    SetVadApplicationVolume(VadApplicationVolume),
     /// Restore the candidate content recorded before the last user edit.
     UndoGraph,
     /// Re-apply an undone edit; invalidated by any new edit.
@@ -132,12 +141,6 @@ pub struct DeviceRow {
     pub endpoint_id: String,
     pub name: String,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessRow {
-    pub pid: u32,
-    pub creation_time_100ns: u64,
-    pub name: String,
-}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceCatalog {
     pub inputs: Vec<DeviceRow>,
@@ -149,7 +152,6 @@ pub struct DeviceCatalog {
     pub asio_drivers: Vec<DeviceRow>,
     /// ASIO discovery can fail independently of usable WASAPI endpoints.
     pub asio_error: Option<String>,
-    pub processes: Vec<ProcessRow>,
     pub default_input_endpoint_id: Option<String>,
     pub default_output_endpoint_id: Option<String>,
     pub default_roles: Vec<DefaultEndpointRow>,
@@ -191,24 +193,10 @@ pub struct StartingProgress {
 /// Successful mailbox enqueue order; zero means no ordinary request consumed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RequestId(pub u64);
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApplicationRouteStatus {
-    Starting,
-    AwaitingSession,
-    OnSilentEndpoint,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApplicationRouteObservation {
-    pub pid: u32,
-    pub creation_time_100ns: u64,
-    pub status: ApplicationRouteStatus,
-}
-
 #[derive(Debug, Clone)]
 pub struct AppSnapshot {
-    pub application_routes: Arc<[ApplicationRouteObservation]>,
+    #[cfg(windows)]
+    pub vad_sessions: Option<super::vad_sessions::SessionSnapshot>,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
     pub exports: Vec<super::ExportStatus>,
     pub export_plan: super::ExportReconcilePlan,
@@ -262,7 +250,9 @@ impl PartialEq for AppSnapshot {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(windows)]
         {
-            if self.professional_observations != other.professional_observations {
+            if self.professional_observations != other.professional_observations
+                || !same_arc(&self.vad_sessions, &other.vad_sessions)
+            {
                 return false;
             }
         }
@@ -278,7 +268,6 @@ impl PartialEq for AppSnapshot {
             && (Arc::ptr_eq(&self.plugins, &other.plugins) || self.plugins == other.plugins)
             && self.exports == other.exports
             && self.export_plan == other.export_plan
-            && self.application_routes == other.application_routes
             && self.latency_profile == other.latency_profile
             && self.active_latency_profile == other.active_latency_profile
             && self.audio_settings == other.audio_settings
@@ -299,6 +288,20 @@ impl PartialEq for AppSnapshot {
             && self.signal_topics == other.signal_topics
             && self.tone_session == other.tone_session
             && self.elapsed == other.elapsed
+    }
+}
+
+impl AppSnapshot {
+    pub(crate) fn vad_session_device(
+        &self,
+        node: moiren_core::graph::NodeId,
+    ) -> Option<moiren_engine::node::VirtualEndpointId> {
+        self.graph.exports.iter().find_map(|export| {
+            (export.enabled
+                && export.direction == super::ExportDirection::Playback
+                && export.binding == Some(node))
+            .then_some(export.endpoint_id)
+        })
     }
 }
 #[cfg(windows)]

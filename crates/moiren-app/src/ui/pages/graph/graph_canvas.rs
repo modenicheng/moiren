@@ -100,6 +100,8 @@ pub struct CanvasNode {
     pub knobs: Vec<CardKnob>,
     /// IO binding chip for source/sink cards.
     pub binding: Option<BindingChip>,
+    /// Candidate VAD playback binding; says nothing about native readiness.
+    pub vad_playback: Option<moiren_engine::node::VirtualEndpointId>,
     pub opens_details: bool,
     /// Channel-mapper preview weights, rows × cols (capped at 8 × 8).
     pub matrix: Option<Vec<Vec<f64>>>,
@@ -229,6 +231,7 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         channels: 2,
         knobs: Vec::new(),
         binding: None,
+        vad_playback: None,
         opens_details: false,
         matrix: None,
         channel_splitter: false,
@@ -495,6 +498,11 @@ impl CanvasWorld {
             match logical.kind() {
                 NodeKind::Source | NodeKind::Sink if bound_export.is_some() => {
                     if let Some(export) = bound_export {
+                        if logical.kind() == NodeKind::Source
+                            && export.direction == crate::service::ExportDirection::Playback
+                        {
+                            card.vad_playback = Some(export.endpoint_id);
+                        }
                         card.binding = Some(BindingChip {
                             label: export.name.clone(),
                             icon: super::node_catalog::VIRTUAL_DEVICE_ICON,
@@ -514,32 +522,12 @@ impl CanvasWorld {
                             unbound: false,
                         });
                     }
-                    Some(crate::service::InputSelection::Process {
-                        pid,
-                        creation_time_100ns,
-                    }) => {
-                        card.binding = Some(BindingChip {
-                            label: catalog
-                                .processes
-                                .iter()
-                                .find(|row| {
-                                    row.pid == *pid
-                                        && row.creation_time_100ns == *creation_time_100ns
-                                })
-                                .map_or_else(|| format!("PID {pid}"), |row| row.name.clone()),
-                            icon: "app",
-                            unbound: false,
-                        });
-                    }
                     Some(crate::service::InputSelection::Tone { .. }) | None => {
                         if state.source.is_none() {
                             card.binding = Some(BindingChip {
                                 label: match source_class {
                                     Some(super::node_catalog::SourceClass::Virtual) => {
                                         t!("Choose virtual input")
-                                    }
-                                    Some(super::node_catalog::SourceClass::Application) => {
-                                        t!("Choose application audio")
                                     }
                                     _ => t!("Choose a source"),
                                 }

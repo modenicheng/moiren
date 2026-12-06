@@ -600,16 +600,52 @@ fn legacy_run_limit_field_loads_and_is_dropped_on_resave() {
 }
 
 #[test]
+fn retired_process_capture_fields_are_rejected_without_migration() {
+    let directory = TestDirectory::new();
+    let path = directory.file("retired-process.moiren");
+    let tone = session(InputSelection::Tone {
+        frequency_hz: 440.0,
+    });
+    let session = serde_json::to_value(ProjectDocument::new("Session", &tone)).unwrap();
+    let graph = serde_json::to_value(
+        ProjectDocument::from_graph("Graph", &ServiceGraph::default().snapshot()).unwrap(),
+    )
+    .unwrap();
+    let process = serde_json::json!({"kind": "process", "pid": 12, "creation_time_100ns": 7});
+    let mut session_process = session.clone();
+    session_process["session"]["source"] = process.clone();
+    let mut graph_process = graph.clone();
+    graph_process["graph"]["nodes"][0]["source"] = process;
+    let mut graph_capture = graph.clone();
+    graph_capture["graph"]["nodes"][0]["application_capture"] =
+        serde_json::json!({"buffer_frames": 128, "keep_original_output": true});
+    let mut graph_class = graph.clone();
+    graph_class["layout"]["nodes"] = serde_json::json!([{
+        "node_id": graph["graph"]["nodes"][0]["id"],
+        "x": 0,
+        "y": 0,
+        "source_class": "application"
+    }]);
+    for (document, token) in [
+        (session_process, "process"),
+        (graph_process, "process"),
+        (graph_capture, "application_capture"),
+        (graph_class, "application"),
+    ] {
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let error = load_project(&path).unwrap_err();
+        assert!(matches!(error, PersistenceError::Json { .. }));
+        assert!(error.to_string().contains(token), "{error}");
+    }
+}
+
+#[test]
 fn every_session_source_round_trips_with_presentation_state() {
     let directory = TestDirectory::new();
     let path = directory.file("session.moiren");
     for source in [
         InputSelection::Physical {
             endpoint_id: "{input-device}".into(),
-        },
-        InputSelection::Process {
-            pid: 12,
-            creation_time_100ns: 987654321,
         },
         InputSelection::Tone {
             frequency_hz: 997.0,

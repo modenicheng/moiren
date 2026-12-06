@@ -388,6 +388,15 @@ impl<S: ProcessingSample> RtAudioSource<S> for VirtualPlaybackSource {
     }
 
     fn read(&mut self, _: &ProcessContext, mut output: AudioBlockMut<'_, S>) -> BoundaryReport {
+        self.read_block(&mut output)
+    }
+}
+
+impl VirtualPlaybackSource {
+    pub(crate) fn read_block<S: ProcessingSample>(
+        &mut self,
+        output: &mut AudioBlockMut<'_, S>,
+    ) -> BoundaryReport {
         if !self.synchronize_epoch() {
             output.clear();
             return short(output.frames());

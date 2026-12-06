@@ -74,7 +74,7 @@ fn virtual_mono_does_not_require_a_physical_master() {
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
     let (host, _rt) = bus.create_host(8).unwrap();
     let request = request(&project, &host);
-    assert_eq!(validate(&request, true), Ok(96_000));
+    assert_eq!(validate(&request), Ok(96_000));
     assert_eq!(
         select_clock(&request, &[]),
         Ok(ProjectClock::VirtualRealtime)
@@ -242,6 +242,38 @@ fn virtual_matrix<S: ProcessingSample>() {
                 .unwrap();
             assert_eq!(probe.activated.load(Ordering::Acquire), 0);
             assert_eq!(native.probe.opened.load(Ordering::Acquire), 0);
+            let owner = attach(&project, prepared, cancel);
+            assert_eq!(owner.timeline().unwrap().frame, 0);
+            owner.activate().unwrap();
+            let packet = [0.25, -0.5].repeat(480);
+            let mut samples = [0.0; 1024];
+            wait_until(|| {
+                let mut writers = probe.playback.lock().unwrap();
+                if let Some(writer) = writers.first_mut() {
+                    while writer.capacity_frames() - writer.available_frames()
+                        < writer.capacity_frames() * 3 / 4
+                    {
+                        if !writer.write_interleaved_exact(&packet).unwrap() {
+                            break;
+                        }
+                    }
+                }
+                probe
+                    .microphones
+                    .lock()
+                    .unwrap()
+                    .first_mut()
+                    .is_some_and(|reader| {
+                        reader.read_interleaved(&mut samples).unwrap();
+                        samples.as_chunks::<2>().0.iter().any(|pair| pair[0] > 0.1)
+                    })
+            });
+            let returned = owner.stop_and_join();
+            assert_eq!(returned.error, None);
+            assert!(returned.engine.as_ref().unwrap().timeline() >= 512);
+            assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
+            assert_eq!(probe.activated.load(Ordering::Acquire), 2);
+            assert_eq!(probe.requests.lock().unwrap().len(), 2);
             for request in probe.requests.lock().unwrap().iter() {
                 assert_eq!(request.channels, channels);
                 assert_eq!(request.engine_sample_rate, rate);
@@ -251,37 +283,12 @@ fn virtual_matrix<S: ProcessingSample>() {
                     project.processing.engine.max_block_frames
                 );
             }
-            // The finite provider seed can sit below the drift boundary's
-            // content-prime threshold. Supply real native packets before the
-            // owner starts; never bypass priming or weaken the PCM assertions.
-            let packet = [0.25, -0.5].repeat(480);
-            for playback in probe.playback.lock().unwrap().iter_mut() {
-                let target = playback.capacity_frames() * 3 / 4;
-                while playback.capacity_frames() - playback.available_frames() < target {
-                    assert!(playback.write_interleaved_exact(&packet).unwrap());
-                }
-            }
-            let owner = attach(&project, prepared, cancel);
-            assert_eq!(owner.timeline().unwrap().frame, 0);
-            owner.activate().unwrap();
-            wait_until(|| owner.timeline().is_some_and(|t| t.frame >= 512));
-            owner.cancel();
-            let returned = owner.stop_and_join();
-            assert_eq!(returned.error, None);
-            assert!(returned.engine.as_ref().unwrap().timeline() >= 512);
-            assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
-            assert_eq!(probe.activated.load(Ordering::Acquire), 2);
-            let mut samples = [0.0; 1024];
-            let report = probe.microphones.lock().unwrap()[0]
-                .read_interleaved(&mut samples)
-                .unwrap();
-            assert!(report.transferred_frames > 0);
-            assert!(samples.as_chunks::<2>().0.iter().any(|pair| pair[0] > 0.1));
             if channels == 1 {
                 assert!(samples.as_chunks::<2>().0.iter().all(|pair| pair[1] == 0.0));
             } else {
                 assert!(samples.as_chunks::<2>().0.iter().any(|pair| pair[1] < -0.1));
             }
+            drop(returned.engine);
             assert_sessions_joined(&probe, 2);
         }
     }
@@ -297,21 +304,26 @@ fn virtual_owner_runs_f64_mono_and_stereo_at_all_professional_rates() {
 }
 
 #[test]
-fn virtual_intent_without_provider_never_opens_native_devices_or_clock() {
+fn absent_vad_does_not_prevent_the_physical_master_from_running() {
     let mut project = virtual_project(2, 48_000);
     add_physical_output(&mut project, 2);
     let native = native_devices(Default::default());
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
     let (host, _rt) = bus.create_host(8).unwrap();
-    let result = ProfessionalBackend::<f64>::new()
-        .unwrap()
-        .prepare_with_native(
-            request(&project, &host),
-            &CancellationToken::default(),
-            &native,
-        );
-    assert!(matches!(result, Err(BackendError::ResourceUnavailable(_))));
-    assert_eq!(native.probe.opened.load(Ordering::Acquire), 0);
+    let cancel = CancellationToken::default();
+    let backend = ProfessionalBackend::<f64>::new().unwrap();
+    let prepared = backend
+        .prepare_with_native(request(&project, &host), &cancel, &native)
+        .unwrap();
+    let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| {
+        owner.status() == OwnerStatus::Running && native.probe.written.load(Ordering::Acquire) > 0
+    });
+    let observations = backend.observations().snapshot().unwrap();
+    assert_eq!(observations.streams.iter().filter(|s| s.absent).count(), 2);
+    assert_eq!(observations.streams.iter().filter(|s| s.master).count(), 1);
+    assert!(owner.stop_and_join().error.is_none());
 }
 
 #[test]
@@ -337,7 +349,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
             unreachable!()
         };
         output.device = device;
-        assert!(validate(&request(&project, &host), true).is_err());
+        assert!(validate(&request(&project, &host)).is_err());
     }
     for device in [
         DeviceOptions {
@@ -356,7 +368,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
         };
         output.device = device;
         assert!(matches!(
-            validate(&request(&project, &host), true),
+            validate(&request(&project, &host)),
             Err(BackendError::Unsupported(_))
         ));
     }
@@ -370,7 +382,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
         };
         output.device = physical_device(ClockRole::Follower);
         let request = request(&project, &host);
-        assert!(validate(&request, true).is_ok());
+        assert!(validate(&request).is_ok());
         assert!(matches!(
             select_clock(&request, &[]),
             Err(BackendError::Unsupported(_))
@@ -378,7 +390,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
     }
     let mut mono = virtual_project(2, 48_000);
     add_physical_output(&mut mono, 1);
-    assert!(validate(&request(&mono, &host), true).is_err());
+    assert!(validate(&request(&mono, &host)).is_err());
     let mut duplicate = virtual_project(2, 48_000);
     let NodeConfig::Output(output) = duplicate.nodes.values_mut().last().unwrap() else {
         unreachable!()
@@ -386,7 +398,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
     output.target = OutputTarget::VirtualMicrophone {
         endpoint_id: VirtualEndpointId::from_bytes([1; 16]),
     };
-    assert!(matches!(validate(&request(&duplicate, &host), true),
+    assert!(matches!(validate(&request(&duplicate, &host)),
         Err(BackendError::Unsupported(message)) if message.contains("duplicate virtual")));
 }
 
@@ -437,6 +449,13 @@ fn prepared_streams_record_their_service_endpoint_identities() {
         .prepare_with_native(request(&project, &host), &cancel, &native)
         .unwrap();
     let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| {
+        backend
+            .observations()
+            .snapshot()
+            .is_some_and(|s| s.streams.len() == project.nodes.len())
+    });
     let streams = &backend.observations().snapshot().unwrap().streams;
     let mut identities: Vec<(NodeId, StreamEndpoint)> = streams
         .iter()
@@ -475,28 +494,40 @@ fn prepared_streams_record_their_service_endpoint_identities() {
 }
 
 #[test]
-fn prepared_sessions_join_after_provider_binding_or_cancellation_failure() {
-    let project = virtual_project(2, 44_100);
-    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
-    let (host, _rt) = bus.create_host(8).unwrap();
+fn virtual_prepare_and_activation_failures_are_local() {
     for case in 0..3 {
+        let project = virtual_project(2, 48_000);
         let probe = Arc::new(Probe::default());
         let mut provider = FakeProvider::new(probe.clone());
         provider.fail_microphone = case == 0;
         provider.short_carrier = case == 1;
-        provider.cancel_after_playback = case == 2;
-        let backend = ProfessionalBackend::<f64>::new()
+        probe.fail_activation.store(case == 2, Ordering::Release);
+        let backend = ProfessionalBackend::<f32>::new()
             .unwrap()
             .with_virtual_provider(Arc::new(provider));
-        let result = backend.prepare(request(&project, &host), &CancellationToken::default());
-        assert!(result.is_err());
-        assert_sessions_joined(&probe, 1);
-        assert_eq!(probe.activated.load(Ordering::Acquire), 0);
+        let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+        let (host, _rt) = bus.create_host(8).unwrap();
+        let cancel = CancellationToken::default();
+        let owner = attach(
+            &project,
+            backend.prepare(request(&project, &host), &cancel).unwrap(),
+            cancel,
+        );
+        owner.activate().unwrap();
+        wait_until(|| {
+            backend.observations().snapshot().is_some_and(|snapshot| {
+                snapshot.streams.len() == 2 && snapshot.streams.iter().any(|s| !s.input && s.absent)
+            })
+        });
+        wait_until(|| probe.prepared.load(Ordering::Acquire) != 0);
+        assert_eq!(owner.status(), OwnerStatus::Running);
+        assert!(owner.timeline().unwrap().frame > 0);
+        assert_eq!(owner.stop_and_join().error, None);
     }
 }
 
 #[test]
-fn native_prepare_failures_join_every_virtual_session_without_fallback() {
+fn native_prepare_failures_never_claim_vad_sessions_for_an_unrendered_plan() {
     let mut project = virtual_project(2, 88_200);
     add_physical_output(&mut project, 2);
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
@@ -528,7 +559,7 @@ fn native_prepare_failures_join_every_virtual_session_without_fallback() {
             &native,
         );
         assert!(result.is_err());
-        assert_sessions_joined(&probe, 2);
+        assert_sessions_joined(&probe, 0);
         assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 0);
         assert_eq!(probe.activated.load(Ordering::Acquire), 0);
         assert_eq!(native.probe.started.load(Ordering::Acquire), 0);
@@ -540,9 +571,30 @@ fn native_prepare_failures_join_every_virtual_session_without_fallback() {
 }
 
 #[test]
-fn physical_master_keeps_one_engine_and_reports_virtual_session_errors() {
+fn physical_master_and_other_vad_keep_running_while_playback_recovers() {
     let mut project = virtual_project(2, 96_000);
-    add_physical_output(&mut project, 2);
+    let physical = add_physical_output(&mut project, 2);
+    let vad_edge = project.graph.edges().last().unwrap().id();
+    project.graph.disconnect(vad_edge).unwrap();
+    let marker = project.graph.create_node(NodeKind::Source, 2).unwrap();
+    project.nodes.insert(
+        marker,
+        NodeConfig::Input(InputConfig {
+            source: InputSource::Software {
+                name: "moiren:tone:1000".into(),
+            },
+            channels: 2,
+            device: Default::default(),
+        }),
+    );
+    project
+        .graph
+        .connect(
+            project.graph.get_node(marker).unwrap().outputs()[0].id(),
+            project.graph.get_node(physical).unwrap().inputs()[0].id(),
+            Default::default(),
+        )
+        .unwrap();
     let probe = Arc::new(Probe::default());
     let native = native_devices(Default::default());
     let backend = backend::<f64>(&probe);
@@ -553,21 +605,112 @@ fn physical_master_keeps_one_engine_and_reports_virtual_session_errors() {
         .prepare_with_native(request(&project, &host), &cancel, &native)
         .unwrap();
     let owner = attach(&project, prepared, cancel);
-    assert_eq!(native.probe.started.load(Ordering::Acquire), 0);
+    let virtual_absent = |absent| {
+        backend.observations().snapshot().is_some_and(|s| {
+            let streams: Vec<_> = s
+                .streams
+                .iter()
+                .filter(|stream| matches!(stream.endpoint, StreamEndpoint::Virtual(_)))
+                .collect();
+            streams.len() == 2 && streams.iter().all(|s| s.absent == (s.input && absent))
+        })
+    };
     owner.activate().unwrap();
+    wait_until(|| virtual_absent(false));
+    probe.fail_playback.store(true, Ordering::Release);
+    wait_until(|| virtual_absent(true));
+    let mut before = None;
     wait_until(|| {
-        owner.status() == OwnerStatus::Running && owner.timeline().is_some_and(|t| t.frame > 0)
+        before = owner.timeline();
+        before.is_some()
     });
+    let before = before.unwrap().frame;
+    let marker_frames = native.probe.marker_frames.load(Ordering::Acquire);
+    wait_until(|| {
+        owner.timeline().is_some_and(|t| t.frame > before)
+            && native.probe.marker_frames.load(Ordering::Acquire) > marker_frames + 512
+    });
+    assert_eq!(owner.status(), OwnerStatus::Running);
+    wait_until(|| probe.joined.load(Ordering::Acquire) == 1);
+    probe.fail_playback.store(false, Ordering::Release);
+    wait_until(|| virtual_absent(false));
+    assert_eq!(native.probe.started.load(Ordering::Acquire), 1);
+    assert_eq!(native.probe.stopped.load(Ordering::Acquire), 0);
     assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
-    assert_eq!(native.probe.master_groups.load(Ordering::Acquire), 1);
-    probe.fail_session.store(true, Ordering::Release);
-    assert_eq!(owner.status(), OwnerStatus::Failed(session_error()));
-    let returned = owner.stop_and_join();
-    assert_eq!(returned.error, Some(session_error()));
-    assert_sessions_joined(&probe, 2);
-    assert_eq!(native.probe.stopped.load(Ordering::Acquire), 1);
-    assert_eq!(native.probe.released.load(Ordering::Acquire), 1);
-    assert_eq!(native.probe.dropped.load(Ordering::Acquire), 1);
+    assert!(owner.stop_and_join().error.is_none());
+    assert_sessions_joined(&probe, 3);
+}
+
+#[test]
+fn revoked_playback_never_replays_old_pcm_after_recovery() {
+    use moiren_engine::boundary::audio_bridge;
+    let mut project = virtual_project(2, 48_000);
+    let source = *project.nodes.keys().next().unwrap();
+    let probe = Arc::new(Probe::default());
+    let backend = backend::<f32>(&probe);
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let prepared = backend
+        .prepare(request(&project, &host), &CancellationToken::default())
+        .unwrap();
+    let PreparedBackend {
+        mut bindings,
+        transport: _transport,
+    } = prepared;
+    let diagnostic = project.graph.create_node(NodeKind::Sink, 2).unwrap();
+    project
+        .graph
+        .connect(
+            project.graph.get_node(source).unwrap().outputs()[0].id(),
+            project.graph.get_node(diagnostic).unwrap().inputs()[0].id(),
+            Default::default(),
+        )
+        .unwrap();
+    let (writer, mut reader) = audio_bridge(2, 256, 1 << 20).unwrap();
+    bindings.bind_sink(diagnostic, writer).unwrap();
+    let mut engine = compile(
+        &project.graph,
+        bindings,
+        project.processing.compile_config(1, 1),
+    )
+    .unwrap()
+    .engine;
+    let mut block = [0.0; 512];
+    let mut render = || {
+        engine.render(256).unwrap();
+        reader.read_interleaved(&mut block).unwrap();
+        block
+    };
+    assert!(render().iter().all(|&sample| sample == 0.0));
+    wait_until(|| probe.activated.load(Ordering::Acquire) == 2);
+    let mut saw_old = false;
+    wait_until(|| {
+        saw_old |= render()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|frame| frame[0] > 0.1);
+        saw_old
+    });
+    probe.fail_playback.store(true, Ordering::Release);
+    assert!(
+        render().iter().all(|&sample| sample == 0.0),
+        "revocation must not wait for worker cleanup"
+    );
+    wait_until(|| probe.joined.load(Ordering::Acquire) >= 1);
+    probe.fail_playback.store(false, Ordering::Release);
+    wait_until(|| {
+        let block = render();
+        assert!(
+            block
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|frame| frame[0] <= 0.01),
+            "old PCM was replayed"
+        );
+        block.as_chunks::<2>().0.iter().any(|frame| frame[0] < -0.1)
+    });
 }
 
 #[test]
@@ -617,6 +760,9 @@ fn virtual_master_runs_native_capture_as_follower_and_retains_actual_failure() {
         } else {
             wait_until(|| owner.timeline().is_some_and(|t| t.frame >= 256));
         }
+        if !faults.wait {
+            wait_until(|| probe.activated.load(Ordering::Acquire) == 1);
+        }
         owner.cancel();
         let returned = owner.stop_and_join();
         let expected = if faults.drop {
@@ -638,7 +784,15 @@ fn virtual_master_runs_native_capture_as_follower_and_retains_actual_failure() {
         assert_eq!(native.probe.stopped.load(Ordering::Acquire), 1);
         assert_eq!(native.probe.released.load(Ordering::Acquire), 1);
         assert_eq!(native.probe.dropped.load(Ordering::Acquire), 1);
-        assert_sessions_joined(&probe, 1);
+        drop(returned.engine);
+        assert_sessions_joined(
+            &probe,
+            if faults.wait {
+                probe.prepared.load(Ordering::Acquire)
+            } else {
+                1
+            },
+        );
     }
 }
 
@@ -655,7 +809,7 @@ fn capture_only_project_runs_on_the_virtual_clock_without_a_provider() {
     let (host, _rt) = bus.create_host(8).unwrap();
     // A provider is only an admission requirement for virtual endpoints, so
     // the capture-only project validates without one.
-    assert_eq!(validate(&request(&project, &host), false), Ok(48_000));
+    assert_eq!(validate(&request(&project, &host)), Ok(48_000));
     let probe = Arc::new(Probe::default());
     let native = native_devices(Default::default());
     let backend = ProfessionalBackend::<f64>::new()
@@ -689,7 +843,7 @@ fn empty_project_runs_on_the_virtual_clock_without_native_devices() {
     project.processing.engine.processing_sr = 48_000.0;
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
     let (host, _rt) = bus.create_host(8).unwrap();
-    assert_eq!(validate(&request(&project, &host), false), Ok(48_000));
+    assert_eq!(validate(&request(&project, &host)), Ok(48_000));
     let probe = Arc::new(Probe::default());
     let native = native_devices(Default::default());
     let backend = ProfessionalBackend::<f64>::new()
@@ -713,7 +867,7 @@ fn empty_project_runs_on_the_virtual_clock_without_native_devices() {
 }
 
 #[test]
-fn physical_master_protects_the_virtual_microphone_across_plan_updates() {
+fn physical_master_allows_removing_the_virtual_microphone_at_a_plan_swap() {
     let mut project = virtual_project(2, 48_000);
     let virtual_sink = *project.nodes.keys().last().unwrap();
     add_physical_output(&mut project, 2);
@@ -770,11 +924,11 @@ fn physical_master_protects_the_virtual_microphone_across_plan_updates() {
     returned.engine.as_mut().unwrap().render(64).unwrap();
     assert_eq!(
         plans.active_revision(),
-        1,
-        "live virtual sink must migrate on update"
+        2,
+        "VAD is not a transport-owned sink"
     );
     assert!(plans.poll_retired().is_some());
-    assert_sessions_joined(&probe, 2);
+    drop(returned);
 }
 
 #[test]
@@ -807,16 +961,21 @@ fn unchanged_virtual_io_update_reuses_bindings_without_new_sessions_or_clock() {
     assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 0);
     let mut changed = request(&project, &host);
     changed.mode = PrepareMode::Update;
+    let prepared = backend
+        .prepare(changed, &CancellationToken::default())
+        .unwrap();
+    assert!(prepared.transport.is_none());
     assert!(
-        backend
-            .prepare(changed, &CancellationToken::default())
-            .is_err()
+        project
+            .nodes
+            .keys()
+            .all(|&node| prepared.bindings.contains_node(node))
     );
     assert_eq!(probe.prepared.load(Ordering::Acquire), 0);
 }
 
 #[test]
-fn prepared_drop_and_attach_failure_join_all_sessions_before_activation() {
+fn prepared_drop_and_cancelled_attach_do_not_start_vad_sessions() {
     for physical_master in [false, true] {
         for attach_failure in [false, true] {
             let mut project = virtual_project(2, 48_000);
@@ -836,25 +995,28 @@ fn prepared_drop_and_attach_failure_join_all_sessions_before_activation() {
                 )
                 .unwrap();
             if attach_failure {
-                let empty = compile::<f32>(
-                    &Default::default(),
-                    NodeBindings::new(),
+                let mut compiled = compile::<f32>(
+                    &project.graph,
+                    prepared.bindings,
                     project.processing.compile_config(1, 1),
                 )
                 .unwrap();
+                compiled.engine.enable_plan_switching(2).unwrap();
+                let cancel = CancellationToken::default();
+                cancel.cancel();
                 let failure = prepared
                     .transport
                     .unwrap()
-                    .attach(empty.engine, &empty.bindings, CancellationToken::default())
+                    .attach(compiled.engine, &compiled.bindings, cancel)
                     .err()
-                    .expect("missing sink must fail attachment");
-                assert!(matches!(failure.error, BackendError::Unsupported(_)));
+                    .expect("cancelled attach");
+                assert_eq!(failure.error, BackendError::Cancelled);
             } else {
                 drop(prepared);
             }
             assert_eq!(probe.activated.load(Ordering::Acquire), 0);
             assert_eq!(native.probe.started.load(Ordering::Acquire), 0);
-            assert_sessions_joined(&probe, 2);
+            assert_sessions_joined(&probe, 0);
         }
     }
 }
@@ -889,7 +1051,7 @@ fn virtual_clock_preparation_failure_retires_native_capture_and_virtual_resource
     );
     assert_eq!(native.probe.started.load(Ordering::Acquire), 0);
     assert_eq!(native.probe.dropped.load(Ordering::Acquire), 1);
-    assert_sessions_joined(&probe, 1);
+    assert_sessions_joined(&probe, 0);
 }
 
 #[test]
@@ -916,7 +1078,7 @@ fn explicit_cancellation_fences_capture_follower_recovery_authorization() {
     let returned = owner.stop_and_join();
     assert_eq!(returned.error, Some(native_error("wait")));
     assert!(backend.poll_resource().is_none());
-    assert_sessions_joined(&probe, 1);
+    assert_sessions_joined(&probe, 0);
 }
 
 #[test]
@@ -936,6 +1098,7 @@ fn physical_asio_duplex_with_virtual_microphone_opens_one_native_session() {
     let owner = attach(&project, prepared, cancel);
     owner.activate().unwrap();
     wait_until(|| owner.timeline().is_some_and(|t| t.frame > 0));
+    wait_until(|| probe.activated.load(Ordering::Acquire) == 1);
     owner.cancel();
     assert_eq!(owner.stop_and_join().error, None);
     assert_eq!(native.probe.opened.load(Ordering::Acquire), 1);
@@ -961,6 +1124,12 @@ fn virtual_endpoints_publish_stream_observations() {
     let owner = attach(&project, prepared, cancel);
     owner.activate().unwrap();
     wait_until(|| owner.status() == OwnerStatus::Running);
+    wait_until(|| {
+        backend
+            .observations()
+            .snapshot()
+            .is_some_and(|s| s.streams.len() == 2 && s.streams.iter().all(|s| !s.absent))
+    });
     let snapshot = backend.observations().snapshot().unwrap();
     assert_eq!(snapshot.owner_generation, 7);
     assert!(snapshot.running);
@@ -1002,6 +1171,7 @@ fn mono_virtual_boundaries_can_follow_a_stereo_physical_master() {
     let owner = attach(&project, prepared, cancel);
     owner.activate().unwrap();
     wait_until(|| owner.timeline().is_some_and(|t| t.frame >= 512));
+    wait_until(|| probe.activated.load(Ordering::Acquire) == 2);
     owner.cancel();
     assert_eq!(owner.stop_and_join().error, None);
     assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);

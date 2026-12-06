@@ -26,7 +26,6 @@ pub enum QueuedBoundaryTiming {
 #[cfg(windows)]
 enum QueuedBoundaryProbe {
     Process(crate::clock_bridge::BridgeObserver),
-    Virtual(Arc<crate::virtual_owner::BoundaryProbe>),
 }
 
 /// The device a live stream runs on, recorded when the stream is
@@ -178,14 +177,6 @@ impl Counters {
     }
 
     #[cfg(windows)]
-    pub(super) fn for_virtual(probe: Arc<crate::virtual_owner::BoundaryProbe>) -> Self {
-        Self {
-            queued_boundary: Some(QueuedBoundaryProbe::Virtual(probe)),
-            ..Self::default()
-        }
-    }
-
-    #[cfg(windows)]
     fn queued_boundary(&self) -> Option<QueuedBoundaryTiming> {
         match self.queued_boundary.as_ref()? {
             QueuedBoundaryProbe::Process(observer) => {
@@ -198,9 +189,6 @@ impl Counters {
                     },
                 )
             }
-            QueuedBoundaryProbe::Virtual(probe) => probe
-                .snapshot_if_recorded()
-                .map(QueuedBoundaryTiming::Virtual),
         }
     }
 
@@ -240,10 +228,33 @@ impl Counters {
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+pub(super) struct BoundaryState {
+    pub(super) rendered: AtomicBool,
+    pub(super) probe: Mutex<Option<BoundaryTelemetry>>,
+}
+
+#[cfg(windows)]
+type BoundaryTelemetry = (
+    Arc<AtomicBool>,
+    Option<Arc<AtomicBool>>,
+    Arc<crate::virtual_owner::BoundaryProbe>,
+);
+
+#[cfg(windows)]
+type VirtualEntry = (
+    u64,
+    ProfessionalStreamObservation,
+    std::sync::Weak<BoundaryState>,
+);
+
 #[derive(Clone, Default)]
 pub struct ProfessionalObservations {
     session: Arc<Mutex<Option<Arc<Session>>>>,
     progress: Arc<Mutex<Option<ProfessionalPrepareProgress>>>,
+    #[cfg(windows)]
+    virtual_streams: Arc<Mutex<Vec<VirtualEntry>>>,
 }
 
 struct Session {
@@ -259,7 +270,8 @@ impl ProfessionalObservations {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()?;
-        Some(ProfessionalObservationSnapshot {
+        #[allow(unused_mut)]
+        let mut snapshot = ProfessionalObservationSnapshot {
             owner_generation: session.generation,
             running: session.running.load(Ordering::Acquire),
             streams: session
@@ -300,7 +312,55 @@ impl ProfessionalObservations {
                     stream
                 })
                 .collect(),
-        })
+        };
+        #[cfg(windows)]
+        self.append_virtual(&mut snapshot);
+        Some(snapshot)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn register_virtual(
+        &self,
+        generation: u64,
+        stream: ProfessionalStreamObservation,
+        state: &Arc<BoundaryState>,
+    ) {
+        let mut streams = self
+            .virtual_streams
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        streams.retain(|(_, _, state)| state.strong_count() != 0);
+        streams.push((generation, stream, Arc::downgrade(state)));
+    }
+
+    #[cfg(windows)]
+    fn append_virtual(&self, snapshot: &mut ProfessionalObservationSnapshot) {
+        let streams = self
+            .virtual_streams
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for (generation, stream, state) in streams.iter().rev() {
+            if *generation != snapshot.owner_generation
+                || snapshot.streams.iter().any(|s| s.node == stream.node)
+            {
+                continue;
+            }
+            if let Some(state) = state.upgrade()
+                && state.rendered.load(Ordering::Acquire)
+            {
+                let probe = state.probe.lock().unwrap_or_else(|p| p.into_inner());
+                let mut stream = stream.clone();
+                let live = probe.as_ref().filter(|(failed, native, _)| {
+                    !failed.load(Ordering::Acquire)
+                        && !native.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+                });
+                stream.absent = live.is_none();
+                stream.queued_boundary = live
+                    .and_then(|(_, _, p)| p.snapshot_if_recorded())
+                    .map(QueuedBoundaryTiming::Virtual);
+                snapshot.streams.push(stream);
+            }
+        }
     }
 
     #[cfg(any(windows, test))]

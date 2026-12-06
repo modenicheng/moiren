@@ -66,6 +66,12 @@ impl ServiceDriver for ManagedDriver {
                 c.set_audio_settings(settings);
             }
             AppRequest::ScanPlugins { force } => self.plugin_scan.request(force),
+            #[cfg(windows)]
+            AppRequest::SetVadApplicationVolume(request) => {
+                self.set_vad_application_volume(c, request);
+            }
+            #[cfg(not(windows))]
+            AppRequest::SetVadApplicationVolume(_) => {}
             AppRequest::Start(spec) => {
                 self.cancel_startup_automation();
                 self.auto_apply_deadline = None;
@@ -219,8 +225,6 @@ impl ServiceDriver for ManagedDriver {
             self.poll_reductions(c, &snapshot);
             self.poll_meters(c);
         }
-        #[cfg(windows)]
-        self.poll_application_routing(c);
         self.poll_exports(c, pool);
         // Recording workers finalize on their own threads; this folds their
         // statuses into the domain and queues terminal sessions for cleanup.
@@ -230,6 +234,10 @@ impl ServiceDriver for ManagedDriver {
         // and saw the same resource/name evidence, so a single trailing call
         // lands on the identical end-of-poll catalog state.
         catalog::update_vad_catalog(c);
+        #[cfg(windows)]
+        if !self.exiting {
+            self.poll_vad_sessions(c);
+        }
     }
     fn begin_exit(&mut self, c: &mut ServiceContext, _: &mut JobPool) {
         self.exiting = true;
@@ -237,20 +245,13 @@ impl ServiceDriver for ManagedDriver {
         self.apply_configuration = None;
         self.auto_apply_deadline = None;
         #[cfg(windows)]
-        if let Some(worker) = &mut self.application_routing {
-            worker.stop();
+        {
+            self.vad_session_worker = None;
+            c.vad_sessions = None;
         }
         self.retire(c);
     }
     fn is_drained(&self) -> bool {
-        #[cfg(windows)]
-        if self
-            .application_routing
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
-        {
-            return false;
-        }
         self.auto_apply_deadline.is_none()
             && self.owner.is_none()
             && self.recording_sessions.is_empty()

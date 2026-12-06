@@ -17,6 +17,7 @@ use crate::ui::observe::TestObserve;
 use crate::ui::shared_frame::SharedFrame;
 use crate::ui::theme;
 
+pub(in crate::ui) mod app_volume;
 mod nodes;
 
 /// The transport-look decision, re-exported for the canvas
@@ -123,6 +124,7 @@ pub struct CanvasCallbacks {
     /// A binding chip was pressed: canvas node id plus the chip's window
     /// rect, which anchors the endpoint menu.
     pub on_chip: Rc<WindowAppCallback<(String, Bounds<Pixels>)>>,
+    pub(super) on_app_volume: Rc<WindowAppCallback<app_volume::Trigger>>,
     /// A recorder card's transport slot was pressed, carrying the affordance
     /// the phase offered at that position.
     pub on_record: Rc<WindowAppCallback<(String, RecordAction)>>,
@@ -468,10 +470,7 @@ pub(in crate::ui) fn node_drag_preview(
     let tint = template.tint();
     // A fresh card's port shape: sources only output, the sink only inputs.
     let (input_count, has_output) = match template {
-        NodeTemplate::Input
-        | NodeTemplate::Application
-        | NodeTemplate::Tone
-        | NodeTemplate::Bus => (0, true),
+        NodeTemplate::Input | NodeTemplate::Tone | NodeTemplate::Bus => (0, true),
         NodeTemplate::Output => (1, false),
         _ => (1, true),
     };
@@ -508,6 +507,7 @@ pub(in crate::ui) fn node_drag_preview(
         channels: 2,
         knobs: Vec::new(),
         binding: None,
+        vad_playback: None,
         opens_details: false,
         matrix: None,
         channel_splitter: false,
@@ -644,6 +644,7 @@ pub fn graph_canvas_view(
         on_knob_wheel,
         on_expand,
         on_chip,
+        on_app_volume,
         on_record,
         on_badge,
         on_connection_move,
@@ -811,6 +812,12 @@ pub fn graph_canvas_view(
                                     .map(|chip| frame.window_rect(chip.bounds));
                                 if let Some(anchor) = anchor {
                                     on_chip((node.to_string(), anchor), window, cx)
+                                }
+                            }
+                            Some(HitTarget::AppVolume { node }) => {
+                                if let Some(trigger) = app_volume::Trigger::from_frame(&frame, node)
+                                {
+                                    on_app_volume(trigger, window, cx);
                                 }
                             }
                             Some(HitTarget::CardAction { node, action }) => {

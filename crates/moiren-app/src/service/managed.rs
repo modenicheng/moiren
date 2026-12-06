@@ -11,8 +11,6 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-#[cfg(windows)]
-mod application_routing;
 mod driver;
 mod lifecycle;
 mod meters;
@@ -56,6 +54,7 @@ struct Owner {
     profile: AudioLatencyProfile,
     audio_settings: AudioSettings,
     exports: Vec<ExportIntent>,
+    requested_exports: Vec<ExportIntent>,
     active_revision: (u64, u64),
     /// The Apply whose matching ACKs established `active_revision`.
     active_apply_id: u64,
@@ -120,7 +119,7 @@ const AUTO_APPLY_DELAY: Duration = Duration::from_millis(200);
 
 pub struct ManagedDriver {
     #[cfg(windows)]
-    application_routing: Option<application_routing::Worker>,
+    pub(super) vad_session_worker: Option<moiren_windows_audio::session_mixer::SessionMixer>,
     exports_runtime: super::exports::runtime::Runtime,
     factory: Arc<Factory<f32>>,
     f64_factory: Option<Arc<Factory<f64>>>,
@@ -186,7 +185,7 @@ impl ManagedDriver {
     ) -> Self {
         Self {
             #[cfg(windows)]
-            application_routing: None,
+            vad_session_worker: None,
             exports_runtime: Default::default(),
             factory: Arc::new(move |profile, _| factory(profile)),
             f64_factory: None,
@@ -290,10 +289,8 @@ impl ManagedDriver {
             Ok(Box::new(backend))
         }));
         driver.professional_observations = Some(professional_observations);
-        driver.application_routing = application_routing::Worker::start()
-            .map_err(|error| {
-                log::warn!("Could not start application routing worker: {error}");
-            })
+        driver.vad_session_worker = moiren_windows_audio::session_mixer::SessionMixer::start()
+            .map_err(|error| log::warn!("Could not start VAD audio session worker: {error}"))
             .ok();
         driver.virtual_provider = virtual_provider;
         if let Some(provider) = &driver.virtual_provider {

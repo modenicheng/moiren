@@ -211,7 +211,13 @@ impl ExportService {
                     allow_default: self.allow_default(intent.endpoint_id),
                     gate_open: self.available && observed.is_some_and(|value| value.gate_open),
                     active_revision: observed
-                        .filter(|value| self.available && confirms_active(value, active_revision))
+                        .filter(|value| {
+                            self.available
+                                && intent.enabled
+                                && intent.binding == value.intent.binding
+                                && same_resource(&intent, &value.intent)
+                                && confirms_active(value, active_revision)
+                        })
                         .and_then(|value| value.active_revision),
                     windows_name: self.windows_names.get(&intent.endpoint_id).cloned(),
                     #[cfg(feature = "vad-integration-probe")]

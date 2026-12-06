@@ -1,8 +1,7 @@
-//! Windows device enumeration: WASAPI endpoints, ASIO drivers, audio processes.
+//! Windows device enumeration: WASAPI endpoints and ASIO drivers.
 use super::backend::{BackendError, CatalogBackend};
-use super::model::{DefaultEndpointRow, DeviceCatalog, DeviceRow, ProcessRow};
+use super::model::{DefaultEndpointRow, DeviceCatalog, DeviceRow};
 use moiren_windows_audio::{CatalogListing, CatalogNotifications};
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 pub struct WindowsBackend {
@@ -34,7 +33,7 @@ impl CatalogBackend for WindowsBackend {
     }
 
     fn refresh_interval(&self) -> Option<Duration> {
-        // ASIO registrations and process sessions are independent of MMDevice.
+        // ASIO registrations are independent of MMDevice notifications.
         Some(Duration::from_secs(5))
     }
 
@@ -45,20 +44,7 @@ impl CatalogBackend for WindowsBackend {
             .map_err(|e| BackendError::new("catalog", e))?;
         let mut result = DeviceCatalog::default();
         update_asio_catalog(&mut result, moiren_windows_audio::asio::list_drivers());
-        let mut pids = BTreeSet::new();
         for endpoint in native.endpoints {
-            for process in endpoint.sessions {
-                if process.process_id != 0 {
-                    pids.insert(process.process_id);
-                }
-            }
-            if endpoint.flow == "render"
-                && endpoint.name.as_deref().is_some_and(|name| {
-                    name.contains(moiren_windows_audio::silent_endpoint::PRODUCT_NAME)
-                })
-            {
-                continue;
-            }
             let row = DeviceRow {
                 name: endpoint.name.unwrap_or_else(|| endpoint.id.clone()),
                 endpoint_id: endpoint.id,
@@ -82,15 +68,6 @@ impl CatalogBackend for WindowsBackend {
                 role: default.role,
                 endpoint_id: default.id,
             });
-        }
-        for pid in pids {
-            if let Ok(identity) = moiren_windows_audio::process_loopback::inspect_process(pid) {
-                result.processes.push(ProcessRow {
-                    pid: identity.pid,
-                    creation_time_100ns: identity.creation_time_100ns,
-                    name: identity.executable_name,
-                });
-            }
         }
         Ok(result)
     }

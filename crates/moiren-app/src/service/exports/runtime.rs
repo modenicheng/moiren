@@ -53,7 +53,6 @@ pub(crate) struct Runtime {
     ticket: u64,
     basis: Option<[u64; 5]>,
     stamps: BTreeMap<VirtualEndpointId, DriverStamp>,
-    healthy: BTreeSet<VirtualEndpointId>,
     ready: BTreeSet<VirtualEndpointId>,
     sequence: u64,
     next_poll: Instant,
@@ -69,7 +68,6 @@ impl Default for Runtime {
             ticket: 0,
             basis: None,
             stamps: BTreeMap::new(),
-            healthy: BTreeSet::new(),
             ready: BTreeSet::new(),
             sequence: 0,
             next_poll: Instant::now(),
@@ -77,27 +75,6 @@ impl Default for Runtime {
     }
 }
 impl Runtime {
-    /// Confirms that the native endpoint resource can participate in an owner
-    /// preparation. Transport admission is checked separately before opening
-    /// its gate because the prepared PCM worker may still be unavailable.
-    pub fn lifecycle_ready_for(&self, service: &ExportService, intents: &[ExportIntent]) -> bool {
-        let mut enabled = intents.iter().filter(|intent| intent.enabled);
-        if !service.available && intents.iter().any(|intent| intent.enabled) {
-            return false;
-        }
-        enabled.all(|intent| {
-            service
-                .observations
-                .get(&intent.endpoint_id)
-                .is_some_and(|observation| {
-                    observation.resource == ExportResourceState::Present
-                        && self.healthy.contains(&intent.endpoint_id)
-                        && same_resource(intent, &observation.intent)
-                        && observation.allow_default == service.allow_default(intent.endpoint_id)
-                })
-        })
-    }
-
     /// Only bound exports lease a PCM session from the Engine owner. An
     /// enabled, unbound endpoint remains present with its admission gate closed.
     pub fn ready_for(&self, service: &ExportService, intents: &[ExportIntent]) -> bool {
@@ -164,7 +141,6 @@ impl Runtime {
         let batch = match result {
             Ok(batch) => batch,
             Err(error) => {
-                self.healthy.clear();
                 self.ready.clear();
                 if !service.windows_names.is_empty() {
                     service.windows_names.clear();
@@ -182,7 +158,6 @@ impl Runtime {
             .iter()
             .all(|o| o.resource == ExportResourceState::Absent);
         self.stamps.clear();
-        self.healthy.clear();
         self.ready.clear();
         let mut errors = batch.errors;
         for native in batch.observations {
@@ -212,9 +187,6 @@ impl Runtime {
             });
             if native.can_open && native.error.is_none() {
                 self.ready.insert(native.intent.endpoint_id);
-            }
-            if native.error.is_none() {
-                self.healthy.insert(native.intent.endpoint_id);
             }
             if let Some(error) = native.error {
                 errors.push(error);

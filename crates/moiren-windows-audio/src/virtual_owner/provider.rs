@@ -4,7 +4,10 @@ use moiren_engine::{
     host::{BackendError, CancellationToken, OwnerStatus, ResourceEvent},
     node::VirtualEndpointId,
 };
-use std::sync::{Arc, atomic::AtomicU64};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64},
+};
 
 /// Persistent desired resource identity is resolved here, never on render.
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +30,10 @@ pub trait VirtualResourceSession: Send {
     fn activate(&self) -> Result<(), BackendError>;
     fn cancel(&self);
     fn status(&self) -> OwnerStatus;
+    /// Optional immediate PCM revocation, published before native teardown.
+    fn failure_flag(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
     fn stop_and_join(self: Box<Self>) -> Result<(), BackendError>;
 }
 
@@ -152,8 +159,14 @@ impl VirtualSessions {
         self.timeline_resets.push(reset_epoch);
     }
     #[cfg(windows)]
-    pub(super) fn timeline_resets(&self) -> Vec<Arc<AtomicU64>> {
+    pub(crate) fn timeline_resets(&self) -> Vec<Arc<AtomicU64>> {
         self.timeline_resets.clone()
+    }
+    #[cfg(windows)]
+    pub(crate) fn failure_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.sessions
+            .first()
+            .and_then(|session| session.failure_flag())
     }
     pub fn is_empty(&self) -> bool {
         self.sessions.is_empty()

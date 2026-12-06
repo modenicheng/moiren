@@ -390,13 +390,6 @@ impl<C: EndpointControl> Lifecycle<C> {
             .endpoints
             .get_mut(&id)
             .ok_or_else(|| unavailable("unknown export"))?;
-        if record
-            .sessions
-            .iter()
-            .any(|s| !s.drained.load(Ordering::Acquire))
-        {
-            return Err(BackendError::Cancelled);
-        }
         let previous = record
             .snapshot
             .ok_or_else(|| unavailable("uncertain CREATE cannot be retired by key"))?;
@@ -424,6 +417,20 @@ impl<C: EndpointControl> Lifecycle<C> {
             return Err(unavailable("close export gate before retirement"));
         }
         record.removing = true;
+        // Once closed and fenced, retire just this endpoint's PCM. Do not
+        // let it reopen while QUERY is waiting for its native drain.
+        for session in &record.sessions {
+            session.failed.store(true, Ordering::Release);
+            session.revoke();
+            session.cancel.store(true, Ordering::Release);
+        }
+        if record
+            .sessions
+            .iter()
+            .any(|s| !s.drained.load(Ordering::Acquire))
+        {
+            return Err(BackendError::Cancelled);
+        }
         if record.removal_accepted || current.state() == PdoState::Removed {
             return Ok(());
         }

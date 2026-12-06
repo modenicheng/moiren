@@ -95,6 +95,7 @@ pub struct ProfessionalBackend<S: ProcessingSample> {
     open_timeout: Duration,
     virtual_provider: Option<Arc<dyn VirtualBoundaryProvider>>,
     virtual_clock: Arc<dyn VirtualClockFactory>,
+    virtual_timeline: Arc<std::sync::atomic::AtomicU64>,
     marker: PhantomData<S>,
 }
 impl<S: ProcessingSample> ProfessionalBackend<S> {
@@ -109,6 +110,7 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             open_timeout: OPEN_DEADLINE,
             virtual_provider: None,
             virtual_clock: Arc::new(QpcClockFactory),
+            virtual_timeline: Arc::default(),
             marker: PhantomData,
         })
     }
@@ -388,8 +390,9 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
         if cancel.is_cancelled() {
             return Err(BackendError::Cancelled);
         }
-        let rate = validate(&request, self.virtual_provider.is_some())?;
+        let rate = validate(&request)?;
         let mut bindings = NodeBindings::new();
+        virtual_io::prepare(self, &request, rate, &mut bindings, cancel)?;
         if request.mode == PrepareMode::Update {
             for (&node, config) in &request.project.nodes {
                 if request.reuse.iter().any(|&(reused, _)| reused == node) {
@@ -400,12 +403,15 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                         InputSource::Software { name } => bindings
                             .bind_source(node, Tone::new(name, rate)?)
                             .map_err(unsupported)?,
+                        InputSource::VirtualPlayback { .. } => {}
                         _ => {
                             return Err(unsupported(
                                 "native IO changes require a stopped professional transport",
                             ));
                         }
                     },
+                    NodeConfig::Output(output)
+                        if matches!(output.target, OutputTarget::VirtualMicrophone { .. }) => {}
                     NodeConfig::Output(_) => {
                         return Err(unsupported(
                             "native IO changes require a stopped professional transport",
@@ -681,14 +687,6 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
         let recovery = self
             .recovery
             .register(request.owner_generation, asio_configurations, rate);
-        let (mut virtual_sessions, virtual_sinks, virtual_observations) = virtual_io::prepare(
-            &request,
-            self.virtual_provider.as_deref(),
-            rate,
-            &mut bindings,
-            cancel,
-        )?;
-        transport.streams.extend(virtual_observations);
         // Open every native group concurrently (issue #105): all workers
         // park before activation and each owns its COM apartment, so the
         // serialization was never load-bearing. Total startup latency is the
@@ -931,16 +929,6 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                 .map(|pending| pending.direction.node)
                 .collect::<Vec<_>>(),
         )?;
-        if matches!(clock, ProjectClock::Physical(_)) {
-            transport.sinks.extend(&virtual_sinks);
-            if !virtual_sessions.is_empty() {
-                transport
-                    .auxiliaries
-                    .push(Box::new(virtual_io::VirtualAuxiliary(std::mem::take(
-                        &mut virtual_sessions,
-                    ))));
-            }
-        }
         let mut absent_entries = Vec::new();
         for OpenedGroup {
             group,
@@ -1085,9 +1073,9 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
         if clock == ProjectClock::VirtualRealtime {
             // QPC owns the Engine and protects every sink binding, including
             // live physical outputs fed by native follower workers.
-            let mut virtual_sinks = virtual_sinks;
-            virtual_sinks.append(&mut transport.sinks);
-            virtual_sessions.push(transport.into_follower(cancel.clone())?);
+            let sinks = std::mem::take(&mut transport.sinks);
+            let mut sessions = crate::virtual_owner::VirtualSessions::default();
+            sessions.push(transport.into_follower(cancel.clone())?);
             let stop = crate::StopSignal::new().map_err(unsupported)?;
             let gate = crate::ActivationGate::new(stop.clone()).map_err(unsupported)?;
             let clock = self.virtual_clock.prepare(stop.clone())?;
@@ -1096,13 +1084,10 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             }
             return Ok(PreparedBackend {
                 bindings,
-                transport: Some(Box::new(VirtualPreparedTransport::new(
-                    virtual_sinks,
-                    virtual_sessions,
-                    stop,
-                    gate,
-                    clock,
-                ))),
+                transport: Some(Box::new(
+                    VirtualPreparedTransport::new(sinks, sessions, stop, gate, clock)
+                        .with_local_boundaries(self.virtual_timeline.clone()),
+                )),
             });
         }
         Ok(PreparedBackend {

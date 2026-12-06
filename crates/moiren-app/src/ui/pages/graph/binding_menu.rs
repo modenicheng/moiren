@@ -71,6 +71,14 @@ fn row(this: Entity<StudioShell>, choice: BindingChoice) -> impl IntoElement {
                             .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
                         shell.graph_view.binding_menu = None;
                     }
+                    BindingAction::CreateVirtualPlayback(node) => {
+                        shell.state.update(cx, |state, _| {
+                            state.dispatch(AppRequest::EditGraph(
+                                binding_choices::create_virtual_playback(&state.snapshot, node),
+                            ));
+                        });
+                        shell.graph_view.binding_menu = None;
+                    }
                     // The list re-renders from the replaced plugin library
                     // once the sandboxed scan lands.
                     BindingAction::ScanPlugins { force } => shell.state.update(cx, |state, _| {

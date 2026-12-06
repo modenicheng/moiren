@@ -60,7 +60,7 @@ impl VirtualBoundaryProvider for PacketProvider {
             producer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             consumer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             probe: Arc::new(BoundaryProbe::default()),
-            session: Box::new(UnstartedSession),
+            session: Box::new(TraceSession),
         })
     }
 
@@ -78,19 +78,19 @@ impl VirtualBoundaryProvider for PacketProvider {
             producer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             consumer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             probe: Arc::new(BoundaryProbe::default()),
-            session: Box::new(UnstartedSession),
+            session: Box::new(TraceSession),
         })
     }
 }
 
-struct UnstartedSession;
-impl VirtualResourceSession for UnstartedSession {
+struct TraceSession;
+impl VirtualResourceSession for TraceSession {
     fn activate(&self) -> Result<(), BackendError> {
-        panic!("packet trace must not activate transport workers");
+        Ok(())
     }
     fn cancel(&self) {}
     fn status(&self) -> OwnerStatus {
-        OwnerStatus::Starting
+        OwnerStatus::Running
     }
     fn stop_and_join(self: Box<Self>) -> Result<(), BackendError> {
         Ok(())
@@ -222,6 +222,12 @@ fn trace(phase: usize, delay: usize) -> Trace {
     )
     .unwrap()
     .engine;
+    engine.render(GRAPH).unwrap();
+    let mut startup = [0.0; GRAPH * 2];
+    output.read_interleaved(&mut startup).unwrap();
+    super::wait_until(|| {
+        provider.playback.lock().unwrap().is_some() && provider.microphone.lock().unwrap().is_some()
+    });
     let mut playback = provider.playback.lock().unwrap().take().unwrap();
     let mut microphone = provider.microphone.lock().unwrap().take().unwrap();
     assert_eq!(playback.capacity_frames(), CAPACITY);
@@ -279,7 +285,7 @@ fn trace(phase: usize, delay: usize) -> Trace {
             result.shifted.observe(&block);
         }
     }
-    assert_eq!(engine.timeline(), END as u64);
+    assert_eq!(engine.timeline(), (END + GRAPH) as u64);
     // Never attach the prepared transport: exactly one Engine was rendered,
     // without workers, wall-clock waits, a driver, or a native stream.
     drop(prepared.transport);

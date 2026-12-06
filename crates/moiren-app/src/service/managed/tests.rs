@@ -100,7 +100,26 @@ fn virtual_only_apply_runs_without_physical_session_selectors() {
 }
 
 #[test]
-fn virtual_to_physical_apply_keeps_the_session_intent_across_owner_swaps() {
+fn missing_export_adapter_does_not_reject_a_valid_bound_graph() {
+    let (mut rig, _) = export_rig();
+    rig.driver.exports_runtime.adapter = None;
+    rig.request(AppRequest::ApplyGraph);
+    rig.tick();
+    assert!(
+        rig.driver.owner.is_some(),
+        "{:?}",
+        rig.c.graph.snapshot().last_error
+    );
+    rig.wait(|r| r.c.core.phase() == SessionPhase::Running);
+    assert_eq!(
+        rig.c.exports.statuses(&rig.c.graph.snapshot())[0].resource,
+        ExportResourceState::Unavailable
+    );
+    assert!(!rig.c.exports.statuses(&rig.c.graph.snapshot())[0].gate_open);
+}
+
+#[test]
+fn vad_to_software_input_keeps_the_native_output_owner() {
     let (mut rig, _) = export_rig();
     rig.request(AppRequest::Start(SessionSpec {
         source: InputSelection::Tone {
@@ -116,7 +135,8 @@ fn virtual_to_physical_apply_keeps_the_session_intent_across_owner_swaps() {
     let generation = rig.c.core.generation();
     rig.request(AppRequest::EditGraph(GraphEdit::SetExports(Vec::new())));
     rig.request(AppRequest::ApplyGraph);
-    rig.wait(|r| r.c.core.phase() == SessionPhase::Running && r.c.core.generation() != generation);
+    rig.wait(|r| r.c.graph.snapshot_ref().active_revision == Some(r.c.graph.candidate_revision()));
+    assert_eq!(rig.c.core.generation(), generation);
 }
 
 fn export_rig() -> (Rig, Arc<super::super::exports::runtime::tests::FakeAdapter>) {
@@ -179,7 +199,7 @@ fn export_presence_does_not_open_gate_until_engine_confirms_and_exit_revokes_it(
 }
 
 #[test]
-fn export_local_eligibility_recreates_after_drain_and_requires_fresh_apply() {
+fn export_local_eligibility_recreates_after_drain() {
     let (mut rig, adapter) = export_rig();
     rig.request(AppRequest::ApplyGraph);
     rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
@@ -196,8 +216,7 @@ fn export_local_eligibility_recreates_after_drain_and_requires_fresh_apply() {
             && statuses[0].allow_default
             && r.c.exports.observations[&id].allow_default
     });
-    assert_eq!(rig.c.graph.snapshot().active_revision, None);
-    assert!(!rig.c.exports.statuses(&rig.c.graph.snapshot())[0].gate_open);
+    rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
     assert!(
         adapter
             .calls
@@ -206,8 +225,6 @@ fn export_local_eligibility_recreates_after_drain_and_requires_fresh_apply() {
             .iter()
             .any(|(kind, _, _)| kind == "remove")
     );
-    rig.request(AppRequest::ApplyGraph);
-    rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
 }
 
 #[test]
@@ -310,7 +327,7 @@ fn explicit_exit_does_not_wait_for_failed_native_retirement_to_report_absence() 
 }
 
 #[test]
-fn export_name_apply_drains_owner_and_recreates_from_intent() {
+fn export_name_apply_recreates_without_restarting_audio() {
     let (mut rig, adapter) = export_rig();
     rig.request(AppRequest::ApplyGraph);
     rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
@@ -327,8 +344,8 @@ fn export_name_apply_drains_owner_and_recreates_from_intent() {
             .get(&id)
             .is_some_and(|o| o.intent.name == intent.name && o.gate_open)
     });
-    assert_eq!(rig.state.starts.load(Ordering::Acquire), 2);
-    assert_eq!(rig.state.stops.load(Ordering::Acquire), 1);
+    assert_eq!(rig.state.starts.load(Ordering::Acquire), 1);
+    assert_eq!(rig.state.stops.load(Ordering::Acquire), 0);
     assert_eq!(
         adapter
             .calls
@@ -585,94 +602,33 @@ fn unbound_export_without_pcm_does_not_block_later_graph_applies() {
 }
 
 #[test]
-fn apply_replaces_waiting_owner_after_export_pcm_drains_with_present_pdo() {
+fn running_graph_applies_while_bound_export_pcm_is_unavailable() {
     let (mut rig, adapter) = export_rig();
-    struct ReleasePreparation(Arc<State>);
-    impl Drop for ReleasePreparation {
-        fn drop(&mut self) {
-            self.0.block_update.store(false, Ordering::SeqCst);
-        }
-    }
-    // Release the fake preparation before Rig's shutdown even if an assertion
-    // fails, so this regression cannot strand the test process's cleanup join.
-    let _release = ReleasePreparation(rig.state.clone());
     rig.request(AppRequest::ApplyGraph);
     rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
-    let host_id = rig.driver.owner.as_ref().unwrap().observer.read().host_id;
-    let intent = rig.c.graph.snapshot().exports[0].clone();
-    rig.state.block_update.store(true, Ordering::SeqCst);
-    rig.state.ignore_update_cancel.store(true, Ordering::SeqCst);
+    let id = rig.driver.owner.as_ref().unwrap().observer.read().host_id;
+    let intent = rig.c.graph.snapshot_ref().exports[0].clone();
+    adapter.transport_unavailable.store(true, Ordering::Release);
+    rig.wait(|r| {
+        !r.driver
+            .exports_runtime
+            .ready_for(&r.c.exports, std::slice::from_ref(&intent))
+    });
     rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
         kind: NodeKind::Gain,
         channels: 2,
     }));
     rig.request(AppRequest::ApplyGraph);
-    rig.wait(|r| r.state.prepares.load(Ordering::SeqCst) == 2);
-    adapter.transport_unavailable.store(true, Ordering::Release);
-    rig.state.fail_owner.store(true, Ordering::SeqCst);
-    rig.wait(|r| {
-        r.c.core.phase() == SessionPhase::Failed
-            && !r
-                .driver
-                .exports_runtime
-                .ready_for(&r.c.exports, std::slice::from_ref(&intent))
-    });
-    assert!(
-        rig.driver
-            .exports_runtime
-            .lifecycle_ready_for(&rig.c.exports, std::slice::from_ref(&intent)),
-        "a drained PCM worker does not remove or fault the PDO"
-    );
+    rig.wait(|r| r.c.graph.snapshot_ref().active_revision == Some(r.c.graph.candidate_revision()));
     assert_eq!(
-        rig.driver
-            .owner
-            .as_ref()
-            .unwrap()
-            .observer
-            .read()
-            .state
-            .execution,
-        ExecutionState::WaitingForResources
+        rig.driver.owner.as_ref().unwrap().observer.read().host_id,
+        id
     );
-    rig.state.fail_owner.store(false, Ordering::SeqCst);
-    rig.request(AppRequest::ApplyGraph);
-    rig.tick();
-    assert!(
-        rig.driver.owner.is_none(),
-        "Apply must retire the stranded host before preparing a replacement PCM worker"
-    );
-    assert!(rig.driver.apply);
-    assert_eq!(adapter.revision.load(Ordering::Acquire), 0);
+    assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
     adapter
         .transport_unavailable
         .store(false, Ordering::Release);
-    for _ in 0..3 {
-        rig.tick();
-        assert!(rig.driver.owner.is_none());
-        assert_eq!(rig.driver.cleaning, 1);
-        assert_eq!(rig.state.prepares.load(Ordering::SeqCst), 2);
-        assert_eq!(rig.state.starts.load(Ordering::SeqCst), 1);
-    }
-    rig.state.block_update.store(false, Ordering::SeqCst);
-    rig.wait(|r| {
-        r.c.core.phase() == SessionPhase::Running
-            && r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open
-    });
-    assert_ne!(
-        rig.driver.owner.as_ref().unwrap().observer.read().host_id,
-        host_id
-    );
-    assert_eq!(rig.state.starts.load(Ordering::SeqCst), 2);
-    assert_eq!(rig.state.stops.load(Ordering::SeqCst), 1);
-    assert!(
-        adapter
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(kind, _, _)| kind != "remove"),
-        "PCM recovery must retain the healthy PDO"
-    );
+    rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
 }
 
 #[test]
@@ -710,44 +666,22 @@ fn nondefault_f32_and_f64_settings_support_export_admission_after_confirmation()
 }
 
 #[test]
-fn unsupported_export_apply_preserves_the_confirmed_owner_and_revision() {
-    use super::super::{ExportDirection, ExportIntent};
-    use moiren_engine::node::VirtualEndpointId;
+fn invalid_graph_with_missing_export_adapter_keeps_the_active_revision() {
     let mut rig = Rig::new();
     rig.start();
-    let active = rig.c.graph.snapshot().active_revision;
+    let active = rig.c.graph.snapshot_ref().active_revision;
     let generation = rig.c.core.generation();
-    let starts = rig.state.starts.load(Ordering::SeqCst);
-    let source = rig.node(NodeKind::Source);
-    rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
-        ExportIntent {
-            endpoint_id: VirtualEndpointId::from_bytes([0x81; 16]),
-            direction: ExportDirection::Playback,
-            name: "Playback".into(),
-            channels: 2,
-            enabled: true,
-            binding: Some(source),
-        },
-    ])));
-    let mut settings = rig.c.audio_settings.clone();
-    settings.processing.sample_rate = 96_000;
-    rig.request(AppRequest::SetAudioSettings(settings));
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Source,
+        channels: 2,
+    }));
     rig.request(AppRequest::ApplyGraph);
     rig.tick();
-    assert_eq!(rig.c.graph.snapshot().active_revision, active);
+    assert_eq!(rig.c.graph.snapshot_ref().active_revision, active);
     assert_eq!(rig.c.core.generation(), generation);
     assert_eq!(rig.c.core.phase(), SessionPhase::Running);
-    assert_eq!(rig.state.starts.load(Ordering::SeqCst), starts);
     assert_eq!(rig.state.stops.load(Ordering::SeqCst), 0);
-    assert_eq!(rig.c.active_audio_settings, Some(AudioSettings::default()));
-    assert!(
-        rig.c
-            .graph
-            .snapshot()
-            .last_error
-            .unwrap()
-            .contains("not integrated")
-    );
+    assert!(rig.c.graph.snapshot_ref().last_error.is_some());
 }
 
 #[test]

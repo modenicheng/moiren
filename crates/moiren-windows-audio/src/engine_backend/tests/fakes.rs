@@ -27,14 +27,14 @@ pub(super) struct Probe {
     pub requests: Mutex<Vec<VirtualBoundaryRequest>>,
     pub playback: Mutex<Vec<AudioWriter<f32>>>,
     pub microphones: Mutex<Vec<AudioReader<f32>>>,
-    pub fail_session: AtomicBool,
+    pub fail_playback: Arc<AtomicBool>,
+    pub fail_activation: AtomicBool,
 }
 
 pub(super) struct FakeProvider {
     pub probe: Arc<Probe>,
     pub fail_microphone: bool,
     pub short_carrier: bool,
-    pub cancel_after_playback: bool,
 }
 impl FakeProvider {
     pub fn new(probe: Arc<Probe>) -> Self {
@@ -42,15 +42,19 @@ impl FakeProvider {
             probe,
             fail_microphone: false,
             short_carrier: false,
-            cancel_after_playback: false,
         }
     }
-    fn session(&self, request: VirtualBoundaryRequest) -> Box<dyn VirtualResourceSession> {
+    fn session(
+        &self,
+        request: VirtualBoundaryRequest,
+        playback: bool,
+    ) -> Box<dyn VirtualResourceSession> {
         self.probe.prepared.fetch_add(1, Ordering::AcqRel);
         self.probe.requests.lock().unwrap().push(request);
         Box::new(FakeSession {
             probe: self.probe.clone(),
             active: AtomicBool::new(false),
+            failed: playback.then(|| self.probe.fail_playback.clone()),
         })
     }
     fn carrier(&self) -> (AudioWriter<f32>, AudioReader<f32>) {
@@ -61,24 +65,26 @@ impl VirtualBoundaryProvider for FakeProvider {
     fn prepare_playback(
         &self,
         request: VirtualBoundaryRequest,
-        cancel: &CancellationToken,
+        _: &CancellationToken,
     ) -> Result<PreparedVirtualPlayback, BackendError> {
         let (mut writer, reader) = self.carrier();
         if !self.short_carrier {
-            let samples: Vec<_> = (0..8192).flat_map(|_| [0.25, -0.5]).collect();
+            let capture = if self.probe.playback.lock().unwrap().is_empty() {
+                [0.25, -0.5]
+            } else {
+                [-0.25, 0.5]
+            };
+            let samples = capture.repeat(12_288);
             writer.write_interleaved(&samples).unwrap();
         }
         self.probe.playback.lock().unwrap().push(writer);
-        if self.cancel_after_playback {
-            cancel.cancel();
-        }
         Ok(PreparedVirtualPlayback {
             carrier: reader,
             reset_epoch: Arc::new(AtomicU64::new(0)),
             producer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             consumer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             probe: Arc::new(BoundaryProbe::default()),
-            session: self.session(request),
+            session: self.session(request, true),
         })
     }
     fn prepare_microphone(
@@ -99,7 +105,7 @@ impl VirtualBoundaryProvider for FakeProvider {
             producer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             consumer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             probe: Arc::new(BoundaryProbe::default()),
-            session: self.session(request),
+            session: self.session(request, false),
         })
     }
 }
@@ -107,9 +113,13 @@ impl VirtualBoundaryProvider for FakeProvider {
 struct FakeSession {
     probe: Arc<Probe>,
     active: AtomicBool,
+    failed: Option<Arc<AtomicBool>>,
 }
 impl VirtualResourceSession for FakeSession {
     fn activate(&self) -> Result<(), BackendError> {
+        if self.probe.fail_activation.load(Ordering::Acquire) {
+            return Err(session_error());
+        }
         self.probe.activated.fetch_add(1, Ordering::AcqRel);
         self.active.store(true, Ordering::Release);
         Ok(())
@@ -119,7 +129,11 @@ impl VirtualResourceSession for FakeSession {
         self.active.store(false, Ordering::Release);
     }
     fn status(&self) -> OwnerStatus {
-        if self.probe.fail_session.load(Ordering::Acquire) {
+        if self
+            .failed
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
             OwnerStatus::Failed(session_error())
         } else if self.active.load(Ordering::Acquire) {
             OwnerStatus::Running
@@ -127,9 +141,16 @@ impl VirtualResourceSession for FakeSession {
             OwnerStatus::Starting
         }
     }
+    fn failure_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.failed.clone()
+    }
     fn stop_and_join(self: Box<Self>) -> Result<(), BackendError> {
         self.probe.joined.fetch_add(1, Ordering::AcqRel);
-        if self.probe.fail_session.load(Ordering::Acquire) {
+        if self
+            .failed
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
             Err(session_error())
         } else {
             Ok(())
@@ -165,7 +186,7 @@ impl VirtualRealtimeClock for FakeClock {
     }
     fn wait_ticks(&mut self, ticks: u64) -> Result<ClockWake, BackendError> {
         // Finite even after an assertion unwinds; defensive owner Drop can join.
-        if self.waits == 16 {
+        if self.waits == 2048 {
             return Ok(ClockWake::Stopped);
         }
         self.waits += 1;
@@ -233,6 +254,7 @@ pub(super) struct NativeProbe {
     pub released: AtomicUsize,
     pub dropped: AtomicUsize,
     pub written: AtomicUsize,
+    pub marker_frames: AtomicUsize,
     pub master_groups: AtomicUsize,
 }
 pub(super) struct FakeNativeDevices {
@@ -404,6 +426,10 @@ impl NativeStream for FakeNative {
     }
     fn write(&mut self, input: &[StereoFrame]) -> Result<usize, BackendError> {
         self.probe.written.fetch_add(input.len(), Ordering::AcqRel);
+        self.probe.marker_frames.fetch_add(
+            input.iter().filter(|frame| frame[0].abs() > 0.01).count(),
+            Ordering::AcqRel,
+        );
         Ok(input.len())
     }
 }

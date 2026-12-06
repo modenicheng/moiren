@@ -139,8 +139,8 @@ impl ProjectDocument {
         Ok(())
     }
 
-    /// V1 physical/process/tone selectors keep their exact meaning. New export
-    /// intent is never inferred from names, graph nodes, or opaque device IDs.
+    /// V1 physical and tone selectors keep their meaning. New export intent is
+    /// never inferred from names, graph nodes, or opaque device IDs.
     pub fn migrate(mut self) -> Result<Self, PersistenceError> {
         if self.version == 1 {
             if !self.exports.is_empty() {
@@ -223,7 +223,6 @@ impl SessionDocument {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SourceDocument {
     Physical { endpoint_id: String },
-    Process { pid: u32, creation_time_100ns: u64 },
     Tone { frequency_hz: f64 },
 }
 
@@ -232,13 +231,6 @@ impl From<&InputSelection> for SourceDocument {
         match source {
             InputSelection::Physical { endpoint_id } => Self::Physical {
                 endpoint_id: endpoint_id.clone(),
-            },
-            InputSelection::Process {
-                pid,
-                creation_time_100ns,
-            } => Self::Process {
-                pid: *pid,
-                creation_time_100ns: *creation_time_100ns,
             },
             InputSelection::Tone { frequency_hz } => Self::Tone {
                 frequency_hz: *frequency_hz,
@@ -251,9 +243,6 @@ impl SourceDocument {
     pub fn validate(&self) -> Result<(), PersistenceError> {
         match self {
             Self::Physical { endpoint_id } => validate_identity(endpoint_id, "source.endpoint_id"),
-            Self::Process { pid, .. } if *pid == 0 => {
-                Err(PersistenceError::invalid("source.pid", "must be nonzero"))
-            }
             Self::Tone { frequency_hz }
                 if !frequency_hz.is_finite()
                     || *frequency_hz <= 0.0
@@ -272,13 +261,6 @@ impl SourceDocument {
         match self {
             Self::Physical { endpoint_id } => InputSelection::Physical {
                 endpoint_id: endpoint_id.clone(),
-            },
-            Self::Process {
-                pid,
-                creation_time_100ns,
-            } => InputSelection::Process {
-                pid: *pid,
-                creation_time_100ns: *creation_time_100ns,
             },
             Self::Tone { frequency_hz } => InputSelection::Tone {
                 frequency_hz: *frequency_hz,
@@ -374,7 +356,6 @@ pub enum WorkspaceDocument {
 pub enum SourceClassDocument {
     Physical,
     Virtual,
-    Application,
     Tone,
 }
 

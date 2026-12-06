@@ -157,10 +157,9 @@ fn professional_timing_uses_actual_format_and_hides_stale_generation() {
     }
     let stream = observed_stream(&mut state.snapshot);
     stream.actual.buffer_frames = 0;
-    stream.endpoint = StreamEndpoint::Application {
-        pid: 27,
-        creation_time_100ns: 3,
-    };
+    stream.endpoint = StreamEndpoint::Virtual(moiren_engine::node::VirtualEndpointId::from_bytes(
+        [0x42; 16],
+    ));
     let views = crate::ui::presentation::native_timing_views(&state.snapshot);
     assert!(views.streams[0].summary.ends_with('—'));
     assert!(
@@ -169,14 +168,18 @@ fn professional_timing_uses_actual_format_and_hides_stale_generation() {
             .iter()
             .any(|(label, value)| label == "Bridge counters" && value == "—")
     );
-    observed_stream(&mut state.snapshot).queued_boundary = Some(QueuedBoundaryTiming::Process {
-        fill_frames: 0,
-        dropped_frames: 0,
-        underrun_frames: 2,
-    });
+    observed_stream(&mut state.snapshot).queued_boundary = Some(QueuedBoundaryTiming::Virtual(
+        moiren_windows_audio::virtual_owner::BoundaryProbeSample {
+            level_frames: 0,
+            xruns: 2,
+            ..Default::default()
+        },
+    ));
     let views = crate::ui::presentation::native_timing_views(&state.snapshot);
     assert!(views.streams[0].rows.iter().any(|(label, value)| {
-        label == "Bridge counters" && value.contains("dropped 0") && value.contains("underrun 2")
+        label == "Bridge counters"
+            && value.contains("PCM carrier 0 frames")
+            && value.contains("XRUN 2")
     }));
     Arc::make_mut(&mut state.snapshot).generation = SessionGeneration(8);
     let stale = crate::ui::presentation::native_timing_views(&state.snapshot);

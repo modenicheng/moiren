@@ -12,7 +12,8 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
     // duration stays out of it entirely (graph-page keys must stay 1 Hz-free).
     graph.recording = c.recordings.cards();
     AppSnapshot {
-        application_routes: c.application_routes.clone(),
+        #[cfg(windows)]
+        vad_sessions: c.vad_sessions.clone(),
         loaded_project: c.loaded_project.clone(),
         exports: c.exports.statuses(&graph),
         export_plan: c.exports.reconcile(&graph),
@@ -120,8 +121,15 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
             .filter(|_| c.fresh(c.core.generation()));
         last.active_audio_settings.as_ref() == projected
     };
+    #[cfg(windows)]
+    if !match (&last.vad_sessions, &c.vad_sessions) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    } {
+        return false;
+    }
     loaded_project_same
-        && last.application_routes == c.application_routes
         && observations_same
         && active_settings_same
         && last.latency_profile == c.latency_profile
