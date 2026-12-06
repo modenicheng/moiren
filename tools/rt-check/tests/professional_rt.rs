@@ -22,6 +22,8 @@ use moiren_windows_audio::latency;
 use moiren_windows_audio::process_loopback;
 use moiren_windows_audio::native;
 use moiren_windows_audio::virtual_owner;
+#[cfg(windows)]
+use moiren_windows_audio::{Activation, ActivationGate, StopSignal};
 use std::{
     marker::PhantomData,
     sync::{

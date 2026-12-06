@@ -86,6 +86,16 @@ pub(super) struct AbsentEntry {
     pub node: NodeId,
     pub configuration: NodeConfig,
     pub device: AbsentDevice,
+    /// A running stream's entry becomes probeable only after native teardown.
+    pub running_stream: Option<Arc<super::observations::Counters>>,
+}
+
+impl AbsentEntry {
+    fn should_probe(&self) -> bool {
+        self.running_stream
+            .as_ref()
+            .is_none_or(|counters| counters.native_absence_settled())
+    }
 }
 
 /// One endpoint identity a worker reports when its running stream dies of
@@ -323,7 +333,9 @@ impl AbsenceMonitor {
                 }
             }
         }
-        if state.entries.is_empty() || state.next_probe.is_some_and(|next| Instant::now() < next) {
+        if state.next_probe.is_some_and(|next| Instant::now() < next)
+            || !state.entries.iter().any(AbsentEntry::should_probe)
+        {
             return None;
         }
         state.next_probe = Some(Instant::now() + ABSENCE_PROBE_INTERVAL);
@@ -345,7 +357,7 @@ impl AbsenceMonitor {
                 // the host control thread.
                 let outcome = entries
                     .iter()
-                    .position(|entry| probe(&entry.device))
+                    .position(|entry| entry.should_probe() && probe(&entry.device))
                     .map(SweepOutcome::Returned)
                     .unwrap_or(SweepOutcome::NothingReturned);
                 let _ = sender.send(outcome);
@@ -392,6 +404,7 @@ mod tests {
                 input: true,
                 native_id: None,
             },
+            running_stream: None,
         }
     }
 

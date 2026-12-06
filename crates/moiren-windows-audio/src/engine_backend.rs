@@ -497,7 +497,14 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                 },
                 _ => continue,
             };
-            let resolved = native.resolve(selector, device, input)?;
+            let resolved = match native.resolve(selector, device, input) {
+                Ok(resolved) => resolved,
+                Err(error @ BackendError::ResourceAbsent(_)) => {
+                    log::warn!(target: "moiren::audio::professional", "native resolve failed for {node:?}: {error}");
+                    Resolved::Absent
+                }
+                Err(error) => return Err(error),
+            };
             let (id, endpoint) = match resolved {
                 Resolved::Absent => {
                     // The device is gone right now: the node keeps its binding
@@ -865,11 +872,35 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                     );
                 }
                 Some(Err(error)) => {
-                    // Other groups are already opening. Collect their failures
-                    // within the same deadline so one bad stream cannot hide another.
                     let open = pending.remove(0);
                     open.opening.abandon();
-                    failures.extend(open.group.open_failures(error));
+                    if matches!(error, BackendError::ResourceAbsent(_)) {
+                        log::warn!(
+                            target: "moiren::audio::professional",
+                            "native endpoint {:?} was lost during open: {error}", open.group.id
+                        );
+                        for (direction, input) in open
+                            .group
+                            .input
+                            .into_iter()
+                            .map(|d| (d, true))
+                            .chain(open.group.output.into_iter().map(|d| (d, false)))
+                        {
+                            self.runtime_absent.mark(RuntimeAbsentMark {
+                                backend: open.group.backend,
+                                selector: direction.selector.clone(),
+                                native_id: open.group.id.clone(),
+                            });
+                            absent.push(AbsentPending {
+                                direction,
+                                input,
+                                native_id: Some(open.group.id.clone()),
+                            });
+                        }
+                    } else {
+                        // Collect hard failures for other groups within the same deadline.
+                        failures.extend(open.group.open_failures(error));
+                    }
                     self.observations.publish_progress(
                         request.owner_generation,
                         groups_total,
@@ -910,6 +941,7 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                     ))));
             }
         }
+        let mut absent_entries = Vec::new();
         for OpenedGroup {
             group,
             counters,
@@ -942,6 +974,24 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                         "native driver buffer does not match the exact requested frame count",
                     ));
                 }
+            }
+            for (direction, input) in group
+                .input
+                .iter()
+                .map(|d| (d, true))
+                .chain(group.output.iter().map(|d| (d, false)))
+            {
+                absent_entries.push(AbsentEntry {
+                    node: direction.node,
+                    configuration: request.project.nodes[&direction.node].clone(),
+                    device: AbsentDevice {
+                        selector: direction.selector.clone(),
+                        backend: direction.device.backend,
+                        input,
+                        native_id: Some(group.id.clone()),
+                    },
+                    running_stream: Some(counters.clone()),
+                });
             }
             if let Some(input) = &group.input {
                 bindings
@@ -986,8 +1036,6 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
         // nothing. Under a physical clock an absent render node joins the
         // transport's sink bookkeeping like a virtual sink; the engine
         // itself writes it during every render.
-        let mut absent_entries = Vec::with_capacity(absent.len());
-        let mut absent_virtual_sinks = Vec::new();
         for pending in absent {
             let AbsentPending {
                 direction,
@@ -1008,13 +1056,7 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                 bindings
                     .bind_sink(direction.node, DiscardSink { channels: 2 })
                     .map_err(unsupported)?;
-                if matches!(clock, ProjectClock::Physical(_)) {
-                    transport.sinks.push(direction.node);
-                } else {
-                    // The virtual owner must protect every graph sink; an
-                    // absent discard sink is bookkept like a virtual one.
-                    absent_virtual_sinks.push(direction.node);
-                }
+                transport.sinks.push(direction.node);
             }
             transport.streams.push((
                 absent_observation(&direction, input, rate),
@@ -1029,7 +1071,11 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                     input,
                     native_id,
                 },
+                running_stream: None,
             });
+        }
+        if matches!(clock, ProjectClock::Physical(_)) {
+            owner::fallback::prepare(&mut transport, &*self.virtual_clock)?;
         }
         self.absence
             .register(request.owner_generation, absent_entries);
@@ -1037,11 +1083,10 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             return Err(BackendError::Cancelled);
         }
         if clock == ProjectClock::VirtualRealtime {
-            // Captures keep their existing native owner threads and retirement
-            // protocol. Only the QPC owner receives and advances the Engine.
-            // The retired transport keeps publishing and fencing the stream
-            // observations even when it owns no worker or auxiliary, so
-            // virtual-only projects stay visible in the diagnostics snapshot.
+            // QPC owns the Engine and protects every sink binding, including
+            // live physical outputs fed by native follower workers.
+            let mut virtual_sinks = virtual_sinks;
+            virtual_sinks.append(&mut transport.sinks);
             virtual_sessions.push(transport.into_follower(cancel.clone())?);
             let stop = crate::StopSignal::new().map_err(unsupported)?;
             let gate = crate::ActivationGate::new(stop.clone()).map_err(unsupported)?;
@@ -1049,8 +1094,6 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             if cancel.is_cancelled() {
                 return Err(BackendError::Cancelled);
             }
-            let mut virtual_sinks = virtual_sinks;
-            virtual_sinks.extend(absent_virtual_sinks);
             return Ok(PreparedBackend {
                 bindings,
                 transport: Some(Box::new(VirtualPreparedTransport::new(
@@ -1147,7 +1190,6 @@ fn process_selector(executable: &str) -> Result<(u32, u64), BackendError> {
 }
 struct ProcessOwner {
     capture: Option<crate::capture::CaptureSession>,
-    target_exited: Arc<std::sync::atomic::AtomicBool>,
     gate: crate::ActivationGate,
     stop: crate::StopSignal,
 }
@@ -1159,39 +1201,60 @@ impl AuxiliaryOwner for ProcessOwner {
         let _ = self.stop.request_stop();
     }
     fn running(&self) -> bool {
-        self.target_exited
-            .load(std::sync::atomic::Ordering::Acquire)
-            || self.capture.as_ref().is_some_and(|c| c.has_started())
+        matches!(self.status(), moiren_engine::host::OwnerStatus::Running)
     }
     fn finished(&self) -> bool {
-        self.capture.as_ref().is_some_and(|c| c.is_finished())
-            && !self
-                .target_exited
-                .load(std::sync::atomic::Ordering::Acquire)
+        matches!(self.status(), moiren_engine::host::OwnerStatus::Failed(_))
+    }
+    fn status(&self) -> moiren_engine::host::OwnerStatus {
+        use crate::{capture::CaptureStatus, process_loopback::capture_is_unavailable};
+        use moiren_engine::host::OwnerStatus;
+        let Some(capture) = &self.capture else {
+            return OwnerStatus::Failed(BackendError::Failed(
+                "missing process capture worker".into(),
+            ));
+        };
+        if capture.is_finished() {
+            match capture.outcome() {
+                Some(Ok(CaptureStatus::TargetExited)) => OwnerStatus::Running,
+                Some(Err(error)) if capture_is_unavailable(error) => OwnerStatus::Running,
+                Some(Err(error)) => OwnerStatus::Failed(process_failure(error)),
+                Some(Ok(status)) => OwnerStatus::Failed(BackendError::Failed(format!(
+                    "unexpected process capture outcome: {status:?}"
+                ))),
+                None => OwnerStatus::Failed(BackendError::WorkerPanicked),
+            }
+        } else if capture.has_started() {
+            OwnerStatus::Running
+        } else {
+            OwnerStatus::Starting
+        }
     }
     fn join(&mut self, deadline: Instant) -> Result<(), BackendError> {
         if let Some(capture) = self.capture.take() {
             // The loopback worker's COM wind-down gets the same teardown
             // bound as the native streams: a wedged release detaches the
             // worker instead of parking the cleanup lane (issue #105).
-            let report = capture.join_within(deadline).map_err(|error| {
-                if matches!(error, crate::capture::CaptureError::TeardownTimeout) {
-                    BackendError::ResourceUnavailable(
-                        "process capture worker did not finish teardown within its deadline".into(),
-                    )
-                } else {
-                    unsupported(error)
-                }
-            })?;
-            if report.status == crate::capture::CaptureStatus::Failed {
-                return Err(BackendError::ResourceUnavailable(
-                    report
-                        .failure
-                        .unwrap_or_else(|| "process capture failed".into()),
-                ));
+            let outcome = capture.outcome_handle();
+            capture.join_within(deadline).map_err(process_failure)?;
+            if let Some(Err(error)) = outcome.get().copied()
+                && !crate::process_loopback::capture_is_unavailable(error)
+                && error != crate::capture::CaptureError::Cancelled
+            {
+                return Err(process_failure(error));
             }
         }
         Ok(())
+    }
+}
+
+fn process_failure(error: crate::capture::CaptureError) -> BackendError {
+    use crate::capture::CaptureError;
+    match error {
+        CaptureError::WorkerPanicked => BackendError::WorkerPanicked,
+        CaptureError::Cancelled => BackendError::Cancelled,
+        CaptureError::TeardownTimeout => BackendError::ResourceUnavailable(error.to_string()),
+        _ => BackendError::Failed(error.to_string()),
     }
 }
 #[allow(clippy::too_many_arguments)]
@@ -1213,13 +1276,12 @@ fn prepare_process<S: ProcessingSample>(
     // to this backend's `OPEN_DEADLINE`. A wedged loopback open therefore
     // degrades to a preparation error instead of freezing
     // `moiren-host-prepare`.
-    let target = match crate::process_loopback::inspect_process(identity.0) {
-        Ok(target) if target.creation_time_100ns == identity.1 => target,
-        Ok(_) => return bind_absent_process(node, device, identity, bindings, transport),
-        Err(error) if process_is_gone(error) => {
-            return bind_absent_process(node, device, identity, bindings, transport);
+    let target = match crate::process_loopback::inspect_selected(identity.0, identity.1) {
+        Ok(target) => target,
+        Err(error) if crate::process_loopback::capture_is_unavailable(error) => {
+            return bind_absent_process(node, device, identity, bindings, transport, error);
         }
-        Err(error) => return Err(unsupported(error)),
+        Err(error) => return Err(process_failure(error)),
     };
     let stop = crate::StopSignal::new().map_err(unsupported)?;
     let gate = crate::ActivationGate::new(stop.clone()).map_err(unsupported)?;
@@ -1238,24 +1300,23 @@ fn prepare_process<S: ProcessingSample>(
         gate.clone(),
     ) {
         Ok(prepared) => prepared,
-        Err(error) if process_is_gone(error) => {
-            return bind_absent_process(node, device, identity, bindings, transport);
+        Err(error) if crate::process_loopback::capture_is_unavailable(error) => {
+            return bind_absent_process(node, device, identity, bindings, transport, error);
         }
-        Err(error) => return Err(unsupported(error)),
+        Err(error) => return Err(process_failure(error)),
     };
     let channels = prepared.channels;
     let sample_rate = prepared.sample_rate;
     let buffer_frames = prepared.buffer_frames;
-    let target_exited = prepared.session.target_exit_flag();
+    let unavailable = prepared.session.unavailable_flag();
     transport.auxiliaries.push(Box::new(ProcessOwner {
         capture: Some(prepared.session),
-        target_exited: target_exited.clone(),
         gate,
         stop,
     }));
     let source = ProcessSource::<S> {
         source: prepared.source,
-        target_exited: target_exited.clone(),
+        unavailable: unavailable.clone(),
         src: StereoResampler::new(48000, engine_rate, capacity).map_err(unsupported)?,
         scratch: vec![0.0; 512].into_boxed_slice(),
         marker: PhantomData,
@@ -1274,24 +1335,9 @@ fn prepare_process<S: ProcessingSample>(
             },
             false,
         ),
-        Arc::new(Counters::for_process(prepared.observer, target_exited)),
+        Arc::new(Counters::for_process(prepared.observer, unavailable)),
     ));
     Ok(())
-}
-
-fn process_is_gone(error: crate::capture::CaptureError) -> bool {
-    use crate::capture::CaptureError;
-    use windows::{Win32::Foundation::ERROR_INVALID_PARAMETER, core::HRESULT};
-    match error {
-        CaptureError::TargetExited | CaptureError::ProcessIdentityChanged => true,
-        CaptureError::Api { stage, hresult } => {
-            matches!(
-                stage,
-                "OpenProcess(loopback selection)" | "OpenProcess(loopback owner)"
-            ) && hresult == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0).0
-        }
-        _ => false,
-    }
 }
 
 fn bind_absent_process<S: ProcessingSample>(
@@ -1300,7 +1346,9 @@ fn bind_absent_process<S: ProcessingSample>(
     identity: (u32, u64),
     bindings: &mut NodeBindings<S>,
     transport: &mut Transport<S>,
+    error: crate::capture::CaptureError,
 ) -> Result<(), BackendError> {
+    log::warn!(target: "moiren::audio::professional", "process capture unavailable for {node:?} ({identity:?}): {error}");
     // The original PID may now refer to a different process. Keep only
     // the planned silence binding until the user selects a new instance.
     bindings

@@ -70,17 +70,25 @@ pub(crate) fn wait_target(
 
 pub struct CaptureSession {
     started: Arc<AtomicBool>,
-    target_exited: Arc<AtomicBool>,
+    unavailable: Arc<AtomicBool>,
+    outcome: Arc<std::sync::OnceLock<CaptureOutcome>>,
     stop: Arc<StdHandle>,
     worker: Option<JoinHandle<CaptureReport>>,
 }
+pub(crate) type CaptureOutcome = Result<super::CaptureStatus, CaptureError>;
 impl CaptureSession {
     /// True only after the native client successfully starts.
     pub fn has_started(&self) -> bool {
         self.started.load(Ordering::Acquire)
     }
-    pub(crate) fn target_exit_flag(&self) -> Arc<AtomicBool> {
-        self.target_exited.clone()
+    pub(crate) fn unavailable_flag(&self) -> Arc<AtomicBool> {
+        self.unavailable.clone()
+    }
+    pub(crate) fn outcome(&self) -> Option<CaptureOutcome> {
+        self.outcome.get().copied()
+    }
+    pub(crate) fn outcome_handle(&self) -> Arc<std::sync::OnceLock<CaptureOutcome>> {
+        self.outcome.clone()
     }
 
     /// Link a render owner to this stream before starting output. Both observe
@@ -164,11 +172,11 @@ pub struct PreparedCapture {
     pub buffer_frames: Option<u32>,
 }
 pub(crate) struct Startup {
-    source: ClockSource,
-    observer: BridgeObserver,
-    sample_rate: u32,
-    channels: usize,
-    buffer_frames: Option<u32>,
+    pub(crate) source: ClockSource,
+    pub(crate) observer: BridgeObserver,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: usize,
+    pub(crate) buffer_frames: Option<u32>,
 }
 /// Deadline for the startup handshake (issue #105 open bound): the worker
 /// holds the negotiation, process-loopback activation (itself bounded at
@@ -187,7 +195,7 @@ pub(crate) fn start_owner(
         Arc<StdHandle>,
         mpsc::SyncSender<Result<Startup, CaptureError>>,
         Arc<AtomicBool>,
-    ) -> CaptureReport
+    ) -> (CaptureReport, CaptureOutcome)
     + Send
     + 'static,
 ) -> Result<PreparedCapture, CaptureError> {
@@ -195,8 +203,10 @@ pub(crate) fn start_owner(
     let worker_stop = Arc::clone(&stop);
     let started = Arc::new(AtomicBool::new(false));
     let worker_started = started.clone();
-    let target_exited = Arc::new(AtomicBool::new(false));
-    let worker_exit_flag = target_exited.clone();
+    let unavailable = Arc::new(AtomicBool::new(false));
+    let worker_unavailable = unavailable.clone();
+    let outcome = Arc::new(std::sync::OnceLock::new());
+    let worker_outcome = outcome.clone();
     let (tx, rx) = mpsc::sync_channel(1);
     let thread_guard = moiren_engine::threads::register_thread(
         "moiren-shared-capture",
@@ -206,10 +216,16 @@ pub(crate) fn start_owner(
         .name("moiren-shared-capture".into())
         .spawn(move || {
             thread_guard.enter();
-            let report = owner(worker_stop, tx, worker_started);
-            if report.status == super::CaptureStatus::TargetExited {
-                worker_exit_flag.store(true, Ordering::Release);
+            let (report, result) = owner(worker_stop, tx, worker_started);
+            if result == Ok(super::CaptureStatus::TargetExited)
+                || result.is_err_and(crate::process_loopback::capture_is_unavailable)
+            {
+                worker_unavailable.store(true, Ordering::Release);
+                if let Err(error) = result {
+                    log::warn!(target: "moiren::audio::process_capture", "process capture unavailable for {:?}: {error}", report.process);
+                }
             }
+            let _ = worker_outcome.set(result);
             report
         })
         .map_err(|error| CaptureError::WorkerSpawn {
@@ -218,7 +234,8 @@ pub(crate) fn start_owner(
     let session = CaptureSession {
         stop,
         started,
-        target_exited,
+        unavailable,
+        outcome,
         worker: Some(worker),
     };
     match rx.recv_timeout(STARTUP_HANDSHAKE_DEADLINE) {

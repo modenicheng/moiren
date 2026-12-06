@@ -71,7 +71,7 @@ pub fn prepare_process_capture_with_gate(
         if let Some(debug) = debug {
             debug.log(&report, options.buffer_duration_frames);
         }
-        report
+        (report, result)
     })
 }
 fn cancelled(stop: &StdHandle) -> Result<(), CaptureError> {

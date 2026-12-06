@@ -24,6 +24,19 @@ pub fn inspect_process(pid: u32) -> Result<ProcessIdentity, CaptureError> {
     }
     Ok(process.identity)
 }
+
+pub(crate) fn inspect_selected(
+    pid: u32,
+    creation_time_100ns: u64,
+) -> Result<ProcessIdentity, CaptureError> {
+    open_selected(&ProcessIdentity {
+        pid,
+        creation_time_100ns,
+        executable_name: String::new(),
+    })
+    .map(|process| process.identity)
+}
+
 pub(super) fn open_selected(selected: &ProcessIdentity) -> Result<Process, CaptureError> {
     let process = api("OpenProcess(loopback owner)", Process::open(selected.pid))?;
     if !selected.same_process(&process.identity) {

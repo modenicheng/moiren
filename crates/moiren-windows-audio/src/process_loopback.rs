@@ -13,12 +13,47 @@ mod identity;
 mod stream;
 #[cfg(windows)]
 pub use identity::inspect_process;
+#[cfg(windows)]
+pub(crate) use identity::inspect_selected;
 #[cfg(all(windows, feature = "probe-tools"))]
 pub(crate) use stream::{capture_format, process_loopback_stream_flags};
 #[cfg(windows)]
 pub use stream::{
     prepare_process_capture_with_gate, start_process_capture, start_process_capture_with_stop,
 };
+
+#[cfg(windows)]
+pub(crate) fn capture_is_unavailable(error: CaptureError) -> bool {
+    use windows::{
+        Win32::{
+            Foundation::{E_ACCESSDENIED, ERROR_INVALID_PARAMETER},
+            Media::Audio::{
+                AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED,
+                AUDCLNT_E_SERVICE_NOT_RUNNING,
+            },
+        },
+        core::HRESULT,
+    };
+    match error {
+        CaptureError::TargetExited
+        | CaptureError::ProcessIdentityChanged
+        | CaptureError::ActivationTimeout
+        | CaptureError::HandshakeTimeout => true,
+        CaptureError::Api { stage, hresult } => {
+            matches!(
+                hresult,
+                h if h == AUDCLNT_E_DEVICE_INVALIDATED.0
+                    || h == AUDCLNT_E_SERVICE_NOT_RUNNING.0
+                    || h == AUDCLNT_E_DEVICE_IN_USE.0
+            ) || (matches!(
+                stage,
+                "OpenProcess(loopback selection)" | "OpenProcess(loopback owner)"
+            ) && (hresult == E_ACCESSDENIED.0
+                || hresult == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0).0))
+        }
+        _ => false,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProcessIdentity {

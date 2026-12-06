@@ -33,6 +33,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+#[path = "owner/fallback.rs"]
+pub(super) mod fallback;
 #[cfg(test)]
 #[path = "owner/idle_tests.rs"]
 mod idle_tests;
@@ -101,6 +104,8 @@ pub(super) struct RunState {
     gate: Condvar,
     mutex: Mutex<()>,
     failure: Mutex<Option<Failure>>,
+    #[cfg(windows)]
+    fallback: std::sync::OnceLock<fallback::Fallback>,
 }
 struct Failure {
     error: BackendError,
@@ -110,6 +115,10 @@ impl RunState {
     pub fn cancel(&self) {
         let _guard = self.mutex.lock().unwrap_or_else(|p| p.into_inner());
         self.stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        if let Some(fallback) = self.fallback.get() {
+            fallback.stop();
+        }
         self.gate.notify_all();
     }
     fn fail(&self, error: BackendError) {
@@ -273,9 +282,7 @@ pub(super) struct WorkerRequest<S: ProcessingSample> {
     pub master: bool,
     pub recovery: Option<RecoveryTicket>,
     /// Marks this worker's endpoints when its stream dies of an absence-class
-    /// error: the runtime-unplug report happens before the failure is
-    /// recorded, so the supervisor's immediate re-prepare can never race the
-    /// mark and resolve the endpoint as still-present (issue #105).
+    /// error, before allowing the return watch to reopen them.
     pub absence: Option<RuntimeAbsenceReport>,
 }
 
@@ -545,6 +552,40 @@ fn native_owner<S: ProcessingSample>(
         }
         Ok(())
     }));
+    let lost_stream =
+        request.absence.is_some() && matches!(&result, Ok(Err(BackendError::ResourceAbsent(_))));
+    if lost_stream {
+        request.counters.mark_native_absent();
+        if !request.master {
+            started.store(true, Ordering::Release);
+        }
+    }
+    #[cfg(windows)]
+    let fallback_started = if request.master
+        && lost_stream
+        && !fence.load(Ordering::Acquire)
+        && !request.state.stop.load(Ordering::Acquire)
+        && let Some(fallback) = request.state.fallback.get()
+        && let Some(engine) = engine.take()
+    {
+        // Release the same Engine to QPC before apartment-local driver teardown.
+        // A wedged release must not hold the graph or its healthy followers.
+        request.slot.put(engine);
+        match fallback.activate() {
+            Ok(()) => {
+                started.store(true, Ordering::Release);
+                true
+            }
+            Err(error) => {
+                request.state.fail(error);
+                false
+            }
+        }
+    } else {
+        false
+    };
+    #[cfg(not(windows))]
+    let fallback_started = false;
     // Return the complete runtime before any worker-local teardown: the
     // host alone retires/drops its processors, and a wedged stop()/release()
     // below must not hold the runtime hostage past the teardown deadline
@@ -594,7 +635,10 @@ fn native_owner<S: ProcessingSample>(
                 "native {phase} failed: master={} error={error:?}",
                 request.master,
             );
-            if failure != Some(BackendError::WorkerPanicked) {
+            if failure.as_ref().is_none_or(|previous| {
+                *previous != BackendError::WorkerPanicked
+                    && !matches!(error, BackendError::ResourceAbsent(_))
+            }) {
                 failure = Some(error);
             }
         }
@@ -613,14 +657,14 @@ fn native_owner<S: ProcessingSample>(
         // transport already moved on, and the cleanup lane recorded the
         // abandonment fault itself.
         if !fence.load(Ordering::Acquire) {
-            // A device-removal failure reports its endpoints as runtime
-            // absent before the failure becomes visible: the supervisor's
-            // degrade re-prepare (which only starts after this worker joined
-            // its cleanup) then binds them as null streams.
             if matches!(error, BackendError::ResourceAbsent(_))
                 && let Some(absence) = &request.absence
             {
                 absence.report();
+                if lost_stream && (!request.master || fallback_started) {
+                    request.counters.finish_native_absence();
+                    return;
+                }
             }
             request.state.record_failure(error, recovery);
         }
@@ -859,6 +903,8 @@ impl Pump {
 
 pub(super) struct Transport<S: ProcessingSample> {
     pub workers: Vec<Worker>,
+    #[cfg(windows)]
+    standby: Option<Worker>,
     pub auxiliaries: Vec<Box<dyn AuxiliaryOwner>>,
     pub state: Arc<RunState>,
     pub slot: Arc<EngineSlot<S>>,
@@ -872,6 +918,8 @@ impl<S: ProcessingSample> Transport<S> {
     pub fn new(generation: u64, observations: ProfessionalObservations) -> Self {
         Self {
             workers: Vec::new(),
+            #[cfg(windows)]
+            standby: None,
             auxiliaries: Vec::new(),
             state: Arc::default(),
             slot: Arc::default(),
@@ -1007,6 +1055,13 @@ impl<S: ProcessingSample> Transport<S> {
         for worker in &mut self.workers {
             let deadline = (Instant::now() + worker_deadline).min(total_deadline);
             if let Err(error) = worker.join_within(deadline) {
+                self.state.fail(error);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(standby) = &mut self.standby {
+            let deadline = (Instant::now() + worker_deadline).min(total_deadline);
+            if let Err(error) = standby.join_within(deadline) {
                 self.state.fail(error);
             }
         }

@@ -241,6 +241,8 @@ pub(super) struct FakeNativeDevices {
     /// Endpoints that report absence at resolve time, driving the null-stream
     /// preparation path.
     pub absent: Vec<String>,
+    /// Device loss between a successful resolve and native open.
+    pub absent_on_open: Vec<String>,
     /// Endpoints whose stream dies with the runtime-unplug absence error on
     /// its first run-loop wait — a device removed mid-run.
     pub unplug: Vec<String>,
@@ -287,6 +289,7 @@ impl NativeDevices for FakeNativeDevices {
         let probe = self.probe.clone();
         let faults = self.faults;
         let hangs = self.hang.contains(&group.id);
+        let lost_on_open = self.absent_on_open.contains(&group.id);
         let unplugs = self.unplug.contains(&group.id);
         let hang_gate = self.hang_gate.clone();
         let open_barrier = self.open_barrier.clone();
@@ -325,6 +328,9 @@ impl NativeDevices for FakeNativeDevices {
             }
             if hangs {
                 hang_gate.wait();
+            }
+            if lost_on_open {
+                return Err(absence_error());
             }
             if faults.open {
                 return Err(native_error("open"));

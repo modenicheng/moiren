@@ -146,7 +146,8 @@ professional-only consolidation; the library behavior below is current.
 units, and executable basename. The graph-level selector is
 `InputSource::Application { executable, intent }`; `ProcessLoopbackOptions`
 carries the resolved identity and the owner reopens and verifies it before
-activation. A stale/recycled PID fails instead of binding another application.
+activation. A stale/recycled PID binds silence in the managed graph instead
+of capturing another application.
 Targets containing this host (itself or an ancestor) are rejected to prevent
 output feedback. Ancestry checks are conservative when Windows parent PIDs are
 stale. Other application sources are not enumerated or captured automatically.
@@ -175,6 +176,15 @@ DATA_DISCONTINUITY and timestamp diagnostics. Physical sources retain frame-gap
 detection. The capture report identifies source kind and process identity;
 `endpoint_id` is null for a virtual process source, and Windows conversion is
 explicit.
+
+In the managed graph, loss of the selected process or a recognized external
+capture failure silences only that source. The original capture error is
+retained for diagnostics. No other instance is selected automatically. Physical
+device removal during open or streaming uses silence/discard bindings. On
+confirmed loss of the physical master, a prepared QPC thread takes the same
+Engine before native teardown, preserving its timeline and live followers.
+Reattaching a returned device can still replace the owner. Invalid graph
+settings and worker panics remain errors.
 
 Worker-side `prepare_capture_with_gate` and `prepare_process_capture_with_gate`
 negotiate native streams before one shared `ActivationGate` releases their
