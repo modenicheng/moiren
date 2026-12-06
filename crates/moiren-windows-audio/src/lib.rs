@@ -30,6 +30,10 @@ pub mod native;
 pub mod process_loopback;
 pub(crate) mod resample;
 pub(crate) mod servo;
+#[cfg(windows)]
+pub mod session_mixer;
+#[cfg(all(not(windows), test))]
+mod session_mixer;
 pub mod stats;
 pub mod vad;
 #[cfg(windows)]
