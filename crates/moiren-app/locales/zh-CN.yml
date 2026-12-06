@@ -86,9 +86,9 @@ _version: 2
 "Catalog":
   en: Catalog
   zh-CN: 设备目录
-"%{inputs} inputs / %{outputs} outputs / %{asio} ASIO drivers / %{apps} applications":
-  en: "%{inputs} inputs / %{outputs} outputs / %{asio} ASIO drivers / %{apps} applications"
-  zh-CN: "%{inputs} 个输入 / %{outputs} 个输出 / %{asio} 个 ASIO 驱动 / %{apps} 个应用"
+"%{inputs} inputs / %{outputs} outputs / %{asio} ASIO drivers":
+  en: "%{inputs} inputs / %{outputs} outputs / %{asio} ASIO drivers"
+  zh-CN: "%{inputs} 个输入 / %{outputs} 个输出 / %{asio} 个 ASIO 驱动"
 "ASIO discovery failed: %{error}":
   en: "ASIO discovery failed: %{error}"
   zh-CN: "ASIO 发现失败：%{error}"
@@ -806,9 +806,6 @@ _version: 2
 "Virtual device":
   en: Virtual device
   zh-CN: 虚拟设备
-"Application audio":
-  en: Application audio
-  zh-CN: 应用音频
 "Tone generator":
   en: Tone generator
   zh-CN: 测试音发生器
@@ -836,54 +833,12 @@ _version: 2
 "WASAPI capture endpoint":
   en: WASAPI capture endpoint
   zh-CN: WASAPI 采集端点
-"VAD virtual capture endpoint":
-  en: VAD virtual capture endpoint
-  zh-CN: VAD 虚拟捕获端点
-"Process loopback source":
-  en: Process loopback source
-  zh-CN: 进程回环音源
+"Moiren virtual playback input":
+  en: Moiren virtual playback input
+  zh-CN: Moiren 虚拟播放设备输入
 "No physical input is available. Connect or enable a device.":
   en: No physical input is available. Connect or enable a device.
   zh-CN: 当前没有可用的物理输入。请连接或启用设备。
-"No virtual device exists yet. Create one on the Devices page.":
-  en: No virtual device exists yet. Create one on the Devices page.
-  zh-CN: 还没有虚拟设备。请先在设备页创建一个。
-"Application output":
-  en: Application output
-  zh-CN: 应用输出
-"Keep original output":
-  en: Keep original output
-  zh-CN: 保留原输出
-"Starting silent output…":
-  en: Starting silent output…
-  zh-CN: 正在启动静音输出…
-"Silent output requested. The application may need to reopen its audio stream.":
-  en: Silent output requested. The application may need to reopen its audio stream.
-  zh-CN: 已请求静音输出。应用可能需要重新打开音频流。
-"Active on silent output":
-  en: Active on silent output
-  zh-CN: 正在使用静音输出
-"Silent output unavailable":
-  en: Silent output unavailable
-  zh-CN: 静音输出不可用
-"Waiting for a live capture connected to an output":
-  en: Waiting for a live capture connected to an output
-  zh-CN: 等待采集运行并连接到输出
-"Requested capture buffer":
-  en: Requested capture buffer
-  zh-CN: 请求的采集缓冲区
-"Actual capture buffer: %{size}":
-  en: "Actual capture buffer: %{size}"
-  zh-CN: "实际采集缓冲区：%{size}"
-"The selected application instance is unavailable. This source is silent.":
-  en: The selected application instance is unavailable. This source is silent.
-  zh-CN: 所选应用实例已不可用，此音源静音。
-"Select a running application instance to resume capture.":
-  en: Select a running application instance to resume capture.
-  zh-CN: 选择正在运行的应用实例以恢复捕获。
-"No application is producing audio right now.":
-  en: No application is producing audio right now.
-  zh-CN: 当前没有应用在播放音频。
 "Prepared sine-wave source":
   en: Prepared sine-wave source
   zh-CN: 预置正弦波音源
@@ -1028,9 +983,6 @@ _version: 2
 "ASIO callback counters":
   en: ASIO callback counters
   zh-CN: ASIO 回调计数
-"Capture queue %{fill} frames · dropped %{dropped} · underrun %{underrun}":
-  en: "Capture queue %{fill} frames · dropped %{dropped} · underrun %{underrun}"
-  zh-CN: "捕获队列 %{fill} 帧 · 丢帧 %{dropped} · 欠载 %{underrun}"
 "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}":
   en: "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}"
   zh-CN: "PCM 队列 %{fill} 帧 · 音频图边界 XRUN %{xruns}"
@@ -1100,12 +1052,6 @@ _version: 2
 "Unavailable input":
   en: Unavailable input
   zh-CN: 输入不可用
-"%{name} (PID %{pid})":
-  en: "%{name} (PID %{pid})"
-  zh-CN: "%{name}（PID %{pid}）"
-"Unavailable application (PID %{pid})":
-  en: "Unavailable application (PID %{pid})"
-  zh-CN: "应用不可用（PID %{pid}）"
 "Show Moiren":
   en: Show Moiren
   zh-CN: 显示 Moiren
@@ -1356,9 +1302,9 @@ _version: 2
 "These two switches only apply to Balance channels":
   en: "These two switches only apply to Balance channels"
   zh-CN: "这两个开关只在 Balance 通道上可用"
-"Each device or application source can feed one channel; unbind the other one first":
-  en: "Each device or application source can feed one channel; unbind the other one first"
-  zh-CN: "每个设备或应用音源只能接一个通道；先解开另一条绑定"
+"Each device can feed one channel; unbind the other one first":
+  en: "Each device can feed one channel; unbind the other one first"
+  zh-CN: "每个设备只能接一个通道；先解开另一条绑定"
 "The node does not exist":
   en: "The node does not exist"
   zh-CN: "节点不存在"
@@ -1392,12 +1338,6 @@ _version: 2
 "Multiple Source nodes are bound to the same physical device":
   en: "Multiple Source nodes are bound to the same physical device"
   zh-CN: "多个输入节点绑定了同一物理设备"
-"The application source is missing a stable process identity":
-  en: "The application source is missing a stable process identity"
-  zh-CN: "应用音源缺少稳定进程身份"
-"Multiple Source nodes are bound to the same application source":
-  en: "Multiple Source nodes are bound to the same application source"
-  zh-CN: "多个输入节点绑定了同一应用音源"
 "The Sink node is not bound to an output device":
   en: "The Sink node is not bound to an output device"
   zh-CN: "输出节点尚未绑定设备"
@@ -1887,9 +1827,6 @@ _version: 2
 "Choose virtual input":
   en: Choose virtual input
   zh-CN: 选择虚拟输入
-"Choose application audio":
-  en: Choose application audio
-  zh-CN: 选择应用音频
 "Save stores your settings. Apply Audio tries them on the current graph.":
   en: "Save stores your settings. Apply Audio tries them on the current graph."
   zh-CN: "保存会存储设置。点击「应用音频」可在当前路由图上尝试这些设置。"
@@ -2038,3 +1975,6 @@ _version: 2
 "Session idle":
   en: Session idle
   zh-CN: 空闲
+"No compatible virtual playback device is available.":
+  en: No compatible virtual playback device is available.
+  zh-CN: 没有兼容的虚拟播放设备。

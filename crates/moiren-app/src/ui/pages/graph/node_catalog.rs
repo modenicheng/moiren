@@ -229,7 +229,7 @@ impl NodeTemplate {
     pub fn description(self) -> &'static str {
         match self {
             Self::Input => "WASAPI capture endpoint",
-            Self::VirtualDevice => "VAD virtual capture endpoint",
+            Self::VirtualDevice => "Moiren virtual playback input",
             Self::Tone => "Prepared sine-wave source",
             Self::Gain => "Adjust linear amplitude",
             Self::Balance => "Stereo balance, mono and swap",

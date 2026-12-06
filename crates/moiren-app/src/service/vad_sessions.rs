@@ -6,7 +6,10 @@ pub type SessionSnapshot = Arc<BTreeMap<String, EndpointSessions>>;
 
 impl ServiceContext {
     pub(super) fn session_endpoint(&self, intent: &ExportIntent) -> Option<(&str, [u64; 3])> {
-        if !self.exports.available || !intent.enabled || intent.direction != ExportDirection::Playback {
+        if !self.exports.available
+            || !intent.enabled
+            || intent.direction != ExportDirection::Playback
+        {
             return None;
         }
         let observed = self.exports.observations.get(&intent.endpoint_id)?;
@@ -28,7 +31,11 @@ impl super::managed::ManagedDriver {
             c.vad_sessions = None;
             return;
         };
-        let endpoints = c.graph.snapshot_ref().exports.iter()
+        let endpoints = c
+            .graph
+            .snapshot_ref()
+            .exports
+            .iter()
             .filter(|intent| intent.binding.is_some())
             .filter_map(|intent| c.session_endpoint(intent))
             .map(|(id, native)| (id.to_owned(), native))
@@ -42,17 +49,36 @@ impl super::managed::ManagedDriver {
         c: &ServiceContext,
         request: VadApplicationVolume,
     ) {
-        let VadApplicationVolume { node, device, endpoint, generation, instances, volume } = request;
-        let Some(worker) = &self.vad_session_worker else { return };
+        let VadApplicationVolume {
+            node,
+            device,
+            endpoint,
+            generation,
+            instances,
+            volume,
+        } = request;
+        let Some(worker) = &self.vad_session_worker else {
+            return;
+        };
         let graph = c.graph.snapshot_ref();
-        let Some(intent) = graph.exports.iter().find(|intent| {
-            intent.endpoint_id == device && intent.binding == Some(node)
-        }) else { return };
-        let Some((current, native)) = c.session_endpoint(intent) else { return };
+        let Some(intent) = graph
+            .exports
+            .iter()
+            .find(|intent| intent.endpoint_id == device && intent.binding == Some(node))
+        else {
+            return;
+        };
+        let Some((current, native)) = c.session_endpoint(intent) else {
+            return;
+        };
         if current != endpoint
-            || !c.vad_sessions.as_ref().and_then(|sessions| sessions.get(current)).is_some_and(|sessions| {
-                sessions.native_identity == native && sessions.generation == generation
-            })
+            || !c
+                .vad_sessions
+                .as_ref()
+                .and_then(|sessions| sessions.get(current))
+                .is_some_and(|sessions| {
+                    sessions.native_identity == native && sessions.generation == generation
+                })
             || !c.exports.observations.get(&device).is_some_and(|obs| {
                 obs.intent.binding == Some(node)
                     && obs.active_revision.is_some()

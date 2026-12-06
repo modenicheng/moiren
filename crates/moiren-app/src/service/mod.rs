@@ -21,11 +21,11 @@ mod recording;
 mod settings_tests;
 mod signals;
 mod startup;
-#[cfg(windows)]
-mod vad_sessions;
 #[cfg(any(test, feature = "gpui-test"))]
 #[path = "managed/test_backend.rs"]
 pub(crate) mod test_backend;
+#[cfg(windows)]
+mod vad_sessions;
 #[cfg(windows)]
 mod windows;
 pub use backend::*;

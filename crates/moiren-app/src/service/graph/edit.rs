@@ -74,8 +74,16 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
             validate_exports(&exports, &next.graph)?;
             next.exports = exports;
         }
-        GraphEdit::CreateVirtualPlayback { endpoint_id, node, name } => {
-            let channels = next.graph.get_node(node).map_err(|e| e.to_string())?.channels();
+        GraphEdit::CreateVirtualPlayback {
+            endpoint_id,
+            node,
+            name,
+        } => {
+            let channels = next
+                .graph
+                .get_node(node)
+                .map_err(|e| e.to_string())?
+                .channels();
             next.exports.push(ExportIntent {
                 endpoint_id,
                 direction: super::super::ExportDirection::Playback,
@@ -85,7 +93,13 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 binding: None,
             });
             validate_exports(&next.exports, &next.graph)?;
-            edit_candidate(next, GraphEdit::BindExport { endpoint_id, node: Some(node) })?;
+            edit_candidate(
+                next,
+                GraphEdit::BindExport {
+                    endpoint_id,
+                    node: Some(node),
+                },
+            )?;
         }
         GraphEdit::SetBuiltin { node, state } => {
             let (kind, input_channels, output_channels) = {
@@ -512,7 +526,9 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 if direction == super::super::ExportDirection::Playback
                     && binding.is_some_and(|bound| bound != node)
                 {
-                    return Err("This virtual playback device is already bound to another input".into());
+                    return Err(
+                        "This virtual playback device is already bound to another input".into(),
+                    );
                 }
                 let topology = next.graph.get_node(node).map_err(|e| e.to_string())?;
                 if topology.kind() != direction.node_kind() {

@@ -60,7 +60,6 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     // render time in the node inspector and the mixer/tray strip subtitle.
     "Physical input",
     "Virtual device",
-    "Application audio",
     "Tone generator",
     "Gain",
     "Balance",
@@ -89,8 +88,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "DESTINATIONS",
     // Node library card body: `NodeTemplate::description`.
     "WASAPI capture endpoint",
-    "VAD virtual capture endpoint",
-    "Process loopback source",
+    "Moiren virtual playback input",
     "Prepared sine-wave source",
     "Adjust linear amplitude",
     "Stereo balance, mono and swap",
@@ -192,10 +190,6 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     // preparation in src/service/graph/preparation.rs,
     "The Source node is not bound to an input source",
     "Multiple Source nodes are bound to the same physical device",
-    "The application source is missing a stable process identity",
-    "The selected application instance is unavailable. This source is silent.",
-    "Select a running application instance to resume capture.",
-    "Multiple Source nodes are bound to the same application source",
     "The Sink node is not bound to an output device",
     "Multiple Sink nodes are bound to the same device",
     "The graph needs a Source node",
@@ -219,7 +213,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Choose an output device at the top of the channel, or delete the channel",
     "Faders cover −∞ to +24 dB; cycle the channel-mode button back to a valid setting",
     "These two switches only apply to Balance channels",
-    "Each device or application source can feed one channel; unbind the other one first",
+    "Each device can feed one channel; unbind the other one first",
     // remaining service errors in src/service/managed/parameters.rs,
     // src/service/managed/lifecycle.rs, and src/service/mod.rs.
     "The live parameter queue is busy; the candidate value is kept",

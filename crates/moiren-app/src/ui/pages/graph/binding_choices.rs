@@ -36,7 +36,13 @@ pub(crate) enum BindingAction {
 pub(super) fn create_virtual_playback(snapshot: &AppSnapshot, node: NodeId) -> GraphEdit {
     let name = (1..)
         .map(|number| t!("Moiren Playback %{number}", number = number).into_owned())
-        .find(|name| !snapshot.graph.exports.iter().any(|export| export.name == *name))
+        .find(|name| {
+            !snapshot
+                .graph
+                .exports
+                .iter()
+                .any(|export| export.name == *name)
+        })
         .expect("a finite number of devices is already named");
     GraphEdit::CreateVirtualPlayback {
         endpoint_id: moiren_engine::node::VirtualEndpointId::from_bytes(
@@ -231,7 +237,8 @@ pub(crate) fn source_choices(
                 }),
             });
         }
-        if (1..=2).contains(&channels) && snapshot.graph.exports.len() < crate::service::MAX_EXPORTS {
+        if (1..=2).contains(&channels) && snapshot.graph.exports.len() < crate::service::MAX_EXPORTS
+        {
             choices.push(BindingChoice {
                 target: BindingTarget::CreateVirtualPlayback,
                 label: t!("Create virtual playback device").into_owned(),
@@ -642,8 +649,13 @@ mod tests {
         let mut snapshot = snapshot(AudioBackend::Wasapi);
         let entry = unbound_entry(&mut snapshot);
         let choices = source_choices(&snapshot, &entry, SourceClass::Virtual);
-        assert_eq!(labels(&choices), vec!["Game sink", "Create virtual playback device"]);
-        std::sync::Arc::make_mut(&mut snapshot.graph).exports.clear();
+        assert_eq!(
+            labels(&choices),
+            vec!["Game sink", "Create virtual playback device"]
+        );
+        std::sync::Arc::make_mut(&mut snapshot.graph)
+            .exports
+            .clear();
         let choices = source_choices(&snapshot, &entry, SourceClass::Virtual);
         assert_eq!(labels(&choices), vec!["Create virtual playback device"]);
     }
