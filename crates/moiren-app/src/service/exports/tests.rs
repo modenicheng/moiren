@@ -112,11 +112,6 @@ fn microphone_and_disabled_intents_use_their_declared_shape() {
         .edit(GraphEdit::SetExports(vec![disabled.clone()]))
         .unwrap();
     let mut service = ExportService::default();
-    assert!(
-        service
-            .preflight_audio(std::slice::from_ref(&disabled))
-            .is_ok()
-    );
     service.set_available(true);
     assert!(service.reconcile(&graph.snapshot()).actions.is_empty());
     assert_eq!(graph.snapshot().exports, vec![disabled]);

@@ -196,6 +196,7 @@ impl ManagedDriver {
         {
             owner.active_revision = (host_revision, revision);
             owner.active_apply_id = id;
+            owner.exports.clone_from(&owner.requested_exports);
             if snapshot.state.execution == ExecutionState::Running
                 && snapshot.state.active_revision == Some(host_revision)
             {

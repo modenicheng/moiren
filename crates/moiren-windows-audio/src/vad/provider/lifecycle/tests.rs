@@ -442,6 +442,8 @@ fn removal_requires_pcm_drain_and_keeps_tracking_on_timeout() {
     lifecycle.create(spec()).unwrap();
     let session = prepared(&mut lifecycle, Arc::new(Admission::new()));
     assert!(lifecycle.retire(id(), [11, 7, 11, 3, 5]).is_err());
+    assert!(session.failed.load(Ordering::Acquire));
+    assert!(session.cancel.load(Ordering::Acquire));
     assert_eq!(lifecycle.control.remove_calls, 0);
     session.drained.store(true, Ordering::Release);
     assert!(lifecycle.retire(id(), [11, 7, 11, 3, 5]).is_err());

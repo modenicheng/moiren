@@ -226,14 +226,4 @@ impl ExportService {
         self.mark_changed();
         Ok(())
     }
-
-    /// Native lifecycle presence alone cannot authorize PCM or replace an
-    /// active graph. Audio integration will supply a separate admission hook.
-    pub fn preflight_audio(&self, exports: &[ExportIntent]) -> Result<(), String> {
-        if exports.iter().any(|export| export.enabled) {
-            Err("virtual export audio transport is not integrated".into())
-        } else {
-            Ok(())
-        }
-    }
 }

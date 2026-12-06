@@ -570,7 +570,7 @@ fn idle_native_mapping_plans_gate_open_only_after_engine_confirmation() {
 }
 
 #[test]
-fn unhealthy_native_observation_cannot_confirm_or_prepare_and_plans_gate_close() {
+fn unhealthy_native_observation_cannot_confirm_and_plans_gate_close() {
     let (graph, intent) = runtime_graph();
     let mut runtime = Runtime {
         adapter: Some(Arc::new(FakeAdapter::default())),
@@ -600,7 +600,6 @@ fn unhealthy_native_observation_cannot_confirm_or_prepare_and_plans_gate_close()
         std::slice::from_ref(&intent),
         Some([1, 1, 1, graph.candidate_revision, 1]),
     );
-    assert!(!runtime.lifecycle_ready_for(&service, std::slice::from_ref(&intent)));
     assert!(!runtime.ready_for(&service, std::slice::from_ref(&intent)));
     assert_eq!(service.statuses(&graph)[0].active_revision, None);
     assert!(
@@ -620,7 +619,7 @@ fn unhealthy_native_observation_cannot_confirm_or_prepare_and_plans_gate_close()
 }
 
 #[test]
-fn lifecycle_readiness_does_not_require_transport_admission() {
+fn present_pdo_without_pcm_cannot_confirm_or_open_gate() {
     let (graph, intent) = runtime_graph();
     let mut runtime = Runtime {
         adapter: Some(Arc::new(FakeAdapter::default())),
@@ -655,7 +654,6 @@ fn lifecycle_readiness_does_not_require_transport_admission() {
         Some([1, 1, 1, graph.candidate_revision, 1]),
     );
 
-    assert!(runtime.lifecycle_ready_for(&service, std::slice::from_ref(&intent)));
     assert!(!runtime.ready_for(&service, std::slice::from_ref(&intent)));
     assert_eq!(service.statuses(&graph)[0].active_revision, None);
     assert!(

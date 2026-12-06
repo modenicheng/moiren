@@ -36,6 +36,7 @@ pub struct VirtualPreparedTransport {
     stop: StopSignal,
     gate: ActivationGate,
     clock: Option<Box<dyn VirtualRealtimeClock>>,
+    local_boundary_epoch: Option<Arc<AtomicU64>>,
 }
 
 impl VirtualPreparedTransport {
@@ -53,7 +54,14 @@ impl VirtualPreparedTransport {
             stop,
             gate,
             clock: Some(clock),
+            local_boundary_epoch: None,
         }
+    }
+
+    /// Local VAD sinks own no clock-side consumer and may change in a plan swap.
+    pub(crate) fn with_local_boundaries(mut self, epoch: Arc<AtomicU64>) -> Self {
+        self.local_boundary_epoch = Some(epoch);
+        self
     }
 
     pub fn with_captures(mut self, captures: Vec<CaptureSession>) -> Self {
@@ -160,10 +168,11 @@ impl<S: ProcessingSample> PreparedTransport<S> for VirtualPreparedTransport {
                 .iter()
                 .enumerate()
                 .any(|(index, sink)| protected[..index].contains(sink))
-                || engine
-                    .plan_snapshot()
-                    .sink_processors()
-                    .any(|sink| !protected.contains(&sink))
+                || (self.local_boundary_epoch.is_none()
+                    && engine
+                        .plan_snapshot()
+                        .sink_processors()
+                        .any(|sink| !protected.contains(&sink)))
             {
                 return Err(BackendError::Unsupported(
                     "virtual owner must protect every graph sink".into(),
@@ -191,7 +200,8 @@ impl<S: ProcessingSample> PreparedTransport<S> for VirtualPreparedTransport {
         let worker_published = published.clone();
         let gate = self.gate.clone();
         let stop = self.stop.clone();
-        let timeline_resets = self.sessions.timeline_resets();
+        let mut timeline_resets = self.sessions.timeline_resets();
+        timeline_resets.extend(self.local_boundary_epoch.take());
         let mut clock = self.clock.take().expect("prepared virtual clock");
         let mut clock_trace = ClockTrace::default();
         // Registry row created on this control thread; the worker's only

@@ -83,6 +83,7 @@ negotiation, compilation and reclamation is theirs.
 | `moiren-host-control` | `moiren-engine` `host/supervisor.rs` | Supervisor state machine: sequences preparation, activation and retirement; polls `EngineBackend::poll_resource`; drains the engine signal bus (`signals.pump()`); publishes host snapshots. |
 | `moiren-host-prepare` | `moiren-engine` `host/preparation.rs` | Compiles graphs and runs backend prepare — negotiation, buffer allocation, signal-binding setup. Everything `AGENTS.md` requires to stay off the audio thread happens here. |
 | `moiren-host-cleanup` | `moiren-engine` `host/retirement.rs` | Reclaims retired plans (drops processors, engines and streams) so RT threads never deallocate. |
+| `moiren-vad-boundary` | `engine_backend/virtual_io.rs` | One worker per bound VAD. Prepares, activates, retries and drains PCM independently of the clock owner. Reclaims carriers returned by render through a bounded SPSC queue. |
 | `app-service` | `moiren-app` `service/mod.rs` | Application service loop: dispatches requests, runs the managed driver's poll (which reads `EngineObserver` and drives `MeterBridge` levels and `SpectrumAnalysis`), drains the app-side signal bus (`pump_if_due`), publishes snapshots to the UI mailbox, parks with bounded timeouts. |
 | `app-prepare` / `app-cleanup` | `moiren-app` `service/jobs.rs` | Single-slot job lanes for catalog and service jobs. |
 | `moiren-asio-capabilities` | `asio/capabilities.rs`, one per query | Dedicated COM owner thread that initializes, queries and releases a registered ASIO driver for capability enumeration. Never sets a rate, creates buffers, starts IO or publishes callbacks. |
@@ -145,10 +146,10 @@ the bounds are layered:
   (`STARTUP_HANDSHAKE_DEADLINE`, `capture/wasapi.rs`), equal to the native
   open bound; a wedged loopback open degrades to a preparation error instead
   of freezing `moiren-host-prepare`.
-- **Known open gap — virtual boundaries** — `virtual_io::prepare` honors
-  cancellation and the Windows VAD provider bounds each control operation at
-  5 s, but the pass as a whole has no wall-clock deadline (no hang mode is
-  known in the remaining in-memory work); see the comment at the gap.
+- **VAD boundaries** — native preparation begins only after the binding first
+  renders. A retry does not wait on the Engine or switch its clock. The
+  provider bounds individual control operations; stopping or retiring a VAD
+  binding still waits for its native drain on the non-RT cleanup path.
 
 The abandonment semantics are uniform: bounded detection, unbounded
 recovery on the detached thread. What is knowingly not covered by an open

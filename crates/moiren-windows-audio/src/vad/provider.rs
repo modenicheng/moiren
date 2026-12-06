@@ -376,6 +376,7 @@ struct SessionState {
     cancel: std::sync::atomic::AtomicBool,
     failure: Mutex<Option<BackendError>>,
     reset_epoch: Arc<AtomicU64>,
+    failed: Arc<std::sync::atomic::AtomicBool>,
     producer_quiesced_epoch: Arc<AtomicU64>,
     consumer_quiesced_epoch: Arc<AtomicU64>,
     drained: std::sync::atomic::AtomicBool,
@@ -392,6 +393,7 @@ impl SessionState {
             cancel: std::sync::atomic::AtomicBool::new(false),
             failure: Mutex::new(None),
             reset_epoch: Arc::new(AtomicU64::new(0)),
+            failed: Arc::default(),
             producer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             consumer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             drained: std::sync::atomic::AtomicBool::new(false),
@@ -402,6 +404,7 @@ impl SessionState {
     }
     fn prepared(&self) -> bool {
         self.active.load(Ordering::Acquire)
+            && !self.failed.load(Ordering::Acquire)
             && !self.cancel.load(Ordering::Acquire)
             && !self.drained.load(Ordering::Acquire)
     }
@@ -468,6 +471,7 @@ impl VirtualResourceSession for VadSession {
     }
 
     fn cancel(&self) {
+        self.state.failed.store(true, Ordering::Release);
         self.state.revoke();
         self.state
             .cancel
@@ -490,6 +494,10 @@ impl VirtualResourceSession for VadSession {
             ),
             _ => OwnerStatus::Starting,
         }
+    }
+
+    fn failure_flag(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        Some(self.state.failed.clone())
     }
 
     fn stop_and_join(mut self: Box<Self>) -> Result<(), BackendError> {
@@ -550,6 +558,7 @@ fn run_worker(config: WorkerConfig, state: Arc<SessionState>) {
         ),
     }))
     .unwrap_or(Err(BackendError::WorkerPanicked));
+    state.failed.store(true, Ordering::Release);
     state.revoke();
     if let Err(error) = result {
         *state
@@ -680,6 +689,7 @@ fn run_playback(
         }
         Ok(())
     })();
+    state.failed.store(true, Ordering::Release);
     state.revoke();
     let close_result = close_worker_gate(&mut control, &mut current);
     teardown_playback(
@@ -956,6 +966,7 @@ fn run_microphone(
         }
         Ok(())
     })();
+    state.failed.store(true, Ordering::Release);
     state.revoke();
     let close_result = close_worker_gate(&mut control, &mut current);
     teardown_microphone(

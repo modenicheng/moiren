@@ -7,7 +7,14 @@ pub(super) fn poll<C: EndpointControl>(
     previous: super::super::EndpointSnapshot,
     state: &SessionState,
 ) -> Result<(super::super::EndpointSnapshot, bool), BackendError> {
-    let queried = control.query(previous)?;
+    let queried = control.query(previous).inspect_err(|_| {
+        state.failed.store(true, Ordering::Release);
+    })?;
+    // Cut off the graph before a gate close or PCM drain can wait in the driver.
+    if queried.state() != PdoState::Present {
+        state.failed.store(true, Ordering::Release);
+        state.revoke();
+    }
     if queried.dropped_packets() != previous.dropped_packets()
         || queried.silence_packets() != previous.silence_packets()
     {

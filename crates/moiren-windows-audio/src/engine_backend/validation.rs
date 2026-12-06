@@ -4,32 +4,9 @@ use super::*;
 /// Admission checks that run before endpoints are resolved. Returns the
 /// processing rate; the clock follows in [`select_clock`] once absence is
 /// known.
-pub(super) fn validate(
-    request: &PrepareRequest<'_>,
-    has_provider: bool,
-) -> Result<u32, BackendError> {
+pub(super) fn validate(request: &PrepareRequest<'_>) -> Result<u32, BackendError> {
     let project = request.project;
     project.validate().map_err(unsupported)?;
-    if !has_provider {
-        for config in project.nodes.values() {
-            let id = match config {
-                NodeConfig::Input(input) => match input.source {
-                    InputSource::VirtualPlayback { endpoint_id } => Some(endpoint_id),
-                    _ => None,
-                },
-                NodeConfig::Output(output) => match output.target {
-                    OutputTarget::VirtualMicrophone { endpoint_id } => Some(endpoint_id),
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let Some(id) = id {
-                return Err(BackendError::ResourceUnavailable(format!(
-                    "virtual endpoint {id} requires an opt-in virtual boundary provider"
-                )));
-            }
-        }
-    }
     let mut virtual_ids = Vec::new();
     let mut io_count = 0;
     for config in project.nodes.values() {

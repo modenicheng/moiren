@@ -54,6 +54,7 @@ struct Owner {
     profile: AudioLatencyProfile,
     audio_settings: AudioSettings,
     exports: Vec<ExportIntent>,
+    requested_exports: Vec<ExportIntent>,
     active_revision: (u64, u64),
     /// The Apply whose matching ACKs established `active_revision`.
     active_apply_id: u64,

@@ -77,13 +77,6 @@ impl ManagedDriver {
         preparation.plugins = c.plugins.clone();
         let virtual_transport_ready = self.exports_runtime.adapter.is_some();
         c.exports.set_available(virtual_transport_ready);
-        if !virtual_transport_ready
-            && let Err(error) = c.exports.preflight_audio(&preparation.exports)
-        {
-            c.graph.record_error(error);
-            self.apply = false;
-            return;
-        }
         let (settings, profile) = self
             .apply_configuration
             .as_ref()
@@ -110,26 +103,14 @@ impl ManagedDriver {
                 return;
             }
         };
-        // A failed PCM worker can drain while its PDO stays healthy/Present.
-        // Waiting for transport admission before replacing that host would
-        // strand Apply: only a fresh preparation can create its PCM session.
-        // Physical resource waits retain their host when export transport is
-        // still ready (including projects with no enabled virtual exports).
-        let stranded_virtual_transport = self.owner.as_ref().is_some_and(|owner| {
-            owner.observer.read().state.execution == ExecutionState::WaitingForResources
-                && self
-                    .exports_runtime
-                    .lifecycle_ready_for(&c.exports, &preparation.exports)
-                && !self
-                    .exports_runtime
-                    .ready_for(&c.exports, &preparation.exports)
-        });
         if self.owner.as_ref().is_some_and(|o| {
             o.document != self.document
                 || o.profile != profile
                 || o.audio_settings != settings
-                || o.exports != preparation.exports
-                || stranded_virtual_transport
+                || (o.exports != preparation.exports && {
+                    let host = o.observer.read();
+                    fixed_io_changed(host.active.as_deref().unwrap_or(&host.desired), &project)
+                })
                 || (c.core.phase() == SessionPhase::Failed
                     && c.active_execution == Some(ExecutionState::Dormant))
         }) {
@@ -137,19 +118,6 @@ impl ManagedDriver {
                 let _ = c.core.restart_managed_graph(summary);
             }
             self.retire(c);
-            return;
-        }
-        if self.owner.is_some() {
-            if !self
-                .exports_runtime
-                .ready_for(&c.exports, &preparation.exports)
-            {
-                return;
-            }
-        } else if !self
-            .exports_runtime
-            .lifecycle_ready_for(&c.exports, &preparation.exports)
-        {
             return;
         }
         if let Some(owner) = self.owner.as_mut() {
@@ -175,6 +143,7 @@ impl ManagedDriver {
                 Ok(())
             }) {
                 Ok(receipt) => {
+                    owner.requested_exports = preparation.exports;
                     owner.latest_apply_id = apply_id;
                     owner.latest_apply_revision =
                         owner.latest_apply_revision.max(preparation.revision);
@@ -254,7 +223,8 @@ impl ManagedDriver {
                         document: self.document,
                         profile,
                         audio_settings: settings,
-                        exports: preparation.exports.clone(),
+                        requested_exports: preparation.exports.clone(),
+                        exports: preparation.exports,
                         active_revision: (1, preparation.revision),
                         active_apply_id: 0,
                         latest_apply_revision: preparation.revision,
@@ -322,4 +292,25 @@ impl ManagedDriver {
         }
         .map_err(|error| host::BackendError::Failed(error.to_string()))
     }
+}
+
+// VAD boundaries are replaceable plan processors; native device groups are
+// still owned by the transport and cannot change with a plan swap.
+fn fixed_io_changed(old: &host::EngineProject, new: &host::EngineProject) -> bool {
+    use host::NodeConfig;
+    use moiren_engine::node::{InputSource, OutputTarget};
+    fn fixed(config: &NodeConfig) -> bool {
+        match config {
+            NodeConfig::Input(input) => matches!(
+                input.source,
+                InputSource::Physical(_) | InputSource::Application { .. }
+            ),
+            NodeConfig::Output(output) => matches!(output.target, OutputTarget::Physical(_)),
+            _ => false,
+        }
+    }
+    old.nodes
+        .iter()
+        .filter(|(_, config)| fixed(config))
+        .ne(new.nodes.iter().filter(|(_, config)| fixed(config)))
 }

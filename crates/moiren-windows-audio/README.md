@@ -77,6 +77,20 @@ sink guards; arbitrary candidates that omit any protected sink reuse are retired
 the current output continues. Successful swaps publish the current revision and
 continuous frame.
 
+VAD playback and microphone bindings do not own the project clock. A missing,
+preparing or failed VAD supplies silence or discards output at that node. The
+boundary worker retries against the existing provider and hands a fresh PCM
+carrier to the graph at a block boundary; the old carrier and SRC history are
+not reused. The physical master keeps rendering, or the existing QPC clock
+continues when no physical master is available. Running on QPC does not imply
+that any physical output is audible.
+
+The app discovers the VAD provider at launch. If the driver was not available
+then, restart the app after installing it. Physical transport changes and the
+explicit default-device eligibility workflow still use their existing restart
+paths. Export admission is still fenced across Apply, so another VAD gate may
+briefly close and reopen on a graph edit even when the Engine keeps running.
+
 The saved latency profile (Compatible / Balanced / Low) is an application-level
 setting: `moiren-app` maps it to `DeviceOptions.period_frames` device buffer
 requests when no explicit buffer is configured, and profile changes take effect
