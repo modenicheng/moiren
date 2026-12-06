@@ -9,6 +9,14 @@ recovery and finite opt-in probes are documented in the
 This crate contains Engine-backed Shared capture/render paths and independent,
 opt-in W00 probes. It does not yet implement the complete W01–W17 backend contracts.
 
+## Virtual playback application volumes
+
+`session_mixer` reads and adjusts Windows shared-mode sessions for the exact
+render MMDevice IDs admitted by the app. The MTA worker owns the Core Audio
+subscriptions and publishes readback; it does not open a stream, change mute,
+choose an output device, or write the system defaults. The audio graph receives
+one mixed PCM stream per virtual playback device.
+
 ## Managed EngineHost backend
 
 `engine_backend::ProfessionalBackend` implements

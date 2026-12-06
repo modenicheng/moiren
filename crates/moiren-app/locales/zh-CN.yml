@@ -1927,6 +1927,9 @@ _version: 2
 "Application volumes":
   en: Application volumes
   zh-CN: 应用音量
+"App volume":
+  en: App volume
+  zh-CN: 应用音量
 "Moiren virtual audio driver unavailable":
   en: Moiren virtual audio driver unavailable
   zh-CN: Moiren 虚拟音频驱动不可用

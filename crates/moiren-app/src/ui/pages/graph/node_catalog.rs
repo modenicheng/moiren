@@ -339,7 +339,7 @@ mod tests {
     fn search_matches_names_groups_and_descriptions() {
         assert!(NodeTemplate::Gain.matches("GAIN"));
         assert!(NodeTemplate::Input.matches("source"));
-        assert!(NodeTemplate::VirtualDevice.matches("vad"));
+        assert!(NodeTemplate::VirtualDevice.matches("virtual playback"));
         assert!(!NodeTemplate::Output.matches("compressor"));
         assert!(NodeTemplate::Bus.matches("  "));
     }

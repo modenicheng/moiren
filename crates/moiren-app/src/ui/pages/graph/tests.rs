@@ -1264,8 +1264,8 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
     publish_class_catalog(&view, cx);
     cx.update(|window, _| {
         assert!(
-            window.find("bind-input-probe-vad").visible(),
-            "the owned endpoint row is offered"
+            window.find("create-virtual-playback").visible(),
+            "the source can create its own playback device"
         );
         assert!(
             window.try_find("bind-input-probe-mic").is_none(),
@@ -1329,26 +1329,20 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
     // The undo/redo acks carried the service's real catalog again; re-pin
     // the deterministic one so the virtual row is there to pick.
     publish_class_catalog(&view, cx);
-    // Picking the VAD row binds the node to the owned endpoint as an
-    // ordinary physical capture.
-    cx.update(|window, cx| window.click("bind-input-probe-vad", cx));
+    cx.update(|window, cx| window.click("create-virtual-playback", cx));
     wait_for_graph(&view, cx, |graph| {
-        matches!(
-            graph.node(id).and_then(|entry| entry.source.clone()),
-            Some(crate::service::InputSelection::Physical { endpoint_id })
-                if endpoint_id == "probe-vad"
-        )
+        graph.exports.iter().any(|export| export.binding == Some(id))
     });
     // Clearing the binding never re-classes the node: the stored identity
     // governs, so the cleared node keeps offering the virtual rows.
     cx.update(|window, cx| window.click("unbind", cx));
     wait_for_graph(&view, cx, |graph| {
-        graph.node(id).is_some_and(|entry| entry.source.is_none())
+        graph.exports.len() == 1 && graph.exports[0].binding.is_none()
     });
     publish_class_catalog(&view, cx);
     cx.update(|window, _| {
         assert!(
-            window.find("bind-input-probe-vad").visible(),
+            window.find("create-virtual-playback").visible(),
             "clearing keeps the node in the virtual class"
         );
         assert!(window.try_find("bind-input-probe-mic").is_none());
