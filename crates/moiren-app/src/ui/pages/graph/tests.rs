@@ -1331,7 +1331,10 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
     publish_class_catalog(&view, cx);
     cx.update(|window, cx| window.click("create-virtual-playback", cx));
     wait_for_graph(&view, cx, |graph| {
-        graph.exports.iter().any(|export| export.binding == Some(id))
+        graph
+            .exports
+            .iter()
+            .any(|export| export.binding == Some(id))
     });
     // Clearing the binding never re-classes the node: the stored identity
     // governs, so the cleared node keeps offering the virtual rows.
