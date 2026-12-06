@@ -59,9 +59,7 @@ pub struct ChipLayout {
     pub opens_details: bool,
 }
 
-/// A recorder card's session strip: the status line (dot, phase word, and
-/// the hot-layer duration slot on its right), the output file name, and the
-/// transport bar with its three slots. Every rect always exists in every
+/// A recorder card's status, two clock rows and transport. Every rect always exists in every
 /// phase; which slots carry affordances follows `RecordAction::available`
 /// in both the paint and the hit test, and the bar is the single rect the
 /// painter fills and strokes.
@@ -70,7 +68,8 @@ pub struct RecordingLayout {
     pub dot: Bounds<f32>,
     pub status: TextLayout,
     pub duration: TextLayout,
-    pub file_name: TextLayout,
+    pub remaining_label: TextLayout,
+    pub remaining: TextLayout,
     /// The transport bar container: the record slot grown by one bar inset
     /// on every side. Derived from the slot constants, so the container and
     /// its slots cannot drift apart.
@@ -97,7 +96,6 @@ pub struct NodeLayout {
     pub chip: Option<ChipLayout>,
     pub recording: Option<RecordingLayout>,
     pub matrix: Option<Bounds<f32>>,
-    pub rack: Option<Bounds<f32>>,
     pub curve: Option<Bounds<f32>>,
     /// The spectrum analyzer's plot, laid out like a curve thumbnail: the
     /// body less the vertical meter's strip on the right.
@@ -185,7 +183,7 @@ impl NodeLayout {
         };
         let reduction = node.gain_reduction.then_some(Bounds {
             origin: meter.origin - point(theme::card::REDUCTION_GUTTER, 0.),
-            size: size(theme::card::METER_W, node.body_height),
+            size: size(theme::card::REDUCTION_W, node.body_height),
         });
         let has_fader = node
             .knobs
@@ -306,10 +304,10 @@ impl NodeLayout {
             };
         let matrix = node.matrix.as_ref().map(|_| body_without_details);
         let recording = node.recording.as_ref().map(|_| {
-            // Status-line columns (recorder strip redesign): the phase word leads, the
-            // live clock closes the line flush with the strip's right edge.
-            let phase_w = 96.;
-            let clock_x = 112.;
+            let status_x = 16.;
+            let clock_x = 106.;
+            let clock_width = body_width - clock_x;
+            let remaining_y = body_top + theme::card::REC_ROW_REMAINING;
             // Transport slots sit inset in their bar container, one stride
             // apart; the container is the record slot grown by the same
             // inset on every side, the single geometry the painter uses.
@@ -336,22 +334,28 @@ impl NodeLayout {
                     size: size(theme::card::REC_DOT, theme::card::REC_DOT),
                 },
                 status: TextLayout::new(
-                    left + 16.,
+                    left + status_x,
                     body_top + 2.,
-                    phase_w,
+                    clock_x - status_x,
                     theme::card::REC_STATUS_SIZE,
                 ),
                 duration: TextLayout::new(
                     left + clock_x,
                     body_top,
-                    body_width - clock_x,
+                    clock_width,
                     theme::card::REC_CLOCK_SIZE,
                 ),
-                file_name: TextLayout::new(
+                remaining_label: TextLayout::new(
                     left,
-                    body_top + theme::card::REC_ROW_FILE,
-                    body_width,
-                    theme::card::REC_FILE_SIZE,
+                    remaining_y,
+                    clock_x,
+                    theme::card::REC_REMAINING_SIZE,
+                ),
+                remaining: TextLayout::new(
+                    left + clock_x,
+                    remaining_y,
+                    clock_width,
+                    theme::card::REC_REMAINING_SIZE,
                 ),
                 bar,
                 record,
@@ -359,7 +363,6 @@ impl NodeLayout {
                 stop,
             }
         });
-        let rack = (!node.rack_stages.is_empty()).then_some(body_without_details);
         let curve = node.curve.is_some().then_some(Bounds {
             size: size(
                 body.size.width,
@@ -428,7 +431,6 @@ impl NodeLayout {
             chip,
             recording,
             matrix,
-            rack,
             curve,
             spectrum,
             inputs,
@@ -471,14 +473,14 @@ impl NodeLayout {
                 dot: camera.project_rect(strip.dot),
                 status: strip.status.project(camera),
                 duration: strip.duration.project(camera),
-                file_name: strip.file_name.project(camera),
+                remaining_label: strip.remaining_label.project(camera),
+                remaining: strip.remaining.project(camera),
                 bar: camera.project_rect(strip.bar),
                 record: camera.project_rect(strip.record),
                 pause: camera.project_rect(strip.pause),
                 stop: camera.project_rect(strip.stop),
             }),
             matrix: self.matrix.map(|bounds| camera.project_rect(bounds)),
-            rack: self.rack.map(|bounds| camera.project_rect(bounds)),
             curve: self.curve.map(|bounds| camera.project_rect(bounds)),
             spectrum: self.spectrum.map(|bounds| camera.project_rect(bounds)),
             inputs: self
@@ -585,7 +587,8 @@ impl NodeLayout {
                 },
                 status: text(&strip.status),
                 duration: text(&strip.duration),
-                file_name: text(&strip.file_name),
+                remaining_label: text(&strip.remaining_label),
+                remaining: text(&strip.remaining),
                 bar: {
                     let mut bar = strip.bar;
                     shift(&mut bar);
@@ -608,10 +611,6 @@ impl NodeLayout {
                 },
             }),
             matrix: self.matrix.map(|mut bounds| {
-                shift(&mut bounds);
-                bounds
-            }),
-            rack: self.rack.map(|mut bounds| {
                 shift(&mut bounds);
                 bounds
             }),

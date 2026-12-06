@@ -10,9 +10,9 @@ Realtime execution, non-RT compilation, and managed hosts. Transports live in `m
 
 - `src/host.rs` plus `src/host/`: `EngineHost`, `EngineProject`, control/observer handles, edits, parameters, preparation, retirement, supervisor, snapshot, and signals. The host validates and commits transactions, activates at block boundaries, and keeps control-side reclamation separate.
 - `src/compiler/` (`bindings.rs`, `plan.rs`, `storage.rs`, `update.rs`, `observers.rs`, `send.rs`): binding resolution, lowering, prepared storage, compatible updates, and send routing.
-- `src/processor/`: `builtin` DSP (Gain/Balance/Mono/Swap, Compressor, Eq, Gate, Limiter, Delay, Bus, ChannelMapper, Rack helpers), the `plugin` adapter, and the `RtProcessor`/`ProcessorError` contracts.
+- `src/processor/`: `builtin` DSP (Gain/Balance/Mono/Swap, Compressor, Eq, Gate, Limiter, Delay, Bus, ChannelMapper, ChannelSplitter), the `plugin` adapter, and the `RtProcessor`/`ProcessorError` contracts.
 - `src/runtime.rs`, `src/buffer.rs`, `src/node.rs`, `src/boundary.rs`, `src/control.rs`, `src/sample.rs`: render loop, prepared buffers/IO, node configs, clock boundary, parameter routing, and sample traits.
-- `src/recorder.rs`, `src/meter.rs`, `src/spectrum.rs`, `src/rack.rs`: recorder sinks/queue, observation taps, and rack expansion.
+- `src/recorder.rs`, `src/meter.rs`, `src/spectrum.rs`: recorder sinks/queue and observation taps.
 - `src/threads.rs`: process-wide thread registry (`register_thread` parent-side, `ThreadGuard::enter` on the spawned thread); register every new spawn site.
 - `tests/` is split into `compiler/`, `host/`, `runtime/`, `common/`, plus `audio_config.rs`, `buffer.rs`, `io.rs`; `examples/` has the offline, logical-graph, managed-graph, plan-swap, compiler-optimization, and signal-state demos.
 
@@ -23,7 +23,7 @@ Realtime execution, non-RT compilation, and managed hosts. Transports live in `m
 - Compatible updates transfer live IO endpoints and retain DSP state, node/send ramps, and signal bindings at a block boundary. Incompatible transport changes reclaim the owner and create a new epoch; old-epoch automation is not migrated.
 - Parameter application is asynchronous and reported as requested → accepted → applied; do not treat submission as applied. Revision, owner, resource, and epoch identities are separate.
 - Recorder audio crosses a bounded SPSC queue; file writing and finalization stay off RT. A slow destination can drop whole blocks.
-- Rack slots are stable identities; do not reuse a previous kernel when static settings or bypass changed.
+- Channel Splitter lowers to one prepared kernel with a multichannel read and independent mono writes; signal routing uses the actual `PortId` for each output.
 
 ## Verification
 

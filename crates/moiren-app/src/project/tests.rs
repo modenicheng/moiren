@@ -8,8 +8,9 @@ use moiren_core::graph::{NodeKind, SendParams, SendTap};
 use moiren_engine::{
     host::NodeConfig,
     meter::MeterSettings,
-    processor::{ChannelMapperSettings, DelaySettings, EqSettings, GateSettings, LimiterSettings},
-    rack::{RackProcessor, RackSettings, RackSlot},
+    processor::{
+        ChannelMapperSettings, DelaySettings, EqBand, EqSettings, GateSettings, LimiterSettings,
+    },
     recorder::RecorderSettings,
     spectrum::SpectrumSettings,
 };
@@ -120,9 +121,19 @@ fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
         (
             NodeKind::Eq,
             BuiltinState::Eq(EqSettings {
-                frequency_hz: 2345.0,
-                gain_db: -3.0,
-                q: 2.5,
+                bands: vec![
+                    EqBand {
+                        frequency_hz: 2345.0,
+                        gain_db: -3.0,
+                        q: 2.5,
+                        ..EqBand::default()
+                    },
+                    EqBand {
+                        id: 2,
+                        enabled: false,
+                        ..EqBand::default()
+                    },
+                ],
             }),
         ),
         (
@@ -174,28 +185,6 @@ fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
             BuiltinState::SpectrumAnalyzer(SpectrumSettings {
                 fft_size: 256,
                 hop_frames: 64,
-            }),
-        ),
-        (
-            NodeKind::Rack,
-            BuiltinState::Rack(RackSettings {
-                slots: vec![
-                    RackSlot {
-                        id: 47,
-                        bypass: true,
-                        processor: RackProcessor::Gain { initial: 0.75 },
-                    },
-                    RackSlot {
-                        id: 9,
-                        bypass: false,
-                        processor: RackProcessor::Pan {
-                            initial: -0.25,
-                            mono: true,
-                            swap: false,
-                        },
-                    },
-                ],
-                ..Default::default()
             }),
         ),
     ]
@@ -255,7 +244,6 @@ fn builtin_settings_persist_and_reach_engine_project_without_loss() {
             BuiltinState::Recorder(settings) => NodeConfig::Recorder(settings),
             BuiltinState::Meter(settings) => NodeConfig::Meter(settings),
             BuiltinState::SpectrumAnalyzer(settings) => NodeConfig::SpectrumAnalyzer(settings),
-            BuiltinState::Rack(settings) => NodeConfig::Rack(settings),
             BuiltinState::None => unreachable!("fixture has explicit settings"),
         };
         assert_eq!(project.nodes[&node.id()], expected_config);
@@ -368,8 +356,10 @@ fn invalid_builtin_documents_and_replacements_leave_candidate_unchanged() {
     let document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
     for builtin in [
         BuiltinState::Eq(EqSettings {
-            q: 0.0,
-            ..Default::default()
+            bands: vec![EqBand {
+                q: 0.,
+                ..EqBand::default()
+            }],
         }),
         BuiltinState::ChannelMapper(ChannelMapperSettings::default()),
     ] {
@@ -1243,5 +1233,15 @@ fn plugin_assignments_round_trip_through_graph_documents() {
             .unwrap()
             .plugin
             .is_none()
+    );
+}
+
+#[test]
+fn eq_requires_the_multiband_document_shape() {
+    assert!(
+        serde_json::from_str::<BuiltinState>(
+            r#"{"kind":"eq","frequency_hz":2300.5,"gain_db":-7.25,"q":1.5}"#
+        )
+        .is_err()
     );
 }

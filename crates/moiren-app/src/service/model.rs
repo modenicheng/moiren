@@ -104,6 +104,8 @@ pub enum AppRequest {
         gain: f64,
         pan: f64,
     },
+    /// Sample capacity for the currently configured recording destination.
+    SetRecordingPreviewDirectory(std::path::PathBuf),
     /// Begin recording `node` into `directory` in `format`; the file name is
     /// derived from the start time, never chosen by the caller.
     StartRecording {
@@ -230,9 +232,9 @@ pub struct AppSnapshot {
     /// Live native-open progress while the session phase is Starting; the
     /// status bar renders "Starting audio (2/3): <device>" from it.
     pub starting_progress: Option<StartingProgress>,
-    /// Runtime recording state per recorder node. Durations are quantized to
-    /// whole seconds so recording itself cannot push publishing past 1 Hz.
+    /// Per-recorder worker state and disk estimate. Clocks use whole seconds.
     pub recordings: Vec<super::RecordingSnapshot>,
+    pub(crate) recording_preview: Option<super::recording::RecordingPreview>,
     pub catalog: Arc<DeviceCatalog>,
     /// Refresh failure retains the last successful rows without changing the
     /// session phase/error. A successful refresh clears this owned diagnostic.
@@ -291,6 +293,7 @@ impl PartialEq for AppSnapshot {
             && self.stream_open_failures == other.stream_open_failures
             && self.starting_progress == other.starting_progress
             && self.recordings == other.recordings
+            && self.recording_preview == other.recording_preview
             && self.catalog_error == other.catalog_error
             && self.control == other.control
             && self.signal_topics == other.signal_topics

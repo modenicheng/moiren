@@ -29,7 +29,7 @@ cargo run --locked -p moiren-engine --example managed_graph
 - The project contains the real `LogicalGraph`, node configuration, desired
   parameters and bounded processing configuration. `EngineControl::edit`
   validates and commits the complete transaction on the control worker.
-- `EngineControl::parameter` uses stable node/edge/Rack-slot identities. Its receipt reports
+- `EngineControl::parameter` uses stable node, edge and channel-strip identities. Its receipt reports
   application or rejection; graph activation does not acknowledge separate
   parameter commands that have not yet applied.
 - Graph revision, plan revision, owner generation, resource generation and epoch
@@ -85,25 +85,25 @@ windows-audio tests with zero output gain.
 ## Builtin nodes
 
 The host prepares Input/Output, Gain, stereo Balance/Mono/Swap, Bus, Compressor,
-EQ, Gate, Limiter, Delay, ChannelMapper, Recorder, Meter, SpectrumAnalyzer and
-Rack. DSP and graph compilation support both f32 and f64; native Windows IO
+EQ, Gate, Limiter, Delay, ChannelMapper, ChannelSplitter, Recorder, Meter and
+SpectrumAnalyzer. DSP and graph compilation support both f32 and f64; native Windows IO
 has its own narrower format contract.
 
-Rack expands real leaf kernels into the existing plan. `create_rack` defines
-independent stream ports; `RackSettings::routes` assigns each slot to a
-nonbranching chain. Slots execute in vector order. `resolve_layout` reports
-each slot's actual input/output widths, including ChannelMapper changes and
-bypass. An empty routes list retains the original main-input/main-output chain.
-Unrouted outputs are silent. Route port indices must be updated when preceding
-ports are removed; slot IDs stay stable when slots move.
+EQ runs an ordered cascade of up to 24 bands. Band IDs `0..24` are stable across edits. Each band has one frequency,
+gain, and Q parameter, including disabled bands. The frequency domain is
+20 Hz to 20 kHz, gain is -24 dB to +24 dB, and Q is 0.1 to 20. A cut defaults
+to its Butterworth response at Q=1. For 12 dB/octave and steeper cuts, Q scales
+the highest-Q section. A 6 dB/octave cut is first-order.
+`EqSettings::magnitude_db` uses the same coefficient design as rendering at
+the supplied sample rate. Settings serialize as `bands`.
+Changing ordered band IDs, shapes, enable states, or cut slopes requires a
+fresh kernel. Compatible plan transfers retain filter history and live ramps.
 
-`ParameterTarget::RackSlot` resolves its stable node/slot/parameter identity
-against the active plan. Saved desired values are prepared before the first
-audio block. Compatible updates retain unchanged, active slots with matching
-actual IO, including delay history, filter state and parameter ramps; changing
-static settings or bypass does not reuse the previous kernel. Low-level callers
-can request the same transfers with `UpdateReuse::rack_slots` and must assert
-static configuration compatibility themselves.
+`ChannelSplitter` takes one multichannel input and exposes one mono output per
+input channel, in channel order. Each output has its own graph port and can be
+wired, fanned out or left disconnected independently. The prepared kernel
+copies planar samples without mixing, resampling or allocating on the audio
+thread. `ChannelMapper` instead maps or mixes channels within one output stream.
 
 `EngineObserver` exposes managed Meter/Recorder readers and typed level/spectrum
 subscriptions. Reader handles do not keep the host alive, and owner generations
@@ -125,11 +125,11 @@ host shutdown does not join that worker. WAV remains limited to RIFF's 32-bit
 lengths. Custom seekable writers use `record_with_writer`; low-level readers
 offer the same worker API by consuming their reader.
 
-EQ is one peaking band. Limiter measures sample peaks without lookahead or
-oversampling. Meter reports Sample Peak/RMS, not LUFS or True Peak. Rack leaf
-kernels currently have one input stream and one output stream; plugin buses and
-plugin hosting are not implemented. See [backend acceptance](../../docs/validation/backend-nodes.md)
-for the precise scope and verification commands.
+EQ supports up to 24 independently configurable bands with stable IDs.
+Limiter measures sample peaks without lookahead or
+oversampling. Meter reports Sample Peak/RMS, not LUFS or True Peak. See
+[verification](../../docs/development/verification.md) for current test gates
+and [backend acceptance](../../docs/validation/backend-nodes.md) for the historical record.
 
 `EngineObserver::gain_reduction_sources` exposes passive topics for confirmed
 Compressor and Limiter nodes. Subscribers receive fresh, positive dB attenuation

@@ -104,21 +104,26 @@ pub(crate) fn rotary(id: String, slot: &SliderSlot, neutral: f32, cx: &App) -> i
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| paint(bounds, value, neutral, window),
+                move |bounds, _, window, _| paint_rotary(bounds, value, neutral, window),
             )
             .size_full(),
         )
         .gpui_test_observe()
 }
 
-fn paint(bounds: Bounds<Pixels>, value: f32, neutral: f32, window: &mut Window) {
+pub(crate) fn paint_rotary(bounds: Bounds<Pixels>, value: f32, neutral: f32, window: &mut Window) {
+    let scale = f32::from(bounds.size.width.min(bounds.size.height)) / SIZE;
     let center = bounds.center();
     let at = |fraction: f32, radius: f32| {
         let angle = (fraction - 0.5) * std::f32::consts::PI * 1.5;
-        center + point(px(radius * angle.sin()), px(-radius * angle.cos()))
+        center
+            + point(
+                px(radius * angle.sin() * scale),
+                px(-radius * angle.cos() * scale),
+            )
     };
     let arc = |from: f32, to: f32, color: Hsla, window: &mut Window| {
-        let mut path = PathBuilder::stroke(px(2.));
+        let mut path = PathBuilder::stroke(px(2. * scale));
         path.move_to(at(from, 17.));
         for i in 1..=24 {
             path.line_to(at(from + (to - from) * i as f32 / 24., 17.));
@@ -136,24 +141,29 @@ fn paint(bounds: Bounds<Pixels>, value: f32, neutral: f32, window: &mut Window) 
             window,
         );
     }
-    let disk = Bounds::new(center - point(px(12.), px(12.)), size(px(24.), px(24.)));
+    let disk_radius = px(12. * scale);
+    let disk = Bounds::new(
+        center - point(disk_radius, disk_radius),
+        size(disk_radius * 2., disk_radius * 2.),
+    );
     window.paint_quad(quad(
         disk,
-        px(12.),
+        disk_radius,
         theme::controls::RAISED,
-        px(1.),
+        px(scale),
         theme::BORDER_STRONG,
         BorderStyle::Solid,
     ));
-    let mut indicator = PathBuilder::stroke(px(2.));
+    let mut indicator = PathBuilder::stroke(px(2. * scale));
     indicator.move_to(at(value, 4.));
     indicator.line_to(at(value, 10.));
     if let Ok(path) = indicator.build() {
         window.paint_path(path, theme::TEXT);
     }
     let tick = at(neutral, 19.);
+    let unit = px(scale);
     window.paint_quad(fill(
-        Bounds::new(tick - point(px(1.), px(1.)), size(px(2.), px(2.))),
+        Bounds::new(tick - point(unit, unit), size(unit * 2., unit * 2.)),
         theme::TEXT_FAINT,
     ));
 }

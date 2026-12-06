@@ -13,24 +13,6 @@ mod tests;
 const MAX_INPUT_PORTS: usize = u16::MAX as usize + 1;
 const MAX_OUTPUT_PORTS: usize = u16::MAX as usize + 1;
 
-/// Dynamic (addable/removable) port slots: Bus inputs and Rack inputs and
-/// outputs. Every other kind exposes a fixed port set
-/// (see `GraphError::FixedPortLayout`).
-fn dynamic_ports_allowed(kind: NodeKind, role: PortRole) -> bool {
-    matches!(
-        (kind, role),
-        (NodeKind::Bus | NodeKind::Rack, PortRole::Input) | (NodeKind::Rack, PortRole::Output)
-    )
-}
-
-/// Prepared port indices are u16-based; each role has its own address space.
-fn port_capacity(role: PortRole) -> usize {
-    match role {
-        PortRole::Input => MAX_INPUT_PORTS,
-        PortRole::Output => MAX_OUTPUT_PORTS,
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct IdCounter {
     node: u64,
@@ -91,9 +73,12 @@ impl LogicalGraph {
     /// Validate and reserve the entire ID range before changing graph state.
     pub fn create_node(&mut self, kind: NodeKind, channels: usize) -> Result<NodeId, GraphError> {
         kind.validate_channels(channels)?;
-        let (input_count, output_count) = kind.initial_ports();
-        let inputs = vec![channels; input_count];
-        let outputs = vec![channels; output_count];
+        let (input_count, output_count) = kind.initial_ports(channels);
+        if output_count > MAX_OUTPUT_PORTS {
+            return Err(GraphError::TooManyPorts);
+        }
+        let inputs = vec![kind.port_width(channels, PortRole::Input); input_count];
+        let outputs = vec![kind.port_width(channels, PortRole::Output); output_count];
         self.create_node_with_widths(kind, channels, &inputs, &outputs)
     }
 
@@ -110,34 +95,6 @@ impl LogicalGraph {
         let id = self.create_node(NodeKind::ChannelMapper, output_channels)?;
         self.nodes.last_mut().expect("created mapper").inputs[0].channels = input_channels;
         Ok(id)
-    }
-
-    /// Create independent Rack streams atomically. `channels()` describes the
-    /// primary output; routing and conversion are validated by the engine.
-    pub fn create_rack(
-        &mut self,
-        input_channels: &[usize],
-        output_channels: &[usize],
-    ) -> Result<NodeId, GraphError> {
-        if input_channels.is_empty() || output_channels.is_empty() {
-            return Err(GraphError::InvalidNodeLayout);
-        }
-        if input_channels
-            .iter()
-            .chain(output_channels)
-            .any(|&width| width == 0)
-        {
-            return Err(GraphError::InvalidChannelCount);
-        }
-        if input_channels.len() > MAX_INPUT_PORTS || output_channels.len() > MAX_OUTPUT_PORTS {
-            return Err(GraphError::TooManyPorts);
-        }
-        self.create_node_with_widths(
-            NodeKind::Rack,
-            output_channels[0],
-            input_channels,
-            output_channels,
-        )
     }
 
     /// Reserve the node and port ID range, then commit the node with its
@@ -190,51 +147,27 @@ impl LogicalGraph {
         Ok(id)
     }
 
-    /// Bus inputs match its output; Rack inputs independently declare a stream
-    /// width, and routing remains an explicit Rack configuration concern.
+    /// Add a Bus input matching the Bus output width.
     pub fn add_input_port(
         &mut self,
         node_id: NodeId,
         channels: usize,
     ) -> Result<PortId, GraphError> {
-        self.add_port(node_id, channels, PortRole::Input)
-    }
-
-    /// Add a separately-addressable Rack output stream.
-    pub fn add_output_port(
-        &mut self,
-        node_id: NodeId,
-        channels: usize,
-    ) -> Result<PortId, GraphError> {
-        self.add_port(node_id, channels, PortRole::Output)
-    }
-
-    fn add_port(
-        &mut self,
-        node_id: NodeId,
-        channels: usize,
-        role: PortRole,
-    ) -> Result<PortId, GraphError> {
         if channels == 0 {
             return Err(GraphError::InvalidChannelCount);
         }
-        let index = self
+        let node = self
             .nodes
-            .iter()
-            .position(|n| n.id == node_id)
+            .iter_mut()
+            .find(|node| node.id == node_id)
             .ok_or(GraphError::NodeNotFound)?;
-        let node = &self.nodes[index];
-        if !dynamic_ports_allowed(node.kind, role) {
+        if node.kind != NodeKind::Bus {
             return Err(GraphError::FixedPortLayout);
         }
-        if node.kind == NodeKind::Bus && node.channels != channels {
+        if node.channels != channels {
             return Err(GraphError::ChannelMismatch);
         }
-        let count = match role {
-            PortRole::Input => node.inputs.len(),
-            PortRole::Output => node.outputs.len(),
-        };
-        if count >= port_capacity(role) {
+        if node.inputs.len() >= MAX_INPUT_PORTS {
             return Err(GraphError::TooManyPorts);
         }
         let next = self
@@ -243,80 +176,38 @@ impl LogicalGraph {
             .checked_add(1)
             .ok_or(GraphError::TooManyPorts)?;
         let id = PortId(self.counts.port);
-        let port = Port { id, channels, role };
-        match role {
-            PortRole::Input => self.nodes[index].inputs.push(port),
-            PortRole::Output => self.nodes[index].outputs.push(port),
-        }
+        node.inputs.push(Port {
+            id,
+            channels,
+            role: PortRole::Input,
+        });
         self.counts.port = next;
         Ok(id)
     }
 
-    /// Disconnect first. Empty inputs otherwise survive disconnect for reuse.
+    /// Disconnect first. Empty Bus inputs otherwise survive disconnect for reuse.
     pub fn remove_input_port(
         &mut self,
         node_id: NodeId,
         port_id: PortId,
     ) -> Result<Port, GraphError> {
-        self.remove_port(node_id, port_id, PortRole::Input)
-    }
-
-    /// Disconnect first. Removing a Rack output with outgoing edges is rejected.
-    pub fn remove_output_port(
-        &mut self,
-        node_id: NodeId,
-        port_id: PortId,
-    ) -> Result<Port, GraphError> {
-        self.remove_port(node_id, port_id, PortRole::Output)
-    }
-
-    fn remove_port(
-        &mut self,
-        node_id: NodeId,
-        port_id: PortId,
-        role: PortRole,
-    ) -> Result<Port, GraphError> {
-        let (kind, index, single) = {
-            let node = self.get_node(node_id)?;
-            if !dynamic_ports_allowed(node.kind, role) {
-                return Err(GraphError::FixedPortLayout);
-            }
-            let ports = match role {
-                PortRole::Input => &node.inputs,
-                PortRole::Output => &node.outputs,
-            };
-            let index = ports
-                .iter()
-                .position(|p| p.id == port_id)
-                .ok_or(GraphError::PortNotFound)?;
-            (node.kind, index, ports.len() == 1)
-        };
-        // A Rack keeps at least one stream per side; Bus inputs may drain to
-        // zero and survive disconnects for reuse.
-        if kind == NodeKind::Rack && single {
-            return Err(GraphError::InvalidNodeLayout);
-        }
-        let connected = match role {
-            PortRole::Input => self.edges.iter().any(|e| e.dst_port == port_id),
-            PortRole::Output => self.edges.iter().any(|e| e.src_port == port_id),
-        };
-        if connected {
-            return Err(GraphError::PortConnected);
-        }
         let node = self
             .nodes
             .iter_mut()
-            .find(|n| n.id == node_id)
-            .expect("checked node");
-        Ok(match role {
-            PortRole::Input => node.inputs.remove(index),
-            // The node width mirrors the first remaining Rack output stream.
-            PortRole::Output => {
-                let removed = node.outputs.remove(index);
-                node.channels = node.outputs[0].channels;
-                removed
-            }
-        })
+            .find(|node| node.id == node_id)
+            .ok_or(GraphError::NodeNotFound)?;
+        if node.kind != NodeKind::Bus {
+            return Err(GraphError::FixedPortLayout);
+        }
+        let index = node
+            .inputs
+            .iter()
+            .position(|port| port.id == port_id)
+            .ok_or(GraphError::PortNotFound)?;
+        if self.edges.iter().any(|edge| edge.dst_port == port_id) {
+            return Err(GraphError::PortConnected);
+        }
+        Ok(node.inputs.remove(index))
     }
 
     /// Checks a prospective connection against the complete graph without
@@ -330,9 +221,8 @@ impl LogicalGraph {
     }
 
     /// Resize a width-mirroring node: every kind whose ports all carry the
-    /// node's width, which is everything except Rack streams and the
-    /// ChannelMapper's independent input boundary (both rejected as
-    /// [`GraphError::FixedPortLayout`]). Ports resize in place, so their
+    /// node's width. Splitter and Mapper layouts are rejected as
+    /// [`GraphError::FixedPortLayout`]. Ports resize in place, so their
     /// identities — and every compatible edge — survive untouched.
     ///
     /// An incident edge whose far side does not carry the new width would
@@ -353,7 +243,10 @@ impl LogicalGraph {
             .ok_or(GraphError::NodeNotFound)?;
         {
             let node = &self.nodes[index];
-            if matches!(node.kind, NodeKind::Rack | NodeKind::ChannelMapper) {
+            if matches!(
+                node.kind,
+                NodeKind::ChannelSplitter | NodeKind::ChannelMapper
+            ) {
                 return Err(GraphError::FixedPortLayout);
             }
             node.kind.validate_channels(channels)?;
@@ -530,16 +423,12 @@ impl LogicalGraph {
         let mut port_ids = BTreeSet::new();
         for node in &self.nodes {
             node.kind.validate_channels(node.channels)?;
-            let (inputs, outputs) = node.kind.initial_ports();
+            let (inputs, outputs) = node.kind.initial_ports(node.channels);
             if !node_ids.insert(node.id)
-                || (node.kind != NodeKind::Rack && node.outputs.len() != outputs)
-                || (node.kind != NodeKind::Bus
-                    && node.kind != NodeKind::Rack
-                    && node.inputs.len() != inputs)
+                || node.outputs.len() != outputs
+                || (node.kind != NodeKind::Bus && node.inputs.len() != inputs)
                 || node.inputs.len() > MAX_INPUT_PORTS
                 || node.outputs.len() > MAX_OUTPUT_PORTS
-                || (node.kind == NodeKind::Rack
-                    && (node.inputs.is_empty() || node.outputs.is_empty()))
             {
                 return Err(GraphError::InvalidNodeLayout);
             }
@@ -551,11 +440,8 @@ impl LogicalGraph {
                     if !port_ids.insert(port.id)
                         || port.role != role
                         || port.channels == 0
-                        || (port.channels != node.channels
-                            && !matches!(
-                                (node.kind, role),
-                                (NodeKind::ChannelMapper, PortRole::Input) | (NodeKind::Rack, _)
-                            ))
+                        || (port.channels != node.kind.port_width(node.channels, role)
+                            && (node.kind, role) != (NodeKind::ChannelMapper, PortRole::Input))
                     {
                         return Err(GraphError::InvalidNodeLayout);
                     }

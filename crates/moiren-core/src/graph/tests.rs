@@ -235,12 +235,12 @@ fn set_node_channels_resizes_ports_in_place_and_keeps_compatible_edges() {
 #[test]
 fn set_node_channels_rejects_non_mirroring_layouts_and_invalid_widths() {
     let mut graph = LogicalGraph::new();
-    let rack = graph.create_rack(&[1, 2], &[2, 1]).expect("rack streams");
+    let split = graph.create_node(NodeKind::ChannelSplitter, 2).unwrap();
     let mapper = graph.create_channel_mapper(1, 2).expect("mapper");
     let pan = graph.create_node(NodeKind::Pan, 2).unwrap();
     let before = graph.clone();
     assert_eq!(
-        graph.set_node_channels(rack, 4),
+        graph.set_node_channels(split, 4),
         Err(GraphError::FixedPortLayout)
     );
     assert_eq!(

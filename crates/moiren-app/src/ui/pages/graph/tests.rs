@@ -868,7 +868,25 @@ fn inspector_hosts_the_headline_visualization_for_eq_and_dynamics(
     render(cx);
     cx.update(|window, _| {
         assert!(window.find("eq-editor").visible());
-        assert!(window.find("eq-q-row").visible());
+        assert!(window.find("eq-q-dial").visible());
+    });
+    cx.update(|window, cx| window.click("eq-add-band", cx));
+    wait_for_graph(&view, cx, |graph| {
+        graph
+            .node(eq)
+            .and_then(|entry| entry.builtin.eq())
+            .is_some_and(|settings| settings.bands.len() == 2)
+    });
+    render(cx);
+    cx.update(|window, cx| {
+        assert!(window.find("eq-frequency-1-dial").visible());
+        window.click("eq-toggle-band", cx);
+    });
+    wait_for_graph(&view, cx, |graph| {
+        graph
+            .node(eq)
+            .and_then(|entry| entry.builtin.eq())
+            .is_some_and(|settings| !settings.bands[1].enabled)
     });
     // The dynamics family hosts the static transfer curve instead.
     let compressor = add_node(&view, cx, NodeKind::Compressor);
@@ -939,6 +957,9 @@ fn recorder_library_spawn_paints_strip_and_inspector_without_panicking(
         assert!(window.find("recorder-format-wav").visible());
         assert!(window.find("recorder-format-mp3").visible());
         assert!(window.find("recorder-directory").visible());
+        assert!(window.find("recorder-elapsed").visible());
+        assert!(window.find("recorder-remaining").visible());
+        assert!(window.try_find("recorder-stop").is_none());
         // The redesign's section skeleton: the transport mirror rides right
         // under the status header, then the SESSION, OUTPUT, and BUFFER
         // group headers stack in order.
@@ -947,6 +968,8 @@ fn recorder_library_spawn_paints_strip_and_inspector_without_panicking(
         let session = window.find("recorder-group-session").bounds();
         let output = window.find("recorder-group-output").bounds();
         let buffer = window.find("recorder-group-buffer").bounds();
+        let expand = window.find("recorder-expand").bounds();
+        assert!(expand.right() <= buffer.right());
         assert!(
             transport.origin.y > status.origin.y,
             "the quick transport follows the status header"
@@ -1053,6 +1076,7 @@ fn failed_recorder_session_wraps_the_diagnostic_in_its_wash_container(
                 path: std::path::PathBuf::new(),
                 sample_rate: 0,
                 recorded_secs: 0,
+                remaining_secs: None,
                 dropped_frames: 3,
                 error: Some("audio engine is not running".into()),
             });
@@ -1137,13 +1161,13 @@ fn builtin_library_creation_opens_real_inspector_controls_and_updates_candidate_
         graph
             .node(id)
             .and_then(|node| node.builtin.eq())
-            .is_some_and(|settings| settings.frequency_hz == 1_100.)
+            .is_some_and(|settings| settings.bands[0].frequency_hz == 1_100.)
     });
     view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph;
         assert_eq!(graph.active_revision, None);
         assert_eq!(
-            graph.node(id).unwrap().builtin.eq().unwrap().frequency_hz,
+            graph.node(id).unwrap().builtin.eq().unwrap().bands[0].frequency_hz,
             1_100.
         );
     });
@@ -1463,67 +1487,6 @@ fn materialized_classes_survive_binding_changes_the_picker_never_offered(
             window.find("bind-tone").visible(),
             "the tone picker outlives the rebind"
         );
-    });
-    finish_service(runtime);
-}
-
-#[gpui_kit::test]
-fn rack_clear_keeps_explicit_routes_without_removed_slot_ids(cx: &mut gpui_kit::TestAppContext) {
-    use crate::service::{AppRequest, BuiltinState, GraphEdit};
-    use moiren_core::graph::NodeKind;
-    use moiren_engine::rack::{RackProcessor, RackRoute, RackSettings, RackSlot};
-
-    let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
-    let handle = runtime.handle();
-    handle
-        .try_request(AppRequest::EditGraph(GraphEdit::AddNode {
-            kind: NodeKind::Rack,
-            channels: 2,
-        }))
-        .unwrap();
-    let rack = wait_for(Duration::from_secs(3), || {
-        let snapshot = handle.try_snapshot()?;
-        snapshot
-            .graph
-            .graph
-            .nodes()
-            .iter()
-            .find(|node| node.kind() == NodeKind::Rack)
-            .map(|node| node.id())
-    });
-    handle
-        .try_request(AppRequest::EditGraph(GraphEdit::SetBuiltin {
-            node: rack,
-            state: BuiltinState::Rack(RackSettings {
-                slots: vec![RackSlot {
-                    id: 5,
-                    bypass: false,
-                    processor: RackProcessor::Gain { initial: 1.0 },
-                }],
-                routes: vec![RackRoute {
-                    input_port: 0,
-                    output_port: 0,
-                    slots: vec![5],
-                }],
-            }),
-        }))
-        .unwrap();
-    wait_for_graph(
-        &view,
-        cx,
-        |graph| matches!(&graph.node(rack).unwrap().builtin, BuiltinState::Rack(settings) if settings.slots.len() == 1),
-    );
-    view.update(cx, |shell, cx| {
-        shell.selection.node = Some(rack);
-        shell.open_inspector();
-        cx.notify();
-    });
-    render(cx);
-    cx.update(|window, cx| window.click("rack-clear", cx));
-    wait_for_graph(&view, cx, |graph| {
-        matches!(&graph.node(rack).unwrap().builtin, BuiltinState::Rack(settings)
-            if settings.slots.is_empty() && settings.routes == [RackRoute { input_port: 0, output_port: 0, slots: vec![] }])
     });
     finish_service(runtime);
 }

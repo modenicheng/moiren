@@ -25,6 +25,19 @@ pub(crate) fn edit_parameter_values(edit: &GraphEdit) -> Vec<(ParameterTarget, P
             parameter,
             value,
         } => node(*id, parameter.id(), ParamValue::Float(*value)),
+        GraphEdit::SetEqPoint {
+            node: id,
+            band,
+            frequency_hz,
+            gain_db,
+        } => {
+            use moiren_engine::processor::Eq;
+            let mut values = node(*id, Eq::frequency(*band), ParamValue::Float(*frequency_hz));
+            if let Some(gain_db) = gain_db {
+                values.extend(node(*id, Eq::gain(*band), ParamValue::Float(*gain_db)));
+            }
+            values
+        }
         GraphEdit::SetCompressor {
             node: id,
             parameter,
@@ -102,6 +115,8 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
     let node = |node: &NodeId| GraphSubject::Node(*node);
     match edit {
         GraphEdit::SetBuiltinParameter { node: id, .. }
+        | GraphEdit::SetEqPoint { node: id, .. }
+        | GraphEdit::EditEqBand { node: id, .. }
         | GraphEdit::ToggleChannelRoute { node: id, .. }
         | GraphEdit::SetStripGain { node: id, .. }
         | GraphEdit::SetBuiltin { node: id, .. }
@@ -185,6 +200,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::RemoveBusInput { .. }
         | GraphEdit::SetExports(_)
         | GraphEdit::BindExport { .. }
+        | GraphEdit::EditEqBand { .. }
         | GraphEdit::SetBuiltin { .. }
         | GraphEdit::ToggleChannelRoute { .. }
         | GraphEdit::BindSource { .. }
@@ -198,6 +214,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
             .is_ok_and(|edge| edge.params().tap != params.tap),
         GraphEdit::SetMixer { .. }
         | GraphEdit::SetStripGain { .. }
+        | GraphEdit::SetEqPoint { .. }
         | GraphEdit::SetBuiltinParameter { .. }
         | GraphEdit::SetCompressor { .. }
         | GraphEdit::SetGain { .. }
@@ -236,7 +253,7 @@ pub fn validate_node_state(
     if !state.compressor.valid() {
         return Err("Compressor parameters are outside their valid range".into());
     }
-    if !state.mixer.valid(channels) {
+    if !state.mixer.valid(kind.strip_channels(channels)) {
         return Err("Mixer gain or channel mode is invalid".into());
     }
     if state.label.trim().is_empty() || state.label.len() > 256 || state.label.contains('\0') {

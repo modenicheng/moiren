@@ -4,75 +4,8 @@
 //! engine settings — no UI types, no gpui — so painted thumbnails,
 //! hit-testing, and tests share one source of truth.
 //!
-//! The engine kernels keep their coefficient helpers crate-private, so the
-//! formulas below are faithful reimplementations of `eq.rs` and
-//! `compressor.rs`; they must move if those kernels change.
-
 use crate::service::CompressorState;
 use moiren_engine::processor::{EqSettings, GateSettings, LimiterSettings};
-
-/// Magnitude response of the peaking band, in dB, at `freq_hz`.
-///
-/// The biquad is the RBJ peaking-EQ cookbook form of `Eq::coefficients`
-/// (private to the engine crate), reimplemented here coefficient for
-/// coefficient: the design frequency is clamped to 0.49 × the sample rate,
-/// Q is floored at 0.1, and a non-finite or non-positive rate falls back to
-/// 48 kHz, exactly as `eq.rs` does. The probe frequency is clamped the same
-/// way. |H(e^{jω})| is evaluated from the normalized coefficients of
-/// H(z) = (b0 + b1·z⁻¹ + b2·z⁻²) / (1 + a1·z⁻¹ + a2·z⁻²).
-pub fn eq_magnitude_db(settings: &EqSettings, sample_rate: f64, freq_hz: f64) -> f64 {
-    let [b0, b1, b2, a1, a2] = peaking_coefficients(
-        settings.frequency_hz,
-        settings.gain_db,
-        settings.q,
-        sample_rate,
-    );
-    let sample_rate = sanitize_sample_rate(sample_rate);
-    let freq_hz = freq_hz.clamp(0.0, (sample_rate * 0.49).max(1.0));
-    let omega = 2.0 * std::f64::consts::PI * freq_hz / sample_rate;
-    let (sin1, cos1) = omega.sin_cos();
-    let (sin2, cos2) = (2.0 * omega).sin_cos();
-    // Squared magnitudes of the numerator and denominator polynomials on
-    // the unit circle; the dB value follows from their ratio.
-    let numerator_re = b0 + b1 * cos1 + b2 * cos2;
-    let numerator_im = -(b1 * sin1 + b2 * sin2);
-    let denominator_re = 1.0 + a1 * cos1 + a2 * cos2;
-    let denominator_im = -(a1 * sin1 + a2 * sin2);
-    let numerator = numerator_re * numerator_re + numerator_im * numerator_im;
-    let denominator = denominator_re * denominator_re + denominator_im * denominator_im;
-    10.0 * (numerator / denominator).log10()
-}
-
-/// `[b0, b1, b2, a1, a2]` of the peaking band, normalized by a0. Mirrors
-/// `Eq::coefficients` (private to the engine crate); keep the two in sync.
-fn peaking_coefficients(frequency_hz: f64, gain_db: f64, q: f64, sample_rate: f64) -> [f64; 5] {
-    let sample_rate = sanitize_sample_rate(sample_rate);
-    let frequency_hz = frequency_hz.clamp(0.0, (sample_rate * 0.49).max(1.0));
-    let q = q.max(0.1);
-    let omega = 2.0 * std::f64::consts::PI * frequency_hz / sample_rate;
-    let sine = omega.sin();
-    let alpha = sine / (2.0 * q);
-    let cosine = omega.cos();
-    let amplitude = 10.0_f64.powf(gain_db / 40.0);
-    let a0 = 1.0 + alpha / amplitude;
-    [
-        (1.0 + alpha * amplitude) / a0,
-        (-2.0 * cosine) / a0,
-        (1.0 - alpha * amplitude) / a0,
-        (-2.0 * cosine) / a0,
-        (1.0 - alpha / amplitude) / a0,
-    ]
-}
-
-/// The same guard `dynamics.rs` applies before filter math: non-finite or
-/// non-positive rates fall back to 48 kHz so the response stays defined.
-fn sanitize_sample_rate(sample_rate: f64) -> f64 {
-    if sample_rate.is_finite() && sample_rate > 0.0 {
-        sample_rate
-    } else {
-        48_000.0
-    }
-}
 
 /// Static input-to-output level transfer, in dB, for the compressor family.
 ///
@@ -94,9 +27,8 @@ pub struct DynamicsCurve {
     pub makeup_db: f64,
     /// Final output gain in dB.
     pub output_gain_db: f64,
-    /// Set only by [`DynamicsCurve::gate`]: the closed-gate output floor in
-    /// dB. `None` selects the compressor slope shape.
-    gate_floor_db: Option<f64>,
+    /// Set only by [`DynamicsCurve::gate`]: the closed-gate attenuation in dB. `None` selects the compressor slope shape.
+    gate_range_db: Option<f64>,
 }
 
 impl DynamicsCurve {
@@ -110,7 +42,7 @@ impl DynamicsCurve {
             input_gain_db: state.input_gain_db,
             makeup_db: state.makeup_gain_db,
             output_gain_db: state.output_gain_db,
-            gate_floor_db: None,
+            gate_range_db: None,
         }
     }
 
@@ -126,20 +58,11 @@ impl DynamicsCurve {
             input_gain_db: settings.input_gain_db,
             makeup_db: 0.0,
             output_gain_db: 0.0,
-            gate_floor_db: None,
+            gate_range_db: None,
         }
     }
 
-    /// Gate as a transfer curve: unity at and above the threshold — `gate.rs`
-    /// opens at envelope >= threshold, so the unity branch runs exactly
-    /// through (threshold, threshold) — and the range floor below it.
-    ///
-    /// Semantic choice: `gate.rs` applies the range as a multiplicative gain
-    /// when closed (output = input + range dB), which on a thumbnail would
-    /// fall off the painted level range entirely; the conventional absolute
-    /// floor at `range_db` reads as the same gate and stays on-canvas. The
-    /// closed-to-open transition is a hard jump — a gate is discontinuous by
-    /// design — and `gate.rs` has no knee, so none is drawn.
+    /// The closed gate applies range as attenuation. The open branch is unity.
     pub fn gate(settings: &GateSettings) -> Self {
         Self {
             threshold_db: settings.threshold_db,
@@ -148,22 +71,58 @@ impl DynamicsCurve {
             input_gain_db: 0.0,
             makeup_db: 0.0,
             output_gain_db: 0.0,
-            gate_floor_db: Some(settings.range_db),
+            gate_range_db: Some(settings.range_db),
         }
     }
 
     /// Output level in dB for an input level in dB.
     pub fn transfer_db(&self, input_db: f64) -> f64 {
-        if let Some(floor_db) = self.gate_floor_db {
-            // The gate detector of gate.rs has no input gain; the curve
-            // stores none. Makeup and output gains still apply last.
-            let open = input_db >= self.threshold_db;
-            let level = if open { input_db } else { floor_db };
-            return level + self.makeup_db + self.output_gain_db;
+        if let Some(range_db) = self.gate_range_db {
+            return if input_db < self.threshold_db {
+                input_db + range_db
+            } else {
+                input_db
+            };
         }
         let level_db = input_db + self.input_gain_db;
         let reduction = reduction_db(level_db, self.threshold_db, self.ratio, self.knee_db);
         input_db + self.input_gain_db - reduction + self.makeup_db + self.output_gain_db
+    }
+
+    pub fn input_threshold_db(&self) -> f64 {
+        self.threshold_db - self.input_gain_db
+    }
+
+    /// Share axes between the card and inspector. Leave only a little
+    /// headroom over 0 dB so a limiter at unity still reads as a ceiling.
+    pub fn plot_range(&self) -> (f64, f64) {
+        ((self.input_threshold_db() - 6.0).min(-60.0), 6.0)
+    }
+
+    pub fn plot_points(&self, min: f64, max: f64, samples: usize) -> Vec<(f64, f64)> {
+        let threshold = self.input_threshold_db();
+        if let Some(range_db) = self.gate_range_db {
+            return vec![
+                (min, min + range_db),
+                (threshold, threshold + range_db),
+                (threshold, threshold),
+                (max, max),
+            ];
+        }
+        let mut points = sample_curve_linear_x(|db| self.transfer_db(db), min, max, samples);
+        for x in [
+            threshold - self.knee_db / 2.0,
+            threshold,
+            threshold + self.knee_db / 2.0,
+        ] {
+            if x > min
+                && x < max
+                && let Err(index) = points.binary_search_by(|point| point.0.total_cmp(&x))
+            {
+                points.insert(index, (x, self.transfer_db(x)));
+            }
+        }
+        points
     }
 }
 
@@ -190,11 +149,13 @@ fn reduction_db(level_db: f64, threshold_db: f64, ratio: f64, knee_db: f64) -> f
 /// Requires `0 < x_min <= x_max`; the EQ frequency response is the intended
 /// use. Fewer than two samples yields zero points or the single start point.
 /// What a card's curve thumbnail draws (design 18 B3): the EQ's magnitude
-/// response over log frequency, or a dynamics transfer curve over a
-/// ±60 dB input window.
-#[derive(Debug, Clone, Copy)]
+/// response over log frequency, or a dynamics transfer curve.
+#[derive(Debug, Clone)]
 pub enum CurveSpec {
-    Eq(moiren_engine::processor::EqSettings),
+    Eq {
+        settings: EqSettings,
+        sample_rate: f64,
+    },
     Dynamics(DynamicsCurve),
 }
 
@@ -253,56 +214,33 @@ pub fn sample_curve_linear_x(
         .collect()
 }
 
+type PlotPoint = (f64, f64);
+
+/// Intersect a segment with the horizontal plot boundaries instead of
+/// moving out-of-range samples onto a false ceiling or floor.
+pub fn clip_plot_segment(
+    a: PlotPoint,
+    b: PlotPoint,
+    min: f64,
+    max: f64,
+) -> Option<(PlotPoint, PlotPoint)> {
+    if a.1.max(b.1) < min || a.1.min(b.1) > max {
+        return None;
+    }
+    let clip = |point: PlotPoint| {
+        let y = point.1.clamp(min, max);
+        if y == point.1 {
+            point
+        } else {
+            (a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)), y)
+        }
+    };
+    Some((clip(a), clip(b)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SAMPLE_RATE: f64 = 48_000.0;
-
-    #[test]
-    fn eq_peaking_hits_its_center_gain_and_settles_far_away() {
-        let settings = EqSettings {
-            frequency_hz: 1_000.0,
-            gain_db: 6.0,
-            q: 1.0,
-        };
-        assert!((eq_magnitude_db(&settings, SAMPLE_RATE, 1_000.0) - 6.0).abs() <= 0.1);
-        for frequency in [20.0, 20_000.0] {
-            assert!(
-                eq_magnitude_db(&settings, SAMPLE_RATE, frequency).abs() <= 0.5,
-                "{frequency} Hz"
-            );
-        }
-    }
-
-    #[test]
-    fn eq_peaking_is_symmetric_on_a_log_axis_around_its_center() {
-        let settings = EqSettings {
-            frequency_hz: 1_000.0,
-            gain_db: 6.0,
-            q: 1.0,
-        };
-        for factor in [2.0, 4.0] {
-            let below = eq_magnitude_db(&settings, SAMPLE_RATE, 1_000.0 / factor);
-            let above = eq_magnitude_db(&settings, SAMPLE_RATE, 1_000.0 * factor);
-            assert!((below - above).abs() < 0.1, "{factor}x: {below} vs {above}");
-        }
-    }
-
-    #[test]
-    fn eq_zero_gain_is_flat_zero_db_everywhere() {
-        let settings = EqSettings {
-            frequency_hz: 1_000.0,
-            gain_db: 0.0,
-            q: 1.0,
-        };
-        for frequency in [20.0, 100.0, 1_000.0, 5_000.0, 20_000.0] {
-            assert!(
-                eq_magnitude_db(&settings, SAMPLE_RATE, frequency).abs() < 1e-12,
-                "{frequency} Hz"
-            );
-        }
-    }
 
     #[test]
     fn hard_knee_compressor_matches_unity_and_ratio_lines() {
@@ -397,21 +335,29 @@ mod tests {
     }
 
     #[test]
-    fn gate_parks_at_the_range_floor_below_threshold_and_is_unity_above() {
+    fn gate_applies_range_as_attenuation_and_draws_a_jump_at_threshold() {
         let curve = DynamicsCurve::gate(&GateSettings {
             threshold_db: -40.0,
             range_db: -80.0,
             ..Default::default()
         });
-        // Closed: the output sits at the (negative) range floor.
-        for input in [-120.0, -80.0, -60.0, -40.5] {
-            assert!((curve.transfer_db(input) - (-80.0)).abs() < 1e-9, "{input}");
-        }
-        // Open at envelope >= threshold: unity through the threshold point
-        // itself; below it the curve steps to the floor in one hard jump.
-        for input in [-40.0, -20.0, 0.0] {
-            assert!((curve.transfer_db(input) - input).abs() < 1e-9, "{input}");
-        }
+        assert_eq!(curve.transfer_db(-60.0), -140.0);
+        assert_eq!(curve.transfer_db(-40.5), -120.5);
+        assert_eq!(curve.transfer_db(-40.0), -40.0);
+        let (min, max) = curve.plot_range();
+        let points = curve.plot_points(min, max, 64);
+        let visible: Vec<_> = points
+            .windows(2)
+            .filter_map(|pair| clip_plot_segment(pair[0], pair[1], min, max))
+            .collect();
+        assert_eq!(
+            visible,
+            [((-40.0, min), (-40.0, -40.0)), ((-40.0, -40.0), (max, max))]
+        );
+        assert_eq!(
+            clip_plot_segment((-50.0, -70.0), (-30.0, -50.0), -60.0, 6.0),
+            Some(((-40.0, -60.0), (-30.0, -50.0)))
+        );
     }
 
     #[test]

@@ -108,7 +108,7 @@ impl Compressor {
         float_specs(id, &Self::DOMAINS, values)
     }
 
-    /// Unified preparation entry used by rack expansion and node lowering:
+    /// Preparation entry used by node lowering:
     /// the kernel and its parameter schema come from one call, so a prepared
     /// kernel and its table cannot drift apart. The signal-publishing variant
     /// (`with_signal`) replaces only the kernel, never this schema.

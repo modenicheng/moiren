@@ -35,18 +35,18 @@ pub(super) fn paint_curve_thumb(
         }
     }
     fn stroke_points(
-        origin_x: f32,
-        origin_y: f32,
+        origin: (f32, f32),
         scale: f32,
         samples: &[(f64, f64)],
         x_of: &dyn Fn(f64) -> f32,
         y_of: &dyn Fn(f64) -> f32,
+        color: Hsla,
         window: &mut Window,
     ) {
         let mut builder = gpui_kit::PathBuilder::stroke(px(1.5 * scale));
         let mut first = true;
         for (x, y) in samples {
-            let p = point(px(origin_x + x_of(*x)), px(origin_y + y_of(*y)));
+            let p = point(px(origin.0 + x_of(*x)), px(origin.1 + y_of(*y)));
             if first {
                 builder.move_to(p);
                 first = false;
@@ -55,13 +55,16 @@ pub(super) fn paint_curve_thumb(
             }
         }
         if let Ok(path) = builder.build() {
-            window.paint_path(path, theme::TRACK_FILL);
+            window.paint_path(path, color);
         }
     }
     match spec {
-        CurveSpec::Eq(settings) => {
+        CurveSpec::Eq {
+            settings,
+            sample_rate,
+        } => {
             let x_of = |freq: f64| ((freq / 20.).ln() / 1000f64.ln()) as f32 * width;
-            let y_of = |db: f64| height / 2. - (db as f32 / 24.) * height / 2.;
+            let y_of = |db: f64| height / 2. - (db.clamp(-24., 24.) as f32 / 24.) * height / 2.;
             line(
                 origin_x,
                 origin_y,
@@ -71,50 +74,24 @@ pub(super) fn paint_curve_thumb(
                 theme::HAIRLINE,
                 window,
             );
-            let center = x_of(settings.frequency_hz);
-            line(
-                origin_x,
-                origin_y,
-                (center, 0.),
-                (center, height),
-                scale,
-                theme::BORDER_STRONG,
-                window,
-            );
             let samples = curves::sample_curve_log_x(
-                |freq| curves::eq_magnitude_db(settings, 48_000., freq),
+                |freq| settings.magnitude_db(*sample_rate, freq),
                 20.,
                 20_000.,
                 64,
             );
-            stroke_points(origin_x, origin_y, scale, &samples, &x_of, &y_of, window);
+            stroke_points(
+                (origin_x, origin_y),
+                scale,
+                &samples,
+                &x_of,
+                &y_of,
+                theme::TEXT_MUTED,
+                window,
+            );
         }
         CurveSpec::Dynamics(curve) => {
-            let span = 60.;
-            let x_of = |db: f64| ((db + span) / (2. * span)) as f32 * width;
-            let y_of = |db: f64| height - ((db + span) / (2. * span)) as f32 * height;
-            line(
-                origin_x,
-                origin_y,
-                (0., height),
-                (width, 0.),
-                scale,
-                theme::HAIRLINE,
-                window,
-            );
-            let threshold = x_of(curve.threshold_db);
-            line(
-                origin_x,
-                origin_y,
-                (threshold, 0.),
-                (threshold, height),
-                scale,
-                theme::BORDER_STRONG,
-                window,
-            );
-            let samples =
-                curves::sample_curve_linear_x(|db| curve.transfer_db(db), -span, span, 64);
-            stroke_points(origin_x, origin_y, scale, &samples, &x_of, &y_of, window);
+            super::super::super::headline::paint_dynamics_plot(plot, *curve, scale, window);
         }
     }
 }

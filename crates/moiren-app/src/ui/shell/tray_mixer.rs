@@ -237,7 +237,7 @@ impl CachedPanel for TrayPanel {
                 entry,
                 index + 1,
                 node.kind(),
-                node.channels(),
+                node.strip_channels(),
                 cx,
             ));
         }

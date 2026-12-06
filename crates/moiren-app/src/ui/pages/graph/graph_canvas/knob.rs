@@ -58,8 +58,6 @@ pub enum KnobControl {
     /// Delay processor time in ms.
     DelayTime,
     DelayMix,
-    EqFrequency,
-    EqGain,
     CompressorThreshold,
     CompressorRatio,
     GateThreshold,
@@ -111,8 +109,6 @@ impl KnobControl {
         match self {
             Self::DelayTime => Some(BuiltinParameter::DelayTime),
             Self::DelayMix => Some(BuiltinParameter::DelayMix),
-            Self::EqFrequency => Some(BuiltinParameter::EqFrequency),
-            Self::EqGain => Some(BuiltinParameter::EqGain),
             Self::GateThreshold => Some(BuiltinParameter::GateThreshold),
             Self::LimiterThreshold => Some(BuiltinParameter::LimiterThreshold),
             _ => None,
@@ -135,22 +131,6 @@ impl KnobControl {
                 max: 1.,
                 default: 0.,
                 step: 0.05,
-                log: false,
-                origin: 0.5,
-            },
-            Self::EqFrequency => KnobSpec {
-                min: 20.,
-                max: 20_000.,
-                default: 1_000.,
-                step: 2f64.powf(1. / 12.),
-                log: true,
-                origin: 0.,
-            },
-            Self::EqGain => KnobSpec {
-                min: -24.,
-                max: 24.,
-                default: 0.,
-                step: 1.,
                 log: false,
                 origin: 0.5,
             },
@@ -255,14 +235,6 @@ impl KnobControl {
                 .builtin
                 .delay()
                 .map_or(self.spec().default, |settings| settings.mix),
-            Self::EqFrequency => state
-                .builtin
-                .eq()
-                .map_or(self.spec().default, |settings| settings.frequency_hz),
-            Self::EqGain => state
-                .builtin
-                .eq()
-                .map_or(self.spec().default, |settings| settings.gain_db),
             Self::CompressorThreshold | Self::CompressorRatio => state
                 .compressor
                 .value(self.compressor_parameter().expect("compressor control")),
@@ -320,7 +292,6 @@ impl KnobControl {
         match self {
             Self::GainLevel | Self::StripLevel if value <= self.spec().min => "−∞ dB".into(),
             Self::GainLevel | Self::StripLevel => format!("{value:+.1} dB"),
-            Self::EqGain => format!("{value:+.1} dB"),
             Self::CompressorThreshold | Self::GateThreshold | Self::LimiterThreshold => {
                 format!("{value:.1} dB")
             }
@@ -335,7 +306,7 @@ impl KnobControl {
                     "C".into()
                 }
             }
-            Self::ToneFrequency | Self::EqFrequency => format!("{value:.0} Hz"),
+            Self::ToneFrequency => format!("{value:.0} Hz"),
             Self::DelayTime => format!("{value:.0} ms"),
         }
     }

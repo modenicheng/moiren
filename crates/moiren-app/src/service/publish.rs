@@ -39,6 +39,7 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
             == Some(moiren_engine::host::ExecutionState::WaitingForResources),
         starting_progress: c.starting_progress.clone(),
         recordings: c.recordings.snapshots(),
+        recording_preview: c.recordings.preview.clone(),
         catalog: c.catalog.clone(),
         catalog_error: c.catalog_error.clone(),
         plugins: c.plugins.clone(),

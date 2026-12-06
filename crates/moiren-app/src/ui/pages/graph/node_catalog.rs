@@ -18,10 +18,10 @@ pub enum NodeTemplate {
     Limiter,
     Delay,
     ChannelMapper,
+    ChannelSplitter,
     Recorder,
     Meter,
     Spectrum,
-    Rack,
     Bus,
     Plugin,
     Output,
@@ -79,7 +79,7 @@ pub(crate) fn kind_tint(kind: NodeKind) -> Hsla {
     match kind {
         Source => theme::NODE_SOURCE,
         Sink => theme::NODE_SINK,
-        Bus | Rack | ChannelMapper => theme::TEXT_FAINT,
+        Bus | ChannelMapper | ChannelSplitter => theme::TEXT_FAINT,
         Recorder | Meter | SpectrumAnalyzer => theme::SIGNAL_DEVICE,
         // DSP (and any future kind without a dedicated hue) wears the shared
         // accent: `controls::FOCUS` doubles as the DSP node tint.
@@ -92,7 +92,7 @@ pub(crate) fn kind_tint(kind: NodeKind) -> Hsla {
 /// format. Wording follows the catalog template titles where a template
 /// exists ("Parametric EQ", "Mix bus", ...); kinds without a template of
 /// their own get a plain name — Source and Sink each cover several
-/// templates, and Plugin has none.
+/// templates.
 ///
 /// Runtime i18n table keys per design 21 §4: call sites wrap this in `t!`,
 /// so a Chinese UI renders the translated title while the keys (the English
@@ -114,7 +114,7 @@ pub(crate) fn kind_title(kind: NodeKind) -> &'static str {
         Recorder => "Recorder",
         Meter => "Level meter",
         SpectrumAnalyzer => "Spectrum analyzer",
-        Rack => "Processor rack",
+        ChannelSplitter => "Channel Splitter",
         Bus => "Mix bus",
         Plugin => "Plugin",
     }
@@ -149,7 +149,7 @@ pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'
         Compressor => "arrows-minimize",
         Gate => "door",
         Limiter => "wall",
-        Rack => "list-details",
+        ChannelSplitter => "route",
         ChannelMapper => "route",
         Plugin => "sliders",
     }
@@ -172,13 +172,13 @@ impl NodeTemplate {
         Self::Gate,
         Self::Limiter,
         Self::Delay,
-        Self::ChannelMapper,
+        Self::Plugin,
         Self::Recorder,
         Self::Meter,
         Self::Spectrum,
-        Self::Rack,
         Self::Bus,
-        Self::Plugin,
+        Self::ChannelMapper,
+        Self::ChannelSplitter,
         Self::Output,
     ];
 
@@ -199,9 +199,9 @@ impl NodeTemplate {
             Self::Recorder => "Recorder",
             Self::Meter => "Level meter",
             Self::Spectrum => "Spectrum analyzer",
-            Self::Rack => "Processor rack",
+            Self::ChannelSplitter => "Channel Splitter",
             Self::Bus => "Mix bus",
-            Self::Plugin => "Plugin",
+            Self::Plugin => "VST3/CLAP plug-in",
             Self::Output => "Device output",
         }
     }
@@ -228,10 +228,9 @@ impl NodeTemplate {
             | Self::Gate
             | Self::Limiter
             | Self::Delay
-            | Self::ChannelMapper => "PROCESSING",
+            | Self::Plugin => "PROCESSING",
             Self::Recorder | Self::Meter | Self::Spectrum => "OBSERVATION",
-            Self::Bus | Self::Rack => "ROUTING",
-            Self::Plugin => "PROCESSING",
+            Self::Bus | Self::ChannelMapper | Self::ChannelSplitter => "ROUTING",
             Self::Output => "DESTINATIONS",
         }
     }
@@ -245,15 +244,15 @@ impl NodeTemplate {
             Self::Gain => "Adjust linear amplitude",
             Self::Balance => "Stereo balance, mono and swap",
             Self::Compressor => "Linked peak dynamics",
-            Self::Eq => "One parametric peaking band",
-            Self::Gate => "Linked downward expander",
+            Self::Eq => "Up to 24 parametric bands",
+            Self::Gate => "Linked noise gate",
             Self::Limiter => "Zero-latency peak limiter",
             Self::Delay => "Bounded feedback delay",
             Self::ChannelMapper => "Static channel routing matrix",
             Self::Recorder => "Managed recording tap",
             Self::Meter => "Peak and RMS observation",
             Self::Spectrum => "Managed FFT observation",
-            Self::Rack => "Ordered processor chain",
+            Self::ChannelSplitter => "One mono output per input channel",
             Self::Bus => "Bus dynamic input ports",
             Self::Plugin => "Third-party effect from the plugin library",
             Self::Output => "WASAPI render endpoint",
@@ -274,7 +273,7 @@ impl NodeTemplate {
             Self::Recorder => NodeKind::Recorder,
             Self::Meter => NodeKind::Meter,
             Self::Spectrum => NodeKind::SpectrumAnalyzer,
-            Self::Rack => NodeKind::Rack,
+            Self::ChannelSplitter => NodeKind::ChannelSplitter,
             Self::Bus => NodeKind::Bus,
             Self::Plugin => NodeKind::Plugin,
             Self::Output => NodeKind::Sink,
@@ -292,7 +291,7 @@ impl NodeTemplate {
             Self::Spectrum => "chart-histogram",
             Self::Delay => "clock",
             Self::ChannelMapper => "route",
-            Self::Rack => "list-details",
+            Self::ChannelSplitter => "route",
             Self::Bus => "git-merge",
             Self::Plugin => "sliders",
             Self::Output => "speaker",
@@ -418,6 +417,40 @@ mod tests {
         );
         assert_eq!(NodeTemplate::Plugin.group(), "PROCESSING");
         assert!(NodeTemplate::Plugin.matches("third-party"));
+        let groups = NodeTemplate::ALL.map(NodeTemplate::group);
+        let processing = groups
+            .iter()
+            .position(|group| *group == "PROCESSING")
+            .unwrap();
+        let last = groups
+            .iter()
+            .rposition(|group| *group == "PROCESSING")
+            .unwrap();
+        assert!(
+            groups[processing..=last]
+                .iter()
+                .all(|group| *group == "PROCESSING")
+        );
+        let locale = crate::i18n::SIMPLIFIED_CHINESE;
+        for template in [
+            NodeTemplate::Gate,
+            NodeTemplate::Limiter,
+            NodeTemplate::Delay,
+            NodeTemplate::Plugin,
+        ] {
+            let description = t!(template.description(), locale = locale);
+            assert_ne!(description, template.description());
+            assert!(template.matches_in(&description, locale));
+        }
+    }
+
+    #[test]
+    fn channel_routing_templates_share_the_routing_group() {
+        assert_eq!(NodeTemplate::ChannelMapper.group(), "ROUTING");
+        assert_eq!(NodeTemplate::ChannelSplitter.group(), "ROUTING");
+        let locale = crate::i18n::SIMPLIFIED_CHINESE;
+        let title = t!(NodeTemplate::ChannelSplitter.title(), locale = locale);
+        assert!(NodeTemplate::ChannelSplitter.matches_in(&title, locale));
     }
 
     #[test]
@@ -431,7 +464,7 @@ mod tests {
             NodeKind::Recorder,
             NodeKind::Meter,
             NodeKind::SpectrumAnalyzer,
-            NodeKind::Rack,
+            NodeKind::ChannelSplitter,
         ];
         let actual = NodeTemplate::ALL
             .into_iter()

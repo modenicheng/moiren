@@ -143,13 +143,7 @@ pub mod card {
     pub const FADER_GRAB_W: f32 = 16.;
     pub const FADER_TRACK_H: f32 = 10.;
     pub const DIAL_SIZE: f32 = 40.;
-    pub const DIAL_TRACK_W: f32 = 3.;
-    /// The dial's sweep in screen degrees (y down): from bottom-left over
-    /// the top to bottom-right. Every knob turns through the same arc;
-    /// where its value arc anchors is the control's `KnobSpec::origin`.
-    pub const DIAL_SWEEP_START: f32 = 135.;
-    pub const DIAL_SWEEP_DEG: f32 = 270.;
-    /// Binding-chip bodies (source/sink cards, rack chains).
+    /// Binding-chip bodies for node cards.
     pub const CHIP_BODY_H: f32 = 34.;
     pub const CHIP_H: f32 = 24.;
     pub const CHIP_ICON: f32 = 14.;
@@ -175,11 +169,10 @@ pub mod card {
     pub const METER_STRIDE: f32 = METER_W + METER_CHANNEL_GAP;
     pub const METER_SPAN: f32 = METER_W + (METER_CHANNELS - 1) as f32 * METER_STRIDE;
     pub const METER_GUTTER: f32 = METER_SPAN + 10.;
-    pub const REDUCTION_GUTTER: f32 = METER_STRIDE;
+    pub const REDUCTION_W: f32 = 2.;
+    pub const REDUCTION_GUTTER: f32 = REDUCTION_W + 1.;
     pub const REDUCTION_RANGE_DB: f32 = 24.;
-    /// Recording-strip bodies (recorder cards): the status line (phase word
-    /// and the live clock), the output file name, and the transport bar. The
-    /// clock shares the status line but is painted by the hot layer.
+    /// Recorder strip: phase and elapsed, estimated time left, then transport.
     pub const RECORD_BODY_H: f32 = 64.;
     /// One transport glyph slot on the recording strip.
     pub const REC_BTN: f32 = 22.;
@@ -193,10 +186,8 @@ pub mod card {
     /// The strip's live clock: the type ladder's large step, mono digits so
     /// the ticking seconds hold their width. Alias tracks the ladder.
     pub const REC_CLOCK_SIZE: f32 = super::TEXT_LG;
-    /// The strip's output file name.
-    pub const REC_FILE_SIZE: f32 = super::TEXT_XS;
-    /// The file-name row's offset from the body top (recorder strip redesign).
-    pub const REC_ROW_FILE: f32 = 20.;
+    pub const REC_REMAINING_SIZE: f32 = super::TEXT_CAPTION;
+    pub const REC_ROW_REMAINING: f32 = 20.;
     /// The transport bar row's offset from the body top (recorder strip redesign).
     pub const REC_ROW_TRANSPORT: f32 = 36.;
     /// The transport bar's height: its slots plus the hairline rim.
@@ -215,8 +206,6 @@ pub mod card {
     pub const PORT_CONTACT: f32 = 2.5;
     pub const PORT_HINT_INSET: f32 = 6.;
     pub const PORT_BOTTOM: f32 = 14.;
-    /// Neutral knob pointer (same neutral as slider thumbs).
-    pub const THUMB: super::Hsla = gpui_kit::hsla(0., 0., 0.85098, 1.);
 }
 
 /// The user-selectable node tint palette (`GraphNodeState::tint` indexes

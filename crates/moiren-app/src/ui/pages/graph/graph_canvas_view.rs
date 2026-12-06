@@ -19,15 +19,15 @@ use crate::ui::theme;
 
 mod nodes;
 
+/// The transport-look decision, re-exported for the canvas
+/// layout tests.
+#[cfg(test)]
+pub(in crate::ui) use nodes::transport_look;
 pub(in crate::ui) use nodes::{CanvasShapesHandle, Paint};
 pub(in crate::ui) use nodes::{
     paint_fader_track, paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
-    paint_recording_duration, paint_spectrum_body,
+    paint_recording_clocks, paint_spectrum_body,
 };
-/// The file-row and transport-look decisions, re-exported for the canvas
-/// layout tests.
-#[cfg(test)]
-pub(in crate::ui) use nodes::{strip_file_label, transport_look};
 
 // The callback aliases ride `pub(in crate::ui)` so the window-side page
 // builders can name them when they construct [`CanvasCallbacks`] fields.
@@ -315,7 +315,14 @@ fn paint_canvas_layer(
                         .spectrum
                         .then(|| node.node_id.and_then(|id| (readers.spectrum)(id, cx)))
                         .flatten();
-                    let meters = node.node_id.and_then(|id| (readers.levels)(id, cx));
+                    // A transparent reduction rail cannot erase a stale cached fill.
+                    let meters =
+                        node.node_id
+                            .and_then(|id| (readers.levels)(id, cx))
+                            .map(|mut reading| {
+                                reading.reduction_db = None;
+                                reading
+                            });
                     paint_node(
                         frame,
                         node,
@@ -503,7 +510,7 @@ pub(in crate::ui) fn node_drag_preview(
         binding: None,
         opens_details: false,
         matrix: None,
-        rack_stages: Vec::new(),
+        channel_splitter: false,
         curve: None,
         spectrum,
         recording: None,

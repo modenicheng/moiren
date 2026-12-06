@@ -31,8 +31,9 @@
 
 `NodeKind` 是闭合枚举，穷尽 match 是编译期安全网；**不要**改成运行时注册表（2026-11-09 审计 E-1 裁决）。新增变体必须更新以下编译强制触点（2026-11-11 核对；树变动后复核）：
 
-1. `moiren-core`：`NodeKind` 与 `initial_ports()`，在 `crates/moiren-core/src/graph/model.rs`。
+1. `moiren-core`：`NodeKind` 与 `initial_ports(channels)`，在 `crates/moiren-core/src/graph/model.rs`。
 2. `moiren-engine`：`Binding<S>`、`NodeBindings::bind_*` 与穷尽 `validate` match，在 `crates/moiren-engine/src/compiler/bindings.rs`。
+   无可配置参数的原生节点可直接从拓扑准备，不需要专用绑定，例如 Channel Splitter。
 3. `moiren-engine`：`NodeKind` lowering match，在 `crates/moiren-engine/src/compiler/plan.rs`。
 4. `moiren-engine`：并行的 `NodeConfig` 枚举，在 `crates/moiren-engine/src/host/project.rs`。
 5. `moiren-app`：`GraphNodeKind` 与双向 `From` 实现，在 `crates/moiren-app/src/project/graph.rs`。

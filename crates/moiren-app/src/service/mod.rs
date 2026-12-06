@@ -31,9 +31,9 @@ pub use exports::*;
 use graph::primary_node_of;
 pub use graph::{
     ApplicationCaptureSettings, BuiltinParameter, BuiltinState, CompressorParameter,
-    CompressorState, GraphEdit, GraphFault, GraphNodeState, GraphPreparation, GraphSnapshot,
-    GraphSubject, MixerState, NODE_TINT_COUNT, ServiceGraph, channel_weights, clock_master,
-    default_label, validate_node_state,
+    CompressorState, EqBandEdit, GraphEdit, GraphFault, GraphNodeState, GraphPreparation,
+    GraphSnapshot, GraphSubject, MixerState, NODE_TINT_COUNT, ServiceGraph, channel_weights,
+    clock_master, default_label, validate_node_state,
 };
 pub use latency::AudioLatencyProfile;
 use managed::LevelRegistry;
@@ -433,6 +433,7 @@ impl ServiceDriver for CoreDriver {
                 c.graph
                     .record_error("No native audio backend is configured");
             }
+            AppRequest::SetRecordingPreviewDirectory(_) => {}
             AppRequest::StartRecording { .. }
             | AppRequest::PauseRecording { .. }
             | AppRequest::ResumeRecording { .. }

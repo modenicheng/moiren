@@ -42,6 +42,43 @@ impl StudioShell {
             .unwrap_or_else(default_recording_directory)
     }
 
+    pub(crate) fn sync_recording_preview(&self, cx: &Context<Self>) {
+        let directory = self.recording_output_directory();
+        let _ = self.state.read(cx).handle.try_request(
+            crate::service::AppRequest::SetRecordingPreviewDirectory(directory),
+        );
+    }
+
+    pub(crate) fn remaining_recording_secs(
+        &self,
+        snapshot: &crate::service::AppSnapshot,
+        session: Option<&crate::service::RecordingSnapshot>,
+        channels: usize,
+    ) -> Option<u64> {
+        use crate::service::RecordingPhase;
+        if let Some(session) = session {
+            match session.phase {
+                RecordingPhase::Recording | RecordingPhase::Paused | RecordingPhase::Rebinding => {
+                    return session.remaining_secs;
+                }
+                RecordingPhase::Stopping => return None,
+                RecordingPhase::Finished | RecordingPhase::Failed => {}
+            }
+        }
+        let preview = snapshot.recording_preview.as_ref()?;
+        let settings = snapshot
+            .active_audio_settings
+            .as_ref()
+            .unwrap_or(&snapshot.audio_settings);
+        preview.estimate(
+            &self.recording_output_directory(),
+            self.recording_format(),
+            self.recording_mp3(),
+            settings.processing.sample_rate,
+            channels,
+        )
+    }
+
     /// Pick a new recording output directory and persist it quietly. The
     /// dialog is the platform folder picker; cancellation changes nothing.
     pub(crate) fn change_recording_directory(&mut self, cx: &mut Context<Self>) {
@@ -57,6 +94,7 @@ impl StudioShell {
             {
                 let _ = this.update(cx, |shell, cx| {
                     shell.preferences.values.recording_directory = Some(path);
+                    shell.sync_recording_preview(cx);
                     shell.save_preferences_quiet(cx);
                     cx.notify();
                 });

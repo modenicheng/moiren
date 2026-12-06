@@ -217,7 +217,7 @@ impl CachedPanel for StripPanel {
         let Some(node) = graph.graph.get_node(self.id).ok() else {
             return div().into_any_element();
         };
-        super::strip_body(shell, entry, node.kind(), node.channels(), cx).into_any_element()
+        super::strip_body(shell, entry, node.kind(), node.strip_channels(), cx).into_any_element()
     }
 
     fn on_rebuild(&self, shell: &mut StudioShell) {

@@ -1,7 +1,7 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::dynamics::{
-    db_to_gain, float_specs, resolve_float, sanitize_sample_rate, smooth, validate_float_domains,
-    validate_linked_io,
+    ReductionSignal, db_to_gain, float_specs, resolve_float, sanitize_sample_rate, smooth,
+    validate_float_domains, validate_linked_io,
 };
 use crate::{
     buffer::{FrameIo, PreparedIo, ProcessIo},
@@ -9,6 +9,7 @@ use crate::{
     sample::ProcessingSample,
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
+use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher};
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -40,6 +41,7 @@ pub struct Gate {
     hold_elapsed_frames: u64,
     open: bool,
     initialized: bool,
+    signal: Option<ReductionSignal>,
 }
 
 impl Default for Gate {
@@ -50,6 +52,7 @@ impl Default for Gate {
             hold_elapsed_frames: 0,
             open: false,
             initialized: false,
+            signal: None,
         }
     }
 }
@@ -73,6 +76,13 @@ impl Gate {
         Self::default()
     }
 
+    pub(crate) fn with_signal(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+        Self {
+            signal: Some(ReductionSignal::new(publisher)),
+            ..Self::default()
+        }
+    }
+
     pub fn parameters(id: ProcessorId, settings: GateSettings) -> [ParamSpec; 5] {
         let values = [
             settings.threshold_db,
@@ -84,7 +94,7 @@ impl Gate {
         float_specs(id, &Self::DOMAINS, values)
     }
 
-    /// Unified preparation entry used by rack expansion and node lowering:
+    /// Preparation entry used by node lowering:
     /// the kernel and its parameter schema come from one call, so a prepared
     /// kernel and its table cannot drift apart.
     pub fn prepare(id: ProcessorId, settings: GateSettings) -> (Self, Vec<ParamSpec>) {
@@ -183,6 +193,10 @@ impl Gate {
 }
 
 impl<S: ProcessingSample> RtProcessor<S> for Gate {
+    fn signal_bindings(&self) -> &[ErasedBinding] {
+        ReductionSignal::bindings(&self.signal)
+    }
+
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
         validate_linked_io(io)
     }
@@ -201,8 +215,13 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
         ctx: &ProcessContext,
         io: ProcessIo<'_, S>,
         params: ProcessParameters<'_>,
-        _signals: crate::signal::ProcessSignals<'_>,
+        signals: crate::signal::ProcessSignals<'_>,
     ) {
-        linked_io!(io, self, "gate", &params, ctx.processing_sr)
+        linked_io!(io, self, "gate", &params, ctx.processing_sr);
+        if ctx.frames != 0
+            && let Some(signal) = &self.signal
+        {
+            signal.publish(signals, || (-20.0 * self.gain.log10()).max(0.0) as f32);
+        }
     }
 }

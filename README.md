@@ -22,7 +22,7 @@ Graph 中的每个 Source、Sink 独立绑定音源或设备，多个输入可�
 
 Settings 中的 Compatible、Balanced、Low 保存期望的延迟档位，保存后下次启动生效。档位映射为设备 buffer 请求（Balanced ≈ 512 帧、Low ≈ 256 帧 @ 48 kHz，无显式配置时），不是队列模型；实际设备周期和初始化 fallback 来自原生观测，请求值不代表实测延迟。档位语义的 canonical 描述见[托管路由与低延迟](docs/designs/14-managed-routing-low-latency.md)。
 
-后端节点覆盖 Input/Output、Gain、Balance/Mono/Swap、Bus、Compressor、EQ、Gate、Limiter、Delay、ChannelMapper、Recorder、Meter、SpectrumAnalyzer 和 Rack（多端口、显式无分支链、slot 稳定身份兼容换图保留 DSP 状态）。完整清单与逐节点能力边界见[后端节点验收](docs/validation/backend-nodes.md)；桌面编辑入口尚未覆盖所有后端节点。
+后端节点覆盖 Input/Output、Gain、Balance/Mono/Swap、Bus、Compressor、EQ、Gate、Limiter、Delay、Channel Mapper、Channel Splitter、Recorder、Meter 和 Spectrum Analyzer。Channel Splitter 将输入各声道拆成可独立连接的单声道输出；Routing 节点库同时提供 Channel Mapper。当前能力边界见[引擎说明](crates/moiren-engine/README.md#builtin-nodes)。
 
 正式 native 边界仍为 WASAPI Shared、双声道 IO、48 kHz 输出；中间 DSP 的端口宽度独立于原生 IO 限制。mono/stereo PCM/float 格式经 Windows 转换保持声道宽度，多声道与非常规 mask 明确拒绝。该边界的 canonical 描述见 [windows-audio README](crates/moiren-windows-audio/README.md)。
 
@@ -40,8 +40,8 @@ cargo test --locked --workspace
 - Process Loopback 从选定的进程实例获取监听副本，实例退出后仅对应音源静音，需重新选择运行中的实例。USB/IP 静音路由仅在显式启用的 Debug 实验中可用；常规运行不挂载静音端点，也不修改应用输出偏好。见 [应用静音路由验收](docs/validation/application-silent-routing.md)。
 - ProfessionalBackend 已接入 WASAPI Shared/Exclusive 和单驱动立体声 ASIO，支持 f32/f64 Engine；专业路径使用预计算 windowed-sinc SRC，旧 Clock Bridge 路径仍保留原有算法。没有承诺多输出延迟补偿、物理端到端时延或长期无 XRUN。
 - ASIO 已有能力查询、原生回调诊断和有界通知恢复；FL Studio ASIO 能力查询成功，但持续 IO 与正常停止验收尚未通过，不代表原生声卡已验证。任意多通道路由、多 ASIO 驱动并用、虚拟音频驱动、CLAP/VST3、Named Pipe 和远程控制仍属后续能力。
-- EQ 当前为单段 peaking band；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。
-- Rack 的内置 slot 为单输入流/单输出流，不包含插件 sidechain/multi-bus kernel。PreFader 支持 Gain 或已绑定 channel strip 的节点，并按各输出端口独立取 tap。
+- EQ 支持 24 个可增删、旁通和精调的频段；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。
+- PreFader 支持 Gain 或已绑定 channel strip 的节点，并按各输出端口独立取 tap。
 
 ## 文档
 

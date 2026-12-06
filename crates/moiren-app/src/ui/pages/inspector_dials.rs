@@ -16,7 +16,7 @@ use moiren_core::protocol::ProcessorId;
 use moiren_engine::{
     control::ParamDomain,
     processor::{
-        Delay, DelaySettings, Eq, EqSettings, Gate, GateSettings, Limiter, LimiterSettings,
+        Delay, DelaySettings, Eq, EqBand, EqSettings, Gate, GateSettings, Limiter, LimiterSettings,
     },
 };
 use rust_i18n::t;
@@ -157,13 +157,23 @@ impl Dial {
             Self::Compressor(_, parameter) => format!("compressor-{}", parameter.id().0),
             Self::SendGain(_) => "route-gain".into(),
             Self::SendPan(_) => "route-balance".into(),
+            Self::Builtin(_, EqFrequency(id) | EqGain(id) | EqQ(id)) => {
+                let key = match self {
+                    Self::Builtin(_, EqFrequency(_)) => "eq-frequency",
+                    Self::Builtin(_, EqGain(_)) => "eq-gain",
+                    _ => "eq-q",
+                };
+                if id == 0 {
+                    key.into()
+                } else {
+                    format!("{key}-{id}")
+                }
+            }
             Self::Builtin(_, parameter) => match parameter {
                 DelayTime => "delay-time",
                 DelayFeedback => "delay-feedback",
                 DelayMix => "delay-mix",
-                EqFrequency => "eq-frequency",
-                EqGain => "eq-gain",
-                EqQ => "eq-q",
+                EqFrequency(_) | EqGain(_) | EqQ(_) => unreachable!("handled above"),
                 GateThreshold => "gate-threshold",
                 GateAttack => "gate-attack",
                 GateRelease => "gate-release",
@@ -181,13 +191,13 @@ impl Dial {
         use BuiltinParameter::*;
         match self {
             Self::Balance(_) | Self::Pan(_) => t!("Balance"),
-            Self::Gain(_) | Self::Builtin(_, EqGain) => t!("Gain"),
-            Self::Tone(_) | Self::Builtin(_, EqFrequency) => t!("Frequency"),
+            Self::Gain(_) | Self::Builtin(_, EqGain(_)) => t!("Gain"),
+            Self::Tone(_) | Self::Builtin(_, EqFrequency(_)) => t!("Frequency"),
             Self::Compressor(_, parameter) => t!(parameter.label()),
             Self::SendGain(_) => t!("Route gain"),
             Self::SendPan(_) => t!("Route balance"),
             Self::Builtin(_, parameter) => match parameter {
-                EqQ => t!("Q"),
+                EqQ(_) => t!("Q"),
                 DelayTime => t!("Time"),
                 DelayFeedback => t!("Feedback"),
                 DelayMix => t!("Wet mix"),
@@ -197,7 +207,7 @@ impl Dial {
                 GateHold => t!("Hold"),
                 GateRange => t!("Range"),
                 LimiterInputGain => t!("Input gain"),
-                EqFrequency | EqGain => unreachable!("handled above"),
+                EqFrequency(_) | EqGain(_) => unreachable!("handled above"),
             },
         }
     }
@@ -241,14 +251,19 @@ impl Dial {
                 let state = &graph.node(id)?.builtin;
                 let processor = ProcessorId(0);
                 let (spec, default, value, units, curved) = match parameter {
-                    EqFrequency | EqGain | EqQ => {
-                        let s = state.eq()?;
-                        let d = EqSettings::default();
-                        let params = Eq::parameters(processor, *s);
+                    EqFrequency(band_id) | EqGain(band_id) | EqQ(band_id) => {
+                        let settings = state.eq()?;
+                        let band = settings.bands.iter().find(|band| band.id == band_id)?;
+                        let default = EqBand::default();
+                        let spec = Eq::parameters(processor, settings)
+                            .into_iter()
+                            .find(|spec| spec.key.parameter == parameter.id())?;
                         match parameter {
-                            EqFrequency => (params[0], d.frequency_hz, s.frequency_hz, Hz, true),
-                            EqGain => (params[1], d.gain_db, s.gain_db, Db, false),
-                            _ => (params[2], d.q, s.q, Plain, true),
+                            EqFrequency(_) => {
+                                (spec, default.frequency_hz, band.frequency_hz, Hz, true)
+                            }
+                            EqGain(_) => (spec, default.gain_db, band.gain_db, Db, false),
+                            _ => (spec, default.q, band.q, Plain, true),
                         }
                     }
                     DelayTime | DelayFeedback | DelayMix => {
@@ -345,9 +360,19 @@ pub(crate) struct InspectorDials {
     pub(crate) input: Entity<component::input::InputState>,
     pub(crate) editing: Option<Dial>,
     pub(crate) slots: BTreeMap<Dial, SliderSlot>,
+    pub(crate) eq_selection: Option<(NodeId, u8)>,
+    pub(crate) eq_drag: Option<(NodeId, EqBand, gpui_kit::Point<Pixels>)>,
+    pub(crate) eq_shape_menu: Option<NodeId>,
 }
 
 impl InspectorDials {
+    pub(crate) fn eq_band<'a>(&self, node: NodeId, settings: &'a EqSettings) -> Option<&'a EqBand> {
+        self.eq_selection
+            .filter(|(selected_node, _)| *selected_node == node)
+            .and_then(|(_, id)| settings.bands.iter().find(|band| band.id == id))
+            .or_else(|| settings.bands.first())
+    }
+
     pub(crate) fn new(window: &mut Window, cx: &mut Context<StudioShell>) -> Self {
         let input = cx.new(|cx| component::input::InputState::new(window, cx));
         cx.subscribe(
@@ -368,6 +393,9 @@ impl InspectorDials {
             input,
             editing: None,
             slots: BTreeMap::new(),
+            eq_selection: None,
+            eq_drag: None,
+            eq_shape_menu: None,
         }
     }
 }
@@ -422,7 +450,19 @@ impl StudioShell {
                         dials.extend(CompressorParameter::ALL.map(|p| Dial::Compressor(id, p)));
                         &[]
                     }
-                    NodeKind::Eq => &[EqFrequency, EqGain, EqQ],
+                    NodeKind::Eq => {
+                        if let Some(band) = graph
+                            .node(id)
+                            .and_then(|entry| entry.builtin.eq())
+                            .and_then(|settings| self.inspector.dials.eq_band(id, settings))
+                        {
+                            dials.extend(
+                                [EqFrequency(band.id), EqGain(band.id), EqQ(band.id)]
+                                    .map(|parameter| Dial::Builtin(id, parameter)),
+                            );
+                        }
+                        &[]
+                    }
                     NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
                     NodeKind::Gate => {
                         &[GateThreshold, GateAttack, GateRelease, GateHold, GateRange]

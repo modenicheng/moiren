@@ -469,6 +469,7 @@ impl IoSchema {
 struct ProcessorSchema {
     id: ProcessorId,
     state_type: TypeId,
+    state_layout: Box<[u8]>,
     role: ProcessorRole,
     latency: u32,
     io: Option<IoSchema>,
@@ -554,6 +555,7 @@ impl PlanSnapshot {
                 ProcessorSchema {
                     id: instance.id,
                     state_type: instance.state_type,
+                    state_layout: instance.processor.state_layout(),
                     role: instance.processor.role(),
                     latency: instance.processor.latency_frames(),
                     io,
@@ -721,6 +723,7 @@ impl<S: ProcessingSample> PreparedPlan<S> {
             let a = &basis.0.processors[old];
             let b = &target.processors[new];
             if a.state_type != b.state_type
+                || a.state_layout != b.state_layout
                 || a.role != b.role
                 || a.latency != b.latency
                 || a.io != b.io

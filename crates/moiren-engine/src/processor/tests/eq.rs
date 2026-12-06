@@ -1,6 +1,10 @@
 use super::*;
 
-fn render<S: ProcessingSample>(chunks: &[usize], in_place: bool) -> Vec<f64> {
+fn render<S: ProcessingSample>(
+    chunks: &[usize],
+    in_place: bool,
+    settings: &EqSettings,
+) -> Vec<f64> {
     let frames = chunks.iter().sum::<usize>();
     let mut arena = BufferArena::<S>::new(
         &[BufferSlotLayout {
@@ -53,25 +57,11 @@ fn render<S: ProcessingSample>(chunks: &[usize], in_place: bool) -> Vec<f64> {
         ]
     };
     let io = arena.prepare_io(&accesses).unwrap();
-    let (_, parameters) = parameter_channel(
-        Eq::parameters(
-            PROCESSOR,
-            EqSettings {
-                frequency_hz: 1_000.0,
-                gain_db: 12.0,
-                q: 1.0,
-            },
-        )
-        .to_vec(),
-        1,
-        1,
-        1,
-        frames as u64 + 1,
-    )
-    .unwrap();
+    let (mut eq, specs) = Eq::prepare(1, PROCESSOR, settings).unwrap();
+    let (_, parameters) = parameter_channel(specs, 1, 1, 1, frames as u64 + 1).unwrap();
     let bindings = parameters.bindings(PROCESSOR);
     let params = parameters.view(&bindings);
-    let mut eq = Eq::new();
+
     RtProcessor::<S>::validate_io(&eq, &io).unwrap();
     RtProcessor::<S>::validate_parameters(&eq, params).unwrap();
     let mut start = 0;
@@ -117,9 +107,15 @@ fn render<S: ProcessingSample>(chunks: &[usize], in_place: bool) -> Vec<f64> {
 #[test]
 fn eq_impulse_response_preserves_state_across_variable_blocks_in_both_precisions() {
     fn check<S: ProcessingSample>() {
+        let settings = EqSettings {
+            bands: vec![EqBand {
+                gain_db: 12.0,
+                ..EqBand::default()
+            }],
+        };
         for in_place in [false, true] {
-            let whole = render::<S>(&[8], in_place);
-            let split = render::<S>(&[1, 3, 2, 2], in_place);
+            let whole = render::<S>(&[8], in_place, &settings);
+            let split = render::<S>(&[1, 3, 2, 2], in_place, &settings);
             for (left, right) in whole.iter().zip(&split) {
                 assert!((left - right).abs() < 2e-6, "{left} != {right}");
             }
@@ -132,4 +128,185 @@ fn eq_impulse_response_preserves_state_across_variable_blocks_in_both_precisions
     }
     check::<f32>();
     check::<f64>();
+}
+
+#[test]
+fn eq_deserializes_explicit_empty_band_list() {
+    use serde::{
+        Deserialize,
+        de::value::{Error, MapDeserializer, SeqDeserializer},
+    };
+
+    let empty = SeqDeserializer::<_, Error>::new(std::iter::empty::<f64>());
+    let map = MapDeserializer::new([("bands", empty)].into_iter());
+    assert!(EqSettings::deserialize(map).unwrap().bands.is_empty());
+}
+
+#[test]
+fn eq_parameter_ids_stay_stable_when_bands_reorder() {
+    let settings = EqSettings {
+        bands: vec![
+            EqBand {
+                id: 18,
+                ..Default::default()
+            },
+            EqBand::default(),
+        ],
+    };
+    let ids = Eq::parameters(PROCESSOR, &settings)
+        .into_iter()
+        .map(|spec| spec.key.parameter.0)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [54, 55, 56, 0, 1, 2]);
+}
+
+#[test]
+fn eq_rejects_invalid_bands_before_preparing_a_kernel() {
+    let default = EqBand::default();
+    let invalid = [
+        vec![default; 2],
+        vec![default; Eq::MAX_BANDS + 1],
+        vec![EqBand {
+            id: Eq::MAX_BANDS as u8,
+            ..default
+        }],
+        vec![EqBand {
+            frequency_hz: f64::NAN,
+            ..default
+        }],
+        vec![EqBand {
+            frequency_hz: 19.0,
+            ..default
+        }],
+        vec![EqBand {
+            gain_db: f64::INFINITY,
+            ..default
+        }],
+        vec![EqBand {
+            gain_db: -25.0,
+            ..default
+        }],
+        vec![EqBand {
+            q: 0.0,
+            enabled: false,
+            ..default
+        }],
+    ];
+    for bands in invalid {
+        let settings = EqSettings { bands };
+        assert!(matches!(
+            Eq::prepare(1, PROCESSOR, &settings),
+            Err(ProcessorError::InvalidParameterDomain)
+        ));
+    }
+    let settings = EqSettings {
+        bands: (0..Eq::MAX_BANDS as u8)
+            .map(|id| EqBand { id, ..default })
+            .collect(),
+    };
+    assert_eq!(
+        Eq::prepare(1, PROCESSOR, &settings).unwrap().1.len(),
+        3 * Eq::MAX_BANDS
+    );
+}
+
+#[test]
+fn eq_rendered_response_matches_the_shared_magnitude_for_all_shapes() {
+    let sample_rate = CONTEXT.processing_sr;
+    let shapes = [
+        EqShape::Bell,
+        EqShape::LowShelf,
+        EqShape::HighShelf,
+        EqShape::LowCut,
+        EqShape::HighCut,
+        EqShape::Notch,
+        EqShape::BandPass,
+        EqShape::TiltShelf,
+    ];
+    for shape in shapes {
+        let settings = EqSettings {
+            bands: vec![
+                EqBand {
+                    shape,
+                    slope: EqSlope::Db48,
+                    gain_db: 9.0,
+                    ..EqBand::default()
+                },
+                EqBand {
+                    id: 7,
+                    frequency_hz: 500.0,
+                    gain_db: -4.0,
+                    ..EqBand::default()
+                },
+                EqBand {
+                    id: 4,
+                    gain_db: 24.0,
+                    enabled: false,
+                    ..EqBand::default()
+                },
+            ],
+        };
+        let whole = render::<f64>(&[4096], false, &settings);
+        let split = render::<f64>(&[13, 100, 3983], true, &settings);
+        assert_eq!(whole, split);
+        for frequency in [400.0, 1_300.0, 5_000.0] {
+            let omega = std::f64::consts::TAU * frequency / sample_rate;
+            let (real, imaginary) =
+                whole
+                    .iter()
+                    .enumerate()
+                    .fold((0.0, 0.0), |(real, imaginary), (frame, sample)| {
+                        let (sin, cos) = (omega * frame as f64).sin_cos();
+                        (real + sample * cos, imaginary + sample * sin)
+                    });
+            let rendered = 20.0 * real.hypot(imaginary).log10();
+            let response = settings.magnitude_db(sample_rate, frequency);
+            assert!(
+                (response - rendered).abs() < 1e-4,
+                "{shape:?} at {frequency}: {response} != {rendered}"
+            );
+        }
+    }
+}
+
+#[test]
+fn eq_cut_slopes_have_nominal_cutoff_and_increasing_attenuation() {
+    for (shape, stopband) in [(EqShape::LowCut, 250.0), (EqShape::HighCut, 4_000.0)] {
+        let mut previous = 0.0;
+        for slope in [
+            EqSlope::Db6,
+            EqSlope::Db12,
+            EqSlope::Db24,
+            EqSlope::Db36,
+            EqSlope::Db48,
+        ] {
+            let band = EqBand {
+                shape,
+                slope,
+                ..EqBand::default()
+            };
+            assert!((band.magnitude_db(48_000.0, band.frequency_hz) + 3.0103).abs() < 1e-5);
+            let stop_db = band.magnitude_db(48_000.0, stopband);
+            assert!(stop_db < previous - 10.0, "{shape:?} {slope:?}: {stop_db}");
+            previous = stop_db;
+        }
+    }
+}
+
+#[test]
+fn eq_empty_disabled_and_neutral_bands_preserve_the_signal() {
+    for settings in [
+        EqSettings { bands: vec![] },
+        EqSettings {
+            bands: vec![EqBand {
+                enabled: false,
+                shape: EqShape::LowCut,
+                ..EqBand::default()
+            }],
+        },
+        EqSettings::default(),
+    ] {
+        assert_eq!(render::<f32>(&[4], true, &settings), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(settings.magnitude_db(48_000.0, 500.0), 0.0);
+    }
 }

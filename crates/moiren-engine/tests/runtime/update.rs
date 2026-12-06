@@ -68,88 +68,6 @@ fn changed_prepared_value_overrides_reused_parameter_on_first_block_without_rese
 }
 
 #[test]
-fn rack_delay_history_survives_processor_id_migration_without_rt_heap_work() {
-    use moiren_engine::{
-        processor::DelaySettings,
-        rack::{RackProcessor, RackSettings, RackSlot},
-    };
-
-    let mut graph = LogicalGraph::new();
-    let source = graph.create_node(NodeKind::Source, 1).unwrap();
-    let rack = graph.create_node(NodeKind::Rack, 1).unwrap();
-    let sink = graph.create_node(NodeKind::Sink, 1).unwrap();
-    let upstream = connect(&mut graph, source, rack);
-    connect(&mut graph, rack, sink);
-    let settings = RackSettings {
-        slots: vec![RackSlot {
-            id: 90,
-            bypass: false,
-            processor: RackProcessor::Delay(DelaySettings {
-                delay_ms: 4.0 * 1_000.0 / 48_000.0,
-                max_delay_ms: 1.0,
-                ..Default::default()
-            }),
-        }],
-        ..Default::default()
-    };
-    let (writer, mut output) = audio_bridge::<f64>(1, 32, 4096).unwrap();
-    let mut bindings = NodeBindings::new();
-    bindings
-        .bind_source(source, common::CountingSource { next: 1.0 })
-        .unwrap();
-    bindings.bind_rack(rack, settings.clone()).unwrap();
-    bindings.bind_sink(sink, writer).unwrap();
-    let mut active = compile(&graph, bindings, config(1)).unwrap();
-    let mut plans = active.engine.enable_plan_switching(1).unwrap();
-    let (result, heap) = super::allocation::track_heap(|| active.engine.render(2));
-    result.unwrap();
-    assert_eq!(heap, (0, 0, 0));
-    assert_samples_exact(&mut output, &[0.0, 0.0]);
-
-    graph.disconnect(upstream).unwrap();
-    let added = graph.create_node(NodeKind::Gain, 1).unwrap();
-    connect(&mut graph, source, added);
-    connect(&mut graph, added, rack);
-    let mut bindings = NodeBindings::new();
-    bindings.bind_gain(added, 1.0).unwrap();
-    bindings.bind_rack(rack, settings).unwrap();
-    let reuse = [source, rack, sink].map(|node| (node, active.bindings.node(node).unwrap()));
-    let update = compile_update_with_reuse(
-        &graph,
-        bindings,
-        config(2),
-        &active.engine.plan_snapshot(),
-        UpdateReuse {
-            nodes: &reuse,
-            edges: &[],
-            rack_slots: &[((rack, 90), active.bindings.rack_slot(rack, 90).unwrap())],
-        },
-        None,
-    )
-    .unwrap();
-    assert_ne!(
-        active.bindings.rack_slot(rack, 90).unwrap(),
-        update.bindings.rack_slot(rack, 90).unwrap()
-    );
-    plans.publish(update.plan).unwrap();
-    let (result, heap) = super::allocation::track_heap(|| active.engine.render(2));
-    result.unwrap();
-    assert_eq!(heap, (0, 0, 0));
-    assert_samples_exact(&mut output, &[0.0, 0.0]);
-    assert!(matches!(
-        plans.poll_retired().unwrap().outcome(),
-        RetireOutcome::Replaced {
-            active_revision: 2,
-            ..
-        }
-    ));
-    let (result, heap) = super::allocation::track_heap(|| active.engine.render(2));
-    result.unwrap();
-    assert_eq!(heap, (0, 0, 0));
-    assert_samples_exact(&mut output, &[1.0, 2.0]);
-}
-
-#[test]
 fn observer_reuse_preserves_recorder_state_through_meter_passthrough_without_rt_heap_work() {
     use moiren_engine::recorder::RecorderSettings;
 
@@ -409,7 +327,6 @@ fn unrelated_topology_update_preserves_an_active_send_ramp() {
         UpdateReuse {
             nodes: &reuse,
             edges: &[(edge, target.processor)],
-            rack_slots: &[],
         },
         None,
     )
@@ -887,7 +804,6 @@ fn fused_send_ramp_survives_adding_another_bus_input() {
         UpdateReuse {
             nodes: &reuse,
             edges: &[(edge, target.processor)],
-            rack_slots: &[],
         },
         None,
     )
@@ -1026,7 +942,6 @@ fn sparse_bus_and_send_reuse_survive_observer_fallback() {
         UpdateReuse {
             nodes: &reuse,
             edges: &[(edge, target.processor)],
-            rack_slots: &[],
         },
         None,
     )
@@ -1045,4 +960,106 @@ fn sparse_bus_and_send_reuse_survive_observer_fallback() {
         plans.poll_retired().unwrap().outcome(),
         RetireOutcome::Replaced { .. }
     ));
+}
+
+#[test]
+fn eq_live_ramps_and_filter_history_survive_compatible_plan_reuse() {
+    use moiren_engine::processor::{Eq, EqBand, EqSettings, EqShape, EqSlope};
+
+    fn render(swap: bool) -> [f64; 8] {
+        let mut graph = LogicalGraph::new();
+        let source = graph.create_node(NodeKind::Source, 1).unwrap();
+        let eq = graph.create_node(NodeKind::Eq, 1).unwrap();
+        let sink = graph.create_node(NodeKind::Sink, 1).unwrap();
+        connect(&mut graph, source, eq);
+        connect(&mut graph, eq, sink);
+        let settings = EqSettings {
+            bands: vec![
+                EqBand {
+                    gain_db: 6.0,
+                    ..EqBand::default()
+                },
+                EqBand {
+                    id: 9,
+                    shape: EqShape::LowCut,
+                    slope: EqSlope::Db48,
+                    frequency_hz: 20.0,
+                    q: 20.0,
+                    ..EqBand::default()
+                },
+            ],
+        };
+        let (writer, mut reader) = audio_bridge::<f64>(1, 32, 4096).unwrap();
+        let mut bindings = NodeBindings::new();
+        bindings
+            .bind_source(source, common::CountingSource { next: 1.0 })
+            .unwrap();
+        bindings.bind_eq(eq, settings.clone()).unwrap();
+        bindings.bind_sink(sink, writer).unwrap();
+        let mut active = compile(&graph, bindings, config(1)).unwrap();
+        let mut plans = active.engine.enable_plan_switching(1).unwrap();
+        let target = ParameterKey {
+            processor: active.bindings.node(eq).unwrap(),
+            parameter: Eq::frequency(9),
+        };
+        assert_eq!(
+            active
+                .control
+                .submit(
+                    ParameterRequest {
+                        request_id: 1,
+                        plan_revision: 1,
+                        timeline_epoch: 17,
+                        target,
+                        at: ApplyAt::NextBlock,
+                        value: ParamValue::Float(20_000.0),
+                        ramp_frames: 7,
+                    },
+                    0
+                )
+                .code,
+            ReplyCode::Accepted
+        );
+
+        let (_, heap) = super::allocation::track_heap(|| active.engine.render(3).unwrap());
+        assert_eq!(heap, (0, 0, 0));
+        if swap {
+            let reuse = [source, eq, sink].map(|node| (node, active.bindings.node(node).unwrap()));
+            let mut bindings = NodeBindings::new();
+            bindings.bind_eq(eq, settings).unwrap();
+            let candidate = compile_update(
+                &graph,
+                bindings,
+                config(2),
+                &active.engine.plan_snapshot(),
+                &reuse,
+                None,
+            )
+            .unwrap();
+            plans.publish(candidate.plan).unwrap();
+        }
+        let (_, heap) = super::allocation::track_heap(|| active.engine.render(5).unwrap());
+        assert_eq!(heap, (0, 0, 0));
+        if swap {
+            assert!(matches!(
+                plans.poll_retired().unwrap().outcome(),
+                RetireOutcome::Replaced {
+                    active_revision: 2,
+                    ..
+                }
+            ));
+        }
+        let mut samples = [0.0; 8];
+        assert_eq!(
+            reader
+                .read_interleaved(&mut samples)
+                .unwrap()
+                .transferred_frames,
+            8
+        );
+        assert!(samples.iter().all(|sample| sample.is_finite()));
+        samples
+    }
+
+    assert_eq!(render(true), render(false));
 }

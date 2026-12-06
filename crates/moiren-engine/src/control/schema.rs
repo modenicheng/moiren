@@ -45,7 +45,7 @@ pub enum ControlError {
 
 /// Single source for the "a kernel's own settings are valid" idiom: every
 /// spec must accept its initial value at zero ramp horizon. Project
-/// validation and rack expansion share it so the two cannot drift.
+/// validation and lowering share it so the two cannot drift.
 pub(crate) fn specs_accept_initials(specs: &[ParamSpec]) -> bool {
     specs.iter().all(|spec| spec.accepts(spec.initial, 0))
 }

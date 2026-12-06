@@ -81,7 +81,7 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
         [
             NodeKind::Compressor,
             NodeKind::Limiter,
-            NodeKind::Gain,
+            NodeKind::Gate,
             NodeKind::Gain,
         ]
     } else {
@@ -120,7 +120,7 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
         .map_err(anyhow::Error::msg)?;
     if graph_cards {
         use crate::service::{BuiltinState, CompressorParameter};
-        use moiren_engine::processor::LimiterSettings;
+        use moiren_engine::processor::{GateSettings, LimiterSettings};
         let snapshot = graph.snapshot();
         let dynamics = |kind| {
             snapshot
@@ -144,6 +144,16 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
                 state: BuiltinState::Limiter(LimiterSettings {
                     threshold_db: -24.,
                     ..LimiterSettings::default()
+                }),
+            })
+            .map_err(anyhow::Error::msg)?;
+        graph
+            .edit(GraphEdit::SetBuiltin {
+                node: dynamics(NodeKind::Gate),
+                state: BuiltinState::Gate(GateSettings {
+                    threshold_db: -18.,
+                    range_db: -18.,
+                    ..GateSettings::default()
                 }),
             })
             .map_err(anyhow::Error::msg)?;
@@ -704,6 +714,10 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     let zoom = std::env::var("MOIREN_CAPTURE_GRAPH_ZOOM").ok()
                         .and_then(|value| value.parse::<f32>().ok())
                         .filter(|zoom| zoom.is_finite() && (0.1..=2.).contains(zoom)).unwrap_or(1.);
+                    let show_inspector = std::env::var_os("MOIREN_CAPTURE_GRAPH_INSPECTOR").is_some();
+                    if std::env::var_os("MOIREN_CAPTURE_GRAPH_COMPACT").is_some() {
+                        let _ = window.update(cx, |_, window, _| window.resize(size(px(1024.), px(720.))));
+                    }
                     for requested in cards.split(',') {
                         let kind = match requested {
                             "Source" => NodeKind::Source,
@@ -720,7 +734,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             "Recorder" => NodeKind::Recorder,
                             "Meter" => NodeKind::Meter,
                             "SpectrumAnalyzer" => NodeKind::SpectrumAnalyzer,
-                            "Rack" => NodeKind::Rack,
+                            "ChannelSplitter" => NodeKind::ChannelSplitter,
                             "Plugin" => NodeKind::Plugin,
                             _ => {
                                 eprintln!("Unknown graph card: {requested}");
@@ -738,6 +752,20 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             });
                         });
                         settle(window, &shell, None, &capture_failure, cx).await;
+                            if kind == NodeKind::Eq {
+                                use moiren_engine::processor::{EqBand, EqSettings, EqShape, EqSlope};
+                                shell.update(cx, |shell, cx| shell.state.update(cx, |state, _| {
+                                    let Some(node) = state.snapshot.graph.graph.nodes().iter().rev().find(|node| node.kind() == kind).map(|node| node.id()) else { return; };
+                                    state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::SetBuiltin {
+                                        node,
+                                        state: crate::service::BuiltinState::Eq(EqSettings { bands: vec![
+                                            EqBand { shape: EqShape::LowCut, slope: EqSlope::Db24, frequency_hz: 70., ..EqBand::default() },
+                                            EqBand { id: 1, frequency_hz: 460., gain_db: -7., q: 2., ..EqBand::default() },
+                                            EqBand { id: 2, shape: EqShape::HighShelf, frequency_hz: 5_200., gain_db: 9., ..EqBand::default() },
+                                        ] }),
+                                    }));
+                                }));
+                            }
                             if kind == NodeKind::Bus {
                                 shell.update(cx, |shell, cx| shell.state.update(cx, |state, _| {
                                     if let Some(node) = state.snapshot.graph.graph.nodes().iter().rev().find(|node| node.kind() == kind) {
@@ -777,6 +805,10 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             for node in graph.nodes().iter().rev() {
                                 let focused = !found && node.kind() == kind;
                                 found |= focused;
+                                if focused && show_inspector {
+                                    shell.selection.node = Some(node.id());
+                                    shell.chrome.inspector_open = true;
+                                }
                                 let position = if focused {
                                     let x = if comparison_gain.is_some() { 540. } else { 160. };
                                     (x / zoom, 132. / zoom)
@@ -799,7 +831,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 let confirmed = shell.update(cx, |shell, cx| {
                                     let state = shell.state.read(cx);
                                     state.snapshot.graph.graph.nodes().iter().filter(|node| node.kind() == kind).any(|node| {
-                                        if matches!(kind, NodeKind::Compressor | NodeKind::Limiter) {
+                                        if matches!(kind, NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter) {
                                             state.node_reductions.reading_db(node.id()).is_some_and(|db| db > 0.)
                                         } else { state.node_meters.levels(node.id()).is_some() }
                                     })

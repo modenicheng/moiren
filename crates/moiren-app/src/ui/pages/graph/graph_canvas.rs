@@ -103,28 +103,22 @@ pub struct CanvasNode {
     pub opens_details: bool,
     /// Channel-mapper preview weights, rows × cols (capped at 8 × 8).
     pub matrix: Option<Vec<Vec<f64>>>,
-    /// Rack stage icon names, in chain order.
-    pub rack_stages: Vec<&'static str>,
+    /// Output port badges identify the source channel rather than only its width.
+    pub channel_splitter: bool,
     /// Static curve thumbnail (EQ response or dynamics transfer).
     pub curve: Option<curves::CurveSpec>,
     /// The spectrum analyzer's live plot body (design 18 B3): the geometry
     /// is projected here, the curve itself reaches the screen through the
     /// hot layer at paint time and never enters the projection.
     pub spectrum: bool,
-    /// The recorder card's session strip: discrete state and the output
-    /// file name, painted with the cached card. `None` on non-recorder
-    /// kinds; the ticking duration rides the hot layer instead.
+    /// The recorder strip's cached phase. Clock values ride the hot layer.
     pub recording: Option<CardRecording>,
 }
 
-/// A recorder card's session state for the canvas: the service phase, with
-/// `None` meaning "no session yet", and the output file name (empty when
-/// idle). Only discrete values live here — graph-page cache keys must stay
-/// free of the per-second duration.
+/// A recorder card's service phase, with `None` for a recorder that has yet to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardRecording {
     pub phase: Option<crate::service::RecordingPhase>,
-    pub file_name: String,
 }
 
 /// One transport affordance on a recorder card. Which a phase offers is
@@ -237,7 +231,7 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         binding: None,
         opens_details: false,
         matrix: None,
-        rack_stages: Vec::new(),
+        channel_splitter: false,
         curve: None,
         spectrum: false,
         recording: None,
@@ -289,15 +283,6 @@ pub fn detail_string(
     match kind {
         NodeKind::Source if state.source.is_none() => t!("Choose a source").to_string(),
         NodeKind::Sink if state.output_endpoint_id.is_none() => t!("Choose an output").to_string(),
-        NodeKind::Eq => state.builtin.eq().map_or_else(
-            || channels.to_string(),
-            |settings| {
-                format!(
-                    "{:.0} Hz · {:+.1} dB",
-                    settings.frequency_hz, settings.gain_db
-                )
-            },
-        ),
         NodeKind::Delay => state.builtin.delay().map_or_else(
             || channels.to_string(),
             |settings| {
@@ -321,33 +306,7 @@ pub fn detail_string(
             || channels.to_string(),
             |settings| t!("FFT %{fft}", fft = settings.fft_size).to_string(),
         ),
-        NodeKind::Rack => state.builtin.rack().map_or_else(
-            || t!("Empty rack").to_string(),
-            |settings| {
-                // English keeps its plural; zh-CN shares one form for both keys.
-                if settings.slots.len() == 1 {
-                    t!("%{count} stage", count = settings.slots.len()).to_string()
-                } else {
-                    t!("%{count} stages", count = settings.slots.len()).to_string()
-                }
-            },
-        ),
         _ => channels.to_string(),
-    }
-}
-
-/// One rack stage's glyph, matching the standalone card icons.
-fn rack_stage_icon(processor: &moiren_engine::rack::RackProcessor) -> &'static str {
-    use moiren_engine::rack::RackProcessor;
-    match processor {
-        RackProcessor::Gain { .. } => "volume",
-        RackProcessor::Pan { .. } => "arrows-horizontal",
-        RackProcessor::Compressor(_) => "arrows-minimize",
-        RackProcessor::Eq(_) => "wave-square",
-        RackProcessor::Gate(_) => "door",
-        RackProcessor::Limiter(_) => "wall",
-        RackProcessor::Delay(_) => "clock",
-        RackProcessor::ChannelMapper(_) => "route",
     }
 }
 
@@ -450,8 +409,10 @@ impl CanvasWorld {
             card.input_count = logical.inputs().len();
             card.node_id = Some(id);
             card.is_bus = logical.kind() == NodeKind::Bus;
-            card.gain_reduction =
-                matches!(logical.kind(), NodeKind::Compressor | NodeKind::Limiter);
+            card.gain_reduction = matches!(
+                logical.kind(),
+                NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter
+            );
             card.faults = faulted.remove(&id).unwrap_or_default();
             card.faulted = !card.faults.is_empty();
             card.preparing = preparing.contains(&id);
@@ -494,12 +455,6 @@ impl CanvasWorld {
                     card.knobs
                         .push(knob(KnobControl::DelayMix, t!("Wet mix").to_string()));
                 }
-                NodeKind::Eq => {
-                    card.knobs
-                        .push(knob(KnobControl::EqFrequency, t!("Frequency").to_string()));
-                    card.knobs
-                        .push(knob(KnobControl::EqGain, t!("Gain").to_string()));
-                }
                 NodeKind::Compressor => {
                     card.knobs.push(knob(
                         KnobControl::CompressorThreshold,
@@ -529,8 +484,7 @@ impl CanvasWorld {
             if logical.kind() == NodeKind::Recorder {
                 let state = recording.remove(&id);
                 card.recording = Some(CardRecording {
-                    phase: state.as_ref().map(|state| state.phase),
-                    file_name: state.map(|state| state.file_name).unwrap_or_default(),
+                    phase: state.map(|state| state.phase),
                 });
                 card.body_height = card.body_height.max(theme::card::RECORD_BODY_H);
             }
@@ -636,9 +590,10 @@ impl CanvasWorld {
             // dynamics family's transfer curve, with a vertical meter.
             match logical.kind() {
                 NodeKind::Eq => {
-                    card.curve = Some(curves::CurveSpec::Eq(
-                        state.builtin.eq().cloned().unwrap_or_default(),
-                    ));
+                    card.curve = Some(curves::CurveSpec::Eq {
+                        settings: state.builtin.eq().cloned().unwrap_or_default(),
+                        sample_rate: snapshot.audio_settings.processing.sample_rate as f64,
+                    });
                 }
                 NodeKind::Compressor => {
                     card.curve = Some(curves::CurveSpec::Dynamics(
@@ -676,20 +631,9 @@ impl CanvasWorld {
                 card.spectrum = true;
                 card.body_height = theme::card::SPECTRUM_BODY_H;
             }
-            // Rack chain: one glyph per stage.
-            if logical.kind() == NodeKind::Rack
-                && let Some(settings) = state.builtin.rack()
-            {
-                card.rack_stages = settings
-                    .slots
-                    .iter()
-                    .map(|slot| rack_stage_icon(&slot.processor))
-                    .collect();
-                card.body_height = theme::card::CHIP_BODY_H;
-            }
+            card.channel_splitter = logical.kind() == NodeKind::ChannelSplitter;
             let details = match logical.kind() {
                 NodeKind::ChannelMapper => Some((t!("Edit routing"), "route")),
-                NodeKind::Rack => Some((t!("Edit rack"), "route")),
                 NodeKind::Plugin => Some((t!("Plugin settings"), "settings")),
                 NodeKind::Meter | NodeKind::SpectrumAnalyzer => Some((t!("Settings"), "settings")),
                 _ => None,
@@ -704,8 +648,7 @@ impl CanvasWorld {
                 if matches!(
                     logical.kind(),
                     NodeKind::ChannelMapper | NodeKind::SpectrumAnalyzer
-                ) || !card.rack_stages.is_empty()
-                {
+                ) {
                     card.body_height += theme::card::CHIP_BODY_H;
                 }
             }

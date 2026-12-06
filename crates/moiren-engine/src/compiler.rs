@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, mem::size_of};
 
 use moiren_core::{
     graph::{EdgeId, GraphError, LogicalGraph, NodeId, SendTap},
-    protocol::{ParameterId, ParameterKey, ProcessorId},
+    protocol::{ParameterKey, ProcessorId},
 };
 use thiserror::Error;
 
@@ -97,7 +97,6 @@ pub struct CompiledBindings {
     nodes: BTreeMap<NodeId, ProcessorId>,
     observers: BTreeMap<NodeId, ProcessorId>,
     edges: BTreeMap<EdgeId, SendParameterKeys>,
-    rack_slots: BTreeMap<(NodeId, u32), ProcessorId>,
     plugin_faults: BTreeMap<NodeId, std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// Every compiled strip instance of a node: POST per output/sink-input
     /// stream plus the PRE tap instances. One logical strip target fans out
@@ -118,10 +117,6 @@ impl CompiledBindings {
         self.edges.get(&edge).copied()
     }
     /// Stable slot identity resolved to this plan's processor and parameter keys.
-    pub fn rack_slot(&self, node: NodeId, slot: u32) -> Option<ProcessorId> {
-        self.rack_slots.get(&(node, slot)).copied()
-    }
-    /// Failed plugin blocks by node, from this plan's own processors.
     pub fn plugin_faults(&self) -> impl Iterator<Item = (NodeId, u64)> + '_ {
         self.plugin_faults
             .iter()
@@ -216,25 +211,6 @@ fn compile_inner<S: ProcessingSample>(
         cfg.processing_sr,
         optimized,
     )?;
-    for ((node, slot, parameter), value) in bindings.rack_initial {
-        let parameter = ParameterId(parameter);
-        let processor = mapping
-            .rack_slot(node, slot)
-            .ok_or(CompileError::BindingKind { node })?;
-        let spec = builder
-            .params
-            .iter_mut()
-            .find(|spec| {
-                spec.key
-                    == ParameterKey {
-                        processor,
-                        parameter,
-                    }
-            })
-            .filter(|spec| spec.accepts(value, 0))
-            .ok_or(CompileError::BindingKind { node })?;
-        spec.initial = value;
-    }
     if optimized {
         storage::optimize(&mut builder.ops, &mut builder.layouts);
     }

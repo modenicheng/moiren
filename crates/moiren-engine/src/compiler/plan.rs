@@ -17,7 +17,7 @@ use crate::{
         Bus, ChannelMapper, ChannelMapperSettings, Compressor, Delay, Eq, Gain, Gate, Limiter, Pan,
         PassThrough, RtProcessor,
     },
-    runtime::{CompiledOpSpec, FusedMixInputSpec, FusedOpSpec, ProcessorInstance},
+    runtime::{CompiledOpSpec, FusedMixInputSpec, FusedOpSpec, ProcessorInstance, RuntimeError},
     sample::ProcessingSample,
 };
 
@@ -190,15 +190,17 @@ impl<S: ProcessingSample> Builder<S> {
                     Some(Binding::Eq(settings)) => settings,
                     _ => Default::default(),
                 };
-                let (kernel, specs) = Eq::prepare(self.reserved_id()?, settings);
+                let (kernel, specs) = Eq::prepare(channels, self.reserved_id()?, &settings)
+                    .map_err(RuntimeError::from)?;
                 self.prepared(kernel, specs)?
             }
             NodeKind::Gate => {
-                let settings = match binding {
-                    Some(Binding::Gate(settings)) => settings,
-                    _ => Default::default(),
+                let (settings, publisher) = match binding {
+                    Some(Binding::Gate(settings, publisher)) => (settings, publisher),
+                    _ => (Default::default(), None),
                 };
                 let (kernel, specs) = Gate::prepare(self.reserved_id()?, settings);
+                let kernel = publisher.map_or_else(move || kernel, Gate::with_signal);
                 self.prepared(kernel, specs)?
             }
             NodeKind::Limiter => {
@@ -237,8 +239,10 @@ impl<S: ProcessingSample> Builder<S> {
                 }
                 self.processor(PassThrough)?
             }
-            // Rack lowering prepares the explicit multi-port boundary separately.
-            NodeKind::Rack => return Err(CompileError::MissingBinding { node }),
+            NodeKind::ChannelSplitter => self.processor(
+                crate::processor::builtin::ChannelSplitter::new(channels)
+                    .ok_or(CompileError::BindingKind { node })?,
+            )?,
             // A plugin kernel arrives with its own parameter schema; both
             // commit together, like every `prepared` kernel.
             NodeKind::Plugin => {
@@ -270,7 +274,6 @@ pub(super) fn build<S: ProcessingSample>(
         nodes: BTreeMap::new(),
         observers: BTreeMap::new(),
         edges: BTreeMap::new(),
-        rack_slots: BTreeMap::new(),
         plugin_faults: BTreeMap::new(),
         strips: BTreeMap::new(),
     };
@@ -355,38 +358,20 @@ pub(super) fn build<S: ProcessingSample>(
         if let Some(Binding::Plugin(processor)) = &binding {
             mapping.plugin_faults.insert(id, processor.fault_counter());
         }
-        // Resolve widths before allocating kernels; slot identity remains stable,
-        // while ProcessorIds and buffer slots belong only to this prepared plan.
-        let rack_boundary = if let Some(Binding::Rack(settings)) = &binding {
-            Some(lower_rack(
-                &mut builder,
-                &mut mapping,
-                id,
-                node,
-                settings,
-                &mut reads,
-            )?)
-        } else {
-            None
-        };
         let (binding, observer) = match binding {
             Some(Binding::Observed(kind, observer)) => {
                 (Some(Binding::Unmanaged(kind)), Some(observer))
             }
             binding => (binding, None),
         };
-        let processor = if let Some(processor) = rack_boundary {
-            processor
-        } else {
-            builder.node_processor(
-                id,
-                node.kind(),
-                node.channels(),
-                node.inputs().first().map_or(0, |port| port.channels()),
-                builder.processing_sr,
-                binding,
-            )?
-        };
+        let processor = builder.node_processor(
+            id,
+            node.kind(),
+            node.channels(),
+            node.inputs().first().map_or(0, |port| port.channels()),
+            builder.processing_sr,
+            binding,
+        )?;
         if node.kind() == NodeKind::Gain {
             pre_fader.insert(node.outputs()[0].id(), reads[0].1);
         }
@@ -452,65 +437,6 @@ pub(super) fn build<S: ProcessingSample>(
         }
     }
     Ok((builder, mapping))
-}
-
-/// Rack lowering: resolve the rack's layout against the node's port widths,
-/// materialize one prepared op per non-bypass slot in the order declared by
-/// `RackSettings`, and rewire the node's `reads` onto the routed output
-/// streams. Returns the boundary processor that applies the rack's routing.
-fn lower_rack<S: ProcessingSample>(
-    builder: &mut Builder<S>,
-    mapping: &mut CompiledBindings,
-    id: NodeId,
-    node: &moiren_core::graph::Node,
-    settings: &crate::rack::RackSettings,
-    reads: &mut Vec<(u16, usize)>,
-) -> Result<ProcessorId, CompileError> {
-    let input_widths: Vec<_> = node.inputs().iter().map(|port| port.channels()).collect();
-    let output_widths: Vec<_> = node.outputs().iter().map(|port| port.channels()).collect();
-    let layout = settings
-        .resolve_layout(&input_widths, &output_widths)
-        .ok_or(CompileError::BindingKind { node: id })?;
-    let mut streams: Vec<_> = layout
-        .routes
-        .iter()
-        .map(|route| reads[usize::from(route.input_port)].1)
-        .collect();
-    // Never iterate routes here: slots on distinct streams must still
-    // execute in the single global order declared by RackSettings.
-    for slot in settings.slots.iter().filter(|slot| !slot.bypass) {
-        let io = layout.slots[&slot.id];
-        let processor = builder.reserved_id()?;
-        let (kernel, parameters) = crate::rack::prepare_slot::<S>(
-            &slot.processor,
-            io.input_channels,
-            builder.processing_sr,
-            processor,
-        )
-        .map_err(|_| CompileError::BindingKind { node: id })?;
-        let prepared = builder.processor(BoundIo(kernel))?;
-        // prepare_slot keyed the parameter schema to `processor`; nothing
-        // reserves in between, so the committed instance carries that id.
-        debug_assert_eq!(prepared, processor);
-        builder.params.extend(parameters);
-        let output = builder.slot(io.output_channels);
-        builder.ops.push(DraftOp {
-            processor: prepared,
-            reads: vec![(0, streams[io.route])],
-            outputs: vec![(0, output)],
-            fused: None,
-            in_place_candidate: false,
-            in_place: false,
-        });
-        streams[io.route] = output;
-        mapping.rack_slots.insert((id, slot.id), prepared);
-    }
-    *reads = streams
-        .into_iter()
-        .enumerate()
-        .map(|(port, slot)| (port as u16, slot))
-        .collect();
-    builder.processor(crate::rack::RackRouting::new(&layout, &output_widths))
 }
 
 pub(super) fn prepare_operations<S: ProcessingSample>(

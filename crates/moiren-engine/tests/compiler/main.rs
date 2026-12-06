@@ -14,8 +14,6 @@ mod observers;
 mod optimization;
 mod optimized_mix;
 mod plugin;
-mod rack;
-mod rack_initial;
 mod reference;
 mod rendering;
 mod sends;

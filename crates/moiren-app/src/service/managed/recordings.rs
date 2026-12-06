@@ -1,9 +1,11 @@
 //! Recording orchestration: engine leases and worker sessions live here, the
-//! context-side domain mirrors them for snapshots. File IO, finalization and
-//! session drops always run on the recording worker or the cleanup lane, never
-//! on the service loop or UI thread.
+//! context-side domain mirrors them for snapshots. After the service opens
+//! the sink, writes and finalization belong to the recording worker.
 use super::*;
-use crate::service::recording::{local_date_time, recording_file_path};
+use crate::service::recording::{
+    DiskProbe, RecordingPhase, RecordingRate, local_date_time, recording_file_path,
+};
+
 use moiren_core::graph::NodeKind;
 use moiren_engine::recorder::{RecordingSession, RecordingState};
 
@@ -13,11 +15,13 @@ use moiren_engine::recorder::{RecordingSession, RecordingState};
 pub(super) struct OwnedRecording {
     pub(super) session: RecordingSession,
     cleanup: DeferredPermit,
+    sample_rate: u32,
+    space: DiskProbe,
+    rate: Option<RecordingRate>,
     /// Set while the session parks between engine owners; the rebind poll
     /// clears it once the replacement owner's reader is attached.
     rebinding: bool,
-    /// The user's pause verdict at detach time: a rebind restores it
-    /// instead of resuming capture.
+    /// The last accepted user pause intent, restored after a rebind.
     user_paused: bool,
 }
 
@@ -84,17 +88,31 @@ impl ManagedDriver {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let started = reader.record_rebindable_now(|channels| match format {
-            crate::service::RecordingFormat::Wav => Ok(Box::new(
-                moiren_engine::recorder::WavRecording::create(&path, channels, sample_rate)?,
-            )
-                as Box<dyn moiren_engine::recorder::RecordingSink>),
-            crate::service::RecordingFormat::Mp3 => Ok(Box::new(
-                moiren_engine::recorder::Mp3Recording::create(&path, channels, sample_rate, mp3)?,
-            )),
-            crate::service::RecordingFormat::Flac => Ok(Box::new(
-                moiren_engine::recorder::FlacRecording::create(&path, channels, sample_rate, flac)?,
-            )),
+        let mut channels = 0;
+        let started = reader.record_rebindable_now(|count| {
+            channels = count;
+            match format {
+                crate::service::RecordingFormat::Wav => Ok(Box::new(
+                    moiren_engine::recorder::WavRecording::create(&path, channels, sample_rate)?,
+                )
+                    as Box<dyn moiren_engine::recorder::RecordingSink>),
+                crate::service::RecordingFormat::Mp3 => {
+                    Ok(Box::new(moiren_engine::recorder::Mp3Recording::create(
+                        &path,
+                        channels,
+                        sample_rate,
+                        mp3,
+                    )?))
+                }
+                crate::service::RecordingFormat::Flac => {
+                    Ok(Box::new(moiren_engine::recorder::FlacRecording::create(
+                        &path,
+                        channels,
+                        sample_rate,
+                        flac,
+                    )?))
+                }
+            }
         });
         match started {
             Ok(session) => {
@@ -105,6 +123,9 @@ impl ManagedDriver {
                     OwnedRecording {
                         session,
                         cleanup,
+                        sample_rate,
+                        space: DiskProbe::new(directory),
+                        rate: RecordingRate::new(format, mp3, sample_rate, channels),
                         rebinding: false,
                         user_paused: false,
                     },
@@ -123,21 +144,31 @@ impl ManagedDriver {
     }
 
     pub(super) fn pause_recording(&mut self, c: &mut ServiceContext, node: NodeId) {
-        if let Some(recording) = self.recording_sessions.get(&node) {
+        if c.recordings.phase(node) == Some(RecordingPhase::Recording)
+            && let Some(recording) = self.recording_sessions.get_mut(&node)
+        {
+            recording.user_paused = true;
             recording.session.pause();
-            c.recordings.set_paused(node, true);
         }
     }
 
     pub(super) fn resume_recording(&mut self, c: &mut ServiceContext, node: NodeId) {
-        if let Some(recording) = self.recording_sessions.get(&node) {
+        if c.recordings.phase(node) == Some(RecordingPhase::Paused)
+            && let Some(recording) = self.recording_sessions.get_mut(&node)
+        {
+            recording.user_paused = false;
             recording.session.resume();
-            c.recordings.set_paused(node, false);
         }
     }
 
     pub(super) fn stop_recording(&mut self, c: &mut ServiceContext, node: NodeId) {
-        if let Some(recording) = self.recording_sessions.get(&node) {
+        if matches!(
+            c.recordings.phase(node),
+            Some(RecordingPhase::Recording | RecordingPhase::Paused | RecordingPhase::Rebinding)
+        ) && let Some(recording) = self.recording_sessions.get_mut(&node)
+        {
+            recording.rebinding = false;
+            recording.session.close_rebind();
             recording.session.stop();
             c.recordings.set_stopping(node);
         }
@@ -147,8 +178,11 @@ impl ManagedDriver {
     /// Runs every poll; `status()` is a mutex-guarded clone of a small
     /// struct, and there is one session per recorder node at most.
     pub(super) fn poll_recordings(&mut self, c: &mut ServiceContext) {
+        if !self.exiting {
+            c.recordings.poll_preview();
+        }
         let mut terminal = Vec::new();
-        for (node, recording) in &self.recording_sessions {
+        for (node, recording) in &mut self.recording_sessions {
             let status = recording.session.status();
             c.recordings.observe(*node, &status);
             if matches!(
@@ -156,6 +190,18 @@ impl ManagedDriver {
                 RecordingState::Finished | RecordingState::Failed
             ) {
                 terminal.push(*node);
+            } else if c.recordings.phase(*node) != Some(RecordingPhase::Stopping) {
+                let remaining = recording.rate.and_then(|rate| {
+                    let sample = recording
+                        .space
+                        .poll(&c.recordings.disk_worker, status.written_frames)?;
+                    Some(rate.remaining_secs(
+                        sample.free_bytes,
+                        sample.written_frames,
+                        status.written_frames,
+                    ))
+                });
+                c.recordings.set_remaining_secs(*node, remaining);
             }
         }
         for node in terminal {
@@ -165,16 +211,14 @@ impl ManagedDriver {
         }
     }
 
-    /// Engine ownership is going away: stop every live session (their workers
-    /// finalize independently of the host) and settle the domain. Drops run on
-    /// the cleanup lane like the owner's.
+    /// Ask the workers to finalize independently of the retiring host.
     pub(super) fn retire_recordings(&mut self, c: &mut ServiceContext) {
-        for (_, recording) in std::mem::take(&mut self.recording_sessions) {
+        for (node, recording) in &mut self.recording_sessions {
+            recording.rebinding = false;
             recording.session.close_rebind();
             recording.session.stop();
-            self.dispose_recording(c, recording);
+            c.recordings.set_stopping(*node);
         }
-        c.recordings.settle_all();
     }
 
     /// The owner is being replaced, not torn down: park every live session
@@ -183,8 +227,13 @@ impl ManagedDriver {
     /// a short gap.
     pub(super) fn detach_recordings(&mut self, c: &mut ServiceContext) {
         for (node, recording) in &mut self.recording_sessions {
-            recording.user_paused =
-                c.recordings.phase(*node) == Some(crate::service::RecordingPhase::Paused);
+            let phase = c.recordings.phase(*node);
+            if !matches!(
+                phase,
+                Some(RecordingPhase::Recording | RecordingPhase::Paused)
+            ) {
+                continue;
+            }
             recording.session.pause();
             recording.rebinding = true;
             c.recordings.set_rebinding(*node);
@@ -214,6 +263,10 @@ impl ManagedDriver {
             let Some(recording) = self.recording_sessions.get_mut(&node) else {
                 continue;
             };
+            if owner.audio_settings.processing.sample_rate != recording.sample_rate {
+                self.stop_recording(c, node);
+                continue;
+            }
             let attach = owner
                 .observer
                 .recorder_reader(node)
@@ -239,9 +292,7 @@ impl ManagedDriver {
                     } else {
                         // The file's channel count no longer matches the
                         // graph: finalize instead of corrupting the file.
-                        recording.session.close_rebind();
-                        recording.session.stop();
-                        c.recordings.set_stopping(node);
+                        self.stop_recording(c, node);
                     }
                 }
                 Err(error) => {
@@ -252,9 +303,7 @@ impl ManagedDriver {
                     }
                     // At Running, a missing reader means the node is not a
                     // recorder in the active graph anymore.
-                    recording.session.close_rebind();
-                    recording.session.stop();
-                    c.recordings.set_stopping(node);
+                    self.stop_recording(c, node);
                 }
             }
         }
@@ -265,10 +314,7 @@ impl ManagedDriver {
     /// join is immediate (its worker already exited).
     fn dispose_recording(&mut self, c: &mut ServiceContext, recording: OwnedRecording) {
         let OwnedRecording {
-            session,
-            cleanup,
-            rebinding: _,
-            user_paused: _,
+            session, cleanup, ..
         } = recording;
         let job: Job = Box::new(move || drop(session));
         if c.defer_reserved_cleanup(cleanup, job).is_err() {

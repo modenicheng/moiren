@@ -2,47 +2,6 @@ use moiren_core::graph::{LogicalGraph, NodeKind};
 use moiren_engine::host::{EngineProject, NodeConfig, ProjectError};
 
 #[test]
-fn rack_strip_channel_selection_must_fit_every_output() {
-    use moiren_engine::{
-        processor::{ChannelMode, StripConfig},
-        rack::{RackRoute, RackSettings},
-    };
-    let mut project = EngineProject::default();
-    let rack = project.graph.create_rack(&[2, 1], &[2, 1]).unwrap();
-    project.nodes.insert(
-        rack,
-        NodeConfig::Rack(RackSettings {
-            routes: vec![
-                RackRoute {
-                    input_port: 0,
-                    output_port: 0,
-                    slots: vec![],
-                },
-                RackRoute {
-                    input_port: 1,
-                    output_port: 1,
-                    slots: vec![],
-                },
-            ],
-            ..Default::default()
-        }),
-    );
-    project.strips.insert(
-        rack,
-        StripConfig {
-            mode: ChannelMode::Solo(1),
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        project.validate(),
-        Err(ProjectError::InvalidProcessor(rack))
-    );
-    project.strips.get_mut(&rack).unwrap().mode = ChannelMode::Solo(0);
-    project.validate().unwrap();
-}
-
-#[test]
 fn project_rejects_missing_configuration_and_kind_mismatch() {
     let mut project = EngineProject::default();
     let node = project.graph.create_node(NodeKind::Gain, 1).unwrap();
@@ -218,4 +177,38 @@ fn virtual_identity_survives_project_edits_and_graph_node_replacement() {
         assert_eq!(project.nodes[&replacement], input);
         assert_eq!(project.nodes[&sink], output);
     }
+}
+
+#[test]
+fn removing_an_eq_band_clears_only_its_saved_parameter_intent() {
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::{
+        host::{DesiredParameter, ParameterTarget},
+        processor::{Eq, EqBand, EqSettings},
+    };
+
+    let mut project = EngineProject::default();
+    let node = project.graph.create_node(NodeKind::Eq, 1).unwrap();
+    let config = |bands| NodeConfig::Eq(EqSettings { bands });
+    let default = EqBand::default();
+    let second = EqBand { id: 6, ..default };
+    project.nodes.insert(node, config(vec![default, second]));
+    let desired = |id| {
+        let parameter = Eq::q(id);
+        DesiredParameter {
+            target: ParameterTarget::Node { node, parameter },
+            value: ParamValue::Float(2.0),
+        }
+    };
+    project.parameters.extend([desired(0), desired(6)]);
+    project.validate().unwrap();
+    project
+        .edit(|candidate| {
+            candidate.nodes.insert(node, config(vec![second]));
+            Ok(())
+        })
+        .unwrap();
+    assert!(!project.target_exists(desired(0).target));
+    assert!(project.target_exists(desired(6).target));
+    assert_eq!(project.parameters, [desired(6)]);
 }

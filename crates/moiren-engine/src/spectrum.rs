@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const MIN_FFT_SIZE: usize = 16;
-const MAX_FFT_SIZE: usize = 8192;
+const MAX_FFT_SIZE: usize = 65_536;
 
 const fn valid_fft_size(fft_size: usize) -> bool {
     fft_size >= MIN_FFT_SIZE && fft_size <= MAX_FFT_SIZE && fft_size.is_power_of_two()
@@ -39,6 +39,24 @@ pub struct SpectrumSettings {
 }
 
 impl SpectrumSettings {
+    /// Desktop choices; smaller FFT sizes remain valid in existing projects.
+    pub const SELECTABLE_FFT_SIZES: [usize; 7] = [1024, 2048, 4096, 8192, 16_384, 32_768, 65_536];
+
+    /// Keep the update cadence independent of resolution, with overlap even
+    /// at the smallest size. At 48 kHz a 1024-frame hop is about 21 ms.
+    pub fn for_fft_size(fft_size: usize) -> Option<Self> {
+        Self::SELECTABLE_FFT_SIZES
+            .contains(&fft_size)
+            .then_some(Self {
+                fft_size,
+                hop_frames: 1024.min(fft_size / 2),
+            })
+    }
+
+    pub const fn valid_fft_size(fft_size: usize) -> bool {
+        valid_fft_size(fft_size)
+    }
+
     /// Whether this FFT size and hop can be prepared within the supported bounds.
     pub const fn valid(self) -> bool {
         valid_fft_size(self.fft_size) && self.hop_frames != 0 && self.hop_frames <= self.fft_size

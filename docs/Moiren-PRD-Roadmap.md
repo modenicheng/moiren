@@ -1,7 +1,7 @@
 # Moiren 需求文档与功能规划
 
 > 状态：Draft / 当前讨论基线  
-> 更新日期：2026-11-11（§11.2 VAD 修订注记；2026-10-27 增补 Audio File Player Node 与 VAD ASIO 接口规划）
+> 更新日期：2026-12-06（Channel Splitter 与处理器机架移除；§11.2 保留 VAD 修订注记）
 > 文档目标：统一产品需求、功能边界、架构约束与开发顺序。本文优先采用最近一次已收敛设计；尚未验证或仍有争议内容统一标为“待定”。
 
 ---
@@ -33,7 +33,7 @@ Application / Device Input
           ↓
        Routing
           ↓
-     DSP / Rack
+     DSP
           ↓
          Bus
           ↓
@@ -88,7 +88,6 @@ Moiren 不是“另一个音量混音器”，也不是“很多虚拟 Cable 的
 - 首版完整覆盖 DAW 级工作站功能；
 - 为了语言统一而强行使用 Rust 编写 Windows Kernel Audio Driver；
 - 将 JACK2 / PipeWire 整体移植到 Windows；
-- 让 Rack 内部再变成一张可任意分支、合流、递归嵌套的 Graph。
 
 ---
 
@@ -106,7 +105,7 @@ Game ─────────────→ Headphones
 
 Music ────────────→ Speakers
 
-Mic → Voice Rack → Voice Bus ─→ Monitor
+Mic → EQ → Compressor → Voice Bus ─→ Monitor
                          └────→ Virtual Mic → Discord
 ```
 
@@ -174,7 +173,7 @@ Port
 Edge
 ```
 
-Bus、Rack、物理输入输出、应用输入、Recorder、Meter、Analyzer、Virtual Endpoint 等都属于不同 Node 类型，而不是新 Graph primitive。
+Bus、Channel Splitter、物理输入输出、应用输入、Recorder、Meter、Analyzer、Virtual Endpoint 等都属于不同 Node 类型，而不是新 Graph primitive。
 
 ### 4.3 Port 规则
 
@@ -274,40 +273,9 @@ Mic ──────→ Input 2 ┘
 
 Bus 后续可以导出到 Windows，但“导出”是独立系统集成功能，不改变 Bus 本身语义。
 
-### 5.4 RackNode
+### 5.4 Channel Splitter 与 Channel Mapper
 
-Rack 已收敛为一等 Node，而不是每个普通 Node 都自带 Processor Rack。
-
-```text
-Application → RackNode → BusNode → Output
-```
-
-Rack 内部维持线性 Processor Chain：
-
-```text
-Main Input
-    ↓
-Slot 1
-    ↓
-Slot 2
-    ↓
-...
-    ↓
-Slot N
-    ↓
-Main Output
-```
-
-要求：
-
-- Slot 顺序就是执行顺序；
-- 支持 Built-in DSP；
-- 后续支持 CLAP / VST3；
-- 支持 RackPreset；
-- Rack 内不允许自由 split / merge / branch；
-- 底层从第一版支持 N input / N output；
-- 普通 UI 默认只展示 Main In / Main Out；
-- 插件需要时再暴露 sidechain、aux、多输出或 surround buses。
+Channel Splitter 接收一路多声道流，将每个输入声道按顺序映射到独立的单声道输出。Channel Mapper 在单个输出流内重排或混合声道。两者均在 Routing 分组。处理器链用图中的独立 DSP 节点和连线表达。
 
 ### 5.5 Output Node
 
@@ -333,7 +301,7 @@ Output Node 需要逐步支持：
 - Recorder；
 - Meter；
 - Spectrum Analyzer；
-- Channel Mapper；
+- Channel Mapper 与 Channel Splitter；
 - Resampler / Format Adapter（多数情况下由 Compiler 隐式插入并在 UI 暴露诊断）；
 - 后续其它 Utility。
 
@@ -425,7 +393,7 @@ Mixer 主要展示 Routable Node：
 - Mute；
 - Sends。
 
-Mixer 不扫描 Graph 并尝试把 `Game → Rack → Bus` 自动折叠成传统 DAW channel strip；Rack 内容由 Rack Node / Inspector 编辑。
+Mixer 不将图中的 DSP 链自动折叠为传统 DAW channel strip；各处理器通过其节点的 Inspector 编辑。
 
 ### 6.3 Routing Matrix
 
@@ -764,18 +732,11 @@ Graph 始终是 canonical topology。
 - Mute；
 - Sends。
 
-不承担 Rack 链自动折叠，不成为另一份状态。
+不折叠 DSP 链，不成为另一份状态。
 
-### 12.3 Rack Editor — P1
+### 12.3 DSP 编辑
 
-用于：
-
-- 添加 / 删除 Processor；
-- 拖动改变顺序；
-- Bypass；
-- 参数编辑；
-- Sidechain / Aux buses；
-- RackPreset 保存与加载。
+在 Graph 中连接独立 DSP 节点，在 Inspector 中编辑所选节点的参数。
 
 ### 12.4 Device Manager — P1
 
@@ -815,26 +776,15 @@ Graph 始终是 canonical topology。
 - Edge；
 - Send parameters；
 - Bus 配置；
-- Rack 与 Processor state；
+- 各 DSP 节点的配置；
 - Output / Input 设备绑定；
 - 文件播放资源：文件路径、Playlist、Pad 槽位与快捷键绑定；
 - Processing SR；
 - UI 布局中真正影响工作流的必要状态。
 
-### 13.2 RackPreset
+### 13.2 已移除的处理器机架
 
-只保存：
-
-- Processor 类型；
-- 顺序；
-- enabled / bypass；
-- processor state / parameters。
-
-默认不保存：
-
-- Graph routing；
-- Send destinations；
-- 硬件设备绑定。
+旧项目若含 Rack 节点则不再受支持，不提供迁移。
 
 ### 13.3 Scene / Profile
 
@@ -842,11 +792,10 @@ Graph 始终是 canonical topology。
 
 后续需要区分：
 
-- `RackPreset`：处理链；
 - `Scene`：一组实时参数 / routing 状态；
 - `Profile / Project`：完整 Graph 与设备配置。
 
-在数据模型明确前，不应让这三个概念互相覆盖。
+在数据模型明确前，不应让这两个概念互相覆盖。
 
 ---
 
@@ -965,21 +914,19 @@ Takeover 可行性是并行 P0 Gate：验证原始输出抑制、session mute/vo
 - 明确 Application Capture 与真正 Redirect / Takeover 的边界；
 - 如果首版产品承诺“把某应用从默认输出改路由到其它地方”，必须先解决原始 render 抑制以及与 OBS 等第三方并行捕获共存问题。
 
-### M2 — Mixer、Rack 与基础 DSP
+### M2 — Mixer、路由与基础 DSP
 
 目标：从“能路由”进入“能长期使用”。
 
 规划：
 
 - Mixer View；
-- RackNode 编辑器；
-- RackPreset；
 - EQ；
 - Gate；
 - Compressor；
 - Limiter；
 - Delay；
-- Channel Mapper；
+- Channel Mapper 与 Channel Splitter；
 - Meter / Analyzer 增强；
 - Recorder；
 - Audio File Player（Playlist / Pad 模式，含快捷键触发）；
@@ -1058,7 +1005,7 @@ MIDI 当前优先级很低，不应影响早期音频引擎与 Windows 路由设
 3. Plan Swap 与资源生命周期、失联停机协议。
 4. 最小 Slint Graph GUI、绑定、编辑、状态与项目保存。
 5. 多输出、恢复与长期稳定性，形成日常可用 MVP。
-6. Mixer/Rack/EQ 等操作与 DSP，再按需求推进 ASIO、VAD、CLAP/VST3。
+6. Mixer/EQ 等操作与 DSP，再按需求推进 ASIO、VAD、CLAP/VST3。
 
 Takeover 实验始终并行，不能以捕获成功代替重定向验收。槽位复用优化不阻塞首次真实音频；先保留无复用 Compiler 作为差分参照。单进程控制通道先服务上述闭环，Named Pipe 在明确跨进程需求后实施。
 

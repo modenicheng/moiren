@@ -524,6 +524,12 @@ _version: 2
 "Channel mapper":
   en: Channel mapper
   zh-CN: 声道映射器
+"Channel Splitter":
+  en: Channel Splitter
+  zh-CN: 声道拆分器
+"One mono output per input channel":
+  en: One mono output per input channel
+  zh-CN: 每个输入声道单独输出
 "Mode":
   en: Mode
   zh-CN: 模式
@@ -584,24 +590,9 @@ _version: 2
 "Hop":
   en: Hop
   zh-CN: 跳点
-"Use 2048 point FFT":
-  en: Use 2048 point FFT
-  zh-CN: 使用 2048 点 FFT
-"Processor rack":
-  en: Processor rack
-  zh-CN: 处理器机架
-"Stages":
-  en: Stages
-  zh-CN: 级数
-"Add gain stage":
-  en: Add gain stage
-  zh-CN: 添加增益级
-"A stage is required to match the Rack route channel widths.":
-  en: A stage is required to match the Rack route channel widths.
-  zh-CN: Rack 路由需要处理级匹配输入与输出的声道数。
-"Clear stages":
-  en: Clear stages
-  zh-CN: 清空各级
+"Larger FFT sizes resolve finer frequencies but take longer to fill.":
+  en: Larger FFT sizes resolve finer frequencies but take longer to fill.
+  zh-CN: 较大的 FFT 点数能分辨更接近的频率，但需要更长的采样时间。
 "Managed observation becomes available once the graph runs live.":
   en: Managed observation becomes available once the graph runs live.
   zh-CN: 图生效运行后即可使用托管观测。
@@ -905,9 +896,24 @@ _version: 2
 "Linked peak dynamics":
   en: Linked peak dynamics
   zh-CN: 联动峰值动态
-"One parametric peaking band":
-  en: One parametric peaking band
-  zh-CN: 单段参量峰值均衡
+"Up to 24 parametric bands":
+  en: Up to 24 parametric bands
+  zh-CN: 最多 24 段参数均衡
+"Linked noise gate":
+  en: Linked noise gate
+  zh-CN: 联动噪声门
+"Zero-latency peak limiter":
+  en: Zero-latency peak limiter
+  zh-CN: 零延迟峰值限制器
+"Bounded feedback delay":
+  en: Bounded feedback delay
+  zh-CN: 带反馈的延迟
+"Third-party effect from the plugin library":
+  en: Third-party effect from the plugin library
+  zh-CN: 从插件库加载第三方效果
+"VST3/CLAP plug-in":
+  en: VST3/CLAP plug-in
+  zh-CN: VST3/CLAP 插件
 "Static channel routing matrix":
   en: Static channel routing matrix
   zh-CN: 静态声道路由矩阵
@@ -920,9 +926,6 @@ _version: 2
 "Managed FFT observation":
   en: Managed FFT observation
   zh-CN: 受管 FFT 观测
-"Ordered processor chain":
-  en: Ordered processor chain
-  zh-CN: 有序处理器链
 "Bus dynamic input ports":
   en: Bus dynamic input ports
   zh-CN: 汇总动态输入端口
@@ -956,15 +959,6 @@ _version: 2
 "FFT %{fft}":
   en: "FFT %{fft}"
   zh-CN: "FFT %{fft}"
-"Empty rack":
-  en: Empty rack
-  zh-CN: 空机架
-"%{count} stage":
-  en: "%{count} stage"
-  zh-CN: "%{count} 级"
-"%{count} stages":
-  en: "%{count} stages"
-  zh-CN: "%{count} 级"
 "Overview":
   en: Overview
   zh-CN: 总览
@@ -1268,6 +1262,9 @@ _version: 2
 "%{channels} CH":
   en: "%{channels} CH"
   zh-CN: "%{channels} CH"
+"CH %{n}":
+  en: "CH %{n}"
+  zh-CN: "CH %{n}"
 "CH %{n} ONLY":
   en: "CH %{n} ONLY"
   zh-CN: "CH %{n} ONLY"
@@ -1760,6 +1757,24 @@ _version: 2
 "Ready":
   en: Ready
   zh-CN: 就绪
+"Record":
+  en: Record
+  zh-CN: 录制
+"Pause":
+  en: Pause
+  zh-CN: 暂停
+"Resume":
+  en: Resume
+  zh-CN: 继续
+"Stop":
+  en: Stop
+  zh-CN: 停止
+"Elapsed":
+  en: Elapsed
+  zh-CN: 已录时长
+"Est. left":
+  en: Est. left
+  zh-CN: 预计剩余
 "Recording":
   en: Recording
   zh-CN: 录制中
@@ -1772,39 +1787,15 @@ _version: 2
 "Saved":
   en: Saved
   zh-CN: 已保存
-"File":
-  en: File
-  zh-CN: 文件
 "Dropped frames":
   en: Dropped frames
   zh-CN: 丢弃帧数
-"SESSION":
-  en: SESSION
-  zh-CN: 会话
 "OUTPUT":
   en: OUTPUT
   zh-CN: 输出
 "BUFFER":
   en: BUFFER
   zh-CN: 缓冲
-"%{secs} s · %{detail}":
-  en: "%{secs} s · %{detail}"
-  zh-CN: "%{secs} 秒 · %{detail}"
-"Start recording":
-  en: Start recording
-  zh-CN: 开始录制
-"Pause recording":
-  en: Pause recording
-  zh-CN: 暂停录制
-"Resume recording":
-  en: Resume recording
-  zh-CN: 继续录制
-"Stop recording":
-  en: Stop recording
-  zh-CN: 终止录制
-"Output directory":
-  en: Output directory
-  zh-CN: 输出目录
 "Change directory…":
   en: Change directory…
   zh-CN: 更换目录…
@@ -1890,9 +1881,6 @@ _version: 2
 "Edit routing":
   en: Edit routing
   zh-CN: 编辑路由
-"Edit rack":
-  en: Edit rack
-  zh-CN: 编辑处理链
 "Plugin settings":
   en: Plugin settings
   zh-CN: 插件设置
@@ -1954,3 +1942,39 @@ _version: 2
 "Send":
   en: Send
   zh-CN: 发送
+"Bell":
+  en: Bell
+  zh-CN: 钟形
+"Low shelf":
+  en: Low shelf
+  zh-CN: 低架
+"High shelf":
+  en: High shelf
+  zh-CN: 高架
+"Low cut":
+  en: Low cut
+  zh-CN: 低切
+"High cut":
+  en: High cut
+  zh-CN: 高切
+"Notch":
+  en: Notch
+  zh-CN: 陷波
+"Band pass":
+  en: Band pass
+  zh-CN: 带通
+"Tilt shelf":
+  en: Tilt shelf
+  zh-CN: 倾斜
+"Add band":
+  en: Add band
+  zh-CN: 新增频段
+"Enable band":
+  en: Enable band
+  zh-CN: 启用频段
+"Disable band":
+  en: Disable band
+  zh-CN: 旁通频段
+"Remove band":
+  en: Remove band
+  zh-CN: 删除频段

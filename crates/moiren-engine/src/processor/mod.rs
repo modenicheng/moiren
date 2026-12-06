@@ -13,7 +13,8 @@ pub mod plugin;
 pub(crate) use builtin::PassThrough;
 pub use builtin::{
     Bus, ChannelMapper, ChannelMapperSettings, Compressor, CompressorSettings, Delay,
-    DelaySettings, Eq, EqSettings, Gain, Gate, GateSettings, Limiter, LimiterSettings, Pan,
+    DelaySettings, Eq, EqBand, EqSettings, EqShape, EqSlope, Gain, Gate, GateSettings, Limiter,
+    LimiterSettings, Pan,
 };
 pub use builtin::{ChannelMode, StripConfig};
 pub use plugin::{PluginProcessor, PluginSettings};
@@ -52,6 +53,11 @@ pub trait RtProcessor<S: ProcessingSample>: Send {
         Self: 'static,
     {
         std::any::TypeId::of::<Self>()
+    }
+    /// Control-side layout fingerprint for kernels whose state structure can
+    /// differ despite sharing a concrete type and parameter schema.
+    fn state_layout(&self) -> Box<[u8]> {
+        Box::new([])
     }
     fn role(&self) -> ProcessorRole {
         ProcessorRole::Transform

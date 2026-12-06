@@ -47,6 +47,7 @@ use super::{BackendError, EngineProject, NodeConfig};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ReductionKind {
     Compressor,
+    Gate,
     Limiter,
 }
 
@@ -54,6 +55,7 @@ impl ReductionKind {
     fn of(config: &NodeConfig) -> Option<Self> {
         match config {
             NodeConfig::Compressor(_) => Some(Self::Compressor),
+            NodeConfig::Gate(_) => Some(Self::Gate),
             NodeConfig::Limiter(_) => Some(Self::Limiter),
             _ => None,
         }
@@ -81,6 +83,7 @@ impl ManagedReductionSource {
     pub fn kind(&self) -> NodeKind {
         match self.kind {
             ReductionKind::Compressor => NodeKind::Compressor,
+            ReductionKind::Gate => NodeKind::Gate,
             ReductionKind::Limiter => NodeKind::Limiter,
         }
     }
@@ -734,6 +737,7 @@ impl SignalHub {
         let generation = directory.generation;
         let family = match kind {
             ReductionKind::Compressor => "compressor",
+            ReductionKind::Gate => "gate",
             ReductionKind::Limiter => "limiter",
         };
         let topic = topic_or_register(

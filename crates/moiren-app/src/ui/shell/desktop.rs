@@ -231,6 +231,7 @@ impl Desktop {
                     if let Some(resume) = resume {
                         resume.restore(&mut shell);
                     }
+                    shell.sync_recording_preview(cx);
                     shell.window_state = capture_window_state(window, shell.presentation.page());
                     shell
                 })

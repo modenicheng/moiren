@@ -114,14 +114,31 @@ impl ServiceDriver for ManagedDriver {
                     }
                     _ => None,
                 };
+                let eq_parameter_node = match &edit {
+                    GraphEdit::SetEqPoint { node, .. }
+                    | GraphEdit::SetBuiltinParameter {
+                        node,
+                        parameter:
+                            crate::service::BuiltinParameter::EqFrequency(_)
+                            | crate::service::BuiltinParameter::EqGain(_)
+                            | crate::service::BuiltinParameter::EqQ(_),
+                        ..
+                    } => Some(*node),
+                    _ => None,
+                };
                 if let Ok(structural) = c.graph.edit(edit) {
-                    for (target, value) in values {
-                        self.submit_parameter(c, target, value);
+                    // The old plan may lack a new EQ slot or still own a reused ID.
+                    let eq_preparing = eq_parameter_node
+                        .is_some_and(|node| c.graph.snapshot_ref().preparing_nodes.contains(&node));
+                    if !eq_preparing {
+                        for (target, value) in values {
+                            self.submit_parameter(c, target, value);
+                        }
                     }
                     if let Some(node) = edited_strip {
                         self.sync_effective_strip_parameters(c, node);
                     }
-                    if structural {
+                    if structural || eq_preparing {
                         self.auto_apply_deadline = Some(Instant::now() + super::AUTO_APPLY_DELAY);
                     }
                 }
@@ -159,6 +176,9 @@ impl ServiceDriver for ManagedDriver {
                     }
                     c.core.update_gain_pan(gain, pan);
                 }
+            }
+            AppRequest::SetRecordingPreviewDirectory(directory) => {
+                c.recordings.set_preview_directory(directory);
             }
             AppRequest::StartRecording {
                 node,

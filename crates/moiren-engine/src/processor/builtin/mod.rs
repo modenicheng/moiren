@@ -32,6 +32,7 @@ macro_rules! linked_io {
 }
 
 mod channel_mapper;
+mod channel_splitter;
 mod compressor;
 mod delay;
 mod dynamics;
@@ -46,7 +47,7 @@ mod sum;
 
 pub use compressor::{Compressor, CompressorSettings};
 pub use delay::{Delay, DelaySettings};
-pub use eq::{Eq, EqSettings};
+pub use eq::{Eq, EqBand, EqSettings, EqShape, EqSlope};
 pub use gain::Gain;
 pub use gate::{Gate, GateSettings};
 pub use limiter::{Limiter, LimiterSettings};
@@ -62,3 +63,4 @@ pub use sum::Sum as Bus;
 /// channel count. Larger layouts need a processor-specific prepared contract.
 pub(crate) const MAX_CHANNELS: usize = 256;
 pub use channel_mapper::{ChannelMapper, ChannelMapperSettings};
+pub(crate) use channel_splitter::ChannelSplitter;

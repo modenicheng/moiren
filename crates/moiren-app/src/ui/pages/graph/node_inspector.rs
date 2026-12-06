@@ -22,6 +22,7 @@ use controls::*;
 use moiren_core::graph::NodeKind;
 
 mod builtin_controls;
+mod recorder_controls;
 mod sections;
 
 pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
@@ -152,8 +153,8 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         cx,
         InspectorSection::ChannelStrip,
         t!("Channel strip"),
-        Some(t!("%{channels} ch", channels = node.channels()).into()),
-        || channel_strip(shell, entry, node.channels(), cx),
+        Some(t!("%{channels} ch", channels = node.strip_channels()).into()),
+        || channel_strip(shell, entry, node.strip_channels(), cx),
     ));
     if node.kind() != NodeKind::Bus {
         groups = groups.child(inspector_section(
@@ -212,11 +213,12 @@ fn node_properties(
     // sections: the EQ's draggable control point and the dynamics family's
     // transfer curve render here.
     properties = match node.kind() {
-        NodeKind::Eq => properties.child(headline::eq_section(
+        NodeKind::Eq => properties.child(super::eq_editor::eq_section(
             id,
             entry,
+            snapshot.audio_settings.processing.sample_rate as f64,
+            shell,
             cx,
-            headline::EQ_INSPECTOR_HEIGHT,
         )),
         NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => properties.child(
             headline::dynamics_section(node.kind(), entry, headline::DYNAMICS_INSPECTOR_HEIGHT),
