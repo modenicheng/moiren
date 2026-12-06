@@ -1,4 +1,4 @@
-use super::identity::{attach_port, matching_default_role, owned_port, usb_instance_suffix};
+use super::identity::{attach_port, owned_port, usb_instance_suffix};
 
 const SERIAL: &str = "MOIRENABC123";
 const LOCATION: &str = "usbip://127.0.0.1:54321/1-1";
@@ -128,29 +128,6 @@ fn attachment_matches_location_based_pnp_ids_only_on_the_owned_root_port() {
         controller,
         &[controller],
     ));
-}
-
-#[test]
-fn exact_endpoint_in_any_default_role_takes_priority_over_failed_queries() {
-    let roles = [
-        ("console", Err("query failed")),
-        ("multimedia", Ok(Some("other".to_owned()))),
-        ("communications", Ok(Some("owned".to_owned()))),
-    ];
-    assert_eq!(
-        matching_default_role("owned", roles),
-        Ok(Some("communications"))
-    );
-}
-
-#[test]
-fn failed_default_query_cannot_be_reported_as_verified_safe() {
-    let roles = [
-        ("console", Ok(None)),
-        ("multimedia", Err("query failed")),
-        ("communications", Ok(Some("other".to_owned()))),
-    ];
-    assert_eq!(matching_default_role("owned", roles), Err("query failed"));
 }
 
 #[test]

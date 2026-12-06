@@ -1,6 +1,7 @@
 //! Windows UAC2 playback imports owned by Moiren. USB/IP commands and PnP
 //! discovery run off the graph thread. A Windows endpoint can outlive any
 //! particular Engine binding, but each binding has its own bounded carrier.
+//! Windows default-output selection does not affect attachment or PCM admission.
 mod cli;
 mod endpoint;
 mod identity;
@@ -70,8 +71,6 @@ enum PlaybackError {
     EndpointTimeout,
     #[error("more than one active render endpoint matched the USB/IP import")]
     AmbiguousEndpoint,
-    #[error("Windows selected the USB/IP endpoint as its {role} default render endpoint")]
-    DefaultRenderEndpoint { role: &'static str },
     #[error("the USB/IP render endpoint is no longer active")]
     EndpointLost,
     #[error("the USB/IP attach worker exited without a result")]
@@ -84,7 +83,6 @@ impl PlaybackError {
     fn problem(&self) -> PlaybackProblem {
         match self {
             Self::UsbipNotInstalled => PlaybackProblem::MissingUsbip,
-            Self::DefaultRenderEndpoint { .. } => PlaybackProblem::WindowsDefault,
             Self::EndpointLost => PlaybackProblem::DeviceLost,
             _ => PlaybackProblem::AttachFailed,
         }
@@ -94,7 +92,6 @@ impl PlaybackError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackProblem {
     MissingUsbip,
-    WindowsDefault,
     DeviceLost,
     AttachFailed,
 }

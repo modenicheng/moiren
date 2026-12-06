@@ -1936,9 +1936,6 @@ _version: 2
 "usbip-win2 was not found. Install it, then disable and enable this device.":
   en: usbip-win2 was not found. Install it, then disable and enable this device.
   zh-CN: 未找到 usbip-win2。安装后，停用再启用此设备。
-"Windows chose this device as a default output. Select another default output, then disable and enable this device.":
-  en: Windows chose this device as a default output. Select another default output, then disable and enable this device.
-  zh-CN: Windows 将此设备选为默认输出。请在 Windows 中选择其他默认输出，然后停用再启用此设备。
 "The USB/IP playback device disconnected. Disable and enable it to reconnect.":
   en: The USB/IP playback device disconnected. Disable and enable it to reconnect.
   zh-CN: USB/IP 播放设备已断开。停用再启用此设备以重新连接。

@@ -20,7 +20,7 @@ cargo run --locked -p moiren-app -- --gain 0.25
 
 Graph 中的每个 Source、Sink 独立绑定音源或设备，多个输入可通过 Bus 混合到多个输出。首个输出驱动主时钟，其他输出通过有界时钟桥跟随。Compatible 图修改在块边界更新；改变设备或 IO 集合可能重建音频 owner。界面区分候选与引擎确认的活动版本。
 
-要混合应用声音，先安装 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases)，再添加一个「虚拟设备」Source，创建或绑定一个虚拟播放设备。在 Windows 音量合成器或应用内选择该设备作为输出，随后可在节点卡片和右侧详情分别调节已接入的应用音量。Moiren 不写应用输出或系统默认输出设置；若 Windows 自行将该设备选为默认输出，Moiren 会断开设备并提示原因。
+要混合应用声音，先安装 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases)，再添加一个「虚拟设备」Source，创建或绑定一个虚拟播放设备。在 Windows 音量合成器或应用内选择该设备作为输出，随后可在节点卡片和右侧详情分别调节已接入的应用音量。Moiren 不更改应用输出或系统默认输出设置；虚拟播放设备也可作为默认输出，切换默认输出不会让 Moiren 断开设备。
 
 Settings 中的 Compatible、Balanced、Low 保存期望的延迟档位，保存后下次启动生效。档位映射为设备 buffer 请求（Balanced ≈ 512 帧、Low ≈ 256 帧 @ 48 kHz，无显式配置时），不是队列模型；实际设备周期和初始化 fallback 来自原生观测，请求值不代表实测延迟。档位语义的 canonical 描述见[托管路由与低延迟](docs/designs/14-managed-routing-low-latency.md)。
 
