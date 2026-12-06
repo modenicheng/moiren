@@ -195,6 +195,7 @@ pub(super) fn list(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<D
                 .flex_col()
                 .gap(px(theme::SPACE_1_5))
                 .child(label(t!("Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device.")))
+                .child(label(t!("Virtual playback uses usbip-win2. Moiren does not change the system default output or application output settings.")))
                 .child(label(t!("Endpoint presence is not evidence of audio flowing. Stop keeps endpoints present with gates closed.")))
                 .child(
                     div()
@@ -219,7 +220,7 @@ pub(super) fn list(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<D
     list
 }
 
-const DEFAULT_ELIGIBILITY_HELP: &str = "Default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.";
+const DEFAULT_ELIGIBILITY_HELP: &str = "Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.";
 
 fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let pending = shell.state.read(cx).pending_request;
@@ -518,7 +519,14 @@ fn export_row(
         // The eligibility switch closes the control group and the warning
         // sums the group up (channels, name, eligibility all retire the
         // endpoint); the read-only users section follows the hairline.
-        row = row.child(default_control(shell, status, cx));
+        if desired.direction == ExportDirection::Microphone {
+            row = row.child(default_control(shell, status, cx));
+        }
+        if let Some(issue) = status.issue {
+            row = row.child(label(super::super::graph::vad_sessions::export_issue(
+                issue,
+            )));
+        }
         row = row.child(label(t!("Changing channels, a name, or eligibility safely retires and recreates the endpoint; clear or change the binding on the Graph IO node first.")));
         row = row.child(hairline());
         let users = monitor::device_users(snapshot, &DeviceKey::Virtual(id));

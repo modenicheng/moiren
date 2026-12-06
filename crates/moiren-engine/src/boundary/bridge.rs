@@ -103,6 +103,17 @@ impl<S: ProcessingSample> AudioWriter<S> {
         Ok(self.push(samples.len() / self.channels, samples.iter().copied()))
     }
 
+    /// Convert frames directly into the carrier without a second audio buffer.
+    pub fn write_frames<const CHANNELS: usize>(
+        &mut self,
+        frames: impl ExactSizeIterator<Item = [S; CHANNELS]>,
+    ) -> Result<BoundaryReport, BridgeError> {
+        if self.channels != CHANNELS {
+            return Err(BridgeError::InvalidInterleaved);
+        }
+        Ok(self.push(frames.len(), frames.flatten()))
+    }
+
     /// Publish either the complete frame packet or nothing. Transport workers
     /// use this for fixed-size native packets so a full carrier cannot expose
     /// a partial packet to Engine.

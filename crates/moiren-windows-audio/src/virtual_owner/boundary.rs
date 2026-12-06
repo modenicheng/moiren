@@ -40,6 +40,11 @@ pub struct BoundaryProbeSample {
 }
 
 impl BoundaryProbe {
+    #[cfg(windows)]
+    pub(crate) fn record_transport_xrun(&self) {
+        self.xruns.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Realtime path: relaxed stores and adds only.
     fn observe(&self, level_frames: usize, applied_ppm: f64, xruns: u64, soft_events: u64) {
         self.level_frames.store(

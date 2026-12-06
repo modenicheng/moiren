@@ -274,19 +274,10 @@ mod headless {
             .max()
             .unwrap();
         let key = |action| SharedString::from(format!("export-{action}-{id}"));
-        for action in [
-            "mono", "stereo", "name", "rename", "toggle", "remove", "default",
-        ] {
+        for action in ["mono", "stereo", "name", "rename", "toggle", "remove"] {
             scroll_to_control(cx, key(action));
         }
-        scroll_to_control(cx, key("default"));
-        cx.update(|window, cx| window.click(key("default"), cx));
-        wait_for(&view, cx, |snapshot| {
-            snapshot
-                .exports
-                .iter()
-                .any(|status| status.intent.endpoint_id == id && status.allow_default)
-        });
+        cx.update(|window, _| assert!(window.try_find(key("default")).is_none()));
         scroll_to_control(cx, key("mono"));
         cx.update(|window, cx| window.click(key("mono"), cx));
         wait_for(&view, cx, |snapshot| {
@@ -517,24 +508,7 @@ mod headless {
         wait_for(&view, cx, |snapshot| !snapshot.graph.exports[0].enabled);
         cx.update(|window, cx| window.click(key("toggle"), cx));
         wait_for(&view, cx, |snapshot| snapshot.graph.exports[0].enabled);
-        cx.update(|window, cx| window.click(key("default"), cx));
-        wait_for(&view, cx, |snapshot| {
-            snapshot
-                .exports
-                .iter()
-                .any(|status| status.intent.endpoint_id == id && status.allow_default)
-        });
-        view.update(cx, |shell, _| {
-            assert_eq!(shell.preferences.values.export_authorizations.len(), 1);
-            assert!(shell.preferences.values.export_authorizations[0].allow_default);
-        });
-        cx.update(|window, cx| window.click(key("default"), cx));
-        wait_for(&view, cx, |snapshot| {
-            snapshot
-                .exports
-                .iter()
-                .any(|status| status.intent.endpoint_id == id && !status.allow_default)
-        });
+        cx.update(|window, _| assert!(window.try_find(key("default")).is_none()));
         cx.update(|window, cx| window.click(key("remove"), cx));
         wait_for(&view, cx, |snapshot| snapshot.graph.exports.is_empty());
         cx.update(|window, cx| {
@@ -561,6 +535,16 @@ mod headless {
         assert_eq!(microphone.direction, ExportDirection::Microphone);
         assert_eq!(microphone.channels, 1);
         assert_eq!(microphone.name, "My Microphone");
+        let key = SharedString::from(format!("export-default-{}", microphone.endpoint_id));
+        scroll_to_control(cx, key.clone());
+        cx.update(|window, cx| window.click(key.clone(), cx));
+        wait_for(&view, cx, |snapshot| snapshot.exports[0].allow_default);
+        view.update(cx, |shell, _| {
+            assert_eq!(shell.preferences.values.export_authorizations.len(), 1);
+            assert!(shell.preferences.values.export_authorizations[0].allow_default);
+        });
+        cx.update(|window, cx| window.click(key, cx));
+        wait_for(&view, cx, |snapshot| !snapshot.exports[0].allow_default);
         handle.request_exit();
         runtime.join().unwrap();
     }

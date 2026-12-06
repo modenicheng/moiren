@@ -173,8 +173,6 @@ pub struct ManagedDriver {
     /// 1 Hz instead of per service poll.
     #[cfg(windows)]
     observation_refreshed_at: Option<Instant>,
-    #[cfg(windows)]
-    virtual_provider: Option<Arc<moiren_windows_audio::vad::WindowsVadProvider>>,
 }
 impl ManagedDriver {
     pub fn new(
@@ -225,8 +223,6 @@ impl ManagedDriver {
             professional_observations: None,
             #[cfg(windows)]
             observation_refreshed_at: None,
-            #[cfg(windows)]
-            virtual_provider: None,
         }
     }
     /// The original constructor remains an f32 factory for native observation
@@ -258,10 +254,30 @@ impl ManagedDriver {
     }
     #[cfg(windows)]
     pub fn windows() -> Self {
+        Self::windows_with_playback(true)
+    }
+
+    /// Exercise the native driver ABI on both directions, not USB/IP.
+    #[cfg(all(windows, feature = "vad-integration-probe"))]
+    pub fn windows_for_native_vad_probe() -> Self {
+        Self::windows_with_playback(false)
+    }
+
+    #[cfg(windows)]
+    fn windows_with_playback(usbip: bool) -> Self {
+        use crate::service::exports::runtime::{UsbipAdapter, WindowsAdapter};
+        use moiren_windows_audio::{
+            usbip_playback::PlaybackProvider, virtual_owner::VirtualBoundaryProvider,
+        };
         let professional_observations = Arc::new(std::sync::Mutex::new(None));
         let professional_publisher = professional_observations.clone();
         let f64_publisher = professional_observations.clone();
-        let virtual_provider = moiren_windows_audio::vad::WindowsVadProvider::discover().ok();
+        let native = moiren_windows_audio::vad::WindowsVadProvider::discover().ok();
+        let playback = usbip.then(|| Arc::new(PlaybackProvider::new(native.clone())));
+        let virtual_provider: Option<Arc<dyn VirtualBoundaryProvider>> = match &playback {
+            Some(provider) => Some(provider.clone()),
+            None => native.as_ref().map(|provider| provider.clone() as _),
+        };
         let provider_for_factory = virtual_provider.clone();
         let provider_for_f64 = virtual_provider.clone();
         let mut driver = Self::new(|_| unreachable!("Windows factory replaced before use"))
@@ -292,12 +308,10 @@ impl ManagedDriver {
         driver.vad_session_worker = moiren_windows_audio::session_mixer::SessionMixer::start()
             .map_err(|error| log::warn!("Could not start VAD audio session worker: {error}"))
             .ok();
-        driver.virtual_provider = virtual_provider;
-        if let Some(provider) = &driver.virtual_provider {
-            driver.exports_runtime.adapter = Some(Arc::new(
-                super::exports::runtime::WindowsAdapter(provider.clone()),
-            ));
-        }
+        driver.exports_runtime.adapter = match playback {
+            Some(provider) => Some(Arc::new(UsbipAdapter::new(provider, native))),
+            None => native.map(|provider| Arc::new(WindowsAdapter(provider)) as _),
+        };
         driver
     }
     fn queue(&mut self) -> &CompletionQueue<Completion> {

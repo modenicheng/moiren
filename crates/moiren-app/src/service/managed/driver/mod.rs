@@ -27,7 +27,7 @@ impl ServiceDriver for ManagedDriver {
                         owner.exports.iter().any(|intent| {
                             intent.enabled
                                 && previous.get(&intent.endpoint_id).copied().unwrap_or(false)
-                                    != c.exports.allow_default(intent.endpoint_id)
+                                    != c.exports.effective_default_eligibility(intent)
                         })
                     }) {
                         self.apply_configuration

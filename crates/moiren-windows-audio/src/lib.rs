@@ -35,6 +35,8 @@ pub mod session_mixer;
 #[cfg(all(not(windows), test))]
 mod session_mixer;
 pub mod stats;
+#[cfg(windows)]
+pub mod usbip_playback;
 pub mod vad;
 #[cfg(windows)]
 pub mod wasapi;

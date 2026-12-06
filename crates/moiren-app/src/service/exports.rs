@@ -114,9 +114,12 @@ pub fn validate_export_authorizations(values: &[ExportAuthorization]) -> Result<
 #[derive(Default)]
 pub struct ExportService {
     pub(super) available: bool,
+    microphone_unavailable: bool,
+    playback_default_unsupported: bool,
     pub(super) authorizations: BTreeMap<VirtualEndpointId, bool>,
     pub(super) observations: BTreeMap<VirtualEndpointId, ExportObservation>,
     pub(super) windows_names: BTreeMap<VirtualEndpointId, WindowsEndpointNameObservation>,
+    issues: BTreeMap<VirtualEndpointId, ExportIssue>,
     /// Probe-only observations, never consulted for native action authority.
     #[cfg(feature = "vad-integration-probe")]
     pub(super) native_stamps: BTreeMap<VirtualEndpointId, [u64; 5]>,
@@ -129,6 +132,28 @@ pub struct ExportService {
 }
 
 impl ExportService {
+    fn supports(&self, direction: ExportDirection) -> bool {
+        self.available && (direction != ExportDirection::Microphone || !self.microphone_unavailable)
+    }
+
+    fn set_microphone_available(&mut self, available: bool) {
+        if self.microphone_unavailable == available {
+            self.microphone_unavailable = !available;
+            self.mark_changed();
+        }
+    }
+
+    fn set_playback_default_eligibility(&mut self, available: bool) {
+        if self.playback_default_unsupported == available {
+            self.playback_default_unsupported = !available;
+            self.mark_changed();
+        }
+    }
+
+    pub(super) fn effective_default_eligibility(&self, intent: &ExportIntent) -> bool {
+        (intent.direction != ExportDirection::Playback || !self.playback_default_unsupported)
+            && self.allow_default(intent.endpoint_id)
+    }
     /// Content token advanced by every statuses/reconcile input mutation.
     pub(super) fn state_epoch(&self) -> u64 {
         self.state_epoch

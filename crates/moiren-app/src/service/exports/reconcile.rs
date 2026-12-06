@@ -9,6 +9,14 @@ pub enum ExportResourceState {
     Removing,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportIssue {
+    MissingUsbip,
+    WindowsDefault,
+    UsbipDeviceLost,
+    UsbipAttachFailed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportObservation {
     pub intent: ExportIntent,
@@ -53,6 +61,7 @@ pub struct ExportStatus {
     /// Exact Windows MMDevice evidence for the current native endpoint identity.
     pub windows_name: Option<WindowsEndpointNameObservation>,
     pub resource: ExportResourceState,
+    pub issue: Option<ExportIssue>,
     pub allow_default: bool,
     pub gate_open: bool,
     pub active_revision: Option<u64>,
@@ -123,19 +132,21 @@ impl ExportService {
                 .find(|intent| intent.endpoint_id == id && intent.enabled);
             let retained = desired.is_some_and(|intent| same_resource(intent, &observation.intent));
             let active = confirms_active(observation, active_revision);
-            let allow_default = self.allow_default(id);
+            let allow_default = self.effective_default_eligibility(&observation.intent);
             let rebuild = retained
                 && matches!(
                     observation.resource,
                     ExportResourceState::Creating | ExportResourceState::Present
                 )
                 && allow_default != observation.allow_default;
-            if (!retained || rebuild)
-                && !active
-                && matches!(
-                    observation.resource,
-                    ExportResourceState::Creating | ExportResourceState::Present
-                )
+            if !active
+                && match observation.resource {
+                    ExportResourceState::Creating | ExportResourceState::Present => {
+                        !retained || rebuild
+                    }
+                    ExportResourceState::Unavailable => !retained,
+                    _ => false,
+                }
             {
                 plan.actions.push(if observation.gate_open {
                     ExportAction::SetGate {
@@ -161,7 +172,10 @@ impl ExportService {
                 }
             }
         }
-        for intent in exports.iter().filter(|intent| intent.enabled) {
+        for intent in exports
+            .iter()
+            .filter(|intent| intent.enabled && self.supports(intent.direction))
+        {
             if self
                 .observations
                 .get(&intent.endpoint_id)
@@ -169,7 +183,7 @@ impl ExportService {
             {
                 plan.actions.push(ExportAction::Create {
                     intent: intent.clone(),
-                    allow_default: self.allow_default(intent.endpoint_id),
+                    allow_default: self.effective_default_eligibility(intent),
                 });
             }
         }
@@ -203,12 +217,13 @@ impl ExportService {
             .map(|intent| {
                 let observed = self.observations.get(&intent.endpoint_id);
                 ExportStatus {
-                    resource: if self.available {
+                    resource: if self.supports(intent.direction) {
                         observed.map_or(ExportResourceState::Absent, |value| value.resource)
                     } else {
                         ExportResourceState::Unavailable
                     },
-                    allow_default: self.allow_default(intent.endpoint_id),
+                    issue: self.issues.get(&intent.endpoint_id).copied(),
+                    allow_default: self.effective_default_eligibility(&intent),
                     gate_open: self.available && observed.is_some_and(|value| value.gate_open),
                     active_revision: observed
                         .filter(|value| {
