@@ -82,6 +82,7 @@ pub struct ActionButton {
     trailing_icon: Option<ActionIcon>,
     square: bool,
     sample: Option<SampleState>,
+    focus: Option<FocusHandle>,
 }
 
 impl ActionButton {
@@ -103,6 +104,7 @@ impl ActionButton {
             trailing_icon: None,
             square: false,
             sample: None,
+            focus: None,
         }
     }
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -111,6 +113,10 @@ impl ActionButton {
     }
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
+        self
+    }
+    pub(crate) fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
     pub fn full_width(mut self) -> Self {
@@ -180,7 +186,8 @@ impl RenderOnce for ActionButton {
         styled_control(
             base::Button::new(self.id)
                 .disabled(self.disabled)
-                .accessibility_label(self.label.clone()),
+                .accessibility_label(self.label.clone())
+                .when_some(self.focus, |button, focus| button.track_focus(&focus)),
             self.variant.skin(),
             self.disabled,
             self.sample,

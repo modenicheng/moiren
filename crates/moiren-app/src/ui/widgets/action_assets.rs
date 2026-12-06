@@ -1,4 +1,4 @@
-//! Exact 16px icons exported from the approved Figma library.
+//! Embedded Figma and Tabler icons for UI actions.
 
 use crate::ui::theme::controls;
 use gpui_kit::component::{Icon, Sizable, Size};
@@ -28,13 +28,28 @@ pub enum ActionIcon {
     Stop,
     Record,
     Pause,
+    Pencil,
+    Trash,
+    Link,
+    Unlink,
+    Volume,
+    VolumeOff,
+    Check,
+    Cancel,
+    Restore,
+    Adjustments,
+    Plug,
+    Users,
+    Activity,
+    ArrowRight,
+    ZoomScan,
 }
 
 impl ActionIcon {
     /// Every variant, so the asset regression test can enumerate all request
     /// sites instead of chasing scattered call sites.
     #[cfg(test)]
-    const ALL: [Self; 21] = [
+    const ALL: &[Self] = &[
         Self::Plus,
         Self::Settings,
         Self::Graph,
@@ -56,6 +71,21 @@ impl ActionIcon {
         Self::Stop,
         Self::Record,
         Self::Pause,
+        Self::Pencil,
+        Self::Trash,
+        Self::Link,
+        Self::Unlink,
+        Self::Volume,
+        Self::VolumeOff,
+        Self::Check,
+        Self::Cancel,
+        Self::Restore,
+        Self::Adjustments,
+        Self::Plug,
+        Self::Users,
+        Self::Activity,
+        Self::ArrowRight,
+        Self::ZoomScan,
     ];
 
     /// The asset path is a literal: every toolbar rebuild used to pay a
@@ -63,7 +93,7 @@ impl ActionIcon {
     pub(crate) fn path(self) -> &'static str {
         match self {
             Self::Plus => "figma-actions/plus.svg",
-            Self::Settings => "figma-actions/settings.svg",
+            Self::Settings => "icons/settings.svg",
             Self::Graph => "figma-actions/graph.svg",
             Self::Mixer => "icons/sliders.svg",
             Self::Matrix => "icons/route.svg",
@@ -83,6 +113,21 @@ impl ActionIcon {
             Self::Stop => "icons/player-stop.svg",
             Self::Record => "icons/player-record.svg",
             Self::Pause => "icons/player-pause.svg",
+            Self::Pencil => "icons/pencil.svg",
+            Self::Trash => "icons/trash.svg",
+            Self::Link => "icons/link.svg",
+            Self::Unlink => "icons/unlink.svg",
+            Self::Volume => "icons/speaker.svg",
+            Self::VolumeOff => "icons/volume-off.svg",
+            Self::Check => "icons/check.svg",
+            Self::Cancel => "icons/x.svg",
+            Self::Restore => "icons/arrow-back-up.svg",
+            Self::Adjustments => "icons/adjustments.svg",
+            Self::Plug => "icons/plug.svg",
+            Self::Users => "icons/users.svg",
+            Self::Activity => "icons/activity.svg",
+            Self::ArrowRight => "icons/arrow-right.svg",
+            Self::ZoomScan => "icons/zoom-scan.svg",
         }
     }
 
@@ -192,11 +237,23 @@ impl AssetSource for ActionAssets {
             "icons/player-pause.svg" => {
                 Some(include_bytes!("../../../assets/icons/player-pause.svg"))
             }
+            "icons/settings.svg" => Some(include_bytes!("../../../assets/icons/settings.svg")),
+            "icons/pencil.svg" => Some(include_bytes!("../../../assets/icons/pencil.svg")),
+            "icons/trash.svg" => Some(include_bytes!("../../../assets/icons/trash.svg")),
+            "icons/link.svg" => Some(include_bytes!("../../../assets/icons/link.svg")),
+            "icons/unlink.svg" => Some(include_bytes!("../../../assets/icons/unlink.svg")),
+            "icons/volume-off.svg" => Some(include_bytes!("../../../assets/icons/volume-off.svg")),
+            "icons/x.svg" => Some(include_bytes!("../../../assets/icons/x.svg")),
+            "icons/arrow-back-up.svg" => {
+                Some(include_bytes!("../../../assets/icons/arrow-back-up.svg"))
+            }
+            "icons/adjustments.svg" => {
+                Some(include_bytes!("../../../assets/icons/adjustments.svg"))
+            }
+            "icons/plug.svg" => Some(include_bytes!("../../../assets/icons/plug.svg")),
+            "icons/users.svg" => Some(include_bytes!("../../../assets/icons/users.svg")),
             "figma-actions/plus.svg" => {
                 Some(include_bytes!("../../../assets/figma-actions/plus.svg"))
-            }
-            "figma-actions/settings.svg" => {
-                Some(include_bytes!("../../../assets/figma-actions/settings.svg"))
             }
             "figma-actions/graph.svg" => {
                 Some(include_bytes!("../../../assets/figma-actions/graph.svg"))
@@ -219,12 +276,10 @@ impl AssetSource for ActionAssets {
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         if path == "figma-actions" {
-            Ok(
-                ["plus", "settings", "graph", "minimize", "maximize", "close"]
-                    .into_iter()
-                    .map(|name| format!("figma-actions/{name}.svg").into())
-                    .collect(),
-            )
+            Ok(["plus", "graph", "minimize", "maximize", "close"]
+                .into_iter()
+                .map(|name| format!("figma-actions/{name}.svg").into())
+                .collect())
         } else {
             gpui_kit::assets::Assets.list(path)
         }

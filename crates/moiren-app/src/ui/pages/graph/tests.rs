@@ -667,7 +667,7 @@ fn graph_backspace_in_node_name_edits_text_without_removing_node(
     render(cx);
     // Enter the inline rename mode by clicking the name display; the editor
     // replaces the heading in place.
-    cx.update(|window, cx| window.click("node-name-display", cx));
+    cx.update(|window, cx| window.click("node-name-rename", cx));
     render(cx);
     cx.update(|window, cx| {
         view.update(cx, |shell, cx| {

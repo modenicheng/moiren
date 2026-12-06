@@ -5,7 +5,6 @@ Unmodified SVG exports from [Moiren UI v0.1.2](https://www.figma.com/design/dnmE
 | Asset | Library component |
 | --- | --- |
 | plus.svg | Icon/Plus, 26:45 |
-| settings.svg | Icon/Settings, 14:29 |
 | graph.svg | Icon/Graph, 9:25 |
 | minimize.svg | Icon/Minimize, 21:40 |
 | maximize.svg | Icon/Maximize, 22:41 |

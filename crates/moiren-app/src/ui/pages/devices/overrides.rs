@@ -60,135 +60,160 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         },
         heading(name),
     );
-    let mut requested = inspector_group()
-        .child(inspector_caption(t!("Requested settings")))
-        .child(
-            label(settings::stream_summary(
-                snapshot.audio_settings.backend,
-                saved,
-            ))
-            .font_family(theme::FONT_MONO),
-        )
-        .child(div().flex().child(badge(
-            if custom {
-                t!("Device override")
-            } else {
-                t!("Using global defaults")
-            },
-            theme::controls::FOCUS,
-        )));
-    let this = cx.entity();
-    let defaults_id = id.to_owned();
-    let override_id = id.to_owned();
-    requested = requested.child(
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(theme::SPACE_1_5))
+    let requested = || {
+        let mut requested = inspector_section_body()
             .child(
-                button("device-use-defaults", t!("Use defaults"))
-                    .disabled(shell.settings.editor.busy() || !custom)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |shell, cx| {
-                            let draft = &mut shell.settings.editor.device;
-                            if input {
-                                draft.audio.input_overrides.remove(&defaults_id);
-                            } else {
-                                draft.audio.output_overrides.remove(&defaults_id);
-                            }
-                            draft.changed();
-                            cx.notify();
-                        })
-                    }),
+                label(settings::stream_summary(
+                    snapshot.audio_settings.backend,
+                    saved,
+                ))
+                .font_family(theme::FONT_MONO),
             )
-            .child(
-                button("device-override", t!("Override"))
-                    .variant(if custom {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .disabled(shell.settings.editor.busy() || custom)
-                    .on_click({
-                        let this = cx.entity();
-                        move |_, _, cx| {
+            .child(div().flex().child(badge(
+                if custom {
+                    t!("Device override")
+                } else {
+                    t!("Using global defaults")
+                },
+                theme::controls::FOCUS,
+            )));
+        let this = cx.entity();
+        let defaults_id = id.to_owned();
+        let override_id = id.to_owned();
+        requested = requested.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(theme::SPACE_1_5))
+                .child(
+                    button("device-use-defaults", t!("Use defaults"))
+                        .icon(ActionIcon::Restore)
+                        .disabled(shell.settings.editor.busy() || !custom)
+                        .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
-                                settings::device_stream_mut(
-                                    &mut shell.settings.editor.device.audio,
-                                    direction,
-                                    &override_id,
-                                );
-                                shell.settings.editor.device.changed();
+                                let draft = &mut shell.settings.editor.device;
+                                if input {
+                                    draft.audio.input_overrides.remove(&defaults_id);
+                                } else {
+                                    draft.audio.output_overrides.remove(&defaults_id);
+                                }
+                                draft.changed();
                                 cx.notify();
                             })
-                        }
-                    }),
-            ),
-    );
-    if draft.audio.backend == moiren_engine::audio_config::AudioBackend::Asio {
-        requested = requested.child(label(t!("ASIO input and output share one driver session. Their sample rate and buffer requests must agree.")));
-    }
-    if custom {
-        requested = requested.child(settings::stream_editor(shell, Editor::Device, direction, Some(id), cx))
+                        }),
+                )
+                .child(
+                    button("device-override", t!("Override"))
+                        .icon(ActionIcon::Pencil)
+                        .variant(if custom {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .disabled(shell.settings.editor.busy() || custom)
+                        .on_click({
+                            let this = cx.entity();
+                            move |_, _, cx| {
+                                this.update(cx, |shell, cx| {
+                                    settings::device_stream_mut(
+                                        &mut shell.settings.editor.device.audio,
+                                        direction,
+                                        &override_id,
+                                    );
+                                    shell.settings.editor.device.changed();
+                                    cx.notify();
+                                })
+                            }
+                        }),
+                ),
+        );
+        if draft.audio.backend == moiren_engine::audio_config::AudioBackend::Asio {
+            requested = requested.child(label(t!("ASIO input and output share one driver session. Their sample rate and buffer requests must agree.")));
+        }
+        if custom {
+            requested = requested.child(settings::stream_editor(shell, Editor::Device, direction, Some(id), cx))
             .child(label(t!("This complete override stays independent of global defaults. Use defaults removes it when saved.")));
-    } else {
-        requested = requested.child(label(t!("This device follows the current global defaults. Choose Override to customize all its stream settings.")));
-    }
+        } else {
+            requested = requested.child(label(t!("This device follows the current global defaults. Choose Override to customize all its stream settings.")));
+        }
+        requested
+    };
     // The monitor section (design 23 §3.3): the candidate graph's users
     // merged with the engine's live streams — two independent facts about
     // this device, shown as such. Replaces the old desired-paired "active
     // session" block, which could only speak about the legacy primary pair.
-    let device = DeviceKey::Physical {
-        endpoint_id: id.to_owned(),
-        input,
+    let users_group = || {
+        let device = DeviceKey::Physical {
+            endpoint_id: id.to_owned(),
+            input,
+        };
+        let users = monitor::device_users(snapshot, &device);
+        let mut users_group = inspector_section_body();
+        if users.is_empty() {
+            users_group = users_group.child(label(t!("No nodes are bound to this device.")));
+        } else {
+            for row in user_rows(
+                snapshot,
+                &device,
+                |node| {
+                    (
+                        SharedString::from(format!("device-user-{node:?}")),
+                        SharedString::from(format!("reveal-{node:?}")),
+                    )
+                },
+                cx,
+            ) {
+                users_group = users_group.child(row);
+            }
+            // The request the running engine actually honored on this device —
+            // only meaningful while a stream is live here.
+            if users
+                .iter()
+                .any(|user| user.state != monitor::UserState::NotRunning)
+                && let Some(active) = snapshot
+                    .active_audio_settings
+                    .as_ref()
+                    .filter(|_| snapshot.phase == SessionPhase::Running)
+            {
+                let active_stream = if input {
+                    active.effective_input(id)
+                } else {
+                    active.effective_output(id)
+                };
+                users_group = users_group.child(detail_mono(
+                    &t!("Active request"),
+                    settings::stream_summary(active.backend, active_stream),
+                ));
+            }
+        }
+        users_group
     };
-    let users = monitor::device_users(snapshot, &device);
-    let mut users_group = inspector_group().child(inspector_caption(t!("Users")));
-    if users.is_empty() {
-        users_group = users_group.child(label(t!("No nodes are bound to this device.")));
-    } else {
-        for row in user_rows(
-            snapshot,
-            &device,
-            |node| {
-                (
-                    SharedString::from(format!("device-user-{node:?}")),
-                    SharedString::from(format!("reveal-{node:?}")),
-                )
-            },
-            cx,
-        ) {
-            users_group = users_group.child(row);
-        }
-        // The request the running engine actually honored on this device —
-        // only meaningful while a stream is live here.
-        if users
-            .iter()
-            .any(|user| user.state != monitor::UserState::NotRunning)
-            && let Some(active) = snapshot
-                .active_audio_settings
-                .as_ref()
-                .filter(|_| snapshot.phase == SessionPhase::Running)
-        {
-            let active_stream = if input {
-                active.effective_input(id)
-            } else {
-                active.effective_output(id)
-            };
-            users_group = users_group.child(detail_mono(
-                &t!("Active request"),
-                settings::stream_summary(active.backend, active_stream),
-            ));
-        }
-    }
     let content = div()
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_3))
         .child(identity)
         .children(settings::open_failure_panel(snapshot, Some((id, input))))
-        .child(requested)
-        .child(users_group);
+        .child(
+            inspector_sections()
+                .child(inspector_section(
+                    shell,
+                    cx,
+                    InspectorSection::RequestedSettings,
+                    t!("Requested settings"),
+                    None,
+                    requested,
+                ))
+                .child(inspector_section(
+                    shell,
+                    cx,
+                    InspectorSection::DeviceUsers,
+                    t!("Users"),
+                    None,
+                    users_group,
+                ))
+                .child(hairline()),
+        );
     div()
         .id("device-override-inspector")
         .flex_none()

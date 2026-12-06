@@ -311,14 +311,19 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .edges()
             .iter()
             .find(|e| e.src_port() == source && e.dst_port() == destination);
-        view = view
-            .child(inspector_identity(
-                t!("Connection"),
-                theme::controls::FOCUS,
-                heading(dst.clone()),
-            ))
-            .child(
-                inspector_group()
+        view = view.child(inspector_identity(
+            t!("Connection"),
+            theme::controls::FOCUS,
+            heading(dst.clone()),
+        ));
+        let mut groups = inspector_sections().child(inspector_section(
+            shell,
+            cx,
+            InspectorSection::RouteEndpoints,
+            t!("Route endpoints"),
+            None,
+            || {
+                inspector_section_body()
                     .child(detail(&t!("From"), src))
                     .child(detail(&t!("To"), dst))
                     .child(label(t!("%{channels} ch", channels = channels)))
@@ -326,50 +331,65 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                         Some(edge) if edge.params().mute => badge(t!("Muted"), theme::WARNING),
                         Some(_) => badge(t!("Connected"), theme::controls::FOCUS),
                         None => badge(t!("Not connected"), theme::TEXT_MUTED),
-                    })),
-            );
+                    }))
+            },
+        ));
         if let Some(edge) = edge {
             let id = edge.id();
             let params = *edge.params();
-            view = view.child(
-                inspector_group()
-                    .child(inspector_caption(t!("Send")))
-                    .child(dial_bank(
-                        shell,
-                        &[Dial::SendGain(id), Dial::SendPan(id)],
-                        cx,
-                    ))
-                    .child(detail(
-                        &t!("Tap"),
-                        match params.tap {
-                            moiren_core::graph::SendTap::PreFader => t!("Pre-fader"),
-                            moiren_core::graph::SendTap::PostFader => t!("Post-fader"),
-                        },
-                    ))
-                    .child(
-                        button(
-                            "mute-route",
-                            if params.mute {
-                                t!("Unmute route")
-                            } else {
-                                t!("Mute route")
+            groups = groups.child(inspector_section(
+                shell,
+                cx,
+                InspectorSection::Send,
+                t!("Send"),
+                None,
+                || {
+                    inspector_section_body()
+                        .child(dial_bank(
+                            shell,
+                            &[Dial::SendGain(id), Dial::SendPan(id)],
+                            cx,
+                        ))
+                        .child(detail(
+                            &t!("Tap"),
+                            match params.tap {
+                                moiren_core::graph::SendTap::PreFader => t!("Pre-fader"),
+                                moiren_core::graph::SendTap::PostFader => t!("Post-fader"),
                             },
-                        )
-                        .on_click(edit(
-                            cx.entity(),
-                            GraphEdit::SetSend {
-                                edge: id,
-                                params: SendParams {
-                                    mute: !params.mute,
-                                    ..params
+                        ))
+                        .child(
+                            button(
+                                "mute-route",
+                                if params.mute {
+                                    t!("Unmute route")
+                                } else {
+                                    t!("Mute route")
                                 },
-                            },
-                        )),
-                    ),
-            );
-        } else {
+                            )
+                            .icon(if params.mute {
+                                ActionIcon::Volume
+                            } else {
+                                ActionIcon::VolumeOff
+                            })
+                            .on_click(edit(
+                                cx.entity(),
+                                GraphEdit::SetSend {
+                                    edge: id,
+                                    params: SendParams {
+                                        mute: !params.mute,
+                                        ..params
+                                    },
+                                },
+                            )),
+                        )
+                },
+            ));
+        }
+        view = view.child(groups.child(hairline()));
+        if edge.is_none() {
             view = view.child(
                 button("connect-route", t!("Connect"))
+                    .icon(ActionIcon::Link)
                     .variant(ButtonVariant::Primary)
                     .on_click(edit(
                         cx.entity(),
@@ -383,18 +403,21 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         let this = cx.entity();
         view = view.when(shell.presentation.page() != Page::Graph, |view| {
             view.child(
-                button("show-in-graph", t!("Show in Graph")).on_click(move |_, _, cx| {
-                    this.update(cx, |s, cx| {
-                        s.selection.node = None;
-                        s.set_page(Page::Graph, cx);
-                        s.open_inspector();
-                    })
-                }),
+                button("show-in-graph", t!("Show in Graph"))
+                    .icon(ActionIcon::ZoomScan)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |s, cx| {
+                            s.selection.node = None;
+                            s.set_page(Page::Graph, cx);
+                            s.open_inspector();
+                        })
+                    }),
             )
         });
         if let Some(edge) = edge {
             view = view.child(
                 button("disconnect-route", t!("Disconnect"))
+                    .icon(ActionIcon::Unlink)
                     .variant(ButtonVariant::Danger)
                     .on_click(edit(cx.entity(), GraphEdit::Disconnect(edge.id()))),
             );

@@ -1251,6 +1251,24 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     });
                     settle(window, &shell, Some(viewport), &capture_failure, cx).await;
                     capture(cx, directory.join(format!("{name}.png")));
+                    if name == "node-inspector" {
+                        let compact = size(px(1024.), px(720.));
+                        let _ = window.update(cx, |_, window, _| window.resize(compact));
+                        // Entering compact mode closes the sidebars. Reopen after that transition.
+                        settle(window, &shell, Some(compact), &capture_failure, cx).await;
+                        shell.update(cx, |shell, cx| {
+                            shell.open_inspector();
+                            shell.inspector.toggle_section(sidebar::InspectorSection::RuntimeObservation);
+                            cx.notify();
+                        });
+                        settle(window, &shell, Some(compact), &capture_failure, cx).await;
+                        capture(cx, directory.join("inspector-accordion.png"));
+                        let _ = window.update(cx, |_, window, _| window.resize(viewport));
+                        shell.update(cx, |shell, cx| {
+                            shell.inspector.toggle_section(sidebar::InspectorSection::RuntimeObservation);
+                            cx.notify();
+                        });
+                    }
                 }
                 shell.update(cx, |shell, cx| {
                     shell.state.update(cx, |state, _| {

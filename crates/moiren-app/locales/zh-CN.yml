@@ -356,6 +356,12 @@ _version: 2
 "Rename":
   en: Rename
   zh-CN: 重命名
+"Confirm rename":
+  en: Confirm rename
+  zh-CN: 确认重命名
+"Cancel rename":
+  en: Cancel rename
+  zh-CN: 取消重命名
 "Removed from the graph. The service retains lifecycle tracking until safe retirement is confirmed.":
   en: Removed from the graph. The service retains lifecycle tracking until safe retirement is confirmed.
   zh-CN: 已从图中移除。服务会保留生命周期跟踪，直到确认安全退役。
@@ -473,9 +479,6 @@ _version: 2
 "Delete node":
   en: Delete node
   zh-CN: 删除节点
-"rename":
-  en: rename
-  zh-CN: 重命名
 "Unavailable for this node":
   en: Unavailable for this node
   zh-CN: 此节点不可用
@@ -1935,6 +1938,12 @@ _version: 2
 "Device open failed: %{detail}":
   en: "Device open failed: %{detail}"
   zh-CN: "设备打开失败：%{detail}"
+"Node parameters":
+  en: "Node parameters"
+  zh-CN: "节点参数"
+"Route endpoints":
+  en: "Route endpoints"
+  zh-CN: "路由端点"
 "Requested settings":
   en: "Requested settings"
   zh-CN: "请求的设置"

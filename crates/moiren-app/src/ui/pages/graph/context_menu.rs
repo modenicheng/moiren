@@ -101,6 +101,7 @@ fn action_rows(this: Entity<StudioShell>, node: moiren_core::graph::NodeId) -> V
     use controls::*;
     vec![
         button("context-menu-delete", t!("Delete node"))
+            .icon(ActionIcon::Trash)
             .full_width()
             .justify_start()
             .variant(ButtonVariant::Ghost)
@@ -117,6 +118,7 @@ fn action_rows(this: Entity<StudioShell>, node: moiren_core::graph::NodeId) -> V
                 }
             }),
         button("context-menu-inspector", t!("Inspector"))
+            .icon(ActionIcon::ZoomScan)
             .full_width()
             .justify_start()
             .variant(ButtonVariant::Ghost)
@@ -131,7 +133,8 @@ fn action_rows(this: Entity<StudioShell>, node: moiren_core::graph::NodeId) -> V
                     });
                 }
             }),
-        button("context-menu-rename", t!("rename"))
+        button("context-menu-rename", t!("Rename"))
+            .icon(ActionIcon::Pencil)
             .full_width()
             .justify_start()
             .variant(ButtonVariant::Ghost)

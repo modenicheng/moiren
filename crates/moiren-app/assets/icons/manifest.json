@@ -205,6 +205,94 @@
       "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/player-pause.svg",
       "license": "MIT",
       "sha256": "d9be9ab25e52cdcae17def18d41edc0855fa44caa8492cde2b5b8cd085e8c5a6"
+    },
+    {
+      "file": "settings.svg",
+      "icon": "tabler:settings",
+      "url": "https://api.iconify.design/tabler/settings.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "66eda6a0842acd9ff92fa3b18ce0ddecd72e724729c7b56ead26f687b10c85be"
+    },
+    {
+      "file": "pencil.svg",
+      "icon": "tabler:pencil",
+      "url": "https://api.iconify.design/tabler/pencil.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "f592f7fa2e5a3409ecdf1fe2056c8877389e1df35c54f9a5742ab159d9e8bfba"
+    },
+    {
+      "file": "trash.svg",
+      "icon": "tabler:trash",
+      "url": "https://api.iconify.design/tabler/trash.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "d220bd0faa5e2f35eba2db603dcc659f30188659348ede2cdd83c0ba6bdc69ce"
+    },
+    {
+      "file": "link.svg",
+      "icon": "tabler:link",
+      "url": "https://api.iconify.design/tabler/link.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "4f9160976b6964f06b304b8a9248ad4696ee57c8560743a7cb8e249bbeec9c78"
+    },
+    {
+      "file": "unlink.svg",
+      "icon": "tabler:unlink",
+      "url": "https://api.iconify.design/tabler/unlink.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "8356ad23b5ceb06949b4c177107cd100b2bd4585f169ad78e39ea887f0b83cf5"
+    },
+    {
+      "file": "volume-off.svg",
+      "icon": "tabler:volume-off",
+      "url": "https://api.iconify.design/tabler/volume-off.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "703af3cb627d9d6095550a835a45da113f1f0286ea1612474ad987be52e6616e"
+    },
+    {
+      "file": "x.svg",
+      "icon": "tabler:x",
+      "url": "https://api.iconify.design/tabler/x.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "a03ea92e247e0878cebea34e37bf461d1439d437e17a66933ba93b1b624b28e9"
+    },
+    {
+      "file": "arrow-back-up.svg",
+      "icon": "tabler:arrow-back-up",
+      "url": "https://api.iconify.design/tabler/arrow-back-up.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "96f3380859f208e3b60e7783a511491c45afed83a1cd3bd4a5cf4e5811545813"
+    },
+    {
+      "file": "adjustments.svg",
+      "icon": "tabler:adjustments",
+      "url": "https://api.iconify.design/tabler/adjustments.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "121a672916660f11e259f6ae17b55847e2a6d1de45d9feb875cf2f0fb069f20f"
+    },
+    {
+      "file": "plug.svg",
+      "icon": "tabler:plug",
+      "url": "https://api.iconify.design/tabler/plug.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "5323ac1ffb72d6d78b1922f1fcdf01b71e2f832cb6f46036975ff75ea309df5e"
+    },
+    {
+      "file": "users.svg",
+      "icon": "tabler:users",
+      "url": "https://api.iconify.design/tabler/users.svg?width=24&height=24",
+      "collection_version": "3.55.0",
+      "license": "MIT",
+      "sha256": "b658086b2e7059b0e6fa229ad9ca9348b6e526ea458687dbb6e93735e86c0dd7"
     }
   ]
 }

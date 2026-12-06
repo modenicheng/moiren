@@ -49,6 +49,7 @@ pub(crate) struct InspectorKey {
     editing_node_pan: Option<moiren_core::graph::NodeId>,
     editing_send: Option<moiren_core::graph::EdgeId>,
     compact: bool,
+    collapsed_sections: u16,
     preferences: crate::project::AppPreferences,
     /// The panel scrolls inside the cached splice, whose paint bakes
     /// coordinates: the offsets must ride the key or a scroll freezes.
@@ -85,6 +86,7 @@ impl CachedPanel for InspectorPanel {
             editing_node_pan: shell.mixer.presentation.editing_node_pan,
             editing_send: shell.mixer.presentation.editing_send,
             compact: shell.chrome.compact,
+            collapsed_sections: shell.inspector.collapsed_sections,
             preferences: shell.preferences.values.clone(),
             inspector_scroll: shell.inspector.scroll.offset().y,
             override_scroll: shell.devices.device_override_scroll.offset().y,
@@ -385,12 +387,53 @@ pub(super) fn inspector_host(
 /// Left-hand node-library host for the graph page. The icon rail is the
 /// collapsed form: it grows in from zero only while the detail sleeve is
 /// closed, so the two springs swap one for the other in the same motion.
-/// The inspector column's shell-owned state (design 20 §4): the rename
-/// editor's input entity and target, the rotary parameter controls,
-/// the meter-track frame and its hot layer, the panel's scroll, and the
-/// cached InspectorPanel host.
+#[derive(Clone, Copy)]
+pub(crate) enum InspectorSection {
+    ChannelStrip,
+    NodeParameters,
+    RuntimeObservation,
+    Ports,
+    RouteEndpoints,
+    Send,
+    RequestedSettings,
+    DeviceUsers,
+}
+
+impl InspectorSection {
+    pub(super) const COUNT: usize = Self::DeviceUsers as usize + 1;
+
+    pub(super) fn trigger_id(self) -> &'static str {
+        match self {
+            Self::ChannelStrip => "inspector-channel-strip-toggle",
+            Self::NodeParameters => "inspector-node-parameters-toggle",
+            Self::RuntimeObservation => "inspector-observation-toggle",
+            Self::Ports => "inspector-ports-toggle",
+            Self::RouteEndpoints => "inspector-route-endpoints-toggle",
+            Self::Send => "inspector-send-toggle",
+            Self::RequestedSettings => "inspector-requested-settings-toggle",
+            Self::DeviceUsers => "inspector-device-users-toggle",
+        }
+    }
+
+    pub(super) fn icon(self) -> ActionIcon {
+        match self {
+            Self::ChannelStrip => ActionIcon::Sliders,
+            Self::NodeParameters => ActionIcon::Adjustments,
+            Self::RuntimeObservation => ActionIcon::Activity,
+            Self::Ports => ActionIcon::Plug,
+            Self::RouteEndpoints => ActionIcon::Matrix,
+            Self::Send => ActionIcon::ArrowRight,
+            Self::RequestedSettings => ActionIcon::Settings,
+            Self::DeviceUsers => ActionIcon::Users,
+        }
+    }
+}
+
+/// The inspector column's shell-owned editors, meter layer, scroll and
+/// disclosure state. Each section has its own bit, with all initially open.
 pub(crate) struct InspectorState {
     pub(crate) node_name: Entity<component::input::InputState>,
+    pub(crate) rename_focus: FocusHandle,
     /// Node whose label is being edited inline in the inspector.
     pub(crate) node_name_editing: Option<moiren_core::graph::NodeId>,
     pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
@@ -398,6 +441,8 @@ pub(crate) struct InspectorState {
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) panel: Entity<InspectorPanelHost>,
+    pub(super) collapsed_sections: u16,
+    pub(super) section_focus: [FocusHandle; InspectorSection::COUNT],
     /// The selected node's runtime-observation readout as last sampled by
     /// the metering pump (issue #118): rides `InspectorKey` so the cached
     /// panel refreshes when the metering path notifies — immediately on a
@@ -408,6 +453,20 @@ pub(crate) struct InspectorState {
     /// the cadence. `None` alongside a `None` observation so the next
     /// demand samples immediately.
     pub(crate) observation_sampled: Option<(moiren_core::graph::NodeId, std::time::Instant)>,
+}
+
+impl InspectorState {
+    pub(crate) fn section_open(&self, section: InspectorSection) -> bool {
+        self.collapsed_sections & (1 << section as u8) == 0
+    }
+
+    pub(super) fn toggle_section(&mut self, section: InspectorSection) {
+        self.collapsed_sections ^= 1 << section as u8;
+    }
+
+    pub(super) fn section_focus(&self, section: InspectorSection) -> &FocusHandle {
+        &self.section_focus[section as usize]
+    }
 }
 
 /// The node library's shell-owned state (design 20 §4): both hosts' scroll

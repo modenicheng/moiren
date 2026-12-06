@@ -29,8 +29,13 @@ impl StudioShell {
         // page switch must not keep the node's level topic demanded.
         // `visible` alone proves a Graph/Mixer frame gate or a graph
         // gesture, not that the current page's inspector paints the node.
+        let strip_open = self.inspector.section_open(InspectorSection::ChannelStrip);
+        let observation_open = self
+            .inspector
+            .section_open(InspectorSection::RuntimeObservation);
         let inspector_selected = if visible
             && self.chrome.inspector_open
+            && (strip_open || observation_open)
             && matches!(self.presentation.page(), Page::Graph | Page::Mixer)
             && let Some(selected) = self.selection.node
             && self
@@ -53,8 +58,9 @@ impl StudioShell {
         // The observation readout re-keys on status transitions immediately:
         // capture the pre-poll status so a transition inside the update
         // below can be told apart from an unchanged one (issue #118).
+        let observed_node = inspector_selected.filter(|_| observation_open);
         let observation_status_before =
-            inspector_selected.map(|node| self.state.read(cx).node_meters.status(node));
+            observed_node.map(|node| self.state.read(cx).node_meters.status(node));
         let changed = self.state.update(cx, |state, _| {
             state.node_meters.set_preferences(preferences);
             // Borrow the registered set straight through: the pump runs at
@@ -92,7 +98,7 @@ impl StudioShell {
                 meters || spectra || reduction
             }
         });
-        self.sample_inspector_observation(inspector_selected, observation_status_before, cx);
+        self.sample_inspector_observation(observed_node, observation_status_before, cx);
         changed
     }
 
