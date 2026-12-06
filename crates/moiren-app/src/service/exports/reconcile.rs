@@ -12,7 +12,6 @@ pub enum ExportResourceState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportIssue {
     MissingUsbip,
-    WindowsDefault,
     UsbipDeviceLost,
     UsbipAttachFailed,
 }

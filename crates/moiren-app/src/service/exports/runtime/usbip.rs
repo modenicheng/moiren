@@ -144,7 +144,6 @@ fn observe(view: PlaybackObservation) -> NativeObservation {
         PlaybackState::Failed(problem) => {
             result.issue = Some(match problem {
                 PlaybackProblem::MissingUsbip => ExportIssue::MissingUsbip,
-                PlaybackProblem::WindowsDefault => ExportIssue::WindowsDefault,
                 PlaybackProblem::DeviceLost => ExportIssue::UsbipDeviceLost,
                 PlaybackProblem::AttachFailed => ExportIssue::UsbipAttachFailed,
             });
@@ -173,7 +172,7 @@ mod tests {
                 channels: 2,
             },
             generation: 1,
-            state: PlaybackState::Failed(PlaybackProblem::WindowsDefault),
+            state: PlaybackState::Failed(PlaybackProblem::AttachFailed),
         });
         let playback = failed.intent.clone();
         let microphone = ExportIntent {
@@ -210,7 +209,7 @@ mod tests {
         );
         assert_eq!(
             service.statuses_for(&exports, None)[0].issue,
-            Some(ExportIssue::WindowsDefault)
+            Some(ExportIssue::UsbipAttachFailed)
         );
         assert!(service.reconcile_for(&exports, 1, None).actions.is_empty());
         assert_eq!(

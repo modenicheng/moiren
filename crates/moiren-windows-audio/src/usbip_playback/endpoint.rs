@@ -19,9 +19,8 @@ use windows::{
         },
         Foundation::ERROR_NOT_FOUND,
         Media::Audio::{
-            DEVICE_STATE_ACTIVE, ERole, IDeviceTopology, IMMDevice, IMMDeviceCollection,
-            IMMDeviceEnumerator, MMDeviceEnumerator, eCommunications, eConsole, eMultimedia,
-            eRender,
+            DEVICE_STATE_ACTIVE, IDeviceTopology, IMMDevice, IMMDeviceCollection,
+            IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
         },
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ},
@@ -38,8 +37,11 @@ use crate::{
 
 use super::{
     PlaybackError, Streams,
-    identity::{matching_default_role, usb_attachment_matches, usb_instance_suffix},
+    identity::{usb_attachment_matches, usb_instance_suffix},
 };
+
+#[cfg(test)]
+mod tests;
 
 const ENUM_TIMEOUT: Duration = Duration::from_secs(8);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -82,10 +84,7 @@ fn poll_for_endpoint(
             return Err(PlaybackError::Cancelled);
         }
         let observation = match find_render_endpoint(&enumerator, serial, port) {
-            Ok(Some((id, name))) => {
-                check_render_defaults(&enumerator, &id)?;
-                return Ok((id, name));
-            }
+            Ok(Some(endpoint)) => return Ok(endpoint),
             Err(PlaybackError::AmbiguousEndpoint) => {
                 return Err(PlaybackError::AmbiguousEndpoint);
             }
@@ -104,7 +103,10 @@ pub(super) fn is_active(id: &str) -> Result<bool, PlaybackError> {
     let _apartment =
         Apartment::new().map_err(|error| enumeration_error("CoInitializeEx", error))?;
     let enumerator = enumerator()?;
-    check_render_defaults(&enumerator, id)?;
+    is_active_endpoint(&enumerator, id)
+}
+
+fn is_active_endpoint(enumerator: &IMMDeviceEnumerator, id: &str) -> Result<bool, PlaybackError> {
     // SAFETY: the enumerator stays in its COM apartment and the ID is terminated.
     let device = match unsafe { enumerator.GetDevice(&HSTRING::from(id)) } {
         Ok(device) => device,
@@ -115,30 +117,6 @@ pub(super) fn is_active(id: &str) -> Result<bool, PlaybackError> {
     let state = unsafe { device.GetState() }
         .map_err(|error| enumeration_error("querying USB/IP render endpoint state", error))?;
     Ok(state == DEVICE_STATE_ACTIVE)
-}
-
-fn check_render_defaults(enumerator: &IMMDeviceEnumerator, id: &str) -> Result<(), PlaybackError> {
-    const ROLES: [(&str, ERole); 3] = [
-        ("console", eConsole),
-        ("multimedia", eMultimedia),
-        ("communications", eCommunications),
-    ];
-    let defaults = ROLES.into_iter().map(|(name, role)| {
-        // SAFETY: enumerator is apartment-local, and role is a render role.
-        let result = match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, role) } {
-            Ok(device) => endpoint_id(&device).map(Some),
-            Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
-            Err(error) => Err(enumeration_error(
-                "GetDefaultAudioEndpoint(render)",
-                format_args!("{name}: {error}"),
-            )),
-        };
-        (name, result)
-    });
-    if let Some(role) = matching_default_role(id, defaults)? {
-        return Err(PlaybackError::DefaultRenderEndpoint { role });
-    }
-    Ok(())
 }
 
 fn find_render_endpoint(

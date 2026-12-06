@@ -115,18 +115,3 @@ pub(super) fn usb_attachment_matches(
         })
         && matches!(controllers, [only] if only.as_ref().eq_ignore_ascii_case(controller))
 }
-
-pub(super) fn matching_default_role<E>(
-    id: &str,
-    roles: impl IntoIterator<Item = (&'static str, Result<Option<String>, E>)>,
-) -> Result<Option<&'static str>, E> {
-    let mut query_error = None;
-    for (role, result) in roles {
-        match result {
-            Ok(Some(default)) if default == id => return Ok(Some(role)),
-            Ok(_) => {}
-            Err(error) => query_error = Some(error),
-        }
-    }
-    query_error.map_or(Ok(None), Err)
-}

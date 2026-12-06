@@ -149,9 +149,6 @@ pub(in crate::ui) fn export_issue(issue: ExportIssue) -> std::borrow::Cow<'stati
         ExportIssue::MissingUsbip => {
             t!("usbip-win2 was not found. Install it, then disable and enable this device.")
         }
-        ExportIssue::WindowsDefault => t!(
-            "Windows chose this device as a default output. Select another default output, then disable and enable this device."
-        ),
         ExportIssue::UsbipDeviceLost => {
             t!("The USB/IP playback device disconnected. Disable and enable it to reconnect.")
         }
