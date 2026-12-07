@@ -48,6 +48,10 @@ USB/IP virtual playback is not an Engine audio thread. The third-party
 `usbip-client` thread receives URBs and publishes PCM to a bounded carrier;
 it may allocate or lock for protocol processing. CLI and PnP work stay on
 control workers. The Engine only reads the existing RT-safe virtual boundary.
+The `usbip-iso` and `usbip-client` threads register with MMCSS `Audio` inside
+the patched `usbip-audio` (fork rev in the crate manifest), falling back to a
+raised thread priority when MMCSS is unavailable; the host cannot register
+another thread. See [design 26](../designs/26-usbip-transport-scheduling.md).
 
 Notes per thread:
 
