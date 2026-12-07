@@ -14,6 +14,7 @@ Formal native scope today: WASAPI Shared, stereo IO, 48 kHz output. Mono/stereo 
 - `src/asio.rs`, `src/asio_rt_tests.rs`: ASIO capability probing and callback ownership. The `asio_rt_tests.rs` and `engine_backend/recovery_host_tests.rs` files are compiled only by `tools/rt-check`, not by this crate's test target.
 - `src/clock.rs`, `src/clock_bridge.rs`, `src/bridge.rs`, `src/servo.rs`, `tests/clock_*.rs`: master-clock selection, bounded clock bridges, drift/servo behavior.
 - `src/vad/`, `src/virtual_owner/`, `src/process_loopback.rs`, `src/session.rs`: VAD integration, virtual-device ownership, app loopback, and the activation gate.
+- `src/usbip_playback.rs`, `src/usbip_playback/`: USB/IP UAC2 virtual devices, attach/detach, and the PCM bridge; the transport threads' MMCSS registration lives in the patched `usbip-audio` ([design 26](../../designs/26-usbip-transport-scheduling.md)).
 - `src/probe.rs`, `src/exclusive_probe.rs`, `src/physical.rs`, `src/swdevice.rs`: example-only COM/WASAPI/SWDevice probe tooling, gated by `probe-tools` and never part of default library builds.
 - `src/latency.rs`, `src/stats.rs`, `src/capture_packet.rs`, `src/codec.rs`, `src/resample.rs`: bounded latency telemetry, statistics, packet metadata, format conversion, and windowed-sinc SRC.
 
