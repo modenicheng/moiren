@@ -7,9 +7,11 @@ use moiren_engine::{
     sample::ProcessingSample,
 };
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
 };
+#[cfg(windows)]
+use std::sync::Mutex;
 
 /// USB/IP transport counters of the server that owns a boundary's carrier:
 /// where a snapshot comes from, and what the device timing panel shows.
