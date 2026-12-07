@@ -7,7 +7,7 @@
 use super::*;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasWorld, RecordAction};
 use crate::ui::pages::graph::graph_canvas_view::{
-    CameraFitFn, SelectFn, WindowAppCallback, WindowAppFn, ZoomFn,
+    CameraFitFn, SelectFn, WindowAppCallback, WindowAppFn, ZoomFn, ZoomInput,
 };
 use crate::ui::pages::graph::node_catalog::NodeTemplate;
 use std::rc::Rc;
@@ -15,10 +15,52 @@ use std::rc::Rc;
 pub(super) fn zoom(this: &Entity<StudioShell>) -> Rc<ZoomFn> {
     let this = this.clone();
     Rc::new(
-        move |(factor, anchor): (f32, Point<Pixels>), _window: &mut Window, cx: &mut App| {
+        move |(factor, anchor, input), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
+                use gpui_kit::TouchPhase;
+                let graph = &mut shell.graph_view;
+                match input {
+                    ZoomInput::Pinch(TouchPhase::Ended | TouchPhase::Cancelled) => {
+                        if graph.text_pinch_active && graph.clear_text_zoom_preview() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    ZoomInput::Pinch(TouchPhase::Started) => {
+                        graph.clear_text_zoom_preview();
+                        graph.text_pinch_active = true;
+                    }
+                    _ => {}
+                }
                 let anchor = (f32::from(anchor.x), f32::from(anchor.y));
-                shell.graph_view.camera.zoom_by(factor, anchor);
+                let previous_zoom = if graph.camera.adjusted {
+                    graph.camera.zoom
+                } else {
+                    graph
+                        .canvas_frame
+                        .read()
+                        .map_or(graph.camera.zoom, |frame| frame.camera.zoom)
+                };
+                graph.camera.zoom_by(factor, anchor);
+                graph
+                    .shapes
+                    .borrow_mut()
+                    .preview_zoom
+                    .get_or_insert(previous_zoom);
+                // Scroll events and orphaned pinch updates may have no end.
+                // A pinch with a start keeps its preview through pauses.
+                if !graph.text_pinch_active {
+                    graph.text_zoom_settle = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(150))
+                            .await;
+                        let _ = this.update(cx, |shell, cx| {
+                            if shell.graph_view.clear_text_zoom_preview() {
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
                 cx.notify();
             });
         },

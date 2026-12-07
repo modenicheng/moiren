@@ -83,13 +83,14 @@ pub(in crate::ui) fn paint_spectrum_body(
     }
     // Decade labels along the floor, the FFT detail in the top-right corner.
     let label_size = theme::card::HINT_SIZE * scale;
+    let glyph_scale = shapes.text_scale(frame.camera.zoom);
     for (hz, text) in [(100., "100"), (1_000., "1k"), (10_000., "10k")] {
         if hz < lo_hz || hz > hi_hz {
             continue;
         }
         paint_anchored_text(
             text,
-            label_size,
+            (label_size, glyph_scale),
             theme::TEXT_FAINT,
             (x_of(hz), top + height - label_size - 4. * scale),
             false,
@@ -102,7 +103,7 @@ pub(in crate::ui) fn paint_spectrum_body(
     }
     paint_anchored_text(
         detail,
-        label_size,
+        (label_size, glyph_scale),
         theme::TEXT_FAINT,
         (left + width - 4. * scale, top + 3. * scale),
         true,

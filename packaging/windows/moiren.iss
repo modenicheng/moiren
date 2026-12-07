@@ -29,6 +29,7 @@ WizardStyle=modern
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\crates\moiren-app\assets\fonts\OFL-Inter.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\..\crates\moiren-app\assets\icons\LICENSE.tabler.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\..\vendor\gpui-pre\LICENSE-APACHE"; DestDir: "{app}\licenses"; DestName: "LICENSE.gpui-pre.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Moiren"; Filename: "{app}\moiren-app.exe"; WorkingDir: "{app}"

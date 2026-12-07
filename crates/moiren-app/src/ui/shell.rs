@@ -488,6 +488,8 @@ impl StudioShell {
             graph_gestures: graph::GraphInteractionState::default(),
             graph_view: graph::page::GraphViewState {
                 camera: Camera::default(),
+                text_zoom_settle: None,
+                text_pinch_active: false,
                 node_positions: Default::default(),
                 source_classes: Default::default(),
                 focus: cx.focus_handle(),

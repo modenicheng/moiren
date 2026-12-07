@@ -1,24 +1,18 @@
-# The gpui-pre-windows fork
+# GPUI patches
 
-The workspace redirects `gpui-pre-windows` 0.3.9 to a fork through
-`[patch.crates-io]` in the root `Cargo.toml`:
+The root [`Cargo.toml`](../../Cargo.toml) patches two separate crates at
+version 0.3.9. `gpui-pre` is [vendored in Moiren](#canvas-glyphs) for the
+Graph canvas; `gpui-pre-windows` retains the public frame-pacing fork.
+A clean checkout uses both with ordinary `cargo build --locked --workspace`:
+no local Cargo override, patch script or separate core fork is needed.
 
-```toml
-[patch.crates-io]
-gpui-pre-windows = { git = "https://github.com/modenicheng/gpui-pre-windows" }
-```
+## Windows frame pacing
 
-The fork (public) starts from the pristine 0.3.9 sources as published on
-crates.io and carries one commit per patch, so every patch can be read —
-and upstreamed — on its own. The mechanism behind the first patch is
-already tracked upstream as zed#66221.
-
-- `main` of the fork is the patch line; `Cargo.lock` pins the exact rev,
-  and `--locked` builds do not float.
-- The crate keeps `version = "0.3.9"`; a `[patch.crates-io]` entry must
-  not change the version of the crate it replaces.
-
-## Patches
+The `gpui-pre-windows` fork starts from the pristine 0.3.9 sources as
+published on crates.io and carries one commit per patch, so each can be
+reviewed and upstreamed on its own. The mechanism behind the first patch is
+tracked upstream as zed#66221. The fork's `main` is the patch line;
+`Cargo.lock` pins the exact revision, so `--locked` builds do not float.
 
 1. `fix(vsync): skip invalidation of hidden and minimized windows` — the
    vsync thread called `RedrawWindow` on iconic windows every tick
@@ -43,21 +37,15 @@ already tracked upstream as zed#66221.
    by gpui-kit; the app sets it to `None` for the main window and the
    tray flyout (a mixer's meters must run while unfocused).
 
-## Rebase procedure (gpui upgrade)
+### Upgrading the Windows fork
 
-When the workspace moves to a newer gpui-pre / gpui-pre-windows:
+Branch from the new pristine import, rebase the frame-pacing commits
+(`platform.rs`, `vsync.rs`, and `display.rs`), then push the fork and
+run `cargo update -p gpui-pre-windows` here to pin the new revision.
+If upstream already contains those fixes, remove just the
+`gpui-pre-windows` patch entry and update that package's lockfile entry.
 
-1. In the fork, branch from the tag/commit of the pristine import.
-2. Rebase the patch commits onto the new pristine import commit; each
-   patch touches only `platform.rs`, `vsync.rs`, and `display.rs`, so
-   conflicts stay local to the frame-pacing code.
-3. Push, then `cargo update -p gpui-pre-windows` in this workspace to
-   pin the new rev.
-
-If the patches land upstream, delete the `[patch.crates-io]` section and
-the lockfile entry reverts to the registry source.
-
-## Validation notes
+### Frame-pacing validation
 
 - The fork's standalone test suite needs `--features test-support`
   (without it, `render_to_image` is not on the `PlatformWindow` trait —
@@ -66,3 +54,63 @@ the lockfile entry reverts to the registry source.
 - Frame pacing itself is only observable on hardware with real displays;
   see `docs/designs/16-render-architecture.md` (P1 acceptance) and the
   handoff `docs/render-handoff-2026-10-31.md` for the measurement plan.
+
+## Canvas glyphs
+
+[`vendor/gpui-pre`](../../vendor/gpui-pre) is the library portion of the
+published `gpui-pre` 0.3.9 archive (SHA-256
+`34f61c1cfd36fc9c436af09308c963822ae27a45a84feb21a77ba5c9e051f1c0`,
+Zed revision `93d745668805029476e6d7fbb19652116fed51de`). It retains the
+upstream Apache-2.0 license, README, and build resources. The manifest
+keeps the published dependency and feature declarations, disables
+publishing and omits standalone examples and integration tests. The
+archive's standalone lockfile, examples and metadata are not vendored.
+Moiren's workspace lockfile still pins the remaining dependencies,
+including the same `gpui-pre-windows` commit.
+
+The source changes are confined to `src/platform.rs` (a separate atlas key),
+`src/text_system.rs` (rasterization without entering the shared bounds
+cache), and `src/window.rs` (drawing, physical-pixel alignment at the final
+size, and frame-safe reclamation). On an upgrade, replace the import from
+the verified new release and port these changes from the old archive diff;
+do not reformat the upstream files. If the replacement provides equivalent
+canvas rasterization and eviction, remove the vendored crate and only its
+root patch entry, then update the lockfile and run the graph zoom tests.
+
+A started pinch reuses fixed-size glyph tiles even through pauses, while
+canvas geometry keeps moving around its anchor. End or cancel settles the
+text at the final size, even outside the canvas; wheel zoom without an end
+event settles after 150 ms without input. The window-local cache begins
+trimming after a completed frame once it exceeds 512 entries or 524,288
+glyph pixels, and keeps the tiles referenced by that frame, including
+cached-view replay. These thresholds are not limits on process commit or
+GPU allocations.
+
+### Evidence and remaining checks
+
+- The prototype's hidden DirectX/DirectWrite fixture with mixed Chinese and
+  Latin text added no shared raster keys across 64 moving frames and 120
+  settled paints at 60 sizes. It peaked at 44 local entries with a 64-entry
+  test threshold and returned to identical pixels after eviction and a
+  return to the initial size.
+- A device-free hidden native window with a 1440×900 logical viewport and
+  12 fixture nodes replayed eight 64-frame pinches per process, comparing
+  quarter-pixel keys with the standard painter against the budgeted path.
+  Two fresh processes per mode ran ordinary → budgeted → budgeted → ordinary.
+  At the last stop, private commit rose 39.06–47.47 MiB with ordinary
+  painting and 26.93–27.32 MiB with the budgeted path; shared raster keys
+  increased by 9,581 versus 30. Input dispatch plus scene construction p95
+  was 3.930–3.968 ms versus 2.750–3.136 ms, excluding presentation and readback.
+- A later manual pinch on the user's graph did not show the previous large
+  sustained jump during that pass. This was one observation, not matched
+  fullscreen testing or a long-running leak check. The budgeted fixture's
+  private commit still grew; its remaining growth was not attributed to text.
+
+The headless graph tests exercise pause/end and wheel settle, anchored
+geometry, repeated final sizes and replay. Fullscreen touchpad smoothness,
+small-label clarity during motion, multiple display scales and long
+idle/zoom soak remain user acceptance. For a matched comparison, use the
+same saved graph, display scale, window size and routing, one fresh process
+per build, and three 15-second pinch passes separated by 15-second rests.
+Compare settled private commit after identical zoom ranges, not just
+instantaneous peaks; note any visible jumping, blur or lag separately.
