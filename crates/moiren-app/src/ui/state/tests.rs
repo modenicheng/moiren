@@ -168,19 +168,69 @@ fn professional_timing_uses_actual_format_and_hides_stale_generation() {
             .iter()
             .any(|(label, value)| label == "Bridge counters" && value == "—")
     );
-    observed_stream(&mut state.snapshot).queued_boundary = Some(QueuedBoundaryTiming::Virtual(
-        moiren_windows_audio::virtual_owner::BoundaryProbeSample {
-            level_frames: 0,
-            xruns: 2,
-            ..Default::default()
-        },
-    ));
+    let mut probe = moiren_windows_audio::virtual_owner::BoundaryProbeSample {
+        level_frames: 0,
+        xruns: 2,
+        transport: None,
+        ..Default::default()
+    };
+    observed_stream(&mut state.snapshot).queued_boundary =
+        Some(QueuedBoundaryTiming::Virtual(probe));
     let views = crate::ui::presentation::native_timing_views(&state.snapshot);
     assert!(views.streams[0].rows.iter().any(|(label, value)| {
         label == "Bridge counters"
             && value.contains("PCM carrier 0 frames")
             && value.contains("XRUN 2")
     }));
+    // Without an attached transport handle the row carries no USB/IP counters.
+    assert!(
+        !views.streams[0]
+            .rows
+            .iter()
+            .any(|(label, _)| label == "USB/IP transport")
+    );
+    // A live USB/IP server adds one row right after the graph-side counters:
+    // playback counters for this output stream, write timings shared with it.
+    let mut transport = moiren_windows_audio::virtual_owner::TransportStats::default();
+    transport.playback.transfers = 400;
+    transport.playback.late = 7;
+    transport.playback.late_1ms = 3;
+    transport.playback.max_late_ns = 2_400_000;
+    transport.write_1ms = 5;
+    transport.max_write_ns = 900_000;
+    probe.transport = Some(transport);
+    observed_stream(&mut state.snapshot).queued_boundary =
+        Some(QueuedBoundaryTiming::Virtual(probe));
+    let views = crate::ui::presentation::native_timing_views(&state.snapshot);
+    let labels: Vec<&str> = views.streams[0]
+        .rows
+        .iter()
+        .map(|(label, _)| label.as_str())
+        .collect();
+    let counters = labels.iter().position(|label| *label == "Bridge counters");
+    let transport_at = labels.iter().position(|label| *label == "USB/IP transport");
+    assert_eq!(transport_at, counters.map(|at| at + 1));
+    let value = &views.streams[0].rows[transport_at.unwrap()].1;
+    assert!(value.contains("Late 7/400"), "{value}");
+    assert!(value.contains("over 1 ms 3"), "{value}");
+    assert!(value.contains("max 2.4 ms"), "{value}");
+    assert!(value.contains("writes over 1 ms 5"), "{value}");
+    assert!(value.contains("max 0.9 ms"), "{value}");
+    // The row follows the stream direction: an input row shows capture.
+    transport.capture.transfers = 800;
+    transport.capture.late = 9;
+    probe.transport = Some(transport);
+    let stream = observed_stream(&mut state.snapshot);
+    stream.input = true;
+    stream.queued_boundary = Some(QueuedBoundaryTiming::Virtual(probe));
+    let views = crate::ui::presentation::native_timing_views(&state.snapshot);
+    let value = &views.streams[0]
+        .rows
+        .iter()
+        .find(|(label, _)| label == "USB/IP transport")
+        .unwrap()
+        .1;
+    assert!(value.contains("Late 9/800"), "{value}");
     Arc::make_mut(&mut state.snapshot).generation = SessionGeneration(8);
     let stale = crate::ui::presentation::native_timing_views(&state.snapshot);
     assert!(stale.streams.is_empty() && stale.processing.is_none());

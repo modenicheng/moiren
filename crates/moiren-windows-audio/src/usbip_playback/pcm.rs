@@ -17,6 +17,9 @@ pub(super) struct Streams {
     channels: usize,
     retired: Arc<AtomicBool>,
     admission: Arc<AtomicU64>,
+    /// The USB/IP server's transport counters, attached to each lease's probe:
+    /// control side only, one server per device attachment.
+    transport: Mutex<Option<usbip_audio::StatsHandle>>,
     state: Mutex<State>,
 }
 
@@ -59,8 +62,38 @@ impl Streams {
             channels: usize::from(channels),
             retired: Arc::default(),
             admission,
+            transport: Mutex::default(),
             state: Mutex::default(),
         }
+    }
+
+    /// Attaches the counters of the USB/IP server serving this device to its
+    /// probes, so the device timing panel can show transport lateness next to
+    /// the graph's own XRUNs. Control side; called once per device attachment.
+    pub(crate) fn attach_transport(&self, handle: usbip_audio::StatsHandle) {
+        let state = self.state();
+        if let Some(producer) = &state.producer {
+            producer.lease.probe.attach_transport(handle.clone());
+        }
+        if let Some(consumer) = &state.consumer {
+            consumer.lease.probe.attach_transport(handle.clone());
+        }
+        *self.transport.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+    }
+
+    /// A lease starts its own boundary counters, and carries the transport
+    /// handle attached so far.
+    fn new_lease(&self) -> Lease {
+        let lease = Lease::default();
+        if let Some(handle) = self
+            .transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            lease.probe.attach_transport(handle.clone());
+        }
+        lease
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -113,7 +146,7 @@ impl Streams {
         }
         let (writer, carrier) = audio_bridge(2, frames, budget)
             .map_err(|error| BackendError::Unsupported(error.to_string()))?;
-        let lease = Arc::new(Lease::default());
+        let lease = Arc::new(self.new_lease());
         state.producer = Some(Producer {
             lease: lease.clone(),
             writer,
@@ -155,7 +188,7 @@ impl Streams {
         }
         let (carrier, reader) = audio_bridge(2, frames, budget)
             .map_err(|error| BackendError::Unsupported(error.to_string()))?;
-        let lease = Arc::new(Lease::default());
+        let lease = Arc::new(self.new_lease());
         // Do not queue audio before the first Windows capture callback, even
         // if this replacement lease was prepared with an open ticket.
         lease.reset.fetch_add(1, Ordering::Relaxed);

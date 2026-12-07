@@ -539,6 +539,10 @@ impl Attached {
         .map_err(PlaybackError::Descriptor)?;
         let server =
             Server::start(0, Arc::new(MonotonicClock::new())).map_err(PlaybackError::Server)?;
+        // Control side: the device timing panel samples these counters through
+        // the boundary probe, so transport lateness is readable next to the
+        // graph's own XRUNs.
+        streams.attach_transport(server.stats_handle());
         server.add(BUS_ID, Arc::new(device));
         let mut import = Import {
             key: ImportKey {

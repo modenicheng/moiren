@@ -1,6 +1,7 @@
 # 26 USB/IP 传输线程调度与 XRUN
 
-状态：已实施（2026-12-07，基线 main @ `7ddc04f7`；真机高负载验收待用户执行）
+状态：已实施（2026-12-08，基线 main @ `39dd6407`；S3.1–S3.3 在 fork 的 `5528736`；
+真机高负载验收待用户执行）
 
 范围：只覆盖 **USB/IP 虚拟设备**这条路径（`crates/moiren-windows-audio/src/usbip_playback/`
 与 `usbip-audio` 依赖）的线程调度与 XRUN 问题。UAC2 描述符、`usbip-win2` 内核驱动、
@@ -64,8 +65,9 @@ ASIO/ACX VAD 不在本文范围。
 | H4 | 丢失发生在 Moiren 之下（`usbaudio2`、Windows 音频引擎、USB 栈） | `Bridge counters` 的 XRUN 不增长但仍有爆音 |
 
 现有可观察量：设备时序面板的 `Bridge counters`（carrier 电平 + graph boundary XRUN，
-[presentation.rs:409-426](../../crates/moiren-app/src/ui/presentation.rs#L409-L426)）和性能面板的
-`over-budget` 计数。两者可把"USB 侧迟到"和"引擎算不过来"分开。
+[presentation.rs:409-426](../../crates/moiren-app/src/ui/presentation.rs#L409-L426)）、面板新增的
+`USB/IP transport` 行（USB/IP 侧迟到与回复写耗时，见下）和性能面板的 `over-budget` 计数。
+三者可把"USB 侧迟到"和"引擎算不过来"分开。
 
 ## 改动
 
@@ -74,19 +76,41 @@ ASIO/ACX VAD 不在本文范围。
 MMCSS 的注册 API 只对**调用线程**生效，而这两个线程由 `usbip-audio` 自己创建，宿主
 无法从外部注册；因此修复放在依赖里，而不是 Moiren 里。
 
-- fork：`modenicheng/usbip-audio`，分支 `feat/audio-thread-scheduling`，提交
-  `3a24add`；上游仍是 `network-audio/usbip-audio@58032ab`。
+- fork：`modenicheng/usbip-audio`，分支 `feat/iso-completion-stats`，当前 pin 的提交
+  `5528736`；上游仍是 `network-audio/usbip-audio@58032ab`。
 - `usbip-iso` 与 `usbip-client` 在进入线程体时注册 MMCSS `Audio`；MMCSS 不可用时
   回退为 `THREAD_PRIORITY_HIGHEST`，退出时 `AvRevertMmThreadCharacteristics`。
 - `timeBeginPeriod(1)` 改成 `TimerResolution` guard，`Server` 持有一个；`Drop` 不再
   直接调用 `timeEndPeriod`。
 - 不在 `usbip-interrupt` 上注册：它只报告 connector 状态，不承载 PCM。
+- **S3.1 迟到计数**（`8996206`）：完成线程用 relaxed 原子按流记录等时完成迟到量
+  （`late`、`late_250us`、`late_1ms`、`late_5ms`、`max_late_ns`、`max_queued`）与回复写
+  耗时（`writes`、`write_1ms`、`max_write_ns`）；无分配、无等待，不改变行为。
+- **S3.2 零分配流式**（`8b79f88`）：连接复用 scratch 缓冲与已完成传输的缓冲池，设备填充
+  server 提供的 `IsoBuffers`；计数分配器测试在 TCP loopback 稳态测得零分配。
+- **S3.3 写线程解耦**（`35dd12a` + `4a9f9ac`）：iso、控制与 unlink 回复先进有界 outbox，
+  由 `usbip-writer` 线程按序写出；上限 256 条或 256 KiB，写满即关闭连接（Windows 看到设备
+  重插），完成线程不再被客户端阻塞写拖住。写线程归还缓冲，完成线程仍不分配。
+- 取样接口（`7a607df`）：`Server::stats()` 与 `Server::stats_handle()` 让控制线程在设备
+  运行时反复取 `StatsSnapshot`，另有 `max_outbox_bytes` 反映客户端反压。
 
 ### Moiren 侧
 
-只把依赖从 `network-audio@58032ab` 换到 fork 的 `3a24add`，并更新 `Cargo.lock`；
-没有新增 Moiren 代码。**不在 Moiren 侧做线程枚举/提优先级**：线程调度由 fork 内部
-唯一管理，避免两套机制。
+依赖从 `network-audio@58032ab` 换到 fork 的 `5528736`（含上面的 MMCSS 修复与 S3），并更新
+`Cargo.lock` 与 `tools/rt-check/Cargo.lock`；**不在 Moiren 侧做线程枚举/提优先级**：
+线程调度由 fork 内部唯一管理，避免两套机制。
+
+USB/IP 计数器通过 carrier probe 上屏，不新增音频线程读取：
+
+- `Attached::start` 在 `Server::start` 之后把 `server.stats_handle()` 交给该设备的
+  `Streams`（[usbip_playback.rs](../../crates/moiren-windows-audio/src/usbip_playback.rs)），
+  由它挂到当前与后续 lease 的 `BoundaryProbe` 上；probe 仍按 lease 新建，graph boundary
+  XRUN 的语义不变，传输计数则始终来自同一个 server。
+- `BoundaryProbe::snapshot()` 在控制侧取 `StatsSnapshot`，填进 `BoundaryProbeSample.transport`；
+  observe/record 路径（音频线程）没有新增锁。
+- 设备时序面板在 `Bridge counters` 之后多一行 `USB/IP transport`：所选方向（输入流看
+  `capture`，否则看 `playback`）的 `late/transfers`、超过 1 ms 的次数、最长迟到（ms，一位小数），
+  以及所有回复写里超过 1 ms 的次数与最长写耗时（ms）。
 
 ## 验收
 
@@ -113,7 +137,17 @@ MMCSS 的注册 API 只对**调用线程**生效，而这两个线程由 `usbip-
 | S4 | USB/IP server 独立进程，优先级类独立 | S3 |
 | S5 | 自研 UAC2 server，替换线程/缓冲模型 | 产品决策 |
 
+S3 的现状：S3.1（迟到/写耗时计数）、S3.2（零分配流式）与 S3.3（写线程解耦）都已在 fork
+实现并随 `5528736` 进入本仓库；完成线程不再写 socket（事实 5 已消解）。S3.1 的计数器现在
+显示在设备时序面板，H2/H3 的判据因此有了直接读数。
+
 ## 验证记录
 
 - 2026-12-07：fork 的库/协议测试与严格 clippy 通过；Moiren 侧依赖升级后按上面命令
   复验。真机高负载对照尚未执行，等用户在本机 main 验收。
+- 2026-12-08（S3 记录）：`usbip-audio` 升到 `5528736`（S3.1–S3.3），两个 `Cargo.lock`
+  同步刷新；`BoundaryProbe` 汇报 USB/IP 计数器并在设备时序面板显示。`cargo fmt --all -- --check`、
+  `cargo check --locked -p moiren-windows-audio --all-targets`、
+  `cargo test --locked -p moiren-windows-audio`、`cargo test --locked -p moiren-app`、
+  `cargo clippy --locked -p moiren-windows-audio -p moiren-app --all-targets -- -D warnings`
+  全部通过；真机高负载对照仍未执行。
