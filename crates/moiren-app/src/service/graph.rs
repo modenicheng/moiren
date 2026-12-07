@@ -634,10 +634,11 @@ impl ServiceGraph {
         let (Some(source), Some(output)) = (source, output) else {
             return Ok(None);
         };
-        if prep.exports.iter().any(|export| {
-            export.enabled
-                && matches!(export.binding, Some(node) if node == source || node == output)
-        }) {
+        if prep
+            .exports
+            .iter()
+            .any(|export| matches!(export.binding, Some(node) if node == source || node == output))
+        {
             return Ok(None);
         }
         Ok(Some(self.session_spec(current)?))

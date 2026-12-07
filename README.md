@@ -8,7 +8,7 @@ Moiren 是 Rust 2024 音频工作区。桌面界面使用 gpui-kit，Graph、Mix
 
 Windows 11 x64 用户可从 GitHub Releases 下载 `Moiren-<版本>-windows-x64-setup.exe`。安装到当前用户后，从开始菜单打开 Moiren。安装和卸载保留用户项目与偏好设置。PR 和 `main` 的构建可从对应 Actions 运行下载 `Moiren-Windows-x64`。
 
-应用安装包目前未签名。虚拟播放所需的 `usbip-win2` 和虚拟麦克风所需的 Moiren VAD 驱动均单独安装。下载校验、本地打包与发版流程见[安装与发行](docs/development/release.md)。
+应用安装包目前未签名。虚拟扬声器和虚拟麦克风都需要单独安装 `usbip-win2`，不需要安装 Moiren 自研音频驱动。下载校验、本地打包与发版流程见[安装与发行](docs/development/release.md)。
 
 ## 从源码运行
 
@@ -20,7 +20,9 @@ cargo run --locked -p moiren-app -- --gain 0.25
 
 Graph 中的每个 Source、Sink 独立绑定音源或设备，多个输入可通过 Bus 混合到多个输出。首个输出驱动主时钟，其他输出通过有界时钟桥跟随。Compatible 图修改在块边界更新；改变设备或 IO 集合可能重建音频 owner。界面区分候选与引擎确认的活动版本。
 
-要混合应用声音，先安装 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases)，再添加一个「虚拟设备」Source，创建或绑定一个虚拟播放设备。在 Windows 音量合成器或应用内选择该设备作为输出，随后可在节点卡片和右侧详情分别调节已接入的应用音量。Moiren 不更改应用输出或系统默认输出设置；虚拟播放设备也可作为默认输出，切换默认输出不会让 Moiren 断开设备。
+安装 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) 后，在「设备 → 虚拟设备」创建扬声器或麦克风。要把游戏声音送入 Moiren，在游戏或 Windows 音量合成器里选择虚拟扬声器，再在图的输入节点选同一设备。设备页和图上的「应用音量」都能单独调节接入的应用。要把混音送给 OBS，在图的输出节点选择虚拟麦克风，再在 OBS 中选择该麦克风。
+
+Moiren 不主动设置 Windows 默认输入或输出，也不更改应用的设备设置。添加虚拟设备后，Windows 仍可自行选择默认设备。
 
 Settings 中的 Compatible、Balanced、Low 保存期望的延迟档位，保存后下次启动生效。档位映射为设备 buffer 请求（Balanced ≈ 512 帧、Low ≈ 256 帧 @ 48 kHz，无显式配置时），不是队列模型；实际设备周期和初始化 fallback 来自原生观测，请求值不代表实测延迟。档位语义的 canonical 描述见[托管路由与低延迟](docs/designs/14-managed-routing-low-latency.md)。
 

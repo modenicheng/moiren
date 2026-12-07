@@ -72,7 +72,6 @@ pub enum DispatchError {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct VadApplicationVolume {
-    pub node: moiren_core::graph::NodeId,
     pub device: moiren_engine::node::VirtualEndpointId,
     pub endpoint: String,
     pub generation: u64,
@@ -91,6 +90,8 @@ pub enum AppRequest {
         profile: super::AudioLatencyProfile,
     },
     EditGraph(super::GraphEdit),
+    CreateVirtualDevice(super::ExportIntent),
+    RetryVirtualDevice(moiren_engine::node::VirtualEndpointId),
     SetVadApplicationVolume(VadApplicationVolume),
     /// Restore the candidate content recorded before the last user edit.
     UndoGraph,

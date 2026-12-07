@@ -3,8 +3,7 @@ use windows::{
     Win32::{
         Foundation::E_NOTIMPL,
         Media::Audio::{
-            DEVICE_STATE, DEVICE_STATE_DISABLED, EDataFlow, ERole, IMMDevice_Impl,
-            IMMDeviceEnumerator_Impl, IMMNotificationClient,
+            EDataFlow, ERole, IMMDevice_Impl, IMMDeviceEnumerator_Impl, IMMNotificationClient,
         },
         System::Com::{CLSCTX, STGM, StructuredStorage::PROPVARIANT},
         UI::Shell::PropertiesSystem::IPropertyStore,
@@ -92,12 +91,18 @@ impl IMMDevice_Impl for Device_Impl {
 #[test]
 fn active_endpoint_is_kept_even_when_windows_uses_it_as_default() {
     let enumerator = Enumerator(DEVICE_STATE_ACTIVE).into();
-    assert!(is_active_endpoint(&enumerator, ENDPOINT).unwrap());
-    assert!(!is_active_endpoint(&enumerator, "missing").unwrap());
+    assert_eq!(
+        endpoint_state(&enumerator, ENDPOINT).unwrap(),
+        Some(DEVICE_STATE_ACTIVE)
+    );
+    assert_eq!(endpoint_state(&enumerator, "missing").unwrap(), None);
 }
 
 #[test]
 fn disabled_endpoint_is_not_active() {
     let enumerator = Enumerator(DEVICE_STATE_DISABLED).into();
-    assert!(!is_active_endpoint(&enumerator, ENDPOINT).unwrap());
+    assert_eq!(
+        endpoint_state(&enumerator, ENDPOINT).unwrap(),
+        Some(DEVICE_STATE_DISABLED)
+    );
 }

@@ -44,9 +44,7 @@ impl ManagedDriver {
         });
         self.exports_runtime
             .project(&mut c.exports, active_revision.0, &active, basis);
-        if self.exiting {
-            exports.clear();
-        } else {
+        if !self.exiting && !c.exports.usbip_lifecycle() {
             // Unapplied candidate changes cannot replace a resource still used
             // by the current Engine owner. Retirement also waits for its reap.
             for intent in &active {

@@ -14,6 +14,17 @@ pub enum ExportIssue {
     MissingUsbip,
     UsbipDeviceLost,
     UsbipAttachFailed,
+    WindowsDisabled,
+    CheckingWindows,
+}
+
+impl ExportIssue {
+    pub fn retryable(self) -> bool {
+        matches!(
+            self,
+            Self::MissingUsbip | Self::UsbipDeviceLost | Self::UsbipAttachFailed
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,12 +149,12 @@ impl ExportService {
                     ExportResourceState::Creating | ExportResourceState::Present
                 )
                 && allow_default != observation.allow_default;
-            if !active
+            if (!active || self.usbip_lifecycle())
                 && match observation.resource {
                     ExportResourceState::Creating | ExportResourceState::Present => {
                         !retained || rebuild
                     }
-                    ExportResourceState::Unavailable => !retained,
+                    ExportResourceState::Unavailable => !retained || self.retry.contains(&id),
                     _ => false,
                 }
             {

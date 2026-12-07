@@ -1,7 +1,6 @@
-//! Windows UAC2 playback imports owned by Moiren. USB/IP commands and PnP
-//! discovery run off the graph thread. A Windows endpoint can outlive any
-//! particular Engine binding, but each binding has its own bounded carrier.
-//! Windows default-output selection does not affect attachment or PCM admission.
+//! Windows UAC2 devices owned by Moiren. USB/IP commands and PnP discovery
+//! run off the graph thread. Devices can outlive graph bindings; each binding
+//! has its own bounded audio carrier.
 mod cli;
 mod endpoint;
 mod identity;
@@ -11,7 +10,6 @@ mod tests;
 
 use crate::{
     NATIVE_SAMPLE_RATE,
-    vad::WindowsVadProvider,
     virtual_owner::{
         PreparedVirtualMicrophone, PreparedVirtualPlayback, VirtualBoundaryProvider,
         VirtualBoundaryRequest,
@@ -36,6 +34,9 @@ use thiserror::Error;
 use usbip_audio::{
     MonotonicClock, Server,
     uac2::{Uac2Config, Uac2Device},
+};
+use windows::Win32::Media::Audio::{
+    DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, EDataFlow, eCapture, eRender,
 };
 
 use cli::Usbip;
@@ -65,13 +66,13 @@ enum PlaybackError {
     AttachOutput(String),
     #[error("VHCI port {0} could not be verified as this instance's import")]
     UnverifiedAttach(u16),
-    #[error("USB/IP playback enumeration failed: {0}")]
+    #[error("USB/IP audio enumeration failed: {0}")]
     Enumeration(String),
-    #[error("no active render endpoint matched the USB/IP import before the deadline")]
+    #[error("Windows did not publish an audio device for the USB/IP import before the deadline")]
     EndpointTimeout,
-    #[error("more than one active render endpoint matched the USB/IP import")]
+    #[error("more than one Windows audio device matched the USB/IP import")]
     AmbiguousEndpoint,
-    #[error("the USB/IP render endpoint is no longer active")]
+    #[error("the USB/IP audio device is no longer attached")]
     EndpointLost,
     #[error("the USB/IP attach worker exited without a result")]
     WorkerExited,
@@ -101,6 +102,22 @@ pub struct PlaybackDefinition {
     pub id: VirtualEndpointId,
     pub name: String,
     pub channels: u16,
+    pub direction: Direction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Playback,
+    Microphone,
+}
+
+impl Direction {
+    fn flow(self) -> EDataFlow {
+        match self {
+            Self::Playback => eRender,
+            Self::Microphone => eCapture,
+        }
+    }
 }
 
 pub struct PlaybackObservation {
@@ -118,6 +135,8 @@ pub enum PlaybackState {
         name: Option<String>,
         gate_open: bool,
     },
+    WindowsDisabled,
+    CheckingWindows,
     Failed(PlaybackProblem),
     Absent,
 }
@@ -130,10 +149,11 @@ struct Record {
 }
 
 enum Attachment {
-    Creating(Receiver<Result<Attached, PlaybackError>>),
-    Removing(Receiver<Result<Attached, PlaybackError>>),
+    Creating(Receiver<Result<Attached, AttachFailure>>),
+    CancelingCreate(Receiver<Result<Attached, AttachFailure>>),
+    Removing(Import),
     Present(Attached),
-    Failed(PlaybackProblem),
+    Failed(PlaybackProblem, Option<Import>),
     Absent,
 }
 
@@ -143,27 +163,15 @@ pub struct PlaybackProvider {
     sequence: AtomicU64,
     admission: Arc<AtomicU64>,
     next_presence_poll: Mutex<Option<Instant>>,
-    microphone: Option<Arc<WindowsVadProvider>>,
 }
 
 impl PlaybackProvider {
-    pub fn new(microphone: Option<Arc<WindowsVadProvider>>) -> Self {
-        Self {
-            microphone,
-            ..Self::default()
-        }
-    }
-
     // Called by the service pump: the ticket is the entire gate authority.
     pub fn authorize(&self, enabled: bool) -> u64 {
         let ticket = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         self.admission
             .store(if enabled { ticket } else { 0 }, Ordering::Release);
         ticket
-    }
-
-    pub fn is_admitted(&self, ticket: u64) -> bool {
-        ticket != 0 && self.admission.load(Ordering::Acquire) == ticket
     }
 
     fn records(&self) -> MutexGuard<'_, BTreeMap<VirtualEndpointId, Record>> {
@@ -180,7 +188,7 @@ impl PlaybackProvider {
             || records.values().any(|r| {
                 matches!(
                     r.attachment,
-                    Attachment::Creating(_) | Attachment::Removing(_)
+                    Attachment::Creating(_) | Attachment::CancelingCreate(_)
                 )
             })
         {
@@ -213,14 +221,11 @@ impl PlaybackProvider {
         );
     }
 
-    pub fn owns(&self, id: VirtualEndpointId) -> bool {
-        self.records().contains_key(&id)
-    }
-
     pub fn set_gate(&self, id: VirtualEndpointId, generation: u64, ticket: u64) {
         if let Some(record) = self.records().get(&id)
             && record.generation == generation
-            && matches!(record.attachment, Attachment::Present(_))
+            && matches!(&record.attachment, Attachment::Present(attachment)
+                if ticket == 0 || attachment.windows_state == Some(DEVICE_STATE_ACTIVE))
             && (ticket == 0 || self.admission.load(Ordering::Acquire) == ticket)
         {
             record.streams.set_gate(ticket);
@@ -228,21 +233,21 @@ impl PlaybackProvider {
     }
 
     pub fn remove(&self, id: VirtualEndpointId, generation: u64) {
-        let retired = {
-            let mut records = self.records();
-            let Some(record) = records.get_mut(&id).filter(|r| r.generation == generation) else {
-                return;
-            };
-            record.streams.retire();
-            match std::mem::replace(&mut record.attachment, Attachment::Absent) {
-                Attachment::Creating(rx) | Attachment::Removing(rx) => {
-                    record.attachment = Attachment::Removing(rx);
-                    Attachment::Absent
-                }
-                other => other,
-            }
+        let mut records = self.records();
+        let Some(record) = records.get_mut(&id).filter(|r| r.generation == generation) else {
+            return;
         };
-        drop(retired);
+        record.streams.retire();
+        record.attachment = match std::mem::replace(&mut record.attachment, Attachment::Absent) {
+            Attachment::Creating(rx) | Attachment::CancelingCreate(rx) => {
+                Attachment::CancelingCreate(rx)
+            }
+            Attachment::Present(device) => Attachment::Removing(device.import),
+            Attachment::Removing(import) | Attachment::Failed(_, Some(import)) => {
+                Attachment::Removing(import)
+            }
+            Attachment::Failed(_, None) | Attachment::Absent => Attachment::Absent,
+        };
     }
 
     pub fn shutdown(&self) {
@@ -252,7 +257,7 @@ impl PlaybackProvider {
             record.streams.retire();
         }
         for record in records.into_values() {
-            if let Attachment::Creating(rx) | Attachment::Removing(rx) = record.attachment {
+            if let Attachment::Creating(rx) | Attachment::CancelingCreate(rx) = record.attachment {
                 let _ = rx.recv_timeout(Duration::from_secs(20));
             }
         }
@@ -276,47 +281,109 @@ impl PlaybackProvider {
         // so Engine boundary workers can prepare even when Windows is slow.
         let mut cleanup = Vec::new();
         let mut checks = Vec::new();
+        let mut removals = Vec::new();
         for record in records.values_mut() {
-            if let Attachment::Removing(rx) = &record.attachment {
+            if let Attachment::CancelingCreate(rx) = &record.attachment {
                 match rx.try_recv() {
-                    Ok(result) => {
-                        cleanup.extend(result.ok().map(Attachment::Present));
+                    Ok(Ok(device)) => record.attachment = Attachment::Removing(device.import),
+                    Ok(Err(AttachFailure {
+                        import: Some(import),
+                        ..
+                    })) => {
+                        record.attachment = Attachment::Removing(*import);
+                    }
+                    Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
                         record.attachment = Attachment::Absent;
                     }
-                    Err(TryRecvError::Disconnected) => record.attachment = Attachment::Absent,
                     Err(TryRecvError::Empty) => {}
                 }
             } else if let Attachment::Creating(rx) = &record.attachment {
                 match rx.try_recv() {
                     Ok(Ok(attachment)) => record.attachment = Attachment::Present(attachment),
-                    Ok(Err(error)) => record.attachment = failed(&record.definition, error),
+                    Ok(Err(AttachFailure { error, import })) => {
+                        record.attachment = failed(&record.definition, error);
+                        if let Attachment::Failed(_, retained) = &mut record.attachment {
+                            *retained = import.map(|import| *import);
+                        }
+                    }
                     Err(TryRecvError::Disconnected) => {
                         record.attachment = failed(&record.definition, PlaybackError::WorkerExited)
                     }
                     Err(TryRecvError::Empty) => {}
                 }
             }
-            if check_presence && let Attachment::Present(attachment) = &record.attachment {
-                checks.push((
-                    record.definition.id,
-                    record.generation,
-                    attachment.endpoint_id.clone(),
-                ));
+            if check_presence {
+                match &record.attachment {
+                    Attachment::Present(device) => checks.push((
+                        record.definition.id,
+                        record.generation,
+                        device.endpoint_id.clone(),
+                        device.import.key.clone(),
+                        record.definition.direction,
+                    )),
+                    Attachment::Removing(import) => {
+                        removals.push((record.definition.id, record.generation, import.key.clone()))
+                    }
+                    _ => {}
+                }
             }
         }
         drop(records);
-        for (id, generation, endpoint) in checks {
-            let error = match endpoint::is_active(&endpoint) {
-                Ok(true) => continue,
-                Ok(false) => PlaybackError::EndpointLost,
-                Err(error) => error,
+        for (id, generation, key) in removals {
+            if key.detach_and_confirm()
+                && let Some(record) = self.records().get_mut(&id)
+                && record.generation == generation
+                && matches!(record.attachment, Attachment::Removing(_))
+            {
+                cleanup.push(std::mem::replace(
+                    &mut record.attachment,
+                    Attachment::Absent,
+                ));
+            }
+        }
+        for (id, generation, endpoint, key, direction) in checks {
+            let mut state = endpoint::state(&endpoint).ok().flatten();
+            let mut replacement = None;
+            let lost = if matches!(state, Some(DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED)) {
+                false
+            } else {
+                match key.find_owned_port() {
+                    Ok(None) => true,
+                    Ok(Some(port)) => {
+                        if let Ok(Some((id, name, observed))) =
+                            endpoint::rediscover(&key.serial, port, direction.flow())
+                        {
+                            state = Some(observed);
+                            replacement = Some((id, name));
+                        }
+                        false
+                    }
+                    Err(_) => false,
+                }
             };
-            if let Some(record) = self.records().get_mut(&id).filter(|r| {
-                r.generation == generation && matches!(r.attachment, Attachment::Present(_))
-            }) {
-                record.streams.retire();
-                let failure = failed(&record.definition, error);
-                cleanup.push(std::mem::replace(&mut record.attachment, failure));
+            if let Some(record) = self.records().get_mut(&id)
+                && record.generation == generation
+                && let Attachment::Present(attachment) = &mut record.attachment
+            {
+                if lost {
+                    record.streams.retire();
+                    let failure = failed(&record.definition, PlaybackError::EndpointLost);
+                    cleanup.push(std::mem::replace(&mut record.attachment, failure));
+                } else {
+                    // Disabled endpoints and failed queries do not imply detach.
+                    attachment.windows_state = state;
+                    if let Some((endpoint_id, name)) = replacement {
+                        if attachment.endpoint_id != endpoint_id {
+                            record.streams.set_gate(0);
+                            record.generation = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+                        }
+                        attachment.endpoint_id = endpoint_id;
+                        attachment.name = name;
+                    }
+                    if state != Some(DEVICE_STATE_ACTIVE) {
+                        record.streams.set_gate(0);
+                    }
+                }
             }
         }
         drop(cleanup);
@@ -328,13 +395,19 @@ impl PlaybackProvider {
                 generation: record.generation,
                 state: match &record.attachment {
                     Attachment::Creating(_) => PlaybackState::Creating,
-                    Attachment::Removing(_) => PlaybackState::Removing,
-                    Attachment::Present(attachment) => PlaybackState::Present {
-                        endpoint_id: attachment.endpoint_id.clone(),
-                        name: attachment.name.clone(),
-                        gate_open: record.streams.gate_open(),
+                    Attachment::Removing(_) | Attachment::CancelingCreate(_) => {
+                        PlaybackState::Removing
+                    }
+                    Attachment::Present(attachment) => match attachment.windows_state {
+                        Some(DEVICE_STATE_ACTIVE) => PlaybackState::Present {
+                            endpoint_id: attachment.endpoint_id.clone(),
+                            name: attachment.name.clone(),
+                            gate_open: record.streams.gate_open(),
+                        },
+                        Some(DEVICE_STATE_DISABLED) => PlaybackState::WindowsDisabled,
+                        _ => PlaybackState::CheckingWindows,
                     },
-                    Attachment::Failed(problem) => PlaybackState::Failed(*problem),
+                    Attachment::Failed(problem, _) => PlaybackState::Failed(*problem),
                     Attachment::Absent => PlaybackState::Absent,
                 },
             })
@@ -346,15 +419,16 @@ impl PlaybackProvider {
 
 fn failed(definition: &PlaybackDefinition, error: PlaybackError) -> Attachment {
     log::warn!(target: LOG_TARGET, "USB/IP playback {} ({:?}) unavailable: {error}", definition.id, definition.name);
-    Attachment::Failed(error.problem())
+    Attachment::Failed(error.problem(), None)
 }
 
-impl VirtualBoundaryProvider for PlaybackProvider {
-    fn prepare_playback(
+impl PlaybackProvider {
+    fn prepare_streams(
         &self,
-        request: VirtualBoundaryRequest,
+        request: &VirtualBoundaryRequest,
+        direction: Direction,
         cancel: &CancellationToken,
-    ) -> Result<PreparedVirtualPlayback, BackendError> {
+    ) -> Result<(Arc<Streams>, usize), BackendError> {
         if cancel.is_cancelled() {
             return Err(BackendError::Cancelled);
         }
@@ -363,11 +437,12 @@ impl VirtualBoundaryProvider for PlaybackProvider {
             .get(&request.endpoint_id)
             .filter(|r| {
                 matches!(r.attachment, Attachment::Present(_))
+                    && r.definition.direction == direction
                     && usize::from(r.definition.channels) == request.channels
             })
             .map(|r| r.streams.clone())
             .ok_or_else(|| {
-                BackendError::ResourceUnavailable("USB/IP render endpoint is not present".into())
+                BackendError::ResourceUnavailable("USB/IP audio device is not present".into())
             })?;
         if !(8_000..=384_000).contains(&request.engine_sample_rate)
             || !(1..=4096).contains(&request.max_block_frames)
@@ -380,7 +455,18 @@ impl VirtualBoundaryProvider for PlaybackProvider {
             .div_ceil(u64::from(request.engine_sample_rate) * 998) as usize
             + 32;
         // Bounded headroom for burst delivery; sizing is not a physical-latency claim.
-        streams.prepare(transfer + 960, request.audio_byte_budget)
+        Ok((streams, transfer + 960))
+    }
+}
+
+impl VirtualBoundaryProvider for PlaybackProvider {
+    fn prepare_playback(
+        &self,
+        request: VirtualBoundaryRequest,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedVirtualPlayback, BackendError> {
+        let (streams, frames) = self.prepare_streams(&request, Direction::Playback, cancel)?;
+        streams.prepare(frames, request.audio_byte_budget)
     }
 
     fn prepare_microphone(
@@ -388,18 +474,13 @@ impl VirtualBoundaryProvider for PlaybackProvider {
         request: VirtualBoundaryRequest,
         cancel: &CancellationToken,
     ) -> Result<PreparedVirtualMicrophone, BackendError> {
-        self.microphone
-            .as_ref()
-            .ok_or_else(|| {
-                BackendError::ResourceUnavailable(
-                    "Moiren virtual microphone driver unavailable".into(),
-                )
-            })?
-            .prepare_microphone(request, cancel)
+        let (streams, frames) = self.prepare_streams(&request, Direction::Microphone, cancel)?;
+        streams.prepare_microphone(frames, request.audio_byte_budget)
     }
 }
 
-fn render_config(serial: String, name: &str, channels: u16) -> Uac2Config {
+fn device_config(serial: String, name: &str, channels: u16, direction: Direction) -> Uac2Config {
+    let playback = direction == Direction::Playback;
     Uac2Config {
         vendor_id: VENDOR_ID,
         product_id: PRODUCT_ID,
@@ -408,29 +489,51 @@ fn render_config(serial: String, name: &str, channels: u16) -> Uac2Config {
         product: name.into(),
         serial,
         sample_rate: NATIVE_SAMPLE_RATE,
-        playback_channels: channels,
-        capture_channels: 0,
-        playback_name: Some(name.into()),
-        capture_name: None,
+        playback_channels: if playback { channels } else { 0 },
+        capture_channels: if playback { 0 } else { channels },
+        playback_name: playback.then(|| name.into()),
+        capture_name: (!playback).then(|| name.into()),
         capture_connector: false,
     }
 }
 
 struct Attached {
-    _import: Import,
+    import: Import,
     endpoint_id: String,
     name: Option<String>,
+    windows_state: Option<DEVICE_STATE>,
+}
+
+struct AttachFailure {
+    error: PlaybackError,
+    // A failed or timed-out command may still have allocated a port. Keep
+    // this import until its absence is confirmed, even if Windows has no device ID.
+    import: Option<Box<Import>>,
+}
+
+impl From<PlaybackError> for AttachFailure {
+    fn from(error: PlaybackError) -> Self {
+        Self {
+            error,
+            import: None,
+        }
+    }
 }
 
 impl Attached {
     fn start(
         definition: &PlaybackDefinition,
         streams: Arc<Streams>,
-    ) -> Result<Self, PlaybackError> {
+    ) -> Result<Self, AttachFailure> {
         let cli = Usbip::installed().ok_or(PlaybackError::UsbipNotInstalled)?;
         let serial = identity::serial(definition.id);
         let device = Uac2Device::new(
-            render_config(serial.clone(), &definition.name, definition.channels),
+            device_config(
+                serial.clone(),
+                &definition.name,
+                definition.channels,
+                definition.direction,
+            ),
             streams.clone(),
         )
         .map_err(PlaybackError::Descriptor)?;
@@ -438,62 +541,92 @@ impl Attached {
             Server::start(0, Arc::new(MonotonicClock::new())).map_err(PlaybackError::Server)?;
         server.add(BUS_ID, Arc::new(device));
         let mut import = Import {
-            location: format!("usbip://127.0.0.1:{}/{BUS_ID}", server.port()),
+            key: ImportKey {
+                location: format!("usbip://127.0.0.1:{}/{BUS_ID}", server.port()),
+                cli,
+                serial,
+                port: None,
+            },
             server,
-            cli,
-            serial,
-            port: None,
         };
         if streams.is_retired() {
-            return Err(PlaybackError::Cancelled);
+            return Err(PlaybackError::Cancelled.into());
         }
-        let port = import.cli.attach(import.server.port(), &import.serial)?;
-        import.port = Some(port);
-        if import.find_owned_port()? != Some(port) {
-            return Err(PlaybackError::UnverifiedAttach(port));
+        let result = (|| {
+            let port = import
+                .key
+                .cli
+                .attach(import.server.port(), &import.key.serial)?;
+            import.key.port = Some(port);
+            if import.key.find_owned_port()? != Some(port) {
+                return Err(PlaybackError::UnverifiedAttach(port));
+            }
+            let endpoint = endpoint::resolve(
+                &import.key.serial,
+                port,
+                definition.direction.flow(),
+                streams,
+            )?;
+            if import.key.find_owned_port()? != Some(port) {
+                return Err(PlaybackError::UnverifiedAttach(port));
+            }
+            Ok(endpoint)
+        })();
+        match result {
+            Ok((endpoint_id, name, windows_state)) => Ok(Self {
+                import,
+                endpoint_id,
+                name,
+                windows_state: Some(windows_state),
+            }),
+            Err(error) => Err(AttachFailure {
+                error,
+                import: Some(Box::new(import)),
+            }),
         }
-        let (endpoint_id, name) = endpoint::resolve(&import.serial, port, streams)?;
-        if import.find_owned_port()? != Some(port) {
-            return Err(PlaybackError::UnverifiedAttach(port));
-        }
-        Ok(Self {
-            _import: import,
-            endpoint_id,
-            name,
-        })
     }
 }
 
 struct Import {
     server: Server,
+    key: ImportKey,
+}
+
+#[derive(Clone)]
+struct ImportKey {
     cli: Usbip,
     location: String,
     serial: String,
     port: Option<u16>,
 }
 
-impl Import {
+impl ImportKey {
     fn find_owned_port(&self) -> Result<Option<u16>, PlaybackError> {
         self.cli
             .find_owned_port(&self.location, &self.serial, self.port)
+    }
+
+    fn detach_and_confirm(&self) -> bool {
+        match self.find_owned_port() {
+            Ok(None) => true,
+            Ok(Some(port)) => {
+                if let Err(error) = self.cli.detach(port) {
+                    log::debug!(target: LOG_TARGET, "USB/IP detach pending: {error}");
+                }
+                matches!(self.find_owned_port(), Ok(None))
+            }
+            Err(error) => {
+                log::debug!(target: LOG_TARGET, "USB/IP detach verification pending: {error}");
+                false
+            }
+        }
     }
 }
 
 impl Drop for Import {
     fn drop(&mut self) {
-        // A timed-out CLI may still have committed the import. Only detach
-        // when the live port, loopback URL and serial identify this device.
-        match self.find_owned_port() {
-            Ok(Some(port)) => {
-                if let Err(error) = self.cli.detach(port) {
-                    log::warn!(target: LOG_TARGET, "USB/IP detach failed: {error}");
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                log::warn!(target: LOG_TARGET, "USB/IP detach verification failed: {error}")
-            }
-        }
+        // A timed-out attach may still have committed. Detach only a matching import.
+        self.key.detach_and_confirm();
         self.server.remove(BUS_ID);
     }
 }

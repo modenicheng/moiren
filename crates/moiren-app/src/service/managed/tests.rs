@@ -159,6 +159,114 @@ fn export_rig() -> (Rig, Arc<super::super::exports::runtime::tests::FakeAdapter>
     (rig, adapter)
 }
 
+fn usbip_rig() -> Rig {
+    let mut rig = Rig::new();
+    let adapter = Arc::new(super::super::exports::runtime::tests::FakeAdapter::usbip());
+    rig.driver.exports_runtime.adapter = Some(adapter);
+    rig
+}
+
+fn test_virtual_device(byte: u8, direction: ExportDirection) -> ExportIntent {
+    ExportIntent {
+        endpoint_id: moiren_engine::node::VirtualEndpointId::from_bytes([byte; 16]),
+        direction,
+        // A shared label must not conflate different devices.
+        name: "Test virtual device".into(),
+        channels: 2,
+        enabled: true,
+        binding: None,
+    }
+}
+
+fn test_export_status(rig: &Rig, intent: &ExportIntent) -> ExportStatus {
+    rig.c
+        .exports
+        .statuses(&rig.c.graph.snapshot())
+        .into_iter()
+        .find(|status| status.intent.endpoint_id == intent.endpoint_id)
+        .expect("configured test device must have a status")
+}
+
+#[test]
+fn usbip_creates_unbound_devices_without_applying_the_graph() {
+    let mut rig = usbip_rig();
+    let playback = test_virtual_device(0x91, ExportDirection::Playback);
+    let microphone = test_virtual_device(0x92, ExportDirection::Microphone);
+    for device in [&playback, &microphone] {
+        rig.request(AppRequest::CreateVirtualDevice(device.clone()));
+    }
+    rig.wait(|r| {
+        [&playback, &microphone].into_iter().all(|device| {
+            let status = test_export_status(r, device);
+            status.resource == ExportResourceState::Present && status.windows_name.is_some()
+        })
+    });
+    let playback_status = test_export_status(&rig, &playback);
+    let microphone_status = test_export_status(&rig, &microphone);
+    assert_eq!(playback_status.intent, playback);
+    assert_eq!(microphone_status.intent, microphone);
+    assert!(!playback_status.gate_open && !microphone_status.gate_open);
+    assert_ne!(
+        playback_status.windows_name.unwrap().mmdevice_id.unwrap(),
+        microphone_status.windows_name.unwrap().mmdevice_id.unwrap(),
+    );
+    assert_eq!(rig.c.graph.snapshot_ref().active_revision, None);
+    assert_eq!(rig.state.starts.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn usbip_export_can_close_and_reopen_while_an_invalid_candidate_keeps_the_old_graph() {
+    let mut rig = usbip_rig();
+    let mut playback = test_virtual_device(0x95, ExportDirection::Playback);
+    playback.binding = Some(rig.node(NodeKind::Source));
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: rig.node(NodeKind::Sink),
+        endpoint_id: "output".into(),
+    }));
+    rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
+        playback.clone(),
+    ])));
+    rig.request(AppRequest::ApplyGraph);
+    rig.wait(|r| test_export_status(r, &playback).gate_open);
+    let active = rig.c.graph.snapshot_ref().active_revision;
+    let first = test_export_status(&rig, &playback).windows_name.unwrap();
+
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Sink,
+        channels: 2,
+    }));
+    playback.enabled = false;
+    rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
+        playback.clone(),
+    ])));
+    rig.request(AppRequest::ApplyGraph);
+    rig.wait(|r| test_export_status(r, &playback).resource == ExportResourceState::Absent);
+    assert!(rig.c.graph.snapshot_ref().last_error.is_some());
+    assert_eq!(rig.c.graph.snapshot_ref().active_revision, active);
+    assert!(!test_export_status(&rig, &playback).gate_open);
+    assert_eq!(
+        test_export_status(&rig, &playback).intent.binding,
+        playback.binding
+    );
+
+    playback.enabled = true;
+    rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
+        playback.clone(),
+    ])));
+    rig.request(AppRequest::ApplyGraph);
+    rig.wait(|r| {
+        let status = test_export_status(r, &playback);
+        status.gate_open
+            && status
+                .windows_name
+                .is_some_and(|name| name.native_identity[0] > first.native_identity[0])
+    });
+    assert!(rig.c.graph.snapshot_ref().last_error.is_some());
+    assert_eq!(rig.c.graph.snapshot_ref().active_revision, active);
+    assert_eq!(rig.state.starts.load(Ordering::Acquire), 1);
+    assert_eq!(rig.state.stops.load(Ordering::Acquire), 0);
+}
+
 #[test]
 fn export_presence_does_not_open_gate_until_engine_confirms_and_exit_revokes_it() {
     let (mut rig, adapter) = export_rig();

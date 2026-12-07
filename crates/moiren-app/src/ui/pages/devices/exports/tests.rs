@@ -318,8 +318,8 @@ mod headless {
         runtime.join().unwrap();
     }
 
-    /// Creation, rename, toggle, default eligibility and removal stay; the
-    /// binding column is gone (design 23 §3.4). The binding itself is what
+    /// Creation, rename, toggle and removal stay; the binding column is
+    /// gone (design 23 §3.4). The binding itself is what
     /// the node sends: the test drives the same graph edit the node-side
     /// dropdown dispatches, then the virtual device's user list carries the
     /// node read-only, with a working "Locate in graph" jump.
@@ -360,19 +360,6 @@ mod headless {
             ] {
                 assert!(window.find(control).visible(), "missing control {control}");
             }
-            let help = window.find("export-default-help");
-            let help = help.label().unwrap();
-            assert!(
-                help.contains(
-                    "Off prevents both Windows automatic and user manual default selection"
-                )
-            );
-            assert!(
-                help.contains("On only permits eligibility; it does not set a Windows default")
-            );
-            assert!(
-                help.contains("this computer only") && help.contains("not saved in the project")
-            );
             window.click("export-create", cx);
         });
         wait_for(&view, cx, |snapshot| snapshot.graph.exports.len() == 1);
@@ -514,6 +501,7 @@ mod headless {
         cx.update(|window, cx| {
             window.click("export-create-microphone", cx);
             window.render_frame(cx);
+            assert!(window.try_find("export-create-default-input").is_none());
             window.click("export-create-mono", cx);
             window.render_frame(cx);
             view.update(cx, |shell, cx| {
@@ -535,16 +523,15 @@ mod headless {
         assert_eq!(microphone.direction, ExportDirection::Microphone);
         assert_eq!(microphone.channels, 1);
         assert_eq!(microphone.name, "My Microphone");
-        let key = SharedString::from(format!("export-default-{}", microphone.endpoint_id));
-        scroll_to_control(cx, key.clone());
-        cx.update(|window, cx| window.click(key.clone(), cx));
-        wait_for(&view, cx, |snapshot| snapshot.exports[0].allow_default);
-        view.update(cx, |shell, _| {
-            assert_eq!(shell.preferences.values.export_authorizations.len(), 1);
-            assert!(shell.preferences.values.export_authorizations[0].allow_default);
+        assert!(microphone.enabled && microphone.binding.is_none());
+        assert_eq!(candidate(&view, cx).active_revision, None);
+        cx.update(|window, _| {
+            let key = SharedString::from(format!("export-default-{}", microphone.endpoint_id));
+            assert!(window.try_find(key).is_none());
         });
-        cx.update(|window, cx| window.click(key, cx));
-        wait_for(&view, cx, |snapshot| !snapshot.exports[0].allow_default);
+        view.read_with(cx, |shell, _| {
+            assert!(shell.preferences.values.export_authorizations.is_empty());
+        });
         handle.request_exit();
         runtime.join().unwrap();
     }

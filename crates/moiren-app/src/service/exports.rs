@@ -115,11 +115,12 @@ pub fn validate_export_authorizations(values: &[ExportAuthorization]) -> Result<
 pub struct ExportService {
     pub(super) available: bool,
     microphone_unavailable: bool,
-    playback_default_unsupported: bool,
+    default_unsupported: bool,
     pub(super) authorizations: BTreeMap<VirtualEndpointId, bool>,
     pub(super) observations: BTreeMap<VirtualEndpointId, ExportObservation>,
     pub(super) windows_names: BTreeMap<VirtualEndpointId, WindowsEndpointNameObservation>,
     issues: BTreeMap<VirtualEndpointId, ExportIssue>,
+    retry: BTreeSet<VirtualEndpointId>,
     /// Probe-only observations, never consulted for native action authority.
     #[cfg(feature = "vad-integration-probe")]
     pub(super) native_stamps: BTreeMap<VirtualEndpointId, [u64; 5]>,
@@ -132,6 +133,16 @@ pub struct ExportService {
 }
 
 impl ExportService {
+    pub(super) fn request_retry(&mut self, id: VirtualEndpointId) {
+        if self.issues.get(&id).is_some_and(|issue| issue.retryable()) && self.retry.insert(id) {
+            self.mark_changed();
+        }
+    }
+
+    pub(super) fn usbip_lifecycle(&self) -> bool {
+        self.default_unsupported
+    }
+
     fn supports(&self, direction: ExportDirection) -> bool {
         self.available && (direction != ExportDirection::Microphone || !self.microphone_unavailable)
     }
@@ -143,16 +154,15 @@ impl ExportService {
         }
     }
 
-    fn set_playback_default_eligibility(&mut self, available: bool) {
-        if self.playback_default_unsupported == available {
-            self.playback_default_unsupported = !available;
+    fn set_default_eligibility(&mut self, available: bool) {
+        if self.default_unsupported == available {
+            self.default_unsupported = !available;
             self.mark_changed();
         }
     }
 
     pub(super) fn effective_default_eligibility(&self, intent: &ExportIntent) -> bool {
-        (intent.direction != ExportDirection::Playback || !self.playback_default_unsupported)
-            && self.allow_default(intent.endpoint_id)
+        !self.default_unsupported && self.allow_default(intent.endpoint_id)
     }
     /// Content token advanced by every statuses/reconcile input mutation.
     pub(super) fn state_epoch(&self) -> u64 {

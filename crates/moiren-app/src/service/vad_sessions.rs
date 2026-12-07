@@ -36,7 +36,6 @@ impl super::managed::ManagedDriver {
             .snapshot_ref()
             .exports
             .iter()
-            .filter(|intent| intent.binding.is_some())
             .filter_map(|intent| c.session_endpoint(intent))
             .map(|(id, native)| (id.to_owned(), native))
             .collect();
@@ -50,7 +49,6 @@ impl super::managed::ManagedDriver {
         request: VadApplicationVolume,
     ) {
         let VadApplicationVolume {
-            node,
             device,
             endpoint,
             generation,
@@ -60,11 +58,12 @@ impl super::managed::ManagedDriver {
         let Some(worker) = &self.vad_session_worker else {
             return;
         };
-        let graph = c.graph.snapshot_ref();
-        let Some(intent) = graph
+        let Some(intent) = c
+            .graph
+            .snapshot_ref()
             .exports
             .iter()
-            .find(|intent| intent.endpoint_id == device && intent.binding == Some(node))
+            .find(|intent| intent.endpoint_id == device)
         else {
             return;
         };
@@ -79,12 +78,6 @@ impl super::managed::ManagedDriver {
                 .is_some_and(|sessions| {
                     sessions.native_identity == native && sessions.generation == generation
                 })
-            || !c.exports.observations.get(&device).is_some_and(|obs| {
-                obs.intent.binding == Some(node)
-                    && obs.active_revision.is_some()
-                    && obs.active_revision == graph.active_revision
-                    && obs.gate_open
-            })
         {
             return;
         }

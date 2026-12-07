@@ -29,9 +29,12 @@ pub(super) fn owned_port(
     location: &str,
     serial: &str,
     expected_port: Option<u16>,
-) -> Option<u16> {
+) -> Result<Option<u16>, &'static str> {
     let mut port = None;
     let mut seen = HashSet::new();
+    if !output.trim().is_empty() && !output.lines().any(|line| line.starts_with("Port ")) {
+        return Err("unrecognized port listing");
+    }
     // usbip-win2 v0.9.8.1 prints an unindented Port heading per import.
     // Never borrow a location or serial line from the neighboring port.
     for row in output
@@ -40,10 +43,13 @@ pub(super) fn owned_port(
     {
         let row = row.strip_prefix("Port ").unwrap_or(row);
         let mut lines = row.lines();
-        let (number, state) = lines.next()?.split_once(": ")?;
-        let number = attach_port(number)?;
+        let (number, state) = lines
+            .next()
+            .and_then(|line| line.split_once(": "))
+            .ok_or("invalid port heading")?;
+        let number = attach_port(number).ok_or("invalid port number")?;
         if !state.starts_with("device in use at ") || !seen.insert(number) {
-            return None;
+            return Err("unrecognized or duplicate port");
         }
         let mut locations = lines.clone().filter_map(|line| {
             line.trim()
@@ -59,10 +65,10 @@ pub(super) fn owned_port(
             && serials.next().is_none()
             && port.replace(number).is_some()
         {
-            return None;
+            return Err("more than one port claims the same device");
         }
     }
-    port.filter(|number| expected_port.is_none_or(|expected| *number == expected))
+    Ok(port.filter(|number| expected_port.is_none_or(|expected| *number == expected)))
 }
 
 pub(super) fn usb_instance_suffix(instance: &str) -> Option<&str> {

@@ -704,8 +704,7 @@ fn every_t_literal_key_exists_in_the_zh_cn_catalog() {
 ///   accessors: page titles, node catalog titles/descriptions/groups,
 ///   window-control labels, latency-profile titles/descriptions, backend /
 ///   precision / sample-format / meter-status labels, compressor parameter
-///   names;
-/// - `DEFAULT_ELIGIBILITY_HELP` help prose (devices/exports.rs).
+///   names.
 ///
 /// When one of these keys gains a literal call site, remove it here — the
 /// guard fails on stale entries on purpose.
@@ -748,7 +747,6 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Compressor parameters are outside their valid range",
     "Compressor parameters only apply to Compressor nodes",
     "DESTINATIONS",
-    "Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.",
     "Delete this channel and re-add one of the same type",
     "Device native",
     "Device output",

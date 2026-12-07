@@ -51,7 +51,7 @@ pub(crate) trait Adapter: Send + Sync {
     fn microphone_available(&self) -> bool {
         true
     }
-    fn playback_default_eligibility(&self) -> bool {
+    fn default_eligibility(&self) -> bool {
         true
     }
 }
@@ -105,6 +105,7 @@ impl Runtime {
                     })
             })
     }
+
     pub fn revoke(&mut self) {
         if let Some(adapter) = &self.adapter {
             self.ticket = adapter.authorize(None);
@@ -179,6 +180,7 @@ impl Runtime {
                 issues.insert(id, issue);
             }
             if native.resource == ExportResourceState::Absent {
+                service.retry.remove(&id);
                 // Confirmed absence needs no tombstone on the app side. A
                 // future desired export is reconciled as a fresh CREATE.
                 if service.observations.remove(&id).is_some() {
@@ -260,10 +262,10 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|a| a.microphone_available()),
         );
-        service.set_playback_default_eligibility(
+        service.set_default_eligibility(
             self.adapter
                 .as_ref()
-                .is_none_or(|a| a.playback_default_eligibility()),
+                .is_none_or(|a| a.default_eligibility()),
         );
         if self.basis != basis {
             self.ticket = self
@@ -285,8 +287,7 @@ impl Runtime {
                 && let Some(basis) = basis
                 && active_revision == Some(basis[3])
                 && observation.allow_default
-                    == ((!service.playback_default_unsupported
-                        || intent.direction != ExportDirection::Playback)
+                    == (!service.default_unsupported
                         && service
                             .authorizations
                             .get(&intent.endpoint_id)
@@ -338,7 +339,7 @@ impl Runtime {
                                 self.ready_for(service, std::slice::from_ref(intent))
                             })
                 }
-                ExportAction::Remove { .. } => drained,
+                ExportAction::Remove { .. } => drained || service.usbip_lifecycle(),
                 _ => true,
             })
             .map(|action| {

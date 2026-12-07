@@ -27,7 +27,7 @@ impl PreparationFailure {
 }
 
 /// The sink node that owns the native device clock: the lowest-id physical
-/// render endpoint not bound to an enabled export. `None` leaves the project
+/// render endpoint not bound to a virtual device. `None` leaves the project
 /// paced by the single Engine realtime owner. Preparation and the status
 /// bar's read-only clock panel share this one policy.
 pub fn clock_master(
@@ -38,11 +38,7 @@ pub fn clock_master(
         .nodes()
         .iter()
         .filter(|n| n.kind() == NodeKind::Sink)
-        .filter(|n| {
-            !exports
-                .iter()
-                .any(|export| export.enabled && export.binding == Some(n.id()))
-        })
+        .filter(|n| !exports.iter().any(|export| export.binding == Some(n.id())))
         .map(|n| n.id())
         .min()
 }
@@ -110,8 +106,8 @@ impl GraphPreparation {
                 .find(|s| s.id == node.id())
                 .expect("validated node state");
             let config = match node.kind() {
-                NodeKind::Source if self.enabled_export(node.id()).is_some() => {
-                    let export = self.enabled_export(node.id()).expect("matched export");
+                NodeKind::Source if self.bound_export(node.id()).is_some() => {
+                    let export = self.bound_export(node.id()).expect("matched export");
                     NodeConfig::Input(InputConfig {
                         source: InputSource::VirtualPlayback {
                             endpoint_id: export.endpoint_id,
@@ -120,8 +116,8 @@ impl GraphPreparation {
                         device: DeviceOptions::default(),
                     })
                 }
-                NodeKind::Sink if self.enabled_export(node.id()).is_some() => {
-                    let export = self.enabled_export(node.id()).expect("matched export");
+                NodeKind::Sink if self.bound_export(node.id()).is_some() => {
+                    let export = self.bound_export(node.id()).expect("matched export");
                     NodeConfig::Output(OutputConfig {
                         target: OutputTarget::VirtualMicrophone {
                             endpoint_id: export.endpoint_id,
@@ -342,10 +338,10 @@ impl GraphPreparation {
         }
         Ok(())
     }
-    fn enabled_export(&self, node: NodeId) -> Option<&ExportIntent> {
+    fn bound_export(&self, node: NodeId) -> Option<&ExportIntent> {
         self.exports
             .iter()
-            .find(|export| export.enabled && export.binding == Some(node))
+            .find(|export| export.binding == Some(node))
     }
     pub fn gain_pan_nodes(&self) -> Option<(NodeId, NodeId)> {
         Some((
