@@ -422,7 +422,12 @@ impl ServiceDriver for CoreDriver {
             AppRequest::EditGraph(edit) => {
                 let _ = c.graph.edit(edit);
             }
-            AppRequest::SetVadApplicationVolume(_) => {}
+            AppRequest::CreateVirtualDevice(intent) => {
+                let mut exports = c.graph.snapshot_ref().exports.clone();
+                exports.push(intent);
+                let _ = c.graph.edit(GraphEdit::SetExports(exports));
+            }
+            AppRequest::RetryVirtualDevice(_) | AppRequest::SetVadApplicationVolume(_) => {}
             AppRequest::UndoGraph => {
                 c.graph.undo();
             }

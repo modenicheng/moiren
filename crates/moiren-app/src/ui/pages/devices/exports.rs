@@ -1,7 +1,7 @@
 use super::*;
 use crate::service::{
-    ExportAuthorization, ExportDirection, ExportIntent, ExportResourceState, ExportStatus,
-    GraphEdit, GraphSnapshot, validate_exports,
+    ExportDirection, ExportIntent, ExportIssue, ExportResourceState, ExportStatus, GraphEdit,
+    GraphSnapshot, validate_exports,
 };
 use crate::ui::state::UiFailure;
 use crate::ui::widgets::overlay_scrollbar::notify_owner;
@@ -195,15 +195,7 @@ pub(super) fn list(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<D
                 .flex_col()
                 .gap(px(theme::SPACE_1_5))
                 .child(label(t!("Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device.")))
-                .child(label(t!("Virtual playback uses usbip-win2. Moiren does not change the system default output or application output settings.")))
-                .child(label(t!("Endpoint presence is not evidence of audio flowing. Stop keeps endpoints present with gates closed.")))
-                .child(
-                    div()
-                        .id("export-default-help")
-                        .aria_label(t!(DEFAULT_ELIGIBILITY_HELP))
-                        .child(label(t!(DEFAULT_ELIGIBILITY_HELP)))
-                        .gpui_test_observe(),
-                ),
+                .child(label(t!("Virtual devices use usbip-win2. Moiren does not set Windows defaults or change app device choices."))),
         )
         .child(creation_controls(shell, cx));
     if snapshot.exports.is_empty() {
@@ -219,8 +211,6 @@ pub(super) fn list(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<D
     }
     list
 }
-
-const DEFAULT_ELIGIBILITY_HELP: &str = "Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.";
 
 fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let pending = shell.state.read(cx).pending_request;
@@ -329,12 +319,54 @@ fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl Int
                                     &name,
                                     shell.devices.export_controls.channels,
                                 );
-                                shell.dispatch_exports(result, cx);
+                                match result {
+                                    Ok(mut exports) => {
+                                        let intent = exports.pop().expect("new device");
+                                        shell.state.update(cx, |state, _| {
+                                            state.dispatch(AppRequest::CreateVirtualDevice(intent));
+                                        });
+                                        cx.notify();
+                                    }
+                                    Err(error) => shell.dispatch_exports(Err(error), cx),
+                                }
                             });
                         }),
                 ),
         )
         .gpui_test_observe()
+}
+
+fn device_status(
+    status: &ExportStatus,
+    desired: Option<&ExportIntent>,
+) -> Option<std::borrow::Cow<'static, str>> {
+    if status.resource == ExportResourceState::Removing {
+        return Some(t!("Removing from Windows"));
+    }
+    let Some(desired) = desired else {
+        return Some(t!("Waiting to remove from Windows"));
+    };
+    if !desired.enabled {
+        return Some(match status.resource {
+            ExportResourceState::Absent | ExportResourceState::Unavailable => t!("Closed"),
+            _ => t!("Waiting to remove from Windows"),
+        });
+    }
+    match status.resource {
+        ExportResourceState::Unavailable => Some(status.issue.map_or_else(
+            || t!("Virtual device unavailable"),
+            super::super::graph::vad_sessions::export_issue,
+        )),
+        ExportResourceState::Absent | ExportResourceState::Creating => {
+            Some(t!("Adding to Windows"))
+        }
+        ExportResourceState::Present => status
+            .windows_name
+            .as_ref()
+            .is_none_or(|name| name.mmdevice_id.is_none())
+            .then(|| t!("Waiting for Windows to discover the device")),
+        ExportResourceState::Removing => unreachable!("handled above"),
+    }
 }
 
 fn export_row(
@@ -349,31 +381,7 @@ fn export_row(
     let desired = graph.exports.iter().find(|export| export.endpoint_id == id);
     let mut row = card(SharedString::from(format!("export-row-{id}")))
         .gap(px(theme::SPACE_3))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme::SPACE_2))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(heading(status.intent.name.clone()).min_w_0().truncate()),
-                )
-                .when_some(desired, |row, desired| {
-                    // Candidate configuration, not a live fact: the accent
-                    // marks "configured on" while cyan stays reserved for
-                    // the page's live-stream badges (In use / Running).
-                    row.child(if desired.enabled {
-                        badge(t!("Enabled"), theme::controls::FOCUS)
-                    } else {
-                        badge(t!("Disabled"), theme::TEXT_MUTED)
-                    })
-                }),
-        )
-        // Direction and channel shape; the endpoint's name (the field below)
-        // is the identity the rest of the system shows, so the raw endpoint
-        // id stays off the screen.
+        .child(heading(status.intent.name.clone()).min_w_0().truncate())
         .child(caption(format!(
             "{} / {}",
             t!(status.intent.direction.title()),
@@ -383,40 +391,9 @@ fn export_row(
                 t!("Stereo")
             }
         )))
-        .child(hairline())
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(detail(
-                    &t!("Endpoint"),
-                    match status.resource {
-                        ExportResourceState::Unavailable => t!("Unavailable"),
-                        ExportResourceState::Absent => t!("Absent"),
-                        ExportResourceState::Creating => t!("Creating"),
-                        ExportResourceState::Present => t!("Present (not a flow signal)"),
-                        ExportResourceState::Removing => {
-                            t!("Removing / awaiting confirmation")
-                        }
-                    },
-                ))
-                .child(detail(
-                    &t!("Gate admission"),
-                    if status.gate_open {
-                        t!("Open (not a flow signal)")
-                    } else {
-                        t!("Closed")
-                    },
-                ))
-                .child(detail(
-                    &t!("Engine-confirmed binding"),
-                    if status.active_revision.is_some() {
-                        t!("Active").to_string()
-                    } else {
-                        t!("Inactive").into()
-                    },
-                )),
-        );
+        .when_some(device_status(status, desired), |row, message| {
+            row.child(label(message))
+        });
     if let Some(desired) = desired {
         row = row.child(hairline());
         let mut shape = div()
@@ -516,18 +493,24 @@ fn export_row(
                     }),
                 ),
         );
-        // The eligibility switch closes the control group and the warning
-        // sums the group up (channels, name, eligibility all retire the
-        // endpoint); the read-only users section follows the hairline.
-        if desired.direction == ExportDirection::Microphone {
-            row = row.child(default_control(shell, status, cx));
+        if desired.enabled && status.issue.is_some_and(ExportIssue::retryable) {
+            let owner = cx.entity();
+            row = row.child(
+                button(
+                    SharedString::from(format!("export-retry-{id}")),
+                    t!("Retry"),
+                )
+                .disabled(state.pending_request)
+                .on_click(move |_, _, cx| {
+                    owner.update(cx, |shell, cx| {
+                        shell.state.update(cx, |state, _| {
+                            state.dispatch(AppRequest::RetryVirtualDevice(id))
+                        });
+                        cx.notify();
+                    });
+                }),
+            );
         }
-        if let Some(issue) = status.issue {
-            row = row.child(label(super::super::graph::vad_sessions::export_issue(
-                issue,
-            )));
-        }
-        row = row.child(label(t!("Changing channels, a name, or eligibility safely retires and recreates the endpoint; clear or change the binding on the Graph IO node first.")));
         row = row.child(hairline());
         let users = monitor::device_users(snapshot, &DeviceKey::Virtual(id));
         let mut block = div()
@@ -560,64 +543,16 @@ fn export_row(
             }
         }
         row = row.child(block);
-    } else {
-        row = row.child(label(t!("Removed from the graph. The service retains lifecycle tracking until safe retirement is confirmed.")));
+        if desired.enabled
+            && desired.direction == ExportDirection::Playback
+            && status.resource == ExportResourceState::Present
+        {
+            row = row
+                .child(hairline())
+                .child(super::super::graph::vad_sessions::device_panel(
+                    id, snapshot, cx,
+                ));
+        }
     }
     row.gpui_test_observe()
-}
-
-fn default_control(
-    shell: &StudioShell,
-    status: &ExportStatus,
-    cx: &Context<StudioShell>,
-) -> ActionButton {
-    let this = cx.entity();
-    let id = status.intent.endpoint_id;
-    button(
-        SharedString::from(format!("export-default-{id}")),
-        if status.allow_default {
-            t!("Revoke local default eligibility")
-        } else {
-            t!("Allow default eligibility on this computer")
-        },
-    )
-    .disabled(shell.state.read(cx).pending_request)
-    .on_click(move |_, _, cx| {
-        this.update(cx, |shell, cx| {
-            if shell.state.read(cx).pending_request {
-                return;
-            }
-            let Some(status) = shell
-                .state
-                .read(cx)
-                .snapshot
-                .exports
-                .iter()
-                .find(|status| status.intent.endpoint_id == id)
-            else {
-                return;
-            };
-            let allow_default = !status.allow_default;
-            let mut authorizations = shell.preferences.values.export_authorizations.clone();
-            if let Some(value) = authorizations
-                .iter_mut()
-                .find(|value| value.endpoint_id == id)
-            {
-                value.allow_default = allow_default;
-            } else {
-                authorizations.push(ExportAuthorization {
-                    endpoint_id: id,
-                    allow_default,
-                });
-            }
-            let result = shell.state.update(cx, |state, _| {
-                state.try_dispatch(AppRequest::SetExportAuthorizations(authorizations.clone()))
-            });
-            if result.is_ok() {
-                shell.preferences.values.export_authorizations = authorizations;
-                shell.save_preferences(cx);
-            }
-            cx.notify();
-        });
-    })
 }

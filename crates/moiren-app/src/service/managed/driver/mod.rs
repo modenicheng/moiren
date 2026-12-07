@@ -13,6 +13,15 @@ mod observations;
 impl ServiceDriver for ManagedDriver {
     fn request(&mut self, c: &mut ServiceContext, _: &mut JobPool, request: AppRequest) {
         match request {
+            AppRequest::CreateVirtualDevice(intent) => {
+                // Publish the device without applying the audio graph.
+                let mut exports = c.graph.snapshot_ref().exports.clone();
+                exports.push(intent);
+                let _ = c.graph.edit(GraphEdit::SetExports(exports));
+            }
+            AppRequest::RetryVirtualDevice(id) => {
+                c.exports.request_retry(id);
+            }
             AppRequest::SetExportAuthorizations(values) => {
                 let previous = c.exports.authorizations.clone();
                 if let Err(error) = c.exports.set_authorizations(&values) {

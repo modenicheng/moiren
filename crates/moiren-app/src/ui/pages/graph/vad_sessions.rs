@@ -8,7 +8,18 @@ pub(super) fn panel(
     snapshot: &AppSnapshot,
     cx: &Context<StudioShell>,
 ) -> Option<Div> {
-    let device = snapshot.vad_session_device(node)?;
+    Some(device_panel(
+        snapshot.vad_session_device(node)?,
+        snapshot,
+        cx,
+    ))
+}
+
+pub(in crate::ui::pages) fn device_panel(
+    device: moiren_engine::node::VirtualEndpointId,
+    snapshot: &AppSnapshot,
+    cx: &Context<StudioShell>,
+) -> Div {
     let status = snapshot
         .exports
         .iter()
@@ -32,12 +43,12 @@ pub(super) fn panel(
         _ => Some(t!("Waiting for virtual playback device")),
     };
     if let Some(text) = readiness {
-        return Some(panel.child(label(text)));
+        return panel.child(label(text));
     }
     #[cfg(not(windows))]
     {
         let _ = cx;
-        Some(panel.child(label(t!("Windows audio sessions unavailable"))))
+        panel.child(label(t!("Windows audio sessions unavailable")))
     }
     #[cfg(windows)]
     {
@@ -50,21 +61,17 @@ pub(super) fn panel(
                 .as_ref()
                 .map(|endpoint| (name.native_identity, endpoint))
         }) else {
-            return Some(panel.child(label(t!("Waiting for Windows to discover the device"))));
+            return panel.child(label(t!("Waiting for Windows to discover the device")));
         };
         let Some(sessions) = &snapshot.vad_sessions else {
-            return Some(panel.child(label(t!("Windows audio sessions unavailable"))));
+            return panel.child(label(t!("Windows audio sessions unavailable")));
         };
         let Some(sessions) = sessions
             .get(endpoint)
             .filter(|sessions| sessions.native_identity == native)
         else {
-            return Some(panel.child(label(t!("Reading application volumes"))));
+            return panel.child(label(t!("Reading application volumes")));
         };
-        let enabled = status.active_revision.is_some() && status.gate_open;
-        let panel = panel.when(!enabled, |panel| {
-            panel.child(label(t!("Virtual playback is not active in the graph")))
-        });
         let panel = panel.when(sessions.error.is_some(), |panel| {
             panel.child(label(t!("Could not read all audio sessions")))
         });
@@ -72,11 +79,11 @@ pub(super) fn panel(
             panel.child(label(t!("Could not change all requested session volumes")))
         });
         if sessions.rows.is_empty() && sessions.error.is_none() {
-            return Some(panel.child(label(t!(
+            return panel.child(label(t!(
                 "Choose this device in Windows Volume Mixer or the application's audio settings."
-            ))));
+            )));
         }
-        Some(panel.children(sessions.rows.iter().map(|row| {
+        panel.children(sessions.rows.iter().map(|row| {
             let name = match row.kind {
                 SessionRowKind::Application => row
                     .name
@@ -94,15 +101,13 @@ pub(super) fn panel(
             };
             let generation = sessions.generation;
             let instances = row.instances.clone();
-            let can_write =
-                enabled && sessions.error.is_none() && (row.volume.is_some() || row.mixed);
+            let can_write = sessions.error.is_none() && (row.volume.is_some() || row.mixed);
             let endpoint = endpoint.clone();
             let state = cx.entity();
             let set = move |volume, cx: &mut App| {
                 state.update(cx, |shell, cx| {
                     shell.state.update(cx, |state, _| {
                         state.dispatch(AppRequest::SetVadApplicationVolume(VadApplicationVolume {
-                            node,
                             device,
                             endpoint: endpoint.clone(),
                             generation,
@@ -123,11 +128,6 @@ pub(super) fn panel(
                         .justify_between()
                         .gap(px(theme::SPACE_1))
                         .child(div().min_w_0().truncate().child(name))
-                        .child(label(if row.active {
-                            t!("Session active")
-                        } else {
-                            t!("Session idle")
-                        }))
                         .child(label(if row.muted {
                             t!("Muted · %{volume}", volume = readout).into_owned()
                         } else {
@@ -135,26 +135,32 @@ pub(super) fn panel(
                         })),
                 )
                 .child(volume_slider(
-                    row.key.clone(),
+                    format!("{device}-{}", row.key),
                     row.volume.filter(|_| !row.mixed),
                     can_write,
                     set,
                 ))
-        })))
+        }))
     }
 }
 
 pub(in crate::ui) fn export_issue(issue: ExportIssue) -> std::borrow::Cow<'static, str> {
     match issue {
+        ExportIssue::WindowsDisabled => {
+            t!("This device is disabled in Windows. Enable it in Windows sound settings.")
+        }
+        ExportIssue::CheckingWindows => {
+            t!("Windows has not confirmed that this device is available.")
+        }
         ExportIssue::MissingUsbip => {
-            t!("usbip-win2 was not found. Install it, then disable and enable this device.")
+            t!("Install usbip-win2, then retry on the Devices page.")
         }
         ExportIssue::UsbipDeviceLost => {
-            t!("The USB/IP playback device disconnected. Disable and enable it to reconnect.")
+            t!("This device disconnected. Retry on the Devices page.")
         }
-        ExportIssue::UsbipAttachFailed => t!(
-            "Could not create the USB/IP playback device. Check the log, then disable and enable it to retry."
-        ),
+        ExportIssue::UsbipAttachFailed => {
+            t!("Could not add this device to Windows. Retry on the Devices page.")
+        }
     }
 }
 

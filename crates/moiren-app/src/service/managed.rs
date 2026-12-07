@@ -272,8 +272,12 @@ impl ManagedDriver {
         let professional_observations = Arc::new(std::sync::Mutex::new(None));
         let professional_publisher = professional_observations.clone();
         let f64_publisher = professional_observations.clone();
-        let native = moiren_windows_audio::vad::WindowsVadProvider::discover().ok();
-        let playback = usbip.then(|| Arc::new(PlaybackProvider::new(native.clone())));
+        let native = if usbip {
+            None
+        } else {
+            moiren_windows_audio::vad::WindowsVadProvider::discover().ok()
+        };
+        let playback = usbip.then(|| Arc::new(PlaybackProvider::default()));
         let virtual_provider: Option<Arc<dyn VirtualBoundaryProvider>> = match &playback {
             Some(provider) => Some(provider.clone()),
             None => native.as_ref().map(|provider| provider.clone() as _),
@@ -309,7 +313,7 @@ impl ManagedDriver {
             .map_err(|error| log::warn!("Could not start VAD audio session worker: {error}"))
             .ok();
         driver.exports_runtime.adapter = match playback {
-            Some(provider) => Some(Arc::new(UsbipAdapter::new(provider, native))),
+            Some(provider) => Some(Arc::new(UsbipAdapter(provider))),
             None => native.map(|provider| Arc::new(WindowsAdapter(provider)) as _),
         };
         driver

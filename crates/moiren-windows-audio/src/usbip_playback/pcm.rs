@@ -1,7 +1,10 @@
-//! Conversion and publication are on the USB/IP thread, not the graph thread.
-use crate::virtual_owner::{BoundaryProbe, PreparedVirtualPlayback, VirtualResourceSession};
+//! USB/IP callbacks may take the transport mutex; Engine render only sees the
+//! preallocated SPSC carrier and atomic reset fences. Conversion allocates nothing.
+use crate::virtual_owner::{
+    BoundaryProbe, PreparedVirtualMicrophone, PreparedVirtualPlayback, VirtualResourceSession,
+};
 use moiren_engine::{
-    boundary::{AudioWriter, audio_bridge},
+    boundary::{AudioReader, AudioWriter, audio_bridge},
     host::{BackendError, OwnerStatus},
 };
 use std::sync::{
@@ -21,6 +24,7 @@ pub(super) struct Streams {
 struct State {
     ticket: u64,
     producer: Option<Producer>,
+    consumer: Option<Consumer>,
 }
 
 struct Producer {
@@ -28,6 +32,16 @@ struct Producer {
     writer: AudioWriter<f32>,
     observed_ticket: u64,
 }
+
+struct Consumer {
+    lease: Arc<Lease>,
+    reader: AudioReader<f32>,
+    observed_ticket: u64,
+    next_frame: Option<u64>,
+}
+
+const CAPTURE_CHUNK_FRAMES: usize = 128;
+const PCM24_SCALE: f32 = 8_388_608.0;
 
 #[derive(Default)]
 struct Lease {
@@ -70,9 +84,7 @@ impl Streams {
         let mut state = self.state();
         state.ticket = ticket;
         let ticket = self.admitted_ticket(&state);
-        if let Some(producer) = &mut state.producer {
-            producer.synchronize(ticket);
-        }
+        state.synchronize(ticket);
     }
 
     pub(super) fn retire(&self) {
@@ -120,24 +132,139 @@ impl Streams {
         })
     }
 
+    pub(super) fn prepare_microphone(
+        self: &Arc<Self>,
+        frames: usize,
+        budget: usize,
+    ) -> Result<PreparedVirtualMicrophone, BackendError> {
+        if !(1..=2).contains(&self.channels) {
+            return Err(BackendError::Unsupported(
+                "USB/IP microphone requires mono or stereo".into(),
+            ));
+        }
+        let mut state = self.state();
+        if self.is_retired()
+            || state
+                .consumer
+                .as_ref()
+                .is_some_and(|c| !c.lease.stopped.load(Ordering::Acquire))
+        {
+            return Err(BackendError::ResourceUnavailable(
+                "USB/IP microphone lease unavailable".into(),
+            ));
+        }
+        let (carrier, reader) = audio_bridge(2, frames, budget)
+            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        let lease = Arc::new(Lease::default());
+        // Do not queue audio before the first Windows capture callback, even
+        // if this replacement lease was prepared with an open ticket.
+        lease.reset.fetch_add(1, Ordering::Relaxed);
+        state.consumer = Some(Consumer {
+            lease: lease.clone(),
+            reader,
+            observed_ticket: self.admitted_ticket(&state),
+            next_frame: None,
+        });
+        Ok(PreparedVirtualMicrophone {
+            carrier,
+            reset_epoch: lease.reset.clone(),
+            producer_quiesced_epoch: lease.producer.clone(),
+            consumer_quiesced_epoch: lease.consumer.clone(),
+            probe: lease.probe.clone(),
+            session: Box::new(Session {
+                streams: self.clone(),
+                lease,
+            }),
+        })
+    }
+
     fn synchronize(&self) {
         let mut state = self.state();
         let ticket = self.admitted_ticket(&state);
-        if let Some(producer) = &mut state.producer {
+        state.synchronize(ticket);
+    }
+}
+
+impl State {
+    fn synchronize(&mut self, ticket: u64) {
+        if let Some(producer) = &mut self.producer {
             producer.synchronize(ticket);
         }
+        if let Some(consumer) = &mut self.consumer {
+            consumer
+                .lease
+                .synchronize_ticket(&mut consumer.observed_ticket, ticket);
+        }
+    }
+}
+
+impl Lease {
+    fn synchronize_ticket(&self, observed: &mut u64, ticket: u64) -> u64 {
+        if ticket != *observed {
+            *observed = ticket;
+            self.reset.fetch_add(1, Ordering::AcqRel);
+        }
+        self.reset.load(Ordering::Acquire)
     }
 }
 
 impl Producer {
     fn synchronize(&mut self, ticket: u64) -> u64 {
-        if ticket != self.observed_ticket {
-            self.observed_ticket = ticket;
-            self.lease.reset.fetch_add(1, Ordering::AcqRel);
-        }
-        let epoch = self.lease.reset.load(Ordering::Acquire);
+        let epoch = self
+            .lease
+            .synchronize_ticket(&mut self.observed_ticket, ticket);
         self.lease.producer.store(epoch, Ordering::Release);
         epoch
+    }
+}
+
+impl Consumer {
+    fn synchronize(&mut self, frame: u64, frames: usize, ticket: u64) -> Option<u64> {
+        if self
+            .next_frame
+            .replace(frame.wrapping_add(frames as u64))
+            .is_some_and(|next| next != frame)
+        {
+            // A Windows client can stop issuing URBs without closing our
+            // device. Do not play back queued audio from before the gap.
+            self.lease.reset.fetch_add(1, Ordering::AcqRel);
+        }
+        let epoch = self
+            .lease
+            .synchronize_ticket(&mut self.observed_ticket, ticket);
+        if self.lease.consumer.load(Ordering::Acquire) != epoch {
+            if self.lease.producer.load(Ordering::Acquire) == epoch {
+                self.reader.discard();
+                self.lease.consumer.store(epoch, Ordering::Release);
+            }
+            return None;
+        }
+        Some(epoch)
+    }
+
+    fn encode(&mut self, output: &mut [i32], channels: usize) {
+        // Keep the missing tail silent even if the graph publishes more frames
+        // halfway through this USB packet.
+        let requested = output.len() / channels;
+        let available = self.reader.available_frames().min(requested);
+        let mut scratch = [0.; CAPTURE_CHUNK_FRAMES * 2];
+        for chunk in output[..available * channels].chunks_mut(CAPTURE_CHUNK_FRAMES * channels) {
+            let scratch = &mut scratch[..chunk.len() / channels * 2];
+            self.reader
+                .read_interleaved(scratch)
+                .expect("complete stereo carrier frames");
+            for (dst, src) in chunk
+                .chunks_exact_mut(channels)
+                .zip(scratch.as_chunks::<2>().0)
+            {
+                for (word, &sample) in dst.iter_mut().zip(src) {
+                    *word = pcm_word(sample);
+                }
+            }
+        }
+        if available < requested {
+            self.lease.probe.record_transport_xrun();
+        }
     }
 }
 
@@ -165,14 +292,57 @@ impl Uac2Streams for Streams {
         }
     }
 
-    fn capture(&self, _frame: u64, samples: &mut [i32]) {
+    fn capture(&self, frame: u64, samples: &mut [i32]) {
         samples.fill(0);
+        if samples.is_empty()
+            || !(1..=2).contains(&self.channels)
+            || !samples.len().is_multiple_of(self.channels)
+        {
+            return;
+        }
+        let mut state = self.state();
+        let ticket = self.admitted_ticket(&state);
+        let Some(consumer) = &mut state.consumer else {
+            return;
+        };
+        let lease_is_live = |lease: &Lease| {
+            !self.is_retired()
+                && !lease.stopped.load(Ordering::Acquire)
+                && lease.active.load(Ordering::Acquire)
+        };
+        if !lease_is_live(&consumer.lease) {
+            return;
+        }
+        let Some(epoch) = consumer.synchronize(frame, samples.len() / self.channels, ticket) else {
+            return;
+        };
+        if ticket == 0 {
+            return;
+        }
+        consumer.encode(samples, self.channels);
+        // The Engine or service can request revocation without taking the
+        // transport mutex. Do not return a packet that raced a visible reset.
+        if !lease_is_live(&consumer.lease)
+            || self.admission.load(Ordering::Acquire) != ticket
+            || consumer.lease.reset.load(Ordering::Acquire) != epoch
+        {
+            samples.fill(0);
+        }
     }
 }
 
 fn pcm_sample(word: i32) -> f32 {
-    // usbip-audio returns the raw left-aligned, signed 24-in-32 container.
-    (word >> 8) as f32 * (1.0 / 8_388_608.0)
+    // usbip-audio uses the raw left-aligned, signed 24-in-32 container.
+    (word >> 8) as f32 * (1.0 / PCM24_SCALE)
+}
+
+fn pcm_word(sample: f32) -> i32 {
+    let sample = crate::codec::finite(f64::from(sample));
+    let scale = f64::from(PCM24_SCALE);
+    let quantized = (sample.clamp(-1.0, 1.0) * scale)
+        .round()
+        .clamp(-scale, scale - 1.0) as i32;
+    quantized.wrapping_shl(8)
 }
 
 struct Session {
@@ -286,5 +456,152 @@ mod tests {
         );
         streams.playback(3, &[-0x2000_0000]);
         assert_eq!(prepared.carrier.available_frames(), 0);
+    }
+
+    fn acknowledge_producer(prepared: &PreparedVirtualMicrophone) -> u64 {
+        let epoch = prepared.reset_epoch.load(Ordering::Acquire);
+        prepared
+            .producer_quiesced_epoch
+            .store(epoch, Ordering::Release);
+        epoch
+    }
+
+    #[test]
+    fn microphone_encodes_stereo_pcm24_and_zero_fills_short_or_invalid_packets() {
+        let streams = Arc::new(Streams::new(2, Arc::new(AtomicU64::new(1))));
+        let mut prepared = streams.prepare_microphone(256, 4096).unwrap();
+        assert!(matches!(prepared.session.status(), OwnerStatus::Starting));
+        prepared.session.activate().unwrap();
+        assert!(matches!(prepared.session.status(), OwnerStatus::Running));
+        let mut packet = [42; 8];
+        streams.capture(0, &mut packet);
+        assert_eq!(packet, [0; 8]);
+        streams.set_gate(1);
+        acknowledge_producer(&prepared);
+        streams.capture(4, &mut packet);
+        assert_eq!(packet, [0; 8]);
+        let input = [0.5, -0.25, f32::NAN, f32::INFINITY, 1.5, -2.0];
+        prepared.carrier.write_interleaved(&input).unwrap();
+        // An incomplete frame neither leaks a sentinel nor consumes PCM.
+        let mut malformed = [42; 3];
+        streams.capture(8, &mut malformed);
+        assert_eq!(malformed, [0; 3]);
+        streams.capture(8, &mut packet);
+        assert_eq!(
+            packet,
+            [0x4000_0000, -0x2000_0000, 0, 0, 0x7fff_ff00, i32::MIN, 0, 0]
+        );
+        assert_eq!(prepared.probe.snapshot().xruns, 1);
+    }
+
+    #[test]
+    fn microphone_encodes_mono_from_slot_zero_across_bounded_scratch_chunks() {
+        let streams = Arc::new(Streams::new(1, Arc::new(AtomicU64::new(1))));
+        let frames = CAPTURE_CHUNK_FRAMES + 1;
+        let mut prepared = streams.prepare_microphone(frames, 4096).unwrap();
+        prepared.session.activate().unwrap();
+        streams.set_gate(1);
+        acknowledge_producer(&prepared);
+        streams.capture(0, &mut [42]);
+        prepared
+            .carrier
+            .write_frames((0..frames).map(|i| [if i % 2 == 0 { 0.5 } else { -0.25 }, 0.75]))
+            .unwrap();
+        let mut packet = [42; CAPTURE_CHUNK_FRAMES + 2];
+        streams.capture(1, &mut packet);
+        for (i, &word) in packet[..frames].iter().enumerate() {
+            assert_eq!(
+                word,
+                if i % 2 == 0 {
+                    0x4000_0000
+                } else {
+                    -0x2000_0000
+                }
+            );
+        }
+        assert_eq!(packet[frames], 0);
+    }
+
+    #[test]
+    fn microphone_discards_old_audio_only_after_graph_quiesces() {
+        let admission = Arc::new(AtomicU64::new(1));
+        let streams = Arc::new(Streams::new(2, admission.clone()));
+        let mut prepared = streams.prepare_microphone(8, 1024).unwrap();
+        streams.set_gate(1);
+        prepared.session.activate().unwrap();
+        let epoch = acknowledge_producer(&prepared);
+        let mut packet = [42; 2];
+        streams.capture(0, &mut packet);
+        assert_eq!(packet, [0; 2]);
+        prepared.carrier.write_interleaved(&[1.0; 2]).unwrap();
+        admission.store(2, Ordering::Release);
+        streams.set_gate(2);
+        streams.capture(1, &mut packet);
+        assert_eq!(packet, [0; 2]);
+        assert_eq!(
+            prepared.consumer_quiesced_epoch.load(Ordering::Acquire),
+            epoch
+        );
+        // An old write that crossed the reset is discarded as well.
+        prepared.carrier.write_interleaved(&[1.0; 2]).unwrap();
+        let epoch = acknowledge_producer(&prepared);
+        streams.capture(2, &mut packet);
+        assert_eq!(packet, [0; 2]);
+        assert_eq!(
+            prepared.consumer_quiesced_epoch.load(Ordering::Acquire),
+            epoch
+        );
+        prepared.carrier.write_interleaved(&[0.5, -0.25]).unwrap();
+        streams.capture(3, &mut packet);
+        assert_eq!(packet, [0x4000_0000, -0x2000_0000]);
+    }
+
+    #[test]
+    fn microphone_capture_gap_does_not_replay_audio_from_before_the_gap() {
+        let streams = Arc::new(Streams::new(1, Arc::new(AtomicU64::new(1))));
+        let mut prepared = streams.prepare_microphone(8, 1024).unwrap();
+        prepared.session.activate().unwrap();
+        streams.set_gate(1);
+        acknowledge_producer(&prepared);
+        let mut packet = [42];
+        streams.capture(0, &mut packet);
+        prepared.carrier.write_interleaved(&[1.0; 2]).unwrap();
+        streams.capture(2000, &mut packet);
+        assert_eq!(packet, [0]);
+        acknowledge_producer(&prepared);
+        streams.capture(2001, &mut packet);
+        assert_eq!(packet, [0]);
+        prepared.carrier.write_interleaved(&[-0.5, 0.0]).unwrap();
+        streams.capture(2002, &mut packet);
+        assert_eq!(packet, [-0x4000_0000]);
+    }
+
+    #[test]
+    fn microphone_checks_budget_and_releases_its_lease_for_a_fresh_session() {
+        let streams = Arc::new(Streams::new(1, Arc::new(AtomicU64::new(1))));
+        assert!(streams.prepare_microphone(8, 63).is_err());
+        let mut prepared = streams.prepare_microphone(8, 64).unwrap();
+        assert!(streams.prepare_microphone(8, 64).is_err());
+        streams.set_gate(1);
+        prepared.session.activate().unwrap();
+        acknowledge_producer(&prepared);
+        let mut packet = [42];
+        streams.capture(0, &mut packet);
+        prepared.carrier.write_interleaved(&[1.0; 2]).unwrap();
+        prepared.session.stop_and_join().unwrap();
+        streams.capture(1, &mut packet);
+        assert_eq!(packet, [0]);
+        let replacement = streams.prepare_microphone(8, 128).unwrap();
+        assert_eq!(replacement.carrier.available_frames(), 8);
+        streams.retire();
+        assert!(
+            replacement
+                .session
+                .failure_flag()
+                .unwrap()
+                .load(Ordering::Acquire)
+        );
+        assert!(replacement.session.activate().is_err());
+        assert!(streams.prepare_microphone(8, 128).is_err());
     }
 }

@@ -1,113 +1,67 @@
 use super::*;
 use moiren_windows_audio::usbip_playback::{
-    PlaybackDefinition, PlaybackObservation, PlaybackProblem, PlaybackProvider, PlaybackState,
+    Direction, PlaybackDefinition, PlaybackObservation, PlaybackProblem, PlaybackProvider,
+    PlaybackState,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(crate) struct UsbipAdapter {
-    playback: Arc<PlaybackProvider>,
-    microphone: Option<WindowsAdapter>,
-    microphone_ticket: AtomicU64,
-}
-
-impl UsbipAdapter {
-    pub fn new(
-        playback: Arc<PlaybackProvider>,
-        microphone: Option<Arc<moiren_windows_audio::vad::WindowsVadProvider>>,
-    ) -> Self {
-        Self {
-            playback,
-            microphone: microphone.map(WindowsAdapter),
-            microphone_ticket: AtomicU64::default(),
-        }
-    }
-}
+pub(crate) struct UsbipAdapter(pub Arc<PlaybackProvider>);
 
 impl Adapter for UsbipAdapter {
     fn authorize(&self, revision: Option<u64>) -> u64 {
-        self.playback.authorize(false);
-        if let Some(microphone) = &self.microphone {
-            self.microphone_ticket
-                .store(microphone.authorize(revision), Ordering::Release);
-        }
-        self.playback.authorize(revision.is_some())
+        self.0.authorize(revision.is_some())
     }
 
-    fn microphone_available(&self) -> bool {
-        self.microphone.is_some()
-    }
-
-    fn playback_default_eligibility(&self) -> bool {
+    fn default_eligibility(&self) -> bool {
         false
     }
 
-    fn execute(&self, mut work: Work) -> Batch {
+    fn execute(&self, work: Work) -> Batch {
         if work.shutdown {
-            self.playback.shutdown();
+            self.0.shutdown();
         }
-        work.actions.retain(|dispatch| {
-            match &dispatch.action {
-                ExportAction::Create { intent, .. }
-                    if intent.direction == ExportDirection::Playback =>
-                {
-                    self.playback.create(PlaybackDefinition {
-                        id: intent.endpoint_id,
-                        name: intent.name.clone(),
-                        channels: intent.channels as u16,
-                    });
-                }
-                ExportAction::SetGate { endpoint_id, open } if self.playback.owns(*endpoint_id) => {
+        for dispatch in work.actions {
+            match dispatch.action {
+                ExportAction::Create { intent, .. } => self.0.create(PlaybackDefinition {
+                    id: intent.endpoint_id,
+                    name: intent.name,
+                    channels: intent.channels as u16,
+                    direction: match intent.direction {
+                        ExportDirection::Playback => Direction::Playback,
+                        ExportDirection::Microphone => Direction::Microphone,
+                    },
+                }),
+                ExportAction::SetGate { endpoint_id, open } => {
                     if let Some(stamp) = dispatch.expected {
-                        self.playback.set_gate(
-                            *endpoint_id,
-                            stamp[0],
-                            if *open { work.ticket } else { 0 },
-                        );
+                        self.0
+                            .set_gate(endpoint_id, stamp[0], if open { work.ticket } else { 0 });
                     }
                 }
-                ExportAction::Remove { endpoint_id } if self.playback.owns(*endpoint_id) => {
-                    if work.drained
-                        && let Some(stamp) = dispatch.expected
-                    {
-                        self.playback.remove(*endpoint_id, stamp[0]);
+                ExportAction::Remove { endpoint_id } => {
+                    if let Some(stamp) = dispatch.expected {
+                        self.0.remove(endpoint_id, stamp[0]);
                     }
                 }
-                _ => return true,
+                ExportAction::SetDefaultEligibility { .. } => {}
             }
-            false
-        });
-        // Loading an updated microphone ticket must not confer authority on
-        // work issued under a previous basis (even at the same revision).
-        let microphone_ticket = self.microphone_ticket.load(Ordering::Acquire);
-        if !self.playback.is_admitted(work.ticket) {
-            work.actions.retain(|dispatch| {
-                !matches!(dispatch.action, ExportAction::SetGate { open: true, .. })
-            });
         }
-        work.ticket = microphone_ticket;
-        let mut batch = self.microphone.as_ref().map_or_else(
-            || Batch {
-                observations: Vec::new(),
-                errors: Vec::new(),
-            },
-            |microphone| microphone.execute(work),
-        );
-        batch
-            .observations
-            .extend(self.playback.observations().into_iter().map(observe));
-        batch
+        Batch {
+            observations: self.0.observations().into_iter().map(observe).collect(),
+            errors: Vec::new(),
+        }
     }
 }
 
 fn observe(view: PlaybackObservation) -> NativeObservation {
-    // The zero session field distinguishes a USB attachment generation from
-    // ACX evidence. It participates in dispatch and session identity only.
+    // The zero session field distinguishes a USB attachment generation from ACX evidence.
     let stamp = [view.generation, 0, view.generation, 0, 0];
     let mut result = NativeObservation {
         intent: ExportIntent {
             endpoint_id: view.definition.id,
             name: view.definition.name,
-            direction: ExportDirection::Playback,
+            direction: match view.definition.direction {
+                Direction::Playback => ExportDirection::Playback,
+                Direction::Microphone => ExportDirection::Microphone,
+            },
             channels: usize::from(view.definition.channels),
             enabled: true,
             binding: None,
@@ -141,6 +95,14 @@ fn observe(view: PlaybackObservation) -> NativeObservation {
             });
             ExportResourceState::Present
         }
+        PlaybackState::WindowsDisabled => {
+            result.issue = Some(ExportIssue::WindowsDisabled);
+            ExportResourceState::Unavailable
+        }
+        PlaybackState::CheckingWindows => {
+            result.issue = Some(ExportIssue::CheckingWindows);
+            ExportResourceState::Unavailable
+        }
         PlaybackState::Failed(problem) => {
             result.issue = Some(match problem {
                 PlaybackProblem::MissingUsbip => ExportIssue::MissingUsbip,
@@ -158,63 +120,115 @@ mod tests {
     use super::*;
 
     #[test]
-    fn playback_is_available_without_moiren_driver_and_failed_attach_waits_for_user() {
-        let id = VirtualEndpointId::from_bytes([0x31; 16]);
+    fn usbip_creates_both_directions_without_native_driver_or_default_policy() {
         let mut runtime = Runtime {
-            adapter: Some(Arc::new(UsbipAdapter::new(Arc::default(), None))),
+            adapter: Some(Arc::new(UsbipAdapter(Arc::default()))),
             ..Runtime::default()
         };
         let mut service = ExportService::default();
-        let failed = observe(PlaybackObservation {
-            definition: PlaybackDefinition {
-                id,
-                name: "Playback".into(),
+        let exports = [ExportDirection::Playback, ExportDirection::Microphone].map(|direction| {
+            ExportIntent {
+                endpoint_id: VirtualEndpointId::from_bytes(
+                    [if direction == ExportDirection::Playback {
+                        1
+                    } else {
+                        2
+                    }; 16],
+                ),
+                name: direction.title().into(),
+                direction,
                 channels: 2,
-            },
-            generation: 1,
-            state: PlaybackState::Failed(PlaybackProblem::AttachFailed),
+                enabled: true,
+                binding: None,
+            }
         });
-        let playback = failed.intent.clone();
-        let microphone = ExportIntent {
-            endpoint_id: VirtualEndpointId::from_bytes([0x32; 16]),
-            direction: ExportDirection::Microphone,
-            ..playback.clone()
-        };
         service
             .set_authorizations(&[ExportAuthorization {
-                endpoint_id: id,
+                endpoint_id: exports[1].endpoint_id,
                 allow_default: true,
             }])
             .unwrap();
         runtime.project(&mut service, None, &[], None);
-        let exports = [playback.clone(), microphone];
-        let plan = service.reconcile_for(&exports, 1, None);
         assert_eq!(
-            plan.actions,
-            [ExportAction::Create {
-                intent: playback.clone(),
+            service.reconcile_for(&exports, 1, None).actions,
+            exports.clone().map(|intent| ExportAction::Create {
+                intent,
                 allow_default: false
-            }]
+            })
         );
+    }
+
+    #[test]
+    fn usbip_retry_waits_for_confirmed_removal_and_does_not_detach_a_disabled_device() {
+        let mut runtime = Runtime {
+            adapter: Some(Arc::new(UsbipAdapter(Arc::default()))),
+            ..Runtime::default()
+        };
+        let mut service = ExportService::default();
+        runtime.project(&mut service, None, &[], None);
+        let id = VirtualEndpointId::from_bytes([1; 16]);
+        let definition = PlaybackDefinition {
+            id,
+            name: "Microphone".into(),
+            channels: 2,
+            direction: Direction::Microphone,
+        };
+        let batch = |state| {
+            Ok(Batch {
+                observations: vec![observe(PlaybackObservation {
+                    definition: definition.clone(),
+                    generation: 1,
+                    state,
+                })],
+                errors: vec![],
+            })
+        };
+        let desired = [ExportIntent {
+            endpoint_id: id,
+            name: definition.name.clone(),
+            direction: ExportDirection::Microphone,
+            channels: 2,
+            enabled: true,
+            binding: None,
+        }];
+        for (state, issue) in [
+            (PlaybackState::WindowsDisabled, ExportIssue::WindowsDisabled),
+            (PlaybackState::CheckingWindows, ExportIssue::CheckingWindows),
+        ] {
+            runtime.complete(&mut service, batch(state));
+            assert_eq!(service.statuses_for(&desired, None)[0].issue, Some(issue));
+            service.request_retry(id);
+            assert!(service.reconcile_for(&desired, 1, None).actions.is_empty());
+        }
+
+        runtime.complete(
+            &mut service,
+            batch(PlaybackState::Failed(PlaybackProblem::AttachFailed)),
+        );
+        assert!(service.reconcile_for(&desired, 1, None).actions.is_empty());
+        service.request_retry(id);
+        let work = runtime.work(&service, &desired, 1, None, false).unwrap();
+        assert_eq!(work.actions.len(), 1);
         assert_eq!(
-            service.statuses_for(&exports, None)[1].resource,
-            ExportResourceState::Unavailable
+            work.actions[0].action,
+            ExportAction::Remove { endpoint_id: id }
+        );
+        assert_eq!(work.actions[0].expected, Some([1, 0, 1, 0, 0]));
+
+        runtime.complete(&mut service, batch(PlaybackState::Removing));
+        assert!(service.reconcile_for(&desired, 1, None).actions.is_empty());
+        runtime.complete(&mut service, batch(PlaybackState::Absent));
+        assert_eq!(
+            service.reconcile_for(&desired, 1, None).actions,
+            [ExportAction::Create {
+                intent: desired[0].clone(),
+                allow_default: false
+            },]
         );
         runtime.complete(
             &mut service,
-            Ok(Batch {
-                observations: vec![failed],
-                errors: Vec::new(),
-            }),
+            batch(PlaybackState::Failed(PlaybackProblem::AttachFailed)),
         );
-        assert_eq!(
-            service.statuses_for(&exports, None)[0].issue,
-            Some(ExportIssue::UsbipAttachFailed)
-        );
-        assert!(service.reconcile_for(&exports, 1, None).actions.is_empty());
-        assert_eq!(
-            service.reconcile_for(&[], 2, None).actions,
-            [ExportAction::Remove { endpoint_id: id }]
-        );
+        assert!(service.reconcile_for(&desired, 1, None).actions.is_empty());
     }
 }

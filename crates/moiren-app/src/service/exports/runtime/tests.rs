@@ -16,6 +16,7 @@ pub(crate) struct FakeAdapter {
     pub hold_open: AtomicBool,
     pub open_entered: AtomicBool,
     pub calls: Mutex<Vec<(String, Option<u64>, String)>>,
+    usbip: bool,
     records: Mutex<BTreeMap<VirtualEndpointId, Record>>,
 }
 struct Record {
@@ -37,11 +38,34 @@ impl Default for FakeAdapter {
             hold_open: AtomicBool::new(false),
             open_entered: AtomicBool::new(false),
             calls: Mutex::new(Vec::new()),
+            usbip: false,
             records: Mutex::new(BTreeMap::new()),
         }
     }
 }
+impl FakeAdapter {
+    pub(crate) fn usbip() -> Self {
+        Self {
+            usbip: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl Record {
+    fn windows_id(&self) -> String {
+        format!(
+            "test-mmdevice-{}-{}",
+            self.intent.endpoint_id, self.stamp[0]
+        )
+    }
+}
+
 impl Adapter for FakeAdapter {
+    fn default_eligibility(&self) -> bool {
+        !self.usbip
+    }
+
     fn authorize(&self, revision: Option<u64>) -> u64 {
         self.revision
             .store(revision.unwrap_or(0), Ordering::Release);
@@ -103,7 +127,11 @@ impl Adapter for FakeAdapter {
                         intent.endpoint_id,
                         Record {
                             intent,
-                            stamp: [generation, 7, generation, 3, 5],
+                            stamp: if self.usbip {
+                                [generation, 0, generation, 0, 0]
+                            } else {
+                                [generation, 7, generation, 3, 5]
+                            },
                             resource: if self.uncertain_create.load(Ordering::Acquire) {
                                 ExportResourceState::Creating
                             } else {
@@ -145,7 +173,10 @@ impl Adapter for FakeAdapter {
                     ));
                 }
                 ExportAction::Remove { endpoint_id } => {
-                    assert!(work.drained, "native retirement must wait for host reap");
+                    assert!(
+                        self.usbip || work.drained,
+                        "native retirement must wait for host reap"
+                    );
                     let record = records.get_mut(&endpoint_id).unwrap();
                     assert!(!record.gate);
                     assert_eq!(dispatch.expected, Some(record.stamp));
@@ -163,7 +194,15 @@ impl Adapter for FakeAdapter {
             .map(|record| NativeObservation {
                 intent: record.intent.clone(),
                 snapshot: (!self.uncertain_create.load(Ordering::Acquire)).then_some(record.stamp),
-                windows_name: None,
+                windows_name: (self.usbip && record.resource == ExportResourceState::Present).then(
+                    || WindowsEndpointNameObservation {
+                        native_identity: [record.stamp[0], record.stamp[1], record.stamp[2]],
+                        observed_qpc_100ns: None,
+                        mmdevice_id: Some(record.windows_id()),
+                        name: Some(record.intent.name.clone()),
+                        error: None,
+                    },
+                ),
                 resource: record.resource,
                 gate_open: record.gate,
                 allow_default: record.allow_default,

@@ -19,8 +19,9 @@ use windows::{
         },
         Foundation::ERROR_NOT_FOUND,
         Media::Audio::{
-            DEVICE_STATE_ACTIVE, IDeviceTopology, IMMDevice, IMMDeviceCollection,
-            IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+            DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATEMASK_ALL,
+            EDataFlow, IDeviceTopology, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
+            MMDeviceEnumerator,
         },
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ},
@@ -47,11 +48,12 @@ const ENUM_TIMEOUT: Duration = Duration::from_secs(8);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_PNP_DEPTH: usize = 32;
 
-type Resolved = (String, Option<String>);
+pub(super) type Resolved = (String, Option<String>, DEVICE_STATE);
 
 pub(super) fn resolve(
     serial: &str,
     port: u16,
+    flow: EDataFlow,
     streams: Arc<Streams>,
 ) -> Result<Resolved, PlaybackError> {
     let serial = serial.to_owned();
@@ -62,7 +64,7 @@ pub(super) fn resolve(
     thread::Builder::new()
         .name("moiren-usbip-playback-enumeration".into())
         .spawn(move || {
-            let _ = send.send(poll_for_endpoint(&serial, port, deadline, &streams));
+            let _ = send.send(poll_for_endpoint(&serial, port, flow, deadline, &streams));
         })
         .map_err(|error| enumeration_error("starting the enumeration worker", error))?;
     receive
@@ -73,6 +75,7 @@ pub(super) fn resolve(
 fn poll_for_endpoint(
     serial: &str,
     port: u16,
+    flow: EDataFlow,
     deadline: Instant,
     streams: &Streams,
 ) -> Result<Resolved, PlaybackError> {
@@ -83,7 +86,7 @@ fn poll_for_endpoint(
         if streams.is_retired() {
             return Err(PlaybackError::Cancelled);
         }
-        let observation = match find_render_endpoint(&enumerator, serial, port) {
+        let observation = match find_endpoint(&enumerator, serial, port, flow) {
             Ok(Some(endpoint)) => return Ok(endpoint),
             Err(PlaybackError::AmbiguousEndpoint) => {
                 return Err(PlaybackError::AmbiguousEndpoint);
@@ -99,32 +102,49 @@ fn poll_for_endpoint(
     }
 }
 
-pub(super) fn is_active(id: &str) -> Result<bool, PlaybackError> {
+pub(super) fn rediscover(
+    serial: &str,
+    port: u16,
+    flow: EDataFlow,
+) -> Result<Option<Resolved>, PlaybackError> {
+    let _apartment =
+        Apartment::new().map_err(|error| enumeration_error("CoInitializeEx", error))?;
+    find_endpoint(&enumerator()?, serial, port, flow)
+}
+
+pub(super) fn state(id: &str) -> Result<Option<DEVICE_STATE>, PlaybackError> {
     let _apartment =
         Apartment::new().map_err(|error| enumeration_error("CoInitializeEx", error))?;
     let enumerator = enumerator()?;
-    is_active_endpoint(&enumerator, id)
+    endpoint_state(&enumerator, id)
 }
 
-fn is_active_endpoint(enumerator: &IMMDeviceEnumerator, id: &str) -> Result<bool, PlaybackError> {
+fn endpoint_state(
+    enumerator: &IMMDeviceEnumerator,
+    id: &str,
+) -> Result<Option<DEVICE_STATE>, PlaybackError> {
     // SAFETY: the enumerator stays in its COM apartment and the ID is terminated.
     let device = match unsafe { enumerator.GetDevice(&HSTRING::from(id)) } {
         Ok(device) => device,
-        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(false),
-        Err(error) => return Err(enumeration_error("opening USB/IP render endpoint", error)),
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
+        Err(error) => return Err(enumeration_error("opening USB/IP audio device", error)),
     };
-    // SAFETY: `device` belongs to this apartment.
-    let state = unsafe { device.GetState() }
-        .map_err(|error| enumeration_error("querying USB/IP render endpoint state", error))?;
-    Ok(state == DEVICE_STATE_ACTIVE)
+    device_state(&device).map(Some)
 }
 
-fn find_render_endpoint(
+fn device_state(device: &IMMDevice) -> Result<DEVICE_STATE, PlaybackError> {
+    // SAFETY: `device` belongs to this apartment.
+    unsafe { device.GetState() }
+        .map_err(|error| enumeration_error("querying USB/IP audio device state", error))
+}
+
+fn find_endpoint(
     enumerator: &IMMDeviceEnumerator,
     serial: &str,
     port: u16,
+    flow: EDataFlow,
 ) -> Result<Option<Resolved>, PlaybackError> {
-    let devices = active_render_devices(enumerator)?;
+    let devices = audio_devices(enumerator, flow)?;
     let mut matched = None;
     let mut scan_error = None;
     for index in 0..device_count(&devices)? {
@@ -140,18 +160,25 @@ fn find_render_endpoint(
                     match adapter_instance(enumerator, &device) {
                         Ok(instance) => belongs_to_usb_device(&instance, serial, port),
                         Err(error) => {
-                            Err(enumeration_error("reading render adapter topology", error))
+                            Err(enumeration_error("reading audio adapter topology", error))
                         }
                     }
                 }
             },
         );
         match belongs {
-            Ok(true) => {
-                if matched.replace((id, friendly_name(&device).ok())).is_some() {
-                    return Err(PlaybackError::AmbiguousEndpoint);
+            Ok(true) => match device_state(&device) {
+                Ok(state) if matches!(state, DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED) => {
+                    if matched
+                        .replace((id, friendly_name(&device).ok(), state))
+                        .is_some()
+                    {
+                        return Err(PlaybackError::AmbiguousEndpoint);
+                    }
                 }
-            }
+                Ok(_) => {}
+                Err(error) => scan_error = Some(error),
+            },
             Ok(false) => {}
             Err(error) => scan_error = Some(error),
         }
@@ -170,12 +197,13 @@ fn enumerator() -> Result<IMMDeviceEnumerator, PlaybackError> {
         .map_err(|error| enumeration_error("creating IMMDeviceEnumerator", error))
 }
 
-fn active_render_devices(
+fn audio_devices(
     enumerator: &IMMDeviceEnumerator,
+    flow: EDataFlow,
 ) -> Result<IMMDeviceCollection, PlaybackError> {
-    // SAFETY: enumerator is apartment-local and the flags select render only.
-    unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }
-        .map_err(|error| enumeration_error("EnumAudioEndpoints(active render)", error))
+    // SAFETY: the enumerator is apartment-local; the flow is render or capture.
+    unsafe { enumerator.EnumAudioEndpoints(flow, DEVICE_STATE(DEVICE_STATEMASK_ALL)) }
+        .map_err(|error| enumeration_error("enumerating USB/IP audio devices", error))
 }
 
 fn device_count(devices: &IMMDeviceCollection) -> Result<u32, PlaybackError> {

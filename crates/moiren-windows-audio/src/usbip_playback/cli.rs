@@ -18,6 +18,7 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
+#[derive(Clone)]
 pub(super) struct Usbip(PathBuf);
 
 impl Usbip {
@@ -67,7 +68,12 @@ impl Usbip {
         expected: Option<u16>,
     ) -> Result<Option<u16>, PlaybackError> {
         let output = self.run("port", &["port"], CONTROL_TIMEOUT)?;
-        Ok(identity::owned_port(&output, location, serial, expected))
+        identity::owned_port(&output, location, serial, expected).map_err(|detail| {
+            PlaybackError::UsbipCommand {
+                operation: "port",
+                detail: detail.into(),
+            }
+        })
     }
 
     pub(super) fn detach(&self, port: u16) -> Result<(), PlaybackError> {

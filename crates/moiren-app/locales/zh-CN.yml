@@ -269,9 +269,9 @@ _version: 2
 "No active native timing. Start audio to inspect the actual stream clocks.":
   en: No active native timing. Start audio to inspect the actual stream clocks.
   zh-CN: 暂无活动的原生时序。启动音频后即可查看实际流时钟。
-"Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.":
-  en: Microphone default eligibility is permission on this computer only, not saved in the project. Off prevents both Windows automatic and user manual default selection. On only permits eligibility; it does not set a Windows default.
-  zh-CN: 默认资格仅是本机上的许可，不会保存到项目中。关闭时既阻止 Windows 自动选择默认，也阻止用户手动设为默认。开启只表示允许成为默认，并不会设置 Windows 默认设备。
+"Retry":
+  en: Retry
+  zh-CN: 重试
 "Playback":
   en: Playback
   zh-CN: 播放
@@ -284,9 +284,6 @@ _version: 2
 "Type":
   en: Type
   zh-CN: 类型
-"Changing channels, a name, or eligibility safely retires and recreates the endpoint; clear or change the binding on the Graph IO node first.":
-  en: "Changing channels, a name, or eligibility safely retires and recreates the endpoint; clear or change the binding on the Graph IO node first."
-  zh-CN: 更改声道、名称或默认资格会安全地退役并重建端点；请先在 Graph 的 IO 节点上清除或更改绑定。
 "Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device.":
   en: "Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device."
   zh-CN: 虚拟扬声器：其他应用把声音播放进 Moiren 的输入。虚拟麦克风：Moiren 的输出送给其他应用。在 Graph 的输入/输出节点上选择此设备；每个 IO 节点只属于一个虚拟设备。
@@ -311,42 +308,21 @@ _version: 2
 "Endpoint name (1-63 UTF-16 units; no control characters)":
   en: Endpoint name (1-63 UTF-16 units; no control characters)
   zh-CN: 端点名称（1-63 个 UTF-16 单元；不含控制字符）
-"Endpoint":
-  en: Endpoint
-  zh-CN: 端点
-"Absent":
-  en: Absent
-  zh-CN: 不存在
-"Creating":
-  en: Creating
-  zh-CN: 创建中
-"Present (not a flow signal)":
-  en: Present (not a flow signal)
-  zh-CN: 已存在（不代表音频流动）
-"Removing / awaiting confirmation":
-  en: Removing / awaiting confirmation
-  zh-CN: 移除中 / 等待确认
-"Gate admission":
-  en: Gate admission
-  zh-CN: 闸门通断
-"Open (not a flow signal)":
-  en: Open (not a flow signal)
-  zh-CN: 打开（不代表音频流动）
+"Adding to Windows":
+  en: Adding to Windows
+  zh-CN: 正在添加到 Windows
+"Removing from Windows":
+  en: Removing from Windows
+  zh-CN: 正在从 Windows 移除
+"Waiting to remove from Windows":
+  en: Waiting to remove from Windows
+  zh-CN: 等待从 Windows 移除
+"Virtual device unavailable":
+  en: Virtual device unavailable
+  zh-CN: 虚拟设备不可用
 "Closed":
   en: Closed
   zh-CN: 已关闭
-"Engine-confirmed binding":
-  en: Engine-confirmed binding
-  zh-CN: 引擎确认的绑定
-"Inactive":
-  en: Inactive
-  zh-CN: 未激活
-"Enabled":
-  en: Enabled
-  zh-CN: 已启用
-"Disabled":
-  en: Disabled
-  zh-CN: 已禁用
 "Channels":
   en: Channels
   zh-CN: 声道
@@ -362,9 +338,6 @@ _version: 2
 "Cancel rename":
   en: Cancel rename
   zh-CN: 取消重命名
-"Removed from the graph. The service retains lifecycle tracking until safe retirement is confirmed.":
-  en: Removed from the graph. The service retains lifecycle tracking until safe retirement is confirmed.
-  zh-CN: 已从图中移除。服务会保留生命周期跟踪，直到确认安全退役。
 "Unbound. Choose this device on a Graph input/output node.":
   en: Unbound. Choose this device on a Graph input/output node.
   zh-CN: 未绑定。请在 Graph 的输入/输出节点上选择此设备。
@@ -377,12 +350,6 @@ _version: 2
 "Disable":
   en: Disable
   zh-CN: 停用
-"Revoke local default eligibility":
-  en: Revoke local default eligibility
-  zh-CN: 撤销本机默认资格
-"Allow default eligibility on this computer":
-  en: Allow default eligibility on this computer
-  zh-CN: 允许在本机成为默认
 "Node library":
   en: Node library
   zh-CN: 节点库
@@ -1236,9 +1203,6 @@ _version: 2
   en: Off
   zh-CN: 关闭
 
-"Endpoint presence is not evidence of audio flowing. Stop keeps endpoints present with gates closed.":
-  en: Endpoint presence is not evidence of audio flowing. Stop keeps endpoints present with gates closed.
-  zh-CN: 端点存在不代表音频正在流动。停止后端点保留但闸门关闭。
 "Not running":
   en: Not running
   zh-CN: 未在运行
@@ -1933,21 +1897,27 @@ _version: 2
 "Virtual playback unavailable":
   en: Virtual playback unavailable
   zh-CN: 虚拟播放设备不可用
-"usbip-win2 was not found. Install it, then disable and enable this device.":
-  en: usbip-win2 was not found. Install it, then disable and enable this device.
-  zh-CN: 未找到 usbip-win2。安装后，停用再启用此设备。
-"The USB/IP playback device disconnected. Disable and enable it to reconnect.":
-  en: The USB/IP playback device disconnected. Disable and enable it to reconnect.
-  zh-CN: USB/IP 播放设备已断开。停用再启用此设备以重新连接。
-"Could not create the USB/IP playback device. Check the log, then disable and enable it to retry.":
-  en: Could not create the USB/IP playback device. Check the log, then disable and enable it to retry.
-  zh-CN: 无法创建 USB/IP 播放设备。请查看日志，然后停用再启用此设备重试。
-"Virtual playback uses usbip-win2. Moiren does not change the system default output or application output settings.":
-  en: Virtual playback uses usbip-win2. Moiren does not change the system default output or application output settings.
-  zh-CN: 虚拟播放设备使用 usbip-win2。Moiren 不会更改系统默认输出或应用的输出设备设置。
+"Install usbip-win2, then retry on the Devices page.":
+  en: Install usbip-win2, then retry on the Devices page.
+  zh-CN: 请安装 usbip-win2，然后在设备页点「重试」。
+"This device disconnected. Retry on the Devices page.":
+  en: This device disconnected. Retry on the Devices page.
+  zh-CN: 此设备已断开。请在设备页点「重试」。
+"Could not add this device to Windows. Retry on the Devices page.":
+  en: Could not add this device to Windows. Retry on the Devices page.
+  zh-CN: 无法将此设备添加到 Windows。请在设备页点「重试」。
+"Virtual devices use usbip-win2. Moiren does not set Windows defaults or change app device choices.":
+  en: Virtual devices use usbip-win2. Moiren does not set Windows defaults or change app device choices.
+  zh-CN: 虚拟设备使用 usbip-win2。Moiren 不主动设置 Windows 默认设备，也不更改各应用选择的设备。
 "Waiting for virtual playback device":
   en: Waiting for virtual playback device
   zh-CN: 正在等待虚拟播放设备
+"This device is disabled in Windows. Enable it in Windows sound settings.":
+  en: This device is disabled in Windows. Enable it in Windows sound settings.
+  zh-CN: 此设备已在 Windows 中禁用。请到 Windows 声音设置重新启用。
+"Windows has not confirmed that this device is available.":
+  en: Windows has not confirmed that this device is available.
+  zh-CN: 暂时无法确认此设备在 Windows 中可用。
 "Waiting for Windows to discover the device":
   en: Waiting for Windows to discover the device
   zh-CN: 正在等待 Windows 识别设备
@@ -1957,9 +1927,6 @@ _version: 2
 "Reading application volumes":
   en: Reading application volumes
   zh-CN: 正在读取应用音量
-"Virtual playback is not active in the graph":
-  en: Virtual playback is not active in the graph
-  zh-CN: 此虚拟播放设备尚未在图中生效
 "Could not read all audio sessions":
   en: Could not read all audio sessions
   zh-CN: 部分音频会话无法读取
@@ -1984,12 +1951,6 @@ _version: 2
 "Muted · %{volume}":
   en: Muted · %{volume}
   zh-CN: 已静音 · %{volume}
-"Session active":
-  en: Session active
-  zh-CN: 活动
-"Session idle":
-  en: Session idle
-  zh-CN: 空闲
 "No compatible virtual playback device is available.":
   en: No compatible virtual playback device is available.
   zh-CN: 没有兼容的虚拟播放设备。
