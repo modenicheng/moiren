@@ -643,7 +643,47 @@ pub(crate) fn failure_text_in(failure: &UiFailure, locale: &str) -> String {
     }
 }
 
-pub fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
+/// An enabled virtual endpoint takes precedence over a catalog binding.
+pub(crate) fn bound_export(
+    snapshot: &AppSnapshot,
+    id: moiren_core::graph::NodeId,
+) -> Option<&crate::service::ExportIntent> {
+    snapshot
+        .graph
+        .exports
+        .iter()
+        .find(|export| export.enabled && export.binding == Some(id))
+}
+
+/// The node's configured resource, not a claim that the session opened it.
+pub(crate) fn io_binding_name(
+    snapshot: &AppSnapshot,
+    entry: &crate::service::GraphNodeState,
+    kind: moiren_core::graph::NodeKind,
+) -> Option<String> {
+    use moiren_core::graph::NodeKind;
+    match kind {
+        NodeKind::Source => bound_export(snapshot, entry.id)
+            .map(|export| export.name.clone())
+            .or_else(|| {
+                entry
+                    .source
+                    .as_ref()
+                    .map(|source| source_name(snapshot, source))
+            }),
+        NodeKind::Sink => bound_export(snapshot, entry.id)
+            .map(|export| export.name.clone())
+            .or_else(|| {
+                entry
+                    .output_endpoint_id
+                    .as_deref()
+                    .map(|id| output_name(snapshot, id))
+            }),
+        _ => None,
+    }
+}
+
+fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
     output_rows(&snapshot.catalog)
         .into_iter()
         .find(|row| row.endpoint_id == id)

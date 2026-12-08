@@ -233,7 +233,7 @@ fn node_properties(
         properties = sections::source_section(properties, snapshot, entry, stored, id, shell, cx);
     }
     if node.kind() == NodeKind::Sink {
-        properties = sections::sink_section(properties, snapshot, entry, id, cx);
+        properties = sections::sink_section(properties, snapshot, entry, cx);
     }
     if node.kind() == NodeKind::Plugin {
         properties = sections::plugin_section(properties, snapshot, entry, cx);

@@ -1,4 +1,4 @@
-use super::{NodeKind, ServiceRuntime, TrayMixer, UiState};
+use super::{FLYOUT_HEIGHT, NodeKind, ServiceRuntime, TrayMixer, UiState, binding_subtitle};
 use crate::ui::widgets::fader::FaderScale;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -43,7 +43,7 @@ fn tray_mixer_hot_layer_paints_the_strips_registered_meter_tracks(cx: &mut TestA
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
     let (view, cx) = cx.add_window_view(|window, cx| TrayMixer::new(state, None, window, cx));
-    cx.update(|window, _| window.resize(size(px(360.), px(372.))));
+    cx.update(|window, _| window.resize(size(px(360.), px(FLYOUT_HEIGHT))));
     cx.update(|window, cx| window.render_frame(cx));
     let (registered, painted) = view.update(cx, |flyout, cx| {
         let meters = flyout.meter_layer.read(cx).surface();
@@ -58,8 +58,115 @@ fn tray_mixer_hot_layer_paints_the_strips_registered_meter_tracks(cx: &mut TestA
         painted >= registered,
         "the hot layer must paint every registered track"
     );
+    for width in [280., 520.] {
+        cx.simulate_resize(size(px(width), px(FLYOUT_HEIGHT)));
+        cx.update(|window, cx| window.render_frame(cx));
+        let faders = view.read_with(cx, |flyout, cx| {
+            flyout
+                .faders
+                .iter()
+                .map(|(id, slot)| (*id, slot.state.read(cx).bounds()))
+                .collect::<Vec<_>>()
+        });
+        cx.update(|window, _| {
+            for (id, fader) in faders {
+                let meter = window
+                    .find(SharedString::from(format!("tray-meter-{id:?}")))
+                    .bounds();
+                let zero = window
+                    .find(SharedString::from(format!("tray-strip-unity-{id:?}")))
+                    .bounds();
+                assert_eq!(meter.top(), fader.top());
+                assert_eq!(meter.bottom(), fader.bottom());
+                assert!(
+                    (zero.top() - (meter.top() + meter.size.height * FaderScale::position(1.)))
+                        .abs()
+                        <= px(1.)
+                );
+                assert_eq!(zero.right(), meter.left());
+            }
+        });
+    }
     handle.request_exit();
     runtime.join().unwrap();
+}
+
+#[test]
+fn tray_subtitles_use_configured_device_and_virtual_export_names() {
+    use crate::service::{
+        AudioBackend, DeviceCatalog, DeviceRow, ExportDirection, ExportIntent, InputSelection,
+        ServiceContext,
+    };
+    use moiren_engine::node::VirtualEndpointId;
+    use std::sync::Arc;
+
+    let mut context = ServiceContext::default();
+    context.audio_settings.backend = AudioBackend::Wasapi;
+    context.catalog = Arc::new(DeviceCatalog {
+        inputs: vec![DeviceRow {
+            endpoint_id: "mic-a".into(),
+            name: "Microphone A".into(),
+        }],
+        outputs: vec![DeviceRow {
+            endpoint_id: "speaker-b".into(),
+            name: "Speakers B".into(),
+        }],
+        asio_drivers: vec![DeviceRow {
+            endpoint_id: "asio:{interface}".into(),
+            name: "Studio Interface".into(),
+        }],
+        ..Default::default()
+    });
+    let mut snapshot = crate::service::snapshot(&context);
+    let entry = |kind| {
+        let id = snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap()
+            .id();
+        snapshot.graph.node(id).unwrap().clone()
+    };
+    let mut source = entry(NodeKind::Source);
+    let mut sink = entry(NodeKind::Sink);
+    source.source = Some(InputSelection::Physical {
+        endpoint_id: "mic-a".into(),
+    });
+    sink.output_endpoint_id = Some("speaker-b".into());
+    assert_eq!(
+        binding_subtitle(&snapshot, &source, NodeKind::Source),
+        "Microphone A"
+    );
+    assert_eq!(
+        binding_subtitle(&snapshot, &sink, NodeKind::Sink),
+        "Speakers B"
+    );
+    sink.output_endpoint_id = Some("asio:{interface}".into());
+    assert_eq!(
+        binding_subtitle(&snapshot, &sink, NodeKind::Sink),
+        "Studio Interface"
+    );
+    let exports = &mut Arc::make_mut(&mut snapshot.graph).exports;
+    exports.push(ExportIntent {
+        endpoint_id: VirtualEndpointId::from_bytes([1; 16]),
+        direction: ExportDirection::Playback,
+        name: "Game playback".into(),
+        channels: 2,
+        enabled: true,
+        binding: Some(source.id),
+    });
+    assert_eq!(
+        binding_subtitle(&snapshot, &source, NodeKind::Source),
+        "Game playback"
+    );
+    sink.output_endpoint_id = None;
+    assert_eq!(
+        binding_subtitle(&snapshot, &sink, NodeKind::Sink),
+        rust_i18n::t!("Not bound")
+    );
+    assert!(binding_subtitle(&snapshot, &sink, NodeKind::Bus).is_empty());
 }
 
 #[gpui_kit::test]
@@ -70,7 +177,7 @@ fn tray_mixer_lists_audio_strips_and_applies_mute_immediately(cx: &mut TestAppCo
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
     let (view, cx) = cx.add_window_view(|window, cx| TrayMixer::new(state, None, window, cx));
-    cx.update(|window, _| window.resize(size(px(360.), px(372.))));
+    cx.update(|window, _| window.resize(size(px(360.), px(FLYOUT_HEIGHT))));
     cx.update(|window, cx| window.render_frame(cx));
     let (source, dsp, sink) = view.update(cx, |flyout, cx| {
         let graph = &flyout.state.read(cx).snapshot.graph.graph;
@@ -119,7 +226,7 @@ fn tray_mixer_fader_drag_edits_the_gain(cx: &mut TestAppContext) {
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
     let (view, cx) = cx.add_window_view(|window, cx| TrayMixer::new(state, None, window, cx));
-    cx.update(|window, _| window.resize(size(px(360.), px(372.))));
+    cx.update(|window, _| window.resize(size(px(360.), px(FLYOUT_HEIGHT))));
     cx.update(|window, cx| window.render_frame(cx));
     let source = view.update(cx, |flyout, cx| {
         let graph = &flyout.state.read(cx).snapshot.graph.graph;
@@ -135,11 +242,8 @@ fn tray_mixer_fader_drag_edits_the_gain(cx: &mut TestAppContext) {
     // perceptual value space, so the midpoint lands near the scale's middle
     // (about -11.5 dB); derive the window from the scale instead of a
     // hardcoded amplitude range.
-    let target = cx.update(|window, _| {
-        let levels = window
-            .find(SharedString::from(format!("tray-strip-levels-{source:?}")))
-            .bounds();
-        point(levels.left() + px(40.), levels.top() + px(104.))
+    let target = view.read_with(cx, |flyout, cx| {
+        flyout.faders[&source].state.read(cx).bounds().center()
     });
     cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
     cx.update(|window, cx| window.render_frame(cx));
@@ -167,7 +271,7 @@ fn tray_mixer_fader_wheel_steps_and_double_click_resets(cx: &mut TestAppContext)
     let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
     let (view, cx) = cx.add_window_view(|window, cx| TrayMixer::new(state, None, window, cx));
-    cx.update(|window, _| window.resize(size(px(360.), px(372.))));
+    cx.update(|window, _| window.resize(size(px(360.), px(FLYOUT_HEIGHT))));
     cx.update(|window, cx| window.render_frame(cx));
     let source = view.update(cx, |flyout, cx| {
         let graph = &flyout.state.read(cx).snapshot.graph.graph;

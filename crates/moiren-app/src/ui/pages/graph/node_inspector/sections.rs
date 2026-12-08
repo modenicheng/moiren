@@ -20,20 +20,8 @@ pub(super) fn source_section(
     shell: &StudioShell,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
-    let bound_export = snapshot
-        .graph
-        .exports
-        .iter()
-        .find(|export| export.enabled && export.binding == Some(id));
     view = view.child(inspector_caption(t!("Source"))).child(label(
-        bound_export
-            .map(|export| export.name.clone())
-            .or_else(|| {
-                entry
-                    .source
-                    .as_ref()
-                    .map(|source| crate::ui::presentation::source_name(snapshot, source))
-            })
+        crate::ui::presentation::io_binding_name(snapshot, entry, NodeKind::Source)
             .unwrap_or_else(|| t!("Not bound · choose a resource").into()),
     ));
     // The one shared choice list (issue #119): the same ordered entries
@@ -87,26 +75,14 @@ pub(super) fn sink_section(
     mut view: Stateful<Div>,
     snapshot: &crate::service::AppSnapshot,
     entry: &crate::service::GraphNodeState,
-    id: moiren_core::graph::NodeId,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
-    let bound_export = snapshot
-        .graph
-        .exports
-        .iter()
-        .find(|export| export.enabled && export.binding == Some(id));
-    view =
-        view.child(inspector_caption(t!("Output device")))
-            .child(label(
-                bound_export
-                    .map(|export| export.name.clone())
-                    .or_else(|| {
-                        entry.output_endpoint_id.as_ref().map(|endpoint| {
-                            crate::ui::presentation::output_name(snapshot, endpoint)
-                        })
-                    })
-                    .unwrap_or_else(|| t!("Not bound · choose an output").into()),
-            ));
+    view = view
+        .child(inspector_caption(t!("Output device")))
+        .child(label(
+            crate::ui::presentation::io_binding_name(snapshot, entry, NodeKind::Sink)
+                .unwrap_or_else(|| t!("Not bound · choose an output").into()),
+        ));
     for row in binding_choices::sink_rows(snapshot, entry) {
         view = match row {
             binding_choices::BindingRow::Choice(choice) => {

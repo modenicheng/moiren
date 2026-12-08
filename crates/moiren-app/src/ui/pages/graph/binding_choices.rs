@@ -13,6 +13,7 @@ use super::*;
 use crate::service::{
     AppSnapshot, ExportDirection, ExportIntent, GraphEdit, GraphNodeState, InputSelection,
 };
+pub(super) use crate::ui::presentation::bound_export;
 use moiren_core::graph::{NodeId, NodeKind};
 
 use super::node_catalog::SourceClass;
@@ -410,16 +411,6 @@ pub(super) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<B
         }));
     }
     rows
-}
-
-/// The enabled export bound to the node, if any: an export claims a node's
-/// binding away from the picker's own selections.
-pub(super) fn bound_export(snapshot: &AppSnapshot, id: NodeId) -> Option<&ExportIntent> {
-    snapshot
-        .graph
-        .exports
-        .iter()
-        .find(|export| export.enabled && export.binding == Some(id))
 }
 
 fn playback_exports(snapshot: &AppSnapshot) -> impl Iterator<Item = &ExportIntent> {

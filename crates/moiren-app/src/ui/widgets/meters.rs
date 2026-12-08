@@ -29,6 +29,9 @@ fn channel_track_layout(channels: usize) -> (f32, f32) {
     (width, gap)
 }
 
+/// Space above a vertical track reserved for the clip lamp and its gap.
+pub(crate) const VERTICAL_CLIP_REACH: f32 = 10.;
+
 /// The clip lamp at the loud end of one meter track: above a vertical
 /// track, right of a horizontal one. Lit red while a clip latches, dim
 /// otherwise; the surrounding element owns click-to-reset. The single clip
@@ -42,7 +45,7 @@ pub(crate) fn paint_clip_lamp(
 ) {
     let lamp = match axis {
         Axis::Vertical => Bounds::new(
-            point(track.left(), track.top() - px(10.)),
+            point(track.left(), track.top() - px(VERTICAL_CLIP_REACH)),
             size(track.size.width, px(3.)),
         ),
         Axis::Horizontal => Bounds::new(
