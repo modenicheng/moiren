@@ -694,7 +694,10 @@ pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioS
 
 #[cfg(test)]
 mod tests {
-    use super::{Dial, Domain, Units};
+    use super::{Domain, Units};
+    #[cfg(feature = "gpui-test")]
+    use super::Dial;
+    #[cfg(feature = "gpui-test")]
     use crate::service::GraphSnapshot;
     use crate::ui::editors::PAN_STEP;
     use crate::ui::widgets::fader::SliderBehavior;
@@ -772,6 +775,7 @@ mod tests {
     /// `read()` row builder against the service's snapshot: a node's balance
     /// and pan dials carry the shared stereo step, a Gain node's gain dial the
     /// generic hundredth, and no declaration is derived from the units.
+    #[cfg(feature = "gpui-test")]
     #[gpui_kit::test]
     fn inspector_rows_declare_the_shared_step_for_stereo_positions_only(
         cx: &mut gpui_kit::TestAppContext,

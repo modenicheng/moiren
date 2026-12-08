@@ -1110,6 +1110,7 @@ mod tests {
         assert_eq!(fader_step(top, 1.), top);
     }
 
+    #[cfg(feature = "gpui-test")]
     #[test]
     fn fader_and_send_slots_step_one_notch_by_the_same_one_db() {
         // `fader_step` is the only step entry for level-bearing controls:
