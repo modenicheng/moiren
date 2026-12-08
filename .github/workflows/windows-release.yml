@@ -1,6 +1,7 @@
 name: Windows installer and release
 on:
   pull_request:
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   workflow_dispatch:
@@ -73,7 +74,10 @@ jobs:
       !cancelled() &&
       (needs.release-source.result == 'success' ||
       (needs.release-source.result == 'skipped' &&
-      (github.event_name != 'workflow_dispatch' || inputs.release_tag == '')))
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      startsWith(github.head_ref, 'release-please--branches--main--')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag == ''))))
     runs-on: windows-2025
     timeout-minutes: 60
     outputs:
