@@ -4510,3 +4510,100 @@ fn send_bar_drag_paints_and_commits_the_pointer_fraction(cx: &mut TestAppContext
     });
     finish_service(runtime);
 }
+
+/// One wheel notch is the same 1 dB on a strip fader and on a send bar: both
+/// slots carry `editors::fader_step`, and this drives the real gesture
+/// surface of each — the fader's track and the send bar — through the same
+/// `Lines { y: 1. }` notch the kit classifies as one detent.
+#[gpui_kit::test]
+fn one_wheel_notch_moves_a_strip_fader_and_a_send_by_the_same_one_db(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let node = view.update(cx, |shell, _| shell.mixer.presentation.order[0]);
+    let edge = view.update(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.graph.edges()[0].id()
+    });
+    // Both slots start from unity, so one notch up runs the slot's own step
+    // once: the two resulting gains must be the same number.
+    view.update(cx, |shell, cx| {
+        let mixer = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .expect("strip node")
+            .mixer;
+        shell.state.update(cx, |state, _| {
+            state.dispatch(crate::service::AppRequest::EditGraph(
+                crate::service::GraphEdit::SetMixer {
+                    node,
+                    state: crate::service::MixerState { gain: 1., ..mixer },
+                },
+            ));
+        });
+    });
+    poll(&view, cx);
+    let fader_center = view.update(cx, |shell, cx| {
+        shell.mixer.presentation.faders[&node]
+            .state
+            .read(cx)
+            .bounds()
+            .center()
+    });
+    let send_center = cx.update(|window, _| {
+        window
+            .find(SharedString::from(format!("send-track-{edge:?}")))
+            .bounds()
+            .center()
+    });
+    let notch = |cx: &mut VisualTestContext, position| {
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    notch(cx, fader_center);
+    poll(&view, cx);
+    let fader_gain = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .expect("strip node")
+            .mixer
+            .gain
+    });
+    notch(cx, send_center);
+    poll(&view, cx);
+    let send_gain_now = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .get_edge(edge)
+            .expect("send edge")
+            .params()
+            .gain
+    });
+    let db = |gain: f64| 20. * gain.log10();
+    assert!(
+        (db(fader_gain) - 1.).abs() < 0.01,
+        "one notch on the strip fader from unity is +1 dB, got {} dB",
+        db(fader_gain)
+    );
+    assert!(
+        (db(send_gain_now) - db(fader_gain)).abs() < 1e-6,
+        "the same notch moved the send {} dB and the strip fader {} dB",
+        db(send_gain_now),
+        db(fader_gain)
+    );
+    finish_service(runtime);
+}
