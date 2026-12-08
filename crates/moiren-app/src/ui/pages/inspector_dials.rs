@@ -694,9 +694,9 @@ pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioS
 
 #[cfg(test)]
 mod tests {
-    use super::{Domain, Units};
     #[cfg(feature = "gpui-test")]
     use super::Dial;
+    use super::{Domain, Units};
     #[cfg(feature = "gpui-test")]
     use crate::service::GraphSnapshot;
     use crate::ui::editors::PAN_STEP;
