@@ -251,7 +251,8 @@ impl StudioShell {
         if cancelled {
             self.sync_drag_demand();
         }
-        if cancelled || dismissed {
+        let settled_text = self.graph_view.clear_text_zoom_preview();
+        if cancelled || dismissed || settled_text {
             cx.notify();
         }
     }

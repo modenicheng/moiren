@@ -13,17 +13,18 @@ use super::dial::paint_knob;
 use super::meters::paint_meter_bars;
 use super::previews::paint_matrix_preview;
 use super::recording::paint_recording_strip;
-use super::shared::{Label, Paint, ShapeStyle, paint_label, rounded};
+use super::shared::{Label, Paint, ShapeStyle, paint_canvas_line, paint_label, rounded};
 use super::spectrum::paint_spectrum_body;
 
 /// The faulted card's "!" badge in the reserved header slot: a danger-red
 /// disc with a white glyph. The rect is camera-projected, so the badge
 /// reads at every zoom like the outline does. Hit-tested as
 /// `HitTarget::Badge`; clicking opens the fault detail popover.
-fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>, cx: &mut App) {
+fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>, _cx: &mut App) {
     let Paint { shapes, window } = paint;
     let bounds = frame.window_rect(*badge);
     let glyph_size = f32::from(bounds.size.width) * 0.72;
+    let glyph_scale = shapes.text_scale(frame.camera.zoom);
     window.paint_quad(PaintQuad {
         bounds,
         corner_radii: (f32::from(bounds.size.width) / 2.).into(),
@@ -32,27 +33,27 @@ fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>,
         border_color: theme::DANGER,
         border_style: gpui_kit::BorderStyle::default(),
     });
+    let color = theme::controls::ON_ACCENT;
     let glyph = shapes.fitted(
         window,
         "!",
         ShapeStyle::new(
-            glyph_size,
+            glyph_size / glyph_scale,
             theme::FONT_UI,
             FontWeight::SEMIBOLD,
-            theme::controls::ON_ACCENT,
+            color,
         ),
-        f32::from(bounds.size.width),
+        f32::from(bounds.size.width) / glyph_scale,
     );
-    let left =
-        f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - f32::from(glyph.width())) / 2.;
-    let top = f32::from(bounds.origin.y) + (f32::from(bounds.size.height) - glyph_size) / 2.;
-    let _ = glyph.paint(
-        point(px(left), px(top)),
+    let left = bounds.center().x - glyph.width() * (glyph_scale / 2.);
+    let top = bounds.center().y - px(glyph_size / 2.);
+    paint_canvas_line(
+        glyph,
+        point(left, top),
         px(glyph_size),
-        gpui_kit::TextAlign::Left,
-        None,
+        glyph_scale,
+        color,
         window,
-        cx,
     );
 }
 

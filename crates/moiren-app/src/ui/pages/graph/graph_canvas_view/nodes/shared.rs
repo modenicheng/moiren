@@ -4,15 +4,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, Font, FontWeight, Hsla, PaintQuad, Pixels, ShapedLine, TextAlign,
-    TextRun, Window, font, point, px,
+    App, BorderStyle, Bounds, Font, FontWeight, Hsla, PaintQuad, Pixels, ShapedLine, TextRun,
+    Window, font, point, px,
 };
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, TextLayout};
 use crate::ui::theme;
 
-/// The canvas painters' shaping style: everything [`shape_line`] reads. The
-/// cache keys hash this verbatim, so the fields are stored bit-exact.
+const TEXT_STEPS_PER_PIXEL: f32 = 4.;
+
+/// The canvas painters' shaping style. Geometry follows the exact zoom, but
+/// text uses quarter-pixel sizes so nearby gesture frames share both shaped
+/// lines and GPUI's size-keyed raster bounds and glyph atlas entries.
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 pub(super) struct ShapeStyle {
     size_bits: u32,
@@ -29,7 +32,8 @@ impl ShapeStyle {
         color: Hsla,
     ) -> Self {
         Self {
-            size_bits: font_size.to_bits(),
+            size_bits: ((font_size * TEXT_STEPS_PER_PIXEL).round().max(1.) / TEXT_STEPS_PER_PIXEL)
+                .to_bits(),
             family,
             weight_bits: weight.0.to_bits(),
             color: [
@@ -68,10 +72,8 @@ struct ShapeVariants {
 /// layer paints every frame — without a cache the same (text, style) lines
 /// re-shape, and overflowing titles re-run the truncation binary search, on
 /// every display frame. Keyed by the exact text, then by the style it is
-/// shaped at, so the same label at two zooms or two colors costs two
-/// entries and one lookup forever after — a line shaped at one size must
-/// never serve another, or a zoomed canvas would paint the old zoom's
-/// glyphs inside the new bounds.
+/// shaped at, so the same label at nearby zooms reuses its line as long as
+/// the rounded font size is unchanged. Fit still uses the live canvas width.
 #[derive(Default)]
 pub(in crate::ui) struct CanvasShapes {
     lines: HashMap<Arc<str>, HashMap<ShapeStyle, ShapeVariants>>,
@@ -79,6 +81,13 @@ pub(in crate::ui) struct CanvasShapes {
     /// Test census: real shaper runs (full lines and truncation probes).
     #[cfg(feature = "gpui-test")]
     pub(in crate::ui) shapes: usize,
+    pub(in crate::ui) preview_zoom: Option<f32>,
+}
+
+impl CanvasShapes {
+    pub(super) fn text_scale(&self, zoom: f32) -> f32 {
+        self.preview_zoom.map_or(1., |base| zoom / base)
+    }
 }
 
 /// Far above the honest (text, style) population — every card's label at
@@ -151,11 +160,9 @@ impl CanvasShapes {
         self.lines.get(text).and_then(|styles| styles.get(&style))
     }
 
-    /// The widest line for `text` at `style` that fits `available`, falling
-    /// back to the cached full line when it already fits. A truncation is
-    /// cached per available width within the (text, style) entry, so an
-    /// overflowing label re-runs the binary search only when its width
-    /// changed at that style.
+    /// Use the full line whenever it fits the live width. Otherwise cache a
+    /// truncation at a width rounded down to a quarter pixel, so nearby
+    /// gesture frames can share it without letting text overflow.
     pub(super) fn fitted(
         &mut self,
         window: &Window,
@@ -170,7 +177,8 @@ impl CanvasShapes {
         if !overflows {
             return self.full(window, text, style);
         }
-        let key = available.to_bits();
+        let fit_width = (available * TEXT_STEPS_PER_PIXEL).floor() / TEXT_STEPS_PER_PIXEL;
+        let key = fit_width.to_bits();
         let cached = self
             .variants_mut(text, style)
             .and_then(|variants| variants.truncated.iter().position(|(bits, _)| *bits == key));
@@ -182,7 +190,7 @@ impl CanvasShapes {
         {
             variants.truncated.clear();
         }
-        let line = self.truncate(window, text, style, available);
+        let line = self.truncate(window, text, style, fit_width);
         let variants = self
             .variants_mut(text, style)
             .expect("full() inserted the text");
@@ -242,6 +250,33 @@ impl CanvasShapes {
     }
 }
 
+#[cfg(all(test, feature = "gpui-test"))]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn nearby_widths_reuse_a_fitting_truncated_line(cx: &mut gpui_kit::TestAppContext) {
+        cx.add_empty_window().update(|window, _| {
+            let mut shapes = CanvasShapes::default();
+            let text = "A long device name that cannot fit on the node card";
+            let style = ShapeStyle::new(14., theme::FONT_UI, FontWeight::NORMAL, theme::DANGER);
+            let width = (f32::from(shapes.full(window, text, style).width()) / 2.).floor() + 0.125;
+            let first = shapes.fitted(window, text, style, width).text.clone();
+            assert!(!first.is_empty() && first.as_ref() != text);
+            let before = shapes.shapes;
+            for step in 1..=64 {
+                let width = width - step as f32 / 1024.;
+                let line = shapes.fitted(window, text, style, width);
+                assert!(f32::from(line.width()) <= width);
+            }
+            assert_eq!(
+                shapes.shapes, before,
+                "nearby widths re-shaped a truncated label"
+            );
+        });
+    }
+}
+
 fn run(text: &str, font: Font, color: Hsla) -> [TextRun; 1] {
     [TextRun {
         len: text.len(),
@@ -259,33 +294,73 @@ pub(super) struct Label<'a> {
     pub(super) weight: FontWeight,
 }
 
+pub(super) fn paint_canvas_line(
+    line: &ShapedLine,
+    origin: gpui_kit::Point<Pixels>,
+    height: Pixels,
+    scale: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let baseline = origin.y + (height + (line.ascent - line.descent) * scale) / 2.;
+    let bounds = Bounds {
+        origin,
+        size: gpui_kit::size(line.width() * scale, height),
+    };
+    window.paint_layer(bounds, |window| {
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                let at = point(
+                    origin.x + glyph.position.x * scale,
+                    baseline + glyph.position.y * scale,
+                );
+                let _ = window.paint_scaled_glyph(
+                    at,
+                    run.font_id,
+                    glyph.id,
+                    line.font_size,
+                    color,
+                    scale,
+                    glyph.is_emoji,
+                );
+            }
+        }
+    });
+}
+
 pub(super) fn paint_label(
     frame: &CanvasFrame,
     layout: &TextLayout,
     label: Label<'_>,
     paint: Paint<'_>,
-    cx: &mut App,
+    _cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
     let rect = frame.window_rect(layout.bounds);
+    let scale = shapes.text_scale(frame.camera.zoom);
     let line = shapes.fitted(
         window,
         label.text,
-        ShapeStyle::new(layout.font_size, label.family, label.weight, label.color),
-        layout.bounds.size.width,
+        ShapeStyle::new(
+            layout.font_size / scale,
+            label.family,
+            label.weight,
+            label.color,
+        ),
+        layout.bounds.size.width / scale,
     );
     let left = if label.right_aligned {
-        rect.origin.x + rect.size.width - line.width()
+        rect.origin.x + rect.size.width - line.width() * scale
     } else {
         rect.origin.x
     };
-    let _ = line.paint(
+    paint_canvas_line(
+        line,
         point(left, rect.origin.y),
         px(layout.line_height),
-        TextAlign::Left,
-        None,
+        scale,
+        label.color,
         window,
-        cx,
     );
 }
 
@@ -304,32 +379,37 @@ pub(super) fn rounded(bounds: Bounds<Pixels>, color: Hsla, radius: f32, window: 
 /// edge: the spectrum plot's tick labels sit on their grid lines.
 pub(super) fn paint_anchored_text(
     text: &str,
-    font_size: f32,
+    (font_size, glyph_scale): (f32, f32),
     color: Hsla,
     anchor: (f32, f32),
     right_aligned: bool,
     paint: Paint<'_>,
-    cx: &mut App,
+    _cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
     let line = shapes.full(
         window,
         text,
-        ShapeStyle::new(font_size, theme::FONT_UI, FontWeight::NORMAL, color),
+        ShapeStyle::new(
+            font_size / glyph_scale,
+            theme::FONT_UI,
+            FontWeight::NORMAL,
+            color,
+        ),
     );
-    let width = f32::from(line.width());
+    let width = f32::from(line.width()) * glyph_scale;
     let left = if right_aligned {
         anchor.0 - width
     } else {
         anchor.0 - width / 2.
     };
-    let _ = line.paint(
+    paint_canvas_line(
+        line,
         point(px(left), px(anchor.1)),
         px(font_size + 2.),
-        TextAlign::Left,
-        None,
+        glyph_scale,
+        color,
         window,
-        cx,
     );
 }
 

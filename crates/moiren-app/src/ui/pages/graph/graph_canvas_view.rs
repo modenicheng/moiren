@@ -36,7 +36,13 @@ pub(in crate::ui) type WindowAppFn<Argument> = Box<dyn Fn(Argument, &mut Window,
 pub(in crate::ui) type WindowAppCallback<Argument> = dyn Fn(Argument, &mut Window, &mut App);
 pub(in crate::ui) type CameraFitFn = dyn Fn(&Camera, Size<Pixels>, &mut Window, &mut App);
 pub(in crate::ui) type SelectFn = dyn Fn(&str, &mut Window, &mut App);
-pub(in crate::ui) type ZoomFn = dyn Fn((f32, Point<Pixels>), &mut Window, &mut App);
+pub(in crate::ui) type ZoomFn = dyn Fn((f32, Point<Pixels>, ZoomInput), &mut Window, &mut App);
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum ZoomInput {
+    Wheel,
+    Pinch(TouchPhase),
+}
 
 /// One node's live meter reading: display ballistics plus the latched clip
 /// state, read at paint time so meter motion repaints without re-projecting
@@ -958,22 +964,48 @@ pub fn graph_canvas_view(
                             crate::ui::scroll_policy::ScrollAction::Pan(delta_x, delta_y) => {
                                 on_pan((delta_x, delta_y), window, cx)
                             }
-                            crate::ui::scroll_policy::ScrollAction::Zoom(factor) => {
-                                on_zoom((factor, point(px(anchor.0), px(anchor.1))), window, cx)
-                            }
+                            crate::ui::scroll_policy::ScrollAction::Zoom(factor) => on_zoom(
+                                (factor, point(px(anchor.0), px(anchor.1)), ZoomInput::Wheel),
+                                window,
+                                cx,
+                            ),
+                        }
+                    }
+                })
+                .capture_pinch({
+                    let on_zoom = on_zoom.clone();
+                    move |event, window, cx| {
+                        // A pinch can end outside the hovered canvas hitbox.
+                        if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                            on_zoom(
+                                (1., point(px(0.), px(0.)), ZoomInput::Pinch(event.phase)),
+                                window,
+                                cx,
+                            );
                         }
                     }
                 })
                 .on_pinch({
                     let prepared = prepared.clone();
                     move |event: &PinchEvent, window, cx| {
+                        if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                            return;
+                        }
                         if let Some(frame) = prepared.read() {
                             let factor = crate::ui::scroll_policy::pinch_zoom_factor(event.delta);
                             let anchor = frame.local_position((
                                 f32::from(event.position.x),
                                 f32::from(event.position.y),
                             ));
-                            on_zoom((factor, point(px(anchor.0), px(anchor.1))), window, cx);
+                            on_zoom(
+                                (
+                                    factor,
+                                    point(px(anchor.0), px(anchor.1)),
+                                    ZoomInput::Pinch(event.phase),
+                                ),
+                                window,
+                                cx,
+                            );
                         }
                     }
                 })

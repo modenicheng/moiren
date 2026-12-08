@@ -8,6 +8,7 @@ members = [
     "crates/moiren-windows-audio",
     "crates/moiren-signal",
 ]
+exclude = ["vendor/gpui-pre"]
 
 [workspace.dependencies]
 thiserror = "2.0"
@@ -35,10 +36,8 @@ correctness = { level = "deny", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
 perf = { level = "warn", priority = -1 }
 
-# Frame-pacing patches on top of the published gpui-pre-windows 0.3.9:
-# skip invalidating iconic windows, pace each window on its output's vblank,
-# and follow refresh-rate changes. One commit per patch on pristine 0.3.9 so
-# each can be upstreamed (mechanism tracked as zed#66221); see
-# docs/platform/gpui-fork.md for the rebase procedure.
+# Canvas glyph caching and Windows frame pacing are separate patches;
+# see docs/platform/gpui-fork.md for their provenance and upgrade procedure.
 [patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-windows = { git = "https://github.com/modenicheng/gpui-pre-windows" }

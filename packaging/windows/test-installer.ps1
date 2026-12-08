@@ -30,6 +30,10 @@ try {
         if (-not (Test-Path -LiteralPath $uninstallKey)) {
             throw 'Current-user uninstall registration is missing.'
         }
+        $gpuiLicense = Join-Path $appDir 'licenses/LICENSE.gpui-pre.txt'
+        if (-not (Test-Path -LiteralPath $gpuiLicense -PathType Leaf)) {
+            throw 'The GPUI license is missing from the installation.'
+        }
         Invoke-CheckedProcess $exe @('--gain', '0.25')
     }
 } catch {

@@ -42,6 +42,7 @@ pub(crate) struct ControlsKey {
     desired: Option<crate::service::SessionSpec>,
     positions: std::collections::HashMap<moiren_core::graph::NodeId, (f32, f32)>,
     camera: Camera,
+    text_preview_zoom: Option<f32>,
     canvas: Option<(f32, f32)>,
     selected_nodes: Vec<moiren_core::graph::NodeId>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
@@ -79,6 +80,7 @@ impl ControlsKey {
             desired: snapshot.desired.clone(),
             positions: shell.graph_view.node_positions.clone(),
             camera: shell.graph_view.camera,
+            text_preview_zoom: shell.graph_view.shapes.borrow().preview_zoom,
             canvas: shell.graph_view.canvas_size,
             selected_nodes: shell.selection.nodes.iter().copied().collect(),
             selected_route: shell.selection.route,
@@ -216,6 +218,8 @@ impl WorldCache {
 /// shaping cache, and the cached GraphPanel host.
 pub(crate) struct GraphViewState {
     pub(crate) camera: Camera,
+    pub(crate) text_zoom_settle: Option<gpui_kit::Task<()>>,
+    pub(crate) text_pinch_active: bool,
     pub(crate) node_positions: std::collections::HashMap<moiren_core::graph::NodeId, (f32, f32)>,
     /// Presentation-tier source classes (OBS-style split): the class a node
     /// was created under, kept for tone and unbound nodes whose live binding
@@ -260,6 +264,14 @@ pub(crate) struct GraphViewState {
     /// The canvas painters' text shaping cache, shared by the cached paint
     /// and the hot layer (audit A-1).
     pub(in crate::ui) shapes: crate::ui::pages::graph::graph_canvas_view::CanvasShapesHandle,
+}
+
+impl GraphViewState {
+    pub(crate) fn clear_text_zoom_preview(&mut self) -> bool {
+        self.text_zoom_settle = None;
+        self.text_pinch_active = false;
+        self.shapes.borrow_mut().preview_zoom.take().is_some()
+    }
 }
 
 /// The selected route's cached wire identity: the route it was resolved

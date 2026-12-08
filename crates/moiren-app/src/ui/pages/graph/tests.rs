@@ -4642,6 +4642,221 @@ fn canvas_zoom_repaints_shape_their_labels_again(cx: &mut gpui_kit::TestAppConte
     finish_service(runtime);
 }
 
+/// Use the real pinch handler and painter, but no Windows input driver or
+/// audio hardware: nearby camera scales must not each shape a new text set.
+#[gpui_kit::test]
+fn continuous_pinch_does_not_shape_a_new_text_set_per_frame(cx: &mut gpui_kit::TestAppContext) {
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    add_node(&view, cx, NodeKind::Gain);
+    view.update(cx, |shell, cx| {
+        shell.graph_view.camera = Camera {
+            zoom: 1.,
+            adjusted: true,
+            ..shell.graph_view.camera
+        };
+        cx.notify();
+    });
+    render(cx);
+    settle_panels(cx);
+    cached_frame(cx);
+    let frame = canvas_frame(&view, cx);
+    let position = frame.bounds.origin + point(px(600.), px(600.));
+    assert!(frame.bounds.contains(&position));
+    let before = census_shapes(&view, cx);
+    assert!(before > 0, "visible labels exercise the shaper");
+
+    for _ in 0..64 {
+        cx.simulate_event(PinchEvent {
+            position,
+            delta: 0.0001,
+            modifiers: Modifiers::default(),
+            phase: TouchPhase::Moved,
+        });
+        cached_frame(cx);
+    }
+
+    let zoom = canvas_frame(&view, cx).camera.zoom;
+    let new_shapes = census_shapes(&view, cx) - before;
+    finish_service(runtime);
+    let expected = crate::ui::scroll_policy::pinch_zoom_factor(0.0001).powi(64);
+    assert!((zoom - expected).abs() < 0.0002, "{zoom} != {expected}");
+    assert!(
+        new_shapes <= before * 2,
+        "nearby scales shaped {new_shapes} new lines; initial paint shaped {before}"
+    );
+}
+
+/// A real pinch sweep crosses enough different sizes that quarter-pixel
+/// keys alone cannot keep a single gesture's text cache population small.
+#[gpui_kit::test]
+fn wide_pinch_reuses_text_until_the_gesture_settles(cx: &mut gpui_kit::TestAppContext) {
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    add_node(&view, cx, NodeKind::Gain);
+    view.update(cx, |shell, cx| {
+        shell.graph_view.camera = Camera {
+            zoom: 1.,
+            adjusted: true,
+            ..shell.graph_view.camera
+        };
+        cx.notify();
+    });
+    render(cx);
+    settle_panels(cx);
+    cached_frame(cx);
+    let frame = canvas_frame(&view, cx);
+    let anchor = (600., 600.);
+    let world_anchor = frame.camera.canvas_to_world(anchor);
+    let position = frame.bounds.origin + point(px(anchor.0), px(anchor.1));
+    assert!(frame.bounds.contains(&position));
+    let before = census_shapes(&view, cx);
+    let raster_before = cx.update(|window, _| window.canvas_glyph_count());
+    assert!(before > 0 && raster_before > 0);
+
+    for step in 0..64 {
+        let phase = if step == 0 {
+            TouchPhase::Started
+        } else {
+            TouchPhase::Moved
+        };
+        cx.simulate_event(PinchEvent {
+            position,
+            delta: 0.006,
+            modifiers: Modifiers::default(),
+            phase,
+        });
+        cached_frame(cx);
+        if step == 31 {
+            // A held gesture can pause without ending. Only the real end
+            // should allocate the final-size glyphs.
+            cx.executor().advance_clock(Duration::from_millis(200));
+            cached_frame(cx);
+            assert_eq!(
+                view.read_with(cx, |shell, _| shell.graph_view.shapes.borrow().preview_zoom),
+                Some(1.)
+            );
+        }
+    }
+
+    let added = census_shapes(&view, cx) - before;
+    let raster_added = cx
+        .update(|window, _| window.canvas_glyph_count())
+        .saturating_sub(raster_before);
+    let moved = canvas_frame(&view, cx).camera;
+    let projected_anchor = moved.world_to_canvas(world_anchor);
+    assert_close(projected_anchor.0, anchor.0);
+    assert_close(projected_anchor.1, anchor.1);
+    let outside_canvas = point(frame.bounds.left() - px(10.), frame.bounds.top() - px(10.));
+    cx.simulate_event(PinchEvent {
+        position: outside_canvas,
+        delta: 0.,
+        modifiers: Modifiers::default(),
+        phase: TouchPhase::Ended,
+    });
+    cached_frame(cx);
+    let settled = canvas_frame(&view, cx).camera;
+    let settled_zoom = settled.zoom;
+    let total = census_shapes(&view, cx) - before;
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_view.shapes.borrow().preview_zoom.is_none());
+        assert!(!shell.graph_view.text_pinch_active);
+    });
+
+    // Wheels don't send a pinch end. They still settle after a quiet period.
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    cached_frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.graph_view.shapes.borrow().preview_zoom,
+            Some(settled_zoom)
+        );
+    });
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cached_frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_view.shapes.borrow().preview_zoom.is_none());
+    });
+    finish_service(runtime);
+    assert!(
+        moved.zoom > 1.4,
+        "the geometry zoom must continue during the pinch"
+    );
+    assert_eq!(moved, settled, "settling text must not move the camera");
+    assert!(
+        added <= before * 2,
+        "gesture produced {added} new shapes; initial paint produced {before}"
+    );
+    assert!(
+        total > added,
+        "settled text must be reshaped at the final scale"
+    );
+    eprintln!(
+        "wide pinch: {added} extra shaping calls, {raster_added} new glyph raster keys, {total} shaping calls including settle"
+    );
+    assert!(
+        raster_added <= 64,
+        "gesture inserted {raster_added} glyph raster keys"
+    );
+}
+
+/// Settled zooms, unlike intermediate frames, still need crisp glyphs at
+/// their own size. Repeated stops must not retain all those old variants.
+#[gpui_kit::test]
+fn settled_zoom_does_not_retain_every_raster_size(cx: &mut gpui_kit::TestAppContext) {
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    add_node(&view, cx, NodeKind::Gain);
+    render(cx);
+    settle_panels(cx);
+    let initial_global = cx.update(|window, _| {
+        window.set_canvas_glyph_test_limit(64);
+        window.text_system().raster_bounds_count()
+    });
+    let mut max_entries = 0;
+    let mut last_entries = 0;
+    for step in 0..120 {
+        view.update(cx, |shell, cx| {
+            shell.graph_view.camera = Camera {
+                zoom: 0.8 + (step % 60) as f32 * 0.02,
+                adjusted: true,
+                ..shell.graph_view.camera
+            };
+            cx.notify();
+        });
+        cached_frame(cx);
+        last_entries = cx.update(|window, _| {
+            assert!(
+                window.canvas_glyphs_are_present(),
+                "a retained tile was evicted"
+            );
+            window.canvas_glyph_count()
+        });
+        max_entries = max_entries.max(last_entries);
+    }
+    // Replay the final frame without invalidating its cached view.
+    cached_frame(cx);
+    cx.update(|window, _| {
+        assert!(window.canvas_glyphs_are_present());
+        assert_eq!(window.canvas_glyph_count(), last_entries);
+        assert_eq!(window.text_system().raster_bounds_count(), initial_global);
+    });
+    finish_service(runtime);
+    eprintln!("120 settled paints: at most {max_entries} window-local keys; {last_entries} at end");
+    assert!(
+        max_entries <= 64,
+        "settled sizes retained {max_entries} glyph raster keys"
+    );
+}
+
 /// == cached panel keys (issues #117/#118) ==
 /// One cached-path frame: notified views re-render, unnotified cached
 /// subtrees replay their paint. `render` (the `render_frame` helper above)
