@@ -275,9 +275,14 @@ pub struct SliderBehavior {
 
 /// Wraps a slider in the shared gesture surface: a wheel notch steps by
 /// `behavior.step`, a touchpad pan tracks the fingers proportionally, and a
-/// double click restores `behavior.reset` — all through `commit`. Scroll
-/// events stop propagation here so adjusting a slider never scrolls the
-/// surrounding strip or panel container.
+/// double click restores `behavior.reset` — all through `commit`.
+///
+/// Only scroll travel on the control's own `axis` is a value gesture, and
+/// Shift+wheel never is (see [`scroll_gesture`]): everything else stays
+/// unconsumed and propagates, so a horizontal scroll container under the
+/// control keeps working. Propagation stops the moment the gesture is
+/// classified as ours, before the value changes, so adjusting a slider still
+/// never scrolls the surrounding strip or panel container.
 fn gestures(
     state: &Entity<base::slider::SliderState>,
     behavior: &SliderBehavior,
@@ -297,11 +302,14 @@ fn gestures(
             let behavior = behavior.clone();
             let surface = surface.clone();
             move |event: &ScrollWheelEvent, window, cx| {
-                cx.stop_propagation();
                 let length = axis_length(axis, surface.get());
-                let Some(gesture) = scroll_gesture(&event.delta, axis, length) else {
+                let Some(gesture) = scroll_gesture(&event.delta, axis, length, &event.modifiers)
+                else {
                     return;
                 };
+                // Classified as this control's own gesture: claim it now, so
+                // the container never scrolls under a wheel step.
+                cx.stop_propagation();
                 let slider = state.read(cx);
                 let current = slider.value().end();
                 let (min, max) = (slider.min_value(), slider.max_value());
@@ -682,5 +690,177 @@ mod tests {
             let value = 1. - FaderScale::position(gain);
             assert!((thumb_top(value, 0., 1.) - position).abs() < 0.00001);
         }
+    }
+}
+
+/// Wheel binding at the element level: which events the gesture surface
+/// claims, and whether the value moved. The classifier's own axis and Shift
+/// rules are unit-tested in `scroll_step`; these drive the same events
+/// through the rendered fader, so a handler that stops propagation before
+/// deciding — or that reads the wrong delta component — fails here.
+#[cfg(all(test, feature = "gpui-test"))]
+mod gesture_tests {
+    use super::{SliderBehavior, fader};
+    use gpui_kit::base::slider::SliderState;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AppContext, Entity, IntoElement, Modifiers, ParentElement, Pixels, Point, Render,
+        ScrollDelta, ScrollWheelEvent, Styled, TouchPhase, VisualTestContext, Window, div, point,
+        px,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A bare vertical fader over a track tall enough to lay out, committing
+    /// into a cell instead of the graph.
+    struct FaderView {
+        state: Entity<SliderState>,
+        behavior: SliderBehavior,
+    }
+
+    impl Render for FaderView {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+            // 320px of track: a pan's normalization stays far from the rails.
+            div()
+                .p(px(20.))
+                .w(px(80.))
+                .h(px(320.))
+                .child(fader(&self.state, &self.behavior, cx))
+        }
+    }
+
+    /// The fader at value 0.5, plus the cell its commits land in.
+    fn fader_view(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (&mut VisualTestContext, Rc<Cell<Option<f32>>>) {
+        let committed: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
+        let state = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(1.)
+                .step(0.0001)
+                .default_value(0.5)
+        });
+        let sink = committed.clone();
+        let behavior = SliderBehavior {
+            // A tenth of the range per notch: the exact step belongs to
+            // another slice, these tests only ask whether the value moved.
+            step: Rc::new(|value, notches| (value + notches * 0.1).clamp(0., 1.)),
+            reset: 0.5,
+            commit: Rc::new(move |value, _window, _cx| sink.set(Some(value))),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| FaderView { state, behavior });
+        cx.update(|window, cx| window.render_frame(cx));
+        (cx, committed)
+    }
+
+    /// Scroll the wheel over the fader's track; `Some` is the committed value
+    /// (only a consumed gesture commits), `None` that the surface left the
+    /// event alone.
+    ///
+    /// The gesture surface itself registers no observation entry (it is only
+    /// an ancestor of the observed slider parts), so the pointer goes to the
+    /// observed track's centre — inside the surface's own bounds — and the
+    /// wheel event is dispatched at that same point.
+    fn wheel(
+        cx: &mut VisualTestContext,
+        committed: &Rc<Cell<Option<f32>>>,
+        delta: ScrollDelta,
+        modifiers: Modifiers,
+    ) -> Option<f32> {
+        let position: Point<Pixels> =
+            cx.update(|window, _| window.find("slider-bar-container").bounds().center());
+        // The wheel hitbox only answers scroll events under a hovered region
+        // (`should_handle_scroll`), so the pointer has to arrive first.
+        cx.simulate_mouse_move(position, None, modifiers);
+        committed.set(None);
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta,
+            modifiers,
+            touch_phase: TouchPhase::Moved,
+        });
+        committed.get()
+    }
+
+    /// A horizontal scroll over a vertical fader — trackpad pixels or a tilt
+    /// wheel's lines — is not this control's travel: the gain must stay put
+    /// and the event stays free for whatever scrolls horizontally.
+    #[gpui_kit::test]
+    fn horizontal_travel_never_moves_a_vertical_fader(cx: &mut gpui_kit::TestAppContext) {
+        let (cx, committed) = fader_view(cx);
+        for delta in [
+            ScrollDelta::Pixels(point(px(30.), px(0.))),
+            ScrollDelta::Pixels(point(px(-30.), px(0.))),
+            ScrollDelta::Lines(point(3., 0.)),
+            ScrollDelta::Lines(point(-3., 0.)),
+        ] {
+            assert_eq!(
+                wheel(cx, &committed, delta, Modifiers::default()),
+                None,
+                "{delta:?} lies across the fader and must not step it"
+            );
+        }
+        // A diagonal pan is the fader's own event (it has vertical travel);
+        // only that vertical component reaches the value.
+        let moved = wheel(
+            cx,
+            &committed,
+            ScrollDelta::Pixels(point(px(30.), px(-30.))),
+            Modifiers::default(),
+        );
+        assert!(
+            moved.is_some_and(|value| value > 0.5),
+            "a diagonal pan's vertical travel still reaches the fader: {moved:?}"
+        );
+    }
+
+    /// Shift+wheel is the system's horizontal-scroll gesture: it must pass
+    /// through the fader untouched, in either delta unit.
+    #[gpui_kit::test]
+    fn shift_wheel_passes_through_a_vertical_fader(cx: &mut gpui_kit::TestAppContext) {
+        let (cx, committed) = fader_view(cx);
+        for delta in [
+            // What Windows reports for Shift+wheel ...
+            ScrollDelta::Lines(point(3., 0.)),
+            // ... and every other spelling a device might use for it.
+            ScrollDelta::Lines(point(0., 3.)),
+            ScrollDelta::Lines(point(0., -3.)),
+            ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ScrollDelta::Pixels(point(px(30.), px(0.))),
+        ] {
+            assert_eq!(
+                wheel(cx, &committed, delta, Modifiers::shift()),
+                None,
+                "{delta:?} under Shift must not adjust audio"
+            );
+        }
+    }
+
+    /// A plain vertical wheel is still the fader's own gesture: one notch per
+    /// whole-line event, up meaning louder.
+    #[gpui_kit::test]
+    fn a_vertical_wheel_notch_still_steps_a_vertical_fader(cx: &mut gpui_kit::TestAppContext) {
+        let (cx, committed) = fader_view(cx);
+        let up = wheel(
+            cx,
+            &committed,
+            ScrollDelta::Lines(point(0., 3.)),
+            Modifiers::default(),
+        );
+        assert!(
+            (up.unwrap_or_default() - 0.6).abs() < 1e-6,
+            "wheel up is one notch toward max: {up:?}"
+        );
+        let down = wheel(
+            cx,
+            &committed,
+            ScrollDelta::Lines(point(0., -3.)),
+            Modifiers::default(),
+        );
+        assert!(
+            (down.unwrap_or_default() - 0.4).abs() < 1e-6,
+            "wheel down is one notch toward min: {down:?}"
+        );
     }
 }

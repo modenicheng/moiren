@@ -262,22 +262,27 @@ pub(crate) fn balance(
                 .on_scroll_wheel({
                     let this = wheel_this;
                     move |event: &ScrollWheelEvent, _, cx| {
-                        // A wheel step rides the same dispatch as the drag and
-                        // click edits; propagation stops here so adjusting the
-                        // balance never scrolls the strip page or the
-                        // inspector panel underneath.
-                        cx.stop_propagation();
-                        // The balance pans across the track it is painted on.
+                        // The balance strip is horizontal, so only horizontal
+                        // travel moves it: a plain wheel notch (vertical lines)
+                        // is left alone for the strip container, Shift+wheel
+                        // included in the classifier's pass-through. The pan
+                        // maps the fingers across the track the strip is
+                        // painted on.
                         let width = f32::from(wheel_bounds.get().size.width);
-                        let Some(gesture) = scroll_gesture(&event.delta, Axis::Horizontal, width)
+                        let Some(gesture) =
+                            scroll_gesture(&event.delta, Axis::Horizontal, width, &event.modifiers)
                         else {
                             return;
                         };
+                        // Claim the event only once it is this strip's own
+                        // gesture, so adjusting the balance never scrolls the
+                        // strip page or the inspector panel underneath.
+                        cx.stop_propagation();
                         // A notch is 0.1 in the Left/Right buttons' sign
-                        // convention: left is negative and a wheel-up notch
-                        // moves right. A pan follows the fingers across the
-                        // full Left..Right span. The drag path has no center
-                        // snap, so stepping keeps the value it lands on.
+                        // convention: left is negative and wheel-right moves
+                        // right. A pan follows the fingers across the full
+                        // Left..Right span. The drag path has no center snap,
+                        // so stepping keeps the value it lands on.
                         let step = match gesture {
                             ScrollGesture::Notch(notches) => f64::from(notches) * 0.1,
                             ScrollGesture::Pan(travel) => f64::from(travel) * 2.,
