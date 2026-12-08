@@ -199,6 +199,7 @@ impl VirtualRealtimeClock for FakeClock {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Faults {
     pub open: bool,
+    pub start: bool,
     pub wait: bool,
     pub stop: bool,
     pub release: bool,
@@ -381,6 +382,9 @@ impl NativeStream for FakeNative {
         self.info
     }
     fn start(&mut self) -> Result<(), BackendError> {
+        if self.faults.start {
+            return Err(native_error("start"));
+        }
         self.probe.started.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }

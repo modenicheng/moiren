@@ -147,6 +147,7 @@ pub struct ManagedDriver {
     automatic_resume: bool,
     exiting: bool,
     apply: bool,
+    retry_failed_streams: bool,
     apply_configuration: Option<(AudioSettings, AudioLatencyProfile)>,
     /// Last submitted effective strip values (dim-folded gain, solo-audible
     /// mute) per node; diffs against the candidate drive live submissions.
@@ -172,7 +173,7 @@ pub struct ManagedDriver {
     /// advance with every audio block, so the displayed snapshot refreshes at
     /// 1 Hz instead of per service poll.
     #[cfg(windows)]
-    observation_refreshed_at: Option<Instant>,
+    observation_refresh: Option<((u64, ExecutionState), Instant)>,
 }
 impl ManagedDriver {
     pub fn new(
@@ -217,12 +218,13 @@ impl ManagedDriver {
             automatic_resume: false,
             exiting: false,
             apply: false,
+            retry_failed_streams: false,
             apply_configuration: None,
             spectra: None,
             #[cfg(windows)]
             professional_observations: None,
             #[cfg(windows)]
-            observation_refreshed_at: None,
+            observation_refresh: None,
         }
     }
     /// The original constructor remains an f32 factory for native observation

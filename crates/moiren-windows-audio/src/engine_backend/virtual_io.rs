@@ -12,6 +12,7 @@ use moiren_engine::{
     processor::ProcessContext,
 };
 use observations::BoundaryState;
+use rtrb::RingBuffer;
 use rtrb::{Consumer, Producer};
 use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -378,5 +379,6 @@ fn virtual_observation(
         driver_latency: None,
         queued_boundary: None,
         absent: false,
+        open_error: None,
     }
 }

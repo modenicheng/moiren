@@ -61,6 +61,7 @@ impl ServiceDriver for ManagedDriver {
                     self.edits.clear();
                     c.graph.clear_pending();
                     self.apply = false;
+                    self.retry_failed_streams = false;
                     self.apply_configuration = None;
                 }
                 Err(error) => c.graph.record_error(error),
@@ -104,6 +105,7 @@ impl ServiceDriver for ManagedDriver {
                 }
             }
             AppRequest::ApplyGraph => {
+                self.retry_failed_streams = true;
                 self.cancel_startup_automation();
                 self.auto_apply_deadline = None;
                 self.apply_configuration = Some((c.audio_settings.clone(), c.latency_profile));
@@ -251,6 +253,7 @@ impl ServiceDriver for ManagedDriver {
     fn begin_exit(&mut self, c: &mut ServiceContext, _: &mut JobPool) {
         self.exiting = true;
         self.apply = false;
+        self.retry_failed_streams = false;
         self.apply_configuration = None;
         self.auto_apply_deadline = None;
         #[cfg(windows)]

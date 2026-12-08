@@ -100,6 +100,7 @@ fn professional_timing_uses_actual_format_and_hides_stale_generation() {
                 }),
                 queued_boundary: None,
                 absent: false,
+                open_error: None,
             }],
         },
     });

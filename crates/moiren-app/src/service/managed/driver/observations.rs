@@ -22,7 +22,112 @@ fn starting_progress(
         })
 }
 
+#[cfg(windows)]
+fn stream_open_failures(
+    streams: &[moiren_windows_audio::engine_backend::ProfessionalStreamObservation],
+) -> Arc<[host::StreamOpenFailure]> {
+    use moiren_windows_audio::engine_backend::StreamEndpoint;
+    streams
+        .iter()
+        .filter_map(|stream| {
+            let StreamEndpoint::Physical(endpoint) = &stream.endpoint else {
+                return None;
+            };
+            Some(host::StreamOpenFailure {
+                node: stream.node,
+                endpoint: endpoint.clone(),
+                input: stream.input,
+                requested: stream.requested,
+                reason: stream.open_error.clone()?,
+            })
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn observations_due(
+    last: &mut Option<((u64, ExecutionState), Instant)>,
+    key: (u64, ExecutionState),
+    now: Instant,
+) -> bool {
+    if last.is_some_and(|(previous, at)| {
+        previous == key && now.saturating_duration_since(at) < Duration::from_secs(1)
+    }) {
+        return false;
+    }
+    *last = Some((key, now));
+    true
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn replacement_owner_refreshes_observations_without_waiting_for_cadence() {
+    let now = Instant::now();
+    let mut last = None;
+    assert!(observations_due(
+        &mut last,
+        (1, ExecutionState::Running),
+        now
+    ));
+    assert!(!observations_due(
+        &mut last,
+        (1, ExecutionState::Running),
+        now
+    ));
+    assert!(observations_due(
+        &mut last,
+        (2, ExecutionState::Running),
+        now
+    ));
+    assert!(observations_due(
+        &mut last,
+        (2, ExecutionState::Preparing),
+        now
+    ));
+    assert!(observations_due(
+        &mut last,
+        (2, ExecutionState::Running),
+        now
+    ));
+}
+
 impl ManagedDriver {
+    #[cfg(windows)]
+    fn native_observation(
+        &self,
+    ) -> Option<moiren_windows_audio::engine_backend::ProfessionalObservationSnapshot> {
+        self.professional_observations
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()?
+            .snapshot()
+    }
+
+    #[cfg(windows)]
+    pub(in crate::service::managed) fn has_null_physical_stream(&self) -> bool {
+        use moiren_windows_audio::engine_backend::StreamEndpoint;
+        let Some(owner) = self
+            .owner
+            .as_ref()
+            .filter(|owner| owner.document == self.document)
+        else {
+            return false;
+        };
+        let generation = owner.observer.read().state.owner_generation;
+        self.native_observation().is_some_and(|snapshot| {
+            snapshot.owner_generation == generation
+                && snapshot.streams.iter().any(|stream| {
+                    stream.absent && matches!(stream.endpoint, StreamEndpoint::Physical(_))
+                })
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub(in crate::service::managed) fn has_null_physical_stream(&self) -> bool {
+        false
+    }
+
     /// Publish native and professional observations, filtered by the running
     /// owner generation. Refreshes are tick-batched at 1 Hz: the raw counters
     /// advance every audio block, while the UI renders only static timing
@@ -35,14 +140,11 @@ impl ManagedDriver {
         snapshot: &host::ProjectSnapshot,
         generation: SessionGeneration,
     ) {
-        let now = std::time::Instant::now();
-        let due = self
-            .observation_refreshed_at
-            .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1));
-        if !due {
+        let now = Instant::now();
+        let key = (snapshot.state.owner_generation, snapshot.state.execution);
+        if !observations_due(&mut self.observation_refresh, key, now) {
             return;
         }
-        self.observation_refreshed_at = Some(now);
         // Write-side stale guard: an observation counts only while its own
         // owner generation still runs.
         let fresh = |running: bool, owner_generation: u64| {
@@ -51,20 +153,22 @@ impl ManagedDriver {
                 && snapshot.state.execution == ExecutionState::Running
         };
         c.professional_observations = self
-            .professional_observations
-            .as_ref()
-            .and_then(|handle| {
-                handle
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .as_ref()
-                    .and_then(|value| value.snapshot())
-            })
+            .native_observation()
             .filter(|observation| fresh(observation.running, observation.owner_generation))
             .map(|observation| ProfessionalSessionObservations {
                 generation,
                 observation,
             });
+        c.stream_open_failures = c
+            .professional_observations
+            .as_ref()
+            .filter(|_| {
+                self.owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.document == self.document)
+            })
+            .map(|observations| stream_open_failures(&observations.observation.streams))
+            .unwrap_or_default();
         // Live open progress rides the same 1 Hz cadence: it only matters
         // while the owner with the same generation is actually preparing,
         // and any other phase clears the detail.
@@ -94,7 +198,7 @@ impl ManagedDriver {
                 .observation
                 .streams
                 .iter()
-                .filter(|stream| stream.absent)
+                .filter(|stream| stream.absent && stream.open_error.is_none())
             {
                 let moiren_windows_audio::engine_backend::StreamEndpoint::Physical(endpoint) =
                     &stream.endpoint
@@ -138,6 +242,9 @@ impl ManagedDriver {
         };
         let running = snapshot.state.execution == ExecutionState::Running;
         c.active_execution = Some(snapshot.state.execution);
+        if !running || owner.document != self.document {
+            c.stream_open_failures = Arc::default();
+        }
         // A waiting session reports its diagnosis as a `fault_causes`
         // catalog key (translated at paint); the payload the diagnostic
         // carries is service-log detail and never enters user-visible text
@@ -147,14 +254,6 @@ impl ManagedDriver {
             _ => None,
         };
         let diagnosis = blocked.or(snapshot.state.fault.as_ref());
-        let stream_open_failures =
-            match blocked {
-                Some(host::Diagnostic::Backend(host::BackendError::StreamOpenFailures(
-                    failures,
-                ))) if owner.document == self.document => failures.clone(),
-                _ => Arc::default(),
-            };
-        c.stream_open_failures = stream_open_failures;
         let error = match snapshot.state.execution {
             ExecutionState::WaitingForResources => Some(waiting_cause(
                 &snapshot.state.update,

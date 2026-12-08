@@ -37,6 +37,7 @@ pub(crate) fn open_failure_panel(
             .border_color(theme::DANGER)
             .p(px(theme::SPACE_3))
             .child(heading(t!("Device configuration failed")))
+            .child(label(t!("Audio continues without these streams.")))
             .children(failures.map(|failure| failure_row(&snapshot.catalog, failure)))
             .child(label(t!(
                 "Edit the settings, save, then apply audio again."

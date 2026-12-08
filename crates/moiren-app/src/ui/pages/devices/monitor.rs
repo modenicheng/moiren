@@ -92,7 +92,7 @@ pub(crate) fn live_nodes(snapshot: &AppSnapshot, device: &DeviceKey) -> Vec<Node
             observations
                 .streams
                 .iter()
-                .filter(|stream| endpoint_matches(stream, device))
+                .filter(|stream| !stream.absent && endpoint_matches(stream, device))
                 .map(|stream| stream.node)
                 .collect()
         })

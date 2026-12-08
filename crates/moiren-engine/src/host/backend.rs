@@ -109,8 +109,6 @@ pub enum BackendError {
         sample_rate: u32,
         next_preset: Option<u32>,
     },
-    #[error("device streams could not be opened: {0:?}")]
-    StreamOpenFailures(Arc<[StreamOpenFailure]>),
     #[error("backend failed: {0}")]
     Failed(String),
     #[error("preparation cancelled")]
@@ -131,16 +129,7 @@ pub struct StreamOpenFailure {
 
 impl BackendError {
     pub(super) fn is_resource_wait(&self) -> bool {
-        match self {
-            Self::ResourceUnavailable(_) | Self::ResourceAbsent(_) => true,
-            Self::StreamOpenFailures(failures) => {
-                !failures.is_empty()
-                    && failures
-                        .iter()
-                        .all(|failure| failure.reason.is_resource_wait())
-            }
-            _ => false,
-        }
+        matches!(self, Self::ResourceUnavailable(_) | Self::ResourceAbsent(_))
     }
 }
 

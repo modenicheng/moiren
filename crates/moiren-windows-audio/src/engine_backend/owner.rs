@@ -287,13 +287,12 @@ pub(super) struct WorkerRequest<S: ProcessingSample> {
 }
 
 /// A spawned worker whose open handshake has not settled yet. The prepare
-/// side polls [`Opening::settle`]; on deadline or cancellation it calls
-/// [`Opening::abandon`], which fences the worker individually and detaches
+/// side polls [`Opening::settle`]; dropping an unaccepted handshake fences
+/// the worker individually and detaches
 /// the thread — a hung OS call must never be joined (issue #105).
 pub(super) struct Opening {
-    worker: Worker,
+    worker: Option<Worker>,
     state: Arc<RunState>,
-    fence: Arc<AtomicBool>,
     receiver: mpsc::Receiver<Result<NativeStreamInfo, BackendError>>,
 }
 
@@ -314,16 +313,17 @@ impl Opening {
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(BackendError::WorkerPanicked)),
         }
     }
-    /// Fence and detach: the worker never enters the run loop, never records
-    /// a failure, and releases whatever the OS call eventually returns on its
-    /// own thread. Abandonment is safe precisely because the fence is checked
-    /// at the worker's activation gate, not only at the handshake send.
-    pub(super) fn abandon(self) {
-        self.fence.store(true, Ordering::Release);
-        self.state.poke();
+    pub(super) fn into_worker(mut self) -> Worker {
+        self.worker.take().expect("open worker is still owned")
     }
-    pub(super) fn into_worker(self) -> Worker {
-        self.worker
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some(worker) = &mut self.worker {
+            worker.abandon();
+            self.state.poke();
+        }
     }
 }
 
@@ -346,7 +346,7 @@ pub(super) fn spawn<S: ProcessingSample>(
     let mut remaining = deadline;
     loop {
         if cancel.is_cancelled() {
-            opening.abandon();
+            drop(opening);
             return Err(BackendError::Cancelled);
         }
         let slice = remaining.min(Duration::from_millis(20));
@@ -357,13 +357,13 @@ pub(super) fn spawn<S: ProcessingSample>(
                 // Mirror the settled-failure fencing of the old serial path:
                 // the worker itself has returned; cancel wakes any siblings.
                 state.cancel();
-                opening.abandon();
+                drop(opening);
                 return Err(error);
             }
             None => {
                 remaining = remaining.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
-                    opening.abandon();
+                    drop(opening);
                     return Err(BackendError::ResourceUnavailable(
                         "native open timed out".into(),
                     ));
@@ -414,28 +414,30 @@ pub(super) fn start_worker<S: ProcessingSample>(
                 "native worker started: master={}",
                 request.master,
             );
+            let mut prepared = false;
             let result = catch_unwind(AssertUnwindSafe(|| {
-                native_owner(request, &tx, &worker_started, &worker_fence)
+                native_owner(request, &tx, &worker_started, &worker_fence, &mut prepared)
             }));
             if result.is_err() {
-                let _ = tx.send(Err(BackendError::WorkerPanicked));
+                if !prepared {
+                    let _ = tx.send(Err(BackendError::WorkerPanicked));
+                }
                 // An abandoned worker is no longer this transport's concern:
                 // a late panic must not poison a session that already moved
                 // on without the stream.
-                if !worker_fence.load(Ordering::Acquire) {
+                if prepared && !worker_fence.load(Ordering::Acquire) {
                     panic_state.fail(BackendError::WorkerPanicked);
                 }
             }
         })
         .map_err(|e| BackendError::Failed(e.to_string()))?;
     Ok(Opening {
-        worker: Worker {
+        worker: Some(Worker {
             handle: Some(handle),
             started,
             fence: fence.clone(),
-        },
+        }),
         state,
-        fence,
         receiver: rx,
     })
 }
@@ -446,6 +448,7 @@ fn native_owner<S: ProcessingSample>(
     sender: &mpsc::SyncSender<Result<NativeStreamInfo, BackendError>>,
     started: &AtomicBool,
     fence: &AtomicBool,
+    prepared: &mut bool,
 ) {
     // Match the physical and virtual paths' scheduling class: this thread
     // paces exclusive native deadlines. Registration failure is non-fatal.
@@ -504,7 +507,11 @@ fn native_owner<S: ProcessingSample>(
             return;
         }
     };
-    if sender.send(Ok(info)).is_err() || !request.state.await_activation(fence) {
+    if sender.send(Ok(info)).is_err() {
+        return;
+    }
+    *prepared = true;
+    if !request.state.await_activation(fence) {
         return;
     }
     if fence.load(Ordering::Acquire) {
@@ -554,7 +561,20 @@ fn native_owner<S: ProcessingSample>(
     }));
     let lost_stream =
         request.absence.is_some() && matches!(&result, Ok(Err(BackendError::ResourceAbsent(_))));
-    if lost_stream {
+    // Native Start is the final device admission step. Before the first PCM
+    // transfer its failure affects only this group's preallocated boundaries.
+    #[cfg(windows)]
+    let rejected_start = request.absence.is_some()
+        && !started.load(Ordering::Acquire)
+        && matches!(&result, Ok(Err(error)) if *error != BackendError::WorkerPanicked && *error != BackendError::Cancelled)
+        && !lost_stream;
+    #[cfg(not(windows))]
+    let rejected_start = false;
+    #[cfg(windows)]
+    if rejected_start && let Ok(Err(error)) = &result {
+        request.counters.reject_start(error.clone());
+    }
+    if lost_stream || rejected_start {
         request.counters.mark_native_absent();
         if !request.master {
             started.store(true, Ordering::Release);
@@ -562,7 +582,7 @@ fn native_owner<S: ProcessingSample>(
     }
     #[cfg(windows)]
     let fallback_started = if request.master
-        && lost_stream
+        && (lost_stream || rejected_start)
         && !fence.load(Ordering::Acquire)
         && !request.state.stop.load(Ordering::Acquire)
         && let Some(fallback) = request.state.fallback.get()
@@ -608,6 +628,13 @@ fn native_owner<S: ProcessingSample>(
     // Final Drop releases the apartment/lease as well as the IASIO reference.
     // No replacement may open until both release and destruction have finished.
     let dropped = catch_unwind(AssertUnwindSafe(|| drop(stream)));
+    // Do not swallow an ASIO reset or a cleanup failure just because Start
+    // also failed. These still follow the owner's runtime recovery policy.
+    let clean_start_rejection = rejected_start
+        && matches!(&stopped, Ok(Ok(())))
+        && matches!(&notification, Ok(None))
+        && matches!(&released, Ok(Ok(())))
+        && dropped.is_ok();
     let recovery = (recoverable && matches!(&released, Ok(Ok(()))) && dropped.is_ok())
         .then_some(request.recovery)
         .flatten();
@@ -650,6 +677,9 @@ fn native_owner<S: ProcessingSample>(
         failure,
         fence.load(Ordering::Acquire),
     );
+    if clean_start_rejection && (!request.master || fallback_started) {
+        return;
+    }
     if let Some(error) = failure {
         // This is only a candidate: another worker's Stop/Drop or auxiliary
         // Join can still make the entire transport terminal during retirement.

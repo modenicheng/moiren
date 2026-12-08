@@ -10,7 +10,7 @@ Formal native scope today: WASAPI Shared, stereo IO, 48 kHz output. Mono/stereo 
 
 ## Layout
 
-- `src/engine_backend.rs` plus `src/engine_backend/`, `src/wasapi.rs`, `src/capture.rs`, `src/negotiation.rs`, `src/format.rs`, `src/catalog.rs`, `src/native.rs`: `WindowsBackend`/`ProfessionalBackend`, native owners, endpoint catalog, format negotiation, and engine-backed capture/render.
+- `src/engine_backend.rs` orchestrates the professional transport. `engine_backend/physical.rs` resolves and admits physical groups and binds live or null streams; `engine_backend/owner.rs` owns native stream lifetime and the clock handoff. `src/buffer_support.rs` exposes read-only buffer constraints shared with the application. Format negotiation stays in the WASAPI and ASIO adapters.
 - `src/asio.rs`, `src/asio_rt_tests.rs`: ASIO capability probing and callback ownership. The `asio_rt_tests.rs` and `engine_backend/recovery_host_tests.rs` files are compiled only by `tools/rt-check`, not by this crate's test target.
 - `src/clock.rs`, `src/clock_bridge.rs`, `src/bridge.rs`, `src/servo.rs`, `tests/clock_*.rs`: master-clock selection, bounded clock bridges, drift/servo behavior.
 - `src/vad/`, `src/virtual_owner/`, `src/process_loopback.rs`, `src/session.rs`: VAD integration, virtual-device ownership, app loopback, and the activation gate.

@@ -54,12 +54,12 @@ fn audio_recovery_fixture(snapshot: &crate::service::AppSnapshot) -> crate::serv
                     requested_frames: period,
                     minimum_frames: 288,
                     sample_rate: 96_000,
-                    next_preset: Some(512),
+                    next_preset: Some(288),
                 }
             },
         }
     });
-    snapshot.phase = crate::service::SessionPhase::Failed;
+    snapshot.phase = crate::service::SessionPhase::Running;
     snapshot.stream_open_failures = failures.into();
     snapshot
 }
