@@ -187,6 +187,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Multiple Source nodes are bound to the same physical device",
     "The Sink node is not bound to an output device",
     "Multiple Sink nodes are bound to the same device",
+    "Only one ASIO driver can be used in a graph",
     "The graph needs a Source node",
     "The graph needs a Sink node",
     "Node state count does not match the graph, or the graph exceeds 4096 nodes",

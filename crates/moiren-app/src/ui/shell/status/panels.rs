@@ -787,10 +787,10 @@ fn format(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
         .as_ref()
         .unwrap_or(&snapshot.audio_settings);
     let master = presentation::master_stream(snapshot);
-    let backend = match master.as_ref() {
-        Some(stream) => backend_text(stream.backend, stream.mode),
-        None => backend_text(settings.backend, settings.output.mode),
-    };
+    let backend = master.as_ref().map_or_else(
+        || "—".to_owned(),
+        |stream| backend_text(stream.backend, stream.mode),
+    );
     let mut rows = vec![header(t!("Engine information"), None, None)];
     rows.push(kv(t!("Backend"), backend));
     rows.push(kv(

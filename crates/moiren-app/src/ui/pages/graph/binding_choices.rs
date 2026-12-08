@@ -2,10 +2,7 @@
 //! #119, design 21 §3.4). The canvas chip's dropdown (`binding_menu`) and
 //! the node inspector's Source/Output sections render the same entries
 //! from here, so the two surfaces can no longer drift apart in content or
-//! order — they previously kept two ~130-line copies in step by comment
-//! alone. Endpoint rows follow the snapshot's active backend
-//! (`snapshot.audio_settings.backend`) rather than a hardcoded one, so an
-//! ASIO session lists its drivers on both surfaces.
+//! order. Physical pickers list both WASAPI endpoints and ASIO drivers.
 //!
 //! A source's list is class-filtered (2026-11-13 OBS-style split): the
 //! stored template class (or the binding for older nodes) picks one of
@@ -200,13 +197,12 @@ pub(crate) fn source_choices(
         });
     }
     if class == SourceClass::Physical {
-        for row in crate::ui::state::input_rows(&snapshot.catalog, snapshot.audio_settings.backend)
-        {
+        for row in crate::ui::state::input_rows(&snapshot.catalog) {
             choices.push(BindingChoice {
                 target: BindingTarget::Input {
                     endpoint_id: row.endpoint_id.clone(),
                 },
-                label: row.name.clone(),
+                label: physical_label(&row),
                 current: matches!(
                     &entry.source,
                     Some(InputSelection::Physical { endpoint_id }) if *endpoint_id == row.endpoint_id
@@ -357,6 +353,11 @@ fn edges_strand(snapshot: &AppSnapshot, id: NodeId, width: usize) -> bool {
     })
 }
 
+fn physical_label(row: &crate::service::DeviceRow) -> String {
+    let backend = crate::service::physical_device_backend(&row.endpoint_id);
+    format!("{} · {}", row.name, t!(backend.title()))
+}
+
 /// Clear is available for any saved binding, even if its device is missing.
 /// Both resource groups remain identifiable when their lists are empty.
 pub(super) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<BindingRow> {
@@ -370,14 +371,9 @@ pub(super) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<B
             action: BindingAction::Edit(GraphEdit::ClearBinding(id)),
         }));
     }
-    let mut physical =
-        crate::ui::state::output_rows(&snapshot.catalog, snapshot.audio_settings.backend)
-            .into_iter()
-            // Apply the ownership check even to the ASIO catalog branch.
-            .filter(|row| {
-                !crate::ui::state::is_virtual_endpoint(&snapshot.catalog, &row.endpoint_id)
-            })
-            .peekable();
+    let mut physical = crate::ui::state::output_rows(&snapshot.catalog)
+        .into_iter()
+        .peekable();
     rows.push(BindingRow::SinkGroup {
         group: SinkGroup::Physical,
         empty: physical.peek().is_none(),
@@ -387,7 +383,7 @@ pub(super) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<B
             target: BindingTarget::Output {
                 endpoint_id: row.endpoint_id.clone(),
             },
-            label: row.name,
+            label: physical_label(&row),
             current: entry.output_endpoint_id.as_deref() == Some(row.endpoint_id.as_str()),
             action: BindingAction::Edit(GraphEdit::BindOutput {
                 node: id,
@@ -513,11 +509,8 @@ mod tests {
     }
 
     #[test]
-    fn sink_picker_groups_only_physical_outputs_and_enabled_microphone_exports() {
-        for (backend, physical_id) in [
-            (AudioBackend::Wasapi, "speakers"),
-            (AudioBackend::Asio, "asio:{driver}"),
-        ] {
+    fn sink_picker_offers_both_backends_and_enabled_microphone_exports() {
+        for backend in [AudioBackend::Wasapi, AudioBackend::Asio] {
             let mut snapshot = snapshot(backend);
             let entry = sink_entry(&snapshot);
             let microphone = VirtualEndpointId::from_bytes([0x43; 16]);
@@ -553,7 +546,8 @@ mod tests {
                     group: SinkGroup::Physical,
                     empty: false,
                 },
-                BindingRow::Choice(physical),
+                BindingRow::Choice(wasapi),
+                BindingRow::Choice(asio),
                 BindingRow::SinkGroup {
                     group: SinkGroup::VirtualMicrophones,
                     empty: false,
@@ -561,20 +555,28 @@ mod tests {
                 BindingRow::Choice(virtual_mic),
             ] = rows.as_slice()
             else {
-                panic!("expected Clear and one choice in each sink group for {backend:?}");
+                panic!(
+                    "expected Clear and both physical backends and one virtual choice for {backend:?}"
+                );
             };
             assert_eq!(
                 clear.action,
                 BindingAction::Edit(GraphEdit::ClearBinding(entry.id))
             );
-            assert_eq!(
-                physical.action,
-                BindingAction::Edit(GraphEdit::BindOutput {
-                    node: entry.id,
-                    endpoint_id: physical_id.into(),
-                })
-            );
-            assert!(!physical.current);
+            for (choice, id, api) in [
+                (wasapi, "speakers", "WASAPI"),
+                (asio, "asio:{driver}", "ASIO"),
+            ] {
+                assert_eq!(
+                    choice.action,
+                    BindingAction::Edit(GraphEdit::BindOutput {
+                        node: entry.id,
+                        endpoint_id: id.into(),
+                    })
+                );
+                assert!(choice.label.ends_with(api));
+                assert!(!choice.current);
+            }
             assert_eq!(
                 virtual_mic.action,
                 BindingAction::Edit(GraphEdit::BindExport {
@@ -589,9 +591,9 @@ mod tests {
     #[test]
     fn sink_picker_keeps_clear_for_legacy_and_missing_bindings() {
         let mut snapshot = snapshot(AudioBackend::Wasapi);
-        std::sync::Arc::make_mut(&mut snapshot.catalog)
-            .outputs
-            .clear();
+        let catalog = std::sync::Arc::make_mut(&mut snapshot.catalog);
+        catalog.outputs.clear();
+        catalog.asio_drivers.clear();
         let mut entry = sink_entry(&snapshot);
         for endpoint_id in ["vad-endpoint", "missing-output"] {
             entry.output_endpoint_id = Some(endpoint_id.into());
@@ -642,6 +644,28 @@ mod tests {
             .unwrap()
             .source = None;
         source_entry(snapshot).clone()
+    }
+
+    #[test]
+    fn physical_source_picker_offers_both_backends_independent_of_startup_preference() {
+        for backend in [AudioBackend::Wasapi, AudioBackend::Asio] {
+            let mut snapshot = snapshot(backend);
+            let entry = unbound_entry(&mut snapshot);
+            let choices = source_choices(&snapshot, &entry, SourceClass::Physical);
+            assert_eq!(
+                labels(&choices),
+                ["Microphone · WASAPI", "ASIO interface · ASIO"]
+            );
+            assert_eq!(
+                choices[1].action,
+                BindingAction::Edit(GraphEdit::BindSource {
+                    node: entry.id,
+                    source: InputSelection::Physical {
+                        endpoint_id: "asio:{driver}".into()
+                    },
+                })
+            );
+        }
     }
 
     #[test]

@@ -1,8 +1,11 @@
 use super::*;
+use crate::service::{DeviceCatalog, DeviceRow, physical_device_backend};
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
+use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
+use moiren_engine::audio_config::AudioBackend;
 use rust_i18n::t;
 use std::borrow::Cow;
 
@@ -449,6 +452,21 @@ pub(super) fn user_rows(
     rows
 }
 
+/// Look up one physical device without cloning either direction's catalog.
+pub(super) fn physical_device_row<'a>(
+    catalog: &'a DeviceCatalog,
+    id: &str,
+    input: bool,
+) -> Option<&'a DeviceRow> {
+    let rows = match physical_device_backend(id) {
+        AudioBackend::Asio => &catalog.asio_drivers,
+        AudioBackend::Wasapi if is_virtual_endpoint(catalog, id) => return None,
+        AudioBackend::Wasapi if input => &catalog.inputs,
+        AudioBackend::Wasapi => &catalog.outputs,
+    };
+    rows.iter().find(|row| row.endpoint_id == id)
+}
+
 /// The input/output tabs: physical device rows, each answering what it is,
 /// how it is configured, and who is using it (design 23 §2/§3.2). The row
 /// itself is the only interaction — it opens the device's detail view.
@@ -461,23 +479,20 @@ fn physical_device_list(
     let snapshot = &state.snapshot;
     let catalog = &snapshot.catalog;
     let input = shell.devices.device_tab == DeviceTab::Inputs;
-    let asio = snapshot.audio_settings.backend == moiren_engine::audio_config::AudioBackend::Asio;
-    let available = if input {
-        crate::ui::state::input_rows(catalog, snapshot.audio_settings.backend)
+    let mut rows = if input {
+        input_rows(catalog)
     } else {
-        crate::ui::state::output_rows(catalog, snapshot.audio_settings.backend)
+        output_rows(catalog)
     };
-    let mut rows = available.clone();
+    let available = rows.len();
     let saved = if input {
         &shell.settings.editor.device.audio.input_overrides
     } else {
         &shell.settings.editor.device.audio.output_overrides
     };
     for id in saved.keys() {
-        if !catalog.vad_endpoints.values().any(|owned| owned == id)
-            && !rows.iter().any(|row| &row.endpoint_id == id)
-        {
-            rows.push(crate::service::DeviceRow {
+        if !is_virtual_endpoint(catalog, id) && !rows.iter().any(|row| &row.endpoint_id == id) {
+            rows.push(DeviceRow {
                 endpoint_id: id.clone(),
                 name: t!("Unavailable device (saved override)").into(),
             });
@@ -489,24 +504,22 @@ fn physical_device_list(
             "device-list-empty",
             "icons/devices.svg",
             Some(t!("No devices available").into()),
-            if asio {
-                t!("Install an ASIO driver to make it available here.")
-            } else {
-                t!("Connect or enable a Windows audio device to make it available here.")
-            },
+            t!("Connect or enable a Windows audio device, or install an ASIO driver."),
         ));
     }
     let timing = crate::ui::presentation::native_timing_views(snapshot);
-    for row in &rows {
-        let present = available
-            .iter()
-            .any(|entry| entry.endpoint_id == row.endpoint_id);
+    for (index, row) in rows.iter().enumerate() {
+        let present = index < available;
+        let backend = physical_device_backend(&row.endpoint_id);
         let inspected = shell.devices.selected_device.as_ref() == Some(&row.endpoint_id);
-        let default = if input {
-            catalog.default_input_endpoint_id.as_ref() == Some(&row.endpoint_id)
+        let default_id = if input {
+            &catalog.default_input_endpoint_id
         } else {
-            catalog.default_output_endpoint_id.as_ref() == Some(&row.endpoint_id)
+            &catalog.default_output_endpoint_id
         };
+        let default = present
+            && backend == AudioBackend::Wasapi
+            && default_id.as_ref() == Some(&row.endpoint_id);
         let device = DeviceKey::Physical {
             endpoint_id: row.endpoint_id.clone(),
             input,
@@ -531,11 +544,10 @@ fn physical_device_list(
                 })
             })
             .map(|view| view.summary.clone())
-            .unwrap_or_else(|| {
-                settings::stream_summary(snapshot.audio_settings.backend, saved_request)
-            });
+            .unwrap_or_else(|| settings::stream_summary(backend, saved_request));
         let this = cx.entity();
         let id = row.endpoint_id.clone();
+        let backend_title = t!(backend.title()).into_owned();
         let click_id = id.clone();
         list = list.child(
             div()
@@ -600,7 +612,7 @@ fn physical_device_list(
                                         theme::TEXT_MUTED,
                                     ))
                                 })
-                                .when(default && !asio, |v| {
+                                .when(default, |v| {
                                     v.child(badge(t!("Default"), theme::TEXT_MUTED))
                                 })
                                 .when(saved.contains_key(&id), |v| {
@@ -608,7 +620,21 @@ fn physical_device_list(
                                 }),
                         ),
                 )
-                .child(mono_caption(summary))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(theme::SPACE_2))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("device-backend-{id}")))
+                                .aria_label(backend_title.clone())
+                                .child(badge(backend_title, theme::TEXT_MUTED))
+                                .gpui_test_observe(),
+                        )
+                        .child(mono_caption(summary)),
+                )
                 .gpui_test_observe(),
         );
     }

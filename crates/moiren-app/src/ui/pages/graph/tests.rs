@@ -3687,10 +3687,7 @@ fn graph_binding_chip_opens_the_endpoint_menu_and_binds_from_it(cx: &mut gpui_ki
     press(cx, center);
     render(cx);
     let outputs = view.read_with(cx, |shell, cx| {
-        crate::ui::state::output_rows(
-            &shell.state.read(cx).snapshot.catalog,
-            moiren_engine::audio_config::AudioBackend::Wasapi,
-        )
+        crate::ui::state::output_rows(&shell.state.read(cx).snapshot.catalog)
     });
     if let Some(row) = outputs.first() {
         let id = format!("chip-bind-output-{}", row.endpoint_id);

@@ -34,9 +34,6 @@ pub(crate) struct ControlsKey {
     // the page even while the graph compares equal; the ArcSnapshot keeps
     // the usual publish on the pointer fast path.
     catalog: ArcSnapshot<crate::service::DeviceCatalog>,
-    // Which rows a catalog offers (WASAPI endpoints vs ASIO drivers) flips
-    // with the backend discriminator, a small Copy enum — keyed directly.
-    backend: moiren_engine::audio_config::AudioBackend,
     generation: crate::service::SessionGeneration,
     phase: SessionPhase,
     desired: Option<crate::service::SessionSpec>,
@@ -74,7 +71,6 @@ impl ControlsKey {
         Self {
             graph: ArcSnapshot::new(snapshot.graph.clone()),
             catalog: ArcSnapshot::new(snapshot.catalog.clone()),
-            backend: snapshot.audio_settings.backend,
             generation: snapshot.generation,
             phase: snapshot.phase,
             desired: snapshot.desired.clone(),

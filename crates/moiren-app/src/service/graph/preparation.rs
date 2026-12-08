@@ -95,6 +95,26 @@ impl GraphPreparation {
         let master = clock_master(&self.graph, &self.exports);
         let mut endpoints = std::collections::BTreeSet::new();
         let mut inputs = std::collections::BTreeSet::new();
+        let mut asio_driver: Option<String> = None;
+        let mut physical_backend = |id: &str, node| {
+            let backend = crate::service::physical_device_backend(id);
+            if let Some(driver) = id.strip_prefix("asio:") {
+                let driver = driver
+                    .strip_prefix('{')
+                    .and_then(|id| id.strip_suffix('}'))
+                    .unwrap_or(driver);
+                if !asio_driver
+                    .get_or_insert_with(|| driver.to_owned())
+                    .eq_ignore_ascii_case(driver)
+                {
+                    return Err(PreparationFailure::at(
+                        node,
+                        "Only one ASIO driver can be used in a graph",
+                    ));
+                }
+            }
+            Ok(backend)
+        };
         let pinned = |endpoint_id: &String| EndpointSelector::PinnedEndpoint {
             endpoint_id: endpoint_id.clone(),
             stable_id: None,
@@ -149,7 +169,7 @@ impl GraphPreparation {
                                 ));
                             }
                             device = settings.effective_input(endpoint_id).device_options(
-                                settings.backend,
+                                physical_backend(endpoint_id, node.id())?,
                                 settings.processing.sample_rate,
                                 ClockRole::Follower,
                             );
@@ -189,7 +209,7 @@ impl GraphPreparation {
                         ClockRole::Follower
                     };
                     let mut device = settings.effective_output(endpoint).device_options(
-                        settings.backend,
+                        physical_backend(endpoint, node.id())?,
                         settings.processing.sample_rate,
                         clock_role,
                     );

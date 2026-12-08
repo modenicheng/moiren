@@ -13,8 +13,8 @@
 use std::sync::Arc;
 
 use crate::service::{
-    AppHandle, AppRequest, AppSnapshot, AudioBackend, DeviceCatalog, DeviceRow, MixerState,
-    RequestId, SessionPhase,
+    AppHandle, AppRequest, AppSnapshot, DeviceCatalog, DeviceRow, MixerState, RequestId,
+    SessionPhase,
 };
 
 /// Whether an endpoint id names one of our own virtual (VAD) endpoints, as
@@ -23,83 +23,23 @@ pub(crate) fn is_virtual_endpoint(catalog: &DeviceCatalog, endpoint_id: &str) ->
     catalog.vad_endpoints.values().any(|id| id == endpoint_id)
 }
 
-/// Whether an endpoint id names an input row the backend currently offers:
-/// present among its rows and (on WASAPI) not owned by one of our VAD
-/// exports, which are hidden from every selector.
-fn backend_offers_input(catalog: &DeviceCatalog, backend: AudioBackend, endpoint_id: &str) -> bool {
-    match backend {
-        AudioBackend::Wasapi => {
-            !is_virtual_endpoint(catalog, endpoint_id)
-                && catalog
-                    .inputs
-                    .iter()
-                    .any(|row| row.endpoint_id == endpoint_id)
-        }
-        AudioBackend::Asio => catalog
-            .asio_drivers
-            .iter()
-            .any(|row| row.endpoint_id == endpoint_id),
-    }
+fn physical_rows<'a>(
+    catalog: &'a DeviceCatalog,
+    wasapi: &'a [DeviceRow],
+) -> impl Iterator<Item = DeviceRow> + 'a {
+    wasapi
+        .iter()
+        .chain(&catalog.asio_drivers)
+        .filter(move |row| !is_virtual_endpoint(catalog, &row.endpoint_id))
+        .cloned()
 }
 
-/// The output-row half of [`backend_offers_input`].
-fn backend_offers_output(
-    catalog: &DeviceCatalog,
-    backend: AudioBackend,
-    endpoint_id: &str,
-) -> bool {
-    match backend {
-        AudioBackend::Wasapi => {
-            !is_virtual_endpoint(catalog, endpoint_id)
-                && catalog
-                    .outputs
-                    .iter()
-                    .any(|row| row.endpoint_id == endpoint_id)
-        }
-        AudioBackend::Asio => catalog
-            .asio_drivers
-            .iter()
-            .any(|row| row.endpoint_id == endpoint_id),
-    }
+pub(crate) fn input_rows(catalog: &DeviceCatalog) -> Vec<DeviceRow> {
+    physical_rows(catalog, &catalog.inputs).collect()
 }
 
-pub(crate) fn input_rows(catalog: &DeviceCatalog, backend: AudioBackend) -> Vec<DeviceRow> {
-    match backend {
-        AudioBackend::Wasapi => catalog
-            .inputs
-            .iter()
-            .filter(|row| backend_offers_input(catalog, backend, &row.endpoint_id))
-            .cloned()
-            .collect(),
-        AudioBackend::Asio => catalog.asio_drivers.clone(),
-    }
-}
-
-/// The virtual-device class's capture rows: input rows whose endpoint one of
-/// our VAD exports owns. They are WASAPI MMDevices, so an ASIO session does
-/// not offer them (it lists its drivers under the physical class instead).
-pub(crate) fn virtual_input_rows(catalog: &DeviceCatalog, backend: AudioBackend) -> Vec<DeviceRow> {
-    match backend {
-        AudioBackend::Wasapi => catalog
-            .inputs
-            .iter()
-            .filter(|row| is_virtual_endpoint(catalog, &row.endpoint_id))
-            .cloned()
-            .collect(),
-        AudioBackend::Asio => Vec::new(),
-    }
-}
-
-pub(crate) fn output_rows(catalog: &DeviceCatalog, backend: AudioBackend) -> Vec<DeviceRow> {
-    match backend {
-        AudioBackend::Wasapi => catalog
-            .outputs
-            .iter()
-            .filter(|row| backend_offers_output(catalog, backend, &row.endpoint_id))
-            .cloned()
-            .collect(),
-        AudioBackend::Asio => catalog.asio_drivers.clone(),
-    }
+pub(crate) fn output_rows(catalog: &DeviceCatalog) -> Vec<DeviceRow> {
+    physical_rows(catalog, &catalog.outputs).collect()
 }
 
 /// Startup runs before the UI loop; a concurrent service publish may briefly

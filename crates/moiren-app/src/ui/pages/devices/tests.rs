@@ -245,6 +245,75 @@ fn devices_panel_repaints_a_published_catalog_row_exactly_once(cx: &mut gpui_kit
     finish_service(runtime);
 }
 
+#[cfg(feature = "gpui-test")]
+#[gpui_kit::test]
+fn mixed_device_rows_and_editors_ignore_startup_policy(cx: &mut gpui_kit::TestAppContext) {
+    use super::DeviceTab;
+    use crate::service::DeviceRow;
+    use crate::ui::pages::Page;
+    use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{SharedString, px, size};
+    use moiren_engine::audio_config::AudioBackend;
+
+    const ASIO: &str = "asio:{b211cbb8-2153-49d9-8ddf-f5d2a7887c2f}";
+    const WASAPI: &str = "probe-speakers";
+    let row = |id: &str, name: &str| DeviceRow {
+        endpoint_id: id.into(),
+        name: name.into(),
+    };
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(1000.)));
+    view.update(cx, |shell, cx| shell.set_page(Page::Devices, cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    settle_panels(cx);
+    publish_snapshot(&view, cx, |snapshot| {
+        snapshot.audio_settings.backend = AudioBackend::Asio;
+        snapshot
+            .audio_settings
+            .output_overrides
+            .insert(WASAPI.into(), Default::default());
+        snapshot
+            .audio_settings
+            .output_overrides
+            .insert(ASIO.into(), Default::default());
+        let catalog = std::sync::Arc::make_mut(&mut snapshot.catalog);
+        catalog.inputs = vec![row("probe-microphone", "Probe microphone")];
+        catalog.outputs = vec![row(WASAPI, "Probe speakers")];
+        catalog.asio_drivers = vec![row(ASIO, "Probe ASIO driver")];
+    });
+    for (tab, wasapi) in [
+        (DeviceTab::Inputs, "probe-microphone"),
+        (DeviceTab::Outputs, WASAPI),
+    ] {
+        view.update(cx, |shell, cx| {
+            shell.devices.device_tab = tab;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            for (id, backend) in [(wasapi, "WASAPI"), (ASIO, "ASIO")] {
+                let label_id = SharedString::from(format!("device-backend-{id}"));
+                assert_eq!(window.find(label_id).label(), Some(backend));
+            }
+        });
+    }
+    for (id, is_wasapi) in [(WASAPI, true), (ASIO, false)] {
+        view.update(cx, |shell, cx| shell.inspect_device(id.into(), cx));
+        settle_panels(cx);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("device-output-rate-trigger").visible());
+            assert_eq!(window.try_find("device-output-mode-0").is_some(), is_wasapi);
+            assert_eq!(
+                window.try_find("device-output-format-trigger").is_some(),
+                is_wasapi
+            );
+        });
+    }
+    finish_service(runtime);
+}
+
 /// The devices page and the inspector render from the settings editor's
 /// device draft, keyed by its edit revision: the Override edit mutates only
 /// that draft, so the one notification it emits must rebuild both cached

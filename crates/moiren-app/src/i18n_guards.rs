@@ -776,6 +776,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "OBSERVATION",
     "Up to 24 parametric bands",
     "Only Balance nodes have an adjustable position",
+    "Only one ASIO driver can be used in a graph",
     "Only Gain nodes have an adjustable gain",
     "Only Sink nodes can bind a valid output device",
     "Only Source nodes can bind an input source",

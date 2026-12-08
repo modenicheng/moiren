@@ -81,6 +81,7 @@ fn physical_device_rows_hide_only_exact_vad_mmdevice_ids() {
     let catalog = DeviceCatalog {
         inputs: vec![row("physical-input"), row("vad-mmdevice")],
         outputs: vec![row("physical-output"), row("vad-mmdevice")],
+        asio_drivers: vec![row("asio:{driver}")],
         vad_endpoints: [(
             VirtualEndpointId::from_bytes([0x42; 16]),
             "vad-mmdevice".into(),
@@ -90,17 +91,17 @@ fn physical_device_rows_hide_only_exact_vad_mmdevice_ids() {
         ..Default::default()
     };
     assert_eq!(
-        super::input_rows(&catalog, AudioBackend::Wasapi)
+        super::input_rows(&catalog)
             .into_iter()
             .map(|row| row.endpoint_id)
             .collect::<Vec<_>>(),
-        vec!["physical-input"]
+        vec!["physical-input", "asio:{driver}"]
     );
     assert_eq!(
-        super::output_rows(&catalog, AudioBackend::Wasapi)
+        super::output_rows(&catalog)
             .into_iter()
             .map(|row| row.endpoint_id)
             .collect::<Vec<_>>(),
-        vec!["physical-output"]
+        vec!["physical-output", "asio:{driver}"]
     );
 }

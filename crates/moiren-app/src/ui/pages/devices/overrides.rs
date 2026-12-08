@@ -29,17 +29,8 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         &draft.audio.output_overrides
     };
     let custom = overrides.contains_key(id);
-    let catalog = &snapshot.catalog;
-    let rows = if draft.audio.backend == moiren_engine::audio_config::AudioBackend::Asio {
-        &catalog.asio_drivers
-    } else if input {
-        &catalog.inputs
-    } else {
-        &catalog.outputs
-    };
-    let name = rows
-        .iter()
-        .find(|row| row.endpoint_id == id)
+    let backend = physical_device_backend(id);
+    let name = physical_device_row(&snapshot.catalog, id, input)
         .map(|row| row.name.clone())
         .unwrap_or_else(|| t!("Unavailable device").to_string());
     let saved = if input {
@@ -58,17 +49,12 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         } else {
             theme::NODE_SINK
         },
-        heading(name),
-    );
+        heading(name).truncate(),
+    )
+    .child(detail(&t!("Backend"), t!(backend.title())));
     let requested = || {
         let mut requested = inspector_section_body()
-            .child(
-                label(settings::stream_summary(
-                    snapshot.audio_settings.backend,
-                    saved,
-                ))
-                .font_family(theme::FONT_MONO),
-            )
+            .child(label(settings::stream_summary(backend, saved)).font_family(theme::FONT_MONO))
             .child(div().flex().child(badge(
                 if custom {
                     t!("Device override")
@@ -128,7 +114,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                         }),
                 ),
         );
-        if draft.audio.backend == moiren_engine::audio_config::AudioBackend::Asio {
+        if backend == AudioBackend::Asio {
             requested = requested.child(label(t!("ASIO input and output share one driver session. Their sample rate and buffer requests must agree.")));
         }
         if custom {
@@ -183,7 +169,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 };
                 users_group = users_group.child(detail_mono(
                     &t!("Active request"),
-                    settings::stream_summary(active.backend, active_stream),
+                    settings::stream_summary(backend, active_stream),
                 ));
             }
         }

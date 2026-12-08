@@ -35,8 +35,7 @@ pub enum NodeTemplate {
 /// wherever it is bound. `Tone` keeps the generator's own picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceClass {
-    /// Microphones and line-in endpoints the active backend offers
-    /// (WASAPI capture endpoints, or ASIO drivers under ASIO).
+    /// WASAPI capture endpoints and ASIO drivers.
     Physical,
     /// App-owned virtual (VAD) endpoints — playback exports and their
     /// Windows device rows.

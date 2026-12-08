@@ -223,7 +223,9 @@ pub(super) fn feedback_text_in(feedback: &DraftFeedback, locale: &str) -> String
 /// device id as data.
 fn domain_label(domain: &Domain, locale: &str) -> String {
     match domain {
-        Domain::Backend => t!("Backend", locale = locale).to_string(),
+        Domain::Backend => {
+            t!("Bind Windows default devices at startup", locale = locale).to_string()
+        }
         Domain::Processing => t!("Processing", locale = locale).to_string(),
         Domain::LatencyPolicy => t!("Device buffer policy", locale = locale).to_string(),
         Domain::InputDefaults => t!("Input defaults", locale = locale).to_string(),

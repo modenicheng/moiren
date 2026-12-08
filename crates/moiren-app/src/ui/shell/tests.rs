@@ -1095,8 +1095,8 @@ fn settings_controls_are_drafts_until_save_and_stopped_save_never_starts_audio(
         window.render_frame(cx);
         window.click("audio-backend-1", cx);
         window.render_frame(cx);
-        assert!(window.try_find("default-input-mode-0").is_none());
-        assert!(window.try_find("default-input-format-0").is_none());
+        assert!(window.try_find("default-input-mode-0").is_some());
+        assert!(window.try_find("default-input-format-trigger").is_some());
         assert!(window.try_find("settings-apply").is_some());
     });
     view.update(cx, |shell, cx| {
