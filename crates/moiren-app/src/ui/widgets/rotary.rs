@@ -81,7 +81,12 @@ pub(crate) fn rotary(id: String, slot: &SliderSlot, neutral: f32, cx: &App) -> i
         .on_scroll_wheel({
             let state = slot.state.clone();
             move |event, window, cx| {
-                let Some(gesture) = scroll_gesture(&event.delta, Axis::Vertical, SWEEP) else {
+                // A knob is round: it reads vertical wheel/pinch travel only,
+                // whatever parameter it edits (a pan knob included), and it
+                // never takes Shift+wheel. Anything else stays unconsumed.
+                let Some(gesture) =
+                    scroll_gesture(&event.delta, Axis::Vertical, SWEEP, &event.modifiers)
+                else {
                     return;
                 };
                 cx.stop_propagation();

@@ -1,6 +1,6 @@
 use super::super::{Page, WorkspaceView};
 use super::model::reorder;
-use crate::ui::editors::fader_readout_gain;
+use crate::ui::editors::{PAN_STEP, fader_readout_gain};
 use crate::ui::shell::StudioShell;
 use crate::ui::shell::test_harness::{
     finish_service, settle_panels, shell_with_state, test_shell, wait_until,
@@ -2544,12 +2544,17 @@ fn balance_drag_targets_its_own_strip_and_double_click_centers_it(cx: &mut TestA
     finish_service(runtime);
 }
 
-/// A wheel notch is `Lines { y: 1. }` — gpui's positive wheel delta means the
-/// wheel moved up, which must step the balance right (+0.1), matching the
-/// inspector's Left/Right buttons' sign convention. Wheel steps ride the same
-/// dispatch as the drag edits and clamp to the ±1 track limits.
+/// A horizontal wheel notch is `Lines { x: 1. }` (a tilt wheel, a horizontal
+/// touchpad fling): the balance strip is laid out horizontally, so `lines.x`
+/// steps it by the one shared stereo step — positive x moves right
+/// (+0.025, matching the inspector's Left/Right buttons' sign convention) —
+/// and a *vertical* notch does nothing at all. Wheel steps ride the same
+/// dispatch as the drag edits, clamp to the ±1 track limits, and stop
+/// propagating only when they really consume the event (the old code stopped
+/// first, then dropped vertical scroll, so the strip swallowed the wheel
+/// without acting on it).
 #[gpui_kit::test]
-fn balance_wheel_steps_a_tenth_and_clamps_at_the_limits(cx: &mut TestAppContext) {
+fn balance_wheel_steps_the_shared_stereo_step_and_clamps_at_the_limits(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     view.update(cx, |shell, cx| {
@@ -2593,7 +2598,11 @@ fn balance_wheel_steps_a_tenth_and_clamps_at_the_limits(cx: &mut TestAppContext)
                 .balance
         })
     };
-    let notch = |view: &Entity<StudioShell>, cx: &mut VisualTestContext, y: f32| {
+    // A whole-line notch on the strip's own axis, with optional modifiers.
+    let notch = |view: &Entity<StudioShell>,
+                 cx: &mut VisualTestContext,
+                 delta: ScrollDelta,
+                 modifiers: Modifiers| {
         let center = cx.update(|window, _| {
             window
                 .find(SharedString::from(format!("balance-track-{id:?}")))
@@ -2602,33 +2611,222 @@ fn balance_wheel_steps_a_tenth_and_clamps_at_the_limits(cx: &mut TestAppContext)
         });
         cx.simulate_event(ScrollWheelEvent {
             position: center,
-            delta: ScrollDelta::Lines(point(0., y)),
+            delta,
+            modifiers,
             ..Default::default()
         });
         poll(view, cx);
     };
+    let right = |view: &Entity<StudioShell>, cx: &mut VisualTestContext| {
+        notch(
+            view,
+            cx,
+            ScrollDelta::Lines(point(3., 0.)),
+            Modifiers::default(),
+        );
+    };
+    let left = |view: &Entity<StudioShell>, cx: &mut VisualTestContext| {
+        notch(
+            view,
+            cx,
+            ScrollDelta::Lines(point(-3., 0.)),
+            Modifiers::default(),
+        );
+    };
 
     assert_eq!(balance(&view, cx), 0.);
-    // Wheel up moves the balance right by one tenth.
-    notch(&view, cx, 1.);
-    assert!((balance(&view, cx) - 0.1).abs() < 1e-9);
-    // Wheel down moves it back left, past center, by the same step.
-    notch(&view, cx, -1.);
-    notch(&view, cx, -1.);
-    assert!((balance(&view, cx) + 0.1).abs() < 1e-9);
+    // A vertical notch crosses the strip without touching it: a plain wheel
+    // is not this control's travel, and it must stay free for the page.
+    for y in [3., -3., 1.] {
+        notch(
+            &view,
+            cx,
+            ScrollDelta::Lines(point(0., y)),
+            Modifiers::default(),
+        );
+        assert_eq!(
+            balance(&view, cx),
+            0.,
+            "a vertical wheel notch (y={y}) must not move a horizontal balance strip"
+        );
+    }
+    // Horizontal scroll right moves the balance right by one shared notch.
+    right(&view, cx);
+    assert!((balance(&view, cx) - PAN_STEP).abs() < PAN_STEP * 0.001);
+    // Scrolling left moves it back left, past center, by the same step.
+    left(&view, cx);
+    left(&view, cx);
+    assert!((balance(&view, cx) + PAN_STEP).abs() < PAN_STEP * 0.001);
+    // Shift+wheel is the system's horizontal-scroll gesture, never a value
+    // change — on either axis, whichever component carries the travel.
+    for delta in [
+        ScrollDelta::Lines(point(3., 0.)),
+        ScrollDelta::Lines(point(0., 3.)),
+        ScrollDelta::Pixels(point(px(30.), px(0.))),
+    ] {
+        notch(&view, cx, delta, Modifiers::shift());
+        assert!(
+            (balance(&view, cx) + PAN_STEP).abs() < PAN_STEP * 0.001,
+            "{delta:?} under Shift must not move the balance"
+        );
+    }
 
-    // Stepping clamps at the right limit instead of overshooting it.
+    // Stepping clamps at the right limit instead of overshooting it: 0.95 is
+    // two notches short of the rail at the shared step, so the second one
+    // lands the rail and the third stays there.
     set_balance(&view, cx, 0.95);
-    notch(&view, cx, 1.);
+    right(&view, cx);
+    assert!((balance(&view, cx) - 0.975).abs() < PAN_STEP * 0.001);
+    right(&view, cx);
     assert_eq!(balance(&view, cx), 1.);
-    notch(&view, cx, 1.);
+    right(&view, cx);
     assert_eq!(balance(&view, cx), 1.);
     set_balance(&view, cx, -0.95);
-    notch(&view, cx, -1.);
+    left(&view, cx);
+    assert!((balance(&view, cx) + 0.975).abs() < PAN_STEP * 0.001);
+    left(&view, cx);
     assert_eq!(balance(&view, cx), -1.);
+    // The shared step makes the full span a whole number of notches:
+    // 40 notches from the left rail land at center (the rail is -1, so the
+    // sum is a 1e-16 f64 tail away from exact zero) and 40 more at the right
+    // rail, so stepping never stalls short of a limit.
+    set_balance(&view, cx, -1.);
+    for _ in 0..40 {
+        right(&view, cx);
+    }
+    assert!(balance(&view, cx).abs() < PAN_STEP * 0.001);
+    for _ in 0..40 {
+        right(&view, cx);
+    }
+    assert_eq!(balance(&view, cx), 1.);
     finish_service(runtime);
 }
 
+/// The strip fader is a vertical control: horizontal wheel travel — a tilt
+/// wheel, a Shift+wheel, a horizontal touchpad pan — must leave the gain
+/// alone, whatever the delta unit, while the same events over the horizontal
+/// balance strip do move it. This is the shape rule at the shell level: a
+/// control's axis comes from how it is laid out, not from what it writes.
+#[gpui_kit::test]
+fn wheel_axes_follow_the_control_shape_on_a_strip(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let id = view.update(cx, |shell, _| shell.mixer.presentation.order[0]);
+    let gain = |view: &Entity<StudioShell>, cx: &mut VisualTestContext| -> f64 {
+        view.update(cx, |shell, cx| {
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(id)
+                .expect("strip node")
+                .mixer
+                .gain
+        })
+    };
+    let balance = |view: &Entity<StudioShell>, cx: &mut VisualTestContext| -> f64 {
+        view.update(cx, |shell, cx| {
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(id)
+                .expect("strip node")
+                .mixer
+                .balance
+        })
+    };
+    let before = gain(&view, cx);
+    // Strips (each with a fader) and send bars both carry a slider track, so
+    // the lookup is scoped to this strip's levels area, which holds exactly
+    // one slider: the fader.
+    let levels = SharedString::from(format!("strip-levels-{id:?}"));
+    let fader_center = cx.update(|window, _| {
+        window
+            .within(levels.clone())
+            .find("slider-bar-container")
+            .bounds()
+            .center()
+    });
+    // The gesture surface sits above the slider, so the pointer must be
+    // hovering the track for the wheel to reach it.
+    cx.simulate_mouse_move(fader_center, None, Modifiers::default());
+
+    // Horizontal travel in either unit: no gain change.
+    for delta in [
+        ScrollDelta::Lines(point(3., 0.)),
+        ScrollDelta::Lines(point(-3., 0.)),
+        ScrollDelta::Pixels(point(px(40.), px(0.))),
+    ] {
+        cx.simulate_event(ScrollWheelEvent {
+            position: fader_center,
+            delta,
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        poll(&view, cx);
+        assert!(
+            (gain(&view, cx) - before).abs() < 1e-12,
+            "{delta:?} lies across the vertical fader and must not move the gain"
+        );
+    }
+    // Shift+wheel never adjusts audio, whatever its axis components.
+    for delta in [
+        ScrollDelta::Lines(point(3., 0.)),
+        ScrollDelta::Lines(point(0., 3.)),
+        ScrollDelta::Pixels(point(px(0.), px(-40.))),
+    ] {
+        cx.simulate_event(ScrollWheelEvent {
+            position: fader_center,
+            delta,
+            modifiers: Modifiers::shift(),
+            ..Default::default()
+        });
+        poll(&view, cx);
+        assert!(
+            (gain(&view, cx) - before).abs() < 1e-12,
+            "{delta:?} under Shift must not move the gain"
+        );
+    }
+    // A plain vertical notch still steps the gain: up is one notch louder.
+    cx.simulate_event(ScrollWheelEvent {
+        position: fader_center,
+        delta: ScrollDelta::Lines(point(0., 3.)),
+        modifiers: Modifiers::default(),
+        ..Default::default()
+    });
+    poll(&view, cx);
+    assert!(
+        gain(&view, cx) > before,
+        "a vertical notch over the fader must still raise the gain"
+    );
+
+    // The balance strip is horizontal: vertical travel leaves it alone.
+    let balance_track = SharedString::from(format!("balance-track-{id:?}"));
+    let balance_center =
+        cx.update(|window, _| window.find(balance_track.clone()).bounds().center());
+    cx.simulate_event(ScrollWheelEvent {
+        position: balance_center,
+        delta: ScrollDelta::Lines(point(0., 3.)),
+        modifiers: Modifiers::default(),
+        ..Default::default()
+    });
+    poll(&view, cx);
+    assert_eq!(
+        balance(&view, cx),
+        0.,
+        "a vertical notch must not move the horizontal balance strip"
+    );
+    finish_service(runtime);
+}
 #[gpui_kit::test]
 fn send_numeric_edit_and_deleted_edge_cleanup_preserve_shared_layout(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
@@ -4310,5 +4508,233 @@ fn send_bar_drag_paints_and_commits_the_pointer_fraction(cx: &mut TestAppContext
             "the painted fill sits at the pointer fraction: {fraction}"
         );
     });
+    finish_service(runtime);
+}
+
+/// One wheel notch is the same 1 dB on a strip fader and on a send bar: both
+/// slots carry `editors::fader_step`, and this drives the real gesture
+/// surface of each — the fader's track and the send bar — through the same
+/// `Lines { y: 1. }` notch the kit classifies as one detent. Each control is
+/// driven on its own axis, because a send bar is laid out horizontally: the
+/// fader takes a vertical notch, the bar a horizontal one, and both must
+/// still move their gain by the same decibel amount.
+#[gpui_kit::test]
+fn one_wheel_notch_moves_a_strip_fader_and_a_send_by_the_same_one_db(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let node = view.update(cx, |shell, _| shell.mixer.presentation.order[0]);
+    let edge = view.update(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.graph.edges()[0].id()
+    });
+    // Both slots start from unity, so one notch up runs the slot's own step
+    // once: the two resulting gains must be the same number.
+    view.update(cx, |shell, cx| {
+        let mixer = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .expect("strip node")
+            .mixer;
+        shell.state.update(cx, |state, _| {
+            state.dispatch(crate::service::AppRequest::EditGraph(
+                crate::service::GraphEdit::SetMixer {
+                    node,
+                    state: crate::service::MixerState { gain: 1., ..mixer },
+                },
+            ));
+        });
+    });
+    poll(&view, cx);
+    let fader_center = view.update(cx, |shell, cx| {
+        shell.mixer.presentation.faders[&node]
+            .state
+            .read(cx)
+            .bounds()
+            .center()
+    });
+    let send_center = cx.update(|window, _| {
+        window
+            .find(SharedString::from(format!("send-track-{edge:?}")))
+            .bounds()
+            .center()
+    });
+    let notch = |cx: &mut VisualTestContext, position, delta| {
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    // The fader is vertical: wheel up. The send bar is horizontal: wheel
+    // right. Both are one whole-line notch, one step in gain.
+    notch(cx, fader_center, ScrollDelta::Lines(point(0., 1.)));
+    poll(&view, cx);
+    let fader_gain = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .expect("strip node")
+            .mixer
+            .gain
+    });
+    notch(cx, send_center, ScrollDelta::Lines(point(1., 0.)));
+    poll(&view, cx);
+    let send_gain_now = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .get_edge(edge)
+            .expect("send edge")
+            .params()
+            .gain
+    });
+    let db = |gain: f64| 20. * gain.log10();
+    assert!(
+        (db(fader_gain) - 1.).abs() < 0.01,
+        "one notch on the strip fader from unity is +1 dB, got {} dB",
+        db(fader_gain)
+    );
+    assert!(
+        (db(send_gain_now) - db(fader_gain)).abs() < 1e-6,
+        "the same notch moved the send {} dB and the strip fader {} dB",
+        db(send_gain_now),
+        db(fader_gain)
+    );
+    finish_service(runtime);
+}
+
+/// Opens the mixer page over a running full-scale session: the fake backend
+/// keeps publishing 0 dBFS windows (nothing pauses it), so each frame pumps a
+/// fresh overloading window — the user's condition while clicking a lit lamp.
+fn live_mixer_with_levels(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<StudioShell>,
+    &mut VisualTestContext,
+    crate::service::ServiceRuntime,
+    NodeId,
+) {
+    use crate::service::{
+        AppRequest, InputSelection, ManagedDriver, ServiceRuntime, SessionPhase, SessionSpec,
+    };
+    use std::sync::atomic::Ordering;
+    let backend = crate::service::test_backend::FakeBackend::default();
+    backend.0.timed_meter_frames.store(96, Ordering::Relaxed);
+    let runtime = ServiceRuntime::spawn_with_driver(ManagedDriver::new(move |_| {
+        Ok(Box::new(backend.clone()))
+    }))
+    .unwrap();
+    let handle = runtime.handle();
+    handle
+        .try_request(AppRequest::Start(SessionSpec {
+            source: InputSelection::Physical {
+                endpoint_id: "input".into(),
+            },
+            output_endpoint_id: "output".into(),
+            gain: 1.,
+            pan: 0.,
+            max_block_frames: 256,
+        }))
+        .unwrap();
+    let snapshot = crate::ui::shell::test_harness::wait_for(Duration::from_secs(3), || {
+        handle
+            .try_snapshot()
+            .filter(|snapshot| snapshot.phase == SessionPhase::Running)
+    });
+    let node = snapshot.graph.graph.nodes()[0].id();
+    cx.update(gpui_kit::init);
+    let state = cx.new(|_| crate::ui::state::UiState::new(handle, snapshot));
+    let (view, cx) = shell_with_state(cx, state);
+    cx.simulate_resize(size(px(1024.), px(720.)));
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    wait_until(Duration::from_secs(3), || {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        view.read_with(cx, |shell, cx| {
+            shell.state.read(cx).node_meters.raw_levels(node).is_some()
+        })
+    });
+    settle_panels(cx);
+    (view, cx, runtime, node)
+}
+
+/// Pumps one published window and paints it.
+fn pump_frame(cx: &mut VisualTestContext) {
+    std::thread::sleep(Duration::from_millis(20));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// The user's bug: clicking the meter's lit clip lamp while a full-scale
+/// signal keeps publishing must put the lamp out and keep it out. A click
+/// that follows another click in the same place carries the platform's
+/// `click_count` 2, and that press used to be claimed by the fader beside the
+/// meter — its capture-phase double-click reset acts on the window-wide
+/// double-click count, so a second click anywhere in the window was consumed
+/// before the meter under the pointer saw it, and the lamp never went out.
+#[gpui_kit::test]
+fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx, runtime, node) = live_mixer_with_levels(cx);
+    let clips = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |shell, cx| shell.state.read(cx).node_meters.clips(node))
+    };
+    assert!(
+        clips(cx).iter().all(|clip| *clip),
+        "the full-scale source must latch both channels first"
+    );
+    let press = cx.update(|window, _| {
+        window
+            .find(SharedString::from(format!("meter-reset-{node:?}")))
+            .bounds()
+            .center()
+    });
+    cx.simulate_mouse_move(press, None, Modifiers::default());
+    // The first click of a double-click pair.
+    cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        clips(cx),
+        [false, false],
+        "the first click must clear the latch"
+    );
+    // A second click in the same place arrives as click_count 2: the press
+    // the bug report is about. It must reach the meter and clear the latch
+    // (the hold keeps it out afterwards).
+    cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        clips(cx),
+        [false, false],
+        "a repeated click must not be eaten by a double-click reset"
+    );
+    cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
+    for frame in 0..3 {
+        pump_frame(cx);
+        assert_eq!(
+            clips(cx),
+            [false, false],
+            "the lamp must stay out on frame {frame} of a still-overloading signal"
+        );
+    }
     finish_service(runtime);
 }

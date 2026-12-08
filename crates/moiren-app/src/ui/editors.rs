@@ -7,6 +7,11 @@
 //! re-exports; mixer, graph and tray now import this module directly as
 //! equal consumers.
 //!
+//! It also owns the one step every stereo-position control shares: the mixer
+//! strip's balance track, the inspector dials (node balance, pan, send pan)
+//! and the graph card's pan knob all move by [`PAN_STEP`], so one physical
+//! quantity never steps by a different amount on a different surface.
+//!
 //! Two standing rules the kernel encodes (kept untouched by the move):
 //! - A gpui `SliderState` serves exactly one view: the kit stores the
 //!   pointer-mapping bounds of whichever view registered last, so every
@@ -22,6 +27,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use crate::service::{AppRequest, GraphEdit, GraphSnapshot, MixerState, RequestId};
 use crate::ui::shell::StudioShell;
@@ -202,6 +208,22 @@ fn flush_at_next_frame(
     });
 }
 
+/// One wheel notch of every stereo-position control: 1/40 of the −1..=1
+/// range, so the full Left..Right span is exactly 80 notches. Balance, pan
+/// and send pan share this one value — the strip's balance track, the
+/// inspector's rotaries and the graph card's pan knob all step by it — which
+/// is why it lives next to the slider kernel rather than in any one surface.
+pub(crate) const PAN_STEP: f64 = 1. / 40.;
+
+/// Applies `notches` wheel notches to a stereo position (balance, pan, send
+/// pan) and clamps it to the −1..=1 range; +1 is one notch toward right, and
+/// a fractional notch is a fine-grained wheel's share of one. Every
+/// stereo-position control routes its wheel travel through this, so the step
+/// and the range cannot drift between surfaces.
+pub(crate) fn pan_step(position: f64, notches: f64) -> f64 {
+    notches.mul_add(PAN_STEP, position).clamp(-1., 1.)
+}
+
 /// Loudness domain of the click-to-type dB entries. +24 dB keeps the parsed
 /// amplitude inside [`MixerState::valid`]'s 0..=16 bound (10^(24/20) ≈ 15.8);
 /// the −120 dB floor matches the send readouts' editing domain.
@@ -320,14 +342,23 @@ pub(crate) type SliderEdit = Box<dyn Fn(f32, &GraphSnapshot) -> Option<AppReques
 /// well below this, so clamping only guards edit validity.
 const FADER_MAX_GAIN: f64 = 16.;
 
-/// Wheel travel on a node fader: a multiplicative step of `notches` dB in
-/// the perceptual value space (`1 - FaderScale::position(gain)`), ±1 per
-/// notch and a fraction of it from fine-grained wheels. Stepping below the
-/// −72 dB floor snaps to exact digital zero. Stepping up from below the
-/// floor — exact silence, or a quieter gain only a drag reaches — enters one
-/// step above the floor: silence cannot be multiplied into something
-/// audible, and a sub-floor gain multiplied by a small step would still sit
-/// below the floor and snap to silence, cutting the signal on a wheel up.
+/// Wheel travel on every level-bearing control in the strip family: a
+/// multiplicative step of `notches` dB in the perceptual value space
+/// (`1 - FaderScale::position(gain)`), ±1 per notch and a fraction of it
+/// from fine-grained wheels. Stepping below the −72 dB floor snaps to exact
+/// digital zero. Stepping up from below the floor — exact silence, or a
+/// quieter gain only a drag reaches — enters one step above the floor:
+/// silence cannot be multiplied into something audible, and a sub-floor gain
+/// multiplied by a small step would still sit below the floor and snap to
+/// silence, cutting the signal on a wheel up.
+///
+/// This is the ONLY step function for those controls — the strip faders on
+/// all three surfaces (main Mixer and inspector channel strip through
+/// [`sync_faders`], the tray flyout through its own [`sync_faders`] call,
+/// both over [`fader_rows`]) and the send level bars ([`send_behavior`]
+/// over [`sync_sliders`]) — so one notch is the same 1 dB everywhere. A new
+/// level control reuses this function instead of defining a step of its
+/// own.
 fn fader_step(value: f32, notches: f32) -> f32 {
     if notches == 0. {
         return value;
@@ -368,8 +399,9 @@ pub(crate) fn commit_closure(
 }
 
 /// Node fader behavior (main mixer, inspector channel strip, tray flyout):
-/// ±1 dB per notch, double click restores unity. Slots built by
-/// [`sync_faders`] carry it, so every surface renders the same gestures.
+/// ±1 dB per notch through [`fader_step`], double click restores unity. Slots
+/// built by [`sync_faders`] carry it, so every surface renders the same
+/// gestures.
 fn fader_behavior(
     dispatch: &Rc<SliderDispatch>,
     slider: Entity<base::slider::SliderState>,
@@ -382,9 +414,9 @@ fn fader_behavior(
 }
 
 /// Send bars share the channel fader's perceptual value space (see
-/// [`fader::send_value`]) and gestures: ±1 dB per wheel notch in gain space,
-/// double click restores unity, and the fader step's floor handling lets the
-/// wheel leave exact silence.
+/// [`fader::send_value`]) and gestures: ±1 dB per wheel notch in gain space
+/// through the same [`fader_step`], double click restores unity, and that
+/// shared floor handling lets the wheel leave exact silence.
 fn send_behavior(
     dispatch: &Rc<SliderDispatch>,
     slider: Entity<base::slider::SliderState>,
@@ -500,13 +532,19 @@ pub(crate) fn mixer_edit<O: 'static>(
 /// (main strip, tray flyout, inspector track): one handler so the click
 /// semantics cannot drift between surfaces. The hosting view — not `state` —
 /// is notified, because the hot layer painting the meters belongs to it.
+///
+/// The reset is stamped with the live clock, so the latch stays off for the
+/// meter's manual-reset hold before a continuing overload may re-latch it
+/// (see `NodeMeters::reset_clip_at`).
 pub(crate) fn reset_clip_on_click<O: 'static>(
     state: Entity<UiState>,
     owner: Entity<O>,
     id: NodeId,
 ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) {
     move |_, _, cx| {
-        state.update(cx, |state, _| state.node_meters.reset_clip(id));
+        state.update(cx, |state, _| {
+            state.node_meters.reset_clip_at(id, Instant::now())
+        });
         owner.update(cx, |_, cx| cx.notify());
     }
 }
@@ -866,8 +904,76 @@ pub(crate) fn sync_slider_range<K: Ord + Clone, T: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DispatchGate, fader_step, fold_minus, parse_balance, parse_gain_db, parse_pan};
+    use super::{
+        DispatchGate, PAN_STEP, fader_step, fold_minus, pan_step, parse_balance, parse_gain_db,
+        parse_pan,
+    };
     use crate::ui::widgets::fader::FaderScale;
+
+    #[test]
+    fn one_pan_notch_is_a_fortieth_of_the_stereo_span() {
+        // 80 notches across −1..=1 is the whole point of the step: a notch
+        // moves exactly 1/40, from any position, in either direction.
+        assert_eq!(PAN_STEP, 0.025);
+        for start in [-0.5, 0., 0.25, 0.5] {
+            assert!((pan_step(start, 1.) - (start + PAN_STEP)).abs() < 1e-12);
+            assert!((pan_step(start, -1.) - (start - PAN_STEP)).abs() < 1e-12);
+        }
+        // Leaving a rail is a whole step; only the last notch into a rail
+        // clamps (see `pan_steps_stop_at_the_rails_instead_of_overshooting`).
+        assert!((pan_step(-1., 1.) - (-1. + PAN_STEP)).abs() < 1e-12);
+        assert!((pan_step(1., -1.) - (1. - PAN_STEP)).abs() < 1e-12);
+        // A fine-grained wheel's share of a notch is a share of the step.
+        assert!((pan_step(0., 0.5) - 0.0125).abs() < 1e-12);
+    }
+
+    #[test]
+    fn eighty_pan_notches_cross_the_span_and_the_round_trip_does_not_drift() {
+        // From the left rail, exactly 80 notches reach the right rail ...
+        let mut position = -1.;
+        for notch in 1..=80 {
+            position = pan_step(position, 1.);
+            if notch < 80 {
+                assert!(position < 1., "notch {notch} must not reach the rail");
+            }
+        }
+        assert!(
+            (position - 1.).abs() < 1e-12,
+            "80 notches end at {position}"
+        );
+        // ... and 80 back from it return to the left rail, bit for bit: the
+        // step never accumulates a residual offset.
+        for _ in 0..80 {
+            position = pan_step(position, -1.);
+        }
+        assert_eq!(position, -1.);
+        // The other direction is the same round trip.
+        let mut position = 1.;
+        for _ in 0..80 {
+            position = pan_step(position, -1.);
+        }
+        assert!((position - -1.).abs() < 1e-12);
+        for _ in 0..80 {
+            position = pan_step(position, 1.);
+        }
+        assert_eq!(position, 1.);
+        // A short round trip anywhere in the middle lands where it started:
+        // one notch each way is the same arithmetic, so no drift builds up.
+        let start = 0.3;
+        assert_eq!(pan_step(pan_step(start, 1.), -1.), start);
+        assert_eq!(pan_step(pan_step(start, -1.), 1.), start);
+    }
+
+    #[test]
+    fn pan_steps_stop_at_the_rails_instead_of_overshooting() {
+        assert_eq!(pan_step(1., 1.), 1.);
+        assert_eq!(pan_step(1., 100.), 1.);
+        assert_eq!(pan_step(-1., -1.), -1.);
+        assert_eq!(pan_step(-1., -100.), -1.);
+        // A near-rail position still takes its whole final notch.
+        assert_eq!(pan_step(0.99, 1.), 1.);
+        assert_eq!(pan_step(-0.99, -1.), -1.);
+    }
 
     #[test]
     fn first_change_dispatches_immediately_and_arms_the_frame_boundary() {
@@ -1002,6 +1108,61 @@ mod tests {
         // the amplitude-16 validity bound of MixerState.
         let top = 1. - FaderScale::position(10f64.powf(12. / 20.));
         assert_eq!(fader_step(top, 1.), top);
+    }
+
+    #[cfg(feature = "gpui-test")]
+    #[test]
+    fn fader_and_send_slots_step_one_notch_by_the_same_one_db() {
+        // `fader_step` is the only step entry for level-bearing controls:
+        // the strip faders on all three surfaces reach it through
+        // `fader_behavior`, the send bars through `send_behavior`. Both
+        // behaviors carry one `Rc<dyn Fn>` step — the same value, the same
+        // vtable — so a private copy of the formula or a different function
+        // at either call site would be caught here.
+        use super::{SliderDispatch, fader_behavior, send_behavior};
+        use crate::service::ServiceRuntime;
+        use crate::ui::state::UiState;
+        use gpui_kit::AppContext;
+        use std::rc::Rc;
+
+        let mut cx = gpui_kit::TestAppContext::single();
+        let runtime = ServiceRuntime::spawn().expect("test service");
+        let handle = runtime.handle();
+        let snapshot = crate::ui::state::initial_snapshot(&handle).expect("initial snapshot");
+        cx.update(gpui_kit::init);
+        let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
+        let slider = cx.new(|_| gpui_kit::base::slider::SliderState::new());
+        // The same dispatch for both: its identity is irrelevant to the step.
+        let dispatch = Rc::new(SliderDispatch::new(state, Box::new(|_, _| None)));
+        let fader = fader_behavior(&dispatch, slider.clone());
+        let send = send_behavior(&dispatch, slider);
+        let db_of = |value: f32| 20. * FaderScale::gain(1. - value).log10();
+        for db in [-6., 0., 6.] {
+            let start = 1. - FaderScale::position(10f64.powf(db / 20.));
+            let (by_fader, by_send) = ((fader.step)(start, 1.), (send.step)(start, 1.));
+            assert_eq!(
+                by_fader, by_send,
+                "one notch from {db} dB must be the same step on both slots"
+            );
+            assert_eq!(
+                db_of(by_fader),
+                db_of(fader_step(start, 1.)),
+                "the strip fader must step through fader_step itself"
+            );
+            assert!(
+                (db_of(by_send) - (db + 1.)).abs() < 0.001,
+                "one notch from {db} dB must land at {} dB, got {} dB",
+                db + 1.,
+                db_of(by_send)
+            );
+        }
+        // The floor handling is shared too: silence steps off the rail by the
+        // same one dB on both slots.
+        assert_eq!((fader.step)(0., 1.), (send.step)(0., 1.));
+        assert_eq!((fader.step)(0., 1.), fader_step(0., 1.));
+        drop(dispatch);
+        handle.request_exit();
+        runtime.join().expect("service exit");
     }
 
     #[test]

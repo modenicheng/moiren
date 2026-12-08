@@ -130,7 +130,9 @@ impl KnobControl {
                 min: -1.,
                 max: 1.,
                 default: 0.,
-                step: 0.05,
+                // The shared stereo step: a card pan knob and every other
+                // stereo-position control move the same amount per notch.
+                step: crate::ui::editors::PAN_STEP,
                 log: false,
                 origin: 0.5,
             },
@@ -431,12 +433,35 @@ mod tests {
     #[test]
     fn pan_and_delay_wheel_and_default_reset() {
         let pan = KnobControl::PanPosition;
-        assert!((pan.wheel(0., 1.) - 0.05).abs() < 1e-9);
+        assert!((pan.wheel(0., 1.) - 0.025).abs() < 1e-9);
         assert_eq!(pan.wheel(0.9, 100.), 1.);
         assert_eq!(pan.spec().default, 0.);
         let delay = KnobControl::DelayTime;
         assert!((delay.wheel(250., -1.) - 240.).abs() < 1e-9);
         assert_eq!(delay.wheel(250., -1e5), 0.);
+    }
+
+    #[test]
+    fn the_pan_knob_wheels_the_shared_stereo_step_and_stops_at_the_rails() {
+        // The card's pan knob is a stereo-position control like the strip
+        // balance track and the inspector dials: one notch is the shared
+        // PAN_STEP, whatever was here before, and eighty notches cross the
+        // −1..=1 span.
+        let pan = KnobControl::PanPosition;
+        assert_eq!(pan.spec().step, crate::ui::editors::PAN_STEP);
+        assert!((pan.wheel(0., 1.) - crate::ui::editors::PAN_STEP).abs() < 1e-12);
+        assert!((pan.wheel(0., -1.) + crate::ui::editors::PAN_STEP).abs() < 1e-12);
+        let mut value = -1.;
+        for _ in 0..80 {
+            value = pan.wheel(value, 1.);
+        }
+        assert!((value - 1.).abs() < 1e-12, "80 notches ended at {value}");
+        // The rails clamp, and the step back off a rail is one notch again.
+        assert_eq!(pan.wheel(1., 1.), 1.);
+        assert_eq!(pan.wheel(-1., -1.), -1.);
+        assert!((pan.wheel(1., -1.) - (1. - crate::ui::editors::PAN_STEP)).abs() < 1e-12);
+        // A trackpad's partial notch is that share of the step.
+        assert!((pan.wheel(0., 0.5) - crate::ui::editors::PAN_STEP / 2.).abs() < 1e-12);
     }
 
     fn sample_state() -> GraphNodeState {

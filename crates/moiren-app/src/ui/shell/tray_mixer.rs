@@ -148,6 +148,13 @@ impl TrayMixer {
         })
     }
 
+    /// The flyout's shared UI state, for tests that assert on the meter table
+    /// the flyout's own window pumps.
+    #[cfg(all(test, feature = "gpui-test"))]
+    pub(super) fn state(&self) -> &Entity<UiState> {
+        &self.state
+    }
+
     fn sync_faders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let graph = self.state.read(cx).snapshot.graph.clone();
         self.faders.retain(|id, _| graph.node(*id).is_some());
@@ -394,11 +401,7 @@ fn strip(
                     &flyout.faders[&id].behavior,
                     cx,
                 )))
-                .child(meter_track(flyout, id))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    reset_clip_on_click(flyout.state.clone(), cx.entity(), id),
-                )
+                .child(meter_track(flyout, id, cx))
                 .gpui_test_observe(),
         )
         .child(
@@ -462,17 +465,31 @@ fn strip(
 
 /// The strip's meter footprint: a painting-free canvas that registers the
 /// track's bounds for the hot layer, sized like the DOM meter it replaced.
-fn meter_track(flyout: &TrayMixer, id: NodeId) -> impl IntoElement {
+/// The clip reset rides this element alone — not the fader's — so the
+/// flyout clicks meters exactly like the main mixer and the inspector do,
+/// and a press on the fader never resets a clip.
+fn meter_track(flyout: &TrayMixer, id: NodeId, cx: &Context<TrayMixer>) -> impl IntoElement {
     let geometry = flyout.geometry.clone();
-    canvas(
-        move |bounds, window, _| {
-            geometry.update(|geometry| geometry.register(id, bounds, window.content_mask()));
-        },
-        |_, _, _, _| {},
-    )
-    .w(px(METER_BAR_WIDTH * 2. + 2.))
-    .h(px(METER_HEIGHT + METER_LAMP_HEIGHT))
-    .flex_none()
+    div()
+        .id(SharedString::from(format!("tray-meter-{id:?}")))
+        .on_mouse_down(
+            MouseButton::Left,
+            reset_clip_on_click(flyout.state.clone(), cx.entity(), id),
+        )
+        .w(px(METER_BAR_WIDTH * 2. + 2.))
+        .h(px(METER_HEIGHT + METER_LAMP_HEIGHT))
+        .flex_none()
+        .child(
+            canvas(
+                move |bounds, window, _| {
+                    geometry
+                        .update(|geometry| geometry.register(id, bounds, window.content_mask()));
+                },
+                |_, _, _, _| {},
+            )
+            .size_full(),
+        )
+        .gpui_test_observe()
 }
 
 /// The flyout's hot surface: live bars over the cached strips, painting from
