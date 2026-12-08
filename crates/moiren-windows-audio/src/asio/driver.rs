@@ -80,6 +80,23 @@ impl Driver {
         unsafe { &*self.raw.as_ref().vtable }
     }
 
+    pub fn buffer_sizes(&self) -> Result<super::buffer::BufferSizes, BackendError> {
+        let mut sizes = super::buffer::BufferSizes::default();
+        // SAFETY: the driver reference and all initialized outputs are local
+        // to the driver owner thread; IASIO borrows them only for this call.
+        let code = unsafe {
+            (self.vtable().get_buffer_size)(
+                self.raw(),
+                &mut sizes.min,
+                &mut sizes.max,
+                &mut sizes.preferred,
+                &mut sizes.granularity,
+            )
+        };
+        self.check("getBufferSize", code)?;
+        Ok(sizes)
+    }
+
     pub fn initialize(&self) -> Result<(), BackendError> {
         // ASIO accepts a null system handle. Drivers requiring a window handle
         // fail explicitly; this headless backend does not invent an HWND.

@@ -6,14 +6,34 @@ use std::{
     cell::UnsafeCell,
     ffi::c_void,
     ptr,
-    sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    },
 };
 use windows::Win32::Foundation::HANDLE;
 
 use super::{BackendError, abi, sample::Frame};
 use crate::native::{NativeRecoveryRequest, NativeStreamStats};
 
-static EXCLUSIVE: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeaseKind {
+    Stream,
+    Query,
+}
+
+struct LeaseSlot {
+    held: Option<LeaseKind>,
+    waiting_streams: usize,
+}
+
+// Lease arbitration is strictly owner/control-side, never on the callback.
+static EXCLUSIVE: Mutex<LeaseSlot> = Mutex::new(LeaseSlot {
+    held: None,
+    waiting_streams: 0,
+});
+static LEASE_RELEASED: Condvar = Condvar::new();
+static BUFFER_SUPPORT_VALID: AtomicBool = AtomicBool::new(false);
 static CONTEXT: AtomicPtr<Context> = AtomicPtr::new(ptr::null_mut());
 static READERS: AtomicUsize = AtomicUsize::new(0);
 
@@ -53,14 +73,42 @@ pub(super) struct Exclusive(());
 
 impl Exclusive {
     pub fn acquire() -> Result<Self, BackendError> {
-        EXCLUSIVE
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| {
-                BackendError::ResourceUnavailable(
-                    "another ASIO stream owns this process's exclusive callback context".into(),
-                )
-            })?;
+        let mut slot = EXCLUSIVE.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.held == Some(LeaseKind::Query) {
+            // An idle probe must not immediately fail a normal stream open.
+            // Prefer the waiting stream over new probes; never wait without
+            // a bound for synchronous third-party activation or Release.
+            slot.waiting_streams += 1;
+            let (next, _) = LEASE_RELEASED
+                .wait_timeout_while(slot, crate::NATIVE_TEARDOWN_DEADLINE, |slot| {
+                    slot.held == Some(LeaseKind::Query)
+                })
+                .unwrap_or_else(|error| error.into_inner());
+            slot = next;
+            slot.waiting_streams -= 1;
+        }
+        if slot.held.is_some() {
+            return Err(lease_busy(slot.held));
+        }
+        slot.held = Some(LeaseKind::Stream);
         Ok(Self(()))
+    }
+
+    pub fn acquire_query() -> Result<Self, BackendError> {
+        let mut slot = EXCLUSIVE.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.held.is_some() || slot.waiting_streams != 0 {
+            return Err(lease_busy(slot.held));
+        }
+        slot.held = Some(LeaseKind::Query);
+        Ok(Self(()))
+    }
+
+    pub fn mark_buffer_support_valid(&self) {
+        BUFFER_SUPPORT_VALID.store(true, Ordering::Release);
+    }
+
+    pub fn invalidate_buffer_support(&self) {
+        BUFFER_SUPPORT_VALID.store(false, Ordering::Release);
     }
 
     /// # Safety
@@ -105,9 +153,33 @@ impl Exclusive {
 
 impl Drop for Exclusive {
     fn drop(&mut self) {
+        self.invalidate_buffer_support();
         self.detach();
-        EXCLUSIVE.store(false, Ordering::Release);
+        EXCLUSIVE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .held = None;
+        LEASE_RELEASED.notify_all();
     }
+}
+
+fn lease_busy(held: Option<LeaseKind>) -> BackendError {
+    BackendError::ResourceUnavailable(
+        match held {
+            Some(LeaseKind::Stream) => {
+                "another ASIO stream owns this process's exclusive callback context"
+            }
+            Some(LeaseKind::Query) => {
+                "an ASIO capability query is still using this process's exclusive driver lease"
+            }
+            None => "an ASIO stream is waiting for this process's exclusive driver lease",
+        }
+        .into(),
+    )
+}
+
+pub(super) fn buffer_support_valid() -> bool {
+    BUFFER_SUPPORT_VALID.load(Ordering::Acquire)
 }
 
 struct Reader;
@@ -229,6 +301,9 @@ impl Context {
     }
 
     fn fail(&self, fault: u32) {
+        // Driver notifications can invalidate the open-time metadata before
+        // the owner wakes. Do not touch the control-side snapshot mutex here.
+        BUFFER_SUPPORT_VALID.store(false, Ordering::Release);
         let _ = self
             .fault
             .compare_exchange(0, fault, Ordering::AcqRel, Ordering::Relaxed);
@@ -411,6 +486,36 @@ pub(super) static CALLBACKS: abi::Callbacks = abi::Callbacks {
 mod tests {
     use super::*;
     use windows::Win32::{Foundation::CloseHandle, System::Threading::CreateEventW};
+
+    #[test]
+    fn a_waiting_stream_takes_priority_after_the_query_releases_the_lease() {
+        let _serial = TEST_SERIAL.lock().unwrap();
+        let query = Exclusive::acquire_query().unwrap();
+        std::thread::scope(|scope| {
+            let thread = moiren_engine::threads::register_thread(
+                "asio-test-lease-waiter",
+                moiren_engine::threads::ThreadClass::Control,
+            );
+            let stream = scope.spawn(move || {
+                thread.enter();
+                Exclusive::acquire()
+            });
+            let deadline = std::time::Instant::now() + crate::NATIVE_TEARDOWN_DEADLINE;
+            loop {
+                if EXCLUSIVE.lock().unwrap().waiting_streams == 1 {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "stream did not wait");
+                std::thread::yield_now();
+            }
+            drop(query);
+            assert!(Exclusive::acquire_query().is_err());
+            let stream = stream.join().unwrap().unwrap();
+            assert!(Exclusive::acquire_query().is_err());
+            drop(stream);
+        });
+        assert!(Exclusive::acquire_query().is_ok());
+    }
 
     #[test]
     fn callback_copies_native_bytes_with_silence_on_underrun_and_whole_block_overflow() {

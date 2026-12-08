@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
 type Events = Arc<Mutex<Vec<&'static str>>>;
+const MOCK_CLSID: GUID = GUID::from_u128(0x01234567_89ab_cdef_0123_456789abcdef);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Failure {
@@ -308,12 +309,13 @@ fn configured_frames(
     driver.initialize()?;
     AsioStream::configure(
         AsioOptions {
-            driver_id: "mock".into(),
+            driver_id: registry::canonical_id(&MOCK_CLSID),
             sample_rate: 48000,
             buffer_frames: frames,
             input: true,
             output: true,
         },
+        MOCK_CLSID,
         lease,
         None,
         driver,
@@ -415,6 +417,36 @@ fn actual_stream_lifecycle_duplex_conversion_and_failure_cleanup_use_mock_iasio_
         assert!(callback::is_detached());
         assert!(Exclusive::acquire().is_ok());
     }
+}
+
+#[test]
+fn active_buffer_query_reuses_actual_open_and_invalidates_on_rate_change() {
+    let _serial = callback::TEST_SERIAL.lock().unwrap();
+    let events = Events::default();
+    let mut stream = configured_frames(Failure::NativePreferred, Arc::clone(&events), 96).unwrap();
+    stream.start().unwrap();
+    let driver_id = registry::canonical_id(&MOCK_CLSID);
+    let probe = |input, rate| super::super::query_buffer_support(&driver_id, input, rate);
+    for input in [false, true] {
+        let support = probe(input, 48_000).unwrap();
+        assert_eq!(support.min_frames(), 64);
+        assert_eq!(support.max_frames(), Some(4096));
+        assert!(support.supports(96));
+        assert!(!support.supports(100));
+    }
+    assert!(probe(true, 44_100).is_err());
+    assert!(
+        super::super::query_buffer_support("{00000000-0000-0000-0000-000000000000}", true, 48_000)
+            .is_err()
+    );
+    assert_eq!(*events.lock().unwrap(), ["init", "create", "start"]);
+    // SAFETY: the actual callback table remains live during the fake stream.
+    unsafe { (callback::CALLBACKS.sample_rate_changed)(44_100.0) };
+    assert!(probe(true, 48_000).is_err());
+    stream.release().unwrap();
+    // Release retires the snapshot before relinquishing the lease; querying
+    // here cannot activate a driver, even though the stream is still in scope.
+    assert!(probe(true, 48_000).is_err());
 }
 
 #[test]

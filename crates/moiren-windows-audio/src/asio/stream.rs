@@ -1,16 +1,19 @@
 use std::{ptr, sync::atomic::Ordering, time::Duration};
-use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::Threading::{CreateEventW, ResetEvent},
-    UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-        PeekMessageW, QS_ALLINPUT, TranslateMessage,
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{CreateEventW, ResetEvent},
+        UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+            PeekMessageW, QS_ALLINPUT, TranslateMessage,
+        },
     },
+    core::GUID,
 };
 
 use super::{
     AsioOptions, BackendError, abi,
-    buffer::{BufferSizes, validate_options},
+    buffer::validate_options,
     callback::{self, Channel, Context, Data, Exclusive},
     driver::{Apartment, Driver},
     registry,
@@ -109,11 +112,12 @@ impl AsioStream {
         log::debug!(target: "moiren::audio::asio", "stream stage=CoCreateInstance exit; init enter");
         driver.initialize()?;
         log::debug!(target: "moiren::audio::asio", "stream stage=init exit; configure enter");
-        Self::configure(options, lease, Some(apartment), driver)
+        Self::configure(options, clsid, lease, Some(apartment), driver)
     }
 
     fn configure(
         options: AsioOptions,
+        clsid: GUID,
         lease: Exclusive,
         apartment: Option<Apartment>,
         driver: Driver,
@@ -141,7 +145,7 @@ impl AsioStream {
             },
             latencies: None,
         };
-        stream.prepare(options)?;
+        stream.prepare(options, clsid)?;
         Ok(stream)
     }
 
@@ -149,7 +153,7 @@ impl AsioStream {
         self.driver.as_ref().expect("live ASIO driver")
     }
 
-    fn prepare(&mut self, options: AsioOptions) -> Result<(), BackendError> {
+    fn prepare(&mut self, options: AsioOptions, clsid: GUID) -> Result<(), BackendError> {
         let driver = self.driver();
         let raw = driver.raw();
         let vt = driver.vtable();
@@ -163,25 +167,10 @@ impl AsioStream {
             log::debug!(target: "moiren::audio::asio", "stream stage=setSampleRate exit");
         }
         self.verify_rate()?;
-        let mut sizes = BufferSizes {
-            min: 0,
-            max: 0,
-            preferred: 0,
-            granularity: 0,
-        };
+        let sizes = driver.buffer_sizes()?;
         let mut inputs = 0;
         let mut outputs = 0;
         unsafe {
-            driver.check(
-                "getBufferSize",
-                (vt.get_buffer_size)(
-                    raw,
-                    &mut sizes.min,
-                    &mut sizes.max,
-                    &mut sizes.preferred,
-                    &mut sizes.granularity,
-                ),
-            )?;
             driver.check(
                 "getChannels",
                 (vt.get_channels)(raw, &mut inputs, &mut outputs),
@@ -290,6 +279,14 @@ impl AsioStream {
         );
         self.zero_outputs();
         self.refresh_latencies();
+        super::capabilities::publish_active_buffers(
+            &self.lease,
+            clsid,
+            options.input,
+            options.output,
+            options.sample_rate,
+            sizes.support()?,
+        );
         Ok(())
     }
 
@@ -388,6 +385,7 @@ impl AsioStream {
     }
 
     fn shutdown(&mut self) -> Result<(), BackendError> {
+        self.lease.invalidate_buffer_support();
         self.lease.detach();
         let Some(driver) = self.driver.take() else {
             return Ok(());
@@ -456,7 +454,8 @@ impl NativeStream for AsioStream {
         if self.started {
             return self.check();
         }
-        self.verify_rate()?;
+        self.verify_rate()
+            .inspect_err(|_| self.lease.invalidate_buffer_support())?;
         self.zero_outputs();
         unsafe { ResetEvent(self.event.0) }
             .map_err(|error| BackendError::Failed(format!("ASIO reset wake event: {error}")))?;
@@ -472,6 +471,7 @@ impl NativeStream for AsioStream {
         log::debug!(target: "moiren::audio::asio", "stream stage=start exit code={code}");
         if let Err(error) = driver.check("start", code) {
             self.terminal = true;
+            self.lease.invalidate_buffer_support();
             self.lease.detach();
             let _ = self.stop();
             return Err(error);
@@ -484,6 +484,10 @@ impl NativeStream for AsioStream {
     }
 
     fn stop(&mut self) -> Result<(), BackendError> {
+        if self.started {
+            // Once detached we cannot observe clock/buffer notifications.
+            self.lease.invalidate_buffer_support();
+        }
         self.lease.detach();
         if !self.started {
             return Ok(());

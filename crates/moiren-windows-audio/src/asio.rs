@@ -12,6 +12,8 @@ use moiren_engine::host::BackendError;
 
 mod capabilities;
 
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(super) use capabilities::query_buffer_support;
 pub use capabilities::{
     AsioBufferCapabilities, AsioCapabilities, AsioChannel, AsioLatencies, AsioRateSupport,
     AsioSampleType, query_capabilities,

@@ -1,8 +1,12 @@
 //! Driver buffer-size rules are separate from the application's menu choices.
 
-use moiren_engine::host::BackendError;
+use crate::buffer_support::BufferSupport;
+use moiren_engine::{
+    audio_config::{MAX_STREAM_BUFFER_FRAMES, MIN_STREAM_BUFFER_FRAMES, validate_stream_buffer},
+    host::BackendError,
+};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct BufferSizes {
     pub min: i32,
     pub max: i32,
@@ -11,52 +15,41 @@ pub(super) struct BufferSizes {
 }
 
 impl BufferSizes {
-    /// Zero selects the driver's preferred size. The default may be a native
-    /// non-power-of-two size; explicit menu choices must remain exact powers.
+    /// Zero selects the driver's preferred size. Its native period may be
+    /// unaligned to the host's explicit request step, but storage stays bounded.
     pub fn resolve(self, requested: u32) -> Result<u32, BackendError> {
         let frames = if requested == 0 {
-            u32::try_from(self.preferred).unwrap_or(0)
+            let frames = u32::try_from(self.preferred).unwrap_or(0);
+            if !(MIN_STREAM_BUFFER_FRAMES..=MAX_STREAM_BUFFER_FRAMES).contains(&frames) {
+                return Err(BackendError::Unsupported(format!(
+                    "ASIO driver-preferred buffer {frames} is outside {MIN_STREAM_BUFFER_FRAMES}..={MAX_STREAM_BUFFER_FRAMES} frames"
+                )));
+            }
+            frames
         } else {
+            validate_stream_buffer(requested)
+                .map_err(|error| BackendError::Unsupported(error.to_string()))?;
             requested
         };
-        if !(64..=4096).contains(&frames) || (requested != 0 && !frames.is_power_of_two()) {
-            return Err(BackendError::Unsupported(format!(
-                "ASIO {} buffer {frames} frames is outside the supported {}",
-                if requested == 0 {
-                    "driver-preferred"
-                } else {
-                    "requested"
-                },
-                if requested == 0 {
-                    "64..=4096 range"
-                } else {
-                    "power-of-two menu"
-                },
-            )));
-        }
         self.validate(frames)?;
         Ok(frames)
     }
 
+    pub fn support(self) -> Result<BufferSupport, BackendError> {
+        BufferSupport::asio(
+            u32::try_from(self.min).unwrap_or(0),
+            u32::try_from(self.max).unwrap_or(0),
+            u32::try_from(self.preferred).unwrap_or(0),
+            self.granularity,
+        )
+        .ok_or_else(|| BackendError::Unsupported(format!(
+            "ASIO reported invalid buffer metadata: min={}, max={}, preferred={}, granularity={}",
+            self.min, self.max, self.preferred, self.granularity
+        )))
+    }
+
     pub fn validate(self, frames: u32) -> Result<(), BackendError> {
-        let requested = i32::try_from(frames).unwrap_or(-1);
-        let in_range =
-            self.min > 0 && self.max >= self.min && (self.min..=self.max).contains(&requested);
-        let supported = in_range
-            && match self.granularity {
-                // Steinberg specifies minSize, minSize*2, minSize*4, ...
-                -1 => {
-                    frames.is_multiple_of(self.min as u32)
-                        && (frames / self.min as u32).is_power_of_two()
-                }
-                // Some drivers (FL Studio ASIO) report zero with a variable
-                // range. Only the explicitly reported preferred size is safe
-                // to admit without inventing a step or substituting a request.
-                0 => requested == self.preferred,
-                step if step > 0 => (requested - self.min) % step == 0,
-                _ => false,
-            };
-        if supported {
+        if self.support()?.supports_native(frames) {
             Ok(())
         } else {
             Err(BackendError::Unsupported(format!(
@@ -84,12 +77,9 @@ pub(super) fn validate_options(
             "ASIO sample rate {sample_rate} Hz is outside 44100/48000/88200/96000"
         )));
     }
-    if buffer_frames != 0
-        && (!(64..=4096).contains(&buffer_frames) || !buffer_frames.is_power_of_two())
-    {
-        return Err(BackendError::Unsupported(format!(
-            "ASIO buffer request {buffer_frames} must be 64/128/256/512/1024/2048/4096 frames"
-        )));
+    if buffer_frames != 0 {
+        validate_stream_buffer(buffer_frames)
+            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
     }
     Ok(())
 }
@@ -136,9 +126,9 @@ mod tests {
     }
 
     #[test]
-    fn validates_the_entire_requested_menu_and_rejects_inactive_streams() {
+    fn validates_host_limits_and_rejects_inactive_streams() {
         for rate in [44100, 48000, 88200, 96000] {
-            for frames in [64, 128, 256, 512, 1024, 2048, 4096] {
+            for frames in [4, 64, 96, 480, 4096] {
                 assert!(validate_options(rate, frames, true, true).is_ok());
             }
         }
@@ -158,7 +148,7 @@ mod tests {
         };
         assert_eq!(sizes.resolve(0).unwrap(), 96);
         assert_eq!(sizes.resolve(128).unwrap(), 128);
-        assert!(sizes.resolve(96).is_err());
+        assert_eq!(sizes.resolve(96).unwrap(), 96);
         assert!(
             BufferSizes {
                 preferred: 0,
