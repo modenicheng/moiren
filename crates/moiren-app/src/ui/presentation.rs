@@ -406,25 +406,36 @@ fn stream_timing_view(
                 "—".to_owned()
             },
         ),
-        (
-            t!("Bridge counters").to_string(),
-            match stream.queued_boundary.filter(|_| !stream.absent) {
-                Some(QueuedBoundaryTiming::Virtual(probe)) => t!(
-                    "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}",
-                    fill = probe.level_frames,
-                    xruns = probe.xruns,
-                )
-                .to_string(),
-                None if is_device && !stream.absent => t!(
-                    "Dropped %{dropped} / silence %{silent} frames",
-                    dropped = stream.dropped_frames,
-                    silent = stream.silent_frames,
-                )
-                .to_string(),
-                _ => "—".to_owned(),
-            },
-        ),
     ];
+    let queued_boundary = stream.queued_boundary.filter(|_| !stream.absent);
+    rows.push((
+        t!("Bridge counters").to_string(),
+        match queued_boundary {
+            Some(QueuedBoundaryTiming::Virtual(probe)) => t!(
+                "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}",
+                fill = probe.level_frames,
+                xruns = probe.xruns,
+            )
+            .to_string(),
+            None if is_device && !stream.absent => t!(
+                "Dropped %{dropped} / silence %{silent} frames",
+                dropped = stream.dropped_frames,
+                silent = stream.silent_frames,
+            )
+            .to_string(),
+            _ => "—".to_owned(),
+        },
+    ));
+    // USB/IP-side lateness sits next to the graph-side XRUN count above, which
+    // is the whole point: a user can see which side dropped time under load.
+    if let Some(QueuedBoundaryTiming::Virtual(probe)) = queued_boundary
+        && let Some(transport) = probe.transport
+    {
+        rows.push((
+            t!("USB/IP transport").to_string(),
+            transport_timing_text(stream.input, transport),
+        ));
+    }
     if is_device && !stream.absent && stream.requested.backend == AudioBackend::Asio {
         rows.push((
             t!("ASIO callback counters").to_string(),
@@ -464,6 +475,33 @@ fn stream_timing_view(
         summary,
         rows,
     })
+}
+
+/// One timing row for the USB/IP side of a virtual boundary: completion
+/// lateness and reply-write time for the stream this row shows, so transport
+/// lateness is readable next to the graph-side XRUN count.
+#[cfg(windows)]
+fn transport_timing_text(
+    input: bool,
+    transport: moiren_windows_audio::virtual_owner::TransportStats,
+) -> String {
+    let stream = if input {
+        transport.capture
+    } else {
+        transport.playback
+    };
+    let late_max_ms = format!("{:.1}", stream.max_late_ns as f64 / 1e6);
+    let write_max_ms = format!("{:.1}", transport.max_write_ns as f64 / 1e6);
+    t!(
+        "Late %{late}/%{transfers} · over 1 ms %{late_1ms} · max %{late_max_ms} ms · reply writes over 1 ms %{writes_1ms} · max %{write_max_ms} ms",
+        late = stream.late,
+        transfers = stream.transfers,
+        late_1ms = stream.late_1ms,
+        late_max_ms = late_max_ms,
+        writes_1ms = transport.write_1ms,
+        write_max_ms = write_max_ms,
+    )
+    .to_string()
 }
 
 impl StreamTimingView {

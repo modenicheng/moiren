@@ -14,6 +14,10 @@ mod boundary;
 mod clock;
 mod provider;
 
+/// USB/IP transport counters surfaced in the device timing panel: where a
+/// [`BoundaryProbeSample::transport`] snapshot comes from.
+#[cfg(windows)]
+pub use boundary::TransportStats;
 pub use boundary::{
     BoundaryProbe, BoundaryProbeSample, VirtualMicrophoneSink, VirtualPlaybackSource,
 };

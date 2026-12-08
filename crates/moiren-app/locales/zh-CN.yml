@@ -953,9 +953,15 @@ _version: 2
 "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}":
   en: "PCM carrier %{fill} frames · graph boundary XRUN %{xruns}"
   zh-CN: "PCM 队列 %{fill} 帧 · 音频图边界 XRUN %{xruns}"
+"Late %{late}/%{transfers} · over 1 ms %{late_1ms} · max %{late_max_ms} ms · reply writes over 1 ms %{writes_1ms} · max %{write_max_ms} ms":
+  en: "Late %{late}/%{transfers} · over 1 ms %{late_1ms} · max %{late_max_ms} ms · reply writes over 1 ms %{writes_1ms} · max %{write_max_ms} ms"
+  zh-CN: "迟到 %{late}/%{transfers} · 超过 1 ms %{late_1ms} · 最长 %{late_max_ms} ms · 回复写入超 1 ms %{writes_1ms} · 最长 %{write_max_ms} ms"
 "Bridge counters":
   en: Bridge counters
   zh-CN: 桥接计数
+"USB/IP transport":
+  en: USB/IP transport
+  zh-CN: USB/IP 传输
 "Requested buffer":
   en: Requested buffer
   zh-CN: 请求缓冲

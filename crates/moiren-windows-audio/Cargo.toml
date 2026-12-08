@@ -62,7 +62,7 @@ name = "vad_active_lifecycle"
 required-features = ["vad-probe"]
 
 [target.'cfg(windows)'.dependencies]
-usbip-audio = { git = "https://github.com/modenicheng/usbip-audio", rev = "3a24adda55676a3b4cc9faf1a547227ae6a04d05" }
+usbip-audio = { git = "https://github.com/modenicheng/usbip-audio", rev = "552873610bde87bf7ef56ef661b55166c19fd29c" }
 # windows-core is not referenced by handwritten code: the #[implement]
 # macro's expansion references `::windows_core` directly.
 windows-core = { workspace = true }

@@ -6,10 +6,17 @@ use moiren_engine::{
     processor::ProcessContext,
     sample::ProcessingSample,
 };
+#[cfg(windows)]
+use std::sync::Mutex;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
 };
+
+/// USB/IP transport counters of the server that owns a boundary's carrier:
+/// where a snapshot comes from, and what the device timing panel shows.
+#[cfg(windows)]
+pub use usbip_audio::StatsSnapshot as TransportStats;
 
 use crate::NATIVE_SAMPLE_RATE;
 const SRC_HEADROOM_FRAMES: usize = 32;
@@ -18,7 +25,7 @@ const SRC_HEADROOM_FRAMES: usize = 32;
 /// side records relaxed snapshots once per block (no allocation, no locks);
 /// [`BoundaryProbe::snapshot`] samples the latest values for soak evidence
 /// and regressions.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct BoundaryProbe {
     recorded: AtomicBool,
     level_frames: AtomicU32,
@@ -27,6 +34,27 @@ pub struct BoundaryProbe {
     applied_milli_ppm: AtomicI32,
     xruns: AtomicU64,
     soft_events: AtomicU64,
+    /// Transport counters of the USB/IP server serving this boundary, once
+    /// one is attached. Attaching and sampling are both control-side; the
+    /// realtime path never touches this mutex.
+    #[cfg(windows)]
+    transport: Mutex<Option<usbip_audio::StatsHandle>>,
+}
+
+/// `usbip_audio::StatsHandle` is not `Debug`; report attachment only.
+impl std::fmt::Debug for BoundaryProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("BoundaryProbe");
+        debug
+            .field("recorded", &self.recorded)
+            .field("level_frames", &self.level_frames)
+            .field("applied_milli_ppm", &self.applied_milli_ppm)
+            .field("xruns", &self.xruns)
+            .field("soft_events", &self.soft_events);
+        #[cfg(windows)]
+        debug.field("transport_attached", &self.transport_attached());
+        debug.finish()
+    }
 }
 
 /// Latest probe sample. `level_frames` is queued content (occupancy, not
@@ -37,9 +65,38 @@ pub struct BoundaryProbeSample {
     pub applied_milli_ppm: i32,
     pub xruns: u64,
     pub soft_events: u64,
+    /// USB/IP-side lateness and reply-write timings for both streams, so a
+    /// user can tell transport lateness from graph-side XRUNs under load.
+    /// `None` until a server attaches its handle.
+    #[cfg(windows)]
+    pub transport: Option<TransportStats>,
 }
 
 impl BoundaryProbe {
+    /// Attach the counters of the USB/IP server serving this carrier. Called
+    /// once per device attachment, off the realtime and transport threads.
+    #[cfg(windows)]
+    pub(crate) fn attach_transport(&self, handle: usbip_audio::StatsHandle) {
+        *self.transport.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+    }
+
+    #[cfg(windows)]
+    fn transport_attached(&self) -> bool {
+        self.transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
+    #[cfg(windows)]
+    fn transport_snapshot(&self) -> Option<TransportStats> {
+        self.transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(usbip_audio::StatsHandle::snapshot)
+    }
+
     #[cfg(windows)]
     pub(crate) fn record_transport_xrun(&self) {
         self.xruns.fetch_add(1, Ordering::Relaxed);
@@ -73,6 +130,8 @@ impl BoundaryProbe {
             applied_milli_ppm: self.applied_milli_ppm.load(Ordering::Relaxed),
             xruns: self.xruns.load(Ordering::Relaxed),
             soft_events: self.soft_events.load(Ordering::Relaxed),
+            #[cfg(windows)]
+            transport: self.transport_snapshot(),
         }
     }
 }

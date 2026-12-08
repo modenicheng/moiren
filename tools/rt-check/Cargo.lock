@@ -244,7 +244,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "usbip-audio"
 version = "0.1.0"
-source = "git+https://github.com/modenicheng/usbip-audio?rev=3a24adda55676a3b4cc9faf1a547227ae6a04d05#3a24adda55676a3b4cc9faf1a547227ae6a04d05"
+source = "git+https://github.com/modenicheng/usbip-audio?rev=552873610bde87bf7ef56ef661b55166c19fd29c#552873610bde87bf7ef56ef661b55166c19fd29c"
 dependencies = [
  "windows-sys",
 ]
