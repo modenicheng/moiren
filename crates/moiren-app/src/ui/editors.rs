@@ -27,6 +27,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use crate::service::{AppRequest, GraphEdit, GraphSnapshot, MixerState, RequestId};
 use crate::ui::shell::StudioShell;
@@ -531,13 +532,19 @@ pub(crate) fn mixer_edit<O: 'static>(
 /// (main strip, tray flyout, inspector track): one handler so the click
 /// semantics cannot drift between surfaces. The hosting view — not `state` —
 /// is notified, because the hot layer painting the meters belongs to it.
+///
+/// The reset is stamped with the live clock, so the latch stays off for the
+/// meter's manual-reset hold before a continuing overload may re-latch it
+/// (see `NodeMeters::reset_clip_at`).
 pub(crate) fn reset_clip_on_click<O: 'static>(
     state: Entity<UiState>,
     owner: Entity<O>,
     id: NodeId,
 ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) {
     move |_, _, cx| {
-        state.update(cx, |state, _| state.node_meters.reset_clip(id));
+        state.update(cx, |state, _| {
+            state.node_meters.reset_clip_at(id, Instant::now())
+        });
         owner.update(cx, |_, cx| cx.notify());
     }
 }

@@ -365,6 +365,15 @@ struct MeterSubscription {
     last_poll_published: bool,
 }
 
+/// How long a manually reset clip latch refuses to re-latch. A running
+/// stream at or over 0 dBFS republishes an overloading window every few
+/// milliseconds, so without a hold a reset would be undone between the
+/// press's own frame and the next one and the lamp would never appear to
+/// go out. The hold covers the click's visual acknowledgement; after it a
+/// genuinely continuing overload latches again, so the lamp still warns
+/// about a signal that keeps clipping instead of hiding it.
+pub const CLIP_RESET_HOLD: Duration = Duration::from_millis(500);
+
 /// The per-node level table: one [`MeterSubscription`] per visible node
 /// (outliving visibility by the shared grace window), plus the payload
 /// state the lifecycle does not own — the clip latches, which survive even
@@ -377,6 +386,10 @@ pub struct NodeMeters {
     settings: MeterDisplayPreferences,
     table: SubscriptionTable<MeterSubscription>,
     clips: BTreeMap<NodeId, ClipHold>,
+    /// When each node's clip latch was last reset by hand. Entries older
+    /// than [`CLIP_RESET_HOLD`] are dropped as they are read, so the map
+    /// holds at most the nodes reset in the last half second.
+    clip_resets: BTreeMap<NodeId, Instant>,
 }
 
 #[derive(Default)]
@@ -387,11 +400,14 @@ impl ClipHold {
     /// changed, so the pump can wake on a freshly lit clip without cloning
     /// the latch vector to compare (HC-14). A widening (new channels)
     /// counts as a change, exactly as the previous before/after compare did.
-    fn observe(&mut self, levels: &[ChannelLevel]) -> bool {
+    /// While `held` — the manual-reset hold has not expired — an overload
+    /// is observed but not latched: the next window after the hold expires
+    /// latches it normally.
+    fn observe(&mut self, levels: &[ChannelLevel], held: bool) -> bool {
         let mut changed = self.0.len() != levels.len();
         self.0.resize(levels.len(), false);
         for (clip, level) in self.0.iter_mut().zip(levels) {
-            if !*clip && level.peak >= 1. {
+            if !*clip && !held && level.peak >= 1. {
                 *clip = true;
                 changed = true;
             }
@@ -407,6 +423,7 @@ impl NodeMeters {
             settings: MeterDisplayPreferences::default(),
             table: SubscriptionTable::new(handle),
             clips: BTreeMap::new(),
+            clip_resets: BTreeMap::new(),
         }
     }
 
@@ -430,6 +447,9 @@ impl NodeMeters {
     ) -> bool {
         if self.generation != Some(snapshot.generation) {
             self.clips.clear();
+            // A manual reset belongs to the latch it cleared: a new session
+            // generation starts over, with nothing to hold back.
+            self.clip_resets.clear();
             self.generation = Some(snapshot.generation);
         }
         let resolve = |id: NodeId| {
@@ -455,15 +475,24 @@ impl NodeMeters {
             .retain(|id, _| snapshot.graph.node(*id).is_some());
         for id in self.table.take_rebuilt() {
             self.clips.remove(&id);
+            self.clip_resets.remove(&id);
         }
+        // Expired holds are dropped as they are read, so the map only ever
+        // holds the nodes reset inside the current hold.
+        self.clip_resets
+            .retain(|_, reset| now.saturating_duration_since(*reset) < CLIP_RESET_HOLD);
         // Only a freshly published window may latch a clip: observing the
         // persisted reading between windows would re-latch a manually reset
-        // latch while the stream stalls.
+        // latch while the stream stalls. A manually reset latch also
+        // refuses to re-latch for [`CLIP_RESET_HOLD`], so a stream that is
+        // still overloading cannot relight the lamp in the instant after
+        // the click.
         for (id, subscription) in self.table.iter() {
             if subscription.last_poll_published
                 && let Some(levels) = subscription.levels.as_deref()
             {
-                changed |= self.clips.entry(*id).or_default().observe(levels);
+                let held = self.clip_resets.contains_key(id);
+                changed |= self.clips.entry(*id).or_default().observe(levels, held);
             }
         }
         changed
@@ -516,8 +545,21 @@ impl NodeMeters {
             .unwrap_or_default()
     }
 
-    pub fn reset_clip(&mut self, id: NodeId) {
+    /// Clear one node's clip latches by hand. The clear is acknowledged
+    /// before this returns, and the node refuses to re-latch for
+    /// [`CLIP_RESET_HOLD`], so an ongoing overload cannot undo the click
+    /// faster than the user can see it. Takes the reset's instant so tests
+    /// can drive the hold; the click handler passes the live clock.
+    pub fn reset_clip_at(&mut self, id: NodeId, now: Instant) {
         self.clips.remove(&id);
+        self.clip_resets.insert(id, now);
+    }
+
+    /// Whether `id`'s manual reset still holds its latch off at `now`.
+    pub fn clip_reset_held(&self, id: NodeId, now: Instant) -> bool {
+        self.clip_resets
+            .get(&id)
+            .is_some_and(|reset| now.saturating_duration_since(*reset) < CLIP_RESET_HOLD)
     }
 }
 
@@ -860,28 +902,159 @@ mod tests {
     #[test]
     fn clip_hold_retains_each_channel_until_explicit_reset() {
         let mut hold = ClipHold::default();
-        hold.observe(&[
-            ChannelLevel { peak: 1., rms: 0.5 },
-            ChannelLevel {
-                peak: 0.9,
-                rms: 0.5,
-            },
-        ]);
-        hold.observe(&[
-            ChannelLevel { peak: 0., rms: 0. },
-            ChannelLevel { peak: 0., rms: 0. },
-        ]);
+        hold.observe(
+            &[
+                ChannelLevel { peak: 1., rms: 0.5 },
+                ChannelLevel {
+                    peak: 0.9,
+                    rms: 0.5,
+                },
+            ],
+            false,
+        );
+        hold.observe(
+            &[
+                ChannelLevel { peak: 0., rms: 0. },
+                ChannelLevel { peak: 0., rms: 0. },
+            ],
+            false,
+        );
         assert_eq!(hold.0, [true, false]);
-        hold.observe(&[
-            ChannelLevel { peak: 0., rms: 0. },
-            ChannelLevel {
-                peak: 1.1,
-                rms: 0.8,
-            },
-        ]);
+        hold.observe(
+            &[
+                ChannelLevel { peak: 0., rms: 0. },
+                ChannelLevel {
+                    peak: 1.1,
+                    rms: 0.8,
+                },
+            ],
+            false,
+        );
         assert_eq!(hold.0, [true, true]);
         hold = ClipHold::default();
         assert!(hold.0.is_empty());
+    }
+
+    #[test]
+    fn clip_hold_observes_but_does_not_latch_while_a_manual_reset_holds() {
+        let mut hold = ClipHold::default();
+        let overload = [ChannelLevel {
+            peak: 1.2,
+            rms: 0.9,
+        }; 2];
+        // A fresh hold widens to the first window's channel count, which is
+        // reported as a layout change, but nothing lights.
+        assert!(hold.observe(&overload, true));
+        assert_eq!(hold.0, [false, false], "a held latch stays dark");
+        // The hold expiring is what lets the same still-overloading window
+        // latch again: the latch itself remembers nothing about the hold.
+        assert!(hold.observe(&overload, false));
+        assert_eq!(hold.0, [true, true]);
+    }
+
+    /// The manual reset's hold is time, not a latch: inside
+    /// [`CLIP_RESET_HOLD`] a still-overloading window leaves the lamp out,
+    /// and the first overloading window after it latches again — so the
+    /// click visibly works while a signal that keeps clipping still warns.
+    /// Driven through `NodeMeters` with an injected clock, as `update_at`
+    /// already takes one.
+    #[test]
+    fn manual_clip_reset_holds_until_the_window_expires_then_latches_again() {
+        use crate::service::{
+            AppRequest, InputSelection, ManagedDriver, ServiceRuntime, SessionPhase, SessionSpec,
+            test_backend::FakeBackend,
+        };
+        use std::sync::atomic::Ordering;
+
+        let backend = FakeBackend::default();
+        backend.0.timed_meter_frames.store(96, Ordering::Relaxed);
+        let runtime = ServiceRuntime::spawn_with_driver(ManagedDriver::new(move |_| {
+            Ok(Box::new(backend.clone()))
+        }))
+        .unwrap();
+        let handle = runtime.handle();
+        handle
+            .try_request(AppRequest::Start(SessionSpec {
+                source: InputSelection::Physical {
+                    endpoint_id: "input".into(),
+                },
+                output_endpoint_id: "output".into(),
+                gain: 1.,
+                pan: 0.,
+                max_block_frames: 256,
+            }))
+            .unwrap();
+        let snapshot = crate::ui::shell::test_harness::wait_for(Duration::from_secs(3), || {
+            handle
+                .try_snapshot()
+                .filter(|snapshot| snapshot.phase == SessionPhase::Running)
+        });
+        let node = snapshot.graph.graph.nodes()[0].id();
+        let mut meters = NodeMeters::new(handle.clone());
+        // The subscription is built on its first pass; after that every pass
+        // drains a fresh full-scale window (the fake backend keeps rendering
+        // 96-frame blocks), so each `update_at` below observes an overload.
+        crate::ui::shell::test_harness::wait_until(Duration::from_secs(3), || {
+            let now = Instant::now();
+            meters.update_at(&snapshot, [node], now);
+            std::thread::sleep(Duration::from_millis(5));
+            meters.clips(node) == [true, true]
+        });
+        let reset = Instant::now();
+        meters.reset_clip_at(node, reset);
+        assert_eq!(meters.clips(node), [false, false]);
+
+        // Inside the hold, freshly published overloading windows arrive and
+        // the latch stays out.
+        for step in 1..=4u32 {
+            let now = reset + Duration::from_millis(20) * step;
+            crate::ui::shell::test_harness::wait_until(Duration::from_secs(3), || {
+                let mut published = false;
+                while !published {
+                    meters.update_at(&snapshot, [node], Instant::now());
+                    published = meters
+                        .raw_levels(node)
+                        .is_some_and(|levels| levels.iter().all(|level| level.peak >= 1.));
+                    if !published {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                true
+            });
+            assert!(
+                now.saturating_duration_since(reset) < CLIP_RESET_HOLD,
+                "the injected clock must stay inside the hold"
+            );
+            assert_eq!(
+                meters.clips(node),
+                [false, false],
+                "a held latch must survive published overload windows at {:?}",
+                now.saturating_duration_since(reset)
+            );
+        }
+        assert!(
+            meters.clip_reset_held(node, reset + Duration::from_millis(499)),
+            "the hold covers the whole half second"
+        );
+        assert!(
+            !meters.clip_reset_held(node, reset + CLIP_RESET_HOLD),
+            "the hold ends after half a second"
+        );
+
+        // Past the hold, a new overloading window latches again.
+        crate::ui::shell::test_harness::wait_until(Duration::from_secs(3), || {
+            std::thread::sleep(Duration::from_millis(5));
+            meters.update_at(&snapshot, [node], reset + CLIP_RESET_HOLD);
+            std::thread::sleep(Duration::from_millis(5));
+            meters.update_at(&snapshot, [node], reset + CLIP_RESET_HOLD);
+            meters.clips(node) == [true, true]
+        });
+        assert_eq!(
+            meters.clips(node),
+            [true, true],
+            "a continuing overload latches again once the hold expires"
+        );
+        crate::ui::shell::test_harness::finish_service(runtime);
     }
 
     #[test]
@@ -889,9 +1062,9 @@ mod tests {
         let mut hold = ClipHold::default();
         let mut levels = [ChannelLevel { peak: 0., rms: 0. }; 6];
         levels[5].peak = 1.2;
-        hold.observe(&levels);
+        hold.observe(&levels, false);
         levels[5].peak = 0.;
-        hold.observe(&levels);
+        hold.observe(&levels, false);
         assert_eq!(
             hold.0.as_slice(),
             &[false, false, false, false, false, true]
