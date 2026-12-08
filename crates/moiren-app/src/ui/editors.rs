@@ -320,14 +320,23 @@ pub(crate) type SliderEdit = Box<dyn Fn(f32, &GraphSnapshot) -> Option<AppReques
 /// well below this, so clamping only guards edit validity.
 const FADER_MAX_GAIN: f64 = 16.;
 
-/// Wheel travel on a node fader: a multiplicative step of `notches` dB in
-/// the perceptual value space (`1 - FaderScale::position(gain)`), ±1 per
-/// notch and a fraction of it from fine-grained wheels. Stepping below the
-/// −72 dB floor snaps to exact digital zero. Stepping up from below the
-/// floor — exact silence, or a quieter gain only a drag reaches — enters one
-/// step above the floor: silence cannot be multiplied into something
-/// audible, and a sub-floor gain multiplied by a small step would still sit
-/// below the floor and snap to silence, cutting the signal on a wheel up.
+/// Wheel travel on every level-bearing control in the strip family: a
+/// multiplicative step of `notches` dB in the perceptual value space
+/// (`1 - FaderScale::position(gain)`), ±1 per notch and a fraction of it
+/// from fine-grained wheels. Stepping below the −72 dB floor snaps to exact
+/// digital zero. Stepping up from below the floor — exact silence, or a
+/// quieter gain only a drag reaches — enters one step above the floor:
+/// silence cannot be multiplied into something audible, and a sub-floor gain
+/// multiplied by a small step would still sit below the floor and snap to
+/// silence, cutting the signal on a wheel up.
+///
+/// This is the ONLY step function for those controls — the strip faders on
+/// all three surfaces (main Mixer and inspector channel strip through
+/// [`sync_faders`], the tray flyout through its own [`sync_faders`] call,
+/// both over [`fader_rows`]) and the send level bars ([`send_behavior`]
+/// over [`sync_sliders`]) — so one notch is the same 1 dB everywhere. A new
+/// level control reuses this function instead of defining a step of its
+/// own.
 fn fader_step(value: f32, notches: f32) -> f32 {
     if notches == 0. {
         return value;
@@ -368,8 +377,9 @@ pub(crate) fn commit_closure(
 }
 
 /// Node fader behavior (main mixer, inspector channel strip, tray flyout):
-/// ±1 dB per notch, double click restores unity. Slots built by
-/// [`sync_faders`] carry it, so every surface renders the same gestures.
+/// ±1 dB per notch through [`fader_step`], double click restores unity. Slots
+/// built by [`sync_faders`] carry it, so every surface renders the same
+/// gestures.
 fn fader_behavior(
     dispatch: &Rc<SliderDispatch>,
     slider: Entity<base::slider::SliderState>,
@@ -382,9 +392,9 @@ fn fader_behavior(
 }
 
 /// Send bars share the channel fader's perceptual value space (see
-/// [`fader::send_value`]) and gestures: ±1 dB per wheel notch in gain space,
-/// double click restores unity, and the fader step's floor handling lets the
-/// wheel leave exact silence.
+/// [`fader::send_value`]) and gestures: ±1 dB per wheel notch in gain space
+/// through the same [`fader_step`], double click restores unity, and that
+/// shared floor handling lets the wheel leave exact silence.
 fn send_behavior(
     dispatch: &Rc<SliderDispatch>,
     slider: Entity<base::slider::SliderState>,
@@ -1002,6 +1012,60 @@ mod tests {
         // the amplitude-16 validity bound of MixerState.
         let top = 1. - FaderScale::position(10f64.powf(12. / 20.));
         assert_eq!(fader_step(top, 1.), top);
+    }
+
+    #[test]
+    fn fader_and_send_slots_step_one_notch_by_the_same_one_db() {
+        // `fader_step` is the only step entry for level-bearing controls:
+        // the strip faders on all three surfaces reach it through
+        // `fader_behavior`, the send bars through `send_behavior`. Both
+        // behaviors carry one `Rc<dyn Fn>` step — the same value, the same
+        // vtable — so a private copy of the formula or a different function
+        // at either call site would be caught here.
+        use super::{SliderDispatch, fader_behavior, send_behavior};
+        use crate::service::ServiceRuntime;
+        use crate::ui::state::UiState;
+        use gpui_kit::AppContext;
+        use std::rc::Rc;
+
+        let mut cx = gpui_kit::TestAppContext::single();
+        let runtime = ServiceRuntime::spawn().expect("test service");
+        let handle = runtime.handle();
+        let snapshot = crate::ui::state::initial_snapshot(&handle).expect("initial snapshot");
+        cx.update(gpui_kit::init);
+        let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
+        let slider = cx.new(|_| gpui_kit::base::slider::SliderState::new());
+        // The same dispatch for both: its identity is irrelevant to the step.
+        let dispatch = Rc::new(SliderDispatch::new(state, Box::new(|_, _| None)));
+        let fader = fader_behavior(&dispatch, slider.clone());
+        let send = send_behavior(&dispatch, slider);
+        let db_of = |value: f32| 20. * FaderScale::gain(1. - value).log10();
+        for db in [-6., 0., 6.] {
+            let start = 1. - FaderScale::position(10f64.powf(db / 20.));
+            let (by_fader, by_send) = ((fader.step)(start, 1.), (send.step)(start, 1.));
+            assert_eq!(
+                by_fader, by_send,
+                "one notch from {db} dB must be the same step on both slots"
+            );
+            assert_eq!(
+                db_of(by_fader),
+                db_of(fader_step(start, 1.)),
+                "the strip fader must step through fader_step itself"
+            );
+            assert!(
+                (db_of(by_send) - (db + 1.)).abs() < 0.001,
+                "one notch from {db} dB must land at {} dB, got {} dB",
+                db + 1.,
+                db_of(by_send)
+            );
+        }
+        // The floor handling is shared too: silence steps off the rail by the
+        // same one dB on both slots.
+        assert_eq!((fader.step)(0., 1.), (send.step)(0., 1.));
+        assert_eq!((fader.step)(0., 1.), fader_step(0., 1.));
+        drop(dispatch);
+        handle.request_exit();
+        runtime.join().expect("service exit");
     }
 
     #[test]
