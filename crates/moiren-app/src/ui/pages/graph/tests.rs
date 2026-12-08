@@ -5177,3 +5177,183 @@ fn inspector_balance_rotates_relative_to_its_start_and_resets_to_center(
     });
     finish_service(runtime);
 }
+
+/// One wheel notch over a dial in the inspector. The knob is round, so it
+/// reads vertical travel only; +1 line is one notch toward the sweep's top.
+fn wheel_inspector_dial(dial: Point<Pixels>, lines: f32, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(dial, None, Modifiers::default());
+    cx.simulate_event(ScrollWheelEvent {
+        position: dial,
+        delta: ScrollDelta::Lines(point(0., lines)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+}
+
+/// Every stereo position in the inspector steps by the one shared stereo
+/// step: a wheel notch on a Pan node's position dial, on its channel balance
+/// dial and on a route's send pan dial each moves exactly
+/// [`crate::ui::editors::PAN_STEP`]. All three read the same domain
+/// declaration, so none of them can drift; a non-position dial's unchanged
+/// 0.01 is pinned with the domain construction in the inspector-dials unit
+/// tests, because a Pan node's inspector only holds stereo positions.
+#[gpui_kit::test]
+fn inspector_stereo_position_dials_step_the_shared_pan_step(cx: &mut gpui_kit::TestAppContext) {
+    use crate::ui::editors::PAN_STEP;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    let pan_node = add_node(&view, cx, moiren_core::graph::NodeKind::Pan);
+    view.update(cx, |shell, cx| {
+        shell.selection.node = Some(pan_node);
+        shell.selection.route = None;
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    settle_panels(cx);
+    let dial = |cxf: &mut VisualTestContext, id: String| -> Point<Pixels> {
+        cxf.update(|window, _| window.find(id).bounds().center())
+    };
+    // The Pan node's own position: one notch is 0.025 of the −1..=1 range.
+    let position_dial = dial(cx, format!("inspector-node-pan-{pan_node:?}-dial"));
+    wheel_inspector_dial(position_dial, 1., cx);
+    wait_for_graph(&view, cx, |graph| graph.node(pan_node).unwrap().pan > 0.);
+    let pan = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(pan_node)
+            .unwrap()
+            .pan
+    });
+    assert!(
+        (pan - PAN_STEP).abs() < 1e-6,
+        "a pan dial notch must step {PAN_STEP}, got {pan}"
+    );
+    wheel_inspector_dial(position_dial, -1., cx);
+    wait_for_graph(&view, cx, |graph| graph.node(pan_node).unwrap().pan == 0.);
+    // The fixed pan dial's neighbour is the node's channel balance, a stereo
+    // position too: its domain is shared, so it moves by the same step.
+    let balance_dial = dial(cx, format!("inspector-balance-{pan_node:?}-dial"));
+    wheel_inspector_dial(balance_dial, 1., cx);
+    wait_for_graph(&view, cx, |graph| {
+        graph.node(pan_node).unwrap().mixer.balance > 0.
+    });
+    let balance = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(pan_node)
+            .unwrap()
+            .mixer
+            .balance
+    });
+    assert!(
+        (balance - PAN_STEP).abs() < 1e-6,
+        "a balance dial notch must step {PAN_STEP}, got {balance}"
+    );
+    // A Pan node's bank holds no non-position dial (gain lives on the strip
+    // fader, not a rotary), so the "a non-pan dial keeps its own 0.01" half
+    // of the contract is pinned where the domain is built: the inspector-dial
+    // unit tests wheel a gain domain and a curved time domain at 0.01.
+    // A selected route's send pan dial is a stereo position too, through the
+    // same domain declaration: one notch is the same 0.025.
+    let (src_port, dst_port) = view.update(cx, |shell, cx| {
+        let edge = &shell.state.read(cx).snapshot.graph.graph.edges()[0];
+        (edge.src_port(), edge.dst_port())
+    });
+    view.update(cx, |shell, cx| {
+        shell.selection.node = None;
+        shell.selection.route = Some((src_port, dst_port));
+        cx.notify();
+    });
+    settle_panels(cx);
+    let send_pan_of = |view: &Entity<StudioShell>, cx: &mut VisualTestContext| -> f64 {
+        view.update(cx, |shell, cx| {
+            shell.state.read(cx).snapshot.graph.graph.edges()[0]
+                .params()
+                .pan
+        })
+    };
+    let send_pan_dial = dial(cx, "route-balance-dial".into());
+    wheel_inspector_dial(send_pan_dial, 1., cx);
+    wait_for_graph(&view, cx, |graph| graph.graph.edges()[0].params().pan > 0.);
+    assert!(
+        (send_pan_of(&view, cx) - PAN_STEP).abs() < 1e-6,
+        "a send pan dial notch must step {PAN_STEP}, got {}",
+        send_pan_of(&view, cx)
+    );
+    finish_service(runtime);
+}
+
+/// The pan knob painted on a Pan node's graph card steps the same shared
+/// stereo step as the inspector's pan dial: one wheel notch over the card's
+/// dial is [`crate::ui::editors::PAN_STEP`], not the coarser step it had.
+#[gpui_kit::test]
+fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppContext) {
+    use crate::ui::editors::PAN_STEP;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    let pan_node = add_node(&view, cx, moiren_core::graph::NodeKind::Pan);
+    // A flat camera keeps the card where the geometry test places it, and
+    // the inspector stays shut so only the canvas paints knobs.
+    view.update(cx, |shell, cx| {
+        shell.selection.node = None;
+        shell.chrome.inspector_open = false;
+        shell.chrome.sidebar_open = false;
+        shell.graph_view.camera = Camera {
+            pan_x: 0.,
+            pan_y: 0.,
+            zoom: 1.,
+            adjusted: true,
+        };
+        cx.notify();
+    });
+    settle_panels(cx);
+    let frame = canvas_frame(&view, cx);
+    let index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.node_id == Some(pan_node))
+        .expect("the new pan card is laid out");
+    let control = frame.world.nodes[index].knobs[0].control;
+    assert_eq!(
+        control,
+        crate::ui::pages::graph::graph_canvas::KnobControl::PanPosition
+    );
+    let dial = frame.nodes[index].knobs[0].dial;
+    let dot = frame.bounds.origin
+        + point(
+            px(dial.origin.x + dial.size.width / 2.),
+            px(dial.origin.y + dial.size.height / 2.),
+        );
+    // The canvas classifies wheel travel in lines; +1 is one notch up, toward
+    // right on the pan domain.
+    cx.simulate_mouse_move(dot, None, Modifiers::default());
+    cx.simulate_event(ScrollWheelEvent {
+        position: dot,
+        delta: ScrollDelta::Lines(point(0., 1.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    wait_for_graph(&view, cx, |graph| graph.node(pan_node).unwrap().pan > 0.);
+    let pan = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(pan_node)
+            .unwrap()
+            .pan
+    });
+    assert!(
+        (pan - PAN_STEP).abs() < 1e-6,
+        "a card pan knob notch must step {PAN_STEP}, got {pan}"
+    );
+    finish_service(runtime);
+}

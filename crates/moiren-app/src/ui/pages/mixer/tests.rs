@@ -1,6 +1,6 @@
 use super::super::{Page, WorkspaceView};
 use super::model::reorder;
-use crate::ui::editors::fader_readout_gain;
+use crate::ui::editors::{PAN_STEP, fader_readout_gain};
 use crate::ui::shell::StudioShell;
 use crate::ui::shell::test_harness::{
     finish_service, settle_panels, shell_with_state, test_shell, wait_until,
@@ -2546,14 +2546,15 @@ fn balance_drag_targets_its_own_strip_and_double_click_centers_it(cx: &mut TestA
 
 /// A horizontal wheel notch is `Lines { x: 1. }` (a tilt wheel, a horizontal
 /// touchpad fling): the balance strip is laid out horizontally, so `lines.x`
-/// steps it — positive x moves right (+0.1), matching the inspector's
-/// Left/Right buttons' sign convention — and a *vertical* notch does nothing
-/// at all. Wheel steps ride the same dispatch as the drag edits, clamp to the
-/// ±1 track limits, and stop propagating only when they really consume the
-/// event (the old code stopped first, then dropped vertical scroll, so the
-/// strip swallowed the wheel without acting on it).
+/// steps it by the one shared stereo step — positive x moves right
+/// (+0.025, matching the inspector's Left/Right buttons' sign convention) —
+/// and a *vertical* notch does nothing at all. Wheel steps ride the same
+/// dispatch as the drag edits, clamp to the ±1 track limits, and stop
+/// propagating only when they really consume the event (the old code stopped
+/// first, then dropped vertical scroll, so the strip swallowed the wheel
+/// without acting on it).
 #[gpui_kit::test]
-fn balance_wheel_steps_a_tenth_and_clamps_at_the_limits(cx: &mut TestAppContext) {
+fn balance_wheel_steps_the_shared_stereo_step_and_clamps_at_the_limits(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     view.update(cx, |shell, cx| {
@@ -2649,13 +2650,13 @@ fn balance_wheel_steps_a_tenth_and_clamps_at_the_limits(cx: &mut TestAppContext)
             "a vertical wheel notch (y={y}) must not move a horizontal balance strip"
         );
     }
-    // Horizontal scroll right moves the balance right by one tenth.
+    // Horizontal scroll right moves the balance right by one shared notch.
     right(&view, cx);
-    assert!((balance(&view, cx) - 0.1).abs() < 1e-9);
+    assert!((balance(&view, cx) - PAN_STEP).abs() < PAN_STEP * 0.001);
     // Scrolling left moves it back left, past center, by the same step.
     left(&view, cx);
     left(&view, cx);
-    assert!((balance(&view, cx) + 0.1).abs() < 1e-9);
+    assert!((balance(&view, cx) + PAN_STEP).abs() < PAN_STEP * 0.001);
     // Shift+wheel is the system's horizontal-scroll gesture, never a value
     // change — on either axis, whichever component carries the travel.
     for delta in [
@@ -2665,20 +2666,39 @@ fn balance_wheel_steps_a_tenth_and_clamps_at_the_limits(cx: &mut TestAppContext)
     ] {
         notch(&view, cx, delta, Modifiers::shift());
         assert!(
-            (balance(&view, cx) + 0.1).abs() < 1e-9,
+            (balance(&view, cx) + PAN_STEP).abs() < PAN_STEP * 0.001,
             "{delta:?} under Shift must not move the balance"
         );
     }
 
-    // Stepping clamps at the right limit instead of overshooting it.
+    // Stepping clamps at the right limit instead of overshooting it: 0.95 is
+    // two notches short of the rail at the shared step, so the second one
+    // lands the rail and the third stays there.
     set_balance(&view, cx, 0.95);
+    right(&view, cx);
+    assert!((balance(&view, cx) - 0.975).abs() < PAN_STEP * 0.001);
     right(&view, cx);
     assert_eq!(balance(&view, cx), 1.);
     right(&view, cx);
     assert_eq!(balance(&view, cx), 1.);
     set_balance(&view, cx, -0.95);
     left(&view, cx);
+    assert!((balance(&view, cx) + 0.975).abs() < PAN_STEP * 0.001);
+    left(&view, cx);
     assert_eq!(balance(&view, cx), -1.);
+    // The shared step makes the full span a whole number of notches:
+    // 40 notches from the left rail land at center (the rail is -1, so the
+    // sum is a 1e-16 f64 tail away from exact zero) and 40 more at the right
+    // rail, so stepping never stalls short of a limit.
+    set_balance(&view, cx, -1.);
+    for _ in 0..40 {
+        right(&view, cx);
+    }
+    assert!(balance(&view, cx).abs() < PAN_STEP * 0.001);
+    for _ in 0..40 {
+        right(&view, cx);
+    }
+    assert_eq!(balance(&view, cx), 1.);
     finish_service(runtime);
 }
 

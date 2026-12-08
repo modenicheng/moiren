@@ -1,7 +1,9 @@
 //! Compact channel actions and the strip-specific balance control.
 
 use super::*;
-use crate::ui::editors::{EditableValueFamily, balance_text, mixer_edit, start_value_edit};
+use crate::ui::editors::{
+    EditableValueFamily, balance_text, mixer_edit, pan_step, start_value_edit,
+};
 use crate::ui::widgets::scroll_step::{ScrollGesture, scroll_gesture};
 
 fn control(button: impl IntoElement) -> Div {
@@ -278,16 +280,20 @@ pub(crate) fn balance(
                         // gesture, so adjusting the balance never scrolls the
                         // strip page or the inspector panel underneath.
                         cx.stop_propagation();
-                        // A notch is 0.1 in the Left/Right buttons' sign
-                        // convention: left is negative and wheel-right moves
-                        // right. A pan follows the fingers across the full
-                        // Left..Right span. The drag path has no center snap,
-                        // so stepping keeps the value it lands on.
-                        let step = match gesture {
-                            ScrollGesture::Notch(notches) => f64::from(notches) * 0.1,
-                            ScrollGesture::Pan(travel) => f64::from(travel) * 2.,
+                        // A notch is one shared stereo step
+                        // ([`crate::ui::editors::PAN_STEP`], 1/40 of the
+                        // span) in the Left/Right buttons' sign convention:
+                        // left is negative and wheel-right moves right. A pan
+                        // follows the fingers across the full Left..Right
+                        // span. The drag path has no center snap, so stepping
+                        // keeps the value it lands on.
+                        let stepped = match gesture {
+                            ScrollGesture::Notch(notches) => pan_step(value, f64::from(notches)),
+                            ScrollGesture::Pan(travel) => {
+                                (value + f64::from(travel) * 2.).clamp(-1., 1.)
+                            }
                         };
-                        set_balance(&this, id, (value + step).clamp(-1., 1.), cx);
+                        set_balance(&this, id, stepped, cx);
                     }
                 })
                 .child(

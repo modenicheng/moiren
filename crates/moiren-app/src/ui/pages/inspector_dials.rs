@@ -5,8 +5,8 @@ use crate::service::{
     InputSelection,
 };
 use crate::ui::editors::{
-    EditableValueFamily, SliderEdit, SliderSlot, balance_text, commit_closure, fold_minus,
-    gain_db_text, parse_pan, start_value_edit, sync_slider_range,
+    EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text, commit_closure,
+    fold_minus, gain_db_text, parse_pan, start_value_edit, sync_slider_range,
 };
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::{fader::SliderBehavior, rotary::rotary};
@@ -53,17 +53,32 @@ struct Domain {
     default: f64,
     curved: bool,
     units: Units,
+    /// One wheel notch as a fraction of the dial's own 0..1 sweep. Every
+    /// dial declares it; a stereo position declares the shared
+    /// [`PAN_STEP`] mapped onto its sweep, and nothing derives it from
+    /// `units`.
+    step: f64,
 }
 
 impl Domain {
-    fn new(min: f64, max: f64, default: f64, curved: bool, units: Units) -> Self {
+    fn new(min: f64, max: f64, default: f64, curved: bool, units: Units, step: f64) -> Self {
         Self {
             min,
             max,
             default: default.clamp(min, max),
             curved,
             units,
+            step,
         }
+    }
+
+    /// The −1..=1 stereo-position domain (node balance and pan, send pan).
+    /// One notch is [`PAN_STEP`] of the position, which is half that as a
+    /// share of the −1..=1 → 0..1 sweep; the halving is exact, so eighty
+    /// notches add up to the full span without residual.
+    fn stereo() -> Self {
+        let (min, max) = (-1., 1.);
+        Self::new(min, max, 0., false, Units::Pan, PAN_STEP / (max - min))
     }
 
     fn position(self, value: f64) -> f32 {
@@ -215,8 +230,12 @@ impl Dial {
     fn read(self, graph: &GraphSnapshot) -> Option<(Domain, f64)> {
         use BuiltinParameter::*;
         use Units::*;
-        let pan = Domain::new(-1., 1., 0., false, Pan);
-        let gain = Domain::new(-72., 24., 0., false, Gain);
+        // One wheel notch as a share of each dial's own sweep: a stereo
+        // position declares its shared [`PAN_STEP`], every other dial the
+        // generic hundredth of its range.
+        let step = 0.01;
+        let pan = Domain::stereo();
+        let gain = Domain::new(-72., 24., 0., false, Gain, step);
         let (domain, value) = match self {
             Self::Balance(id) => (pan, graph.node(id)?.mixer.balance),
             Self::Gain(id) => (gain, gain_to_db(graph.node(id)?.gain)),
@@ -225,7 +244,7 @@ impl Dial {
                 let Some(InputSelection::Tone { frequency_hz }) = graph.node(id)?.source else {
                     return None;
                 };
-                (Domain::new(1., 23_999., 440., true, Hz), frequency_hz)
+                (Domain::new(1., 23_999., 440., true, Hz, step), frequency_hz)
             }
             Self::Compressor(id, parameter) => {
                 use CompressorParameter::*;
@@ -243,6 +262,7 @@ impl Dial {
                         CompressorState::default().value(parameter),
                         curved,
                         units,
+                        step,
                     ),
                     graph.node(id)?.compressor.value(parameter),
                 )
@@ -304,7 +324,7 @@ impl Dial {
                 let ParamDomain::Float { min, max } = spec.domain else {
                     return None;
                 };
-                (Domain::new(min, max, default, curved, units), value)
+                (Domain::new(min, max, default, curved, units, step), value)
             }
             Self::SendGain(id) => (
                 gain,
@@ -521,14 +541,13 @@ impl StudioShell {
             [0., 1., 0.001],
             |dial, dispatch, slider| {
                 let (domain, _) = dial.read(graph).expect("visible dial domain");
-                let step = if matches!(domain.units, Units::Pan) {
-                    0.025
-                } else {
-                    0.01
-                };
+                // The step is the domain's own declaration: a stereo
+                // position carries its shared [`PAN_STEP`], every other dial
+                // the generic step. Nothing here looks at the units.
+                let step = domain.step;
                 SliderBehavior {
                     step: std::rc::Rc::new(move |current, notches| {
-                        (current + notches * step).clamp(0., 1.)
+                        (current + notches * step as f32).clamp(0., 1.)
                     }),
                     reset: domain.position(domain.default),
                     commit: commit_closure(dispatch, &slider),
@@ -675,11 +694,14 @@ pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioS
 
 #[cfg(test)]
 mod tests {
-    use super::{Domain, Units};
+    use super::{Dial, Domain, Units};
+    use crate::service::GraphSnapshot;
+    use crate::ui::editors::PAN_STEP;
+    use crate::ui::widgets::fader::SliderBehavior;
 
     #[test]
     fn rotary_mapping_preserves_zero_and_resolves_short_times() {
-        let domain = Domain::new(0., 5000., 30., true, Units::Ms);
+        let domain = Domain::new(0., 5000., 30., true, Units::Ms, 0.01);
         assert_eq!(domain.value(0.), 0.);
         assert_eq!(domain.value(1.), 5000.);
         assert!((domain.value(domain.position(2.)) - 2.).abs() < 0.0001);
@@ -688,16 +710,104 @@ mod tests {
 
     #[test]
     fn dial_parser_accepts_units_but_rejects_invalid_values() {
-        let time = Domain::new(0., 5000., 30., true, Units::Ms);
+        let time = Domain::new(0., 5000., 30., true, Units::Ms, 0.01);
         assert_eq!(time.parse("1.25 ms", false), Some(1.25));
         assert_eq!(time.parse("－2 ms", false), None);
         assert_eq!(time.parse("NaN", false), None);
-        let pan = Domain::new(-1., 1., 0., false, Units::Pan);
+        let pan = Domain::stereo();
         assert_eq!(pan.parse("R 25", false), Some(0.25));
         assert_eq!(pan.parse("101", false), None);
-        let gain = Domain::new(-72., 24., 0., false, Units::Gain);
+        let gain = Domain::new(-72., 24., 0., false, Units::Gain, 0.01);
         assert_eq!(gain.parse("-∞ dB", true), Some(f64::NEG_INFINITY));
         assert_eq!(gain.parse("30 dB", true), Some(30.));
         assert_eq!(gain.parse("1e20", true), None);
+    }
+
+    /// The one stereo step every dial's wheel applies, built exactly the way
+    /// `sync_inspector_dials` builds it: the domain's own declared step over
+    /// the 0..1 sweep, committed as a new sweep position.
+    fn wheel(domain: Domain, current: f64, notches: f32) -> f64 {
+        let step = domain.step;
+        let behavior = SliderBehavior {
+            step: std::rc::Rc::new(move |current: f32, notches: f32| {
+                (current + notches * step as f32).clamp(0., 1.)
+            }),
+            reset: domain.position(domain.default),
+            commit: std::rc::Rc::new(|_, _, _| {}),
+        };
+        let position = (behavior.step)(domain.position(current), notches);
+        domain.value(position)
+    }
+
+    #[test]
+    fn a_pan_dial_steps_by_the_shared_stereo_step_and_a_gain_dial_by_its_own() {
+        // Exactly the shared step: one notch off centre is R 2.5 (0.025), and
+        // a notch back is C again — the stereo position dials (node balance,
+        // node pan, send pan) all declare this one domain. The dial's domain
+        // step is PAN_STEP as a share of the −1..=1 → 0..1 sweep.
+        let pan = Domain::stereo();
+        assert_eq!(pan.step, PAN_STEP / 2.);
+        assert!((wheel(pan, 0., 1.) - PAN_STEP).abs() < 1e-6);
+        assert!((wheel(pan, 0., -1.) + PAN_STEP).abs() < 1e-6);
+        assert!((wheel(pan, 0.5, 1.) - 0.525).abs() < 1e-6);
+        assert!(wheel(pan, wheel(pan, 0., 1.), -1.).abs() < 1e-6);
+        // Eighty notches cross the span and clamp at the rail (the dial's own
+        // sweep is f32, so the rail is reached to f32 precision).
+        let mut value = -1.;
+        for _ in 0..80 {
+            value = wheel(pan, value, 1.);
+        }
+        assert!((value - 1.).abs() < 1e-5, "80 notches ended at {value}");
+        assert_eq!(wheel(pan, 1., 1.), 1.);
+        assert_eq!(wheel(pan, -1., -1.), -1.);
+        // A non-stereo dial keeps its plain hundredth-of-the-sweep step: on
+        // the linear −72..24 dB gain domain that is 0.96 dB a notch, and it
+        // never picks up the stereo step.
+        let gain = Domain::new(-72., 24., 0., false, Units::Gain, 0.01);
+        assert_eq!(gain.step, 0.01);
+        assert!((wheel(gain, 0., 1.) - 0.96).abs() < 1e-6);
+    }
+
+    /// The steps the dial rows actually declare, read through the real
+    /// `read()` row builder against the service's snapshot: a node's balance
+    /// and pan dials carry the shared stereo step, a Gain node's gain dial the
+    /// generic hundredth, and no declaration is derived from the units.
+    #[gpui_kit::test]
+    fn inspector_rows_declare_the_shared_step_for_stereo_positions_only(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let runtime = crate::ui::shell::test_harness::test_shell(cx).2;
+        let handle = runtime.handle();
+        let snapshot = crate::ui::shell::test_harness::initial_projection(&handle);
+        let graph: &GraphSnapshot = &snapshot.graph;
+        let node = |kind| {
+            graph
+                .graph
+                .nodes()
+                .iter()
+                .find(|node| node.kind() == kind)
+                .expect("default rig node")
+                .id()
+        };
+        let (fold, pan, gain) = (
+            graph.nodes[1].id,
+            node(moiren_core::graph::NodeKind::Pan),
+            node(moiren_core::graph::NodeKind::Gain),
+        );
+        let step_of = |dial: Dial| dial.read(graph).expect("dial row").0.step;
+        // A stereo position: 1/40 of the −1..=1 range is 1/80 of the sweep.
+        for stereo in [Dial::Balance(fold), Dial::Pan(pan)] {
+            assert!(
+                (step_of(stereo) - PAN_STEP / 2.).abs() < 1e-12,
+                "{} carries the stereo step",
+                match stereo {
+                    Dial::Balance(_) => "the balance dial",
+                    _ => "the pan dial",
+                }
+            );
+        }
+        // Everything else keeps the generic step.
+        assert_eq!(step_of(Dial::Gain(gain)), 0.01);
+        crate::ui::shell::test_harness::finish_service(runtime);
     }
 }

@@ -7,6 +7,11 @@
 //! re-exports; mixer, graph and tray now import this module directly as
 //! equal consumers.
 //!
+//! It also owns the one step every stereo-position control shares: the mixer
+//! strip's balance track, the inspector dials (node balance, pan, send pan)
+//! and the graph card's pan knob all move by [`PAN_STEP`], so one physical
+//! quantity never steps by a different amount on a different surface.
+//!
 //! Two standing rules the kernel encodes (kept untouched by the move):
 //! - A gpui `SliderState` serves exactly one view: the kit stores the
 //!   pointer-mapping bounds of whichever view registered last, so every
@@ -200,6 +205,22 @@ fn flush_at_next_frame(
             flush_at_next_frame(window, &gate, &dispatch);
         }
     });
+}
+
+/// One wheel notch of every stereo-position control: 1/40 of the −1..=1
+/// range, so the full Left..Right span is exactly 80 notches. Balance, pan
+/// and send pan share this one value — the strip's balance track, the
+/// inspector's rotaries and the graph card's pan knob all step by it — which
+/// is why it lives next to the slider kernel rather than in any one surface.
+pub(crate) const PAN_STEP: f64 = 1. / 40.;
+
+/// Applies `notches` wheel notches to a stereo position (balance, pan, send
+/// pan) and clamps it to the −1..=1 range; +1 is one notch toward right, and
+/// a fractional notch is a fine-grained wheel's share of one. Every
+/// stereo-position control routes its wheel travel through this, so the step
+/// and the range cannot drift between surfaces.
+pub(crate) fn pan_step(position: f64, notches: f64) -> f64 {
+    notches.mul_add(PAN_STEP, position).clamp(-1., 1.)
 }
 
 /// Loudness domain of the click-to-type dB entries. +24 dB keeps the parsed
@@ -866,8 +887,76 @@ pub(crate) fn sync_slider_range<K: Ord + Clone, T: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{DispatchGate, fader_step, fold_minus, parse_balance, parse_gain_db, parse_pan};
+    use super::{
+        DispatchGate, PAN_STEP, fader_step, fold_minus, pan_step, parse_balance, parse_gain_db,
+        parse_pan,
+    };
     use crate::ui::widgets::fader::FaderScale;
+
+    #[test]
+    fn one_pan_notch_is_a_fortieth_of_the_stereo_span() {
+        // 80 notches across −1..=1 is the whole point of the step: a notch
+        // moves exactly 1/40, from any position, in either direction.
+        assert_eq!(PAN_STEP, 0.025);
+        for start in [-0.5, 0., 0.25, 0.5] {
+            assert!((pan_step(start, 1.) - (start + PAN_STEP)).abs() < 1e-12);
+            assert!((pan_step(start, -1.) - (start - PAN_STEP)).abs() < 1e-12);
+        }
+        // Leaving a rail is a whole step; only the last notch into a rail
+        // clamps (see `pan_steps_stop_at_the_rails_instead_of_overshooting`).
+        assert!((pan_step(-1., 1.) - (-1. + PAN_STEP)).abs() < 1e-12);
+        assert!((pan_step(1., -1.) - (1. - PAN_STEP)).abs() < 1e-12);
+        // A fine-grained wheel's share of a notch is a share of the step.
+        assert!((pan_step(0., 0.5) - 0.0125).abs() < 1e-12);
+    }
+
+    #[test]
+    fn eighty_pan_notches_cross_the_span_and_the_round_trip_does_not_drift() {
+        // From the left rail, exactly 80 notches reach the right rail ...
+        let mut position = -1.;
+        for notch in 1..=80 {
+            position = pan_step(position, 1.);
+            if notch < 80 {
+                assert!(position < 1., "notch {notch} must not reach the rail");
+            }
+        }
+        assert!(
+            (position - 1.).abs() < 1e-12,
+            "80 notches end at {position}"
+        );
+        // ... and 80 back from it return to the left rail, bit for bit: the
+        // step never accumulates a residual offset.
+        for _ in 0..80 {
+            position = pan_step(position, -1.);
+        }
+        assert_eq!(position, -1.);
+        // The other direction is the same round trip.
+        let mut position = 1.;
+        for _ in 0..80 {
+            position = pan_step(position, -1.);
+        }
+        assert!((position - -1.).abs() < 1e-12);
+        for _ in 0..80 {
+            position = pan_step(position, 1.);
+        }
+        assert_eq!(position, 1.);
+        // A short round trip anywhere in the middle lands where it started:
+        // one notch each way is the same arithmetic, so no drift builds up.
+        let start = 0.3;
+        assert_eq!(pan_step(pan_step(start, 1.), -1.), start);
+        assert_eq!(pan_step(pan_step(start, -1.), 1.), start);
+    }
+
+    #[test]
+    fn pan_steps_stop_at_the_rails_instead_of_overshooting() {
+        assert_eq!(pan_step(1., 1.), 1.);
+        assert_eq!(pan_step(1., 100.), 1.);
+        assert_eq!(pan_step(-1., -1.), -1.);
+        assert_eq!(pan_step(-1., -100.), -1.);
+        // A near-rail position still takes its whole final notch.
+        assert_eq!(pan_step(0.99, 1.), 1.);
+        assert_eq!(pan_step(-0.99, -1.), -1.);
+    }
 
     #[test]
     fn first_change_dispatches_immediately_and_arms_the_frame_boundary() {
