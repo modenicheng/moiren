@@ -6,6 +6,7 @@ use super::{
     Camera, CanvasWorld, ConnectionCandidate, ConnectionTarget, NodeLayout, RecordAction,
     WireCurve, WireGeometry,
 };
+use crate::ui::theme;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HitTarget<'a> {
@@ -38,6 +39,12 @@ pub enum HitTarget<'a> {
     CardAction {
         node: &'a str,
         action: RecordAction,
+    },
+    /// A card's meter column, lamp included: a press here resets the node's
+    /// clip latch, exactly as a press on a mixer strip's meter track does.
+    /// Meters win over the card so that press never starts a card drag.
+    Meter {
+        node: &'a str,
     },
     /// A faulted card's "!" badge; opens the fault detail popover.
     Badge {
@@ -218,6 +225,20 @@ impl CanvasFrame {
                 if let Some(hit) = slot(&strip.stop, RecordAction::Stop) {
                     return Some(hit);
                 }
+            }
+            // The card's meter column, clip lamp included, answers its own
+            // presses before the card does: the reset must not also start a
+            // card drag or a selection. The painted lamp sits a few pixels
+            // above the column, so the hit rect reaches up to it.
+            let meter_hit = Bounds {
+                origin: layout.meter.origin - point(0., theme::card::METER_LAMP_REACH),
+                size: size(
+                    layout.meter.size.width,
+                    layout.meter.size.height + theme::card::METER_LAMP_REACH,
+                ),
+            };
+            if meter_hit.contains(&point(local.0, local.1)) {
+                return Some(HitTarget::Meter { node: &node.id });
             }
             // The "!" badge only exists on a faulted card, so the gate and
             // the paint agree; it wins over the card beneath it.

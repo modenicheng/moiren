@@ -5,12 +5,13 @@
 //! gesture resolves canvas ids back to `NodeId`s) the projected world.
 
 use super::*;
-use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasWorld, RecordAction};
+use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasWorld, HitTarget, RecordAction};
 use crate::ui::pages::graph::graph_canvas_view::{
     CameraFitFn, SelectFn, WindowAppCallback, WindowAppFn, ZoomFn, ZoomInput,
 };
 use crate::ui::pages::graph::node_catalog::NodeTemplate;
 use std::rc::Rc;
+use std::time::Instant;
 
 pub(super) fn zoom(this: &Entity<StudioShell>) -> Rc<ZoomFn> {
     let this = this.clone();
@@ -174,6 +175,7 @@ pub(super) fn background_move(
                             | HitTarget::AppVolume { node: id }
                             | HitTarget::MatrixCell { node: id, .. }
                             | HitTarget::CardAction { node: id, .. }
+                            | HitTarget::Meter { node: id }
                             | HitTarget::Badge { node: id } => id.to_owned(),
                             HitTarget::Port(port) => return frame.world.node_of_port(port),
                             HitTarget::Wire(_) => return None,
@@ -352,6 +354,23 @@ pub(super) fn background_down(
                     f32::from(window.mouse_position().x),
                     f32::from(window.mouse_position().y),
                 );
+                // A press on a card's meter column — its clip lamp included —
+                // resets that node's clip latch and nothing else: no card
+                // drag, no selection change. The canvas owns this gesture
+                // because the meters are painted, not built as elements,
+                // so there is no element handler to ride.
+                if event.button == MouseButton::Left
+                    && let Some(frame) = shell.graph_view.canvas_frame.read()
+                    && let Some(HitTarget::Meter { node }) = frame.hit_test(anchor)
+                    && let Some(node_id) = resolve_node(&frame.world, node)
+                {
+                    shell.state.update(cx, |state, _| {
+                        state.node_meters.reset_clip_at(node_id, Instant::now())
+                    });
+                    shell.pump_meters(cx);
+                    cx.notify();
+                    return;
+                }
                 match event.button {
                     // Left on the background: plain click clears the selection
                     // on release; dragging past the threshold rubber-bands.

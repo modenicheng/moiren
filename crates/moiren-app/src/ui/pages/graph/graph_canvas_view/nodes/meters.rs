@@ -27,7 +27,7 @@ pub(in crate::ui) fn paint_meter_bars(
             origin: layout.meter.origin
                 + point(
                     channel as f32 * theme::card::METER_STRIDE * scale,
-                    -5. * scale,
+                    -theme::card::METER_LAMP_REACH * scale,
                 ),
             size: size(theme::card::METER_W * scale, 3. * scale),
         });

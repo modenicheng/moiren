@@ -372,7 +372,7 @@ struct MeterSubscription {
 /// go out. The hold covers the click's visual acknowledgement; after it a
 /// genuinely continuing overload latches again, so the lamp still warns
 /// about a signal that keeps clipping instead of hiding it.
-pub const CLIP_RESET_HOLD: Duration = Duration::from_millis(500);
+pub const CLIP_RESET_HOLD: Duration = Duration::from_millis(300);
 
 /// The per-node level table: one [`MeterSubscription`] per visible node
 /// (outliving visibility by the shared grace window), plus the payload
@@ -704,16 +704,33 @@ impl MeterSubscription {
                 ) {
                     return None;
                 }
+                let window_id = (header.timeline_epoch, header.frame_end);
+                let fresh = *last_window != Some(window_id);
                 *sequence_fence = meta.sequence;
-                *last_window = Some((header.timeline_epoch, header.frame_end));
+                *last_window = Some(window_id);
                 *last_delivery = Some(now);
                 *status = MeterStatus::Live;
                 match levels.as_deref_mut() {
                     Some(levels) => {
-                        for (level, element) in levels.iter_mut().zip(elements) {
-                            raw_changed |= element.peak > level.peak || element.rms != level.rms;
-                            level.peak = level.peak.max(element.peak);
-                            level.rms = element.rms;
+                        // `levels` carries one published window's readings.
+                        // The max fold below only re-reads the *same* window
+                        // between polls, so a peak may hold what that window
+                        // reported — never a peak from an earlier window: a
+                        // carried-over full-scale peak latched the clip lamp
+                        // long after the signal had settled below 0 dBFS.
+                        // A new window replaces the readings instead.
+                        if fresh {
+                            for (level, element) in levels.iter_mut().zip(elements) {
+                                *level = *element;
+                            }
+                            raw_changed = true;
+                        } else {
+                            for (level, element) in levels.iter_mut().zip(elements) {
+                                raw_changed |=
+                                    element.peak > level.peak || element.rms != level.rms;
+                                level.peak = level.peak.max(element.peak);
+                                level.rms = element.rms;
+                            }
                         }
                     }
                     None => {
@@ -1033,12 +1050,12 @@ mod tests {
             );
         }
         assert!(
-            meters.clip_reset_held(node, reset + Duration::from_millis(499)),
-            "the hold covers the whole half second"
+            meters.clip_reset_held(node, reset + Duration::from_millis(299)),
+            "the hold covers the whole three tenths"
         );
         assert!(
             !meters.clip_reset_held(node, reset + CLIP_RESET_HOLD),
-            "the hold ends after half a second"
+            "the hold ends after three tenths of a second"
         );
 
         // Past the hold, a new overloading window latches again.
@@ -1055,6 +1072,61 @@ mod tests {
             "a continuing overload latches again once the hold expires"
         );
         crate::ui::shell::test_harness::finish_service(runtime);
+    }
+
+    /// The clip judges one window's own peak, and a re-read of that same
+    /// window keeps what it reported. A peak from an earlier window must
+    /// never linger: carried over, it latched the lamp again long after the
+    /// signal had settled below 0 dBFS.
+    #[test]
+    fn the_clip_judges_the_rereread_window_and_keeps_its_latch() {
+        let mut hold = ClipHold::default();
+        let hot = [ChannelLevel {
+            peak: 1.4,
+            rms: 0.9,
+        }];
+        // A full-scale window latches.
+        assert!(hold.observe(&hot, false));
+        assert_eq!(hold.0, [true]);
+        // Re-reading that same window again keeps the latch (nothing to do).
+        assert!(!hold.observe(&hot, false));
+        assert_eq!(hold.0, [true]);
+    }
+
+    /// After a manual reset, a settled window must leave the lamp out at any
+    /// point past the hold: what latches afterwards is the current reading,
+    /// which for a settled signal is below full scale. A carried-over peak
+    /// from before the reset is exactly what used to relight it.
+    #[test]
+    fn a_settled_window_after_a_reset_keeps_the_lamp_out() {
+        let mut hold = ClipHold::default();
+        hold.observe(
+            &[ChannelLevel {
+                peak: 1.4,
+                rms: 0.9,
+            }],
+            false,
+        );
+        assert_eq!(hold.0, [true]);
+        // The press clears the latch; the hold keeps it clear.
+        hold.0.clear();
+        let settled = [ChannelLevel {
+            peak: 0.25,
+            rms: 0.2,
+        }];
+        for _ in 0..100 {
+            hold.observe(&settled, false);
+        }
+        assert_eq!(hold.0, [false]);
+        // A genuine overload latches again.
+        assert!(hold.observe(
+            &[ChannelLevel {
+                peak: 1.01,
+                rms: 1.0,
+            }],
+            false
+        ));
+        assert_eq!(hold.0, [true]);
     }
 
     #[test]
