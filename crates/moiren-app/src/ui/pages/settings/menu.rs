@@ -13,7 +13,6 @@ pub(crate) enum ValueField {
     ProcessingBlock,
     StreamRate,
     StreamFormat,
-    StreamBuffer,
 }
 
 /// An open dropdown: anchored where the trigger was clicked (clamped into
@@ -84,28 +83,6 @@ fn menu_items(shell: &StudioShell, menu: &ValueMenu) -> Vec<MenuItem> {
                     title: t!(format.title()).into_owned(),
                     selected: stream.format == format,
                     apply: std::rc::Rc::new(move |draft| target.stream_mut(draft).format = format),
-                });
-            }
-        }
-        ValueField::StreamBuffer => {
-            let stream = menu.target.stream(&draft.audio);
-            let effective = stream
-                .sample_rate
-                .unwrap_or(draft.audio.processing.sample_rate);
-            let target = menu.target.clone();
-            items.push(MenuItem {
-                title: t!("Driver default").into_owned(),
-                selected: stream.buffer_frames.is_none(),
-                apply: std::rc::Rc::new(move |draft| target.stream_mut(draft).buffer_frames = None),
-            });
-            for frames in BUFFER_SIZES {
-                let target = menu.target.clone();
-                items.push(MenuItem {
-                    title: fields::buffer_title(frames, effective),
-                    selected: stream.buffer_frames == Some(frames),
-                    apply: std::rc::Rc::new(move |draft| {
-                        target.stream_mut(draft).buffer_frames = Some(frames)
-                    }),
                 });
             }
         }

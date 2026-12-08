@@ -12,6 +12,7 @@ use moiren_engine::audio_config::{
 };
 use moiren_engine::node::DeviceMode;
 
+mod buffer;
 mod fields;
 mod menu;
 mod model;
@@ -86,6 +87,18 @@ impl CachedPanel for SettingsPanel {
         cx: &mut Context<Self::Owner>,
     ) -> AnyElement {
         page(shell, window, cx)
+    }
+
+    fn observe_nested(
+        &self,
+        owner: &Entity<Self::Owner>,
+        cx: &mut Context<PanelHost<Self>>,
+    ) -> Vec<Subscription> {
+        let inputs = owner.read_with(cx, |shell, _| shell.settings.editor.buffer_inputs.globals());
+        inputs
+            .iter()
+            .map(|input| cx.observe(input, |host, _, cx| host.notify_nested(cx)))
+            .collect()
     }
 }
 
@@ -214,8 +227,9 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                                 cx.notify();
                             }
                         });
+                        cx.stop_propagation();
                     }
-                    cx.stop_propagation();
+                    // Focused inputs still need GPUI's text/IME fallback.
                 })
                 .focus_trap("settings-focus-trap", &shell.settings.editor.focus)
                 .child(

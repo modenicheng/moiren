@@ -236,7 +236,6 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "An audio device is absent or was removed",
     "The audio backend does not support this configuration",
     "The audio backend failed",
-    "One or more audio streams could not be opened",
     "Audio preparation was cancelled",
     "The audio backend worker crashed",
     "The audio engine rejected the routing plan",
@@ -246,6 +245,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     // renders the `AudioConfigError` Display string in src/ui/presentation.rs.
     "sample rate must be 44.1, 48, 88.2 or 96 kHz",
     "buffer must be 64, 128, 256, 512, 1024, 2048 or 4096 frames",
+    "stream buffer must be a multiple of 4 in 4..=4096 frames",
     "device identity must contain 1 to 32768 bytes without NUL",
     "at most 256 device overrides can be saved per direction",
 ];

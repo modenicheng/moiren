@@ -1441,9 +1441,33 @@ _version: 2
 "Processing block":
   en: Processing block
   zh-CN: 处理块
-"Requested device buffer":
-  en: Requested device buffer
-  zh-CN: 请求的设备缓冲
+"Requested device buffer (frames)":
+  en: "Requested device buffer (frames)"
+  zh-CN: "请求的设备缓冲（帧）"
+"Auto":
+  en: Auto
+  zh-CN: 自动
+"Enter a whole number of frames, or clear the field for Auto.":
+  en: "Enter a whole number of frames, or clear the field for Auto."
+  zh-CN: "请输入整数帧数，或留空以使用自动设置。"
+"Checking device buffer support…":
+  en: "Checking device buffer support…"
+  zh-CN: "正在查询设备支持的缓冲…"
+"Wait for the device buffer check, then try again or use Auto.":
+  en: "Wait for the device buffer check, then try again or use Auto."
+  zh-CN: "请等待设备缓冲查询完成后重试，或留空使用自动设置。"
+"Device buffer support is unknown. The device checks the request when audio opens.":
+  en: "Device buffer support is unknown. The device checks the request when audio opens."
+  zh-CN: "设备支持的缓冲大小未知。打开音频流时设备会检查请求。"
+"This buffer is not supported with the selected mode, format and sample rate.":
+  en: "This buffer is not supported with the selected mode, format and sample rate."
+  zh-CN: "当前模式、格式和采样率不支持此缓冲大小。"
+"Device buffer bounds: %{min}–%{max} frames. Not every size in this range is supported.":
+  en: "Device buffer bounds: %{min}–%{max} frames. Not every size in this range is supported."
+  zh-CN: "设备缓冲上下限：%{min}–%{max} 帧。并非区间内的每个大小都受支持。"
+"Device minimum: %{min} frames. The device checks the other limits when audio opens.":
+  en: "Device minimum: %{min} frames. The device checks the other limits when audio opens."
+  zh-CN: "设备最小缓冲：%{min} 帧。其余限制由设备在打开音频流时检查。"
 "Buffers are requests; the active session reports the actual periods in Diagnostics.":
   en: Buffers are requests; the active session reports the actual periods in Diagnostics.
   zh-CN: 缓冲大小为请求值；活动会话会在诊断页中报告实际周期。
@@ -1505,6 +1529,9 @@ _version: 2
 "buffer must be 64, 128, 256, 512, 1024, 2048 or 4096 frames":
   en: buffer must be 64, 128, 256, 512, 1024, 2048 or 4096 frames
   zh-CN: 缓冲区必须为 64、128、256、512、1024、2048 或 4096 帧
+"stream buffer must be a multiple of 4 in 4..=4096 frames":
+  en: stream buffer must be a multiple of 4 in 4..=4096 frames
+  zh-CN: 设备缓冲必须为 4 至 4096 帧，且为 4 的倍数
 "device identity must contain 1 to 32768 bytes without NUL":
   en: device identity must contain 1 to 32768 bytes without NUL
   zh-CN: 设备标识长度必须为 1 到 32768 字节且不含 NUL
@@ -1806,12 +1833,12 @@ _version: 2
 "Requested settings and active audio are shown separately in Diagnostics.":
   en: "Requested settings and active audio are shown separately in Diagnostics."
   zh-CN: "诊断页分别显示请求的设置和当前运行的音频。"
-"One or more audio streams could not be opened":
-  en: "One or more audio streams could not be opened"
-  zh-CN: "一个或多个音频流无法打开"
 "Device configuration failed":
   en: "Device configuration failed"
   zh-CN: "设备配置失败"
+"Audio continues without these streams.":
+  en: "Audio continues without these streams."
+  zh-CN: "这些流已停用，其余音频继续运行。"
 "Edit the settings, save, then apply audio again.":
   en: "Edit the settings, save, then apply audio again."
   zh-CN: "修改设置并保存，然后重新应用音频。"

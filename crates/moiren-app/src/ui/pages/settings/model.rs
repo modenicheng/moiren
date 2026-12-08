@@ -1,5 +1,7 @@
 use rust_i18n::t;
 
+use super::buffer::{BufferEdits, BufferInputs, BufferProbe};
+
 use super::*;
 use crate::service::{AudioLatencyProfile, RequestId};
 
@@ -9,7 +11,7 @@ pub(crate) enum Editor {
     Device,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Direction {
     Input,
     Output,
@@ -18,7 +20,7 @@ pub(crate) enum Direction {
 /// Which stream a set of controls edits: the global defaults, or one
 /// device's override. Carried by `stream_editor`, the dropdown triggers and
 /// the open value menu so a menu keeps editing the stream it was opened for.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct StreamTarget {
     pub direction: Direction,
     pub device: Option<String>,
@@ -58,6 +60,7 @@ pub(crate) enum Section {
 #[derive(Clone)]
 pub(crate) struct Draft {
     pub audio: AudioSettings,
+    pub(super) buffers: BufferEdits,
     pub profile: AudioLatencyProfile,
     original: (AudioSettings, AudioLatencyProfile),
     /// The draft's status line payload (design 21 §4): stored typed and
@@ -85,6 +88,7 @@ pub(crate) struct Draft {
 impl PartialEq for Draft {
     fn eq(&self, other: &Self) -> bool {
         self.audio == other.audio
+            && self.buffers == other.buffers
             && self.profile == other.profile
             && self.original == other.original
             && self.feedback == other.feedback
@@ -97,6 +101,7 @@ pub(crate) enum Pending {
     Acceptance {
         request: RequestId,
         submitted: Submission,
+        buffer_targets: Vec<StreamTarget>,
     },
     Write {
         revision: u64,
@@ -245,6 +250,7 @@ impl Draft {
         Self {
             original: (audio.clone(), profile),
             audio,
+            buffers: BufferEdits::default(),
             profile,
             feedback: None,
             pending: None,
@@ -379,17 +385,25 @@ fn rebase_audio(
 pub(crate) struct SettingsEditor {
     pub global: Draft,
     pub device: Draft,
+    pub(crate) buffer_inputs: BufferInputs,
+    pub(crate) buffer_probe: BufferProbe,
     pub focus: FocusHandle,
     pub previous_focus: Option<FocusHandle>,
     pub section: Section,
 }
 
 impl SettingsEditor {
-    pub fn new(preferences: &crate::project::AppPreferences, cx: &mut App) -> Self {
+    pub fn new(
+        preferences: &crate::project::AppPreferences,
+        window: &mut Window,
+        cx: &mut Context<StudioShell>,
+    ) -> Self {
         let draft = Draft::new(preferences.audio.clone(), preferences.latency_profile);
         Self {
             global: draft.clone(),
             device: draft,
+            buffer_inputs: BufferInputs::new(window, cx),
+            buffer_probe: BufferProbe::default(),
             focus: cx.focus_handle(),
             previous_focus: None,
             section: Section::Audio,
@@ -456,6 +470,7 @@ impl StudioShell {
         self.graph_view.node_search.update(cx, |search, cx| {
             search.set_placeholder(t!("Search nodes"), window, cx);
         });
+        self.settings.editor.buffer_inputs.relabel(window, cx);
         // The untitled name is presentational, so it follows the locale too;
         // a loaded document's name is user data and stays as authored.
         if self.project_io.path.is_none()
@@ -468,7 +483,8 @@ impl StudioShell {
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.settings.editor.global.dirty() && self.settings.editor.global.pending.is_none() {
+        if !self.audio_draft_dirty(Editor::Global) && self.settings.editor.global.pending.is_none()
+        {
             self.settings.editor.global = self.current_settings_draft(cx);
         }
         self.settings.editor.previous_focus = window.focused(cx);
@@ -517,7 +533,10 @@ impl StudioShell {
     }
 
     pub(crate) fn inspect_device(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.settings.editor.device.dirty() && self.settings.editor.device.pending.is_none() {
+        if !self.settings.editor.device.dirty()
+            && self.settings.editor.device.buffers.text.is_empty()
+            && self.settings.editor.device.pending.is_none()
+        {
             let mut fresh = self.current_settings_draft(cx);
             // A fresh draft restarts at revision 0; carrying the successor
             // keeps the replacement visible to the panel keys even when the
@@ -529,6 +548,7 @@ impl StudioShell {
         self.devices.selected_device = Some(id);
         // Configure is an explicit request for the override editor.
         self.open_inspector();
+        self.refresh_buffer_probe(cx);
         cx.notify();
     }
 
