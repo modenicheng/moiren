@@ -840,6 +840,12 @@ pub fn graph_canvas_view(
                                     on_badge((node.to_string(), anchor), window, cx)
                                 }
                             }
+                            // The meters route their own press through the
+                            // background path, which resets the clip latch
+                            // before anything else looks at the gesture.
+                            Some(HitTarget::Meter { .. }) => {
+                                on_background_down((event.clone(), frame.bounds), window, cx)
+                            }
                             Some(HitTarget::Node(id)) => on_select_node(id, window, cx),
                             Some(HitTarget::Wire(id)) => on_select_wire(id, window, cx),
                             None => on_background_down((event.clone(), frame.bounds), window, cx),

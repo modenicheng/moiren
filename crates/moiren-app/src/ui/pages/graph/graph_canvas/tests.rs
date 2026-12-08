@@ -40,6 +40,42 @@ fn viewport() -> Bounds<Pixels> {
 }
 
 #[test]
+fn the_card_meter_column_and_its_clip_lamp_hit_the_meter() {
+    // The card's meter column owns its presses: a press on the bars or on
+    // the clip lamp above them resets the node's clip latch and must not be
+    // read as a press on the card (which would start a drag or a selection).
+    let world = world();
+    let frame = CanvasFrame::new(
+        world,
+        Camera {
+            adjusted: true,
+            ..Camera::default()
+        },
+        viewport(),
+    );
+    let layout = &frame.nodes[0];
+    let node = frame.world.nodes[0].id.as_str();
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    assert_eq!(hit(&layout.meter), Some(HitTarget::Meter { node }));
+    // The lamp paints `METER_LAMP_REACH` above the column and is part of the
+    // target: a few pixels up from the column's top edge is still the meter.
+    let lamp = Bounds {
+        origin: layout.meter.origin + point(0., -theme::card::METER_LAMP_REACH / 2.),
+        size: size(layout.meter.size.width, 1.),
+    };
+    assert_eq!(hit(&lamp), Some(HitTarget::Meter { node }));
+    // Left of the column is the card body again.
+    let body = Bounds {
+        origin: layout.meter.origin - point(theme::card::METER_GUTTER, 0.),
+        size: size(4., 4.),
+    };
+    assert_eq!(hit(&body), Some(HitTarget::Node(node)));
+}
+
+#[test]
 fn app_volume_hit_is_separate_from_binding_and_only_on_bound_playback_sources() {
     use crate::service::{ExportDirection, ExportIntent};
     use moiren_core::graph::NodeKind;

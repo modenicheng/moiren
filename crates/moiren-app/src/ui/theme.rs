@@ -169,6 +169,11 @@ pub mod card {
     pub const METER_STRIDE: f32 = METER_W + METER_CHANNEL_GAP;
     pub const METER_SPAN: f32 = METER_W + (METER_CHANNELS - 1) as f32 * METER_STRIDE;
     pub const METER_GUTTER: f32 = METER_SPAN + 10.;
+    /// How far above the meter column the clip lamp paints. The lamp is part
+    /// of the meter's click target — a press on the lamp resets the latch,
+    /// exactly like a press on a strip's meter track — so the hit rect
+    /// reaches up to cover it.
+    pub const METER_LAMP_REACH: f32 = 5.;
     pub const REDUCTION_W: f32 = 2.;
     pub const REDUCTION_GUTTER: f32 = REDUCTION_W + 1.;
     pub const REDUCTION_RANGE_DB: f32 = 24.;
