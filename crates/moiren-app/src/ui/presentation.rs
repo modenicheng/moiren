@@ -4,7 +4,7 @@
 use crate::service::{AppSnapshot, DispatchError, InputSelection, SessionPhase};
 #[cfg(windows)]
 use crate::service::{AudioBackend, SessionGeneration};
-use crate::ui::state::{UiFailure, input_rows, output_rows, virtual_input_rows};
+use crate::ui::state::{UiFailure, output_rows};
 use rust_i18n::t;
 use std::borrow::Cow;
 
@@ -644,7 +644,7 @@ pub(crate) fn failure_text_in(failure: &UiFailure, locale: &str) -> String {
 }
 
 pub fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
-    output_rows(&snapshot.catalog, snapshot.audio_settings.backend)
+    output_rows(&snapshot.catalog)
         .into_iter()
         .find(|row| row.endpoint_id == id)
         .map(|row| row.name.clone())
@@ -666,20 +666,14 @@ pub fn source_name(snapshot: &AppSnapshot, source: &InputSelection) -> String {
             frequency = format!("{frequency_hz:.0}")
         )
         .to_string(),
-        InputSelection::Physical { endpoint_id } => {
-            // The bound-to text: physical rows first, then the virtual
-            // (VAD) rows a virtual-class source binds — naming where the
-            // node is wired never re-derives what it is.
-            input_rows(&snapshot.catalog, snapshot.audio_settings.backend)
-                .into_iter()
-                .chain(virtual_input_rows(
-                    &snapshot.catalog,
-                    snapshot.audio_settings.backend,
-                ))
-                .find(|row| row.endpoint_id == *endpoint_id)
-                .map(|row| row.name.clone())
-                .unwrap_or_else(|| t!("Unavailable input").into())
-        }
+        InputSelection::Physical { endpoint_id } => snapshot
+            .catalog
+            .inputs
+            .iter()
+            .chain(&snapshot.catalog.asio_drivers)
+            .find(|row| row.endpoint_id == *endpoint_id)
+            .map(|row| row.name.clone())
+            .unwrap_or_else(|| t!("Unavailable input").into()),
     }
 }
 

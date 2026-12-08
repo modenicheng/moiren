@@ -385,14 +385,18 @@ fn audio(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .child(group(
             t!("Processing"),
             rows([
-            row(
-                &t!("Backend"),
+            row_with_note(
+                &t!("Bind Windows default devices at startup"),
+                t!("Only applies when starting without a restored project. Explicit device bindings are unchanged.").into_owned(),
                 choices(
                     shell,
                     Editor::Global,
                     "audio-backend",
                     config.backend,
-                    AudioBackend::ALL.map(|value| (value, t!(value.title()).into())),
+                    [
+                        (AudioBackend::Wasapi, t!("Enable").into()),
+                        (AudioBackend::Asio, t!("Disable").into()),
+                    ],
                     |draft, value| draft.audio.backend = value,
                     cx,
                 ),
@@ -661,15 +665,14 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .flex()
         .flex_col()
         .child(label(t!("Requested")))
-        .child(detail(&t!("Backend"), t!(requested.backend.title())))
         .child(detail(&t!("Processing"), processing_summary(requested)))
         .child(detail(
-            &t!("Input"),
-            stream_summary(requested.backend, requested.input),
+            &t!("Input defaults"),
+            default_stream_summary(requested.input),
         ))
         .child(detail(
-            &t!("Output"),
-            stream_summary(requested.backend, requested.output),
+            &t!("Output defaults"),
+            default_stream_summary(requested.output),
         ))
         .child(detail(
             &t!("Device buffer policy"),
@@ -690,15 +693,14 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     .flex()
                     .flex_col()
                     .child(label(t!("Active")))
-                    .child(detail(&t!("Backend"), t!(active.backend.title())))
                     .child(detail(&t!("Processing"), processing_summary(active)))
                     .child(detail(
-                        &t!("Input"),
-                        stream_summary(active.backend, active.input),
+                        &t!("Input defaults"),
+                        default_stream_summary(active.input),
                     ))
                     .child(detail(
-                        &t!("Output"),
-                        stream_summary(active.backend, active.output),
+                        &t!("Output defaults"),
+                        default_stream_summary(active.output),
                     ))
                     .when_some(snapshot.active_latency_profile, |column, profile| {
                         column.child(detail(&t!("Device buffer policy"), t!(profile.title())))
@@ -795,20 +797,33 @@ fn processing_summary(audio: &AudioSettings) -> String {
     )
 }
 
+fn wasapi_encoding_summary(stream: StreamSettings) -> String {
+    format!(
+        "{} / {}",
+        t!(stream.mode.title()),
+        t!(stream.format.title())
+    )
+}
+
+fn default_stream_summary(stream: StreamSettings) -> String {
+    let backend = AudioBackend::Wasapi;
+    let encoding = format!(
+        "{}: {}",
+        t!(backend.title()),
+        wasapi_encoding_summary(stream)
+    );
+    stream_summary_with_encoding(stream, &encoding)
+}
+
 pub(crate) fn stream_summary(backend: AudioBackend, stream: StreamSettings) -> String {
-    let encoding = if backend == AudioBackend::Asio {
-        t!("Driver encoding").into()
-    } else {
-        format!(
-            "{} / {}",
-            if stream.mode == DeviceMode::Shared {
-                t!("Shared")
-            } else {
-                t!("Exclusive")
-            },
-            t!(stream.format.title())
-        )
+    let encoding = match backend {
+        AudioBackend::Asio => t!("Driver encoding").into_owned(),
+        AudioBackend::Wasapi => wasapi_encoding_summary(stream),
     };
+    stream_summary_with_encoding(stream, &encoding)
+}
+
+fn stream_summary_with_encoding(stream: StreamSettings, encoding: &str) -> String {
     format!(
         "{} / {} / {}",
         stream

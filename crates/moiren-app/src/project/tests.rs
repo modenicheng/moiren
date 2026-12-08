@@ -55,6 +55,53 @@ fn audio_defaults_and_directional_overrides_round_trip_without_active_state() {
 }
 
 #[test]
+fn mixed_backend_bindings_survive_project_round_trip_without_a_catalog() {
+    use moiren_engine::audio_config::AudioBackend;
+    let mut service = ServiceGraph::default();
+    let graph = service.snapshot().graph;
+    let source = graph
+        .nodes()
+        .iter()
+        .find(|n| n.kind() == NodeKind::Source)
+        .unwrap()
+        .id();
+    let sink = graph
+        .nodes()
+        .iter()
+        .find(|n| n.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    let asio_id = "asio:{01234567-89AB-CDEF-0123-456789ABCDEF}";
+    service
+        .edit(GraphEdit::BindSource {
+            node: source,
+            source: InputSelection::Physical {
+                endpoint_id: asio_id.into(),
+            },
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "windows-speakers".into(),
+        })
+        .unwrap();
+    let path = TestDirectory::new();
+    let file = path.file("mixed.moiren");
+    let project = ProjectDocument::from_graph("Mixed audio", &service.snapshot()).unwrap();
+    save_project(&file, &project).unwrap();
+    let restored = load_project(&file).unwrap();
+    assert_eq!(restored, project);
+    let prepared = restored
+        .restore_graph()
+        .unwrap()
+        .engine_project(256)
+        .unwrap();
+    assert!(prepared.nodes.values().any(|node| matches!(node, NodeConfig::Input(input) if input.device.backend == AudioBackend::Asio)));
+    assert!(prepared.nodes.values().any(|node| matches!(node, NodeConfig::Output(output) if output.device.backend == AudioBackend::Wasapi)));
+}
+
+#[test]
 fn invalid_audio_preferences_do_not_replace_a_valid_file() {
     let directory = TestDirectory::new();
     let path = directory.file("preferences.json");

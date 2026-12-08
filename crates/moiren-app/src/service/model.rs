@@ -42,6 +42,16 @@ impl SessionSpec {
         Ok(())
     }
 }
+/// Backend is part of the persisted endpoint identity, not a global preference.
+/// A missing ASIO registration must still resolve as ASIO, never as WASAPI.
+pub(crate) fn physical_device_backend(id: &str) -> super::AudioBackend {
+    if id.starts_with("asio:") {
+        super::AudioBackend::Asio
+    } else {
+        super::AudioBackend::Wasapi
+    }
+}
+
 fn endpoint_valid(id: &str) -> bool {
     !id.is_empty() && !id.contains('\0')
 }

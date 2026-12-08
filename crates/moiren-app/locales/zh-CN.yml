@@ -119,6 +119,15 @@ _version: 2
 "Requested sample rate":
   en: Requested sample rate
   zh-CN: 请求采样率
+"Bind Windows default devices at startup":
+  en: Bind Windows default devices at startup
+  zh-CN: 启动时绑定 Windows 默认设备
+"Only applies when starting without a restored project. Explicit device bindings are unchanged.":
+  en: Only applies when starting without a restored project. Explicit device bindings are unchanged.
+  zh-CN: 仅在启动时未恢复项目的情况下生效。不会改变手动绑定的设备。
+"WASAPI client sample format":
+  en: WASAPI client sample format
+  zh-CN: WASAPI 客户端采样格式
 "Client sample format":
   en: Client sample format
   zh-CN: 客户端采样格式
@@ -191,12 +200,9 @@ _version: 2
 "No devices available":
   en: No devices available
   zh-CN: 没有可用设备
-"Install an ASIO driver to make it available here.":
-  en: Install an ASIO driver to make it available here.
-  zh-CN: 安装 ASIO 驱动后，驱动会自动出现在这里。
-"Connect or enable a Windows audio device to make it available here.":
-  en: Connect or enable a Windows audio device to make it available here.
-  zh-CN: 连接或启用 Windows 音频设备后，设备会自动出现在这里。
+"Connect or enable a Windows audio device, or install an ASIO driver.":
+  en: Connect or enable a Windows audio device, or install an ASIO driver.
+  zh-CN: 连接或启用 Windows 音频设备，或安装 ASIO 驱动。
 "Override":
   en: Override
   zh-CN: 覆盖配置
@@ -1308,6 +1314,9 @@ _version: 2
 "Multiple Source nodes are bound to the same physical device":
   en: "Multiple Source nodes are bound to the same physical device"
   zh-CN: "多个输入节点绑定了同一物理设备"
+"Only one ASIO driver can be used in a graph":
+  en: "Only one ASIO driver can be used in a graph"
+  zh-CN: "同一张图目前只能使用一个 ASIO 驱动"
 "The Sink node is not bound to an output device":
   en: "The Sink node is not bound to an output device"
   zh-CN: "输出节点尚未绑定设备"

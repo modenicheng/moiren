@@ -263,6 +263,9 @@ pub(crate) fn stream_editor(
         direction,
         device: device.map(str::to_owned),
     };
+    // Global defaults also cover WASAPI streams, regardless of startup policy.
+    let wasapi_fields =
+        device.is_none_or(|id| crate::service::physical_device_backend(id) == AudioBackend::Wasapi);
     let mut view = div()
         .flex()
         .flex_col()
@@ -271,7 +274,7 @@ pub(crate) fn stream_editor(
         } else {
             14.
         }));
-    if audio.backend == AudioBackend::Wasapi {
+    if wasapi_fields {
         view = view.child(field_with_note(
             &t!("WASAPI mode"),
             t!("Exclusive requests sole access to the device and needs its support.").into_owned(),
@@ -305,10 +308,14 @@ pub(crate) fn stream_editor(
             cx,
         ),
     ));
-    if audio.backend == AudioBackend::Wasapi {
+    if wasapi_fields {
         let format_target = target.clone();
         view = view.child(field(
-            &t!("Client sample format"),
+            &if device.is_none() {
+                t!("WASAPI client sample format")
+            } else {
+                t!("Client sample format")
+            },
             select_trigger(
                 shell,
                 editor,

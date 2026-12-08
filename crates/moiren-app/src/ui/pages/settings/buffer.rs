@@ -13,7 +13,8 @@ use moiren_engine::{
 use rust_i18n::t;
 
 use super::*;
-use crate::ui::pages::devices::DeviceTab;
+use crate::service::physical_device_backend;
+use crate::ui::pages::devices::{DeviceTab, physical_device_row};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct BufferEdits {
@@ -412,16 +413,9 @@ impl StudioShell {
         let state = self.state.read(cx);
         let snapshot = &state.snapshot;
         let endpoint = target.device.as_ref()?;
-        let asio = audio.backend == AudioBackend::Asio;
-        let rows = if asio {
-            &snapshot.catalog.asio_drivers
-        } else if target.direction == Direction::Input {
-            &snapshot.catalog.inputs
-        } else {
-            &snapshot.catalog.outputs
-        };
+        let backend = physical_device_backend(endpoint);
         let mut options = target.stream(audio).device_options(
-            audio.backend,
+            backend,
             audio.processing.sample_rate,
             ClockRole::Follower,
         );
@@ -440,8 +434,17 @@ impl StudioShell {
             endpoint: endpoint.clone(),
             direction: target.direction,
             options,
-            available: rows.iter().any(|row| row.endpoint_id == *endpoint),
-            asio_session: asio.then_some((snapshot.generation, snapshot.phase, busy)),
+            available: physical_device_row(
+                &snapshot.catalog,
+                endpoint,
+                target.direction == Direction::Input,
+            )
+            .is_some(),
+            asio_session: (backend == AudioBackend::Asio).then_some((
+                snapshot.generation,
+                snapshot.phase,
+                busy,
+            )),
         })
     }
 
@@ -520,7 +523,7 @@ impl StudioShell {
 
     fn device_probe_key(&self, target: &StreamTarget, cx: &App) -> Option<ProbeKey> {
         // Device overrides are rebased against the latest global settings;
-        // inherited processing rate/backend come from there, not the old draft.
+        // the inherited processing rate comes from there, not the old draft.
         let snapshot = &self.state.read(cx).snapshot;
         let draft = &self.settings.editor.device;
         let mut key = self.buffer_probe_key(target, &snapshot.audio_settings, cx)?;

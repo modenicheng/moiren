@@ -11,6 +11,9 @@ mod fakes;
 use fakes::*;
 use std::sync::atomic::Ordering;
 
+#[path = "tests/mixed_native.rs"]
+mod mixed_native;
+
 #[path = "packet_phase_tests.rs"]
 mod packet_phase;
 

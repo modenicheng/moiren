@@ -202,10 +202,8 @@ impl ManagedDriver {
                 Ok(host) => {
                     log::info!(
                         target: "moiren::audio::service",
-                        "audio host prepared: generation={} backend={} mode={:?} processing_rate={} precision={:?} block_frames={}",
+                        "audio host prepared: generation={} processing_rate={} precision={:?} block_frames={}",
                         c.core.generation().0,
-                        settings.backend.title(),
-                        settings.output.mode,
                         settings.processing.sample_rate,
                         settings.processing.precision,
                         settings.processing.block_frames
@@ -241,10 +239,8 @@ impl ManagedDriver {
                 Err(error) => {
                     log::error!(
                         target: "moiren::audio::service",
-                        "audio host preparation failed: generation={} backend={} mode={:?} processing_rate={} precision={:?} block_frames={} error={error}",
+                        "audio host preparation failed: generation={} processing_rate={} precision={:?} block_frames={} error={error}",
                         c.core.generation().0,
-                        settings.backend.title(),
-                        settings.output.mode,
                         settings.processing.sample_rate,
                         settings.processing.precision,
                         settings.processing.block_frames
@@ -264,9 +260,7 @@ impl ManagedDriver {
     ) -> Result<AudioHost, host::BackendError> {
         log::info!(
             target: "moiren::audio::service",
-            "opening audio host: backend={} mode={:?} processing_rate={} precision={:?} block_frames={} input_rate={:?} input_format={:?} input_buffer={:?} input_mode={:?} output_rate={:?} output_format={:?} output_buffer={:?} output_mode={:?}",
-            settings.backend.title(),
-            settings.output.mode,
+            "opening audio host: processing_rate={} precision={:?} block_frames={} input_rate={:?} input_format={:?} input_buffer={:?} input_mode={:?} output_rate={:?} output_format={:?} output_buffer={:?} output_mode={:?}",
             settings.processing.sample_rate,
             settings.processing.precision,
             settings.processing.block_frames,

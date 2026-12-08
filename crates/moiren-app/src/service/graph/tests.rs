@@ -356,20 +356,21 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
         host::NodeConfig,
         node::{DeviceMode, InputSource},
     };
+    let driver = "asio:{01234567-89AB-CDEF-0123-456789ABCDEF}";
     let mut service = ServiceGraph::default();
     let (source, _, _, sink) = ids(&service);
     service
         .edit(GraphEdit::BindSource {
             node: source,
             source: InputSelection::Physical {
-                endpoint_id: "capture".into(),
+                endpoint_id: driver.into(),
             },
         })
         .unwrap();
     service
         .edit(GraphEdit::BindOutput {
             node: sink,
-            endpoint_id: "render".into(),
+            endpoint_id: driver.into(),
         })
         .unwrap();
     service
@@ -386,7 +387,7 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
         })
         .unwrap();
     let mut settings = AudioSettings {
-        backend: AudioBackend::Asio,
+        backend: AudioBackend::Wasapi,
         ..AudioSettings::default()
     };
     settings.processing.sample_rate = 88_200;
@@ -411,10 +412,10 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
     };
     settings
         .input_overrides
-        .insert("capture".into(), input_override);
+        .insert(driver.into(), input_override);
     settings
         .output_overrides
-        .insert("render".into(), output_override);
+        .insert(driver.into(), output_override);
     let preparation = service.preparation();
     let project = preparation
         .configured_engine_project(256, &settings, AudioLatencyProfile::Compatible)
@@ -429,19 +430,26 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
         input.device,
         input_override.device_options(AudioBackend::Asio, 88_200, ClockRole::Follower)
     );
-    for (node, stream, role) in [
-        (sink, output_override, ClockRole::Master),
-        (second, settings.output, ClockRole::Follower),
+    for (node, backend, stream, role) in [
+        (sink, AudioBackend::Asio, output_override, ClockRole::Master),
+        (
+            second,
+            AudioBackend::Wasapi,
+            settings.output,
+            ClockRole::Follower,
+        ),
     ] {
         let NodeConfig::Output(output) = &project.nodes[&node] else {
             panic!("physical output");
         };
-        assert_eq!(
-            output.device,
-            stream.device_options(AudioBackend::Asio, 88_200, role)
-        );
+        assert_eq!(output.device, stream.device_options(backend, 88_200, role));
     }
-    settings.input_overrides.remove("capture");
+    settings.backend = AudioBackend::Asio;
+    let unchanged = preparation
+        .configured_engine_project(256, &settings, AudioLatencyProfile::Compatible)
+        .unwrap();
+    assert_eq!(unchanged.nodes, project.nodes);
+    settings.input_overrides.remove(driver);
     let reset = preparation
         .configured_engine_project(256, &settings, AudioLatencyProfile::Compatible)
         .unwrap();
@@ -454,6 +462,38 @@ fn configured_project_resolves_each_endpoint_and_preserves_clock_roles() {
             .input
             .device_options(AudioBackend::Asio, 88_200, ClockRole::Follower)
     );
+}
+
+#[test]
+fn configured_project_reports_the_second_asio_driver_at_its_node() {
+    use crate::service::{AudioLatencyProfile, AudioSettings};
+
+    let mut service = ServiceGraph::default();
+    let (source, _, _, sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindSource {
+            node: source,
+            source: InputSelection::Physical {
+                endpoint_id: "asio:{01234567-89AB-CDEF-0123-456789ABCDEF}".into(),
+            },
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "asio:{11234567-89AB-CDEF-0123-456789ABCDEF}".into(),
+        })
+        .unwrap();
+    let failure = service
+        .preparation()
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::Compatible,
+        )
+        .unwrap_err();
+    assert_eq!(failure.node, Some(sink));
+    assert_eq!(failure.cause, "Only one ASIO driver can be used in a graph");
 }
 
 #[test]

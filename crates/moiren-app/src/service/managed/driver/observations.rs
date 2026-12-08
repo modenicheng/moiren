@@ -285,9 +285,8 @@ impl ManagedDriver {
             if owner.started.is_none() {
                 log::info!(
                     target: "moiren::audio::service",
-                    "audio owner started: generation={} backend={} processing_rate={} precision={:?} block_frames={}",
+                    "audio owner started: generation={} processing_rate={} precision={:?} block_frames={}",
                     owner.generation.0,
-                    owner.audio_settings.backend.title(),
                     owner.audio_settings.processing.sample_rate,
                     owner.audio_settings.processing.precision,
                     owner.audio_settings.processing.block_frames

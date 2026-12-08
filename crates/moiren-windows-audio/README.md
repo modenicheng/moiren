@@ -1,7 +1,9 @@
 # Moiren Windows audio
 
-Professional settings use `professional::ProfessionalBackend` for WASAPI
-Shared/Exclusive and a single stereo ASIO driver, with f32/f64 processing.
+`engine_backend::ProfessionalBackend` supports multiple WASAPI Shared/Exclusive
+endpoints and one stereo ASIO driver in the same graph, with f32/f64 processing.
+The long-term multi-driver target is in the
+[mixed routing design](../../docs/designs/14-managed-routing-low-latency.md#asio-与-wasapi-混合路由).
 ASIO capability queries, native callback diagnostics, bounded notification
 recovery and finite opt-in probes are documented in the
 [ASIO v1 acceptance record](../../docs/validation/asio-v1.md).

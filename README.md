@@ -28,7 +28,7 @@ Settings 中的 Compatible、Balanced、Low 保存期望的延迟档位，保存
 
 后端节点覆盖 Input/Output、Gain、Balance/Mono/Swap、Bus、Compressor、EQ、Gate、Limiter、Delay、Channel Mapper、Channel Splitter、Recorder、Meter 和 Spectrum Analyzer。Channel Splitter 将输入各声道拆成可独立连接的单声道输出；Routing 节点库同时提供 Channel Mapper。当前能力边界见[引擎说明](crates/moiren-engine/README.md#builtin-nodes)。
 
-正式 native 边界仍为 WASAPI Shared、双声道 IO、48 kHz 输出；中间 DSP 的端口宽度独立于原生 IO 限制。mono/stereo PCM/float 格式经 Windows 转换保持声道宽度，多声道与非常规 mask 明确拒绝。该边界的 canonical 描述见 [windows-audio README](crates/moiren-windows-audio/README.md)。
+原生图 IO 为双声道；中间 DSP 的端口宽度独立于设备限制。WASAPI Shared 采用 48 kHz 客户端输出，Windows 转换保留支持的单声道或双声道布局，多声道与非常规 mask 明确拒绝。完整边界见 [Windows 音频后端说明](crates/moiren-windows-audio/README.md)。
 
 ## 验证
 
@@ -42,7 +42,7 @@ cargo test --locked --workspace
 ## 当前边界
 
 - 应用音量调节作用于该虚拟播放设备上的 Windows 共享模式会话；Source 通过 USB/IP 直接收到混合后的 PCM，不是每个应用的独立轨道。设备使用 48 kHz，支持单声道和双声道。没有应用回环捕获、静音端点或旧绑定迁移。见 [虚拟播放设备与应用音量验收](docs/validation/vad-application-mixer.md)。
-- ProfessionalBackend 已接入 WASAPI Shared/Exclusive 和单驱动立体声 ASIO，支持 f32/f64 Engine；专业路径使用预计算 windowed-sinc SRC，旧 Clock Bridge 路径仍保留原有算法。没有承诺多输出延迟补偿、物理端到端时延或长期无 XRUN。
+- ProfessionalBackend 支持在一张图中混用多个 WASAPI Shared/Exclusive 端点和一个立体声 ASIO 驱动，支持 f32/f64 Engine；专业路径使用预计算 windowed-sinc SRC，旧 Clock Bridge 路径仍保留原有算法。没有承诺多输出延迟补偿、物理端到端时延或长期无 XRUN。
 - ASIO 已有能力查询、原生回调诊断和有界通知恢复；FL Studio ASIO 能力查询成功，但持续 IO 与正常停止验收尚未通过，不代表原生声卡已验证。任意多通道路由、多 ASIO 驱动并用、虚拟音频驱动、CLAP/VST3、Named Pipe 和远程控制仍属后续能力。
 - EQ 支持 24 个可增删、旁通和精调的频段；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。
 - PreFader 支持 Gain 或已绑定 channel strip 的节点，并按各输出端口独立取 tap。

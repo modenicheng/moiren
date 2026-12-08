@@ -162,6 +162,8 @@ impl StreamSettings {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AudioSettings {
+    /// Legacy desktop preference: WASAPI permits automatic startup with Windows
+    /// defaults, ASIO requires an explicit binding. Not the graph's backend.
     pub backend: AudioBackend,
     pub processing: ProcessingSettings,
     pub input: StreamSettings,
