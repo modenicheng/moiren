@@ -4312,3 +4312,129 @@ fn send_bar_drag_paints_and_commits_the_pointer_fraction(cx: &mut TestAppContext
     });
     finish_service(runtime);
 }
+
+/// Opens the mixer page over a running full-scale session: the fake backend
+/// keeps publishing 0 dBFS windows (nothing pauses it), so each frame pumps a
+/// fresh overloading window — the user's condition while clicking a lit lamp.
+fn live_mixer_with_levels(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<StudioShell>,
+    &mut VisualTestContext,
+    crate::service::ServiceRuntime,
+    NodeId,
+) {
+    use crate::service::{
+        AppRequest, InputSelection, ManagedDriver, ServiceRuntime, SessionPhase, SessionSpec,
+    };
+    use std::sync::atomic::Ordering;
+    let backend = crate::service::test_backend::FakeBackend::default();
+    backend.0.timed_meter_frames.store(96, Ordering::Relaxed);
+    let runtime = ServiceRuntime::spawn_with_driver(ManagedDriver::new(move |_| {
+        Ok(Box::new(backend.clone()))
+    }))
+    .unwrap();
+    let handle = runtime.handle();
+    handle
+        .try_request(AppRequest::Start(SessionSpec {
+            source: InputSelection::Physical {
+                endpoint_id: "input".into(),
+            },
+            output_endpoint_id: "output".into(),
+            gain: 1.,
+            pan: 0.,
+            max_block_frames: 256,
+        }))
+        .unwrap();
+    let snapshot = crate::ui::shell::test_harness::wait_for(Duration::from_secs(3), || {
+        handle
+            .try_snapshot()
+            .filter(|snapshot| snapshot.phase == SessionPhase::Running)
+    });
+    let node = snapshot.graph.graph.nodes()[0].id();
+    cx.update(gpui_kit::init);
+    let state = cx.new(|_| crate::ui::state::UiState::new(handle, snapshot));
+    let (view, cx) = shell_with_state(cx, state);
+    cx.simulate_resize(size(px(1024.), px(720.)));
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    wait_until(Duration::from_secs(3), || {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        view.read_with(cx, |shell, cx| {
+            shell.state.read(cx).node_meters.raw_levels(node).is_some()
+        })
+    });
+    settle_panels(cx);
+    (view, cx, runtime, node)
+}
+
+/// Pumps one published window and paints it.
+fn pump_frame(cx: &mut VisualTestContext) {
+    std::thread::sleep(Duration::from_millis(20));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// The user's bug: clicking the meter's lit clip lamp while a full-scale
+/// signal keeps publishing must put the lamp out and keep it out. A click
+/// that follows another click in the same place carries the platform's
+/// `click_count` 2, and that press used to be claimed by the fader beside the
+/// meter — its capture-phase double-click reset acts on the window-wide
+/// double-click count, so a second click anywhere in the window was consumed
+/// before the meter under the pointer saw it, and the lamp never went out.
+#[gpui_kit::test]
+fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx, runtime, node) = live_mixer_with_levels(cx);
+    let clips = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |shell, cx| shell.state.read(cx).node_meters.clips(node))
+    };
+    assert!(
+        clips(cx).iter().all(|clip| *clip),
+        "the full-scale source must latch both channels first"
+    );
+    let press = cx.update(|window, _| {
+        window
+            .find(SharedString::from(format!("meter-reset-{node:?}")))
+            .bounds()
+            .center()
+    });
+    cx.simulate_mouse_move(press, None, Modifiers::default());
+    // The first click of a double-click pair.
+    cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        clips(cx),
+        [false, false],
+        "the first click must clear the latch"
+    );
+    // A second click in the same place arrives as click_count 2: the press
+    // the bug report is about. It must reach the meter and clear the latch
+    // (the hold keeps it out afterwards).
+    cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        clips(cx),
+        [false, false],
+        "a repeated click must not be eaten by a double-click reset"
+    );
+    cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
+    for frame in 0..3 {
+        pump_frame(cx);
+        assert_eq!(
+            clips(cx),
+            [false, false],
+            "the lamp must stay out on frame {frame} of a still-overloading signal"
+        );
+    }
+    finish_service(runtime);
+}

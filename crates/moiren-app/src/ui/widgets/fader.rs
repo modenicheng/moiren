@@ -322,10 +322,15 @@ fn gestures(
         // claims its presses for itself, so a bubble-phase click handler
         // here never counted to two. Stopping the press also keeps the track
         // from re-jumping and gpui from starting a drag on it.
+        //
+        // The reset is a drag, not a click: gpui initializes a drag's click
+        // count to 0, and a press inside a drag's grab region keeps it there.
+        // It never needs the platform's double-click count — see
+        // [`resets_on_press`] for the one press that does.
         .capture_any_mouse_down({
             let behavior = behavior.clone();
             move |event: &MouseDownEvent, window, cx| {
-                if event.button == MouseButton::Left && event.click_count >= 2 {
+                if event.button == MouseButton::Left && resets_on_press(event.click_count) {
                     cx.stop_propagation();
                     (behavior.commit)(behavior.reset, window, cx);
                 }
@@ -337,6 +342,21 @@ fn gestures(
                 .size_full(),
         )
         .child(slider)
+}
+
+/// The press's click count that a double-click reset acts on. A press
+/// outside any drag reports the platform's window-wide double-click count,
+/// which keeps climbing with *any* two quick clicks anywhere in the window —
+/// including clicks on other controls, such as a meter-surface clip reset.
+/// Acting on it made those later, unrelated presses read as a double click:
+/// this capture-phase handler consumed them before the control under the
+/// pointer saw them (the clip lamp that would not go out). The clicks that
+/// matter here — the pair a user aims at the fader — are already recounted
+/// per grab region by gpui itself (the track and the thumb each start their
+/// own drag), and they arrive as 0; the press that lands outside every grasp
+/// region is the one the count is for, so only its second click resets.
+fn resets_on_press(click_count: usize) -> bool {
+    click_count != 1
 }
 
 /// Extent of `bounds` along `axis`, the length pans travel across.
