@@ -64,7 +64,7 @@ pub(super) fn monitor_geometry_at(
 /// resolved (headless tests, non-Win32 surfaces). Each caller keeps its own
 /// meaning for that case.
 #[cfg(windows)]
-fn hwnd(window: &gpui_kit::Window) -> Option<windows::Win32::Foundation::HWND> {
+pub(super) fn hwnd(window: &gpui_kit::Window) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
     let handle = HasWindowHandle::window_handle(window).ok()?;

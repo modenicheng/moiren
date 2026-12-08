@@ -395,6 +395,12 @@ _version: 2
 "Fader":
   en: Fader
   zh-CN: 推子
+"0":
+  en: "0"
+  zh-CN: "0"
+"Not bound":
+  en: Not bound
+  zh-CN: 未绑定
 "Not bound · choose a resource":
   en: Not bound · choose a resource
   zh-CN: 未绑定 · 请选择资源

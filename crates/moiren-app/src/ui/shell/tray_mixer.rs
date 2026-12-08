@@ -24,26 +24,32 @@ use super::hot::{HotLayerView, HotSurface, MeterTracks};
 use super::mixer::{node_kind_color, strip_subtitle};
 use super::panel::{CachedPanel, PanelHost, PublishRef};
 use super::*;
-use crate::service::{GraphNodeState, GraphSnapshot};
+use crate::service::{AppSnapshot, GraphNodeState, GraphSnapshot};
 use crate::ui::editors::{
     SliderSlot, fader_readout_gain, fader_rows, mixer_edit, reset_clip_on_click, sync_faders,
 };
 use crate::ui::monitoring::DisplayLevel;
-use crate::ui::presentation::db_text;
+use crate::ui::presentation::{db_text, display_label, io_binding_name};
 use crate::ui::shared_frame::SharedFrame;
-use crate::ui::widgets::fader::fader;
-use crate::ui::widgets::meters::paint_meter_fill;
+use crate::ui::widgets::fader::{FaderScale, fader};
+use crate::ui::widgets::meters::{VERTICAL_CLIP_REACH, paint_clip_lamp, paint_meter_fill};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
 use moiren_core::graph::{NodeId, NodeKind};
 
 const STRIP_WIDTH: f32 = 104.;
-const FLYOUT_HEIGHT: f32 = 372.;
+const BINDING_LINE_HEIGHT: f32 = 14.;
+const FLYOUT_HEIGHT: f32 = 372. + BINDING_LINE_HEIGHT + theme::SPACE_0_5;
+const MIN_WIDTH: f32 = 280.;
+const TRACK_HEIGHT: f32 = 196.;
 const METER_BAR_WIDTH: f32 = 7.;
-const METER_HEIGHT: f32 = 176.;
-/// The clip lamp sits above the bars (the loud end), the same convention as
-/// the main mixer: 3 px lamp, 7 px gap.
-const METER_LAMP_HEIGHT: f32 = 10.;
+const METER_BAR_GAP: f32 = 2.;
+const METER_WIDTH: f32 = METER_BAR_WIDTH * 2. + METER_BAR_GAP;
+const UNITY_LABEL_WIDTH: f32 = 12.;
+const UNITY_LABEL_HEIGHT: f32 = 12.;
+
+#[cfg(windows)]
+mod resize;
 
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests;
@@ -67,9 +73,9 @@ pub(super) fn strip_ids(snapshot: &GraphSnapshot) -> Vec<NodeId> {
 }
 
 /// Window size for a flyout showing `strips` entries.
-pub(super) fn preferred_size(strips: usize) -> Size<Pixels> {
+pub(super) fn preferred_size(strips: usize, width: Option<Pixels>) -> Size<Pixels> {
     size(
-        px((strips as f32 * STRIP_WIDTH + 24.).clamp(280., 560.)),
+        width.unwrap_or_else(|| px((strips as f32 * STRIP_WIDTH + 24.).clamp(MIN_WIDTH, 560.))),
         px(FLYOUT_HEIGHT),
     )
 }
@@ -79,6 +85,9 @@ pub(crate) struct TrayMixer {
     desktop: Option<WeakEntity<Desktop>>,
     faders: BTreeMap<NodeId, SliderSlot>,
     focus: FocusHandle,
+    viewport: Size<Pixels>,
+    #[cfg(windows)]
+    resize_drag: std::rc::Rc<std::cell::Cell<Option<resize::Drag>>>,
     /// Where each strip's meter track sits, registered by the strips'
     /// canvases during a rebuild and read by the hot layer at paint time.
     geometry: SharedFrame<MeterTracks>,
@@ -111,11 +120,29 @@ impl TrayMixer {
             geometry.clone(),
         )));
         let meter_layer = cx.new(|_| FlyoutMeterLayer::new(meters));
+        cx.observe_window_bounds(window, |flyout, window, cx| {
+            let viewport = window.viewport_size();
+            if flyout.viewport != viewport {
+                if flyout.viewport.width != viewport.width
+                    && let Some(desktop) = &flyout.desktop
+                {
+                    let _ = desktop.update(cx, |desktop, _| {
+                        desktop.flyout_width = Some(viewport.width);
+                    });
+                }
+                flyout.viewport = viewport;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             state,
             desktop,
             faders: BTreeMap::new(),
             focus,
+            viewport: window.viewport_size(),
+            #[cfg(windows)]
+            resize_drag: Default::default(),
             geometry,
             panel,
             meter_layer,
@@ -169,7 +196,7 @@ impl TrayMixer {
 
 impl Render for TrayMixer {
     fn render(&mut self, _window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let root = div()
             .id("tray-mixer")
             .track_focus(&self.focus)
             .on_key_down(|event: &KeyDownEvent, window: &mut Window, _: &mut App| {
@@ -185,13 +212,20 @@ impl Render for TrayMixer {
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element(),
             )
-            .child(self.meter_layer.clone())
+            .child(self.meter_layer.clone());
+        #[cfg(windows)]
+        let root = root
+            .child(resize::edge(resize::Side::Left, &self.resize_drag))
+            .child(resize::edge(resize::Side::Right, &self.resize_drag))
+            .child(resize::capture(&self.resize_drag));
+        root
     }
 }
 
 #[derive(PartialEq)]
 struct TrayKey {
-    snapshot: PublishRef<crate::service::AppSnapshot>,
+    snapshot: PublishRef<AppSnapshot>,
+    viewport: Size<Pixels>,
     /// The strip row scrolls inside the cached panel (same
     /// scroll-under-cache rationale as the main window's pages).
     strips_scroll: Point<Pixels>,
@@ -210,6 +244,7 @@ impl CachedPanel for TrayPanel {
     fn key(&self, owner: &Self::Owner, cx: &App) -> Self::Key {
         Self::Key {
             snapshot: PublishRef::new(Arc::clone(&owner.state.read(cx).snapshot)),
+            viewport: owner.viewport,
             strips_scroll: owner.strips_scroll.offset(),
         }
     }
@@ -221,8 +256,8 @@ impl CachedPanel for TrayPanel {
         cx: &mut Context<Self::Owner>,
     ) -> AnyElement {
         owner.sync_faders(window, cx);
-        let state = owner.state.read(cx);
-        let graph = &state.snapshot.graph;
+        let snapshot = &owner.state.read(cx).snapshot;
+        let graph = &snapshot.graph;
         let ids = strip_ids(graph);
         let empty = ids.is_empty();
 
@@ -242,9 +277,9 @@ impl CachedPanel for TrayPanel {
             strips = strips.child(strip(
                 owner,
                 entry,
-                index + 1,
+                binding_subtitle(snapshot, entry, node.kind()),
+                strip_subtitle(index + 1, node.kind(), node.strip_channels()),
                 node.kind(),
-                node.strip_channels(),
                 cx,
             ));
         }
@@ -342,12 +377,21 @@ fn open_button(cx: &Context<TrayMixer>) -> impl IntoElement {
         })
 }
 
+fn binding_subtitle(snapshot: &AppSnapshot, entry: &GraphNodeState, kind: NodeKind) -> String {
+    match kind {
+        NodeKind::Source | NodeKind::Sink => {
+            io_binding_name(snapshot, entry, kind).unwrap_or_else(|| t!("Not bound").into_owned())
+        }
+        _ => String::new(),
+    }
+}
+
 fn strip(
     flyout: &TrayMixer,
     entry: &GraphNodeState,
-    number: usize,
+    binding: String,
+    subtitle: String,
     kind: NodeKind,
-    channels: usize,
     cx: &Context<TrayMixer>,
 ) -> impl IntoElement {
     let id = entry.id;
@@ -379,28 +423,28 @@ fn strip(
                         .text_size(px(theme::TEXT_SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::TEXT)
-                        // The tray strip shows the node's own label; the
-                        // binding lives on the node card's chip, not here.
-                        .child(crate::ui::presentation::display_label(entry)),
+                        .child(display_label(entry)),
                 )
-                .child(label(strip_subtitle(number, kind, channels))),
+                .child(binding_line(id, binding))
+                .child(label(subtitle).min_w_0().truncate()),
         )
         .child(
             div()
                 .id(SharedString::from(format!("tray-strip-levels-{id:?}")))
+                .relative()
                 .flex()
                 .flex_none()
-                .items_end()
+                .items_center()
                 .justify_center()
-                .gap(px(theme::SPACE_2))
-                .py(px(theme::SPACE_1_5))
-                // The shared fader fills its container; the flyout fixes the
-                // track height the main mixer takes from the strip.
-                .child(div().h(px(196.)).flex_none().child(fader(
+                .h(px(TRACK_HEIGHT))
+                .mt(px(VERTICAL_CLIP_REACH))
+                .mb(px(theme::SPACE_1_5))
+                .child(fader(
                     &flyout.faders[&id].state,
                     &flyout.faders[&id].behavior,
                     cx,
-                )))
+                ))
+                .child(unity_mark(id))
                 .child(meter_track(flyout, id, cx))
                 .gpui_test_observe(),
         )
@@ -463,6 +507,60 @@ fn strip(
         .gpui_test_observe()
 }
 
+fn binding_line(id: NodeId, binding: String) -> impl IntoElement {
+    let has_label = !binding.is_empty();
+    let full_name = binding.clone();
+    div()
+        .id(SharedString::from(format!("tray-strip-binding-{id:?}")))
+        .min_w_0()
+        .h(px(BINDING_LINE_HEIGHT))
+        .line_height(px(BINDING_LINE_HEIGHT))
+        .text_size(px(theme::TEXT_CAPTION))
+        .text_color(theme::TEXT_MUTED)
+        .truncate()
+        .child(binding)
+        .when(has_label, |line| {
+            line.tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(full_name.clone()).build(window, cx)
+            })
+        })
+        .gpui_test_observe()
+}
+
+/// The shared 0 dB (gain) / 0 dBFS (meter) reference. No other scale ticks
+/// are needed here; the short rule ends at the meter's edge.
+fn unity_mark(id: NodeId) -> impl IntoElement {
+    div()
+        .relative()
+        .h_full()
+        .w(px(UNITY_LABEL_WIDTH + theme::SPACE_1))
+        .flex_none()
+        .child(
+            div()
+                .id(SharedString::from(format!("tray-strip-unity-{id:?}")))
+                .absolute()
+                .top(relative(FaderScale::position(1.)))
+                .right_0()
+                .w(px(theme::SPACE_1))
+                .h(px(theme::HAIRLINE_W))
+                .bg(theme::TEXT_FAINT)
+                .gpui_test_observe(),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(relative(FaderScale::position(1.)))
+                .mt(px(-UNITY_LABEL_HEIGHT / 2.))
+                .w(px(UNITY_LABEL_WIDTH))
+                .line_height(px(UNITY_LABEL_HEIGHT))
+                .font_family(theme::FONT_MONO)
+                .text_size(px(theme::TEXT_CAPTION))
+                .text_center()
+                .text_color(theme::TEXT_FAINT)
+                .child(t!("0").into_owned()),
+        )
+}
+
 /// The strip's meter footprint: a painting-free canvas that registers the
 /// track's bounds for the hot layer, sized like the DOM meter it replaced.
 /// The clip reset rides this element alone — not the fader's — so the
@@ -472,13 +570,22 @@ fn meter_track(flyout: &TrayMixer, id: NodeId, cx: &Context<TrayMixer>) -> impl 
     let geometry = flyout.geometry.clone();
     div()
         .id(SharedString::from(format!("tray-meter-{id:?}")))
-        .on_mouse_down(
-            MouseButton::Left,
-            reset_clip_on_click(flyout.state.clone(), cx.entity(), id),
-        )
-        .w(px(METER_BAR_WIDTH * 2. + 2.))
-        .h(px(METER_HEIGHT + METER_LAMP_HEIGHT))
+        .relative()
+        .w(px(METER_WIDTH))
+        .h_full()
         .flex_none()
+        .child(
+            div()
+                .id(SharedString::from(format!("tray-meter-hit-{id:?}")))
+                .absolute()
+                .top(px(-VERTICAL_CLIP_REACH))
+                .bottom_0()
+                .w_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    reset_clip_on_click(flyout.state.clone(), cx.entity(), id),
+                ),
+        )
         .child(
             canvas(
                 move |bounds, window, _| {
@@ -583,15 +690,15 @@ fn paint_flyout_meter(
 ) {
     let bar_width = px(METER_BAR_WIDTH);
     for (channel, clip) in clips.iter().enumerate() {
-        let left = bounds.left() + px(channel as f32 * (METER_BAR_WIDTH + 2.));
+        let left = bounds.left() + px(channel as f32 * (METER_BAR_WIDTH + METER_BAR_GAP));
         let track = Bounds::new(
-            point(left, bounds.top() + px(METER_LAMP_HEIGHT)),
-            size(bar_width, px(METER_HEIGHT)),
+            point(left, bounds.top()),
+            size(bar_width, bounds.size.height),
         );
         match levels.as_ref().and_then(|levels| levels.get(channel)) {
             Some(level) => paint_meter_fill(track, *level, theme::BORDER, window),
             None => window.paint_quad(fill(track, theme::BORDER)),
         }
-        crate::ui::widgets::meters::paint_clip_lamp(track, Axis::Vertical, *clip, window);
+        paint_clip_lamp(track, Axis::Vertical, *clip, window);
     }
 }

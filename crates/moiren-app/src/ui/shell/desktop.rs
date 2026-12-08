@@ -12,6 +12,7 @@ pub(crate) struct Desktop {
     window: Option<AnyWindowHandle>,
     pub(super) flyout: Option<AnyWindowHandle>,
     pub(super) flyout_view: Option<WeakEntity<tray_mixer::TrayMixer>>,
+    pub(super) flyout_width: Option<Pixels>,
     /// Whether the flyout has been observed active at least once; focus-loss
     /// dismissal only counts after a real activation.
     flyout_active_seen: bool,
@@ -168,6 +169,7 @@ impl Desktop {
             window: None,
             flyout: None,
             flyout_view: None,
+            flyout_width: None,
             flyout_active_seen: false,
             shell: None,
             saved,
@@ -283,7 +285,7 @@ impl Desktop {
             self.flyout_view = None;
         }
         let strips = tray_mixer::strip_ids(&self.state.read(cx).snapshot.graph).len();
-        let content = tray_mixer::preferred_size(strips);
+        let content = tray_mixer::preferred_size(strips, self.flyout_width);
         let (rect, display_id) = self.flyout_placement(anchor, content, cx);
         let state = self.state.clone();
         let desktop = cx.weak_entity();
@@ -294,6 +296,8 @@ impl Desktop {
                 titlebar: None,
                 kind: WindowKind::PopUp,
                 is_movable: false,
+                // The borderless popup owns its left/right resize grips.
+                is_resizable: false,
                 focus: true,
                 window_background: WindowBackgroundAppearance::Transparent,
                 // The flyout shows live meters even while it is not the
@@ -340,7 +344,10 @@ impl Desktop {
             if let Some((rect, scale)) = tray_flyout_bounds(anchor, content, &geometry) {
                 let logical = Bounds {
                     origin: point(px((rect.x / scale) as f32), px((rect.y / scale) as f32)),
-                    size: content,
+                    size: size(
+                        px((rect.width / scale) as f32),
+                        px((rect.height / scale) as f32),
+                    ),
                 };
                 // Identify the gpui display by its logical work area.
                 let display_id = cx

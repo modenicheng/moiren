@@ -393,8 +393,7 @@ fn thumb_top(value: f32, min: f32, max: f32) -> f32 {
 
 /// Vertical channel fader for the main mixer and the tray flyout: a flat
 /// capsule track, a fill from the thumb down to the quiet end, a 0 dB detent
-/// tick (the flyout has no ruler or unity line of its own), and a classic
-/// fader cap — taller than wide, light-bodied with a dark horizontal slot —
+/// tick, and a classic fader cap — taller than wide, light-bodied with a dark horizontal slot —
 /// centered on the current value. The widget reads its value from the slider
 /// state, so callers never duplicate the gain mapping.
 pub fn fader(
