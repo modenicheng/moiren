@@ -238,12 +238,6 @@ fn rate_value(rate: Option<u32>) -> String {
         .unwrap_or_else(|| t!("Follow processing").into_owned())
 }
 
-fn buffer_value(buffer: Option<u32>, effective: u32) -> String {
-    buffer
-        .map(|frames| buffer_title(frames, effective))
-        .unwrap_or_else(|| t!("Driver default").into_owned())
-}
-
 pub(crate) fn stream_editor(
     shell: &StudioShell,
     editor: Editor,
@@ -331,22 +325,7 @@ pub(crate) fn stream_editor(
             t!("Determined by ASIO driver"),
         ));
     }
-    let buffer_target = target.clone();
-    view.child(field(
-        &t!("Requested device buffer"),
-        select_trigger(
-            shell,
-            editor,
-            &format!("{prefix}-buffer"),
-            buffer_target,
-            ValueField::StreamBuffer,
-            buffer_value(
-                stream.buffer_frames,
-                stream.sample_rate.unwrap_or(audio.processing.sample_rate),
-            ),
-            cx,
-        ),
-    ))
+    view.child(super::buffer::field(shell, editor, &target, prefix))
 }
 
 /// The action bar pinned under the device override inspector's scroll area.
@@ -370,6 +349,7 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
     let state = shell.state.read(cx);
     let running = state.snapshot.phase == SessionPhase::Running;
     let saving = shell.settings.editor.busy();
+    let dirty = shell.audio_draft_dirty(editor);
     let exiting = matches!(
         state.snapshot.phase,
         SessionPhase::Exiting | SessionPhase::Exited
@@ -406,7 +386,7 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                 .child(match draft.feedback.as_ref() {
                     Some(feedback) => super::model::feedback_text(feedback),
                     None => {
-                        if draft.dirty() {
+                        if dirty {
                             t!("Unsaved changes").into_owned()
                         } else if running {
                             t!(
@@ -431,23 +411,21 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                         SharedString::from(format!("{prefix}-discard")),
                         t!("Discard changes"),
                     )
-                    .disabled(saving || exiting || !draft.dirty())
+                    .disabled(saving || exiting || !dirty)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
-                            *shell.settings.editor.draft_mut(editor) =
-                                shell.current_settings_draft(cx);
-                            cx.notify();
+                            shell.discard_audio_settings(editor, cx);
                         })
                     }),
                 )
                 .child(
                     button(SharedString::from(format!("{prefix}-save")), t!("Save"))
-                        .variant(if draft.dirty() {
+                        .variant(if dirty {
                             ButtonVariant::Primary
                         } else {
                             ButtonVariant::Secondary
                         })
-                        .disabled(saving || exiting || !draft.dirty())
+                        .disabled(saving || exiting || !dirty)
                         .on_click({
                             let this = cx.entity();
                             move |_, _, cx| {
@@ -462,15 +440,15 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                         SharedString::from(format!("{prefix}-apply")),
                         t!("Apply Audio"),
                     )
-                    .variant(if draft.dirty() {
+                    .variant(if dirty {
                         ButtonVariant::Secondary
                     } else {
                         ButtonVariant::Primary
                     })
-                    .disabled(saving || exiting || applying || draft.dirty())
+                    .disabled(saving || exiting || applying || dirty)
                     .on_click(move |_, _, cx| {
                         apply_this.update(cx, |shell, cx| {
-                            shell.state.update(cx, |state, _| state.dispatch(AppRequest::ApplyGraph));
+                            shell.apply_audio_settings(editor, cx);
                         })
                     }),
                 ),

@@ -88,7 +88,6 @@ pub(super) fn diagnostic_cause(diagnostic: &Diagnostic) -> &'static str {
         Diagnostic::Backend(error) => match error {
             BackendError::ResourceUnavailable(_) => "An audio resource is temporarily unavailable",
             BackendError::ResourceAbsent(_) => "An audio device is absent or was removed",
-            BackendError::StreamOpenFailures(_) => "One or more audio streams could not be opened",
             BackendError::Unsupported(_)
             | BackendError::ExclusiveFormatUnsupported { .. }
             | BackendError::ExclusiveBufferBelowMinimum { .. } => {

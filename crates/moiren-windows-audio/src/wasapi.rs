@@ -1,6 +1,7 @@
 //! Shared/Exclusive WASAPI streams. All COM services and packet leases remain
 //! on the creating worker, including alignment retry and final Release.
 use crate::bridge::unsupported;
+use crate::buffer_support::BufferSupport;
 use crate::capture_packet::borrow_capture_packet;
 use crate::codec::SampleCodec;
 use crate::native::{NativeStream, NativeStreamInfo, NativeStreamStats, StereoFrame};
@@ -12,7 +13,9 @@ use crate::negotiation::{
 };
 use crate::win32_raii::{Apartment, LeaseFallback, OwnedHandle, PacketLease, TaskMemory};
 use moiren_engine::{
-    audio_config::{BUFFER_SIZES, SampleFormat},
+    audio_config::{
+        MIN_STREAM_BUFFER_FRAMES, STREAM_BUFFER_ALIGNMENT, SampleFormat, validate_stream_buffer,
+    },
     host::BackendError,
     node::{DefaultDeviceRole, DeviceMode, DeviceOptions, EndpointSelector},
 };
@@ -323,34 +326,16 @@ impl WasapiStream {
     /// later phases negotiate, its decoded codec pair, and whether Shared mode
     /// will convert between the client format and the endpoint mix.
     fn open_inner(options: WasapiOptions) -> Result<Self, BackendError> {
-        if options.endpoint_id.trim().is_empty()
-            || options.endpoint_id.contains('\0')
-            || !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&options.sample_rate)
-            || options
-                .device
-                .period_frames
-                .is_some_and(|f| !(64..=4096).contains(&f) || !f.is_power_of_two())
-        {
-            return Err(unsupported(
-                "invalid WASAPI endpoint, rate or buffer request",
-            ));
+        if let Some(frames) = options.device.period_frames {
+            let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+            validate_stream_buffer(frames).map_err(unsupported)?;
         }
+        validate_endpoint_request(&options)?;
         let apartment = api("CoInitializeEx(WASAPI)", Apartment::new())?;
-        let enumerator: IMMDeviceEnumerator = api("MMDeviceEnumerator", unsafe {
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        })?;
-        let device = api("GetDevice", unsafe {
-            enumerator.GetDevice(&HSTRING::from(&options.endpoint_id))
-        })?;
+        let (enumerator, device) = open_device(&options)?;
         let endpoint_name = friendly_name(&device)
             .ok()
             .unwrap_or_else(|| "<unknown>".into());
-        let endpoint: IMMEndpoint = api("IMMEndpoint", device.cast())?;
-        if api("GetDataFlow", unsafe { endpoint.GetDataFlow() })?
-            != if options.input { eCapture } else { eRender }
-        {
-            return Err(unsupported("WASAPI endpoint direction does not match node"));
-        }
         let notifications =
             EndpointNotificationRegistration::register(enumerator.clone(), &options.endpoint_id)?;
         // Close the race where the endpoint becomes inactive just before
@@ -365,43 +350,8 @@ impl WasapiStream {
             ));
         }
         let event = api("CreateEvent", OwnedHandle::event())?;
-        let client: IAudioClient = api("Activate(IAudioClient)", unsafe {
-            device.Activate(CLSCTX_ALL, None)
-        })?;
-        let memory = TaskMemory(api("GetMixFormat", unsafe { client.GetMixFormat() })?);
-        if memory.0.is_null() {
-            return Err(unsupported("device returned a null mix format"));
-        }
-        // GetMixFormat owns a complete base+cbSize allocation. Read packed fields
-        // by value; no reference to an unaligned native field escapes.
-        let base = unsafe { memory.0.read_unaligned() };
-        let mix = descriptor(memory.0)?;
-        let mix_rate = base.nSamplesPerSec;
-        let mix_channels = base.nChannels;
-        let mix_container_bits = base.wBitsPerSample;
-        let mix_block_align = base.nBlockAlign;
-        log::debug!(
-            target: "moiren::audio::wasapi",
-            "WASAPI device capability: endpoint={:?} name={:?} direction={} mode={:?} mix_rate={} mix_format={:?} mix_channels={} mix_container_bits={} mix_block_align={} default_period_100ns_pending",
-            options.endpoint_id,
-            endpoint_name,
-            if options.input { "input" } else { "output" },
-            options.device.mode,
-            mix_rate,
-            codec_for(&mix)?.0,
-            mix_channels,
-            mix_container_bits,
-            mix_block_align,
-        );
+        let (client, selected) = select_client_format(&options, &device, &endpoint_name)?;
         let exclusive = options.device.mode == DeviceMode::Exclusive;
-        let selected = select_format(
-            &options,
-            &client,
-            mix,
-            mix_channels,
-            &endpoint_name,
-            exclusive,
-        )?;
         let SelectedFormat {
             format,
             sample_format,
@@ -482,6 +432,121 @@ impl WasapiStream {
             _apartment: apartment,
         })
     }
+}
+
+/// Probe the same descriptor and period capabilities as open, without
+/// Initialize, device notifications, or a streaming service.
+pub(super) fn query_buffer_support(
+    endpoint_id: &str,
+    input: bool,
+    sample_rate: u32,
+    device_options: DeviceOptions,
+) -> Result<BufferSupport, BackendError> {
+    let options = WasapiOptions {
+        endpoint_id: endpoint_id.to_owned(),
+        sample_rate,
+        device: device_options,
+        input,
+    };
+    validate_endpoint_request(&options)?;
+    let _apartment = api("CoInitializeEx(WASAPI)", Apartment::new())?;
+    let (_enumerator, device) = open_device(&options)?;
+    if api("GetState", unsafe { device.GetState() })? != DEVICE_STATE_ACTIVE {
+        return Err(BackendError::ResourceAbsent(
+            "selected WASAPI endpoint is not active".into(),
+        ));
+    }
+    let endpoint_name = friendly_name(&device).unwrap_or_else(|_| "<unknown>".into());
+    let (client, selected) = select_client_format(&options, &device, &endpoint_name)?;
+    if options.device.mode == DeviceMode::Exclusive {
+        let (_, minimum_100ns) = device_periods(&client)?;
+        let minimum =
+            minimum_exclusive_frames(minimum_100ns, selected.format.Format.nSamplesPerSec)
+                .ok_or_else(|| {
+                    unsupported("WASAPI did not report a valid Exclusive minimum period")
+                })?;
+        return Ok(BufferSupport::exclusive(minimum));
+    }
+    let Some((_, periods)) = exact_shared_periods(&client, &selected)? else {
+        return Err(unsupported(
+            "WASAPI Shared compatibility initialization cannot guarantee an exact period",
+        ));
+    };
+    shared_support(periods)
+}
+
+fn validate_endpoint_request(options: &WasapiOptions) -> Result<(), BackendError> {
+    if options.endpoint_id.trim().is_empty()
+        || options.endpoint_id.contains('\0')
+        || !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&options.sample_rate)
+    {
+        return Err(unsupported(
+            "invalid WASAPI endpoint or sample rate request",
+        ));
+    }
+    Ok(())
+}
+
+fn open_device(options: &WasapiOptions) -> Result<(IMMDeviceEnumerator, IMMDevice), BackendError> {
+    // SAFETY: the caller owns the COM apartment; all interfaces and the
+    // borrowed endpoint ID remain live for the duration of their calls.
+    let enumerator: IMMDeviceEnumerator = api("MMDeviceEnumerator", unsafe {
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+    })?;
+    let device = api("GetDevice", unsafe {
+        enumerator.GetDevice(&HSTRING::from(&options.endpoint_id))
+    })?;
+    let endpoint: IMMEndpoint = api("IMMEndpoint", device.cast())?;
+    if api("GetDataFlow", unsafe { endpoint.GetDataFlow() })?
+        != if options.input { eCapture } else { eRender }
+    {
+        return Err(unsupported("WASAPI endpoint direction does not match node"));
+    }
+    Ok((enumerator, device))
+}
+
+fn select_client_format(
+    options: &WasapiOptions,
+    device: &IMMDevice,
+    endpoint_name: &str,
+) -> Result<(IAudioClient, SelectedFormat), BackendError> {
+    // SAFETY: activation and GetMixFormat run in the caller's apartment;
+    // the returned complete packed descriptor is owned by TaskMemory.
+    let client: IAudioClient = api("Activate(IAudioClient)", unsafe {
+        device.Activate(CLSCTX_ALL, None)
+    })?;
+    let memory = TaskMemory(api("GetMixFormat", unsafe { client.GetMixFormat() })?);
+    if memory.0.is_null() {
+        return Err(unsupported("device returned a null mix format"));
+    }
+    let base = unsafe { memory.0.read_unaligned() };
+    let mix = descriptor(memory.0)?;
+    let mix_rate = base.nSamplesPerSec;
+    let mix_channels = base.nChannels;
+    let mix_container_bits = base.wBitsPerSample;
+    let mix_block_align = base.nBlockAlign;
+    log::debug!(
+        target: "moiren::audio::wasapi",
+        "WASAPI device capability: endpoint={:?} name={:?} direction={} mode={:?} mix_rate={} mix_format={:?} mix_channels={} mix_container_bits={} mix_block_align={} default_period_100ns_pending",
+        options.endpoint_id,
+        endpoint_name,
+        if options.input { "input" } else { "output" },
+        options.device.mode,
+        mix_rate,
+        codec_for(&mix)?.0,
+        mix_channels,
+        mix_container_bits,
+        mix_block_align,
+    );
+    let selected = select_format(
+        options,
+        &client,
+        mix,
+        mix_channels,
+        endpoint_name,
+        options.device.mode == DeviceMode::Exclusive,
+    )?;
+    Ok((client, selected))
 }
 
 struct SelectedFormat {
@@ -580,10 +645,7 @@ fn negotiate_exclusive(
     let format = &selected.format;
     let sample_format = selected.sample_format;
     let rate = format.Format.nSamplesPerSec;
-    let (mut default_period, mut minimum_period) = (0, 0);
-    api("GetDevicePeriod", unsafe {
-        client.GetDevicePeriod(Some(&mut default_period), Some(&mut minimum_period))
-    })?;
+    let (default_period, minimum_period) = device_periods(&client)?;
     let duration = options
         .device
         .period_frames
@@ -671,9 +733,49 @@ fn negotiate_exclusive(
     Ok(client)
 }
 
-/// Phase 2 (Shared, explicit period): exact period negotiation through
-/// IAudioClient3's engine periods, falling back to compatibility
-/// initialization on the kernel rejection matrix (D4 policy).
+fn device_periods(client: &IAudioClient) -> Result<(i64, i64), BackendError> {
+    let (mut default, mut minimum) = (0, 0);
+    // SAFETY: GetDevicePeriod may run before Initialize; both outputs are live.
+    api("GetDevicePeriod", unsafe {
+        client.GetDevicePeriod(Some(&mut default), Some(&mut minimum))
+    })?;
+    Ok((default, minimum))
+}
+
+/// None means the production open path uses legacy conversion or Client3
+/// compatibility, which cannot honor an explicit period. Other errors must
+/// not be swallowed as compatibility fallback.
+fn exact_shared_periods(
+    client: &IAudioClient,
+    selected: &SelectedFormat,
+) -> Result<Option<(IAudioClient3, EnginePeriods)>, BackendError> {
+    if selected.shared_conversion {
+        return Ok(None);
+    }
+    let client3: IAudioClient3 = match client.cast() {
+        Ok(client3) => client3,
+        Err(error) if client3_rejects_format(error.code()) => return Ok(None),
+        Err(error) => return api("IAudioClient3(exact period)", Err(error)),
+    };
+    // SAFETY: the live SelectedFormat owns the complete descriptor for this call.
+    match unsafe { shared_engine_periods(&client3, &selected.format.Format) } {
+        Ok(periods) => Ok(Some((client3, periods))),
+        Err(error) if client3_rejects_format(error.code()) => Ok(None),
+        Err(error) => api("GetSharedModeEnginePeriod", Err(error)),
+    }
+}
+
+fn shared_support(periods: EnginePeriods) -> Result<BufferSupport, BackendError> {
+    BufferSupport::shared(
+        periods.min_frames,
+        periods.max_frames,
+        periods.fundamental_frames,
+    )
+    .ok_or_else(|| unsupported("WASAPI Client3 reported invalid Shared period capabilities"))
+}
+
+/// Phase 2 (Shared, explicit period): exact Client3 initialization, or legacy
+/// compatibility when the requested format cannot use Client3.
 fn negotiate_shared_exact(
     options: &WasapiOptions,
     client: &IAudioClient,
@@ -684,108 +786,57 @@ fn negotiate_shared_exact(
     let format = &selected.format;
     let sample_format = selected.sample_format;
     let rate = format.Format.nSamplesPerSec;
-    // Explicit requests are exact, not rounded to a convenient driver
-    // period. The compatibility initialization cannot promise an exact
-    // event period.
     let period = period_frames as u32;
-    if selected.shared_conversion {
+    let Some((client3, periods)) = exact_shared_periods(client, selected)? else {
         log::warn!(
             target: "moiren::audio::wasapi",
-            "WASAPI Shared explicit period uses compatibility initialization because the requested client format differs from the endpoint mix: endpoint={:?} requested_rate={} requested_format={:?} requested_frames={}",
+            "WASAPI Shared exact period unavailable; using compatibility initialization: endpoint={:?} requested_rate={} requested_format={:?} requested_frames={}",
             options.endpoint_id,
             rate,
             sample_format,
             period,
         );
-        initialize_shared_legacy(client, &format.Format, "Initialize(Shared compatibility)")?;
-        return Ok(());
-    }
-    let client3: Option<IAudioClient3> = match client.cast() {
-        Ok(client3) => Some(client3),
-        // The kernel rejection matrix applies to this interface query as
-        // well: an endpoint without Client3 falls back to compatibility
-        // initialization instead of failing the exact-period request.
-        Err(error) if client3_rejects_format(error.code()) => {
-            log::warn!(
-                target: "moiren::audio::wasapi",
-                "WASAPI Client3 unavailable for exact Shared period; using compatibility initialization: endpoint={:?} hresult=0x{:08X} requested_frames={}",
-                options.endpoint_id,
-                error.code().0 as u32,
-                period,
-            );
-            initialize_shared_legacy(client, &format.Format, "Initialize(Shared compatibility)")?;
-            None
-        }
-        Err(error) => return api("IAudioClient3(exact period)", Err(error)),
+        return initialize_shared_legacy(
+            client,
+            &format.Format,
+            "Initialize(Shared compatibility)",
+        );
     };
-    if let Some(client3) = client3 {
-        // SAFETY: format is the locally owned selected descriptor,
-        // valid for this query.
-        let capabilities =
-            unsafe { shared_engine_periods(&client3, std::ptr::from_ref(&format.Format)) };
-        match capabilities {
-            Ok(periods) => {
-                let EnginePeriods {
-                    default_frames: default,
-                    fundamental_frames: fundamental,
-                    min_frames: minimum,
-                    max_frames: maximum,
-                } = periods;
-                log::info!(
-                    target: "moiren::audio::wasapi",
-                    "WASAPI shared period capabilities: endpoint={:?} name={:?} direction={} rate={} default_frames={} fundamental_frames={} minimum_frames={} maximum_frames={} requested_frames={}",
-                    options.endpoint_id,
-                    endpoint_name,
-                    if options.input { "input" } else { "output" },
-                    rate,
-                    default,
-                    fundamental,
-                    minimum,
-                    maximum,
-                    period,
-                );
-                if fundamental == 0
-                    || period < minimum
-                    || period > maximum
-                    || !period.is_multiple_of(fundamental)
-                {
-                    return Err(unsupported(format!(
-                        "requested Shared period {period} is outside {minimum}..={maximum} or not a multiple of {fundamental}"
-                    )));
-                }
-                // An explicit Shared period is a hard contract: out-of-range
-                // periods were rejected above (never rounded), so
-                // PERIODICITY_LOCKED surfaces instead of retrying with the
-                // engine's current period.
-                api("InitializeSharedAudioStream", unsafe {
-                    client3.InitializeSharedAudioStream(
-                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                        period,
-                        &format.Format,
-                        None,
-                    )
-                })?;
-            }
-            Err(error) if client3_rejects_format(error.code()) => {
-                log::warn!(
-                    target: "moiren::audio::wasapi",
-                    "WASAPI Client3 rejected the Shared format; using compatibility initialization: endpoint={:?} hresult=0x{:08X} requested_frames={}",
-                    options.endpoint_id,
-                    error.code().0 as u32,
-                    period,
-                );
-                initialize_shared_legacy(
-                    client,
-                    &format.Format,
-                    "Initialize(Shared compatibility)",
-                )?;
-            }
-            Err(error) => {
-                return api("GetSharedModeEnginePeriod", Err(error));
-            }
-        }
+    let EnginePeriods {
+        default_frames: default,
+        fundamental_frames: fundamental,
+        min_frames: minimum,
+        max_frames: maximum,
+    } = periods;
+    log::info!(
+        target: "moiren::audio::wasapi",
+        "WASAPI shared period capabilities: endpoint={:?} name={:?} direction={} rate={} default_frames={} fundamental_frames={} minimum_frames={} maximum_frames={} requested_frames={}",
+        options.endpoint_id,
+        endpoint_name,
+        if options.input { "input" } else { "output" },
+        rate,
+        default,
+        fundamental,
+        minimum,
+        maximum,
+        period,
+    );
+    if !shared_support(periods)?.supports(period) {
+        return Err(unsupported(format!(
+            "requested Shared period {period} is outside {minimum}..={maximum} or not a multiple of {fundamental}"
+        )));
     }
-    Ok(())
+    // An explicit Client3 period is exact: PERIODICITY_LOCKED surfaces
+    // instead of retrying with the engine's current period.
+    // SAFETY: the live selected format owns the full descriptor.
+    api("InitializeSharedAudioStream", unsafe {
+        client3.InitializeSharedAudioStream(
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            period,
+            &format.Format,
+            None,
+        )
+    })
 }
 
 impl NativeStream for WasapiStream {
@@ -957,14 +1008,19 @@ fn minimum_exclusive_frames(period_100ns: i64, rate: u32) -> Option<u32> {
     if period_100ns <= 0 || rate == 0 {
         return None;
     }
-    let frames = (u128::try_from(period_100ns).ok()? * u128::from(rate)).div_ceil(10_000_000);
+    // Invert exclusive_frames_duration's rounding. A frame count that
+    // rounds to exactly the reported REFERENCE_TIME is not below it.
+    let rate = u128::from(rate);
+    let frames = (u128::try_from(period_100ns).ok()? * rate - rate / 2).div_ceil(10_000_000);
     u32::try_from(frames).ok()
 }
 
 fn next_exclusive_preset(minimum_frames: u32) -> Option<u32> {
-    BUFFER_SIZES
-        .into_iter()
-        .find(|&frames| frames >= minimum_frames)
+    let next = minimum_frames
+        .max(MIN_STREAM_BUFFER_FRAMES)
+        .div_ceil(STREAM_BUFFER_ALIGNMENT)
+        .checked_mul(STREAM_BUFFER_ALIGNMENT)?;
+    validate_stream_buffer(next).ok().map(|()| next)
 }
 
 fn initialize_shared_legacy(
@@ -1279,15 +1335,20 @@ mod tests {
     fn minimum_period_rounds_up_to_a_complete_frame() {
         assert_eq!(minimum_exclusive_frames(30_000, 96_000), Some(288));
         assert_eq!(minimum_exclusive_frames(1, 44_100), Some(1));
+        let rounded = super::exclusive_frames_duration(128, 48_000);
+        assert_eq!(minimum_exclusive_frames(rounded, 48_000), Some(128));
+        assert_eq!(minimum_exclusive_frames(rounded + 1, 48_000), Some(129));
         assert_eq!(minimum_exclusive_frames(0, 48_000), None);
         assert_eq!(minimum_exclusive_frames(-1, 48_000), None);
     }
 
     #[test]
-    fn next_exclusive_preset_is_the_smallest_supported_choice() {
-        assert_eq!(next_exclusive_preset(64), Some(64));
-        assert_eq!(next_exclusive_preset(288), Some(512));
+    fn next_exclusive_request_respects_host_bounds_without_promising_alignment() {
+        assert_eq!(next_exclusive_preset(1), Some(4));
+        assert_eq!(next_exclusive_preset(288), Some(288));
+        assert_eq!(next_exclusive_preset(289), Some(292));
         assert_eq!(next_exclusive_preset(4097), None);
+        assert_eq!(next_exclusive_preset(u32::MAX), None);
     }
 
     #[test]

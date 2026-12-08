@@ -648,6 +648,7 @@ impl EngineBackend<f64> for MockBackend {
                 driver_latency: None,
                 queued_boundary: None,
                 absent: false,
+                open_error: None,
             },
             counters,
         ));

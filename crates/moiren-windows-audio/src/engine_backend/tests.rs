@@ -75,10 +75,7 @@ fn virtual_mono_does_not_require_a_physical_master() {
     let (host, _rt) = bus.create_host(8).unwrap();
     let request = request(&project, &host);
     assert_eq!(validate(&request), Ok(96_000));
-    assert_eq!(
-        select_clock(&request, &[]),
-        Ok(ProjectClock::VirtualRealtime)
-    );
+    assert_eq!(requested_clock(&request), Ok(ProjectClock::VirtualRealtime));
 }
 
 fn backend<S: ProcessingSample>(probe: &Arc<Probe>) -> ProfessionalBackend<S> {
@@ -357,7 +354,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
             ..physical_device(ClockRole::Master)
         },
         DeviceOptions {
-            period_frames: Some(100),
+            period_frames: Some(101),
             ..physical_device(ClockRole::Master)
         },
     ] {
@@ -367,8 +364,9 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
             unreachable!()
         };
         output.device = device;
+        assert!(validate(&request(&project, &host)).is_ok());
         assert!(matches!(
-            validate(&request(&project, &host)),
+            validation::validate_device(device),
             Err(BackendError::Unsupported(_))
         ));
     }
@@ -384,7 +382,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
         let request = request(&project, &host);
         assert!(validate(&request).is_ok());
         assert!(matches!(
-            select_clock(&request, &[]),
+            requested_clock(&request),
             Err(BackendError::Unsupported(_))
         ));
     }
@@ -527,7 +525,7 @@ fn virtual_prepare_and_activation_failures_are_local() {
 }
 
 #[test]
-fn native_prepare_failures_never_claim_vad_sessions_for_an_unrendered_plan() {
+fn native_rejections_do_not_claim_vad_before_render_and_keep_it_running() {
     let mut project = virtual_project(2, 88_200);
     add_physical_output(&mut project, 2);
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
@@ -558,15 +556,20 @@ fn native_prepare_failures_never_claim_vad_sessions_for_an_unrendered_plan() {
             &CancellationToken::default(),
             &native,
         );
-        assert!(result.is_err());
+        let prepared = result.expect("unusable master falls back to the virtual clock");
         assert_sessions_joined(&probe, 0);
-        assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 0);
+        assert_eq!(probe.prepared.load(Ordering::Acquire), 0);
+        assert_eq!(probe.clock_prepared.load(Ordering::Acquire), 1);
         assert_eq!(probe.activated.load(Ordering::Acquire), 0);
         assert_eq!(native.probe.started.load(Ordering::Acquire), 0);
-        assert_eq!(
-            native.probe.dropped.load(Ordering::Acquire),
-            usize::from(!faults.open)
-        );
+        wait_until(|| native.probe.dropped.load(Ordering::Acquire) == usize::from(!faults.open));
+        let owner = attach(&project, prepared, CancellationToken::default());
+        owner.activate().unwrap();
+        wait_until(|| {
+            owner.status() == OwnerStatus::Running && probe.activated.load(Ordering::Acquire) == 2
+        });
+        assert!(owner.timeline().unwrap().frame > 0);
+        assert_eq!(owner.stop_and_join().error, None);
     }
 }
 
@@ -1264,7 +1267,7 @@ fn wasapi_stream_project(
 }
 
 #[test]
-fn concurrent_open_rejections_keep_both_stream_requests() {
+fn concurrent_open_failures_keep_the_graph_running_and_report_both_requests() {
     struct RejectStreams;
     impl NativeDevices for RejectStreams {
         fn resolve(
@@ -1301,34 +1304,113 @@ fn concurrent_open_rejections_keep_both_stream_requests() {
         &CancellationToken::default(),
         &RejectStreams,
     );
-    let Err(BackendError::StreamOpenFailures(failures)) = result else {
-        panic!("both native open failures must reach the caller");
+    let prepared = result.expect("native device errors must not prevent preparation");
+    let owner = attach(&project, prepared, CancellationToken::default());
+    owner.activate().unwrap();
+    wait_until(|| {
+        owner.status() == OwnerStatus::Running && owner.timeline().is_some_and(|t| t.frame > 0)
+    });
+    let snapshot = backend.observations().snapshot().unwrap();
+    assert!(snapshot.running);
+    assert_eq!(snapshot.streams.len(), 2);
+    assert!(snapshot.streams.iter().all(|stream| stream.absent));
+    let input = snapshot
+        .streams
+        .iter()
+        .find(|stream| stream.node == source)
+        .unwrap();
+    assert!(input.input);
+    assert_eq!(input.endpoint, StreamEndpoint::Physical("input".into()));
+    assert_eq!(input.requested.hardware_sample_rate, Some(96_000));
+    assert!(matches!(
+        input.open_error,
+        Some(BackendError::ExclusiveFormatUnsupported { .. })
+    ));
+    let output = snapshot
+        .streams
+        .iter()
+        .find(|stream| stream.node == sink)
+        .unwrap();
+    assert!(!output.input && !output.master);
+    assert_eq!(output.endpoint, StreamEndpoint::Physical("output".into()));
+    assert_eq!(output.requested.period_frames, Some(128));
+    assert!(matches!(
+        output.open_error,
+        Some(BackendError::ExclusiveBufferBelowMinimum {
+            minimum_frames: 288,
+            ..
+        })
+    ));
+    assert_eq!(owner.stop_and_join().error, None);
+}
+
+#[test]
+fn invalid_device_period_does_not_stop_a_healthy_master() {
+    let (mut project, source, sink) = wasapi_stream_project("input", "output");
+    let NodeConfig::Input(input) = project.nodes.get_mut(&source).unwrap() else {
+        unreachable!()
     };
-    assert_eq!(failures.len(), 2);
-    assert!(failures.iter().any(|failure| {
-        failure.node == source
-            && failure.input
-            && failure.endpoint == "input"
-            && failure.requested.hardware_sample_rate == Some(96_000)
-            && matches!(
-                failure.reason,
-                BackendError::ExclusiveFormatUnsupported { .. }
-            )
-    }));
-    assert!(failures.iter().any(|failure| {
-        failure.node == sink
-            && !failure.input
-            && failure.endpoint == "output"
-            && failure.requested.period_frames == Some(128)
-            && matches!(
-                failure.reason,
-                BackendError::ExclusiveBufferBelowMinimum {
-                    minimum_frames: 288,
-                    next_preset: Some(512),
-                    ..
-                }
-            )
-    }));
+    input.device.period_frames = Some(129);
+    let native = native_devices(Faults::default());
+    let backend = ProfessionalBackend::<f64>::new().unwrap();
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let cancel = CancellationToken::default();
+    let prepared = backend
+        .prepare_with_native(request(&project, &host), &cancel, &native)
+        .unwrap();
+    let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| {
+        owner.status() == OwnerStatus::Running && native.probe.written.load(Ordering::Acquire) > 0
+    });
+    let streams = backend.observations().snapshot().unwrap().streams;
+    assert!(
+        streams
+            .iter()
+            .any(|stream| stream.node == source && stream.absent && stream.open_error.is_some())
+    );
+    assert!(
+        streams
+            .iter()
+            .any(|stream| stream.node == sink && stream.master && !stream.absent)
+    );
+    assert_eq!(native.probe.opened.load(Ordering::Acquire), 1);
+    assert_eq!(
+        native.probe.marker_frames.load(Ordering::Acquire),
+        0,
+        "failed capture must supply silence"
+    );
+    assert_eq!(owner.stop_and_join().error, None);
+}
+
+#[test]
+fn failed_native_start_switches_to_qpc_without_stopping_the_graph() {
+    let mut project = virtual_project(2, 88_200);
+    let output = add_physical_output(&mut project, 2);
+    let probe = Arc::new(Probe::default());
+    let backend = backend::<f32>(&probe);
+    let native = native_devices(Faults {
+        start: true,
+        ..Default::default()
+    });
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let (host, _rt) = bus.create_host(8).unwrap();
+    let cancel = CancellationToken::default();
+    let prepared = backend
+        .prepare_with_native(request(&project, &host), &cancel, &native)
+        .unwrap();
+    let owner = attach(&project, prepared, cancel);
+    owner.activate().unwrap();
+    wait_until(|| {
+        owner.status() == OwnerStatus::Running && owner.timeline().is_some_and(|t| t.frame > 0)
+    });
+    let streams = backend.observations().snapshot().unwrap().streams;
+    let stream = streams.iter().find(|stream| stream.node == output).unwrap();
+    assert!(stream.absent);
+    assert_eq!(stream.open_error, Some(native_error("start")));
+    assert_eq!(native.probe.started.load(Ordering::Acquire), 0);
+    assert_eq!(owner.stop_and_join().error, None);
 }
 
 #[test]

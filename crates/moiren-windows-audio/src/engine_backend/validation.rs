@@ -2,8 +2,7 @@
 use super::*;
 
 /// Admission checks that run before endpoints are resolved. Returns the
-/// processing rate; the clock follows in [`select_clock`] once absence is
-/// known.
+/// processing rate; endpoint settings and the effective clock are handled separately.
 pub(super) fn validate(request: &PrepareRequest<'_>) -> Result<u32, BackendError> {
     let project = request.project;
     project.validate().map_err(unsupported)?;
@@ -62,17 +61,6 @@ pub(super) fn validate(request: &PrepareRequest<'_>) -> Result<u32, BackendError
         if channels != 2 {
             return Err(unsupported("professional graph IO is stereo"));
         }
-        if device
-            .hardware_sample_rate
-            .is_some_and(|rate| !SAMPLE_RATES.contains(&rate))
-            || device
-                .period_frames
-                .is_some_and(|frames| !(64..=4096).contains(&frames) || !frames.is_power_of_two())
-        {
-            return Err(unsupported(
-                "unsupported requested native rate or buffer size",
-            ));
-        }
     }
     let sr = project.processing.engine.processing_sr;
     if !SAMPLE_RATES.iter().any(|&rate| f64::from(rate) == sr) {
@@ -93,38 +81,41 @@ pub(super) fn validate(request: &PrepareRequest<'_>) -> Result<u32, BackendError
     Ok(sr as u32)
 }
 
-/// Picks the project clock once endpoint presence is known. Exactly one
-/// master is required among all physical outputs (a configuration fact), but
-/// an absent master degrades the whole project to the QPC virtual clock —
-/// the present outputs keep rendering as followers while the device is gone.
-pub(super) fn select_clock(
-    request: &PrepareRequest<'_>,
-    absent: &[NodeId],
-) -> Result<ProjectClock, BackendError> {
-    let mut physical_outputs = Vec::new();
-    for (&node, config) in &request.project.nodes {
-        if let NodeConfig::Output(output) = config
-            && matches!(output.target, OutputTarget::Physical(_))
-        {
-            physical_outputs.push((node, output.device.clock_role));
-        }
+pub(super) fn validate_device(device: DeviceOptions) -> Result<(), BackendError> {
+    if device
+        .hardware_sample_rate
+        .is_some_and(|rate| !SAMPLE_RATES.contains(&rate))
+    {
+        return Err(unsupported("unsupported requested native sample rate"));
     }
-    if physical_outputs.is_empty() {
-        return Ok(ProjectClock::VirtualRealtime);
+    if let Some(frames) = device.period_frames {
+        let frames = u32::try_from(frames).map_err(unsupported)?;
+        moiren_engine::audio_config::validate_stream_buffer(frames).map_err(unsupported)?;
     }
-    let mut masters = physical_outputs
+    Ok(())
+}
+
+/// The graph names one master; preparation uses QPC if its stream could not be opened.
+pub(super) fn requested_clock(request: &PrepareRequest<'_>) -> Result<ProjectClock, BackendError> {
+    let mut physical_outputs = request
+        .project
+        .nodes
         .iter()
-        .filter(|(_, role)| *role == ClockRole::Master);
-    let master = masters.next().ok_or_else(|| {
-        unsupported("professional backend needs exactly one physical output master")
-    })?;
-    if masters.next().is_some() {
-        return Err(unsupported(
-            "professional backend needs exactly one physical output master",
-        ));
-    }
-    if absent.contains(&master.0) {
+        .filter_map(|(&node, config)| match config {
+            NodeConfig::Output(output) if matches!(output.target, OutputTarget::Physical(_)) => {
+                Some((node, output.device.clock_role))
+            }
+            _ => None,
+        })
+        .peekable();
+    if physical_outputs.peek().is_none() {
         return Ok(ProjectClock::VirtualRealtime);
     }
-    Ok(ProjectClock::Physical(master.0))
+    let mut masters = physical_outputs.filter(|(_, role)| *role == ClockRole::Master);
+    match (masters.next(), masters.next()) {
+        (Some((node, _)), None) => Ok(ProjectClock::Physical(node)),
+        _ => Err(unsupported(
+            "professional backend needs exactly one physical output master",
+        )),
+    }
 }

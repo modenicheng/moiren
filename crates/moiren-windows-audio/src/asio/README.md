@@ -33,14 +33,16 @@ produces a descriptive error when opening.
 - Rates: 44100, 48000, 88200 and 96000 Hz. The backend calls `canSampleRate`,
   `setSampleRate` and `getSampleRate`, and verifies the result again after buffer
   creation and before starting. It never substitutes another rate.
-- Explicit buffer requests: 64, 128, 256, 512, 1024, 2048 or 4096 frames. A
-  request must satisfy the driver's min/max and granularity exactly. There is no
-  fallback to the preferred size.
-- `buffer_frames = 0`: choose the driver's preferred size, bounded to 64..=4096
-  frames. A native non-power-of-two preferred size is accepted if it satisfies
-  the reported driver rules. `info().buffer_frames` always reports the actual
-  resolved size. The parent backend should map `StreamSettings.buffer_frames =
-  None` (or `DeviceOptions.period_frames = None`) to this zero sentinel.
+- 显式缓冲请求：4..=4096 帧且为 4 的倍数，同时满足驱动报告的最小值、最大值和步进规则。
+  ASIO 正步进从最小值起算，`-1` 从最小值开始逐次翻倍，`0` 仅接受驱动首选值（即使驱动报告的
+  范围不止一个值）。显式请求失败不会改用首选值。
+- `buffer_frames = 0` 表示使用驱动首选值；仍受 4..=4096 的存储上限及驱动规则约束，
+  但不额外施加显式请求的 4 帧步进。`info().buffer_frames` 报告实际采用的帧数。
+  上层把 `StreamSettings.buffer_frames = None` 或 `DeviceOptions.period_frames = None` 映射成 0。
+- [`query_buffer_support`](../buffer_support.rs) 报告驱动原始范围；`supports` 另行过滤宿主约束。
+  空闲时只初始化驱动并读取能力，不切换采样率、创建缓冲区或启动音频。只有驱动的当前采样率与
+  请求一致且方向存在时才返回能力；其他情形报能力未知。已打开的会话复用它在配置采样率后读取
+  的快照，仅匹配相同驱动、采样率和已打开方向，不尝试第二次激活。驱动故障或释放使快照失效。
 - PCM16, packed PCM24, PCM32, float32 and float64 support both byte orders.
   ASIO's left-aligned PCM24-in-32 and right-aligned PCM16/24-in-32 containers
   are also supported, with effective bit depth reported as PCM24 or PCM16/24.
@@ -61,10 +63,10 @@ produces a descriptive error when opening.
 
 ## Callback ownership and teardown
 
-A process-wide exclusive lease spans activation through final COM Release.
-Competing opens return `ResourceUnavailable`. Every data/metadata callback
-increments a global reader count **before** loading the context pointer.
-Publication and reader retirement use sequentially consistent atomics.
+整个进程的 ASIO 会话共用一把独占租约，从激活持有到最终 COM Release。流已占用时，新的打开
+请求直接返回 `ResourceUnavailable`。若查询先占用了租约，打开请求优先于后续查询，最多等待
+2 秒；第三方驱动若仍未退出，则报不可用而不是强行打开第二会话。数据与元数据回调在加载
+上下文指针**之前**递增全局读者计数；发布上下文与回收读者使用顺序一致的原子操作。
 
 Callbacks copy native sample bytes through fixed-capacity `rtrb` rings and
 signal a kernel event. They do not convert samples, allocate/deallocate, acquire

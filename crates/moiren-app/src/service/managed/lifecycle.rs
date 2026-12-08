@@ -26,6 +26,7 @@ impl ManagedDriver {
                 *observations.lock().unwrap_or_else(|p| p.into_inner()) = None;
             }
             c.professional_observations = None;
+            self.observation_refresh = None;
         }
         self.edits.clear();
         self.clear_parameters(c);
@@ -71,6 +72,8 @@ impl ManagedDriver {
         // Any apply — automatic or explicit — consumes the pending auto-apply
         // deadline; a structural edit during this apply re-arms it.
         self.auto_apply_deadline = None;
+        let retry =
+            std::mem::take(&mut self.retry_failed_streams) && self.has_null_physical_stream();
         let mut preparation = c.graph.preparation();
         // Plugin assignments resolve against the service's current library;
         // an id that vanished since assignment fails at its node.
@@ -104,7 +107,8 @@ impl ManagedDriver {
             }
         };
         if self.owner.as_ref().is_some_and(|o| {
-            o.document != self.document
+            retry
+                || o.document != self.document
                 || o.profile != profile
                 || o.audio_settings != settings
                 || (o.exports != preparation.exports && {

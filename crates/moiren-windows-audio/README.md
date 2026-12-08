@@ -63,13 +63,23 @@ and missing/multiple masters are rejected. Explicit hardware-rate intent is
 checked against the endpoint mix rate, not a converted client's rate. Shared
 mode never reconfigures that endpoint. Custom input budgets still require
 physical capture negotiation.
-`DeviceOptions::period_frames` requests an exact Shared engine period in frames
-(64..=4096, power of two; validated before initialization). Without an explicit
-`hardware_sample_rate` the processing rate is used. This is period intent, not an
-actual-period observation; Windows may negotiate a different period. Omitting the
-field retains the latency profile or endpoint-default period policy.
-Both sides share one cancellation signal and activation gate. `Running` requires
-every native stream to acknowledge Start; a stream failure stops the linked owners.
+Explicit physical `DeviceOptions::period_frames` requests are multiples of four
+from 4 through 4096. Hardware rules further restrict that domain. WASAPI Shared
+uses exact periods where Client3 and the matching format permit; the conversion
+path does not promise an exact period. WASAPI Exclusive can report its minimum
+before opening, but final driver alignment is checked at open. ASIO sizes follow
+the driver's buffer rules. Requested sizes are not actual-period observations.
+
+Physical admission (`engine_backend/physical.rs`) resolves endpoint intent,
+collects the parallel owner handshakes, and binds each result. A rejected or
+unavailable stream keeps its node: capture supplies zeros, render discards frames,
+and observations carry the failed request separately from live telemetry. WASAPI
+streams are independent; an ASIO duplex driver opens as one group. If the physical
+master fails, QPC drives the graph and healthy outputs become followers. Native
+Start refusal uses the already-prepared fallback; graph/clock invariants and
+internal runtime errors still have their own fatal paths. Configuration rejection
+is not a device-return signal and does not trigger repeated opens. An explicit
+Apply retries; missing and unplugged devices use the existing return watch.
 
 Compatible updates retain every active output consumer and transfer each sole
 writer at the block boundary. Managed attachment installs all required engine

@@ -61,7 +61,7 @@ fn invalid_audio_preferences_do_not_replace_a_valid_file() {
     save_preferences_at(&path, &AppPreferences::default()).unwrap();
     let original = fs::read(&path).unwrap();
     let mut preferences = AppPreferences::default();
-    preferences.audio.output.buffer_frames = Some(480);
+    preferences.audio.output.buffer_frames = Some(481);
     assert!(save_preferences_at(&path, &preferences).is_err());
     assert_eq!(fs::read(path).unwrap(), original);
 }

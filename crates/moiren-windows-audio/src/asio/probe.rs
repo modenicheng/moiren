@@ -7,7 +7,10 @@
 use super::{AsioCapabilities, AsioOptions};
 use crate::native::NativeStream;
 use anyhow::{Context, Result, ensure};
-use moiren_engine::host::BackendError;
+use moiren_engine::{
+    audio_config::{MAX_STREAM_BUFFER_FRAMES, MIN_STREAM_BUFFER_FRAMES},
+    host::BackendError,
+};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -225,13 +228,14 @@ pub fn run_stream(
     observe: impl FnOnce(&dyn NativeStream, Option<&Transfers>),
 ) -> Result<Transfers, BackendError> {
     let mut result = (|| {
-        let frames = stream.info().buffer_frames as usize;
+        let frames = stream.info().buffer_frames;
         // Do not trust a native buffer preference to size an unbounded probe.
-        if !(64..=4096).contains(&frames) {
+        if !native_buffer_in_bounds(frames) {
             return Err(BackendError::Unsupported(format!(
-                "ASIO probe period {frames} is outside 64..=4096"
+                "ASIO probe period {frames} is outside the host's native buffer bounds"
             )));
         }
+        let frames = frames as usize;
         let silence = vec![[0.0; 2]; frames];
         let mut capture = vec![[0.0; 2]; frames];
         stream.start()?;
@@ -261,6 +265,10 @@ pub fn run_stream(
     result
 }
 
+fn native_buffer_in_bounds(frames: u32) -> bool {
+    (MIN_STREAM_BUFFER_FRAMES..=MAX_STREAM_BUFFER_FRAMES).contains(&frames)
+}
+
 pub fn stream_options(capabilities: &AsioCapabilities) -> Result<AsioOptions> {
     let input = !capabilities.inputs.is_empty();
     let output = !capabilities.outputs.is_empty();
@@ -269,8 +277,8 @@ pub fn stream_options(capabilities: &AsioCapabilities) -> Result<AsioOptions> {
         "ASIO driver reports no input or output channels"
     );
     ensure!(
-        (64..=4096).contains(&capabilities.buffer.preferred_frames),
-        "driver preferred buffer {} is outside the stream's 64..=4096 range; not substituting another size",
+        native_buffer_in_bounds(capabilities.buffer.preferred_frames),
+        "driver preferred buffer {} is outside the host's native buffer bounds; not substituting another size",
         capabilities.buffer.preferred_frames
     );
     let sample_rate = capabilities

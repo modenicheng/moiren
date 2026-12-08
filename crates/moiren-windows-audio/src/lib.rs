@@ -11,6 +11,7 @@
 pub mod asio;
 #[cfg(windows)]
 pub(crate) mod bridge;
+pub mod buffer_support;
 pub mod capture;
 #[cfg(any(windows, test))]
 pub(crate) mod capture_packet;

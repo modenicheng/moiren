@@ -137,9 +137,11 @@ rules:
 Every blocking wait on a control-side teardown or open path is bounded, and
 the bounds are layered:
 
-- **Open, per native device group** — 10 s (`OPEN_DEADLINE`,
-  `engine_backend.rs`): a wedged endpoint degrades to a null stream instead
-  of freezing session start.
+- **Open handshake, per native device group** — 10 s (`OPEN_DEADLINE`,
+  `engine_backend.rs`): a wedged open degrades to a null stream. A returned
+  native Start rejection also degrades the stream and, for the master,
+  activates the standby clock. The open deadline does not cover a driver
+  that never returns from Start.
 - **Teardown, per resource** — 2 s (`NATIVE_TEARDOWN_DEADLINE`, `lib.rs`):
   bounds one worker join, one auxiliary join, one capture-session drop join,
   and the ASIO detach reader barrier. A resource that misses its deadline is

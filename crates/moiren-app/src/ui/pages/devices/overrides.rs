@@ -98,6 +98,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                                     draft.audio.output_overrides.remove(&defaults_id);
                                 }
                                 draft.changed();
+                                shell.reset_device_buffer_text(cx);
                                 cx.notify();
                             })
                         }),

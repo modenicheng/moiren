@@ -1,7 +1,7 @@
 use moiren_engine::{
     audio_config::{
-        AudioBackend, AudioSettings, BUFFER_SIZES, ProcessingPrecision, ProcessingSettings,
-        SAMPLE_RATES, SampleFormat, StreamSettings,
+        AudioBackend, AudioConfigError, AudioSettings, BUFFER_SIZES, ProcessingPrecision,
+        ProcessingSettings, SAMPLE_RATES, SampleFormat, StreamSettings, validate_stream_buffer,
     },
     boundary::ClockRole,
     node::DeviceMode,
@@ -44,14 +44,29 @@ fn unsupported_rates_buffers_and_device_keys_are_rejected() {
         settings.processing.sample_rate = invalid;
         assert!(settings.validate().is_err(), "rate {invalid}");
     }
-    for invalid in [0, 32, 65, 480, 8192] {
+    for invalid in [0, 3, 65, 4097, 4100, u32::MAX] {
         let mut settings = AudioSettings::default();
         settings.input.buffer_frames = Some(invalid);
-        assert!(settings.validate().is_err(), "buffer {invalid}");
-        settings.input.buffer_frames = Some(256);
-        settings.processing.block_frames = invalid;
-        assert!(settings.validate().is_err(), "block {invalid}");
+        assert_eq!(
+            settings.validate(),
+            Err(AudioConfigError::InvalidStreamBufferSize)
+        );
+        assert_eq!(
+            validate_stream_buffer(invalid),
+            Err(AudioConfigError::InvalidStreamBufferSize)
+        );
     }
+    for valid_stream in [4, 32, 96, 480] {
+        let mut settings = AudioSettings::default();
+        settings.input.buffer_frames = Some(valid_stream);
+        settings.validate().unwrap();
+        settings.processing.block_frames = valid_stream;
+        assert_eq!(
+            settings.validate(),
+            Err(AudioConfigError::InvalidBufferSize)
+        );
+    }
+    validate_stream_buffer(4096).unwrap();
     for key in ["", " ", "driver\0id"] {
         let mut settings = AudioSettings::default();
         settings

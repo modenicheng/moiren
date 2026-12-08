@@ -70,7 +70,7 @@ unsafe extern "system" fn add_ref(_: *mut abi::Driver) -> u32 {
 unsafe extern "system" fn release(raw: *mut abi::Driver) -> u32 {
     let driver = unsafe { fake(raw) };
     assert!(
-        callback::Exclusive::acquire().is_err(),
+        callback::Exclusive::acquire_query().is_err(),
         "lease must outlive Release"
     );
     assert!(
@@ -240,23 +240,57 @@ static VTABLE: abi::VTable = abi::VTable {
     output_ready: forbidden,
 };
 
+fn metadata_driver(metadata: Metadata, events: &Events) -> QueryDriver {
+    let raw = Box::into_raw(Box::new(MetadataDriver {
+        interface: abi::Driver { vtable: &VTABLE },
+        metadata,
+        events: Arc::clone(events),
+        owner: std::thread::current().id(),
+    }));
+    QueryDriver {
+        driver: unsafe { Driver::from_test_raw(raw.cast()) },
+        _apartment: None,
+        identity: AsioDriver {
+            id: "{01234567-89AB-CDEF-0123-456789ABCDEF}".into(),
+            name: "Registry description".into(),
+        },
+    }
+}
+
 fn snapshot(metadata: Metadata, events: &Events) -> Result<AsioCapabilities, BackendError> {
-    query_with_driver(|| {
-        let raw = Box::into_raw(Box::new(MetadataDriver {
-            interface: abi::Driver { vtable: &VTABLE },
-            metadata,
-            events: Arc::clone(events),
-            owner: std::thread::current().id(),
-        }));
-        Ok(QueryDriver {
-            driver: unsafe { Driver::from_test_raw(raw.cast()) },
-            _apartment: None,
-            identity: AsioDriver {
-                id: "{01234567-89AB-CDEF-0123-456789ABCDEF}".into(),
-                name: "Registry description".into(),
-            },
-        })
-    })
+    query_with_driver(|| Ok(metadata_driver(metadata, events)))
+}
+
+#[test]
+fn buffer_query_is_read_only_and_never_relabels_a_different_rate() {
+    let _serial = callback::TEST_SERIAL.lock().unwrap();
+    let probe = |metadata, events, rate| {
+        query_leased_driver(
+            callback::Exclusive::acquire_query().unwrap(),
+            || Ok(metadata_driver(metadata, events)),
+            |driver| driver.buffer_support(true, rate),
+        )
+    };
+    let events = Events::default();
+    let support = probe(Metadata::default(), &events, 48_000).unwrap();
+    assert!(support.supports(96));
+    assert!(!support.supports(100));
+    assert_eq!(support.max_frames(), Some(4096));
+    assert_released(&events);
+
+    let events = Events::default();
+    assert!(probe(Metadata::default(), &events, 44_100).is_err());
+    assert!(!events.lock().unwrap().contains(&"getBufferSize"));
+    assert_released(&events);
+
+    let events = Events::default();
+    let no_inputs = Metadata {
+        inputs: 0,
+        ..Metadata::default()
+    };
+    assert!(probe(no_inputs, &events, 48_000).is_err());
+    assert!(!events.lock().unwrap().contains(&"getBufferSize"));
+    assert_released(&events);
 }
 
 fn assert_released(events: &Events) {

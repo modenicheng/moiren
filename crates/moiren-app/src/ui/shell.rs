@@ -375,7 +375,7 @@ impl StudioShell {
             crate::project::UiDensity::Compact => Density::Compact,
             _ => Density::Comfortable,
         };
-        let settings = settings::SettingsEditor::new(&preferences, cx);
+        let settings = settings::SettingsEditor::new(&preferences, window, cx);
         let export_controls = devices::ExportControls::new(window, cx);
         let mixer_geometry = mixer::page::Geometry::default();
         let graph_canvas_frame = pages::graph::graph_canvas_view::PreparedFrame::default();
@@ -988,6 +988,7 @@ impl Render for StudioShell {
             self.chrome.inspector_open = false;
         }
         self.chrome.compact = compact;
+        self.sync_buffer_editor(window, cx);
         let visible =
             window.is_visible() && matches!(self.presentation.page(), Page::Graph | Page::Mixer);
         // Meter pumping lives in the pages' dedicated meter-frame views
@@ -1133,6 +1134,13 @@ impl StudioShell {
     fn typing_focus(&self, focused: &FocusHandle, cx: &App) -> bool {
         self.graph_view.node_search.read(cx).focus_handle(cx) == *focused
             || self
+                .settings
+                .editor
+                .buffer_inputs
+                .globals()
+                .iter()
+                .any(|input| input.read(cx).focus_handle(cx) == *focused)
+            || self
                 .text_input_entities()
                 .iter()
                 .any(|input| input.read(cx).focus_handle(cx) == *focused)
@@ -1149,6 +1157,7 @@ impl StudioShell {
         inputs.extend(self.mixer.presentation.text_input_entities().cloned());
         inputs.push(self.inspector.dials.input.clone());
         inputs.extend(self.devices.export_controls.input_entities());
+        inputs.push(self.settings.editor.buffer_inputs.device().clone());
         inputs
     }
 

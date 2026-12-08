@@ -10,7 +10,11 @@ use crate::{
 };
 
 pub const SAMPLE_RATES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
+/// DSP processing block presets, not native stream buffer capabilities.
 pub const BUFFER_SIZES: [u32; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
+pub const MIN_STREAM_BUFFER_FRAMES: u32 = 4;
+pub const MAX_STREAM_BUFFER_FRAMES: u32 = 4096;
+pub const STREAM_BUFFER_ALIGNMENT: u32 = 4;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -126,7 +130,7 @@ impl StreamSettings {
             validate_rate(rate)?;
         }
         if let Some(frames) = self.buffer_frames {
-            validate_buffer(frames)?;
+            validate_stream_buffer(frames)?;
         }
         Ok(())
     }
@@ -208,6 +212,8 @@ pub enum AudioConfigError {
     InvalidSampleRate,
     #[error("buffer must be 64, 128, 256, 512, 1024, 2048 or 4096 frames")]
     InvalidBufferSize,
+    #[error("stream buffer must be a multiple of 4 in 4..=4096 frames")]
+    InvalidStreamBufferSize,
     #[error("device identity must contain 1 to 32768 bytes without NUL")]
     InvalidDeviceIdentity,
     #[error("at most 256 device overrides can be saved per direction")]
@@ -219,6 +225,17 @@ fn validate_rate(rate: u32) -> Result<(), AudioConfigError> {
         Ok(())
     } else {
         Err(AudioConfigError::InvalidSampleRate)
+    }
+}
+
+/// Validate explicit stream intent before applying native period rules.
+pub fn validate_stream_buffer(frames: u32) -> Result<(), AudioConfigError> {
+    if (MIN_STREAM_BUFFER_FRAMES..=MAX_STREAM_BUFFER_FRAMES).contains(&frames)
+        && frames.is_multiple_of(STREAM_BUFFER_ALIGNMENT)
+    {
+        Ok(())
+    } else {
+        Err(AudioConfigError::InvalidStreamBufferSize)
     }
 }
 

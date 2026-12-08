@@ -125,41 +125,12 @@ pub fn query_capabilities(driver_id: &str) -> Result<AsioCapabilities, BackendEr
     #[cfg(all(windows, target_pointer_width = "64"))]
     {
         let driver_id = driver_id.to_owned();
-        let thread_guard = moiren_engine::threads::register_thread(
-            "moiren-asio-capabilities",
-            moiren_engine::threads::ThreadClass::Control,
-        );
-        std::thread::Builder::new()
-            .name("moiren-asio-capabilities".into())
-            .spawn(move || {
-                thread_guard.enter();
-                query_with_driver(|| {
-                    let clsid = super::registry::parse_id(&driver_id)?;
-                    let id = super::registry::canonical_id(&clsid);
-                    log::debug!(target: "moiren::audio::asio::capabilities", "query stage=registry.list enter driver={id}");
-                    let identity = super::registry::list()?
-                        .into_iter()
-                        .find(|entry| entry.id == id)
-                        .ok_or_else(|| BackendError::ResourceUnavailable(format!(
-                            "ASIO driver {id} is not registered in the 64-bit SOFTWARE\\ASIO registry"
-                        )))?;
-                    log::debug!(target: "moiren::audio::asio::capabilities", "query stage=registry.list exit");
-                    log::debug!(target: "moiren::audio::asio::capabilities", "query stage=apartment.new enter");
-                    let apartment = Apartment::new()?;
-                    log::debug!(target: "moiren::audio::asio::capabilities", "query stage=apartment.new exit");
-                    log::debug!(target: "moiren::audio::asio::capabilities", "query stage=CoCreateInstance enter");
-                    let driver = Driver::open(&clsid)?;
-                    log::debug!(target: "moiren::audio::asio::capabilities", "query stage=CoCreateInstance exit");
-                    Ok(QueryDriver {
-                        driver,
-                        _apartment: Some(apartment),
-                        identity,
-                    })
-                })
+        run_query_owner(move || {
+            query_with_driver(|| {
+                let clsid = super::registry::parse_id(&driver_id)?;
+                QueryDriver::open(&clsid)
             })
-            .map_err(|error| BackendError::Failed(format!("ASIO query owner spawn failed: {error}")))?
-            .join()
-            .map_err(|_| BackendError::Failed("ASIO query owner panicked".into()))?
+        })
     }
     #[cfg(not(all(windows, target_pointer_width = "64")))]
     {
@@ -170,6 +141,102 @@ pub fn query_capabilities(driver_id: &str) -> Result<AsioCapabilities, BackendEr
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 use super::driver::{Apartment, Driver};
+#[cfg(all(windows, target_pointer_width = "64"))]
+use crate::buffer_support::BufferSupport;
+#[cfg(all(windows, target_pointer_width = "64"))]
+use windows::core::GUID;
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) fn query_buffer_support(
+    driver_id: &str,
+    input: bool,
+    sample_rate: u32,
+) -> Result<BufferSupport, BackendError> {
+    use super::{buffer::validate_options, callback::Exclusive, registry};
+
+    validate_options(sample_rate, 0, input, !input)?;
+    let clsid = registry::parse_id(driver_id)?;
+    if let Some(support) = active_buffer_support(clsid, input, sample_rate) {
+        return Ok(support);
+    }
+    run_query_owner(move || {
+        let lease = match Exclusive::acquire_query() {
+            Ok(lease) => lease,
+            Err(error) => return active_buffer_support(clsid, input, sample_rate).ok_or(error),
+        };
+        query_leased_driver(
+            lease,
+            || QueryDriver::open(&clsid),
+            |driver| driver.buffer_support(input, sample_rate),
+        )
+    })
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn run_query_owner<T: Send + 'static>(
+    query: impl FnOnce() -> Result<T, BackendError> + Send + 'static,
+) -> Result<T, BackendError> {
+    let thread_guard = moiren_engine::threads::register_thread(
+        "moiren-asio-capabilities",
+        moiren_engine::threads::ThreadClass::Control,
+    );
+    std::thread::Builder::new()
+        .name("moiren-asio-capabilities".into())
+        .spawn(move || {
+            thread_guard.enter();
+            query()
+        })
+        .map_err(|error| BackendError::Failed(format!("ASIO query owner spawn failed: {error}")))?
+        .join()
+        .map_err(|_| BackendError::Failed("ASIO query owner panicked".into()))?
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+struct ActiveBuffers {
+    clsid: GUID,
+    input: bool,
+    output: bool,
+    sample_rate: u32,
+    support: BufferSupport,
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+static ACTIVE_BUFFERS: std::sync::Mutex<Option<ActiveBuffers>> = std::sync::Mutex::new(None);
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(super) fn publish_active_buffers(
+    lease: &super::callback::Exclusive,
+    clsid: GUID,
+    input: bool,
+    output: bool,
+    sample_rate: u32,
+    support: BufferSupport,
+) {
+    let mut slot = ACTIVE_BUFFERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *slot = Some(ActiveBuffers {
+        clsid,
+        input,
+        output,
+        sample_rate,
+        support,
+    });
+    lease.mark_buffer_support_valid();
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn active_buffer_support(clsid: GUID, input: bool, sample_rate: u32) -> Option<BufferSupport> {
+    let slot = ACTIVE_BUFFERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let active = slot.as_ref()?;
+    (super::callback::buffer_support_valid()
+        && active.clsid == clsid
+        && active.sample_rate == sample_rate
+        && if input { active.input } else { active.output })
+    .then_some(active.support)
+}
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 struct QueryDriver {
@@ -185,8 +252,17 @@ fn query_with_driver(
     open: impl FnOnce() -> Result<QueryDriver, BackendError>,
 ) -> Result<AsioCapabilities, BackendError> {
     log::debug!(target: "moiren::audio::asio::capabilities", "query stage=lease.acquire enter");
-    let lease = super::callback::Exclusive::acquire()?;
+    let lease = super::callback::Exclusive::acquire_query()?;
     log::debug!(target: "moiren::audio::asio::capabilities", "query stage=lease.acquire exit");
+    query_leased_driver(lease, open, QueryDriver::snapshot)
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn query_leased_driver<T>(
+    lease: super::callback::Exclusive,
+    open: impl FnOnce() -> Result<QueryDriver, BackendError>,
+    query: impl FnOnce(&QueryDriver) -> Result<T, BackendError>,
+) -> Result<T, BackendError> {
     log::debug!(target: "moiren::audio::asio::capabilities", "query stage=driver.open enter");
     let session = open()?;
     log::debug!(target: "moiren::audio::asio::capabilities", "query stage=driver.open exit");
@@ -195,7 +271,7 @@ fn query_with_driver(
         let result = session.driver.initialize();
         log::debug!(target: "moiren::audio::asio::capabilities", "query stage=driver.init exit ok={}", result.is_ok());
         result?;
-        session.snapshot()
+        query(&session)
     })();
     // Explicitly bracket the original field drop order without changing its
     // owner-thread or lease contract. Errors still run every teardown stage.
@@ -218,6 +294,68 @@ fn query_with_driver(
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 impl QueryDriver {
+    fn open(clsid: &GUID) -> Result<Self, BackendError> {
+        let id = super::registry::canonical_id(clsid);
+        let identity = super::registry::list()?
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| {
+                BackendError::ResourceUnavailable(format!(
+                    "ASIO driver {id} is not registered in the 64-bit SOFTWARE\\ASIO registry"
+                ))
+            })?;
+        let apartment = Apartment::new()?;
+        let driver = Driver::open(clsid)?;
+        Ok(Self {
+            driver,
+            _apartment: Some(apartment),
+            identity,
+        })
+    }
+
+    fn buffer_support(&self, input: bool, sample_rate: u32) -> Result<BufferSupport, BackendError> {
+        let driver = &self.driver;
+        let raw = driver.raw();
+        let vt = driver.vtable();
+        let mut current_rate = 0.0;
+        let (mut inputs, mut outputs) = (0, 0);
+        // SAFETY: all calls and outputs stay on the initialized owner thread.
+        unsafe {
+            driver.check(
+                "getSampleRate",
+                (vt.get_sample_rate)(raw, &mut current_rate),
+            )?;
+            if current_rate != f64::from(sample_rate) {
+                return Err(BackendError::Unsupported(format!(
+                    "ASIO buffer capabilities at {sample_rate} Hz are unknown; driver is at {current_rate} Hz"
+                )));
+            }
+            driver.check("canSampleRate", (vt.can_sample_rate)(raw, current_rate))?;
+            driver.check(
+                "getChannels",
+                (vt.get_channels)(raw, &mut inputs, &mut outputs),
+            )?;
+        }
+        if (if input { inputs } else { outputs }) <= 0 {
+            return Err(BackendError::ResourceUnavailable(
+                "ASIO driver does not provide the requested direction".into(),
+            ));
+        }
+        let support = driver.buffer_sizes()?.support()?;
+        // Reject snapshots spanning a clock change rather than attributing
+        // the reported sizes to the request's sample rate.
+        // SAFETY: initialized owner-local reference and output, as above.
+        driver.check("getSampleRate", unsafe {
+            (vt.get_sample_rate)(raw, &mut current_rate)
+        })?;
+        if current_rate != f64::from(sample_rate) {
+            return Err(BackendError::Unsupported(
+                "ASIO sample rate changed during the buffer query".into(),
+            ));
+        }
+        Ok(support)
+    }
+
     fn snapshot(&self) -> Result<AsioCapabilities, BackendError> {
         use super::{abi, buffer::BufferSizes};
 
@@ -269,8 +407,8 @@ impl QueryDriver {
             );
             log::debug!(target: "moiren::audio::asio::capabilities", "query stage=getBufferSize exit code={code}");
             driver.check("getBufferSize", code)?;
-            // Validate the driver's preferred size without imposing the stream
-            // menu's 64..=4096/power-of-two policy on metadata discovery.
+            // Validate the driver's preferred size against native rules only;
+            // discovery preserves values outside the host's request bounds.
             let preferred = u32::try_from(buffer.preferred).unwrap_or(0);
             buffer.validate(preferred)?;
             log::debug!(target: "moiren::audio::asio::capabilities", "query stage=getSampleRate enter");

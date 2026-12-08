@@ -82,6 +82,8 @@ pub struct ProfessionalStreamObservation {
     /// This binding supplies silence or discards output instead of transferring
     /// live audio. Native telemetry is not current while this is set.
     pub absent: bool,
+    /// A device rejected negotiation or Start; this is not a transport fault.
+    pub open_error: Option<moiren_engine::host::BackendError>,
 }
 
 #[cfg(windows)]
@@ -124,6 +126,8 @@ pub(crate) struct Counters {
     queued_boundary: Option<QueuedBoundaryProbe>,
     process_unavailable: Option<Arc<AtomicBool>>,
     native_absence: AtomicU8,
+    #[cfg(windows)]
+    start_error: std::sync::OnceLock<moiren_engine::host::BackendError>,
     pub dropped: AtomicU64,
     pub silent: AtomicU64,
     pub xruns: AtomicU64,
@@ -147,6 +151,11 @@ pub(crate) struct Counters {
 }
 
 impl Counters {
+    #[cfg(windows)]
+    pub(super) fn reject_start(&self, error: moiren_engine::host::BackendError) {
+        let _ = self.start_error.set(error);
+    }
+
     pub(crate) fn mark_native_absent(&self) {
         self.native_absence.store(NATIVE_ABSENT, Ordering::Release);
     }
@@ -282,6 +291,10 @@ impl ProfessionalObservations {
                     stream.absent |= counters.native_absent();
                     if stream.absent {
                         stream.master = false;
+                        #[cfg(windows)]
+                        if let Some(error) = counters.start_error.get() {
+                            stream.open_error = Some(error.clone());
+                        }
                         return stream;
                     }
                     stream.dropped_frames = counters.dropped.load(Ordering::Relaxed);
@@ -514,6 +527,7 @@ mod tests {
             driver_latency: None,
             queued_boundary: None,
             absent: false,
+            open_error: None,
         };
         observations.publish(1, vec![(stream.clone(), old.clone())]);
         observations.publish(2, vec![(stream, fresh.clone())]);

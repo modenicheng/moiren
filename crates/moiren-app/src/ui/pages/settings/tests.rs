@@ -134,6 +134,105 @@ fn settings_panel_repaints_section_and_density_changes_exactly_once(cx: &mut Tes
     finish_service(runtime);
 }
 
+#[gpui_kit::test]
+fn buffer_editor_keeps_invalid_text_without_saving_or_losing_keyboard_input(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::Focusable;
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(gpui_kit::px(1440.), gpui_kit::px(1000.)));
+    let baseline = view.read_with(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.consumed_request_id
+    });
+    open_settings(cx);
+    let input = view.read_with(cx, |shell, _| {
+        shell.settings.editor.buffer_inputs.globals()[0].clone()
+    });
+    cx.update(|window, cx| {
+        window.double_click("default-input-buffer", cx);
+        assert!(input.read(cx).focus_handle(cx).is_focused(window));
+        window.input("191x", cx);
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            input.read(cx).value().as_str(),
+            "191x",
+            "the focused native input accepts invalid text without filtering"
+        );
+        assert!(window.try_find("default-input-buffer-feedback").is_none());
+        window.press("enter", cx);
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("default-input-buffer-feedback").is_some(),
+            "Enter must show field-local feedback"
+        );
+        window.scroll(
+            "settings-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-4000.))),
+            cx,
+        );
+        window.click("settings-save", cx);
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("default-input-buffer-feedback").is_some(),
+            "Save must leave field-local feedback"
+        );
+    });
+    view.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings.editor.buffer_inputs.globals()[0]
+                .read(cx)
+                .value()
+                .as_str(),
+            "191x"
+        );
+        assert!(shell.settings.editor.global.pending.is_none());
+        assert_eq!(shell.state.read(cx).snapshot.consumed_request_id, baseline);
+        assert_eq!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .audio_settings
+                .input
+                .buffer_frames,
+            None
+        );
+    });
+    cx.update(|window, cx| {
+        window.scroll(
+            "settings-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(4000.))),
+            cx,
+        );
+        window.double_click("default-input-buffer", cx);
+        window.press("ctrl-a", cx);
+        window.input("192", cx);
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("default-input-buffer-feedback").is_none());
+    });
+    view.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell.settings.editor.buffer_inputs.globals()[0]
+                .read(cx)
+                .value()
+                .as_str(),
+            "192"
+        );
+        assert!(shell.settings.editor.global.pending.is_none());
+        assert_eq!(shell.state.read(cx).snapshot.consumed_request_id, baseline);
+    });
+    finish_service(runtime);
+}
+
 /// The audio draft is a key input; the device draft is not — the settings
 /// page never renders the device editor (it lives on the Devices page).
 #[gpui_kit::test]

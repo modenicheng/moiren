@@ -528,6 +528,7 @@ fn observation_snapshot_exposes_native_metadata_fields() {
         driver_latency: None,
         queued_boundary: None,
         absent: false,
+        open_error: None,
     };
     assert_eq!(observation.node, node);
     assert!(observation.input);
