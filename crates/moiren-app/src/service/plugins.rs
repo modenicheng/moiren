@@ -10,11 +10,13 @@ use std::{
     },
 };
 
+#[cfg(test)]
+use moiren_plugins::sandbox::SandboxConfig;
 use moiren_plugins::{
     sandbox::{
         self, ModuleProbeOutcome, PluginClassIdentity, PluginClassOutcome, PluginProbeResult,
-        PluginSupportError, ProbeFailureKind, SandboxConfig, SandboxDescriptor, SandboxError,
-        SandboxReport,
+        PluginSupportError, ProbeFailureKind, SandboxDescriptor, SandboxError, SandboxReport,
+        ScannerInvocation,
     },
     scan::{self, PluginCandidate},
     spec::{PluginDescriptor, PluginFormat, PluginParameterSpec},
@@ -174,6 +176,14 @@ impl PluginScanScope {
     }
 
     fn inspect_bundle_ancestors(&mut self, path: &Path) {
+        self.inspect_bundle_ancestors_with(path, scan::resolve_candidate);
+    }
+
+    fn inspect_bundle_ancestors_with(
+        &mut self,
+        path: &Path,
+        resolve: impl Fn(&Path, bool) -> Option<PluginCandidate>,
+    ) {
         for bundle in path.ancestors().filter(|ancestor| is_bundle_path(ancestor)) {
             let key = path_key(bundle);
             if self.bundles.contains_key(&key) || !self.folder_covers(&key, PluginFormat::Vst3) {
@@ -182,7 +192,7 @@ impl PluginScanScope {
             if let Ok(metadata) = fs::metadata(bundle)
                 && metadata.is_dir()
             {
-                let module = scan::resolve_candidate(bundle, false)
+                let module = resolve(bundle, false)
                     .filter(|candidate| candidate.failure.is_none())
                     .map(|candidate| path_key(&candidate.path));
                 self.bundles.insert(key, module);
@@ -606,6 +616,8 @@ pub fn empty_library() -> Arc<PluginLibrary> {
 
 #[path = "plugins/worker.rs"]
 mod worker;
+#[cfg(any(windows, test))]
+pub(crate) use worker::restore_assigned_library;
 pub(crate) use worker::{
     PluginScanMode, PluginScanOutcome, PluginScanRequest, restore_library, scan_plugins,
 };

@@ -15,7 +15,10 @@ use crate::service::{
     AppSnapshot, DispatchError, PluginImportKind, PluginScanConfig, PluginScanPhase,
     PluginScanSummary,
 };
-use crate::ui::presentation::{failure_text, plugins::scan_error};
+use crate::ui::presentation::{
+    failure_text,
+    plugins::{scan_error, scan_phase_text},
+};
 use crate::ui::state::UiFailure;
 
 mod library;
@@ -201,13 +204,8 @@ fn scan_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioShe
                 })
         }),
     );
-    let phase = match scan.phase {
-        PluginScanPhase::Discovering => Some(t!("Discovering plugin files…")),
-        PluginScanPhase::Scanning => Some(t!("Scanning plugins…")),
-        PluginScanPhase::Cancelling => Some(t!("Cancelling plugin scan…")),
-        PluginScanPhase::Idle => None,
-    };
-    let progress = scan.progress.map(|progress| {
+    let phase = scan_phase_text(scan.phase);
+    let progress = scan.progress.as_ref().map(|progress| {
         let text = t!(
             "%{settled} / %{total} files processed · %{hits} from cache",
             settled = progress.settled_files,

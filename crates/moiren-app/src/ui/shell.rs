@@ -468,6 +468,7 @@ impl StudioShell {
                 density,
                 toolbar: toolbar_chrome,
                 status: status_chrome,
+                plugin_scan_focus: cx.focus_handle(),
                 fault_popover: None,
                 status_popup: None,
                 status_hover_item: None,
@@ -1271,10 +1272,8 @@ impl StudioShell {
         cx.notify();
     }
 
-    /// Keeps Delete/Escape alive on the graph page: the canvas key handler
-    /// gets focus back unless a text field or inspector disclosure owns it.
-    /// Without this, clicking any button or panel leaves keystrokes routed to
-    /// a stale focus target and Delete appears dead.
+    /// Keeps Delete/Escape alive on the graph page by restoring canvas focus
+    /// when neither an editor nor a keyboard-operable chrome control owns it.
     fn keep_graph_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(
             self.presentation.workspace,
@@ -1290,7 +1289,7 @@ impl StudioShell {
                     && (self.inspector.rename_focus == focused
                         || self.inspector.section_focus.contains(&focused)))
         });
-        if !editor_focused {
+        if !editor_focused && !self.plugin_scan_focused(window, cx) {
             window.focus(&self.graph_view.focus, cx);
         }
     }

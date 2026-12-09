@@ -13,6 +13,7 @@ pub type Job = Box<dyn FnOnce() + Send>;
 pub enum JobPriority {
     Prepare,
     Cleanup,
+    PluginScan,
 }
 struct Lane {
     sender: Option<SyncSender<Job>>,
@@ -66,27 +67,35 @@ impl Lane {
             }
         }
     }
+
+    fn join(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
-/// Two fixed lanes reserve an entire worker for cleanup even when prepare blocks.
-/// Each lane admits only one queued or executing job. Never put owned sessions
-/// into the convenience API: use `try_submit_owned` and retain refusals instead.
+impl Drop for Lane {
+    fn drop(&mut self) {
+        self.sender.take();
+        self.join();
+    }
+}
+
+/// Preparation, cleanup, and plugin scans have independent single-slot lanes.
+/// Never put owned sessions into the convenience API: use `try_submit_owned`
+/// and retain refusals instead.
 pub struct JobPool {
     prepare: Lane,
     cleanup: Lane,
+    plugin_scan: Lane,
 }
 impl JobPool {
     pub fn new() -> io::Result<Self> {
-        let prepare = Lane::new("app-prepare")?;
-        match Lane::new("app-cleanup") {
-            Ok(cleanup) => Ok(Self { prepare, cleanup }),
-            Err(e) => {
-                drop(prepare.sender);
-                if let Some(t) = prepare.thread {
-                    let _ = t.join();
-                }
-                Err(e)
-            }
-        }
+        Ok(Self {
+            prepare: Lane::new("app-prepare")?,
+            cleanup: Lane::new("app-cleanup")?,
+            plugin_scan: Lane::new("app-plugin-scan")?,
+        })
     }
     pub fn try_submit(&mut self, priority: JobPriority, job: Job) -> Result<(), DispatchError> {
         self.try_submit_owned(priority, job)
@@ -100,28 +109,33 @@ impl JobPool {
         match priority {
             JobPriority::Prepare => &self.prepare,
             JobPriority::Cleanup => &self.cleanup,
+            JobPriority::PluginScan => &self.plugin_scan,
         }
         .submit(job)
     }
     pub fn is_idle(&self) -> bool {
-        !self.prepare.busy.load(Ordering::Acquire) && !self.cleanup.busy.load(Ordering::Acquire)
+        [&self.prepare, &self.cleanup, &self.plugin_scan]
+            .iter()
+            .all(|lane| !lane.busy.load(Ordering::Acquire))
     }
     /// Close and join fixed workers after all submitted jobs have drained.
     pub fn shutdown(&mut self) {
-        self.prepare.sender.take();
-        self.cleanup.sender.take();
-        for lane in [&mut self.prepare, &mut self.cleanup] {
-            if let Some(t) = lane.thread.take() {
-                let _ = t.join();
-            }
+        let mut lanes = [&mut self.prepare, &mut self.cleanup, &mut self.plugin_scan];
+        for lane in &mut lanes {
+            lane.sender.take();
+        }
+        for lane in lanes {
+            lane.join();
         }
     }
     pub fn reap_finished(&mut self) {
-        for lane in [&mut self.prepare, &mut self.cleanup] {
-            if lane.thread.as_ref().is_some_and(|t| t.is_finished())
-                && let Some(t) = lane.thread.take()
+        for lane in [&mut self.prepare, &mut self.cleanup, &mut self.plugin_scan] {
+            if lane
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.is_finished())
             {
-                let _ = t.join();
+                lane.join();
             }
         }
     }

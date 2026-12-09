@@ -1,7 +1,14 @@
 use anyhow::{Context, Ok, bail};
 use moiren_app::{AppConfig, OfflineApp};
+use moiren_plugins::scanner;
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == scanner::HOST_MODE_ARG).is_some() {
+        std::process::exit(scanner::run(args));
+    }
+
+    moiren_app::scanner::use_current_executable();
     if let Err(error) = moiren_app::logging::initialize() {
         eprintln!("Moiren file logging unavailable: {error}");
     } else if let Some(path) = moiren_app::logging::log_path() {

@@ -24,7 +24,7 @@ $version = (Get-Content version.txt -Raw).Trim()
 .\packaging\windows\test-installer.ps1 -Installer "target/installer/Moiren-$version-windows-x64-setup.exe"
 ```
 
-该测试覆盖当前用户安装、同版本覆盖安装、安装后运行离线音频示例及卸载。桌面交互和音频硬件验收仍在实际目标机上进行。
+该测试覆盖当前用户安装、同版本覆盖安装、安装后运行插件扫描子进程和离线音频示例，以及卸载。桌面交互和音频硬件验收仍在实际目标机上进行。
 
 ## 自动发版
 

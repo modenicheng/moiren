@@ -2186,6 +2186,129 @@ fn inspector_panel_fills_the_column_even_for_its_empty_state(cx: &mut gpui_kit::
 }
 
 #[gpui_kit::test]
+fn statusbar_projects_plugin_scan_phases_and_links_to_settings(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{
+        PluginScanId, PluginScanPhase, PluginScanProgress, PluginScanSnapshot, PluginScanSummary,
+    };
+    use crate::ui::presentation::plugins::scan_phase_text;
+
+    let (view, cx, runtime) = test_shell(cx);
+    let scan_id = Some(PluginScanId(1));
+    let update_scan = |cx: &mut gpui_kit::VisualTestContext, scan| {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| {
+                let mut snapshot = (*state.snapshot).clone();
+                snapshot.plugin_scan = scan;
+                state.snapshot = std::sync::Arc::new(snapshot);
+            });
+            cx.notify();
+        });
+    };
+    let item = "statusbar-plugin-scan";
+    let counts = "statusbar-plugin-scan-counts";
+    let track = "statusbar-plugin-scan-progress";
+    let module = "statusbar-plugin-scan-module";
+    cx.update(|window, cx| {
+        window.resize(size(px(1024.), px(720.)));
+        window.render_frame(cx);
+        assert!(window.try_find(item).is_none());
+    });
+
+    update_scan(
+        cx,
+        PluginScanSnapshot {
+            id: scan_id,
+            phase: PluginScanPhase::Discovering,
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(item).label(),
+            scan_phase_text(PluginScanPhase::Discovering).as_deref()
+        );
+        assert!(window.try_find(counts).is_none());
+        assert!(window.try_find(track).is_none());
+        assert!(window.try_find(module).is_none());
+        let clock = window.find("statusbar-clock").bounds();
+        let scan = window.find(item).bounds();
+        assert!(scan.left() >= clock.right());
+        assert!(scan.left() - clock.right() <= px(theme::SPACE_1));
+    });
+
+    let progress = Some(PluginScanProgress {
+        total_files: 8,
+        settled_files: 3,
+        cache_hits: 2,
+        current_module: Some("RX 10 De-click".into()),
+    });
+    update_scan(
+        cx,
+        PluginScanSnapshot {
+            id: scan_id,
+            phase: PluginScanPhase::Scanning,
+            progress: progress.clone(),
+            result: None,
+        },
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(item).label(),
+            scan_phase_text(PluginScanPhase::Scanning).as_deref()
+        );
+        assert_eq!(window.find(counts).label(), Some("3/8"));
+        let track = window.find(track);
+        assert!(track.visible());
+        let current = window.find(module);
+        assert_eq!(current.label(), Some("RX 10 De-click"));
+        assert!(current.bounds().left() >= track.bounds().right());
+        let bar = window.find("engine-statusbar").bounds();
+        assert!(current.bounds().top() >= bar.top());
+        assert!(current.bounds().bottom() <= bar.bottom());
+        let fill_width = f32::from(
+            window
+                .find("statusbar-plugin-scan-fill")
+                .bounds()
+                .size
+                .width,
+        );
+        let track_width = f32::from(track.bounds().size.width);
+        assert!((fill_width / track_width - 0.375).abs() < 0.02);
+        assert!(
+            window.find(item).bounds().right() <= window.find("statusbar-xrun").bounds().left()
+        );
+        window.click(item, cx);
+    });
+    view.read_with(cx, |shell, _| {
+        assert!(shell.presentation.workspace.is_settings());
+        assert!(shell.settings.editor.section == pages::settings::Section::Plugins);
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(item).visible());
+    });
+
+    update_scan(
+        cx,
+        PluginScanSnapshot {
+            id: scan_id,
+            phase: PluginScanPhase::Idle,
+            progress,
+            result: Some(PluginScanSummary::Cancelled),
+        },
+    );
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(item).is_none());
+        assert!(window.try_find(counts).is_none());
+        assert!(window.try_find(track).is_none());
+    });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
 fn statusbar_lists_its_items_and_opens_no_panel_at_rest(cx: &mut gpui_kit::TestAppContext) {
     // Reaching Running through the real driver needs live audio devices, so
     // the running-path projections are covered by the pure unit tests.

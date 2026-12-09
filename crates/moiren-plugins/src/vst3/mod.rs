@@ -20,6 +20,7 @@ use std::{
 use libloading::Library;
 
 pub mod abi;
+mod message;
 
 use crate::{
     guard::guarded,
@@ -161,7 +162,10 @@ unsafe extern "system" fn host_app_query_interface(
     }
     // SAFETY: `this` is a live HostAppObject per the vtable contract; the
     // IID points at 16 readable bytes.
-    if unsafe { &*iid.cast::<TUID>() } == &I_HOST_APPLICATION_IID {
+    if matches!(
+        unsafe { *iid.cast::<TUID>() },
+        I_HOST_APPLICATION_IID | F_UNKNOWN_IID
+    ) {
         // COM rules: a successful queryInterface yields a new reference.
         // SAFETY: pointer identity holds because `iface` is the first field.
         bump(unsafe { &(*(this as *mut HostAppObject)).refs });
@@ -197,15 +201,25 @@ unsafe extern "system" fn host_app_get_name(
 }
 unsafe extern "system" fn host_app_create_instance(
     _this: *mut IHostApplication,
-    _cid: *const u8,
-    _iid: *const u8,
+    cid: *const u8,
+    iid: *const u8,
     obj: *mut *mut c_void,
 ) -> i32 {
-    if !obj.is_null() {
-        // SAFETY: out-pointer is writable per the caller's contract.
-        unsafe { *obj = std::ptr::null_mut() };
+    if obj.is_null() {
+        return K_INVALID_ARGUMENT;
     }
-    K_NOT_IMPLEMENTED
+    // SAFETY: VST3 supplies a writable output pointer and two readable TUIDs.
+    unsafe { *obj = std::ptr::null_mut() };
+    if cid.is_null() || iid.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    let instance = unsafe { message::new_host_instance(*cid.cast(), *iid.cast()) };
+    unsafe { *obj = instance };
+    if instance.is_null() {
+        K_RESULT_FALSE
+    } else {
+        K_RESULT_OK
+    }
 }
 
 #[repr(C)]
@@ -813,9 +827,9 @@ unsafe fn free_host_objects(
     }
 }
 
-/// Main audio bus `(index, channels)` for one direction.
+/// Number of channels in the first main audio bus, or zero if absent.
 /// SAFETY: `component` must be initialized.
-unsafe fn main_audio_bus(component: *mut IComponent, direction: i32) -> Option<(i32, i32)> {
+unsafe fn main_audio_channels(component: *mut IComponent, direction: i32) -> i32 {
     let count = unsafe { IComponent::get_bus_count(component, MEDIA_TYPE_AUDIO, direction) };
     let mut info: BusInfo = unsafe { std::mem::zeroed() };
     for index in 0..count {
@@ -825,10 +839,10 @@ unsafe fn main_audio_bus(component: *mut IComponent, direction: i32) -> Option<(
         } == K_RESULT_OK
             && info.bus_type == BUS_TYPE_MAIN
         {
-            return Some((index, info.channel_count));
+            return info.channel_count;
         }
     }
-    None
+    0
 }
 
 pub(crate) fn instantiate(
@@ -905,14 +919,39 @@ pub(crate) fn instantiate(
     // SAFETY: live component; the host context object is our application.
     // The SDK lifecycle initializes the component before the controller is
     // discovered.
-    if unsafe { IComponent::initialize(component, host as *mut c_void) } != K_RESULT_OK {
+    let result = unsafe { IComponent::initialize(component, host.cast()) };
+    if result != K_RESULT_OK {
         return Err(unwind(
             audio,
             component,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            PluginError::Init("IComponent::initialize failed".into()),
+            PluginError::Init(format!("IComponent::initialize returned 0x{result:08X}")),
+        ));
+    }
+
+    // The component owns the bus layout. Check it before creating or
+    // connecting an edit controller for a class we cannot route.
+    let (input_channels, output_channels) = unsafe {
+        (
+            main_audio_channels(component, BUS_DIRECTION_INPUT),
+            main_audio_channels(component, BUS_DIRECTION_OUTPUT),
+        )
+    };
+    if input_channels <= 0 || input_channels != output_channels {
+        // SAFETY: initialize succeeded and no controller or connection exists yet.
+        unsafe { IComponent::terminate(component) };
+        return Err(unwind(
+            audio,
+            component,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            PluginError::NoAudioPorts {
+                input: input_channels.max(0) as u32,
+                output: output_channels.max(0) as u32,
+            },
         ));
     }
 
@@ -1025,28 +1064,6 @@ pub(crate) fn instantiate(
     }
 
     // Main buses: activate the main pair, silence every other audio bus.
-    // SAFETY: initialized component throughout.
-    let input = unsafe { main_audio_bus(component, BUS_DIRECTION_INPUT) };
-    let output = unsafe { main_audio_bus(component, BUS_DIRECTION_OUTPUT) };
-    let (input_channels, output_channels) = match (input, output) {
-        (Some((_, in_channels)), Some((_, out_channels))) => (in_channels, out_channels),
-        (None, Some((_, out_channels))) => (0, out_channels),
-        (Some((_, in_channels)), None) => (in_channels, 0),
-        (None, None) => (0, 0),
-    };
-    if input_channels <= 0 || input_channels != output_channels {
-        return Err(unwind(
-            audio,
-            component,
-            controller,
-            component_connection,
-            controller_connection,
-            PluginError::NoAudioPorts {
-                input: input_channels.max(0) as u32,
-                output: output_channels.max(0) as u32,
-            },
-        ));
-    }
     for direction in [BUS_DIRECTION_INPUT, BUS_DIRECTION_OUTPUT] {
         // SAFETY: initialized component; activation states are advisory.
         let count = unsafe { IComponent::get_bus_count(component, MEDIA_TYPE_AUDIO, direction) };

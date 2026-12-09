@@ -3,12 +3,11 @@
 use super::*;
 use crate::service::{
     AppSnapshot, GraphNodeState, PluginAssignment, PluginAvailability, PluginEntry,
-    PluginImportKind, PluginProbeFailureKind, PluginScanPhase, PluginScanSummary,
-    PluginUnsupported,
+    PluginImportKind, PluginProbeFailureKind, PluginScanSummary, PluginUnsupported,
 };
 use crate::ui::presentation::plugins::{
     channel_summary, class_matches, descriptor_matches, failure_kind, format_name, sandbox_error,
-    scan_error, unsupported_reason,
+    scan_error, scan_phase_text, unsupported_reason,
 };
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use crate::ui::{presentation::failure_text, state::UiFailure};
@@ -79,12 +78,7 @@ pub(super) fn plugin_section(
         });
     let rows: Vec<_> = usable.chain(unsupported).collect();
     let has_usable = matches!(rows.first(), Some(ResultRow::Usable(_)));
-    let scan_message = match snapshot.plugin_scan.phase {
-        PluginScanPhase::Idle => None,
-        PluginScanPhase::Discovering => Some(t!("Discovering plugin files…")),
-        PluginScanPhase::Scanning => Some(t!("Scanning plugins…")),
-        PluginScanPhase::Cancelling => Some(t!("Cancelling plugin scan…")),
-    };
+    let scan_message = scan_phase_text(snapshot.plugin_scan.phase);
     let scanning = scan_message.is_some();
 
     section = section

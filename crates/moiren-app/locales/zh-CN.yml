@@ -1848,6 +1848,9 @@ _version: 2
 "%{input} in / %{output} out":
   en: "%{input} in / %{output} out"
   zh-CN: "%{input} 入 / %{output} 出"
+"%{settled}/%{total}":
+  en: "%{settled}/%{total}"
+  zh-CN: "%{settled}/%{total}"
 "%{settled} / %{total} files processed · %{hits} from cache":
   en: "%{settled} / %{total} files processed · %{hits} from cache"
   zh-CN: "已处理 %{settled} / %{total} 个文件，其中 %{hits} 个命中缓存"

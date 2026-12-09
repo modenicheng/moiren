@@ -77,19 +77,12 @@ pub(crate) fn start_desktop_service()
     {
         let (context, startup) =
             crate::project::DesktopPreferences::load(crate::project::preferences_path());
-        let driver = ManagedDriver::windows();
-        let driver = if let Some(problem) = &startup.recovery {
-            log::warn!(target: "moiren::app", "startup recovery: {problem}");
-            // Keep the workspace usable without admitting any audio owner
-            // until the user has seen the failure and starts explicitly.
-            driver
-        } else if context.loaded_project.is_some() {
-            driver.with_automatic_resume()
-        } else {
-            driver.with_automatic_startup()
-        };
-        let runtime = ServiceRuntime::spawn_with_context(driver, context)
-            .map_err(ServiceStartError::WorkerSpawn)?;
+        let runtime = spawn_desktop_runtime(
+            ManagedDriver::windows(),
+            context,
+            startup.recovery.as_deref(),
+        )
+        .map_err(ServiceStartError::WorkerSpawn)?;
         Ok((runtime, startup))
     }
     #[cfg(not(windows))]
@@ -97,6 +90,27 @@ pub(crate) fn start_desktop_service()
         Err(ServiceStartError::UnsupportedPlatform)
     }
 }
+
+#[cfg(any(windows, test))]
+fn spawn_desktop_runtime(
+    driver: ManagedDriver,
+    mut context: ServiceContext,
+    recovery: Option<&str>,
+) -> io::Result<ServiceRuntime> {
+    let mut driver = if let Some(problem) = recovery {
+        log::warn!(target: "moiren::app", "startup recovery: {problem}");
+        // Keep the workspace usable without admitting any audio owner
+        // until the user has seen the failure and starts explicitly.
+        driver
+    } else if context.loaded_project.is_some() {
+        driver.with_automatic_resume()
+    } else {
+        driver.with_automatic_startup()
+    };
+    driver.queue_startup_plugin_scan(&mut context);
+    ServiceRuntime::spawn_with_context(driver, context)
+}
+
 pub use core::*;
 pub use jobs::*;
 pub use mailbox::*;
@@ -301,6 +315,26 @@ impl ServiceContext {
             Some(path) => plugins::restore_library(&config, path),
             None => self.plugins.with_scan_config(&config),
         };
+        self.plugin_scan_config = Arc::new(config);
+        self.replace_plugins(library);
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn restore_assigned_plugins(
+        &mut self,
+        config: PluginScanConfig,
+        preferences_path: &std::path::Path,
+    ) {
+        self.plugin_cache_path = Some(plugin_cache::cache_path_at(preferences_path));
+        let library = plugins::restore_assigned_library(
+            &config,
+            self.plugin_cache_path.as_deref(),
+            self.graph.snapshot_ref().nodes.iter().filter_map(|node| {
+                node.plugin
+                    .as_ref()
+                    .map(|assignment| assignment.id.as_str())
+            }),
+        );
         self.plugin_scan_config = Arc::new(config);
         self.replace_plugins(library);
     }

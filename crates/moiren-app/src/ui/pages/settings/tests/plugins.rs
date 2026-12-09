@@ -257,6 +257,7 @@ fn settings_plugins_projects_scan_progress_and_dispatches_cancel(cx: &mut TestAp
             total_files: 8,
             settled_files: 3,
             cache_hits: 2,
+            current_module: None,
         }),
         result: None,
     };
