@@ -86,7 +86,7 @@ impl ControlsKey {
             text_preview_zoom: shell.graph_view.shapes.borrow().preview_zoom,
             canvas: shell.graph_view.canvas_size,
             selected_nodes: shell.selection.nodes.iter().copied().collect(),
-            application_scroll: shell.graph_view.application_scroll.clone(),
+            application_scroll: shell.graph_view.application_scroll.snapshot(),
             selected_route: shell.selection.route,
             connection_drag: shell
                 .graph_gestures
@@ -245,8 +245,7 @@ pub(crate) struct GraphViewState {
     pub(crate) canvas_frame: crate::ui::pages::graph::graph_canvas_view::PreparedFrame,
     pub(crate) overlays: crate::ui::pages::graph::graph_canvas::OverlayRects,
     pub(crate) canvas_size: Option<(f32, f32)>,
-    pub(in crate::ui) application_scroll:
-        std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    pub(in crate::ui) application_scroll: super::virtual_apps::ApplicationScroll,
     pub(crate) hovered_node: Option<moiren_core::graph::NodeId>,
     pub(in crate::ui) hovered_application: Option<(moiren_core::graph::NodeId, usize)>,
     pub(crate) spectrum_scratch: Vec<f32>,
@@ -300,7 +299,7 @@ pub(in crate::ui) struct LiveReaderHandles {
     pub(in crate::ui) spectrum: Rc<crate::ui::pages::graph::graph_canvas_view::NodeSpectrumFn>,
 }
 
-pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
+pub(crate) fn mount(shell: &StudioShell, this: &Entity<StudioShell>) -> AnyElement {
     let controls = shell
         .graph_view
         .controls
@@ -314,10 +313,10 @@ pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
         .min_h_0()
         .min_w_0()
         .child(controls)
-        // The meter frame follows the page content: painting-free, hitbox
-        // free, and the only part of the page that renders on an
-        // animation-only frame.
         .child(shell.graph_view.meter_frame.clone())
+        // Keep interactive scrollbars outside the cached canvas and above its
+        // live row paint. Prepaint uses the just-published canvas geometry.
+        .child(super::virtual_apps::scrollbars(shell, this))
         .into_any_element()
 }
 
@@ -517,6 +516,8 @@ fn paint_dragged_entities(
                         ApplicationsPaint {
                             snapshot: &snapshot,
                             pointer: None,
+                            gesture: shell.graph_gestures.application.as_ref(),
+                            readings: &shell.metering.application_readings,
                         },
                         Paint {
                             shapes: &mut shapes,
@@ -873,6 +874,8 @@ fn paint_graph_meter_frame(
                                 ApplicationsPaint {
                                     snapshot: &snapshot,
                                     pointer,
+                                    gesture: shell.graph_gestures.application.as_ref(),
+                                    readings: &shell.metering.application_readings,
                                 },
                                 Paint {
                                     shapes: &mut shapes,

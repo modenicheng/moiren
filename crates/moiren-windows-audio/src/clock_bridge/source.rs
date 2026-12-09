@@ -102,18 +102,6 @@ impl ClockSource {
             age_clock,
         }
     }
-    /// Meter-only consumption of native stereo samples, before interpolation,
-    /// fades, or starvation fill. A meter owns this bridge's only consumer.
-    #[cfg(windows)]
-    pub(crate) fn drain_native_samples(&mut self, mut sample: impl FnMut([f32; 2])) {
-        let available = self.rx.slots();
-        for _ in 0..available {
-            if let Ok(frame) = self.rx.pop() {
-                sample(frame.samples);
-            }
-        }
-    }
-
     pub fn read_interleaved(
         &mut self,
         output: &mut [f32],

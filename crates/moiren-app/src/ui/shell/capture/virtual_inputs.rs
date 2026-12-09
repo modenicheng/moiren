@@ -8,7 +8,8 @@ use crate::service::{
 use moiren_core::graph::NodeKind;
 use moiren_engine::node::VirtualEndpointId;
 use moiren_windows_audio::session_mixer::{
-    ApplicationLevel, ApplicationSession, EndpointSessions, SessionRowKind, read_application_icon,
+    ApplicationLevel, ApplicationMeter, ApplicationSession, EndpointSessions, SessionRowKind,
+    read_application_icon,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -157,11 +158,12 @@ fn row(key: &str, name: &str, volume: f32, peaks: [f32; 2]) -> ApplicationSessio
         mixed: false,
         muted: false,
         can_move: true,
-        clips: peaks.map(|peak| peak >= 1.),
-        levels: Some(peaks.map(|peak| ApplicationLevel {
-            peak,
-            rms: peak * 0.79,
-            clip: peak >= 1.,
-        })),
+        meter: Some(ApplicationMeter::from_levels(peaks.map(|peak| {
+            ApplicationLevel {
+                peak,
+                rms: peak * 0.79,
+                clip: peak >= 1.,
+            }
+        }))),
     }
 }

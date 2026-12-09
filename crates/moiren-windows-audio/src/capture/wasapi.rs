@@ -14,7 +14,7 @@ use std::{
 };
 use windows::Win32::{Foundation::HANDLE, System::Threading::SetEvent};
 
-mod packet;
+pub(crate) mod packet;
 pub(crate) mod preparation;
 pub(crate) mod stream;
 

@@ -1,11 +1,44 @@
 //! Graph-side projection and gestures for applications playing to a virtual input.
 
 use super::graph_canvas::{ApplicationRowLayout, CanvasFrame, FaderAxis};
-use super::graph_canvas_view::{WindowAppCallback, WindowAppFn, fader_clip_bounds};
+use super::graph_canvas_view::{WindowAppCallback, fader_clip_bounds};
 use super::*;
 use crate::service::{AppSnapshot, ExportResourceState};
+use gpui_kit::InteractiveElement;
+use gpui_kit::base::ScrollbarAxis;
+use gpui_kit::{Bounds, IntoElement, ParentElement, Pixels, Point, Size, point, px, size};
 use moiren_engine::node::VirtualEndpointId;
 use moiren_windows_audio::session_mixer::EndpointSessions;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Logical row offsets shared with each Graph-only scrollbar handle.
+#[derive(Clone, Default)]
+pub(crate) struct ApplicationScroll(Rc<RefCell<BTreeMap<moiren_core::graph::NodeId, f32>>>);
+
+impl ApplicationScroll {
+    pub(crate) fn snapshot(&self) -> BTreeMap<moiren_core::graph::NodeId, f32> {
+        self.0.borrow().clone()
+    }
+
+    fn get(&self, node: moiren_core::graph::NodeId) -> f32 {
+        self.0.borrow().get(&node).copied().unwrap_or(0.)
+    }
+
+    fn set(&self, node: moiren_core::graph::NodeId, offset: f32) {
+        let mut offsets = self.0.borrow_mut();
+        if offset <= 0. {
+            offsets.remove(&node);
+        } else {
+            offsets.insert(node, offset);
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+}
 
 pub(in crate::ui) fn endpoint(
     snapshot: &AppSnapshot,
@@ -20,7 +53,7 @@ pub(in crate::ui) fn endpoint(
     Some((name.mmdevice_id.as_deref()?, name.native_identity))
 }
 
-pub(in crate::ui::pages::graph) fn sessions(
+pub(in crate::ui) fn sessions(
     snapshot: &AppSnapshot,
     device: VirtualEndpointId,
 ) -> Option<(&str, &EndpointSessions)> {
@@ -152,6 +185,12 @@ enum GestureAction {
 }
 
 impl Gesture {
+    pub(super) fn is_for(&self, device: VirtualEndpointId, generation: u64, key: &str) -> bool {
+        self.source.device == device
+            && self.source.generation == generation
+            && self.source.key == key
+    }
+
     pub(super) fn move_source(&self) -> Option<(VirtualEndpointId, &str)> {
         matches!(self.action, GestureAction::Move { moved: true, .. })
             .then_some((self.source.device, self.source.name.as_str()))
@@ -393,30 +432,173 @@ pub(super) fn visible_rows(
         })
         .collect()
 }
-pub(super) fn scroll(
-    this: &Entity<StudioShell>,
-) -> WindowAppFn<(moiren_core::graph::NodeId, f32, f32)> {
+pub(super) type ScrollApplications =
+    Box<dyn Fn((moiren_core::graph::NodeId, Point<Pixels>, f32, f32), &mut App) -> bool>;
+
+pub(super) fn scroll(this: &Entity<StudioShell>) -> ScrollApplications {
     let this = this.clone();
-    Box::new(move |(node, delta, limit), _, cx| {
+    Box::new(move |(node, position, delta, limit), cx| {
         this.update(cx, |shell, cx| {
-            if shell.graph_gestures.hand_tool || shell.drag_active() {
-                return;
+            if shell.graph_gestures.hand_tool
+                || shell.drag_active()
+                || shell
+                    .graph_view
+                    .overlays
+                    .rects()
+                    .iter()
+                    .any(|hud| hud.contains(&position))
+            {
+                return false;
             }
-            let offsets = &mut shell.graph_view.application_scroll;
-            let previous = offsets.get(&node).copied().unwrap_or(0.).min(limit);
+            let offsets = &shell.graph_view.application_scroll;
+            let previous = offsets.get(node).min(limit);
             let next = (previous - delta).clamp(0., limit);
             if next != previous {
-                if next == 0. {
-                    offsets.remove(&node);
-                } else {
-                    offsets.insert(node, next);
-                }
+                offsets.set(node, next);
                 shell.graph_view.hovered_application = None;
                 cx.notify();
             }
+            true
         })
     })
 }
+
+/// GPUI's shared scrollbar measures in window pixels, while rows use an
+/// unscaled scroll offset so zooming never changes which rows are shown.
+#[derive(Clone)]
+struct ApplicationScrollbar {
+    node: moiren_core::graph::NodeId,
+    scroll: ApplicationScroll,
+    viewport: Bounds<Pixels>,
+    limit: f32,
+    scale: f32,
+}
+
+impl gpui_kit::base::ScrollbarHandle for ApplicationScrollbar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.viewport
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        point(
+            px(0.),
+            -px(self.scroll.get(self.node).min(self.limit) * self.scale),
+        )
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let offset = (-f32::from(offset.y) / self.scale).clamp(0., self.limit);
+        self.scroll.set(self.node, offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.viewport.size + size(px(0.), px(self.limit * self.scale))
+    }
+}
+
+pub(super) fn scrollbars(shell: &StudioShell, this: &Entity<StudioShell>) -> impl IntoElement {
+    use super::graph_canvas_view::PreparedFrame;
+    use crate::ui::observe::TestObserve;
+    use crate::ui::widgets::overlay_scrollbar::{styled_scrollbar, vertical_scrollbar_track};
+    use gpui_kit::{AvailableSpace, MouseButton, SharedString, Styled, canvas, div};
+
+    let frame: PreparedFrame = shell.graph_view.canvas_frame.clone();
+    let offsets = shell.graph_view.application_scroll.clone();
+    let overlays = shell.graph_view.overlays.clone();
+    let enabled = !shell.graph_gestures.hand_tool && !shell.drag_active();
+    let background_down = super::interactions::background_down(this);
+    let focus = shell.graph_view.focus.clone();
+    canvas(
+        move |_, window, cx| {
+            let mut bars = Vec::new();
+            if !enabled || cx.has_active_drag() {
+                return bars;
+            }
+            let Some(frame) = frame.read() else {
+                return bars;
+            };
+            let hud = overlays.rects();
+            for (index, (node, layout)) in frame.world.nodes.iter().zip(&frame.nodes).enumerate() {
+                let Some(id) = node.node_id.filter(|_| layout.virtual_fader) else {
+                    continue;
+                };
+                let limit = layout.application_scroll_limit(node.application_rows.len());
+                if limit <= 0. {
+                    continue;
+                }
+                let mut viewport = frame.window_rect(layout.application_list());
+                // Use the gap before the node's vertical meter, not the
+                // horizontal fader or its Clip target.
+                viewport.size.width += px(theme::SPACE_2 * layout.scale);
+                let track = vertical_scrollbar_track(viewport, layout.scale);
+                // Kit 0.7.3 uses the full track coordinates in its listeners,
+                // even when a content mask clips the paint. Don't mount a
+                // partial track where it could intercept a covering control.
+                if track.intersect(&frame.bounds) != track
+                    || hud.iter().any(|bounds| bounds.intersects(&track))
+                    || frame.nodes[index + 1..]
+                        .iter()
+                        .any(|later| frame.window_rect(later.card).intersects(&track))
+                {
+                    continue;
+                }
+                let handle = ApplicationScrollbar {
+                    node: id,
+                    scroll: offsets.clone(),
+                    viewport: track,
+                    limit,
+                    scale: layout.scale,
+                };
+                let bar_id = SharedString::from(format!("scrollbar-application-list-{}", node.id));
+                let background_down = background_down.clone();
+                let focus = focus.clone();
+                let bounds = frame.bounds;
+                let mut element = div()
+                    .id(bar_id)
+                    .relative()
+                    .w(track.size.width)
+                    .h(track.size.height)
+                    .child(styled_scrollbar(
+                        &handle,
+                        ScrollbarAxis::Vertical,
+                        layout.scale,
+                    ))
+                    // Kit handles every mouse button there. Give right and
+                    // middle back to the canvas's existing pan/context path.
+                    .child(div().absolute().inset_0().on_any_mouse_down(
+                        move |event, window, cx| {
+                            if matches!(event.button, MouseButton::Right | MouseButton::Middle) {
+                                window.focus(&focus, cx);
+                                background_down((event.clone(), bounds), window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                    .gpui_test_observe()
+                    .into_any_element();
+                element.prepaint_as_root(
+                    track.origin,
+                    size(
+                        AvailableSpace::Definite(track.size.width),
+                        AvailableSpace::Definite(track.size.height),
+                    ),
+                    window,
+                    cx,
+                );
+                bars.push(element);
+            }
+            bars
+        },
+        |_, bars, window, cx| {
+            for mut bar in bars {
+                bar.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 pub(in crate::ui) fn sync_monitoring(shell: &mut StudioShell, cx: &mut Context<StudioShell>) {
     let mut wanted = Vec::new();
     if shell.presentation.visible

@@ -216,6 +216,11 @@ where
     }
 }
 
+pub(crate) type ApplicationReading = (
+    Option<[moiren_windows_audio::session_mixer::ApplicationLevel; 2]>,
+    [bool; 2],
+);
+
 /// The metering infrastructure (design 20 §4): the legacy I/O
 /// subscription table, the demand sets the pages' canvases register, the
 /// frame-demand arbiter, and the observation-node pair the pump keeps.
@@ -224,6 +229,9 @@ pub(crate) struct MeteringInfra {
     pub(crate) node_meter_points:
         std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<moiren_core::graph::NodeId>>>,
     pub(crate) meter_points: std::rc::Rc<std::cell::Cell<(bool, bool)>>,
+    /// Last seen application meter values; sampling never publishes app snapshots.
+    pub(crate) application_readings: Vec<(usize, ApplicationReading)>,
+    application_meter_last_change: Option<Instant>,
     frame_demand: hot::FrameDemand,
     pub(crate) observation_nodes: Option<(
         crate::service::SessionGeneration,
@@ -457,6 +465,8 @@ impl StudioShell {
                 meters,
                 node_meter_points: Default::default(),
                 meter_points: Default::default(),
+                application_readings: Vec::new(),
+                application_meter_last_change: None,
                 frame_demand: Default::default(),
                 observation_nodes: None,
             },
@@ -770,6 +780,11 @@ impl StudioShell {
         // only meter pump the pages without hot layers have.
         (self.drag_active() && self.presentation.page() == Page::Graph)
             || (self.frames_eligible(cx) && self.metering.frame_demand.any())
+            || (self.application_meters_visible()
+                && self
+                    .metering
+                    .application_meter_last_change
+                    .is_some_and(|last| last.elapsed() < Duration::from_millis(50)))
     }
 
     /// Whether a graph canvas gesture is in flight (rubber band, pan, node
@@ -822,6 +837,7 @@ impl StudioShell {
             visible && input_shown,
             visible && output_shown,
         );
+        let application_meter_changed = self.update_application_meters(cx);
         let node_meter_changed = self.update_node_meters(visible, cx);
         // Re-derive the arbiter's meter demand from the fresh ballistics: the
         // loop continues while anything moves, and the control-side poll
@@ -830,7 +846,69 @@ impl StudioShell {
             .frame_demand
             .set(hot::METER_MOTION, self.meters_in_motion(cx));
         self.sync_drag_demand();
-        meter_changed || node_meter_changed
+        meter_changed || application_meter_changed || node_meter_changed
+    }
+
+    fn application_meters_visible(&self) -> bool {
+        self.presentation.visible && self.presentation.workspace == WorkspaceView::Page(Page::Graph)
+    }
+
+    fn update_application_meters(&mut self, cx: &App) -> bool {
+        let visible = self.application_meters_visible();
+        let readings = &mut self.metering.application_readings;
+        let mut changed = false;
+        let mut count = 0;
+        let snapshot = &self.state.read(cx).snapshot;
+        if visible && let Some(frame) = self.graph_view.canvas_frame.read() {
+            let viewport = frame.viewport();
+            for (node, layout) in frame.world.nodes.iter().zip(&frame.nodes) {
+                let Some(device) = node.vad_playback else {
+                    continue;
+                };
+                let list = layout.application_list();
+                if !list.intersects(&viewport) {
+                    continue;
+                }
+                let Some((_, sessions)) =
+                    graph::virtual_apps::sessions(snapshot, device).filter(|(_, sessions)| {
+                        Some(sessions.generation) == node.application_generation
+                    })
+                else {
+                    continue;
+                };
+                let scroll = frame.scroll_for(node);
+                let rows = node.application_rows.len();
+                for (position, &index) in node.application_rows.iter().enumerate() {
+                    let row = layout.application_row(rows, position, scroll);
+                    if !row.bounds.intersects(&list) || !row.bounds.intersects(&viewport) {
+                        continue;
+                    }
+                    let Some(meter) = sessions.rows.get(index).and_then(|row| row.meter.as_ref())
+                    else {
+                        continue;
+                    };
+                    let value = (meter.id(), meter.read());
+                    if let Some(existing) = readings.get_mut(count) {
+                        changed |= *existing != value;
+                        *existing = value;
+                    } else {
+                        readings.push(value);
+                        changed = true;
+                    }
+                    count += 1;
+                }
+            }
+        }
+        changed |= readings.len() != count;
+        readings.truncate(count);
+        if count == 0 {
+            self.metering.application_meter_last_change = None;
+        } else if changed {
+            // Bridge an occasional unchanged display frame (e.g. 144 Hz
+            // display / 100 Hz measurements) without repainting an idle meter.
+            self.metering.application_meter_last_change = Some(Instant::now());
+        }
+        changed
     }
 
     /// Re-derive the gesture demand source from the in-flight graph
@@ -1079,7 +1157,7 @@ impl Render for StudioShell {
                     WorkspaceView::Settings { .. } => row.child(settings::mount(self, window)),
                     WorkspaceView::Page(page) => row
                         .child(match page {
-                            Page::Graph => graph::page::mount(self, window),
+                            Page::Graph => graph::page::mount(self, &cx.entity()),
                             Page::Mixer => mixer::page::page(self, window, cx),
                             Page::Matrix => matrix::page(self, cx),
                             Page::Devices => devices::mount(self, window, cx),

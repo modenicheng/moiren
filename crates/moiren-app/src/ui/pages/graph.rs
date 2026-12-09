@@ -582,7 +582,7 @@ pub(crate) fn page(
             selected_wire,
             guides,
             drag_hidden,
-            application_scroll: shell.graph_view.application_scroll.clone(),
+            application_scroll: shell.graph_view.application_scroll.snapshot(),
         },
         crate::ui::pages::graph::graph_canvas_view::CanvasCallbacks {
             focus: shell.graph_view.focus.clone(),

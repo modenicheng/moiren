@@ -152,7 +152,7 @@ pub struct CanvasCallbacks {
 
     pub on_zoom: Rc<ZoomFn>,
     pub on_pan: WindowAppFn<(f32, f32)>,
-    pub on_application_scroll: WindowAppFn<(moiren_core::graph::NodeId, f32, f32)>,
+    pub(super) on_application_scroll: virtual_apps::ScrollApplications,
     pub on_select_node: Rc<SelectFn>,
     pub on_select_wire: Rc<SelectFn>,
     pub on_camera_fit: Rc<CameraFitFn>,
@@ -1000,8 +1000,11 @@ pub fn graph_canvas_view(
                             && delta_y != 0.
                             && let Some((node, limit, scale)) =
                                 frame.scrollable_application_list(event.position)
+                            && on_application_scroll(
+                                (node, event.position, delta_y / scale, limit),
+                                cx,
+                            )
                         {
-                            on_application_scroll((node, delta_y / scale, limit), window, cx);
                             cx.stop_propagation();
                             return;
                         }

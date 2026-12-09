@@ -187,7 +187,7 @@ pub(super) fn run_prepared(
     }
 }
 
-fn capture_buffer(
+pub(crate) fn capture_buffer(
     size: windows::core::Result<u32>,
     source: CaptureSource,
     channels: usize,
