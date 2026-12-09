@@ -62,7 +62,7 @@ pub(crate) struct ControlsKey {
     hand_tool: bool,
     sidebar_open: bool,
     compact: bool,
-    preferences: crate::project::AppPreferences,
+    language: crate::i18n::UiLanguage,
 }
 
 impl ControlsKey {
@@ -89,7 +89,7 @@ impl ControlsKey {
             hand_tool: shell.graph_gestures.hand_tool,
             sidebar_open: shell.chrome.sidebar_open,
             compact: shell.chrome.compact,
-            preferences: shell.preferences.values.clone(),
+            language: shell.preferences.values.language,
         }
     }
 }

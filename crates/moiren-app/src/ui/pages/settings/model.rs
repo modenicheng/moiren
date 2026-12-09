@@ -54,6 +54,7 @@ pub(crate) enum Section {
     #[default]
     Audio,
     Interface,
+    Plugins,
     Diagnostics,
 }
 
@@ -472,6 +473,11 @@ impl StudioShell {
         self.graph_view.node_search.update(cx, |search, cx| {
             search.set_placeholder(t!("Search nodes"), window, cx);
         });
+        for input in [&self.settings.plugins.search, &self.inspector.plugin_search] {
+            input.update(cx, |search, cx| {
+                search.set_placeholder(t!("Search plugins"), window, cx);
+            });
+        }
         self.settings.editor.buffer_inputs.relabel(window, cx);
         // The untitled name is presentational, so it follows the locale too;
         // a loaded document's name is user data and stays as authored.

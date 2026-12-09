@@ -98,11 +98,7 @@ fn run_app(handle: AppHandle, startup: crate::project::DesktopPreferences) -> an
         .run(move |cx| {
             gpui_kit::init(cx);
             register_fonts(cx).expect("register embedded Inter font");
-            cx.bind_keys([
-                KeyBinding::new("ctrl-z", actions::Undo, None),
-                KeyBinding::new("ctrl-y", actions::Redo, None),
-                KeyBinding::new("ctrl-shift-z", actions::Redo, None),
-            ]);
+            bind_graph_history_shortcuts(cx);
 
             let tray = match super::tray::AppTray::new() {
                 Ok(tray) => Some(tray),
@@ -145,6 +141,18 @@ fn run_app(handle: AppHandle, startup: crate::project::DesktopPreferences) -> an
             }
         });
     Ok(())
+}
+
+const SHELL_KEY_CONTEXT: &str = "StudioShell";
+
+pub(crate) fn bind_graph_history_shortcuts(cx: &mut App) {
+    // Native Input bindings are deeper than the shell's graph shortcuts.
+    let history_context = Some("StudioShell && !Input");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-z", actions::Undo, history_context),
+        KeyBinding::new("ctrl-y", actions::Redo, history_context),
+        KeyBinding::new("ctrl-shift-z", actions::Redo, history_context),
+    ]);
 }
 
 /// Root view: toolbar, active page, status bar.
@@ -231,6 +239,7 @@ pub struct StudioShell {
     press: PressTracker,
     pub(crate) metering: MeteringInfra,
     pub(crate) settings: settings::SettingsPageState,
+    plugin_actions: plugin_actions::PluginActions,
     /// Live preference values plus the quiet-save machinery (design 20 §4).
     pub(crate) preferences: preferences::PreferenceStore,
     /// Recovery autosave: where the working document is written, the state it
@@ -347,6 +356,25 @@ impl StudioShell {
             |_, _, _: &component::input::InputEvent, cx| cx.notify(),
         )
         .detach();
+        let settings_plugin_search = cx.new(|cx| {
+            component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
+        });
+        let inspector_plugin_search = cx.new(|cx| {
+            component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
+        });
+        cx.subscribe(&inspector_plugin_search, |shell, _, event, cx| {
+            if matches!(event, component::input::InputEvent::Change) {
+                shell
+                    .inspector
+                    .plugin_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+        })
+        .detach();
         let node_name = cx.new(|cx| component::input::InputState::new(window, cx));
         cx.subscribe(
             &node_name,
@@ -370,12 +398,14 @@ impl StudioShell {
             autosave_path: crate::project::autosave_path().ok(),
             recovery: None,
         });
-        let preferences = startup.preferences;
-        let density = match preferences.density {
+        let mut preferences =
+            preferences::PreferenceStore::new(startup.preferences, startup.preferences_path);
+        preferences.mirror_plugin_scan_config(&state.read(cx).snapshot.plugin_scan_config);
+        let density = match preferences.values.density {
             crate::project::UiDensity::Compact => Density::Compact,
             _ => Density::Comfortable,
         };
-        let settings = settings::SettingsEditor::new(&preferences, window, cx);
+        let settings = settings::SettingsEditor::new(&preferences.values, window, cx);
         let export_controls = devices::ExportControls::new(window, cx);
         let mixer_geometry = mixer::page::Geometry::default();
         let graph_canvas_frame = pages::graph::graph_canvas_view::PreparedFrame::default();
@@ -456,14 +486,10 @@ impl StudioShell {
                 menu: None,
                 scroll: ScrollHandle::new(),
                 panel: settings_panel,
+                plugins: settings::PluginSettingsState::new(settings_plugin_search),
             },
-            preferences: preferences::PreferenceStore {
-                values: preferences,
-                path: startup.preferences_path,
-                save: None,
-                save_revision: 0,
-                quitting: Default::default(),
-            },
+            plugin_actions: Default::default(),
+            preferences,
             autosave: autosave::Autosave::new(startup.autosave_path),
             devices: devices::DevicesPageState {
                 device_tab: devices::DeviceTab::Outputs,
@@ -530,6 +556,9 @@ impl StudioShell {
                 node_name,
                 rename_focus: cx.focus_handle(),
                 node_name_editing: None,
+                plugin_search: inspector_plugin_search,
+                plugin_format: None,
+                plugin_scroll: UniformListScrollHandle::new(),
                 dials: pages::inspector_dials::InspectorDials::new(window, cx),
                 meters: inspector_meters,
                 meter_layer: inspector_meter_layer,
@@ -609,6 +638,7 @@ impl StudioShell {
         // write into shutdown ownership: it also owns every earlier queued
         // write, and must finish after the shell entity is gone.
         cx.on_app_quit(|shell, cx| {
+            shell.sync_plugin_scan_preferences(cx);
             shell
                 .preferences
                 .quitting
@@ -671,6 +701,9 @@ impl StudioShell {
             }
             changed
         });
+        if changed {
+            self.sync_plugin_scan_preferences(cx);
+        }
         self.finish_project_load(cx);
         self.poll_autosave(cx);
         let meters_changed = !self.frames_wanted(cx) && self.pump_meters(cx);
@@ -846,6 +879,7 @@ impl StudioShell {
     }
 
     fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_plugin_scan_preferences(cx);
         if self.presentation.visible {
             self.window_state = desktop::capture_window_state(window, self.presentation.page());
         }
@@ -910,6 +944,7 @@ pub(crate) mod native;
 pub(crate) mod panel;
 #[cfg(feature = "gpui-test")]
 mod performance;
+mod plugin_actions;
 pub(crate) mod preferences;
 pub(crate) mod project;
 pub(crate) mod sidebar;
@@ -933,6 +968,7 @@ impl StudioShell {
     /// each pass may read what an earlier one wrote — and is preserved
     /// verbatim from the pre-aggregation render.
     fn sync_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_plugin_scan_preferences(cx);
         self.finish_settings_save(cx);
         self.keep_settings_focus(window, cx);
         self.finish_node_spawn(cx);
@@ -1012,6 +1048,7 @@ impl Render for StudioShell {
         }
         div()
             .id("studio-shell")
+            .key_context(SHELL_KEY_CONTEXT)
             .relative()
             .size_full()
             .flex()
@@ -1153,7 +1190,11 @@ impl StudioShell {
     /// so a new editor family cannot land in one enumeration site and miss
     /// the other (the shared root cause of audit SD-1/SD-2).
     pub(crate) fn text_input_entities(&self) -> Vec<Entity<component::input::InputState>> {
-        let mut inputs = vec![self.inspector.node_name.clone()];
+        let mut inputs = vec![
+            self.inspector.node_name.clone(),
+            self.inspector.plugin_search.clone(),
+            self.settings.plugins.search.clone(),
+        ];
         inputs.extend(self.mixer.presentation.text_input_entities().cloned());
         inputs.push(self.inspector.dials.input.clone());
         inputs.extend(self.devices.export_controls.input_entities());

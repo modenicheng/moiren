@@ -1842,21 +1842,207 @@ _version: 2
 "Plugin":
   en: Plugin
   zh-CN: 插件
-"Scan plugin folders":
-  en: Scan plugin folders
-  zh-CN: 扫描插件文件夹
 "Force full rescan":
   en: Force full rescan
-  zh-CN: 强制完整重扫
+  zh-CN: 强制全部重扫
+"%{input} in / %{output} out":
+  en: "%{input} in / %{output} out"
+  zh-CN: "%{input} 入 / %{output} 出"
+"%{settled} / %{total} files processed · %{hits} from cache":
+  en: "%{settled} / %{total} files processed · %{hits} from cache"
+  zh-CN: "已处理 %{settled} / %{total} 个文件，其中 %{hits} 个命中缓存"
+"Add plugin folders…":
+  en: "Add plugin folders…"
+  zh-CN: "添加扫描目录…"
+"All formats":
+  en: "All formats"
+  zh-CN: "所有格式"
+"All plugins":
+  en: "All plugins"
+  zh-CN: "全部插件"
+"Assigned plugin":
+  en: "Assigned plugin"
+  zh-CN: "已绑定插件"
+"Available":
+  en: "Available"
+  zh-CN: "可用"
+"Cancel scan":
+  en: "Cancel scan"
+  zh-CN: "取消扫描"
+"Cancelling plugin scan…":
+  en: "Cancelling plugin scan…"
+  zh-CN: "正在取消插件扫描…"
+"Could not create a plugin instance: %{error}":
+  en: "Could not create a plugin instance: %{error}"
+  zh-CN: "无法创建插件实例：%{error}"
+"Could not open the plugin picker: %{error}":
+  en: "Could not open the plugin picker: %{error}"
+  zh-CN: "无法打开插件选择窗口：%{error}"
+"Could not read the plugin classes: %{error}":
+  en: "Could not read the plugin classes: %{error}"
+  zh-CN: "无法读取插件类：%{error}"
+"Could not read the plugin file metadata: %{error}":
+  en: "Could not read the plugin file metadata: %{error}"
+  zh-CN: "无法读取插件文件元数据：%{error}"
+"Could not read the plugin scan report: %{error}":
+  en: "Could not read the plugin scan report: %{error}"
+  zh-CN: "无法读取插件扫描报告：%{error}"
+"Could not save plugin scan locations: %{error}":
+  en: "Could not save plugin scan locations: %{error}"
+  zh-CN: "无法保存插件扫描位置：%{error}"
+"Could not start the plugin scanner: %{error}":
+  en: "Could not start the plugin scanner: %{error}"
+  zh-CN: "无法启动插件扫描器：%{error}"
+"Could not submit the plugin request: %{error}":
+  en: "Could not submit the plugin request: %{error}"
+  zh-CN: "无法提交插件请求：%{error}"
+"Custom folders":
+  en: "Custom folders"
+  zh-CN: "自定义扫描目录"
+"Discovering plugin files…":
+  en: "Discovering plugin files…"
+  zh-CN: "正在查找插件文件…"
+"Hide system folders":
+  en: "Hide system folders"
+  zh-CN: "收起系统默认目录"
+"Import plugin files…":
+  en: "Import plugin files…"
+  zh-CN: "导入插件文件…"
+"Import VST3 bundles…":
+  en: "Import VST3 bundles…"
+  zh-CN: "导入 VST3 插件包…"
+"Imported files and bundles":
+  en: "Imported files and bundles"
+  zh-CN: "已导入的文件和插件包"
+"Main audio bus widths differ (%{input} in / %{output} out)":
+  en: "Main audio bus widths differ (%{input} in / %{output} out)"
+  zh-CN: "主音频总线的输入和输出声道数不同（%{input} 入 / %{output} 出）"
+"Manage plugin locations":
+  en: "Manage plugin locations"
+  zh-CN: "管理插件目录"
+"No custom folders":
+  en: "No custom folders"
+  zh-CN: "没有自定义扫描目录"
+"No imported files or bundles":
+  en: "No imported files or bundles"
+  zh-CN: "没有已导入的文件或插件包"
+"No matching plugins":
+  en: "No matching plugins"
+  zh-CN: "没有匹配的插件"
+"No plugins found":
+  en: "No plugins found"
+  zh-CN: "插件库为空"
+"No plugins have been found":
+  en: "No plugins have been found"
+  zh-CN: "尚未找到插件"
+"No plugins match the search and filter":
+  en: "No plugins match the search and filter"
+  zh-CN: "没有符合搜索和筛选条件的插件"
+"No system folders are available":
+  en: "No system folders are available"
+  zh-CN: "没有可用的系统默认目录"
+"No usable main audio bus pair (%{input} in / %{output} out)":
+  en: "No usable main audio bus pair (%{input} in / %{output} out)"
+  zh-CN: "没有可用的主音频输入和输出总线（%{input} 入 / %{output} 出）"
+"Only incompatible plugins match":
+  en: "Only incompatible plugins match"
+  zh-CN: "匹配的插件均不兼容"
+"Plugin library":
+  en: "Plugin library"
+  zh-CN: "插件库"
+"Plugin probe failed":
+  en: "Plugin probe failed"
+  zh-CN: "插件探测失败"
+"Plugin scan":
+  en: "Plugin scan"
+  zh-CN: "插件扫描"
+"Plugin scan cancelled":
+  en: "Plugin scan cancelled"
+  zh-CN: "插件扫描已取消"
+"Plugin scan completed":
+  en: "Plugin scan completed"
+  zh-CN: "插件扫描完成"
+"Plugin scan failed: %{error}":
+  en: "Plugin scan failed: %{error}"
+  zh-CN: "插件扫描失败：%{error}"
+"Plugin scan locations":
+  en: "Plugin scan locations"
+  zh-CN: "插件扫描位置"
+"VST3":
+  en: VST3
+  zh-CN: VST3
+"CLAP":
+  en: CLAP
+  zh-CN: CLAP
+"VST2":
+  en: VST2
+  zh-CN: VST2
+"Plugins":
+  en: "Plugins"
+  zh-CN: "插件"
+"Probe failures: %{count}":
+  en: "Probe failures: %{count}"
+  zh-CN: "探测失败：%{count}"
+"Problems":
+  en: "Problems"
+  zh-CN: "异常"
+"Quarantined modules: %{count}":
+  en: "Quarantined modules: %{count}"
+  zh-CN: "已隔离模块：%{count}"
+"Quarantined plugin module":
+  en: "Quarantined plugin module"
+  zh-CN: "已隔离的插件模块"
+"Remove %{path}":
+  en: "Remove %{path}"
+  zh-CN: "移除 %{path}"
+"Scan now":
+  en: "Scan now"
+  zh-CN: "立即扫描"
+"Scan system plugin folders":
+  en: "Scan system plugin folders"
+  zh-CN: "扫描系统默认目录"
+"Scan updates":
+  en: "Scan updates"
+  zh-CN: "扫描更新"
+"Scanning plugins…":
+  en: "Scanning plugins…"
+  zh-CN: "正在扫描插件…"
+"Search plugins":
+  en: "Search plugins"
+  zh-CN: "搜索插件"
+"Show system folders":
+  en: "Show system folders"
+  zh-CN: "展开系统默认目录"
+"Synth":
+  en: "Synth"
+  zh-CN: "合成器"
+"The VST3 bundle has no binary for this platform":
+  en: "The VST3 bundle has no binary for this platform"
+  zh-CN: "VST3 插件包缺少当前平台的二进制文件"
+"The plugin scanner crashed":
+  en: "The plugin scanner crashed"
+  zh-CN: "插件扫描器崩溃"
+"The plugin scanner crashed (exit code %{code})":
+  en: "The plugin scanner crashed (exit code %{code})"
+  zh-CN: "插件扫描器崩溃（退出代码 %{code}）"
+"The plugin scanner timed out":
+  en: "The plugin scanner timed out"
+  zh-CN: "插件扫描器超时"
+"Unsupported plugin":
+  en: "Unsupported plugin"
+  zh-CN: "不受支持的插件"
+"Unsupported plugins: %{count}":
+  en: "Unsupported plugins: %{count}"
+  zh-CN: "不受支持的插件：%{count}"
+"Unsupported · %{reason}":
+  en: "Unsupported · %{reason}"
+  zh-CN: "不受支持 · %{reason}"
+"Usable plugins: %{count}":
+  en: "Usable plugins: %{count}"
+  zh-CN: "可用插件：%{count}"
 "Not assigned · choose a plugin":
   en: Not assigned · choose a plugin
   zh-CN: 未指派 · 请选择插件
-"%{count} plugin(s) in the library":
-  en: "%{count} plugin(s) in the library"
-  zh-CN: 插件库中有 %{count} 个插件
-"%{count} plugin(s), %{failed} excluded by failed scans":
-  en: "%{count} plugin(s), %{failed} excluded by failed scans"
-  zh-CN: "%{count} 个插件，%{failed} 个因扫描失败被排除"
 "Preset":
   en: Preset
   zh-CN: 预设

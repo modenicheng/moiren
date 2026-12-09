@@ -15,6 +15,8 @@ use crate::ui::shell::test_harness::{
 };
 use crate::ui::shell::{Camera, StudioShell};
 
+mod plugins;
+
 fn render(cx: &mut VisualTestContext) -> Bounds<Pixels> {
     cx.update(|window, cx| {
         window.render_frame(cx);
