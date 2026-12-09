@@ -38,6 +38,16 @@ pub(crate) struct MeterDisplay {
     /// [`Self::drop_source`]).
     last_sequence: Option<u64>,
     last_delivery: Option<Instant>,
+    /// The instant of the last accepted window, on the pump's clock. The
+    /// RMS body's ingest weight is the span between *accepted* windows —
+    /// not the incoming window's own length — because sources publish at
+    /// their own granularity (the engine's ~4 ms graph windows, loopback
+    /// packets) and the display pump reads at its own rate, so only
+    /// elapsed wall clock is comparable across all of them. `None` until
+    /// the first window, which bootstraps its weight from the window
+    /// length; cleared wherever the ballistics are ([`Self::drop_source`]
+    /// and the stale migration), so a fresh stream bootstraps again.
+    last_ingest: Option<Instant>,
     /// Whether a window was accepted since the last [`Self::poll`]; only
     /// such a window may latch a clip, so a manual clip reset holds while
     /// the stream stalls instead of re-latching off a persisted reading.
@@ -58,6 +68,7 @@ impl MeterDisplay {
             raw: None,
             last_sequence: None,
             last_delivery: None,
+            last_ingest: None,
             observed_since_poll: false,
             took_window: false,
             status: MeterStatus::Waiting,
@@ -75,10 +86,18 @@ impl MeterDisplay {
     /// Accept one delivered window. A sequence that does not advance past
     /// the last accepted one is a replay and is refused; `fresh = false`
     /// marks a re-read of the same window, which folds its peaks into the
-    /// stored reading instead of replacing it. Returns whether the raw
-    /// reading moved, which is the drain's wake signal: a new window counts
-    /// as a move even when its readings are identical, so every new window
-    /// wakes the interface exactly as the subscription-side drain did.
+    /// stored reading and carries no RMS weight.
+    ///
+    /// `window` is only the bootstrap duration for the first accepted
+    /// window, which has no predecessor instant to measure from; every
+    /// later window's weight is the wall-clock span since the last
+    /// *accepted* window, so the integrated reading follows real time
+    /// whatever the source's window size or the pump's read rate.
+    ///
+    /// Returns whether the raw reading moved, which is the drain's wake
+    /// signal: a new window counts as a move even when its readings are
+    /// identical, so every new window wakes the interface exactly as the
+    /// subscription-side drain did.
     pub(crate) fn observe(
         &mut self,
         sequence: u64,
@@ -124,9 +143,31 @@ impl MeterDisplay {
             }
         };
         sync_ballistics(&mut self.ballistics, &mut self.display, levels.len());
-        for (channel, element) in self.ballistics.iter_mut().zip(levels) {
-            channel.settings = self.settings;
-            channel.ingest(*element, window, now);
+        // The RMS body's weight is the wall-clock span since the last
+        // accepted window, not the incoming window's own length: weighting
+        // by window length under-integrates whenever the pump misses
+        // windows between reads (a 4.17 ms window read by a 60 Hz pump
+        // carries a sixth of the audio it covered). A same-window re-read
+        // (`fresh = false`) spans zero time and skips the ingest loop
+        // outright — ingesting the zero span would move nothing either,
+        // but the skip says so without a loop that has no work. The fresh
+        // arm always ingests, zero span included: `ingest` also carries
+        // the window's peak into the ballistics and marks the delivery
+        // for the next `advance`.
+        let span = if fresh {
+            let span = self
+                .last_ingest
+                .map_or(window, |last| now.saturating_duration_since(last));
+            self.last_ingest = Some(now);
+            span
+        } else {
+            Duration::ZERO
+        };
+        if fresh || span != Duration::ZERO {
+            for (channel, element) in self.ballistics.iter_mut().zip(levels) {
+                channel.settings = self.settings;
+                channel.ingest(*element, span, now);
+            }
         }
         self.last_delivery = Some(now);
         self.status = MeterStatus::Live;
@@ -170,6 +211,11 @@ impl MeterDisplay {
                     changed |= self.raw.is_some();
                     self.raw = None;
                     self.last_delivery = None;
+                    // The integrator's clock goes with its ballistics: the
+                    // first window after the gap bootstraps from the window
+                    // length again instead of ingesting the whole outage in
+                    // one step.
+                    self.last_ingest = None;
                     changed |= self.status != MeterStatus::Stale;
                     self.status = MeterStatus::Stale;
                 }
@@ -215,6 +261,7 @@ impl MeterDisplay {
         self.ballistics.clear();
         self.last_sequence = None;
         self.last_delivery = None;
+        self.last_ingest = None;
         self.status = MeterStatus::NoPublisher;
         self.took_window = false;
         self.observed_since_poll = false;
@@ -345,5 +392,132 @@ impl ClipLatch {
     pub(crate) fn held(&self, now: Instant) -> bool {
         self.reset_at
             .is_some_and(|reset| now.saturating_duration_since(reset) < CLIP_RESET_HOLD)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine publishes one graph window per `floor(sr/240)` frames
+    /// (≈ 4.17 ms at 48 kHz); loopback packets arrive at ~10 ms. Since the
+    /// RMS weight follows the wall clock, neither number may shape the
+    /// reading, so the streams below are spelled exactly like the paths
+    /// they stand in for.
+    const GRAPH_WINDOW: Duration = Duration::from_nanos(4_166_667);
+    const PACKET_WINDOW: Duration = Duration::from_millis(10);
+
+    /// One second of a constant RMS 0.5 signal must integrate to the same
+    /// reading whether it arrived as engine-sized windows or loopback-sized
+    /// packets, because the weight is the span between accepted windows,
+    /// not the window's own length. The floor assertions keep the
+    /// comparison honest: both sides must have actually converged towards
+    /// 0.5, not merely agreed on the same wrong number.
+    #[test]
+    fn rms_weight_is_wall_clock_not_window_length() {
+        let start = Instant::now();
+        let levels = [ChannelLevel { peak: 0., rms: 0.5 }; 2];
+        // 4.17 ms windows published at 200 Hz, read by a 200 Hz pump.
+        let mut engine = MeterDisplay::new(Duration::from_millis(500));
+        for tick in 1..=200u32 {
+            let now = start + Duration::from_millis(5) * tick;
+            engine.observe(u64::from(tick), true, &levels, GRAPH_WINDOW, now);
+            engine.poll(now, true);
+        }
+        // 10 ms packets published and read at 100 Hz.
+        let mut loopback = MeterDisplay::new(Duration::from_millis(500));
+        for tick in 1..=100u32 {
+            let now = start + PACKET_WINDOW * tick;
+            loopback.observe(u64::from(tick), true, &levels, PACKET_WINDOW, now);
+            loopback.poll(now, true);
+        }
+        let engine_db = 20. * engine.levels().expect("live after 1 s")[0].rms.log10();
+        let loopback_db = 20. * loopback.levels().expect("live after 1 s")[0].rms.log10();
+        println!("4.17 ms @ 200 Hz: {engine_db:.4} dB; 10 ms @ 100 Hz: {loopback_db:.4} dB");
+        assert!(
+            (engine_db - loopback_db).abs() < 0.5,
+            "window size must not shape the RMS: {engine_db:.4} vs {loopback_db:.4} dB"
+        );
+        assert!(
+            engine.levels().unwrap()[0].rms > 0.5 * 0.99,
+            "must converge"
+        );
+        assert!(
+            loopback.levels().unwrap()[0].rms > 0.5 * 0.99,
+            "must converge"
+        );
+    }
+
+    /// The pump's read rate must not shape the RMS either. Both displays
+    /// are fed the same 10 ms @ 100 Hz window stream; one pump reads every
+    /// window, the other reads every 16.667 ms and catches whatever has
+    /// been published by then — one window, sometimes two. `observe` takes
+    /// the pump's `now` for every window it folds, exactly as the
+    /// production drain passes one clock reading per pump, so a two-window
+    /// read ingests the first with the full elapsed span and the second
+    /// with a zero span: the pair carries one weight, namely the wall
+    /// clock the two windows actually covered.
+    #[test]
+    fn rms_weight_is_pump_rate_independent() {
+        let start = Instant::now();
+        let levels = [ChannelLevel { peak: 0., rms: 0.5 }; 2];
+        let mut fast = MeterDisplay::new(Duration::from_millis(500));
+        for tick in 1..=100u32 {
+            let now = start + PACKET_WINDOW * tick;
+            fast.observe(u64::from(tick), true, &levels, PACKET_WINDOW, now);
+            fast.poll(now, true);
+        }
+        let slow_pump = Duration::from_nanos(16_666_667);
+        let mut slow = MeterDisplay::new(Duration::from_millis(500));
+        let mut next_window = 1u32;
+        for pump_tick in 1..=60u32 {
+            let now = start + slow_pump * pump_tick;
+            while PACKET_WINDOW * next_window <= slow_pump * pump_tick {
+                slow.observe(u64::from(next_window), true, &levels, PACKET_WINDOW, now);
+                next_window += 1;
+            }
+            slow.poll(now, true);
+        }
+        assert_eq!(
+            next_window, 101,
+            "the slow pump must have read all 100 windows"
+        );
+        let fast_db = 20. * fast.levels().expect("live after 1 s")[0].rms.log10();
+        let slow_db = 20. * slow.levels().expect("live after 1 s")[0].rms.log10();
+        println!("100 Hz pump: {fast_db:.4} dB; 60 Hz pump: {slow_db:.4} dB");
+        assert!(
+            (fast_db - slow_db).abs() < 0.5,
+            "the pump rate must not shape the RMS: {fast_db:.4} vs {slow_db:.4} dB"
+        );
+    }
+
+    /// A same-window re-read (`fresh = false`, accepted because the engine
+    /// republished the window under a new sequence) folds its peaks into
+    /// the raw reading but carries no RMS weight: the integrator must not
+    /// move by a single bit. It is still a delivery — the status
+    /// bookkeeping advances; only the ingest loop is skipped.
+    #[test]
+    fn a_reread_does_not_advance_the_integrator() {
+        let start = Instant::now();
+        let levels = [ChannelLevel {
+            peak: 0.5,
+            rms: 0.3,
+        }; 2];
+        let mut display = MeterDisplay::new(Duration::from_millis(500));
+        assert!(display.observe(1, true, &levels, PACKET_WINDOW, start));
+        display.poll(start, true);
+        let rms = display.levels().expect("live after the first window")[0].rms;
+        // Sequence 2 > 1 passes the fence, so the re-read is processed and
+        // folded; identical readings report no raw move.
+        assert!(
+            !display.observe(2, false, &levels, PACKET_WINDOW, start + PACKET_WINDOW),
+            "an identical re-read must be accepted yet report no raw move"
+        );
+        display.poll(start + PACKET_WINDOW, true);
+        assert_eq!(
+            display.levels().expect("still live")[0].rms,
+            rms,
+            "a re-read must not advance the integrator by any bit"
+        );
     }
 }
