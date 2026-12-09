@@ -15,6 +15,7 @@ moiren-core = { path = "../moiren-core" }
 moiren-engine = { path = "../moiren-engine", features = ["mp3", "flac"] }
 moiren-plugins = { path = "../moiren-plugins" }
 moiren-signal = { path = "../moiren-signal" }
+moiren-windows-audio = { path = "../moiren-windows-audio" }
 raw-window-handle = "0.6"
 # Compile-time embedded translations; locale switch is process-global and
 # shared with gpui-component's own translation backend.
@@ -51,11 +52,6 @@ required-features = ["vad-integration-probe"]
 name = "component_preview"
 required-features = ["component-gallery"]
 
-[dev-dependencies]
-# Backend tests exercise the portable renderer without enabling native audio.
-moiren-windows-audio = { path = "../moiren-windows-audio" }
-
 [target."cfg(windows)".dependencies]
 windows-registry = "0.6"
-moiren-windows-audio = { path = "../moiren-windows-audio" }
 windows = { workspace = true, features = ["Wdk_System_SystemInformation", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
