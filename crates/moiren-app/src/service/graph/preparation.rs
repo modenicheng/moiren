@@ -269,8 +269,13 @@ impl GraphPreparation {
                         NodeConfig::Plugin(moiren_engine::processor::PluginSettings {
                             descriptor: entry.descriptor.clone(),
                             parameters: entry.parameters.clone(),
-                            preset: assignment.preset.clone(),
+                            preset: assignment.preset.as_deref().map(std::sync::Arc::from),
                             preset_program: assignment.preset_program,
+                            state_revision: self
+                                .plugin_revisions
+                                .get(&node.id())
+                                .copied()
+                                .unwrap_or(0),
                         })
                     }
                     Err(cause) => {

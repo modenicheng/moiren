@@ -51,6 +51,7 @@ fn fixture_settings() -> PluginSettings {
             output_channels: 2,
             is_synth: false,
             has_editor: false,
+            categories: Vec::new(),
         },
         parameters: vec![PluginParameterSpec {
             id: 0,
@@ -63,6 +64,7 @@ fn fixture_settings() -> PluginSettings {
         }],
         preset: None,
         preset_program: None,
+        state_revision: 0,
     }
 }
 
@@ -82,6 +84,7 @@ fn vst2_settings() -> PluginSettings {
             output_channels: 2,
             is_synth: false,
             has_editor: false,
+            categories: Vec::new(),
         },
         parameters: vec![PluginParameterSpec {
             id: 0,
@@ -94,6 +97,7 @@ fn vst2_settings() -> PluginSettings {
         }],
         preset: None,
         preset_program: None,
+        state_revision: 0,
     }
 }
 
@@ -130,7 +134,7 @@ fn plugin_preset_is_restored_into_the_instance() {
     // A processor built with that preset renders the preset's gain from its
     // very first block: 0.25 in, 0.5 out.
     let settings = PluginSettings {
-        preset: Some(preset),
+        preset: Some(std::sync::Arc::from(preset.into_boxed_slice())),
         ..fixture_settings()
     };
     let mut graph = LogicalGraph::new();

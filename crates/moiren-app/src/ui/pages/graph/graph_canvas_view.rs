@@ -110,6 +110,9 @@ pub(super) struct KnobPress {
     pub fader: Option<super::graph_canvas::FaderAxis>,
 }
 
+pub type PluginDropFn =
+    WindowAppCallback<(super::library::PluginDragItem, (f32, f32), Option<String>)>;
+
 pub struct CanvasCallbacks {
     pub focus: FocusHandle,
     /// The connection drag in flight: the port it pulls from, the cursor in
@@ -147,6 +150,7 @@ pub struct CanvasCallbacks {
     pub on_delete: Rc<WindowAppCallback<()>>,
     pub on_cancel: Rc<WindowAppCallback<()>>,
     pub on_drop_node: Rc<WindowAppCallback<(super::node_catalog::NodeTemplate, (f32, f32))>>,
+    pub on_drop_plugin: Rc<PluginDropFn>,
     pub on_background_down: Rc<WindowAppCallback<(MouseDownEvent, Bounds<Pixels>)>>,
     pub on_canvas_mouse_move: WindowAppFn<(Point<Pixels>, Option<MouseButton>)>,
 
@@ -532,6 +536,49 @@ pub(in crate::ui) fn node_drag_preview(
         spectrum,
         recording: None,
     };
+    drag_preview_canvas(node)
+}
+pub(in crate::ui) fn plugin_drag_preview(
+    name: String,
+    format_label: String,
+    channels: usize,
+) -> impl IntoElement {
+    let node = CanvasNode {
+        node_id: None,
+        is_bus: false,
+        id: "plugin-drag-preview".into(),
+        name,
+        detail: format_label,
+        icon: Some("plug"),
+        x: PREVIEW_PORT_PAD,
+        y: PREVIEW_PORT_PAD,
+        input_count: 1,
+        input_ports: Vec::new(),
+        output_ports: Vec::new(),
+        output_count: 1,
+        tint: Some(super::node_catalog::NodeTemplate::Plugin.tint()),
+        faulted: false,
+        preparing: false,
+        faults: Vec::new(),
+        body_height: theme::card::BODY_H,
+        gain_reduction: false,
+        channels: channels.clamp(1, 256),
+        knobs: Vec::new(),
+        binding: None,
+        vad_playback: None,
+        application_rows: Vec::new(),
+        application_generation: None,
+        opens_details: false,
+        matrix: None,
+        channel_splitter: false,
+        curve: None,
+        spectrum: false,
+        recording: None,
+    };
+    drag_preview_canvas(node)
+}
+
+fn drag_preview_canvas(node: CanvasNode) -> impl IntoElement {
     let size = (
         node.width() + PREVIEW_PORT_PAD * 2.,
         node.height() + PREVIEW_PORT_PAD * 2.,
@@ -643,6 +690,7 @@ pub fn graph_canvas_view(
 ) -> impl IntoElement {
     let CanvasCallbacks {
         on_drop_node,
+        on_drop_plugin,
         on_background_down,
         on_canvas_mouse_move,
         on_zoom,
@@ -744,6 +792,31 @@ pub fn graph_canvas_view(
                                 .local_position((f32::from(position.x), f32::from(position.y)));
                             on_drop_node(
                                 (*template, frame.camera.canvas_to_world(local)),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                })
+                .on_drop({
+                    let prepared = prepared.clone();
+                    move |plugin: &super::library::PluginDragItem, window, cx| {
+                        if let Some(frame) = prepared.read() {
+                            let position = window.mouse_position();
+                            let pointer = (f32::from(position.x), f32::from(position.y));
+                            let local = frame.local_position(pointer);
+                            let target = match frame.hit_test(pointer) {
+                                Some(
+                                    HitTarget::Node(id)
+                                    | HitTarget::Chip { node: id }
+                                    | HitTarget::Badge { node: id }
+                                    | HitTarget::Meter { node: id }
+                                    | HitTarget::Expand { node: id },
+                                ) => Some(id.to_owned()),
+                                _ => None,
+                            };
+                            on_drop_plugin(
+                                (plugin.clone(), frame.camera.canvas_to_world(local), target),
                                 window,
                                 cx,
                             );

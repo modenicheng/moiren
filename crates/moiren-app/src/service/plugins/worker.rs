@@ -502,6 +502,7 @@ fn discovery_failure(candidate: &PluginCandidate, kind: ProbeFailureKind) -> Plu
                 version: String::new(),
                 is_synth: false,
                 has_editor: false,
+                categories: Vec::new(),
             },
             kind,
         }],

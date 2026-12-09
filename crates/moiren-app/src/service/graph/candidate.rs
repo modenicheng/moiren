@@ -154,9 +154,10 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
             .get_edge(*edge)
             .map(|moved| GraphSubject::Route(moved.src_port(), *destination))
             .unwrap_or(GraphSubject::Graph),
-        GraphEdit::SetExports(_) | GraphEdit::BindExport { .. } | GraphEdit::AddNode { .. } => {
-            GraphSubject::Graph
-        }
+        GraphEdit::SetExports(_)
+        | GraphEdit::BindExport { .. }
+        | GraphEdit::AddNode { .. }
+        | GraphEdit::AddPluginNode { .. } => GraphSubject::Graph,
     }
 }
 
@@ -188,6 +189,7 @@ pub(super) fn edit_hint(error: &str) -> Option<&'static str> {
 fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) -> bool {
     match edit {
         GraphEdit::AddNode { .. }
+        | GraphEdit::AddPluginNode { .. }
         | GraphEdit::RemoveNode(_)
         | GraphEdit::Connect { .. }
         | GraphEdit::ConnectReplacing { .. }

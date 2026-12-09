@@ -25,6 +25,7 @@
 //! against, re-derived from the published specification.
 
 pub mod clap;
+pub mod editor;
 pub mod sandbox;
 pub mod scan;
 #[doc(hidden)]
@@ -37,6 +38,10 @@ mod guard;
 mod instance;
 mod module;
 
+pub use editor::{
+    EditorHostCallbacks, EditorSize, NoopEditorCallbacks, PluginController, PluginInstanceId,
+    RawWindowHandle, SplitPluginPair,
+};
 pub use instance::PluginInstance;
 pub use spec::{
     PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
@@ -82,4 +87,22 @@ pub fn instantiate(
         )?) as Box<dyn PluginInstance>),
     })
     .and_then(|instance| instance)
+}
+
+/// Instantiate a plugin split into an RT-thread [`PluginInstance`] and an
+/// STA/control-thread [`PluginController`] connected via lockless `rtrb` queues.
+pub fn instantiate_split(
+    descriptor: &PluginDescriptor,
+    sample_rate: f64,
+    max_block_frames: u32,
+) -> Result<SplitPluginPair, PluginError> {
+    let path = descriptor.path.clone();
+    let (format, sample_rate, max_block_frames) =
+        (descriptor.format, sample_rate, max_block_frames);
+    guard::guarded(&path, "instantiate_split", move || match format {
+        PluginFormat::Clap => clap::instantiate_split(descriptor, sample_rate, max_block_frames),
+        PluginFormat::Vst3 => vst3::instantiate_split(descriptor, sample_rate, max_block_frames),
+        PluginFormat::Vst2 => vst2::instantiate_split(descriptor, sample_rate, max_block_frames),
+    })
+    .and_then(|pair| pair)
 }

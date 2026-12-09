@@ -457,6 +457,7 @@ fn compressor_properties_restore_and_prepare_the_saved_values() {
         graph,
         nodes,
         revision: 1,
+        plugin_revisions: Default::default(),
         plugins: crate::service::empty_library(),
     };
     let sink_id = project_graph
@@ -551,6 +552,7 @@ fn mixer_layout_and_node_settings_round_trip_with_document_local_ids() {
     document.layout.mixer_order = vec![3, 0, 2, 1];
     document.layout.mixer_width = 220.;
     document.layout.mixer_dock_width = 440.;
+    document.layout.library_width = 300.;
     let json = serde_json::to_string(&document).unwrap();
     let restored: ProjectDocument = serde_json::from_str(&json).unwrap();
     restored.validate().unwrap();
@@ -565,7 +567,12 @@ fn mixer_layout_and_node_settings_round_trip_with_document_local_ids() {
     invalid.layout.mixer_order = vec![99];
     assert!(invalid.validate().is_err());
     let mut old = serde_json::to_value(&restored).unwrap();
-    for field in ["mixer_order", "mixer_width", "mixer_dock_width"] {
+    for field in [
+        "mixer_order",
+        "mixer_width",
+        "mixer_dock_width",
+        "library_width",
+    ] {
         old["layout"].as_object_mut().unwrap().remove(field);
     }
     for node in old["graph"]["nodes"].as_array_mut().unwrap() {
@@ -575,6 +582,7 @@ fn mixer_layout_and_node_settings_round_trip_with_document_local_ids() {
     let compatible: ProjectDocument = serde_json::from_value(old).unwrap();
     compatible.validate().unwrap();
     assert_eq!(compatible.layout.mixer_width, 160.);
+    assert_eq!(compatible.layout.library_width, 248.);
     assert!(
         compatible
             .graph

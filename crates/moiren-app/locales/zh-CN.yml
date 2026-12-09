@@ -356,9 +356,6 @@ _version: 2
 "Disable":
   en: Disable
   zh-CN: 停用
-"Node library":
-  en: Node library
-  zh-CN: 节点库
 "Select":
   en: Select
   zh-CN: 选择
@@ -1857,9 +1854,6 @@ _version: 2
 "Add plugin folders…":
   en: "Add plugin folders…"
   zh-CN: "添加扫描目录…"
-"All formats":
-  en: "All formats"
-  zh-CN: "所有格式"
 "All plugins":
   en: "All plugins"
   zh-CN: "全部插件"
@@ -1947,9 +1941,6 @@ _version: 2
 "No usable main audio bus pair (%{input} in / %{output} out)":
   en: "No usable main audio bus pair (%{input} in / %{output} out)"
   zh-CN: "没有可用的主音频输入和输出总线（%{input} 入 / %{output} 出）"
-"Only incompatible plugins match":
-  en: "Only incompatible plugins match"
-  zh-CN: "匹配的插件均不兼容"
 "Plugin library":
   en: "Plugin library"
   zh-CN: "插件库"
@@ -2037,9 +2028,6 @@ _version: 2
 "Unsupported plugins: %{count}":
   en: "Unsupported plugins: %{count}"
   zh-CN: "不受支持的插件：%{count}"
-"Unsupported · %{reason}":
-  en: "Unsupported · %{reason}"
-  zh-CN: "不受支持 · %{reason}"
 "Usable plugins: %{count}":
   en: "Usable plugins: %{count}"
   zh-CN: "可用插件：%{count}"
@@ -2270,3 +2258,108 @@ _version: 2
 "No compatible virtual playback device is available.":
   en: No compatible virtual playback device is available.
   zh-CN: 没有兼容的虚拟播放设备。
+"Instruments":
+  en: Instruments
+  zh-CN: 乐器
+"EQ & Filters":
+  en: EQ & Filters
+  zh-CN: 均衡与滤波
+"Dynamics":
+  en: Dynamics
+  zh-CN: 动态处理
+"Reverb & Delay":
+  en: Reverb & Delay
+  zh-CN: 混响与延迟
+"Modulation":
+  en: Modulation
+  zh-CN: 调制效果
+"Drive & Saturation":
+  en: Drive & Saturation
+  zh-CN: 失真与饱和
+"Spatial & Surround":
+  en: Spatial & Surround
+  zh-CN: 空间与环绕
+"Pitch & Time":
+  en: Pitch & Time
+  zh-CN: 音高与时间
+"Metering & Analysis":
+  en: Metering & Analysis
+  zh-CN: 电平与分析
+"Restoration":
+  en: Restoration
+  zh-CN: 修复与降噪
+"Mastering":
+  en: Mastering
+  zh-CN: 母带处理
+"Utility":
+  en: Utility
+  zh-CN: 工具
+"Other Effects":
+  en: Other Effects
+  zh-CN: 其他效果
+"Nodes":
+  en: Nodes
+  zh-CN: 节点
+"Unknown vendor":
+  en: Unknown vendor
+  zh-CN: 未知厂商
+"Replacing: %{name}":
+  en: "Replacing: %{name}"
+  zh-CN: "正在替换：%{name}"
+"Hide unsupported (%{count})":
+  en: "Hide unsupported (%{count})"
+  zh-CN: "隐藏不兼容（%{count}）"
+"Show unsupported (%{count})":
+  en: "Show unsupported (%{count})"
+  zh-CN: "显示不兼容（%{count}）"
+"Locations":
+  en: Locations
+  zh-CN: 扫描目录
+"All":
+  en: All
+  zh-CN: 全部
+"Category":
+  en: Category
+  zh-CN: 分类
+"Vendor":
+  en: Vendor
+  zh-CN: 厂商
+"Flat":
+  en: Flat
+  zh-CN: 全部列表
+"No native editor":
+  en: No native editor
+  zh-CN: 插件无原生界面
+"Start audio to open plugin editor":
+  en: Start audio to open plugin editor
+  zh-CN: 启动音频后可打开插件界面
+"Plugin is not currently available":
+  en: Plugin is not currently available
+  zh-CN: 插件当前不可用
+"Open Editor":
+  en: Open Editor
+  zh-CN: 打开界面
+"Close Editor":
+  en: Close Editor
+  zh-CN: 关闭界面
+"Replacing…":
+  en: "Replacing…"
+  zh-CN: "正在替换…"
+"Replace in browser":
+  en: Replace in browser
+  zh-CN: 在浏览器中替换
+"Choosing in browser…":
+  en: "Choosing in browser…"
+  zh-CN: "正在选择…"
+"Choose in browser":
+  en: Choose in browser
+  zh-CN: 在浏览器中选择
+"Open UI":
+  en: Open UI
+  zh-CN: 打开界面
+"Choose plugin":
+  en: Choose plugin
+  zh-CN: 选择插件
+"Unsupported plugins":
+  en: Unsupported plugins
+  zh-CN: 不受支持的插件

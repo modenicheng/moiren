@@ -47,6 +47,7 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
         plugins: c.plugins.clone(),
         plugin_scan_config: c.plugin_scan_config.clone(),
         plugin_scan: c.plugin_scan.clone(),
+        plugin_live: c.plugin_live.clone(),
         control: c.control.clone(),
         signal_topics: c.signals.topics.clone(),
         tone_session: c.tone_session,
@@ -142,6 +143,7 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         && last.catalog_error == c.catalog_error
         && Arc::ptr_eq(&last.plugin_scan_config, &c.plugin_scan_config)
         && last.plugin_scan == c.plugin_scan
+        && last.plugin_live == c.plugin_live
         && last.control == c.control
         && last.stream_open_failures == c.stream_open_failures
         && last.starting_progress == c.starting_progress

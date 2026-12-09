@@ -270,6 +270,10 @@ pub enum AppRequest {
     StopRecording {
         node: moiren_core::graph::NodeId,
     },
+    OpenPluginEditor(moiren_core::graph::NodeId),
+    ClosePluginEditor(moiren_core::graph::NodeId),
+    CloseAllPluginEditors,
+    FlushPluginStates,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceRow {
@@ -367,6 +371,7 @@ pub struct AppSnapshot {
     pub plugins: Arc<super::PluginLibrary>,
     pub plugin_scan_config: Arc<PluginScanConfig>,
     pub plugin_scan: PluginScanSnapshot,
+    pub plugin_live: BTreeMap<moiren_core::graph::NodeId, super::PluginLiveStatus>,
     pub control: ControlSummary,
     pub signal_topics: super::SignalTopics,
     /// Whether the active session feeds its levels into the tone topic
@@ -407,6 +412,7 @@ impl PartialEq for AppSnapshot {
             && (Arc::ptr_eq(&self.plugins, &other.plugins) || self.plugins == other.plugins)
             && self.plugin_scan_config == other.plugin_scan_config
             && self.plugin_scan == other.plugin_scan
+            && self.plugin_live == other.plugin_live
             && self.exports == other.exports
             && self.export_plan == other.export_plan
             && self.latency_profile == other.latency_profile

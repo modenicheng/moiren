@@ -22,7 +22,7 @@ use controls::*;
 use moiren_core::graph::NodeKind;
 
 mod builtin_controls;
-mod plugins;
+pub(super) mod plugins;
 mod recorder_controls;
 mod sections;
 

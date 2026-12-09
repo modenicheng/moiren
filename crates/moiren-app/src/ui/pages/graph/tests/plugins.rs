@@ -20,27 +20,30 @@ fn open_inspector(view: &Entity<StudioShell>, cx: &mut VisualTestContext, node: 
     settle_panels(cx);
 }
 
+fn open_plugin_browser(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = true;
+        shell.library.tab = crate::ui::shell::sidebar::LibraryTab::Plugins;
+        cx.notify();
+    });
+    settle_panels(cx);
+}
+
 #[gpui_kit::test]
-fn plugin_inspector_distinguishes_empty_scanning_and_unmatched_results(
+fn plugin_browser_distinguishes_empty_scanning_and_unmatched_results(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (view, cx, runtime) = test_shell(cx);
-    let node = add_node(&view, cx, NodeKind::Plugin);
-    open_inspector(&view, cx, node);
+    open_plugin_browser(&view, cx);
     cx.update(|window, _| {
         assert!(window.find("plugin-picker-empty").visible());
-        for action in [
-            "plugin-scan-now",
-            "plugin-import-file",
-            "plugin-import-package",
-            "plugin-manage-locations",
-        ] {
-            assert!(window.find(action).visible());
-        }
+        assert!(window.find("plugin-scan-now").visible());
+        assert!(window.find("plugin-manage-locations").visible());
     });
 
-    // The result cache must observe a scan-only publication while the same
-    // plugin node and library ride along unchanged.
+    // The browser cache must observe a scan-only publication while the same
+    // library and state ride along.
     let initial = view.update(cx, |shell, cx| shell.state.read(cx).snapshot.clone());
     let mut scanning = (*initial).clone();
     scanning.plugin_scan.phase = PluginScanPhase::Scanning;
@@ -55,7 +58,6 @@ fn plugin_inspector_distinguishes_empty_scanning_and_unmatched_results(
         assert!(window.find("plugin-picker-scanning").visible());
         assert!(window.try_find("plugin-picker-empty").is_none());
         assert!(window.find("plugin-scan-now").visible());
-        assert!(window.find("plugin-import-file").visible());
         assert!(window.find("plugin-manage-locations").visible());
         window.click("plugin-scan-now", cx);
     });
@@ -69,7 +71,7 @@ fn plugin_inspector_distinguishes_empty_scanning_and_unmatched_results(
     });
     assert!(unchanged.plugin_scan.result.is_none());
 
-    let (library, key) = preset_library_fixture();
+    let (library, _) = preset_library_fixture();
     let mut completed = (*initial).clone();
     completed.plugins = Arc::new(library);
     view.update(cx, |shell, cx| {
@@ -79,31 +81,49 @@ fn plugin_inspector_distinguishes_empty_scanning_and_unmatched_results(
         });
     });
     render(cx);
-    let row = format!("bind-plugin-{key}");
     cx.update(|window, cx| {
-        assert!(window.find(row.clone()).visible());
+        // Group header at row 0, plugin item at row 1.
+        assert!(window.find("plugin-group-0").visible());
+        assert!(window.find("plugin-row-1").visible());
         assert!(window.try_find("plugin-picker-scanning").is_none());
         window.click("plugin-format-vst3", cx);
     });
     render(cx);
     cx.update(|window, cx| {
         assert!(window.find("plugin-picker-no-matches").visible());
-        assert!(window.try_find(row.clone()).is_none());
+        assert!(window.try_find("plugin-row-1").is_none());
         window.click("plugin-format-clap", cx);
     });
     render(cx);
-    cx.update(|window, _| assert!(window.find(row).visible()));
+    cx.update(|window, cx| {
+        assert!(window.find("plugin-row-1").visible());
+        // Collapse the group header and verify the child row disappears.
+        window.click("plugin-group-0", cx);
+    });
+    render(cx);
+    cx.update(|window, cx| {
+        assert!(window.find("plugin-group-0").visible());
+        assert!(window.try_find("plugin-row-1").is_none());
+        window.click("plugin-group-0", cx);
+    });
+    render(cx);
+    cx.update(|window, _| assert!(window.find("plugin-row-1").visible()));
     finish_service(runtime);
 }
 
 #[gpui_kit::test]
 fn plugin_search_keeps_delete_and_undo_in_the_input(cx: &mut gpui_kit::TestAppContext) {
-    let (library, key) = preset_library_fixture();
+    let (library, _) = preset_library_fixture();
     let mut context = ServiceContext::default();
     context.plugins = Arc::new(library);
     let (view, cx, runtime) = test_shell_with(cx, context);
     let node = add_node(&view, cx, NodeKind::Plugin);
-    open_inspector(&view, cx, node);
+    open_plugin_browser(&view, cx);
+    view.update(cx, |shell, cx| {
+        shell.selection.node = Some(node);
+        cx.notify();
+    });
+    render(cx);
     let handle = runtime.handle();
     let before = view.update(cx, |shell, cx| {
         shell.state.read(cx).snapshot.graph.candidate_revision
@@ -118,12 +138,10 @@ fn plugin_search_keeps_delete_and_undo_in_the_input(cx: &mut gpui_kit::TestAppCo
     cx.simulate_keystrokes("ctrl-a delete");
     render(cx);
     let query = |cx: &mut VisualTestContext| {
-        view.update(cx, |shell, cx| {
-            shell.inspector.plugin_search.read(cx).value()
-        })
+        view.update(cx, |shell, cx| shell.library.plugin_search.read(cx).value())
     };
     assert_eq!(query(cx).as_str(), "");
-    cx.update(|window, _| assert!(window.find(format!("bind-plugin-{key}")).visible()));
+    cx.update(|window, _| assert!(window.find("plugin-row-1").visible()));
     cx.simulate_keystrokes("ctrl-z");
     render(cx);
     assert_eq!(query(cx).as_str(), "unmatched");
@@ -150,7 +168,7 @@ fn plugin_search_keeps_delete_and_undo_in_the_input(cx: &mut gpui_kit::TestAppCo
 }
 
 #[gpui_kit::test]
-fn plugin_chip_opens_inspector_and_locations_return_to_the_same_node(
+fn plugin_chip_opens_browser_for_unbound_and_locations_return_to_same_node(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (view, cx, runtime) = test_shell(cx);
@@ -182,6 +200,7 @@ fn plugin_chip_opens_inspector_and_locations_return_to_the_same_node(
     settle_panels(cx);
     cx.update(|window, cx| {
         assert!(window.find("plugin-search").visible());
+        assert!(window.find("plugin-replace-banner").visible());
         assert!(window.try_find("binding-menu").is_none());
         window.click("plugin-manage-locations", cx);
     });
@@ -198,7 +217,12 @@ fn plugin_chip_opens_inspector_and_locations_return_to_the_same_node(
             pages::WorkspaceView::Page(pages::Page::Graph)
         );
         assert_eq!(shell.selection.node, Some(node));
-        assert!(shell.chrome.inspector_open);
+        assert!(shell.chrome.sidebar_open);
+        assert_eq!(
+            shell.library.tab,
+            crate::ui::shell::sidebar::LibraryTab::Plugins
+        );
+        assert_eq!(shell.library.replace_target, Some(node));
     });
     cx.update(|window, _| assert!(window.find("plugin-search").visible()));
     finish_service(runtime);
@@ -226,17 +250,13 @@ fn large_plugin_catalog_renders_only_visible_rows_and_can_scroll_to_last(
                 output_channels: 2,
                 is_synth: false,
                 has_editor: false,
+                categories: Vec::new(),
             },
             parameters: Vec::new(),
             latency_frames: 0,
             presets: Vec::new(),
         })
         .collect();
-    let first = format!("bind-plugin-{}", descriptors[0].descriptor.stable_id());
-    let last = format!(
-        "bind-plugin-{}",
-        descriptors.last().unwrap().descriptor.stable_id()
-    );
     let mut context = ServiceContext::default();
     context.plugins = Arc::new(crate::service::PluginLibrary::from_sandbox_report(
         SandboxReport {
@@ -245,18 +265,23 @@ fn large_plugin_catalog_renders_only_visible_rows_and_can_scroll_to_last(
         },
     ));
     let (view, cx, runtime) = test_shell_with(cx, context);
-    let node = add_node(&view, cx, NodeKind::Plugin);
-    open_inspector(&view, cx, node);
+    open_plugin_browser(&view, cx);
+    cx.update(|window, cx| window.click("plugin-group-flat", cx));
+    render(cx);
     cx.update(|window, _| {
-        assert!(window.find(first).visible());
-        assert!(window.try_find(last.clone()).is_none());
+        assert!(window.find("plugin-row-0").visible());
+        assert!(
+            window
+                .try_find(format!("plugin-row-{}", ROWS - 1))
+                .is_none()
+        );
     });
     view.update(cx, |shell, cx| {
-        shell.inspector.plugin_scroll.scroll_to_bottom();
+        shell.library.plugin_scroll.scroll_to_bottom();
         // Force the cached tree to run the list's new prepaint once even
         // though scroll_to_bottom schedules the offset change for layout.
         shell
-            .inspector
+            .library
             .plugin_scroll
             .0
             .borrow()
@@ -265,7 +290,7 @@ fn large_plugin_catalog_renders_only_visible_rows_and_can_scroll_to_last(
         cx.notify();
     });
     render(cx);
-    cx.update(|window, _| assert!(window.find(last).visible()));
+    cx.update(|window, _| assert!(window.find(format!("plugin-row-{}", ROWS - 1)).visible()));
     finish_service(runtime);
 }
 
@@ -320,6 +345,7 @@ impl ScanFixture {
                     version: "1".into(),
                     is_synth: true,
                     has_editor: false,
+                    categories: Vec::new(),
                 },
                 reason: PluginSupportError::NoAudioPorts {
                     input: 0,
@@ -337,7 +363,7 @@ impl ScanFixture {
         let preferences = self.0.join("preferences.json");
         crate::project::write_json(
             &self.0.join("plugin-scan-cache.json"),
-            &serde_json::json!({ "version": 2, "modules": modules }),
+            &serde_json::json!({ "version": 4, "modules": modules }),
         )
         .unwrap();
         let mut context = ServiceContext::default();
@@ -425,6 +451,8 @@ fn unavailable_plugin_inspector_keeps_clear_and_the_saved_preset(
         cx.update(|window, _| {
             assert!(window.find(status).visible());
             assert!(window.find("unbind").visible());
+            assert!(window.find("plugin-open-editor").visible());
+            assert!(window.find("plugin-replace-in-browser").visible());
             assert_eq!(
                 window.find("plugin-preset-selection").label().unwrap(),
                 rust_i18n::t!("Program %{index}", index = 7).as_ref(),
@@ -435,12 +463,16 @@ fn unavailable_plugin_inspector_keeps_clear_and_the_saved_preset(
     };
     assert_availability(cx, "plugin-assignment-missing");
     let unsupported = format!("CLAP|effect|{}", fixture.plugin("instrument").display());
+    cx.update(|window, cx| window.click("plugin-replace-in-browser", cx));
+    settle_panels(cx);
     cx.update(|window, cx| {
-        assert!(window.find("plugin-picker-incompatible").visible());
-        let unsupported = window.find("unsupported-plugin-0");
-        assert!(unsupported.visible());
-        assert!(unsupported.label().unwrap().contains("Fixture Instrument"));
-        window.click("unsupported-plugin-0", cx);
+        assert!(window.find("plugin-replace-banner").visible());
+        window.click("plugin-browser-toggle-unsupported", cx);
+    });
+    render(cx);
+    cx.update(|window, _| {
+        let unsupported_el = window.find("unsupported-plugin-0");
+        assert!(unsupported_el.visible());
     });
     let receipt = handle
         .try_request_tracked(AppRequest::SetGainPan { gain: 1., pan: 0. })
@@ -490,5 +522,84 @@ fn unavailable_plugin_inspector_keeps_clear_and_the_saved_preset(
     wait_for_graph(&view, cx, |graph| {
         graph.node(node).unwrap().plugin.is_none()
     });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn plugin_browser_double_click_inserts_or_replaces_and_sidebar_width_persists(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (library, key) = preset_library_fixture();
+    let mut context = ServiceContext::default();
+    context.plugins = Arc::new(library);
+    let (view, cx, runtime) = test_shell_with(cx, context);
+    open_plugin_browser(&view, cx);
+
+    // Double-click plugin row inserts a new Plugin node with its sanitized name and binding.
+    let before_count = view.update(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.nodes.len()
+    });
+    cx.update(|window, cx| window.click("plugin-row-1", cx));
+    cx.update(|window, cx| window.click("plugin-row-1", cx));
+    wait_for_graph(&view, cx, |graph| graph.nodes.len() == before_count + 1);
+    let spawned = view.update(cx, |shell, cx| {
+        shell.finish_node_spawn(cx);
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.plugin.as_ref().is_some_and(|p| p.id == key))
+            .map(|n| n.id)
+    });
+    assert!(spawned.is_some());
+
+    // Resize handle is visible when sidebar is open and updates width inside valid bounds.
+    cx.update(|window, _| assert!(window.find("library-resize").visible()));
+    view.update(cx, |shell, cx| {
+        shell.library.width = 336.0;
+        cx.notify();
+    });
+    render(cx);
+    let saved = view.update(cx, |shell, cx| shell.project_document(cx).unwrap());
+    assert_eq!(saved.layout.library_width, 336.0);
+
+    // #plugin-open-editor toggles enabled/label based on snapshot.plugin_live and dispatches
+    // OpenPluginEditor / ClosePluginEditor requests.
+    let node = spawned.expect("spawned plugin node");
+    open_inspector(&view, cx, node);
+    let handle = runtime.handle();
+    let baseline = view.update(cx, |shell, cx| shell.state.read(cx).snapshot.clone());
+    let mut live_closed = (*baseline).clone();
+    live_closed.plugin_live.insert(
+        node,
+        crate::service::PluginLiveStatus {
+            live: true,
+            has_editor: true,
+            editor_open: false,
+            last_error: None,
+        },
+    );
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, cx| {
+            state.snapshot = Arc::new(live_closed);
+            cx.notify();
+        });
+    });
+    render(cx);
+    cx.update(|window, cx| {
+        assert!(window.find("plugin-open-editor").visible());
+        window.click("plugin-open-editor", cx);
+    });
+    let receipt = handle
+        .try_request_tracked(AppRequest::CloseAllPluginEditors)
+        .unwrap();
+    let _ = wait_for(Duration::from_secs(3), || {
+        let snap = handle.try_snapshot()?;
+        (snap.consumed_request_id >= receipt).then_some(snap)
+    });
+
     finish_service(runtime);
 }

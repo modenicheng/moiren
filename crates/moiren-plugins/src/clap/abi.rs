@@ -13,6 +13,9 @@ pub const CLAP_EXT_PARAMS: &[u8] = b"clap.params\0";
 pub const CLAP_EXT_STATE: &[u8] = b"clap.state\0";
 pub const CLAP_EXT_LATENCY: &[u8] = b"clap.latency\0";
 pub const CLAP_EXT_THREAD_CHECK: &[u8] = b"clap.thread-check\0";
+pub const CLAP_EXT_GUI: &[u8] = b"clap.gui\0";
+pub const CLAP_EXT_TIMER_SUPPORT: &[u8] = b"clap.timer-support\0";
+pub const CLAP_WINDOW_API_WIN32: &[u8] = b"win32\0";
 
 pub const CLAP_PROCESS_ERROR: i32 = 0;
 pub const CLAP_PROCESS_CONTINUE: i32 = 1;
@@ -470,4 +473,91 @@ impl ClapState {
         // SAFETY: as above.
         unsafe { (self.load)(plugin, stream) }
     }
+}
+
+#[repr(C)]
+pub struct ClapWindow {
+    pub api: *const c_char,
+    pub ptr: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClapGuiResizeHints {
+    pub can_resize_horizontally: bool,
+    pub can_resize_vertically: bool,
+    pub preserve_aspect_ratio: bool,
+    pub aspect_ratio_width: u32,
+    pub aspect_ratio_height: u32,
+}
+
+#[repr(C)]
+pub struct ClapPluginGui {
+    pub is_api_supported: unsafe extern "C" fn(
+        plugin: *const ClapPlugin,
+        api: *const c_char,
+        is_floating: bool,
+    ) -> bool,
+    pub get_preferred_api: unsafe extern "C" fn(
+        plugin: *const ClapPlugin,
+        api: *mut *const c_char,
+        is_floating: *mut bool,
+    ) -> bool,
+    pub create: unsafe extern "C" fn(
+        plugin: *const ClapPlugin,
+        api: *const c_char,
+        is_floating: bool,
+    ) -> bool,
+    pub destroy: unsafe extern "C" fn(plugin: *const ClapPlugin),
+    pub set_scale: unsafe extern "C" fn(plugin: *const ClapPlugin, scale: f64) -> bool,
+    pub get_size:
+        unsafe extern "C" fn(plugin: *const ClapPlugin, width: *mut u32, height: *mut u32) -> bool,
+    pub can_resize: unsafe extern "C" fn(plugin: *const ClapPlugin) -> bool,
+    pub get_resize_hints:
+        unsafe extern "C" fn(plugin: *const ClapPlugin, hints: *mut ClapGuiResizeHints) -> bool,
+    pub adjust_size:
+        unsafe extern "C" fn(plugin: *const ClapPlugin, width: *mut u32, height: *mut u32) -> bool,
+    pub set_size: unsafe extern "C" fn(plugin: *const ClapPlugin, width: u32, height: u32) -> bool,
+    pub set_parent:
+        unsafe extern "C" fn(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool,
+    pub set_transient:
+        unsafe extern "C" fn(plugin: *const ClapPlugin, window: *const ClapWindow) -> bool,
+    pub suggest_title: unsafe extern "C" fn(plugin: *const ClapPlugin, title: *const c_char),
+    pub show: unsafe extern "C" fn(plugin: *const ClapPlugin) -> bool,
+    pub hide: unsafe extern "C" fn(plugin: *const ClapPlugin) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapHostGui {
+    pub resize_hints_changed: unsafe extern "C" fn(host: *const ClapHost),
+    pub request_resize:
+        unsafe extern "C" fn(host: *const ClapHost, width: u32, height: u32) -> bool,
+    pub request_show: unsafe extern "C" fn(host: *const ClapHost) -> bool,
+    pub request_hide: unsafe extern "C" fn(host: *const ClapHost) -> bool,
+    pub closed: unsafe extern "C" fn(host: *const ClapHost, was_destroyed: bool),
+}
+
+#[repr(C)]
+pub struct ClapHostThreadCheck {
+    pub is_main_thread: unsafe extern "C" fn(host: *const ClapHost) -> bool,
+    pub is_audio_thread: unsafe extern "C" fn(host: *const ClapHost) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapPluginTimerSupport {
+    pub on_timer: unsafe extern "C" fn(plugin: *const ClapPlugin, timer_id: u32),
+}
+
+#[repr(C)]
+pub struct ClapHostTimerSupport {
+    pub register_timer:
+        unsafe extern "C" fn(host: *const ClapHost, period_ms: u32, timer_id: *mut u32) -> bool,
+    pub unregister_timer: unsafe extern "C" fn(host: *const ClapHost, timer_id: u32) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapHostParams {
+    pub rescan: unsafe extern "C" fn(host: *const ClapHost, flags: u32),
+    pub clear: unsafe extern "C" fn(host: *const ClapHost, param_id: u32, flags: u32),
+    pub request_flush: unsafe extern "C" fn(host: *const ClapHost),
 }

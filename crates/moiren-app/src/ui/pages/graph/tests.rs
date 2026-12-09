@@ -4963,6 +4963,7 @@ fn preset_library_fixture_at(channels: u32) -> (crate::service::PluginLibrary, S
         output_channels: channels,
         is_synth: false,
         has_editor: false,
+        categories: Vec::new(),
     };
     let key = descriptor.stable_id();
     (
@@ -5014,10 +5015,12 @@ fn plugin_inspector_preset_picker_selects_and_persists(cx: &mut gpui_kit::TestAp
     });
     render(cx);
 
-    // Assign the fixture plugin through the picker row, then wait for the
-    // service to confirm the assignment.
-    let picker_id = gpui_kit::SharedString::from(format!("bind-plugin-{key}"));
-    cx.update(|window, cx| window.click(picker_id.clone(), cx));
+    // Assign the fixture plugin by clicking "Choose in browser" then double-clicking
+    // the fixture row in the left Plugin Browser (replace mode).
+    cx.update(|window, cx| window.click("plugin-choose-in-browser", cx));
+    settle_panels(cx);
+    cx.update(|window, cx| window.click("plugin-row-1", cx));
+    cx.update(|window, cx| window.click("plugin-row-1", cx));
     let budget = Instant::now() + Duration::from_secs(3);
     wait_until(budget.saturating_duration_since(Instant::now()), || {
         view.update(cx, |shell, cx| {
@@ -5097,8 +5100,10 @@ fn plugin_picker_assignment_adapts_unwired_node_width(cx: &mut gpui_kit::TestApp
     });
     render(cx);
 
-    let picker_id = gpui_kit::SharedString::from(format!("bind-plugin-{key}"));
-    cx.update(|window, cx| window.click(picker_id, cx));
+    cx.update(|window, cx| window.click("plugin-choose-in-browser", cx));
+    settle_panels(cx);
+    cx.update(|window, cx| window.click("plugin-row-1", cx));
+    cx.update(|window, cx| window.click("plugin-row-1", cx));
     let budget = Instant::now() + Duration::from_secs(3);
     wait_until(budget.saturating_duration_since(Instant::now()), || {
         view.update(cx, |shell, cx| {

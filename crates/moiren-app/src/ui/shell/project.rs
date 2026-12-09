@@ -85,6 +85,10 @@ impl StudioShell {
         document.layout.camera_x = self.graph_view.camera.pan_x;
         document.layout.camera_y = self.graph_view.camera.pan_y;
         document.layout.zoom = self.graph_view.camera.zoom;
+        document.layout.library_width = self
+            .library
+            .width
+            .clamp(theme::LIBRARY_MIN_WIDTH, theme::LIBRARY_MAX_WIDTH);
         document.layout.mixer_order = self
             .mixer
             .presentation
@@ -121,14 +125,15 @@ impl StudioShell {
     }
 
     fn save_project(&mut self, save_as: bool, cx: &mut Context<Self>) {
-        let document = match self.project_document(cx) {
-            Ok(document) => document,
-            Err(error) => {
-                self.project_io.message = Some(ProjectMessage::Persisted(error.into()));
-                cx.notify();
-                return;
-            }
-        };
+        if let Err(error) = self.project_document(cx) {
+            self.project_io.message = Some(ProjectMessage::Persisted(error.into()));
+            cx.notify();
+            return;
+        }
+        let handle = self.state.read(cx).handle.clone();
+        let flush_receipt = handle
+            .try_request_tracked(AppRequest::FlushPluginStates)
+            .ok();
         let known = self.project_io.path.clone().filter(|_| !save_as);
         let prompt = known.is_none().then(|| {
             cx.prompt_for_new_path(
@@ -161,6 +166,41 @@ impl StudioShell {
                     cx.notify();
                 });
                 return;
+            };
+            let mut latest_snapshot = None;
+            if let Some(receipt) = flush_receipt {
+                let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                while std::time::Instant::now() < deadline {
+                    if let Some(snap) = handle.try_snapshot()
+                        && snap.consumed_request_id >= receipt
+                    {
+                        latest_snapshot = Some(snap);
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                }
+            }
+            let document = this.update(cx, |s, cx| {
+                if let Some(snap) = latest_snapshot {
+                    s.state.update(cx, |state, _| {
+                        state.snapshot = snap;
+                    });
+                }
+                s.project_document(cx)
+            });
+            let document = match document {
+                Ok(Ok(document)) => document,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |s, cx| {
+                        s.project_io.busy = false;
+                        s.project_io.message = Some(ProjectMessage::Persisted(error.into()));
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
             };
             let target = path.clone();
             let result = cx
@@ -385,6 +425,10 @@ impl StudioShell {
             }
         }
         self.metering.observation_nodes = None;
+        self.library.width = document
+            .layout
+            .library_width
+            .clamp(theme::LIBRARY_MIN_WIDTH, theme::LIBRARY_MAX_WIDTH);
         self.project_io.name = document.name.clone();
         self.graph_view.camera = Camera {
             pan_x: document.layout.camera_x,

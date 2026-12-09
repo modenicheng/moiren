@@ -14,6 +14,7 @@ pub mod i18n;
 #[cfg(test)]
 mod i18n_guards;
 pub mod logging;
+pub mod plugin_host;
 pub mod project;
 #[doc(hidden)]
 pub mod scanner;

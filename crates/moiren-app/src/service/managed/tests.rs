@@ -3909,6 +3909,7 @@ fn plugin_init_fault_is_located_and_rebinding_replaces_its_cause() {
         output_channels: 2,
         is_synth: false,
         has_editor: false,
+        categories: Vec::new(),
     };
     let id = descriptor.stable_id();
     rig.c

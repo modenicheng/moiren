@@ -104,6 +104,7 @@ impl ProjectDocument {
             nodes,
             exports,
             revision: 0,
+            plugin_revisions: Default::default(),
             plugins: crate::service::empty_library(),
         })
     }

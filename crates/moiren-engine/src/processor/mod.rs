@@ -17,7 +17,7 @@ pub use builtin::{
     LimiterSettings, Pan,
 };
 pub use builtin::{ChannelMode, StripConfig};
-pub use plugin::{PluginProcessor, PluginSettings};
+pub use plugin::{PluginProcessor, PluginSettings, PreparedPluginInstance};
 
 #[cfg(test)]
 mod tests;

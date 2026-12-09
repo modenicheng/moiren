@@ -43,29 +43,192 @@ pub(crate) fn channel_summary(descriptor: &PluginDescriptor) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum PluginCategory {
+    Instrument,
+    EqAndFilter,
+    Dynamics,
+    ReverbAndDelay,
+    Modulation,
+    DriveAndSaturation,
+    SpatialAndSurround,
+    PitchAndTime,
+    MeterAndAnalysis,
+    Restoration,
+    Mastering,
+    Utility,
+    OtherEffect,
+}
+
+impl PluginCategory {
+    pub(crate) fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Instrument => t!("Instruments"),
+            Self::EqAndFilter => t!("EQ & Filters"),
+            Self::Dynamics => t!("Dynamics"),
+            Self::ReverbAndDelay => t!("Reverb & Delay"),
+            Self::Modulation => t!("Modulation"),
+            Self::DriveAndSaturation => t!("Drive & Saturation"),
+            Self::SpatialAndSurround => t!("Spatial & Surround"),
+            Self::PitchAndTime => t!("Pitch & Time"),
+            Self::MeterAndAnalysis => t!("Metering & Analysis"),
+            Self::Restoration => t!("Restoration"),
+            Self::Mastering => t!("Mastering"),
+            Self::Utility => t!("Utility"),
+            Self::OtherEffect => t!("Other Effects"),
+        }
+    }
+
+    pub(crate) fn sort_key(self) -> usize {
+        match self {
+            Self::Instrument => 0,
+            Self::EqAndFilter => 1,
+            Self::Dynamics => 2,
+            Self::ReverbAndDelay => 3,
+            Self::Modulation => 4,
+            Self::DriveAndSaturation => 5,
+            Self::SpatialAndSurround => 6,
+            Self::PitchAndTime => 7,
+            Self::MeterAndAnalysis => 8,
+            Self::Restoration => 9,
+            Self::Mastering => 10,
+            Self::Utility => 11,
+            Self::OtherEffect => 12,
+        }
+    }
+
+    fn search_keywords(self) -> &'static str {
+        match self {
+            Self::Instrument => "instrument synth synthesizer sampler generator 乐器 合成器 采样器",
+            Self::EqAndFilter => "eq equalizer filter 均衡 滤波",
+            Self::Dynamics => {
+                "dynamics compressor limiter gate expander de-esser 动态 压缩 限制 门限 扩展"
+            }
+            Self::ReverbAndDelay => "reverb delay echo ambience 混响 延迟 回声",
+            Self::Modulation => {
+                "modulation chorus flanger phaser tremolo vibrato 调制 合唱 镶边 相位"
+            }
+            Self::DriveAndSaturation => {
+                "distortion saturator saturation overdrive fuzz amp 失真 饱和 过载"
+            }
+            Self::SpatialAndSurround => {
+                "spatial surround binaural panner stereo 空间 环绕 声像 立体声"
+            }
+            Self::PitchAndTime => "pitch shifter tuning harmonizer granular 音高 变调 时间",
+            Self::MeterAndAnalysis => {
+                "analyzer analyser meter loudness spectrum 电平 表头 频谱 分析"
+            }
+            Self::Restoration => "restoration denoise repair hum 修复 降噪",
+            Self::Mastering => "mastering maximizer 母带",
+            Self::Utility => "utility gain trim routing splitter 工具 增益 路由",
+            Self::OtherEffect => "effect fx 效果器",
+        }
+    }
+}
+
+pub(crate) fn normalize_category(descriptor: &PluginDescriptor) -> PluginCategory {
+    if descriptor.is_synth {
+        return PluginCategory::Instrument;
+    }
+    let mut best: Option<PluginCategory> = None;
+    for raw in &descriptor.categories {
+        let token = raw.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+        if token.is_empty() {
+            continue;
+        }
+        let matched = match token.as_str() {
+            "instrument" | "synth" | "synthesizer" | "sampler" | "generator" | "drum" | "piano"
+            | "organ" => Some(PluginCategory::Instrument),
+            "eq" | "equalizer" | "filter" | "highpass" | "lowpass" => {
+                Some(PluginCategory::EqAndFilter)
+            }
+            "dynamics" | "compressor" | "limiter" | "gate" | "expander" | "transient"
+            | "transient-shaper" | "de-esser" | "deesser" | "multiband" => {
+                Some(PluginCategory::Dynamics)
+            }
+            "reverb" | "delay" | "echo" | "ambience" | "room" | "convolution" => {
+                Some(PluginCategory::ReverbAndDelay)
+            }
+            "modulation" | "chorus" | "flanger" | "phaser" | "tremolo" | "vibrato" | "rotary" => {
+                Some(PluginCategory::Modulation)
+            }
+            "distortion" | "saturator" | "saturation" | "overdrive" | "fuzz" | "amp"
+            | "bitcrush" | "waveshaper" => Some(PluginCategory::DriveAndSaturation),
+            "spatial" | "surround" | "binaural" | "ambisonic" | "3d" | "panner" | "panning"
+            | "stereo" => Some(PluginCategory::SpatialAndSurround),
+            "pitch" | "pitch-shifter" | "pitch-shift" | "tuning" | "autotune" | "harmonizer"
+            | "time-stretch" | "timestretch" | "granular" => Some(PluginCategory::PitchAndTime),
+            "analyzer" | "analyser" | "meter" | "metering" | "loudness" | "spectrum"
+            | "oscilloscope" | "tuner" => Some(PluginCategory::MeterAndAnalysis),
+            "restoration" | "noise-reduction" | "denoise" | "de-noise" | "declick" | "repair" => {
+                Some(PluginCategory::Restoration)
+            }
+            "mastering" | "maximizer" => Some(PluginCategory::Mastering),
+            "utility" | "tools" | "gain" | "trim" | "phase" | "routing" | "splitter" | "mixer" => {
+                Some(PluginCategory::Utility)
+            }
+            _ => None,
+        };
+        if let Some(category) = matched {
+            if category == PluginCategory::Instrument {
+                return category;
+            }
+            best = Some(best.map_or(category, |prev| {
+                if category.sort_key() < prev.sort_key() {
+                    category
+                } else {
+                    prev
+                }
+            }));
+        }
+    }
+    best.unwrap_or(PluginCategory::OtherEffect)
+}
+
 pub(crate) fn descriptor_matches(descriptor: &PluginDescriptor, query: &str) -> bool {
-    matches(
+    let q = query.trim().to_lowercase();
+    let category = normalize_category(descriptor);
+    matches_plugin(
         descriptor.format,
         &descriptor.path,
         [&descriptor.name, &descriptor.vendor, &descriptor.version],
-        query,
+        &descriptor.categories,
+        Some(category),
+        &q,
     )
 }
 
 pub(crate) fn class_matches(identity: &PluginClassIdentity, query: &str) -> bool {
-    matches(
+    let q = query.trim().to_lowercase();
+    matches_plugin(
         identity.format,
         &identity.module,
         [&identity.name, &identity.vendor, &identity.version],
-        query,
+        &identity.categories,
+        None,
+        &q,
     )
 }
 
-fn matches(format: PluginFormat, path: &Path, fields: [&str; 3], query: &str) -> bool {
+fn matches_plugin(
+    format: PluginFormat,
+    path: &Path,
+    fields: [&str; 3],
+    categories: &[String],
+    normalized: Option<PluginCategory>,
+    query: &str,
+) -> bool {
     query.is_empty()
         || fields
             .into_iter()
             .any(|value| value.to_lowercase().contains(query))
+        || categories
+            .iter()
+            .any(|value| value.to_lowercase().contains(query))
+        || normalized.is_some_and(|category| {
+            category.search_keywords().contains(query)
+                || category.label().to_lowercase().contains(query)
+        })
         || format.label().to_ascii_lowercase().contains(query)
         || path.to_string_lossy().to_lowercase().contains(query)
 }
@@ -150,4 +313,54 @@ pub(crate) fn scan_error(cause: &str) -> String {
         _ => t!("Plugin scanning could not be completed"),
     }
     .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_descriptor(is_synth: bool, categories: &[&str]) -> PluginDescriptor {
+        PluginDescriptor {
+            format: PluginFormat::Vst3,
+            path: Path::new("/plugins/sample.vst3").to_path_buf(),
+            id: "id.sample".into(),
+            name: "Pro-Q".into(),
+            vendor: "Fab".into(),
+            version: "1.0".into(),
+            input_channels: 2,
+            output_channels: 2,
+            is_synth,
+            has_editor: true,
+            categories: categories.iter().map(|s| (*s).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn normalize_category_prefers_specific_effect_subcategories_and_synth_flag() {
+        assert_eq!(
+            normalize_category(&sample_descriptor(false, &["Fx", "EQ"])),
+            PluginCategory::EqAndFilter
+        );
+        assert_eq!(
+            normalize_category(&sample_descriptor(false, &["audio-effect", "compressor"])),
+            PluginCategory::Dynamics
+        );
+        assert_eq!(
+            normalize_category(&sample_descriptor(true, &["Fx", "EQ"])),
+            PluginCategory::Instrument
+        );
+        assert_eq!(
+            normalize_category(&sample_descriptor(false, &["Fx"])),
+            PluginCategory::OtherEffect
+        );
+    }
+
+    #[test]
+    fn descriptor_matches_checks_categories_and_normalized_labels() {
+        let eq = sample_descriptor(false, &["Fx", "EQ"]);
+        assert!(descriptor_matches(&eq, "filter"));
+        assert!(descriptor_matches(&eq, "均衡"));
+        assert!(descriptor_matches(&eq, "fab"));
+        assert!(!descriptor_matches(&eq, "reverb"));
+    }
 }

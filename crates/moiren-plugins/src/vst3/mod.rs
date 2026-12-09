@@ -10,19 +10,25 @@
 
 use std::{
     ffi::c_void,
+    marker::PhantomData,
     path::Path,
     sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
 use libloading::Library;
+use rtrb::{Consumer, Producer, RingBuffer};
 
 pub mod abi;
 mod message;
 
 use crate::{
+    editor::{
+        EditorHostCallbacks, EditorSize, PluginController, RawWindowHandle, SplitPluginInstance,
+        SplitPluginPair,
+    },
     guard::guarded,
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
@@ -226,6 +232,9 @@ unsafe extern "system" fn host_app_create_instance(
 struct ComponentHandlerObject {
     iface: IComponentHandler,
     refs: AtomicU32,
+    ui_to_rt: Mutex<Producer<PluginParamEvent>>,
+    callbacks: Mutex<Option<Arc<dyn EditorHostCallbacks>>>,
+    dirty: AtomicBool,
 }
 
 static COMPONENT_HANDLER_VTABLE: IComponentHandlerVtable = IComponentHandlerVtable {
@@ -233,9 +242,9 @@ static COMPONENT_HANDLER_VTABLE: IComponentHandlerVtable = IComponentHandlerVtab
     add_ref: handler_add_ref,
     release: handler_release,
     begin_edit: handler_noop_id,
-    perform_edit: handler_noop_edit,
+    perform_edit: handler_perform_edit,
     end_edit: handler_noop_id,
-    restart_component: handler_noop_i32,
+    restart_component: handler_restart_component,
 };
 
 unsafe extern "system" fn handler_query_interface(
@@ -247,7 +256,8 @@ unsafe extern "system" fn handler_query_interface(
         return K_INVALID_ARGUMENT;
     }
     // SAFETY: live ComponentHandlerObject; IID readable.
-    if unsafe { &*iid.cast::<TUID>() } == &I_COMPONENT_HANDLER_IID {
+    let requested = unsafe { &*iid.cast::<TUID>() };
+    if requested == &I_COMPONENT_HANDLER_IID || requested == &F_UNKNOWN_IID {
         // SAFETY: first-field pointer identity.
         bump(unsafe { &(*(this as *mut ComponentHandlerObject)).refs });
         unsafe { *obj = this };
@@ -265,20 +275,129 @@ unsafe extern "system" fn handler_release(this: *mut c_void) -> u32 {
     // SAFETY: live object; owner-managed lifetime.
     drop_ref(unsafe { &(*(this as *mut ComponentHandlerObject)).refs })
 }
-/// Acknowledge-and-ignore: automation gestures are host-internal here, and
-/// restart requests are a documented follow-up.
 unsafe extern "system" fn handler_noop_id(_this: *mut IComponentHandler, _id: u32) -> i32 {
     K_RESULT_OK
 }
-unsafe extern "system" fn handler_noop_i32(_this: *mut IComponentHandler, _flags: i32) -> i32 {
+unsafe extern "system" fn handler_restart_component(
+    this: *mut IComponentHandler,
+    flags: i32,
+) -> i32 {
+    if !this.is_null() && flags != 0 {
+        // SAFETY: `this` is the first field of ComponentHandlerObject.
+        let handler = unsafe { &*(this as *mut ComponentHandlerObject) };
+        handler.dirty.store(true, Ordering::Release);
+        let cb = handler
+            .callbacks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(cb) = cb {
+            cb.mark_dirty();
+        }
+    }
     K_RESULT_OK
 }
-unsafe extern "system" fn handler_noop_edit(
-    _this: *mut IComponentHandler,
-    _id: u32,
-    _value: ParamValue,
+unsafe extern "system" fn handler_perform_edit(
+    this: *mut IComponentHandler,
+    id: u32,
+    value: ParamValue,
 ) -> i32 {
+    if this.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    // SAFETY: `this` is the first field of a live ComponentHandlerObject.
+    let handler = unsafe { &*(this as *mut ComponentHandlerObject) };
+    if let Ok(mut tx) = handler.ui_to_rt.lock() {
+        let _ = tx.push(PluginParamEvent {
+            parameter: id,
+            value,
+        });
+    }
+    handler.dirty.store(true, Ordering::Release);
+    let cb = handler
+        .callbacks
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(cb) = cb {
+        cb.mark_dirty();
+    }
     K_RESULT_OK
+}
+
+#[repr(C)]
+struct PlugFrameObject {
+    iface: IPlugFrame,
+    refs: AtomicU32,
+    callbacks: Mutex<Option<Arc<dyn EditorHostCallbacks>>>,
+}
+
+static PLUG_FRAME_VTABLE: IPlugFrameVtable = IPlugFrameVtable {
+    query_interface: plug_frame_query_interface,
+    add_ref: plug_frame_add_ref,
+    release: plug_frame_release,
+    resize_view: plug_frame_resize_view,
+};
+
+unsafe extern "system" fn plug_frame_query_interface(
+    this: *mut c_void,
+    iid: *const u8,
+    obj: *mut *mut c_void,
+) -> i32 {
+    if iid.is_null() || obj.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    // SAFETY: live PlugFrameObject; IID readable.
+    let requested = unsafe { &*iid.cast::<TUID>() };
+    if requested == &I_PLUG_FRAME_IID || requested == &F_UNKNOWN_IID {
+        // SAFETY: first-field pointer identity.
+        bump(unsafe { &(*(this as *mut PlugFrameObject)).refs });
+        unsafe { *obj = this };
+        K_RESULT_OK
+    } else {
+        unsafe { *obj = std::ptr::null_mut() };
+        K_NO_INTERFACE
+    }
+}
+unsafe extern "system" fn plug_frame_add_ref(this: *mut c_void) -> u32 {
+    // SAFETY: live object.
+    bump(unsafe { &(*(this as *mut PlugFrameObject)).refs })
+}
+unsafe extern "system" fn plug_frame_release(this: *mut c_void) -> u32 {
+    // SAFETY: live object; owner-managed lifetime.
+    drop_ref(unsafe { &(*(this as *mut PlugFrameObject)).refs })
+}
+unsafe extern "system" fn plug_frame_resize_view(
+    this: *mut IPlugFrame,
+    view: *mut IPlugView,
+    new_size: *mut ViewRect,
+) -> i32 {
+    if this.is_null() || new_size.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
+    // SAFETY: `this` is a live PlugFrameObject and `new_size` is readable.
+    let frame = unsafe { &*(this as *mut PlugFrameObject) };
+    let mut rect = unsafe { *new_size };
+    let target = EditorSize {
+        width: rect.width().max(100),
+        height: rect.height().max(80),
+    };
+    let cb = frame
+        .callbacks
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if cb.is_some_and(|cb| cb.request_resize(target)) {
+        if !view.is_null() {
+            // SAFETY: live IPlugView attached to this frame.
+            unsafe {
+                let _ = IPlugView::on_size(view, &mut rect);
+            }
+        }
+        K_RESULT_OK
+    } else {
+        K_RESULT_FALSE
+    }
 }
 
 #[repr(C)]
@@ -743,7 +862,7 @@ impl<'a> BStreamObject<'a> {
 // Instance
 // ---------------------------------------------------------------------------
 
-pub(crate) struct Vst3Instance {
+pub(crate) struct Vst3Core {
     descriptor: PluginDescriptor,
     parameters: Vec<PluginParameterSpec>,
     /// Keeps the library mapped through teardown; never dereferenced.
@@ -762,6 +881,57 @@ pub(crate) struct Vst3Instance {
     /// pointer holds one reference, released in Drop after disconnect.
     component_connection: *mut IConnectionPoint,
     controller_connection: *mut IConnectionPoint,
+    latency: u32,
+}
+
+unsafe impl Send for Vst3Core {}
+unsafe impl Sync for Vst3Core {}
+
+impl Drop for Vst3Core {
+    fn drop(&mut self) {
+        // SAFETY: construction completed and both Audio + Controller halves have
+        // rejoined/dropped (editor closed); the documented shutdown order runs
+        // before freeing plugin/host objects (changes/out_changes belong to Vst3Audio).
+        unsafe {
+            IAudioProcessor::set_processing(self.audio, 0);
+            IComponent::set_active(self.component, 0);
+            if !self.controller.is_null() {
+                IEditController::set_component_handler(self.controller, std::ptr::null_mut());
+            }
+            if self.controller_is_separate {
+                if !self.component_connection.is_null() && !self.controller_connection.is_null() {
+                    // SAFETY: both sides are still live connection points.
+                    IConnectionPoint::disconnect(
+                        self.controller_connection,
+                        self.component_connection,
+                    );
+                    IConnectionPoint::disconnect(
+                        self.component_connection,
+                        self.controller_connection,
+                    );
+                }
+                if !self.component_connection.is_null() {
+                    IConnectionPoint::release(self.component_connection);
+                }
+                if !self.controller_connection.is_null() {
+                    IConnectionPoint::release(self.controller_connection);
+                }
+                IEditController::terminate(self.controller);
+            }
+            IComponent::terminate(self.component);
+            release_plugin_objects(self.controller, self.audio, self.component);
+            free_host_objects(
+                self.host,
+                self.handler,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+    }
+}
+
+pub(crate) struct Vst3Audio {
+    core: Arc<Vst3Core>,
     changes: *mut ParamChangesObject,
     /// The process call's mandatory outputParameterChanges sink; the plugin
     /// fills it via addParameterData and the host only resets its length.
@@ -775,13 +945,36 @@ pub(crate) struct Vst3Instance {
     output_ptrs: Box<[*mut f32]>,
     input_buses: Box<[AudioBusBuffers]>,
     output_buses: Box<[AudioBusBuffers]>,
-    latency: u32,
+    ui_to_rt: Consumer<PluginParamEvent>,
 }
 
-// Single-thread-at-a-time use on any thread, like every format backend; all
-// pointers belong to the plugin, module, or owner-side boxes below, each
-// outliving the instance's last use.
-unsafe impl Send for Vst3Instance {}
+// Single-thread-at-a-time use on the engine RT thread; queues and host-side
+// changes boxes outlive every call and are freed on Drop.
+unsafe impl Send for Vst3Audio {}
+
+impl Drop for Vst3Audio {
+    fn drop(&mut self) {
+        // SAFETY: host/handler belong to Vst3Core; only changes/out_changes are owned here.
+        unsafe {
+            free_host_objects(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                self.changes,
+                self.out_changes,
+            );
+        }
+    }
+}
+
+pub(crate) struct Vst3Controller {
+    core: Arc<Vst3Core>,
+    view: *mut IPlugView,
+    scale_support: *mut IPlugViewContentScaleSupport,
+    plug_frame: *mut PlugFrameObject,
+    editor_open: bool,
+    _audio: Option<Box<dyn PluginInstance>>,
+    _not_send: PhantomData<*mut ()>,
+}
 
 /// Release every plugin pointer acquired by [`instantiate`], in reverse
 /// acquisition order. SAFETY: each pointer must be live exactly once.
@@ -849,7 +1042,25 @@ pub(crate) fn instantiate(
     source: &PluginDescriptor,
     sample_rate: f64,
     max_block_frames: u32,
-) -> Result<Vst3Instance, PluginError> {
+) -> Result<impl PluginInstance + use<>, PluginError> {
+    let (audio, controller) = instantiate_split_typed(source, sample_rate, max_block_frames)?;
+    Ok(SplitPluginInstance::new(audio, controller))
+}
+
+pub(crate) fn instantiate_split(
+    source: &PluginDescriptor,
+    sample_rate: f64,
+    max_block_frames: u32,
+) -> Result<SplitPluginPair, PluginError> {
+    let (audio, controller) = instantiate_split_typed(source, sample_rate, max_block_frames)?;
+    Ok((Box::new(audio), Box::new(controller)))
+}
+
+fn instantiate_split_typed(
+    source: &PluginDescriptor,
+    sample_rate: f64,
+    max_block_frames: u32,
+) -> Result<(Vst3Audio, Vst3Controller), PluginError> {
     let (module, factory) = load_factory(&source.path)?;
     let Some(cid) = hex_to_cid(&source.id) else {
         return Err(PluginError::Entry(format!(
@@ -880,6 +1091,7 @@ pub(crate) fn instantiate(
         return Err(PluginError::Init("component has no IAudioProcessor".into()));
     }
 
+    let (ui_param_tx, ui_param_rx) = RingBuffer::<PluginParamEvent>::new(512);
     let host = Box::into_raw(Box::new(HostAppObject {
         iface: IHostApplication {
             vtable: &HOST_APP_VTABLE,
@@ -891,6 +1103,9 @@ pub(crate) fn instantiate(
             vtable: &COMPONENT_HANDLER_VTABLE,
         },
         refs: AtomicU32::new(1),
+        ui_to_rt: Mutex::new(ui_param_tx),
+        callbacks: Mutex::new(None),
+        dirty: AtomicBool::new(false),
     }));
 
     // Every failure below releases the plugin pointers and host boxes.
@@ -1170,9 +1385,9 @@ pub(crate) fn instantiate(
         channel_buffers32: output_ptrs.as_ptr() as *mut *mut f32,
     }]
     .into_boxed_slice();
-    // Engine automation can change every exposed parameter in one block.
-    // Keep the minimum budget for direct callers and output-only queues.
-    let queue_capacity = parameters.len().max(MIN_PARAM_QUEUES);
+    // Engine automation + queued GUI edits can arrive in one block.
+    // Keep headroom above the exposed parameter count for concurrent gestures.
+    let queue_capacity = (parameters.len() + 256).max(MIN_PARAM_QUEUES);
     let mut queues_storage: Box<[QueueObject]> = (0..queue_capacity)
         .map(|_| QueueObject::new())
         .collect::<Vec<_>>()
@@ -1211,11 +1426,12 @@ pub(crate) fn instantiate(
         version: source.version.clone(),
         input_channels: input_channels as u32,
         output_channels: output_channels as u32,
-        is_synth: false,
-        has_editor: false,
+        is_synth: source.is_synth,
+        has_editor: !controller.is_null(),
+        categories: source.categories.clone(),
     };
 
-    Ok(Vst3Instance {
+    let core = Arc::new(Vst3Core {
         descriptor,
         parameters,
         _module: module,
@@ -1227,6 +1443,10 @@ pub(crate) fn instantiate(
         handler,
         component_connection,
         controller_connection,
+        latency,
+    });
+    let audio_half = Vst3Audio {
+        core: Arc::clone(&core),
         changes,
         out_changes,
         _queues_storage: queues_storage,
@@ -1235,8 +1455,18 @@ pub(crate) fn instantiate(
         output_ptrs,
         input_buses,
         output_buses,
-        latency,
-    })
+        ui_to_rt: ui_param_rx,
+    };
+    let controller_half = Vst3Controller {
+        core,
+        view: std::ptr::null_mut(),
+        scale_support: std::ptr::null_mut(),
+        plug_frame: std::ptr::null_mut(),
+        editor_open: false,
+        _audio: None,
+        _not_send: PhantomData,
+    };
+    Ok((audio_half, controller_half))
 }
 
 /// SAFETY: initialized component; `(direction, index)` within the bus table.
@@ -1249,27 +1479,48 @@ unsafe fn direction_is_main(component: *mut IComponent, direction: i32, index: i
     answer == K_RESULT_OK && info.bus_type == BUS_TYPE_MAIN
 }
 
-impl PluginInstance for Vst3Instance {
+/// Insert or overwrite a parameter event in `changes` keyed by `ParamID` so
+/// each `ParamID` appears in at most one `IParamValueQueue` per process block.
+///
+/// # Safety
+///
+/// `changes.queues` must point to an array of at least `changes.capacity` initialized queues.
+unsafe fn upsert_param_event(changes: &mut ParamChangesObject, event: PluginParamEvent) -> bool {
+    let active = changes.active.max(0) as usize;
+    for slot in 0..active {
+        // SAFETY: `slot < active <= changes.capacity`.
+        let queue = unsafe { &mut *changes.queues.add(slot) };
+        if queue.param_id == event.parameter {
+            queue.offsets[0] = 0;
+            queue.values[0] = event.value;
+            queue.point_count = 1;
+            return true;
+        }
+    }
+    if active >= changes.capacity {
+        return false;
+    }
+    // SAFETY: `active < changes.capacity`.
+    let queue = unsafe { &mut *changes.queues.add(active) };
+    queue.param_id = event.parameter;
+    queue.offsets[0] = 0;
+    queue.values[0] = event.value;
+    queue.point_count = 1;
+    changes.active = (active + 1) as i32;
+    true
+}
+
+impl PluginInstance for Vst3Audio {
     fn descriptor(&self) -> &PluginDescriptor {
-        &self.descriptor
+        &self.core.descriptor
     }
 
     fn parameters(&self) -> &[PluginParameterSpec] {
-        &self.parameters
-    }
-
-    fn parameter_value(&self, id: u32) -> Result<Option<f64>, PluginError> {
-        guarded(&self.descriptor.path, "vst3 getParamNormalized", || {
-            if self.controller.is_null() {
-                return None;
-            }
-            // SAFETY: live controller; only called on the control side.
-            Some(unsafe { IEditController::get_param_normalized(self.controller, id) })
-        })
+        &self.core.parameters
     }
 
     fn latency_frames(&self) -> u32 {
-        self.latency
+        self.core.latency
     }
 
     fn process(
@@ -1297,15 +1548,21 @@ impl PluginInstance for Vst3Instance {
                 capacity: changes.capacity,
             });
         }
-        for (slot, event) in events.iter().enumerate() {
-            // SAFETY: events.len() fits in this instance's queue storage.
-            let queue = unsafe { &mut *changes.queues.add(slot) };
-            queue.param_id = event.parameter;
-            queue.offsets[0] = 0;
-            queue.values[0] = event.value;
-            queue.point_count = 1;
+        changes.active = 0;
+        for &event in events {
+            if !(unsafe { upsert_param_event(changes, event) }) {
+                return Err(PluginProcessError::ParameterCapacity {
+                    received: events.len(),
+                    capacity: changes.capacity,
+                });
+            }
         }
-        changes.active = events.len() as i32;
+        while (changes.active.max(0) as usize) < changes.capacity {
+            let Ok(event) = self.ui_to_rt.pop() else {
+                break;
+            };
+            let _ = unsafe { upsert_param_event(changes, event) };
+        }
         // The output container is plugin-written via addParameterData; reset
         // it per block so queues never carry over between process calls.
         // SAFETY: the box is owned by this instance and stays live for the
@@ -1329,26 +1586,259 @@ impl PluginInstance for Vst3Instance {
         };
         // SAFETY: live processor; all buffers and host objects above are
         // valid for the duration of the call.
-        let result = unsafe { IAudioProcessor::process(self.audio, &mut data) };
+        let result = unsafe { IAudioProcessor::process(self.core.audio, &mut data) };
         if result != K_RESULT_OK && result != K_RESULT_FALSE {
             return Err(PluginProcessError::Vst3(result));
         }
         Ok(())
     }
+}
+
+impl Drop for Vst3Controller {
+    fn drop(&mut self) {
+        self.close_editor();
+    }
+}
+
+impl PluginController for Vst3Controller {
+    fn descriptor(&self) -> &PluginDescriptor {
+        &self.core.descriptor
+    }
+
+    fn parameters(&self) -> &[PluginParameterSpec] {
+        &self.core.parameters
+    }
+
+    fn has_editor(&self) -> bool {
+        !self.core.controller.is_null()
+    }
+
+    fn is_editor_open(&self) -> bool {
+        self.editor_open
+    }
+
+    fn open_editor(
+        &mut self,
+        parent: RawWindowHandle,
+        scale: f32,
+        callbacks: Arc<dyn EditorHostCallbacks>,
+    ) -> Result<EditorSize, PluginError> {
+        if self.core.controller.is_null() {
+            return Err(PluginError::Init(
+                "VST3 plugin exposes no IEditController".into(),
+            ));
+        }
+        if self.editor_open {
+            self.close_editor();
+        }
+        // SAFETY: `self.core.handler` lives for the lifetime of `Vst3Core`.
+        let handler = unsafe { &*self.core.handler };
+        *handler.callbacks.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&callbacks));
+
+        let controller = self.core.controller;
+        let result = guarded(
+            &self.core.descriptor.path.clone(),
+            "vst3 createView",
+            || {
+                // SAFETY: live controller on the control/STA thread.
+                let view = unsafe {
+                    IEditController::create_view(controller, K_VIEW_TYPE_EDITOR.as_ptr().cast())
+                };
+                if view.is_null() {
+                    return Err(PluginError::Init("VST3 createView returned null".into()));
+                }
+                // SAFETY: live view returned from createView.
+                let supported = unsafe {
+                    IPlugView::is_platform_type_supported(
+                        view,
+                        K_PLATFORM_TYPE_HWND.as_ptr().cast(),
+                    )
+                };
+                if supported != K_RESULT_OK {
+                    unsafe { IPlugView::release(view) };
+                    return Err(PluginError::Init(
+                        "VST3 editor view does not support HWND".into(),
+                    ));
+                }
+                let plug_frame = Box::into_raw(Box::new(PlugFrameObject {
+                    iface: IPlugFrame {
+                        vtable: &PLUG_FRAME_VTABLE,
+                    },
+                    refs: AtomicU32::new(1),
+                    callbacks: Mutex::new(Some(callbacks)),
+                }));
+                // SAFETY: live view and live plug_frame; detached in close_editor.
+                unsafe {
+                    let _ = IPlugView::set_frame(view, plug_frame.cast());
+                }
+                let scale_support = unsafe {
+                    IPlugView::query_interface_as::<IPlugViewContentScaleSupport>(
+                        view,
+                        &I_PLUG_VIEW_CONTENT_SCALE_SUPPORT_IID,
+                    )
+                };
+                if !scale_support.is_null() {
+                    unsafe {
+                        let _ = IPlugViewContentScaleSupport::set_content_scale_factor(
+                            scale_support,
+                            scale.max(0.5),
+                        );
+                    }
+                }
+                let mut rect = ViewRect::default();
+                // SAFETY: live view; writable ViewRect.
+                let has_size = unsafe { IPlugView::get_size(view, &mut rect) } == K_RESULT_OK;
+                let attached = unsafe {
+                    IPlugView::attached(view, parent.0, K_PLATFORM_TYPE_HWND.as_ptr().cast())
+                };
+                if attached != K_RESULT_OK {
+                    unsafe {
+                        let _ = IPlugView::set_frame(view, std::ptr::null_mut());
+                        if !scale_support.is_null() {
+                            IPlugViewContentScaleSupport::release(scale_support);
+                        }
+                        IPlugView::release(view);
+                        drop(Box::from_raw(plug_frame));
+                    }
+                    return Err(PluginError::Init(format!(
+                        "VST3 IPlugView::attached returned 0x{attached:08X}"
+                    )));
+                }
+                let mut post_rect = ViewRect::default();
+                if unsafe { IPlugView::get_size(view, &mut post_rect) } == K_RESULT_OK
+                    && post_rect.width() > 0
+                    && post_rect.height() > 0
+                {
+                    rect = post_rect;
+                }
+                let width = if has_size || rect.width() > 0 {
+                    rect.width().max(100)
+                } else {
+                    640
+                };
+                let height = if has_size || rect.height() > 0 {
+                    rect.height().max(80)
+                } else {
+                    480
+                };
+                self.view = view;
+                self.scale_support = scale_support;
+                self.plug_frame = plug_frame;
+                self.editor_open = true;
+                Ok(EditorSize { width, height })
+            },
+        );
+        match result {
+            Ok(inner) => inner,
+            Err(err) => {
+                *handler.callbacks.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                Err(err)
+            }
+        }
+    }
+
+    fn close_editor(&mut self) {
+        let view = self.view;
+        let scale_support = self.scale_support;
+        let plug_frame = self.plug_frame;
+        let was_open = self.editor_open;
+        self.view = std::ptr::null_mut();
+        self.scale_support = std::ptr::null_mut();
+        self.plug_frame = std::ptr::null_mut();
+        self.editor_open = false;
+
+        if !view.is_null() {
+            let _ = guarded(&self.core.descriptor.path, "vst3 close view", || unsafe {
+                if was_open {
+                    let _ = IPlugView::removed(view);
+                }
+                let _ = IPlugView::set_frame(view, std::ptr::null_mut());
+                if !scale_support.is_null() {
+                    IPlugViewContentScaleSupport::release(scale_support);
+                }
+                IPlugView::release(view);
+            });
+        } else if !scale_support.is_null() {
+            unsafe { IPlugViewContentScaleSupport::release(scale_support) };
+        }
+        if !plug_frame.is_null() {
+            // SAFETY: view is detached and released before freeing plug_frame.
+            unsafe { drop(Box::from_raw(plug_frame)) };
+        }
+        // SAFETY: `self.core.handler` lives for the lifetime of `Vst3Core`.
+        let handler = unsafe { &*self.core.handler };
+        *handler.callbacks.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn set_editor_scale(&mut self, scale: f32) -> Result<Option<EditorSize>, PluginError> {
+        if !self.editor_open || self.view.is_null() || self.scale_support.is_null() {
+            return Ok(None);
+        }
+        guarded(&self.core.descriptor.path, "vst3 set_scale", || unsafe {
+            let _ = IPlugViewContentScaleSupport::set_content_scale_factor(
+                self.scale_support,
+                scale.max(0.5),
+            );
+            let mut rect = ViewRect::default();
+            if IPlugView::get_size(self.view, &mut rect) == K_RESULT_OK
+                && rect.width() > 0
+                && rect.height() > 0
+            {
+                Some(EditorSize {
+                    width: rect.width().max(100),
+                    height: rect.height().max(80),
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    fn resize_editor(&mut self, size: EditorSize) -> Result<EditorSize, PluginError> {
+        if !self.editor_open || self.view.is_null() {
+            return Ok(size);
+        }
+        guarded(&self.core.descriptor.path, "vst3 resize", || unsafe {
+            if IPlugView::can_resize(self.view) != K_RESULT_OK {
+                let mut rect = ViewRect::default();
+                if IPlugView::get_size(self.view, &mut rect) == K_RESULT_OK
+                    && rect.width() > 0
+                    && rect.height() > 0
+                {
+                    return EditorSize {
+                        width: rect.width().max(100),
+                        height: rect.height().max(80),
+                    };
+                }
+                return size;
+            }
+            let mut rect = ViewRect {
+                left: 0,
+                top: 0,
+                right: size.width.max(100) as i32,
+                bottom: size.height.max(80) as i32,
+            };
+            let _ = IPlugView::check_size_constraint(self.view, &mut rect);
+            let _ = IPlugView::on_size(self.view, &mut rect);
+            EditorSize {
+                width: rect.width().max(100),
+                height: rect.height().max(80),
+            }
+        })
+    }
+
+    fn idle(&mut self) {}
 
     fn save_state(&self) -> Result<Option<Vec<u8>>, PluginError> {
         // Control-side FFI: guarded so a plugin panic becomes an error.
-        guarded(&self.descriptor.path, "vst3 state save", || {
+        guarded(&self.core.descriptor.path, "vst3 state save", || {
             let mut component_bytes = Vec::new();
             {
                 let mut stream = BStreamObject::writer(&mut component_bytes);
                 // SAFETY: live component; stream valid for this call.
-                let result = unsafe { IComponent::get_state(self.component, stream.stream_mut()) };
+                let result =
+                    unsafe { IComponent::get_state(self.core.component, stream.stream_mut()) };
                 if result != K_RESULT_OK {
-                    // Same leniency as the controller segment below: plugins
-                    // that keep no component state answer kNotImplemented or
-                    // kResultFalse (the DPF builds do), meaning "no segment",
-                    // not an error. Any other result is a real failure.
                     if result != K_NOT_IMPLEMENTED && result != K_RESULT_FALSE {
                         return Err(PluginError::State("component getState failed".into()));
                     }
@@ -1356,16 +1846,13 @@ impl PluginInstance for Vst3Instance {
                 }
             }
             let mut controller_bytes = Vec::new();
-            if !self.controller.is_null() {
+            if !self.core.controller.is_null() {
                 let mut stream = BStreamObject::writer(&mut controller_bytes);
                 // SAFETY: live controller; stream valid for this call.
-                let result =
-                    unsafe { IEditController::get_state(self.controller, stream.stream_mut()) };
+                let result = unsafe {
+                    IEditController::get_state(self.core.controller, stream.stream_mut())
+                };
                 if result != K_RESULT_OK {
-                    // Single-component plugins keep all state in IComponent
-                    // and answer kNotImplemented/kResultFalse here (e.g.
-                    // every DPF build); that means "no controller segment",
-                    // not an error.
                     if result != K_NOT_IMPLEMENTED && result != K_RESULT_FALSE {
                         return Err(PluginError::State(format!(
                             "controller getState returned 0x{result:08X}"
@@ -1374,9 +1861,6 @@ impl PluginInstance for Vst3Instance {
                     controller_bytes.clear();
                 }
             }
-            // A plugin that keeps no state on either side stores none,
-            // matching the VST2 non-chunk contract instead of a zero-length
-            // blob.
             if component_bytes.is_empty() && controller_bytes.is_empty() {
                 return Ok(None);
             }
@@ -1392,14 +1876,53 @@ impl PluginInstance for Vst3Instance {
 
     fn load_state(&mut self, state: &[u8]) -> Result<(), PluginError> {
         // Control-side FFI: guarded so a plugin panic becomes an error.
-        guarded(&self.descriptor.path.clone(), "vst3 state load", || {
-            self.apply_state(state)
-        })
+        guarded(
+            &self.core.descriptor.path.clone(),
+            "vst3 state load",
+            || self.apply_state(state),
+        )
         .and_then(|outcome| outcome)
+    }
+
+    fn preset_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn select_preset(&mut self, index: u32) -> Result<(), PluginError> {
+        Err(PluginError::State(format!(
+            "VST3 plugin exposes no factory preset at index {index}"
+        )))
+    }
+
+    fn parameter_value(&self, id: u32) -> Result<Option<f64>, PluginError> {
+        guarded(
+            &self.core.descriptor.path,
+            "vst3 getParamNormalized",
+            || {
+                if self.core.controller.is_null() {
+                    return None;
+                }
+                // SAFETY: live controller; only called on the control side.
+                Some(unsafe { IEditController::get_param_normalized(self.core.controller, id) })
+            },
+        )
+    }
+
+    fn take_state_dirty(&mut self) -> bool {
+        // SAFETY: `self.core.handler` stays live for the lifetime of `Vst3Core`.
+        unsafe { &*self.core.handler }
+            .dirty
+            .swap(false, Ordering::AcqRel)
+    }
+
+    fn reclaim_audio(&mut self, audio: Box<dyn PluginInstance>) {
+        self.close_editor();
+        self._audio = Some(audio);
+        self._audio = None;
     }
 }
 
-impl Vst3Instance {
+impl Vst3Controller {
     /// Restore both state segments; see the trait method for the contract.
     fn apply_state(&mut self, state: &[u8]) -> Result<(), PluginError> {
         let (component_bytes, rest) = split_segment(state)?;
@@ -1407,73 +1930,33 @@ impl Vst3Instance {
         {
             let mut stream = BStreamObject::reader(component_bytes);
             // SAFETY: live component; stream valid for this call.
-            let result = unsafe { IComponent::set_state(self.component, stream.stream_mut()) };
-            if result != K_RESULT_OK {
-                // State-less plugins (see save_state) also decline restore;
-                // that is a no-op, not an error.
-                if result != K_NOT_IMPLEMENTED && result != K_RESULT_FALSE {
-                    return Err(PluginError::State("component setState failed".into()));
-                }
+            let result = unsafe { IComponent::set_state(self.core.component, stream.stream_mut()) };
+            if result != K_RESULT_OK && result != K_NOT_IMPLEMENTED && result != K_RESULT_FALSE {
+                return Err(PluginError::State("component setState failed".into()));
             }
         }
-        if !self.controller.is_null() && !component_bytes.is_empty() {
+        if !self.core.controller.is_null() && !component_bytes.is_empty() {
             let mut stream = BStreamObject::reader(component_bytes);
             // SAFETY: live controller; stream valid for this call.
             let result = unsafe {
-                IEditController::set_component_state(self.controller, stream.stream_mut())
+                IEditController::set_component_state(self.core.controller, stream.stream_mut())
             };
-            // A separate controller may decline the component view of the
-            // state; the component state itself is already authoritative.
             if result != K_RESULT_OK && result != K_NOT_IMPLEMENTED && result != K_RESULT_FALSE {
                 return Err(PluginError::State(format!(
                     "controller setComponentState returned 0x{result:08X}"
                 )));
             }
         }
-        if !self.controller.is_null() && !controller_bytes.is_empty() {
+        if !self.core.controller.is_null() && !controller_bytes.is_empty() {
             let mut stream = BStreamObject::reader(controller_bytes);
             // SAFETY: live controller; stream valid for this call.
-            if unsafe { IEditController::set_state(self.controller, stream.stream_mut()) }
+            if unsafe { IEditController::set_state(self.core.controller, stream.stream_mut()) }
                 != K_RESULT_OK
             {
                 return Err(PluginError::State("controller setState failed".into()));
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for Vst3Instance {
-    fn drop(&mut self) {
-        // SAFETY: construction completed, so every pointer is live; the
-        // documented shutdown order runs before any release.
-        unsafe {
-            IAudioProcessor::set_processing(self.audio, 0);
-            IComponent::set_active(self.component, 0);
-            if self.controller_is_separate {
-                if !self.component_connection.is_null() && !self.controller_connection.is_null() {
-                    // SAFETY: both sides are still live connection points.
-                    IConnectionPoint::disconnect(
-                        self.controller_connection,
-                        self.component_connection,
-                    );
-                    IConnectionPoint::disconnect(
-                        self.component_connection,
-                        self.controller_connection,
-                    );
-                }
-                if !self.component_connection.is_null() {
-                    IConnectionPoint::release(self.component_connection);
-                }
-                if !self.controller_connection.is_null() {
-                    IConnectionPoint::release(self.controller_connection);
-                }
-                IEditController::terminate(self.controller);
-            }
-            IComponent::terminate(self.component);
-            release_plugin_objects(self.controller, self.audio, self.component);
-            free_host_objects(self.host, self.handler, self.changes, self.out_changes);
-        }
     }
 }
 
@@ -1509,6 +1992,7 @@ pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, Plu
         let mut vendor = String::new();
         let mut version = String::new();
         let mut is_synth = false;
+        let mut categories = Vec::new();
         if !factory2.is_null() {
             let mut info2: PClassInfo2 = unsafe { std::mem::zeroed() };
             // SAFETY: live factory2; writable buffer.
@@ -1518,9 +2002,13 @@ pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, Plu
                 vendor = cstr8(&info2.vendor);
                 version = cstr8(&info2.version);
                 let subcategories = cstr8(&info2.sub_categories);
-                is_synth = subcategories
+                categories = subcategories
                     .split('|')
-                    .any(|s| s == VST_INSTRUMENT_SUBCATEGORY);
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                is_synth = categories.iter().any(|s| s == VST_INSTRUMENT_SUBCATEGORY);
             }
         }
         descriptors.push(PluginDescriptor {
@@ -1536,6 +2024,7 @@ pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, Plu
             output_channels: 2,
             is_synth,
             has_editor: false,
+            categories,
         });
     }
     // SAFETY: the factory2 pointer, when non-null, holds one reference.

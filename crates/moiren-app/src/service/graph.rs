@@ -85,6 +85,13 @@ pub struct GraphSnapshot {
     /// engine is re-preparing these, so cards show the loading state. An
     /// edit failure or activation clears the set.
     pub preparing_nodes: Vec<NodeId>,
+    /// Generation advanced only by non-structural live plugin GUI state
+    /// checkpoints so autosave and dirty checks track plugin knob changes
+    /// without bumping `candidate_revision` or triggering graph rebuilds.
+    pub plugin_state_generation: u64,
+    /// Per-node structural plugin instance revisions (bumped on bind/preset
+    /// reset/replace, left unchanged on live GUI state checkpoints).
+    pub plugin_revisions: std::collections::BTreeMap<NodeId, u64>,
     /// Discrete recording card state attached by the snapshot assembler:
     /// phase and file name only. The ticking duration is deliberately absent
     /// so graph-page keys stay free of per-second values.
@@ -257,6 +264,13 @@ pub enum GraphEdit {
         kind: NodeKind,
         channels: usize,
     },
+    /// Create a Plugin node with an initial plugin assignment and sanitized
+    /// label in a single candidate revision and undo step.
+    AddPluginNode {
+        label: String,
+        channels: usize,
+        assignment: PluginAssignment,
+    },
     RemoveNode(NodeId),
     Connect {
         source: PortId,
@@ -388,6 +402,7 @@ pub struct GraphPreparation {
     pub graph: LogicalGraph,
     pub nodes: Vec<GraphNodeState>,
     pub revision: u64,
+    pub plugin_revisions: std::collections::BTreeMap<NodeId, u64>,
     /// The plugin library Plugin-node assignments resolve against; the
     /// lifecycle caller stamps the service's current snapshot in before
     /// translating to an engine project.
@@ -466,6 +481,8 @@ impl Default for ServiceGraph {
                 can_undo: false,
                 can_redo: false,
                 preparing_nodes: Vec::new(),
+                plugin_state_generation: 0,
+                plugin_revisions: std::collections::BTreeMap::new(),
                 recording: Vec::new(),
             },
             journal: UndoJournal::default(),
@@ -534,8 +551,38 @@ impl ServiceGraph {
             graph: self.snapshot.graph.clone(),
             nodes: self.snapshot.nodes.clone(),
             revision: self.snapshot.candidate_revision,
+            plugin_revisions: self.snapshot.plugin_revisions.clone(),
             plugins: super::plugins::empty_library(),
         }
+    }
+
+    /// Persist a live plugin GUI state checkpoint without bumping
+    /// `candidate_revision`, adding an undo entry, or bumping the node's
+    /// structural `plugin_revisions` entry. Returns `true` when state changed.
+    pub(crate) fn checkpoint_plugin_state(&mut self, node: NodeId, bytes: Vec<u8>) -> bool {
+        if bytes.len() > 16 * 1024 * 1024 {
+            return false;
+        }
+        let Some(entry) = self
+            .snapshot
+            .nodes
+            .iter_mut()
+            .find(|entry| entry.id == node)
+        else {
+            return false;
+        };
+        let Some(plugin) = entry.plugin.as_mut() else {
+            return false;
+        };
+        if plugin.preset.as_deref() == Some(bytes.as_slice()) && plugin.preset_program.is_none() {
+            return false;
+        }
+        plugin.preset = Some(bytes);
+        plugin.preset_program = None;
+        self.snapshot.plugin_state_generation =
+            self.snapshot.plugin_state_generation.wrapping_add(1);
+        self.bump();
+        true
     }
     pub fn record_error(&mut self, error: impl ToString) {
         let error = error.to_string();

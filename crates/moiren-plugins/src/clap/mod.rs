@@ -7,16 +7,26 @@
 
 use std::{
     ffi::{CStr, CString, c_char},
+    marker::PhantomData,
     os::raw::c_void,
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use libloading::Library;
+use rtrb::{Consumer, Producer, RingBuffer};
 
 pub mod abi;
 
 use crate::{
+    editor::{
+        EditorHostCallbacks, EditorSize, PluginController, RawWindowHandle, SplitPluginInstance,
+        SplitPluginPair,
+    },
     guard::guarded,
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
@@ -26,6 +36,15 @@ use crate::{
     },
 };
 use abi::*;
+
+static NEXT_THREAD_TAG: AtomicU64 = AtomicU64::new(1);
+thread_local! {
+    static THREAD_TAG: u64 = NEXT_THREAD_TAG.fetch_add(1, Ordering::Relaxed);
+}
+
+fn current_thread_tag() -> u64 {
+    THREAD_TAG.with(|tag| *tag)
+}
 
 const CLAP_ENTRY_SYMBOL: &[u8] = b"clap_entry";
 
@@ -79,22 +98,174 @@ unsafe fn entry_of(library: &Library) -> Result<&'static ClapEntry, PluginError>
     Ok(unsafe { &*entry })
 }
 
-/// Host callbacks. Restart/process/callback requests are legal no-ops for
-/// this host revision; they must still be callable, so each lands here.
+struct TimerEntry {
+    id: u32,
+    period: Duration,
+    next_fire: Instant,
+}
+
+#[derive(Default)]
+struct TimerRegistry {
+    next_id: u32,
+    entries: Vec<TimerEntry>,
+}
+
+struct ClapHostState {
+    main_thread_tag: AtomicU64,
+    audio_thread_tag: AtomicU64,
+    processing_started: AtomicBool,
+    callback_requested: AtomicBool,
+    flush_requested: AtomicBool,
+    timers: Mutex<TimerRegistry>,
+    callbacks: Mutex<Option<Arc<dyn EditorHostCallbacks>>>,
+}
+
+impl ClapHostState {
+    fn from_host<'a>(host: *const ClapHost) -> Option<&'a Self> {
+        if host.is_null() {
+            return None;
+        }
+        // SAFETY: `host_data` points at a `Box<ClapHostState>` kept alive by
+        // `ClapCore` until after `ClapPlugin::destroy`.
+        let ptr = unsafe { (*host).host_data } as *const Self;
+        (!ptr.is_null()).then(|| unsafe { &*ptr })
+    }
+}
+
+unsafe extern "C" fn thread_check_is_main(host: *const ClapHost) -> bool {
+    ClapHostState::from_host(host)
+        .is_some_and(|s| s.main_thread_tag.load(Ordering::Relaxed) == current_thread_tag())
+}
+
+unsafe extern "C" fn thread_check_is_audio(host: *const ClapHost) -> bool {
+    ClapHostState::from_host(host).is_some_and(|s| {
+        let tag = s.audio_thread_tag.load(Ordering::Relaxed);
+        tag != 0 && tag == current_thread_tag()
+    })
+}
+
+static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
+    is_main_thread: thread_check_is_main,
+    is_audio_thread: thread_check_is_audio,
+};
+
+unsafe extern "C" fn gui_resize_hints_changed(_host: *const ClapHost) {}
+
+unsafe extern "C" fn gui_request_resize(host: *const ClapHost, width: u32, height: u32) -> bool {
+    let Some(state) = ClapHostState::from_host(host) else {
+        return false;
+    };
+    let cb = state
+        .callbacks
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    cb.is_some_and(|cb| cb.request_resize(EditorSize { width, height }))
+}
+
+unsafe extern "C" fn gui_request_show(_host: *const ClapHost) -> bool {
+    true
+}
+
+unsafe extern "C" fn gui_request_hide(_host: *const ClapHost) -> bool {
+    false
+}
+
+unsafe extern "C" fn gui_closed(_host: *const ClapHost, _was_destroyed: bool) {}
+
+static HOST_GUI: ClapHostGui = ClapHostGui {
+    resize_hints_changed: gui_resize_hints_changed,
+    request_resize: gui_request_resize,
+    request_show: gui_request_show,
+    request_hide: gui_request_hide,
+    closed: gui_closed,
+};
+
+unsafe extern "C" fn timer_register(
+    host: *const ClapHost,
+    period_ms: u32,
+    timer_id: *mut u32,
+) -> bool {
+    let (Some(state), false) = (ClapHostState::from_host(host), timer_id.is_null()) else {
+        return false;
+    };
+    let mut timers = state.timers.lock().unwrap_or_else(|p| p.into_inner());
+    timers.next_id = timers.next_id.wrapping_add(1).max(1);
+    let id = timers.next_id;
+    let period = Duration::from_millis(u64::from(period_ms.max(5)));
+    timers.entries.push(TimerEntry {
+        id,
+        period,
+        next_fire: Instant::now() + period,
+    });
+    // SAFETY: out pointer checked non-null above.
+    unsafe { *timer_id = id };
+    true
+}
+
+unsafe extern "C" fn timer_unregister(host: *const ClapHost, timer_id: u32) -> bool {
+    let Some(state) = ClapHostState::from_host(host) else {
+        return false;
+    };
+    let mut timers = state.timers.lock().unwrap_or_else(|p| p.into_inner());
+    let before = timers.entries.len();
+    timers.entries.retain(|entry| entry.id != timer_id);
+    timers.entries.len() != before
+}
+
+static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
+    register_timer: timer_register,
+    unregister_timer: timer_unregister,
+};
+
+unsafe extern "C" fn params_rescan(_host: *const ClapHost, _flags: u32) {}
+unsafe extern "C" fn params_clear(_host: *const ClapHost, _param_id: u32, _flags: u32) {}
+unsafe extern "C" fn params_request_flush(host: *const ClapHost) {
+    if let Some(state) = ClapHostState::from_host(host) {
+        state.flush_requested.store(true, Ordering::Release);
+    }
+}
+
+static HOST_PARAMS: ClapHostParams = ClapHostParams {
+    rescan: params_rescan,
+    clear: params_clear,
+    request_flush: params_request_flush,
+};
+
 unsafe extern "C" fn host_get_extension(
     _host: *const ClapHost,
-    _extension_id: *const c_char,
+    extension_id: *const c_char,
 ) -> *const c_void {
-    std::ptr::null()
+    if extension_id.is_null() {
+        return std::ptr::null();
+    }
+    // SAFETY: extension_id is a nul-terminated extension string per CLAP spec.
+    let bytes = unsafe { CStr::from_ptr(extension_id) }.to_bytes_with_nul();
+    if bytes == CLAP_EXT_THREAD_CHECK {
+        (&HOST_THREAD_CHECK as *const ClapHostThreadCheck).cast()
+    } else if bytes == CLAP_EXT_GUI {
+        (&HOST_GUI as *const ClapHostGui).cast()
+    } else if bytes == CLAP_EXT_TIMER_SUPPORT {
+        (&HOST_TIMER_SUPPORT as *const ClapHostTimerSupport).cast()
+    } else if bytes == CLAP_EXT_PARAMS {
+        (&HOST_PARAMS as *const ClapHostParams).cast()
+    } else {
+        std::ptr::null()
+    }
 }
 unsafe extern "C" fn host_request_restart(_host: *const ClapHost) {}
 unsafe extern "C" fn host_request_process(_host: *const ClapHost) {}
-unsafe extern "C" fn host_request_callback(_host: *const ClapHost) {}
+unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
+    // RT-safe: sets a single atomic flag without allocating, locking, or syscalls.
+    if let Some(state) = ClapHostState::from_host(host) {
+        state.callback_requested.store(true, Ordering::Release);
+    }
+}
 
-fn host_boxed() -> Box<ClapHost> {
-    let mut host = Box::new(ClapHost {
+fn host_boxed(host_state: *mut ClapHostState) -> Box<ClapHost> {
+    Box::new(ClapHost {
         clap_version: CLAP_VERSION,
-        host_data: std::ptr::null_mut(),
+        host_data: host_state.cast(),
         name: c"Moiren".as_ptr(),
         vendor: c"Moiren".as_ptr(),
         url: c"".as_ptr(),
@@ -103,10 +274,7 @@ fn host_boxed() -> Box<ClapHost> {
         request_restart: host_request_restart,
         request_process: host_request_process,
         request_callback: host_request_callback,
-    });
-    // Stable Box address for the pointer the plugin retains until destroy.
-    host.host_data = std::ptr::addr_of_mut!(*host).cast();
-    host
+    })
 }
 
 /// Preallocated event list handed to the plugin inside `clap_process`.
@@ -138,49 +306,129 @@ unsafe extern "C" fn events_get(
     unsafe { (*queue).events.as_ptr().add(index as usize).cast() }
 }
 
-/// Null sink for plugin output events; dropping them is spec-legal.
+/// Preallocated RT->UI output-event sink (lockless `rtrb` + atomic dirty flag).
+struct OutEventQueue {
+    list: ClapOutputEvents,
+    tx: Producer<PluginParamEvent>,
+    dirty: Arc<AtomicBool>,
+}
+
 unsafe extern "C" fn out_events_try_push(
+    list: *const ClapOutputEvents,
+    event: *const ClapEventHeader,
+) -> bool {
+    let queue = unsafe { (*list).ctx as *mut OutEventQueue };
+    if queue.is_null() || event.is_null() {
+        return false;
+    }
+    // SAFETY: valid header pointer during process() or flush().
+    let header = unsafe { &*event };
+    if header.space_id == CLAP_CORE_EVENT_SPACE_ID
+        && header.event_type == CLAP_EVENT_PARAM_VALUE
+        && header.size as usize >= std::mem::size_of::<ClapEventParamValue>()
+    {
+        // SAFETY: header size confirms ClapEventParamValue payload.
+        let param = unsafe { &*(event.cast::<ClapEventParamValue>()) };
+        let queue_ref = unsafe { &mut *queue };
+        let _ = queue_ref.tx.push(PluginParamEvent {
+            parameter: param.param_id,
+            value: param.value,
+        });
+        queue_ref.dirty.store(true, Ordering::Release);
+    }
+    true
+}
+
+unsafe extern "C" fn noop_out_events_try_push(
     _list: *const ClapOutputEvents,
     _event: *const ClapEventHeader,
 ) -> bool {
-    false
+    true
 }
 
-const OUT_EVENTS: ClapOutputEvents = ClapOutputEvents {
-    ctx: std::ptr::null_mut(),
-    try_push: out_events_try_push,
-};
-
-pub(crate) struct ClapInstance {
-    descriptor: PluginDescriptor,
-    parameters: Vec<PluginParameterSpec>,
-    /// Keeps the entry (and the library) alive until Drop; never read.
+struct ClapCore {
     _module: Arc<ClapModule>,
     plugin: *const ClapPlugin,
-    /// Owns the host object the plugin retains until destroy; never read.
     _host: Box<ClapHost>,
+    host_state: *mut ClapHostState,
+}
+
+unsafe impl Send for ClapCore {}
+unsafe impl Sync for ClapCore {}
+
+impl Drop for ClapCore {
+    fn drop(&mut self) {
+        let host_state = unsafe { &*self.host_state };
+        // SAFETY: any audio/GUI consumers have already joined before final
+        // ClapCore drop; unwind according to CLAP lifecycle.
+        unsafe {
+            if host_state.processing_started.load(Ordering::Acquire) {
+                ClapPlugin::stop_processing(self.plugin);
+            }
+            ClapPlugin::deactivate(self.plugin);
+            ClapPlugin::destroy(self.plugin);
+            drop(Box::from_raw(self.host_state));
+        }
+    }
+}
+
+pub(crate) struct ClapAudio {
+    descriptor: PluginDescriptor,
+    core: Arc<ClapCore>,
     latency: u32,
-    /// Extension table captured at init; plugin-owned, valid until destroy.
-    state_ext: Option<&'static ClapState>,
-    /// Per-channel planar pointers for the main buses, reused per block.
     input_ptrs: Box<[*mut f32]>,
     output_ptrs: Box<[*mut f32]>,
     input_buffer: ClapAudioBuffer,
     output_buffer: ClapAudioBuffer,
     in_events: Box<EventQueue>,
+    out_events: Box<OutEventQueue>,
+    ui_to_rt: Consumer<PluginParamEvent>,
+    processing_started: bool,
 }
 
-// The plugin object may be created, activated, processed and destroyed on
-// different threads as long as no two threads use it concurrently; the CLAP
-// spec requires the plugin itself to tolerate exactly that. Every pointer in
-// this struct belongs to the plugin or module, both outliving the instance.
-unsafe impl Send for ClapInstance {}
+// SAFETY: audio half is driven exclusively on one thread at a time (`Engine` RT),
+// communicating with `ClapController` via lockless `rtrb` channels and atomics.
+unsafe impl Send for ClapAudio {}
+
+pub(crate) struct ClapController {
+    descriptor: PluginDescriptor,
+    parameters: Vec<PluginParameterSpec>,
+    core: Arc<ClapCore>,
+    state_ext: Option<&'static ClapState>,
+    gui_ext: Option<&'static ClapPluginGui>,
+    timer_ext: Option<&'static ClapPluginTimerSupport>,
+    params_ext: Option<&'static ClapParams>,
+    ui_to_rt: Producer<PluginParamEvent>,
+    rt_to_ui: Consumer<PluginParamEvent>,
+    dirty: Arc<AtomicBool>,
+    editor_created: bool,
+    editor_open: bool,
+    _not_send: PhantomData<*const ()>,
+}
 
 pub(crate) fn instantiate(
     source: &PluginDescriptor,
     sample_rate: f64,
     max_block_frames: u32,
-) -> Result<ClapInstance, PluginError> {
+) -> Result<SplitPluginInstance<ClapAudio, ClapController>, PluginError> {
+    let (audio, controller) = instantiate_parts(source, sample_rate, max_block_frames)?;
+    Ok(SplitPluginInstance::new(audio, controller))
+}
+
+pub(crate) fn instantiate_split(
+    source: &PluginDescriptor,
+    sample_rate: f64,
+    max_block_frames: u32,
+) -> Result<SplitPluginPair, PluginError> {
+    let (audio, controller) = instantiate_parts(source, sample_rate, max_block_frames)?;
+    Ok((Box::new(audio), Box::new(controller)))
+}
+
+fn instantiate_parts(
+    source: &PluginDescriptor,
+    sample_rate: f64,
+    max_block_frames: u32,
+) -> Result<(ClapAudio, ClapController), PluginError> {
     let module = Arc::new(load_module(&source.path)?);
     // SAFETY: the module handle keeps the entry mapped.
     let factory_ptr = unsafe {
@@ -219,23 +467,32 @@ pub(crate) fn instantiate(
         )));
     };
 
-    let host = host_boxed();
-    // SAFETY: the module keeps the factory live; the host box outlives the
-    // plugin through the instance field.
+    let host_state = Box::into_raw(Box::new(ClapHostState {
+        main_thread_tag: AtomicU64::new(current_thread_tag()),
+        audio_thread_tag: AtomicU64::new(0),
+        processing_started: AtomicBool::new(false),
+        callback_requested: AtomicBool::new(false),
+        flush_requested: AtomicBool::new(false),
+        timers: Mutex::default(),
+        callbacks: Mutex::default(),
+    }));
+    let host = host_boxed(host_state);
+    // SAFETY: the module keeps the factory live; `host` & `host_state` outlive
+    // the plugin inside `ClapCore`.
     let plugin = unsafe { factory.create_plugin(&*host, id.as_ptr()) };
     if plugin.is_null() {
+        unsafe { drop(Box::from_raw(host_state)) };
         return Err(PluginError::Init("factory refused create_plugin".into()));
     }
     // SAFETY: the plugin object stays valid until destroy, which runs in
-    // Drop before the module or host can be released.
+    // ClapCore::drop before the module or host can be released.
     let plugin_ref = unsafe { &*plugin };
-    // Every failure below unwinds a fully-created plugin with the
-    // documented destroy call so no module-side state leaks.
     // SAFETY: freshly created plugin.
     if !(unsafe { ClapPlugin::init(plugin) }) {
-        // The plugin was created but not initialized; destroy releases it.
-        // SAFETY: created plugin whose init failed.
-        unsafe { ClapPlugin::destroy(plugin) };
+        unsafe {
+            ClapPlugin::destroy(plugin);
+            drop(Box::from_raw(host_state));
+        }
         return Err(PluginError::Init("plugin.init failed".into()));
     }
     // SAFETY: plugin initialized; extensions are valid until destroy.
@@ -243,41 +500,36 @@ pub(crate) fn instantiate(
     let (input_channels, output_channels) =
         main_bus_widths(plugin_ref, audio_ports).unwrap_or((2, 2));
     if input_channels == 0 || input_channels != output_channels {
-        // Initialized but not activated; destroy is the documented unwind.
-        // SAFETY: initialized plugin.
-        unsafe { ClapPlugin::destroy(plugin) };
+        unsafe {
+            ClapPlugin::destroy(plugin);
+            drop(Box::from_raw(host_state));
+        }
         return Err(PluginError::NoAudioPorts {
             input: input_channels,
             output: output_channels,
         });
     }
     // SAFETY: same lifetime class as audio_ports.
-    let parameters = collect_parameters(plugin_ref, unsafe {
-        extension::<ClapParams>(plugin_ref, CLAP_EXT_PARAMS)
-    });
+    let params_ext = unsafe { extension::<ClapParams>(plugin_ref, CLAP_EXT_PARAMS) };
+    let parameters = collect_parameters(plugin_ref, params_ext);
     let latency_ext = unsafe { extension::<ClapLatency>(plugin_ref, CLAP_EXT_LATENCY) };
     let state_ext = unsafe { extension::<ClapState>(plugin_ref, CLAP_EXT_STATE) };
-    let has_editor = !unsafe { extension_bytes(plugin_ref, b"clap.gui\0") }.is_null();
+    let gui_ext = unsafe { extension::<ClapPluginGui>(plugin_ref, CLAP_EXT_GUI) };
+    let timer_ext =
+        unsafe { extension::<ClapPluginTimerSupport>(plugin_ref, CLAP_EXT_TIMER_SUPPORT) };
+    let has_editor = gui_ext.is_some();
     let is_synth = owned.is_instrument();
 
-    // SAFETY: initialized plugin.
+    // SAFETY: initialized plugin. `start_processing` is deferred to the first
+    // realtime `process()` call so `clap.thread-check` observes the audio thread.
     if !(unsafe { ClapPlugin::activate(plugin, sample_rate, 1, max_block_frames.max(1)) }) {
-        // Initialized; activation failed.
-        // SAFETY: initialized plugin.
-        unsafe { ClapPlugin::destroy(plugin) };
+        unsafe {
+            ClapPlugin::destroy(plugin);
+            drop(Box::from_raw(host_state));
+        }
         return Err(PluginError::Init(format!(
             "activate({sample_rate} Hz, max {max_block_frames} frames) failed"
         )));
-    }
-    // SAFETY: activated plugin.
-    if !(unsafe { ClapPlugin::start_processing(plugin) }) {
-        // Activated; unwind activation before destroy.
-        // SAFETY: activated plugin.
-        unsafe {
-            ClapPlugin::deactivate(plugin);
-            ClapPlugin::destroy(plugin);
-        }
-        return Err(PluginError::Init("start_processing failed".into()));
     }
 
     // CLAP latency is queried while the plugin is active.
@@ -293,6 +545,7 @@ pub(crate) fn instantiate(
         output_channels,
         is_synth,
         has_editor,
+        categories: owned.features,
     };
     let mut input_ptrs =
         vec![std::ptr::null_mut::<f32>(); input_channels as usize].into_boxed_slice();
@@ -314,7 +567,7 @@ pub(crate) fn instantiate(
         latency: 0,
         constant_mask: 0,
     };
-    let event_capacity = parameters.len().max(1);
+    let event_capacity = (parameters.len() + 256).max(256);
     let mut in_events = Box::new(EventQueue {
         list: ClapInputEvents {
             ctx: std::ptr::null_mut(),
@@ -325,24 +578,58 @@ pub(crate) fn instantiate(
             .into_boxed_slice(),
         len: 0,
     });
-    // Self-referential ctx: the Box address is stable, so the pointer stays
-    // valid for the instance lifetime (plugins only read it during process).
     in_events.list.ctx = std::ptr::addr_of_mut!(*in_events).cast();
 
-    Ok(ClapInstance {
-        descriptor,
-        parameters,
+    let dirty = Arc::new(AtomicBool::new(false));
+    let (ui_to_rt_tx, ui_to_rt_rx) = RingBuffer::new(256);
+    let (rt_to_ui_tx, rt_to_ui_rx) = RingBuffer::new(512);
+    let mut out_events = Box::new(OutEventQueue {
+        list: ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push: out_events_try_push,
+        },
+        tx: rt_to_ui_tx,
+        dirty: Arc::clone(&dirty),
+    });
+    out_events.list.ctx = std::ptr::addr_of_mut!(*out_events).cast();
+
+    let core = Arc::new(ClapCore {
         _module: module,
         plugin,
         _host: host,
-        latency,
-        state_ext,
-        input_ptrs,
-        output_ptrs,
-        input_buffer,
-        output_buffer,
-        in_events,
-    })
+        host_state,
+    });
+
+    Ok((
+        ClapAudio {
+            descriptor: descriptor.clone(),
+            core: Arc::clone(&core),
+            latency,
+            input_ptrs,
+            output_ptrs,
+            input_buffer,
+            output_buffer,
+            in_events,
+            out_events,
+            ui_to_rt: ui_to_rt_rx,
+            processing_started: false,
+        },
+        ClapController {
+            descriptor,
+            parameters,
+            core,
+            state_ext,
+            gui_ext,
+            timer_ext,
+            params_ext,
+            ui_to_rt: ui_to_rt_tx,
+            rt_to_ui: rt_to_ui_rx,
+            dirty,
+            editor_created: false,
+            editor_open: false,
+            _not_send: PhantomData,
+        },
+    ))
 }
 
 /// Owned copy of a factory descriptor, read once while the factory is live.
@@ -482,25 +769,13 @@ fn collect_parameters(plugin: &ClapPlugin, ext: Option<&ClapParams>) -> Vec<Plug
     specs
 }
 
-impl PluginInstance for ClapInstance {
+impl PluginInstance for ClapAudio {
     fn descriptor(&self) -> &PluginDescriptor {
         &self.descriptor
     }
 
     fn parameters(&self) -> &[PluginParameterSpec] {
-        &self.parameters
-    }
-
-    fn parameter_value(&self, id: u32) -> Result<Option<f64>, PluginError> {
-        guarded(&self.descriptor.path, "clap.params get_value", || {
-            // SAFETY: the initialized instance owns this extension and
-            // the control side reads it before handing over processing.
-            let plugin = unsafe { &*self.plugin };
-            let ext = unsafe { extension::<ClapParams>(plugin, CLAP_EXT_PARAMS) }?;
-            let mut value = 0.0;
-            // SAFETY: the plugin and extension are live and value is writable.
-            unsafe { (ext.get_value)(self.plugin, id, &mut value) }.then_some(value)
-        })
+        &[]
     }
 
     fn latency_frames(&self) -> u32 {
@@ -515,21 +790,43 @@ impl PluginInstance for ClapInstance {
     ) -> Result<(), PluginProcessError> {
         debug_assert_eq!(self.input_ptrs.len(), inputs.len());
         debug_assert_eq!(self.output_ptrs.len(), outputs.len());
+        if !self.processing_started {
+            let host_state = unsafe { &*self.core.host_state };
+            host_state
+                .audio_thread_tag
+                .store(current_thread_tag(), Ordering::Relaxed);
+            // SAFETY: activated plugin receiving first RT audio block.
+            if !(unsafe { ClapPlugin::start_processing(self.core.plugin) }) {
+                return Err(PluginProcessError::Clap);
+            }
+            host_state.processing_started.store(true, Ordering::Release);
+            self.processing_started = true;
+        }
         for (slot, channel) in self.input_ptrs.iter_mut().zip(inputs) {
             *slot = channel.as_ptr() as *mut f32;
         }
         for (slot, channel) in self.output_ptrs.iter_mut().zip(outputs.iter_mut()) {
             *slot = channel.as_mut_ptr();
         }
-        let count = events.len();
-        if count > self.in_events.events.len() {
+        let mut count = 0usize;
+        while count < self.in_events.events.len() {
+            let Ok(event) = self.ui_to_rt.pop() else {
+                break;
+            };
+            self.in_events.events[count] =
+                ClapEventParamValue::new(event.parameter, std::ptr::null_mut(), event.value);
+            count += 1;
+        }
+        if count + events.len() > self.in_events.events.len() {
             return Err(PluginProcessError::ParameterCapacity {
-                received: count,
+                received: count + events.len(),
                 capacity: self.in_events.events.len(),
             });
         }
-        for (slot, event) in self.in_events.events[..count].iter_mut().zip(events) {
-            *slot = ClapEventParamValue::new(event.parameter, std::ptr::null_mut(), event.value);
+        for event in events {
+            self.in_events.events[count] =
+                ClapEventParamValue::new(event.parameter, std::ptr::null_mut(), event.value);
+            count += 1;
         }
         self.in_events.len = count as u32;
 
@@ -542,21 +839,267 @@ impl PluginInstance for ClapInstance {
             audio_inputs_count: 1,
             audio_outputs_count: 1,
             in_events: &self.in_events.list,
-            out_events: &OUT_EVENTS,
+            out_events: &mut self.out_events.list,
         };
-        // The plugin is live until Drop (which runs before the module can
-        // unload) and the process struct points only at preallocated
-        // per-instance storage.
         // SAFETY: processing started; all plumbing is preallocated.
-        let status = unsafe { ClapPlugin::process(self.plugin, &process) };
+        let status = unsafe { ClapPlugin::process(self.core.plugin, &process) };
         if status == CLAP_PROCESS_ERROR {
             return Err(PluginProcessError::Clap);
         }
         Ok(())
     }
+}
+
+impl Drop for ClapController {
+    fn drop(&mut self) {
+        self.close_editor();
+    }
+}
+
+impl PluginController for ClapController {
+    fn descriptor(&self) -> &PluginDescriptor {
+        &self.descriptor
+    }
+
+    fn parameters(&self) -> &[PluginParameterSpec] {
+        &self.parameters
+    }
+
+    fn has_editor(&self) -> bool {
+        self.gui_ext.is_some()
+    }
+
+    fn is_editor_open(&self) -> bool {
+        self.editor_open
+    }
+
+    fn open_editor(
+        &mut self,
+        parent: RawWindowHandle,
+        scale: f32,
+        callbacks: Arc<dyn EditorHostCallbacks>,
+    ) -> Result<EditorSize, PluginError> {
+        let Some(gui) = self.gui_ext else {
+            return Err(PluginError::Init("plugin does not expose clap.gui".into()));
+        };
+        let host_state = unsafe { &*self.core.host_state };
+        host_state
+            .main_thread_tag
+            .store(current_thread_tag(), Ordering::Relaxed);
+        *host_state
+            .callbacks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(callbacks);
+
+        let api = CLAP_WINDOW_API_WIN32.as_ptr().cast();
+        if self.editor_open {
+            self.close_editor();
+        }
+        let result = guarded(&self.descriptor.path, "clap.gui open", || {
+            unsafe {
+                if !(gui.is_api_supported)(self.core.plugin, api, false) {
+                    return Err(PluginError::Init("plugin rejected win32 CLAP GUI".into()));
+                }
+                if !(gui.create)(self.core.plugin, api, false) {
+                    return Err(PluginError::Init("clap.gui.create failed".into()));
+                }
+            }
+            self.editor_created = true;
+            unsafe {
+                let _ = (gui.set_scale)(self.core.plugin, f64::from(scale.max(0.5)));
+                let mut width = 640u32;
+                let mut height = 480u32;
+                let _ = (gui.get_size)(self.core.plugin, &mut width, &mut height);
+                let window = ClapWindow { api, ptr: parent.0 };
+                if !(gui.set_parent)(self.core.plugin, &window) {
+                    (gui.destroy)(self.core.plugin);
+                    self.editor_created = false;
+                    return Err(PluginError::Init("clap.gui.set_parent failed".into()));
+                }
+                let _ = (gui.show)(self.core.plugin);
+                self.editor_open = true;
+                Ok(EditorSize {
+                    width: width.max(100),
+                    height: height.max(80),
+                })
+            }
+        });
+        match result {
+            Ok(inner) => inner,
+            Err(err) => Err(err),
+        }
+    }
+
+    fn close_editor(&mut self) {
+        if let Some(gui) = self.gui_ext
+            && self.editor_created
+        {
+            let path = self.descriptor.path.clone();
+            let plugin = self.core.plugin;
+            let open = self.editor_open;
+            let _ = guarded(&path, "clap.gui close", || unsafe {
+                if open {
+                    let _ = (gui.hide)(plugin);
+                }
+                (gui.destroy)(plugin);
+            });
+        }
+        self.editor_open = false;
+        self.editor_created = false;
+        let host_state = unsafe { &*self.core.host_state };
+        *host_state
+            .callbacks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn set_editor_scale(&mut self, scale: f32) -> Result<Option<EditorSize>, PluginError> {
+        let (Some(gui), true) = (self.gui_ext, self.editor_open) else {
+            return Ok(None);
+        };
+        guarded(&self.descriptor.path, "clap.gui set_scale", || unsafe {
+            let _ = (gui.set_scale)(self.core.plugin, f64::from(scale.max(0.5)));
+            let mut width = 0u32;
+            let mut height = 0u32;
+            (gui.get_size)(self.core.plugin, &mut width, &mut height)
+                .then_some(EditorSize { width, height })
+                .filter(|sz| sz.width >= 100 && sz.height >= 80)
+        })
+    }
+
+    fn resize_editor(&mut self, size: EditorSize) -> Result<EditorSize, PluginError> {
+        let (Some(gui), true) = (self.gui_ext, self.editor_open) else {
+            return Ok(size);
+        };
+        guarded(&self.descriptor.path, "clap.gui resize", || unsafe {
+            if !(gui.can_resize)(self.core.plugin) {
+                let mut w = size.width;
+                let mut h = size.height;
+                let _ = (gui.get_size)(self.core.plugin, &mut w, &mut h);
+                return EditorSize {
+                    width: w.max(100),
+                    height: h.max(80),
+                };
+            }
+            let mut w = size.width.max(100);
+            let mut h = size.height.max(80);
+            let _ = (gui.adjust_size)(self.core.plugin, &mut w, &mut h);
+            let _ = (gui.set_size)(self.core.plugin, w, h);
+            EditorSize {
+                width: w.max(100),
+                height: h.max(80),
+            }
+        })
+    }
+
+    fn idle(&mut self) {
+        let host_state = unsafe { &*self.core.host_state };
+        host_state
+            .main_thread_tag
+            .store(current_thread_tag(), Ordering::Relaxed);
+        let mut saw_rt_param = false;
+        while self.rt_to_ui.pop().is_ok() {
+            saw_rt_param = true;
+        }
+        if saw_rt_param {
+            let cb = host_state
+                .callbacks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(cb) = cb {
+                cb.mark_dirty();
+            }
+        }
+        if host_state.callback_requested.swap(false, Ordering::AcqRel) {
+            let plugin = self.core.plugin;
+            let _ = guarded(&self.descriptor.path, "clap.on_main_thread", || unsafe {
+                ((*plugin).on_main_thread)(plugin);
+            });
+        }
+        if let Some(timer_ext) = self.timer_ext {
+            let now = Instant::now();
+            let due_ids: Vec<u32> = {
+                let mut timers = host_state.timers.lock().unwrap_or_else(|p| p.into_inner());
+                timers
+                    .entries
+                    .iter_mut()
+                    .filter_map(|entry| {
+                        if now >= entry.next_fire {
+                            entry.next_fire = now + entry.period;
+                            Some(entry.id)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+            for id in due_ids {
+                let plugin = self.core.plugin;
+                let _ = guarded(&self.descriptor.path, "clap.timer.on_timer", || unsafe {
+                    (timer_ext.on_timer)(plugin, id);
+                });
+            }
+        }
+        if host_state.flush_requested.swap(false, Ordering::AcqRel)
+            && !host_state.processing_started.load(Ordering::Acquire)
+            && let Some(params) = self.params_ext
+        {
+            let empty_in = ClapInputEvents {
+                ctx: std::ptr::null_mut(),
+                size: empty_events_size,
+                get: empty_events_get,
+            };
+            let noop_out = ClapOutputEvents {
+                ctx: std::ptr::null_mut(),
+                try_push: noop_out_events_try_push,
+            };
+            let plugin = self.core.plugin;
+            let _ = guarded(&self.descriptor.path, "clap.params.flush", || unsafe {
+                (params.flush)(plugin, &empty_in, &noop_out);
+            });
+        }
+    }
+
+    fn load_state(&mut self, state: &[u8]) -> Result<(), PluginError> {
+        let host_state = unsafe { &*self.core.host_state };
+        host_state
+            .main_thread_tag
+            .store(current_thread_tag(), Ordering::Relaxed);
+        let path = self.descriptor.path.clone();
+        guarded(&path, "clap_state load", || {
+            let Some(ext) = self.state_ext else {
+                return Ok(());
+            };
+            let mut remaining = state;
+            let stream = ClapIstream {
+                ctx: std::ptr::from_mut(&mut remaining).cast(),
+                read: istream_read,
+            };
+            if !(unsafe { ext.load(self.core.plugin, &stream) }) {
+                return Err(PluginError::State("clap_state load returned false".into()));
+            }
+            if let Some(params_ext) = self.params_ext {
+                for param in &self.parameters {
+                    let mut value = 0.0;
+                    if unsafe { (params_ext.get_value)(self.core.plugin, param.id, &mut value) } {
+                        let _ = self.ui_to_rt.push(PluginParamEvent {
+                            parameter: param.id,
+                            value,
+                        });
+                    }
+                }
+            }
+            Ok(())
+        })
+        .and_then(|outcome| outcome)
+    }
 
     fn save_state(&self) -> Result<Option<Vec<u8>>, PluginError> {
-        // Control-side FFI: guarded so a plugin panic becomes an error.
+        let host_state = unsafe { &*self.core.host_state };
+        host_state
+            .main_thread_tag
+            .store(current_thread_tag(), Ordering::Relaxed);
         guarded(&self.descriptor.path, "clap_state save", || {
             let Some(ext) = self.state_ext else {
                 return Ok(None);
@@ -566,8 +1109,7 @@ impl PluginInstance for ClapInstance {
                 ctx: std::ptr::from_mut(&mut sink).cast(),
                 write: ostream_write,
             };
-            // The plugin is initialized; the stream points at a local Vec.
-            if !(unsafe { ext.save(self.plugin, &stream) }) {
+            if !(unsafe { ext.save(self.core.plugin, &stream) }) {
                 return Err(PluginError::State("clap_state save returned false".into()));
             }
             Ok(Some(sink))
@@ -575,26 +1117,42 @@ impl PluginInstance for ClapInstance {
         .and_then(|outcome| outcome)
     }
 
-    fn load_state(&mut self, state: &[u8]) -> Result<(), PluginError> {
-        // Control-side FFI: guarded so a plugin panic becomes an error.
-        guarded(&self.descriptor.path, "clap_state load", || {
-            let Some(ext) = self.state_ext else {
-                return Ok(());
-            };
-            let mut remaining = state;
-            let stream = ClapIstream {
-                ctx: std::ptr::from_mut(&mut remaining).cast(),
-                read: istream_read,
-            };
-            // The plugin is initialized; the stream points at the local
-            // remaining slice.
-            if !(unsafe { ext.load(self.plugin, &stream) }) {
-                return Err(PluginError::State("clap_state load returned false".into()));
-            }
-            Ok(())
-        })
-        .and_then(|outcome| outcome)
+    fn preset_names(&self) -> Vec<String> {
+        Vec::new()
     }
+
+    fn select_preset(&mut self, index: u32) -> Result<(), PluginError> {
+        Err(PluginError::State(format!(
+            "CLAP plugin exposes no factory preset at index {index}"
+        )))
+    }
+
+    fn parameter_value(&self, id: u32) -> Result<Option<f64>, PluginError> {
+        guarded(&self.descriptor.path, "clap.params get_value", || {
+            let ext = self.params_ext?;
+            let mut value = 0.0;
+            unsafe { (ext.get_value)(self.core.plugin, id, &mut value) }.then_some(value)
+        })
+    }
+
+    fn take_state_dirty(&mut self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    fn reclaim_audio(&mut self, audio: Box<dyn PluginInstance>) {
+        self.close_editor();
+        drop(audio);
+    }
+}
+
+unsafe extern "C" fn empty_events_size(_list: *const ClapInputEvents) -> u32 {
+    0
+}
+unsafe extern "C" fn empty_events_get(
+    _list: *const ClapInputEvents,
+    _index: u32,
+) -> *const ClapEventHeader {
+    std::ptr::null()
 }
 
 unsafe extern "C" fn ostream_write(
@@ -633,21 +1191,6 @@ unsafe extern "C" fn istream_read(
             *remaining = &source[take..];
         }
         take as i64
-    }
-}
-
-impl Drop for ClapInstance {
-    fn drop(&mut self) {
-        // Construction succeeded, so the plugin exists, is activated and is
-        // processing; this is the documented unwind. Fields drop after this
-        // body, so the host box outlives destroy (plugins must not touch
-        // the host afterwards) and the module is released last.
-        // SAFETY: activated, processing plugin; documented unwind.
-        unsafe {
-            ClapPlugin::stop_processing(self.plugin);
-            ClapPlugin::deactivate(self.plugin);
-            ClapPlugin::destroy(self.plugin);
-        }
     }
 }
 
@@ -690,6 +1233,7 @@ pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, Plu
             output_channels: 2,
             is_synth,
             has_editor: false,
+            categories: owned.features,
         });
     }
     Ok(descriptors)

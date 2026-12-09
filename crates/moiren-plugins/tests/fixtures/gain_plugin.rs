@@ -10,7 +10,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 // ---------------------------------------------------------------------------
 // Shared identity and DSP constants
@@ -212,6 +212,62 @@ pub struct ClapOstream {
 }
 
 #[repr(C)]
+pub struct ClapWindow {
+    api: *const c_char,
+    ptr: *mut c_void,
+}
+
+#[repr(C)]
+pub struct ClapGui {
+    is_api_supported: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
+    get_preferred_api:
+        unsafe extern "C" fn(*const ClapPlugin, *mut *const c_char, *mut bool) -> bool,
+    create: unsafe extern "C" fn(*const ClapPlugin, *const c_char, bool) -> bool,
+    destroy: unsafe extern "C" fn(*const ClapPlugin),
+    set_scale: unsafe extern "C" fn(*const ClapPlugin, f64) -> bool,
+    get_size: unsafe extern "C" fn(*const ClapPlugin, *mut u32, *mut u32) -> bool,
+    can_resize: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+    get_resize_hints: unsafe extern "C" fn(*const ClapPlugin, *mut c_void) -> bool,
+    adjust_size: unsafe extern "C" fn(*const ClapPlugin, *mut u32, *mut u32) -> bool,
+    set_size: unsafe extern "C" fn(*const ClapPlugin, u32, u32) -> bool,
+    set_parent: unsafe extern "C" fn(*const ClapPlugin, *const ClapWindow) -> bool,
+    set_transient: unsafe extern "C" fn(*const ClapPlugin, *const ClapWindow) -> bool,
+    suggest_title: unsafe extern "C" fn(*const ClapPlugin, *const c_char),
+    show: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+    hide: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapHostThreadCheck {
+    is_main_thread: unsafe extern "C" fn(*const ClapHost) -> bool,
+    is_audio_thread: unsafe extern "C" fn(*const ClapHost) -> bool,
+}
+
+#[repr(C)]
+struct ClapPluginData {
+    gain: f64,
+    host: *const ClapHost,
+    editor_width: u32,
+    editor_height: u32,
+    editor_scale: f64,
+    editor_parent: *mut c_void,
+    gui_shown: bool,
+}
+
+static CLAP_MAIN_THREAD_CALLS: AtomicI32 = AtomicI32::new(0);
+static CLAP_THREAD_CHECK_OK: AtomicBool = AtomicBool::new(true);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_clap_main_thread_calls() -> i32 {
+    CLAP_MAIN_THREAD_CALLS.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_clap_thread_check_ok() -> bool {
+    CLAP_THREAD_CHECK_OK.load(Ordering::SeqCst)
+}
+
+#[repr(C)]
 pub struct ClapLatency {
     get: unsafe extern "C" fn(*const ClapPlugin) -> u32,
 }
@@ -294,7 +350,7 @@ unsafe extern "C" fn factory_descriptor(
 }
 unsafe extern "C" fn factory_create(
     _factory: *const ClapPluginFactory,
-    _host: *const ClapHost,
+    host: *const ClapHost,
     plugin_id: *const c_char,
 ) -> *const ClapPlugin {
     let id = unsafe { std::ffi::CStr::from_ptr(plugin_id) };
@@ -304,10 +360,18 @@ unsafe extern "C" fn factory_create(
         b"org.moiren.test.no-input" => &UNSUPPORTED_CLAP_DESCRIPTOR,
         _ => return std::ptr::null(),
     };
-    let gain = Box::new(DEFAULT_GAIN);
+    let data = Box::new(ClapPluginData {
+        gain: DEFAULT_GAIN,
+        host,
+        editor_width: 400,
+        editor_height: 300,
+        editor_scale: 1.0,
+        editor_parent: std::ptr::null_mut(),
+        gui_shown: false,
+    });
     let plugin = Box::new(ClapPlugin {
         desc: descriptor,
-        plugin_data: Box::into_raw(gain).cast(),
+        plugin_data: Box::into_raw(data).cast(),
         init: clap_plugin_init,
         destroy: clap_plugin_destroy,
         activate: clap_plugin_activate,
@@ -317,14 +381,32 @@ unsafe extern "C" fn factory_create(
         reset: clap_plugin_noop,
         process: clap_plugin_process,
         get_extension: clap_plugin_get_extension,
-        on_main_thread: clap_plugin_noop,
+        on_main_thread: clap_plugin_on_main_thread,
     });
     Box::into_raw(plugin)
 }
 
+unsafe extern "C" fn clap_thread_check(plugin: *const ClapPlugin) -> Option<&'static ClapHostThreadCheck> {
+    let data = unsafe { &*(*plugin).plugin_data.cast::<ClapPluginData>() };
+    if data.host.is_null() {
+        return None;
+    }
+    let ext = unsafe { ((*data.host).get_extension)(data.host, c"clap.thread-check".as_ptr()) };
+    (!ext.is_null()).then(|| unsafe { &*(ext as *const ClapHostThreadCheck) })
+}
+
 unsafe extern "C" fn clap_plugin_noop(_plugin: *const ClapPlugin) {}
-unsafe extern "C" fn clap_plugin_init(_plugin: *const ClapPlugin) -> bool {
+unsafe extern "C" fn clap_plugin_init(plugin: *const ClapPlugin) -> bool {
+    if let Some(tc) = unsafe { clap_thread_check(plugin) } {
+        let host = unsafe { (*(*plugin).plugin_data.cast::<ClapPluginData>()).host };
+        if !unsafe { (tc.is_main_thread)(host) } {
+            CLAP_THREAD_CHECK_OK.store(false, Ordering::SeqCst);
+        }
+    }
     true
+}
+unsafe extern "C" fn clap_plugin_on_main_thread(_plugin: *const ClapPlugin) {
+    CLAP_MAIN_THREAD_CALLS.fetch_add(1, Ordering::SeqCst);
 }
 unsafe extern "C" fn clap_plugin_activate(
     _plugin: *const ClapPlugin,
@@ -340,15 +422,21 @@ unsafe extern "C" fn clap_plugin_start(_plugin: *const ClapPlugin) -> bool {
 
 unsafe extern "C" fn clap_plugin_destroy(plugin: *const ClapPlugin) {
     let boxed = unsafe { Box::from_raw(plugin as *mut ClapPlugin) };
-    drop(unsafe { Box::from_raw(boxed.plugin_data.cast::<f64>()) });
+    drop(unsafe { Box::from_raw(boxed.plugin_data.cast::<ClapPluginData>()) });
 }
 
 unsafe extern "C" fn clap_plugin_process(
     plugin: *const ClapPlugin,
     process: *const ClapProcess,
 ) -> i32 {
+    if let Some(tc) = unsafe { clap_thread_check(plugin) } {
+        let host = unsafe { (*(*plugin).plugin_data.cast::<ClapPluginData>()).host };
+        if !unsafe { (tc.is_audio_thread)(host) } {
+            CLAP_THREAD_CHECK_OK.store(false, Ordering::SeqCst);
+        }
+    }
     let process = unsafe { &*process };
-    let mut gain = unsafe { *((*plugin).plugin_data as *const f64) } as f32;
+    let mut gain = unsafe { (*(*plugin).plugin_data.cast::<ClapPluginData>()).gain } as f32;
     // Parameter events at frame 0 update the block's effective gain.
     if !process.in_events.is_null() {
         let events = unsafe { &*(process.in_events as *const ClapInputEvents) };
@@ -364,7 +452,7 @@ unsafe extern "C" fn clap_plugin_process(
                 if event.param_id == 0 {
                     gain = event.value as f32;
                     unsafe {
-                        *(*plugin).plugin_data.cast::<f64>() = event.value;
+                        (*(*plugin).plugin_data.cast::<ClapPluginData>()).gain = event.value;
                     }
                 }
             }
@@ -399,6 +487,7 @@ unsafe extern "C" fn clap_plugin_get_extension(
         b"clap.params" => &CLAP_PARAMS as *const ClapParams as *const c_void,
         b"clap.state" => &CLAP_STATE as *const ClapState as *const c_void,
         b"clap.latency" => &CLAP_LATENCY as *const ClapLatency as *const c_void,
+        b"clap.gui" => &CLAP_GUI as *const ClapGui as *const c_void,
         _ => std::ptr::null(),
     }
 }
@@ -458,7 +547,7 @@ unsafe extern "C" fn params_info(
     true
 }
 unsafe extern "C" fn params_value(plugin: *const ClapPlugin, _id: u32, out: *mut f64) -> bool {
-    *unsafe { &mut *out } = unsafe { *((*plugin).plugin_data as *const f64) };
+    *unsafe { &mut *out } = unsafe { (*(*plugin).plugin_data.cast::<ClapPluginData>()).gain };
     true
 }
 unsafe extern "C" fn params_value_to_text(
@@ -495,7 +584,7 @@ static CLAP_PARAMS: ClapParams = ClapParams {
 };
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOstream) -> bool {
-    let gain = unsafe { *((*plugin).plugin_data as *const f64) };
+    let gain = unsafe { (*(*plugin).plugin_data.cast::<ClapPluginData>()).gain };
     let bytes = gain.to_le_bytes();
     unsafe {
         ((*stream).write)(stream, bytes.as_ptr() as *const c_void, 8);
@@ -509,7 +598,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIs
         return false;
     }
     unsafe {
-        *(*plugin).plugin_data.cast::<f64>() = f64::from_le_bytes(bytes);
+        (*(*plugin).plugin_data.cast::<ClapPluginData>()).gain = f64::from_le_bytes(bytes);
     }
     true
 }
@@ -524,6 +613,142 @@ unsafe extern "C" fn latency_get(_plugin: *const ClapPlugin) -> u32 {
 }
 
 static CLAP_LATENCY: ClapLatency = ClapLatency { get: latency_get };
+
+unsafe extern "C" fn gui_is_api_supported(
+    _plugin: *const ClapPlugin,
+    api: *const c_char,
+    is_floating: bool,
+) -> bool {
+    if is_floating || api.is_null() {
+        return false;
+    }
+    unsafe { std::ffi::CStr::from_ptr(api) }.to_bytes() == b"win32"
+}
+unsafe extern "C" fn gui_get_preferred_api(
+    _plugin: *const ClapPlugin,
+    api: *mut *const c_char,
+    is_floating: *mut bool,
+) -> bool {
+    unsafe {
+        *api = c"win32".as_ptr();
+        *is_floating = false;
+    }
+    true
+}
+unsafe extern "C" fn gui_create(
+    plugin: *const ClapPlugin,
+    api: *const c_char,
+    is_floating: bool,
+) -> bool {
+    if !unsafe { gui_is_api_supported(plugin, api, is_floating) } {
+        return false;
+    }
+    let data = unsafe { &mut *(*plugin).plugin_data.cast::<ClapPluginData>() };
+    data.editor_width = 400;
+    data.editor_height = 300;
+    data.editor_scale = 1.0;
+    true
+}
+unsafe extern "C" fn gui_destroy(plugin: *const ClapPlugin) {
+    let data = unsafe { &mut *(*plugin).plugin_data.cast::<ClapPluginData>() };
+    data.editor_parent = std::ptr::null_mut();
+    data.gui_shown = false;
+}
+unsafe extern "C" fn gui_set_scale(plugin: *const ClapPlugin, scale: f64) -> bool {
+    let data = unsafe { &mut *(*plugin).plugin_data.cast::<ClapPluginData>() };
+    data.editor_scale = scale;
+    data.editor_width = (400.0 * scale).round() as u32;
+    data.editor_height = (300.0 * scale).round() as u32;
+    true
+}
+unsafe extern "C" fn gui_get_size(
+    plugin: *const ClapPlugin,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    let data = unsafe { &*(*plugin).plugin_data.cast::<ClapPluginData>() };
+    unsafe {
+        *width = data.editor_width;
+        *height = data.editor_height;
+    }
+    true
+}
+unsafe extern "C" fn gui_can_resize(_plugin: *const ClapPlugin) -> bool {
+    true
+}
+unsafe extern "C" fn gui_get_resize_hints(_plugin: *const ClapPlugin, _hints: *mut c_void) -> bool {
+    false
+}
+unsafe extern "C" fn gui_adjust_size(
+    _plugin: *const ClapPlugin,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    unsafe {
+        *width = ((*width + 9) / 10) * 10;
+        *height = ((*height + 9) / 10) * 10;
+    }
+    true
+}
+unsafe extern "C" fn gui_set_size(plugin: *const ClapPlugin, width: u32, height: u32) -> bool {
+    let data = unsafe { &mut *(*plugin).plugin_data.cast::<ClapPluginData>() };
+    data.editor_width = width;
+    data.editor_height = height;
+    true
+}
+unsafe extern "C" fn gui_set_parent(
+    plugin: *const ClapPlugin,
+    window: *const ClapWindow,
+) -> bool {
+    if window.is_null() {
+        return false;
+    }
+    let ptr = unsafe { (*window).ptr };
+    if ptr.is_null() {
+        return false;
+    }
+    let data = unsafe { &mut *(*plugin).plugin_data.cast::<ClapPluginData>() };
+    data.editor_parent = ptr;
+    true
+}
+unsafe extern "C" fn gui_set_transient(
+    _plugin: *const ClapPlugin,
+    _window: *const ClapWindow,
+) -> bool {
+    true
+}
+unsafe extern "C" fn gui_suggest_title(_plugin: *const ClapPlugin, _title: *const c_char) {}
+unsafe extern "C" fn gui_show(plugin: *const ClapPlugin) -> bool {
+    let data = unsafe { &mut *(*plugin).plugin_data.cast::<ClapPluginData>() };
+    data.gui_shown = true;
+    if !data.host.is_null() {
+        unsafe { ((*data.host).request_callback)(data.host) };
+    }
+    true
+}
+unsafe extern "C" fn gui_hide(plugin: *const ClapPlugin) -> bool {
+    let data = unsafe { &mut *(*plugin).plugin_data.cast::<ClapPluginData>() };
+    data.gui_shown = false;
+    true
+}
+
+static CLAP_GUI: ClapGui = ClapGui {
+    is_api_supported: gui_is_api_supported,
+    get_preferred_api: gui_get_preferred_api,
+    create: gui_create,
+    destroy: gui_destroy,
+    set_scale: gui_set_scale,
+    get_size: gui_get_size,
+    can_resize: gui_can_resize,
+    get_resize_hints: gui_get_resize_hints,
+    adjust_size: gui_adjust_size,
+    set_size: gui_set_size,
+    set_parent: gui_set_parent,
+    set_transient: gui_set_transient,
+    suggest_title: gui_suggest_title,
+    show: gui_show,
+    hide: gui_hide,
+};
 
 static CLAP_FACTORY: ClapPluginFactory = ClapPluginFactory {
     get_plugin_count: factory_count,
@@ -595,12 +820,78 @@ unsafe extern "C" fn vst2_process_accum(
 ) {
 }
 
+#[repr(C)]
+pub struct Vst2Rect {
+    top: i16,
+    left: i16,
+    bottom: i16,
+    right: i16,
+}
+
+pub type Vst2HostCallback = unsafe extern "C" fn(
+    effect: *mut AEffect,
+    opcode: i32,
+    index: i32,
+    value: isize,
+    ptr: *mut c_void,
+    opt: f32,
+) -> isize;
+
 /// Per-effect state: the current gain plus the selected factory program.
 /// Programs exist so the host's preset surfaces have something real to
 /// enumerate and select in the fixture suites.
 pub struct Vst2State {
     gain: f64,
     program: i32,
+    callback: Vst2HostCallback,
+    editor_rect: Vst2Rect,
+    editor_open: bool,
+}
+
+static LAST_VST2_EFFECT: AtomicUsize = AtomicUsize::new(0);
+static VST2_EDIT_IDLE_CALLS: AtomicI32 = AtomicI32::new(0);
+static VST2_CAN_DO_SIZE_WINDOW: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_vst2_edit_idle_calls() -> i32 {
+    VST2_EDIT_IDLE_CALLS.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_vst2_can_do_size_window() -> bool {
+    VST2_CAN_DO_SIZE_WINDOW.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_vst2_simulate_gui_edit(normalized: f32) -> i32 {
+    let effect = LAST_VST2_EFFECT.load(Ordering::SeqCst) as *mut AEffect;
+    if effect.is_null() {
+        return 0;
+    }
+    unsafe {
+        let state = &mut *((*effect).object.cast::<Vst2State>());
+        state.gain = f64::from(normalized) * GAIN_MAX;
+        (state.callback)(effect, 0, 0, 0, std::ptr::null_mut(), normalized) as i32
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_vst2_simulate_resize(width: i32, height: i32) -> i32 {
+    let effect = LAST_VST2_EFFECT.load(Ordering::SeqCst) as *mut AEffect;
+    if effect.is_null() {
+        return 0;
+    }
+    unsafe {
+        let state = &mut *((*effect).object.cast::<Vst2State>());
+        (state.callback)(
+            effect,
+            15, // audioMasterSizeWindow
+            width,
+            height as isize,
+            std::ptr::null_mut(),
+            0.0,
+        ) as i32
+    }
 }
 
 /// `VST2_PROGRAMS[i]` is the factory program name and `VST2_PROGRAM_GAINS[i]`
@@ -633,19 +924,18 @@ unsafe extern "C" fn vst2_get_parameter(effect: *mut AEffect, index: i32) -> f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn VSTPluginMain(
-    _callback: unsafe extern "C" fn(
-        effect: *mut AEffect,
-        opcode: i32,
-        index: i32,
-        value: isize,
-        ptr: *mut c_void,
-        opt: f32,
-    ) -> isize,
-) -> *mut AEffect {
+pub extern "C" fn VSTPluginMain(callback: Vst2HostCallback) -> *mut AEffect {
     let state = Box::new(Vst2State {
         gain: DEFAULT_GAIN,
         program: 0,
+        callback,
+        editor_rect: Vst2Rect {
+            top: 0,
+            left: 0,
+            bottom: 280,
+            right: 360,
+        },
+        editor_open: false,
     });
     let effect = Box::new(AEffect {
         magic: 0x5673_7450, // 'VstP'
@@ -657,7 +947,7 @@ pub extern "C" fn VSTPluginMain(
         num_params: 1,
         num_inputs: CHANNELS as i32,
         num_outputs: CHANNELS as i32,
-        flags: (1 << 4) | (1 << 5), // CAN_REPLACING | PROGRAM_CHUNKS
+        flags: (1 << 0) | (1 << 4) | (1 << 5), // HAS_EDITOR | CAN_REPLACING | PROGRAM_CHUNKS
         reserved1: 0,
         reserved2: 0,
         initial_delay: TEST_LATENCY as i32,
@@ -689,8 +979,56 @@ unsafe extern "C" fn vst2_dispatcher_raw(
         0 => 0, // effOpen
         1 => {
             // effClose: free the effect and its state.
+            let _ = LAST_VST2_EFFECT.compare_exchange(
+                effect as usize,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
             let boxed = unsafe { Box::from_raw(effect) };
             drop(unsafe { Box::from_raw(boxed.object.cast::<Vst2State>()) });
+            0
+        }
+        13 => {
+            // effEditGetRect
+            let state = unsafe { &mut *((*effect).object.cast::<Vst2State>()) };
+            if !ptr.is_null() {
+                unsafe { *(ptr as *mut *mut Vst2Rect) = std::ptr::from_mut(&mut state.editor_rect) };
+                1
+            } else {
+                0
+            }
+        }
+        14 => {
+            // effEditOpen
+            if ptr.is_null() {
+                return 0;
+            }
+            LAST_VST2_EFFECT.store(effect as usize, Ordering::SeqCst);
+            let state = unsafe { &mut *((*effect).object.cast::<Vst2State>()) };
+            state.editor_open = true;
+            let can = unsafe {
+                (state.callback)(
+                    effect,
+                    37, // audioMasterCanDo
+                    0,
+                    0,
+                    c"sizeWindow".as_ptr().cast_mut().cast(),
+                    0.0,
+                )
+            };
+            VST2_CAN_DO_SIZE_WINDOW.store(can == 1, Ordering::SeqCst);
+            1
+        }
+        15 => {
+            // effEditClose
+            let state = unsafe { &mut *((*effect).object.cast::<Vst2State>()) };
+            state.editor_open = false;
+            0
+        }
+        19 => {
+            // effEditIdle
+            VST2_EDIT_IDLE_CALLS.fetch_add(1, Ordering::SeqCst);
             0
         }
         6 => {
@@ -902,6 +1240,78 @@ pub struct TestPlugin {
     refs: AtomicU32,
     /// Normalized 0..1 gain (real gain = normalized * GAIN_MAX).
     normalized: f64,
+    handler: *mut c_void,
+    last_view: *mut TestPlugView,
+}
+
+const F_UNKNOWN_IID: TUID = uid(0, 0, 0xC000_0000, 0x0000_0046);
+const I_PLUG_VIEW_IID: TUID = uid(0x5BC3_2507, 0xD060_49EA, 0xA615_1B52, 0x2B75_5B29);
+const I_PLUG_FRAME_IID: TUID = uid(0x367F_AF01, 0xAFA9_4693, 0x8D4D_A2A0, 0xED08_82A3);
+const I_PLUG_VIEW_CONTENT_SCALE_SUPPORT_IID: TUID =
+    uid(0x65ED_9690, 0x8AC4_4525, 0x8AAD_EF7A, 0x72EA_703F);
+
+static LAST_VST3_PLUGIN: AtomicUsize = AtomicUsize::new(0);
+static VST3_HANDLER_F_UNKNOWN_OK: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_vst3_handler_f_unknown_ok() -> bool {
+    VST3_HANDLER_F_UNKNOWN_OK.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_vst3_simulate_gui_edit(normalized: f64) -> i32 {
+    let plugin = LAST_VST3_PLUGIN.load(Ordering::SeqCst) as *mut TestPlugin;
+    if plugin.is_null() {
+        return 0;
+    }
+    unsafe {
+        (*plugin).normalized = normalized;
+        let handler = (*plugin).handler;
+        if handler.is_null() {
+            return 0;
+        }
+        #[repr(C)]
+        struct HandlerVtable {
+            _qi: usize,
+            _add_ref: usize,
+            _release: usize,
+            _begin_edit: usize,
+            perform_edit: unsafe extern "system" fn(*mut c_void, u32, f64) -> i32,
+        }
+        let vtable = *(handler as *const *const HandlerVtable);
+        let rc = ((*vtable).perform_edit)(handler, 0, normalized);
+        i32::from(rc == 0)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_test_vst3_simulate_resize(width: i32, height: i32) -> i32 {
+    let plugin = LAST_VST3_PLUGIN.load(Ordering::SeqCst) as *mut TestPlugin;
+    if plugin.is_null() {
+        return 0;
+    }
+    unsafe {
+        let view = (*plugin).last_view;
+        if view.is_null() || (*view).frame.is_null() {
+            return 0;
+        }
+        #[repr(C)]
+        struct FrameVtable {
+            _qi: usize,
+            _add_ref: usize,
+            _release: usize,
+            resize_view: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut ViewRect) -> i32,
+        }
+        let vtable = *((*view).frame as *const *const FrameVtable);
+        let mut rect = ViewRect {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        let rc = ((*vtable).resize_view)((*view).frame, view.cast(), &mut rect);
+        i32::from(rc == 0)
+    }
 }
 
 const COMPONENT_OFFSET: usize = 0;
@@ -1428,16 +1838,279 @@ unsafe extern "system" fn edit_set_param_normalized(
     0
 }
 unsafe extern "system" fn edit_set_component_handler(
-    _this: *mut TestPlugin,
-    _handler: *mut c_void,
+    interface: *mut TestPlugin,
+    handler: *mut c_void,
 ) -> i32 {
+    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    unsafe { (*this).handler = handler };
+    if !handler.is_null() {
+        unsafe {
+            let vtable = *(handler as *const *const FUnknownVtable);
+            let mut out: *mut c_void = std::ptr::null_mut();
+            let rc = ((*vtable).query_interface)(handler, F_UNKNOWN_IID.as_ptr(), &mut out);
+            if rc == 0 && !out.is_null() {
+                VST3_HANDLER_F_UNKNOWN_OK.store(true, Ordering::SeqCst);
+                ((*vtable).release)(out);
+            }
+        }
+    }
     0
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ViewRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+pub struct FUnknownVtable {
+    query_interface: QueryInterfaceFn,
+    add_ref: AddRefFn,
+    release: ReleaseFn,
+}
+
+#[repr(C)]
+pub struct PlugViewVtable {
+    query_interface: QueryInterfaceFn,
+    add_ref: AddRefFn,
+    release: ReleaseFn,
+    is_platform_type_supported: unsafe extern "system" fn(*mut c_void, *const c_char) -> i32,
+    attached: unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_char) -> i32,
+    removed: unsafe extern "system" fn(*mut c_void) -> i32,
+    on_wheel: unsafe extern "system" fn(*mut c_void, f32) -> i32,
+    on_key_down: unsafe extern "system" fn(*mut c_void, u16, i16, i16) -> i32,
+    on_key_up: unsafe extern "system" fn(*mut c_void, u16, i16, i16) -> i32,
+    get_size: unsafe extern "system" fn(*mut c_void, *mut ViewRect) -> i32,
+    on_size: unsafe extern "system" fn(*mut c_void, *mut ViewRect) -> i32,
+    on_focus: unsafe extern "system" fn(*mut c_void, u8) -> i32,
+    set_frame: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+    can_resize: unsafe extern "system" fn(*mut c_void) -> i32,
+    check_size_constraint: unsafe extern "system" fn(*mut c_void, *mut ViewRect) -> i32,
+}
+
+#[repr(C)]
+pub struct ScaleSupportVtable {
+    query_interface: QueryInterfaceFn,
+    add_ref: AddRefFn,
+    release: ReleaseFn,
+    set_content_scale_factor: unsafe extern "system" fn(*mut c_void, f32) -> i32,
+}
+
+#[repr(C)]
+pub struct TestPlugView {
+    view_vtable: *const PlugViewVtable,
+    scale_vtable: *const ScaleSupportVtable,
+    refs: AtomicU32,
+    owner: *mut TestPlugin,
+    frame: *mut c_void,
+    parent: *mut c_void,
+    rect: ViewRect,
+    scale: f32,
+}
+
+const VIEW_SCALE_OFFSET: usize = std::mem::size_of::<usize>();
+
+fn view_from_interface(ptr: *mut c_void) -> *mut TestPlugView {
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    let vt = unsafe { *(ptr as *const *const c_void) };
+    if vt == (&PLUG_VIEW_VTABLE as *const PlugViewVtable as *const c_void) {
+        ptr as *mut TestPlugView
+    } else if vt == (&SCALE_SUPPORT_VTABLE as *const ScaleSupportVtable as *const c_void) {
+        (ptr as *mut u8).wrapping_byte_sub(VIEW_SCALE_OFFSET) as *mut TestPlugView
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+unsafe extern "system" fn view_query_interface(
+    this: *mut c_void,
+    iid: *const u8,
+    obj: *mut *mut c_void,
+) -> i32 {
+    let view = view_from_interface(this);
+    if view.is_null() || iid.is_null() || obj.is_null() {
+        return 0x8000_4002u32 as i32;
+    }
+    let iid = unsafe { &*(iid as *const TUID) };
+    let target = if iid == &I_PLUG_VIEW_IID || iid == &F_UNKNOWN_IID {
+        view as *mut c_void
+    } else if iid == &I_PLUG_VIEW_CONTENT_SCALE_SUPPORT_IID {
+        (view as usize + VIEW_SCALE_OFFSET) as *mut c_void
+    } else {
+        unsafe { *obj = std::ptr::null_mut() };
+        return 0x8000_4002u32 as i32;
+    };
+    unsafe {
+        (*view).refs.fetch_add(1, Ordering::SeqCst);
+        *obj = target;
+    }
+    0
+}
+unsafe extern "system" fn view_add_ref(this: *mut c_void) -> u32 {
+    let view = view_from_interface(this);
+    unsafe { (*view).refs.fetch_add(1, Ordering::SeqCst) + 1 }
+}
+unsafe extern "system" fn view_release(this: *mut c_void) -> u32 {
+    let view = view_from_interface(this);
+    let prev = unsafe { (*view).refs.fetch_sub(1, Ordering::SeqCst) };
+    if prev == 1 {
+        let owner = unsafe { (*view).owner };
+        if !owner.is_null() && unsafe { (*owner).last_view == view } {
+            unsafe { (*owner).last_view = std::ptr::null_mut() };
+        }
+        drop(unsafe { Box::from_raw(view) });
+    }
+    prev - 1
+}
+unsafe extern "system" fn view_is_platform_type_supported(
+    _this: *mut c_void,
+    type_: *const c_char,
+) -> i32 {
+    if type_.is_null() {
+        return 1;
+    }
+    if unsafe { std::ffi::CStr::from_ptr(type_) }.to_bytes() == b"HWND" {
+        0
+    } else {
+        1
+    }
+}
+unsafe extern "system" fn view_attached(
+    this: *mut c_void,
+    parent: *mut c_void,
+    type_: *const c_char,
+) -> i32 {
+    let view = view_from_interface(this);
+    if parent.is_null() || unsafe { view_is_platform_type_supported(this, type_) } != 0 {
+        return 1;
+    }
+    unsafe { (*view).parent = parent };
+    0
+}
+unsafe extern "system" fn view_removed(this: *mut c_void) -> i32 {
+    let view = view_from_interface(this);
+    unsafe { (*view).parent = std::ptr::null_mut() };
+    0
+}
+unsafe extern "system" fn view_noop_f32(_this: *mut c_void, _v: f32) -> i32 {
+    0
+}
+unsafe extern "system" fn view_noop_key(_this: *mut c_void, _c: u16, _k: i16, _m: i16) -> i32 {
+    0
+}
+unsafe extern "system" fn view_get_size(this: *mut c_void, size: *mut ViewRect) -> i32 {
+    let view = view_from_interface(this);
+    unsafe { *size = (*view).rect };
+    0
+}
+unsafe extern "system" fn view_on_size(this: *mut c_void, new_size: *mut ViewRect) -> i32 {
+    let view = view_from_interface(this);
+    unsafe { (*view).rect = *new_size };
+    0
+}
+unsafe extern "system" fn view_on_focus(_this: *mut c_void, _state: u8) -> i32 {
+    0
+}
+unsafe extern "system" fn view_set_frame(this: *mut c_void, frame: *mut c_void) -> i32 {
+    let view = view_from_interface(this);
+    if !frame.is_null() {
+        unsafe {
+            let vtable = *(frame as *const *const FUnknownVtable);
+            let mut out: *mut c_void = std::ptr::null_mut();
+            let rc = ((*vtable).query_interface)(frame, I_PLUG_FRAME_IID.as_ptr(), &mut out);
+            if rc != 0 {
+                return 1;
+            }
+            ((*vtable).release)(out);
+        }
+    }
+    unsafe { (*view).frame = frame };
+    0
+}
+unsafe extern "system" fn view_can_resize(_this: *mut c_void) -> i32 {
+    0
+}
+unsafe extern "system" fn view_check_size_constraint(
+    _this: *mut c_void,
+    rect: *mut ViewRect,
+) -> i32 {
+    let r = unsafe { &mut *rect };
+    let w = (r.right - r.left).max(100);
+    let h = (r.bottom - r.top).max(80);
+    r.right = r.left + ((w + 9) / 10) * 10;
+    r.bottom = r.top + ((h + 9) / 10) * 10;
+    0
+}
+unsafe extern "system" fn view_set_content_scale_factor(this: *mut c_void, factor: f32) -> i32 {
+    let view = view_from_interface(this);
+    unsafe {
+        (*view).scale = factor;
+        (*view).rect.right = (320.0 * factor).round() as i32;
+        (*view).rect.bottom = (240.0 * factor).round() as i32;
+    }
+    0
+}
+
+static PLUG_VIEW_VTABLE: PlugViewVtable = PlugViewVtable {
+    query_interface: view_query_interface,
+    add_ref: view_add_ref,
+    release: view_release,
+    is_platform_type_supported: view_is_platform_type_supported,
+    attached: view_attached,
+    removed: view_removed,
+    on_wheel: view_noop_f32,
+    on_key_down: view_noop_key,
+    on_key_up: view_noop_key,
+    get_size: view_get_size,
+    on_size: view_on_size,
+    on_focus: view_on_focus,
+    set_frame: view_set_frame,
+    can_resize: view_can_resize,
+    check_size_constraint: view_check_size_constraint,
+};
+
+static SCALE_SUPPORT_VTABLE: ScaleSupportVtable = ScaleSupportVtable {
+    query_interface: view_query_interface,
+    add_ref: view_add_ref,
+    release: view_release,
+    set_content_scale_factor: view_set_content_scale_factor,
+};
+
 unsafe extern "system" fn edit_create_view(
-    _this: *mut TestPlugin,
-    _name: *const c_char,
+    interface: *mut TestPlugin,
+    name: *const c_char,
 ) -> *mut c_void {
-    std::ptr::null_mut()
+    if name.is_null() {
+        return std::ptr::null_mut();
+    }
+    if unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() != b"editor" {
+        return std::ptr::null_mut();
+    }
+    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let view = Box::into_raw(Box::new(TestPlugView {
+        view_vtable: &PLUG_VIEW_VTABLE,
+        scale_vtable: &SCALE_SUPPORT_VTABLE,
+        refs: AtomicU32::new(1),
+        owner: this,
+        frame: std::ptr::null_mut(),
+        parent: std::ptr::null_mut(),
+        rect: ViewRect {
+            left: 0,
+            top: 0,
+            right: 320,
+            bottom: 240,
+        },
+        scale: 1.0,
+    }));
+    unsafe { (*this).last_view = view };
+    LAST_VST3_PLUGIN.store(this as usize, Ordering::SeqCst);
+    view.cast()
 }
 
 #[repr(C)]
@@ -1600,6 +2273,8 @@ unsafe extern "system" fn factory_create_instance(
         edit_vtable: &EDIT_VTABLE,
         refs: AtomicU32::new(1),
         normalized: DEFAULT_NORMALIZED,
+        handler: std::ptr::null_mut(),
+        last_view: std::ptr::null_mut(),
     });
     let base = Box::into_raw(plugin) as usize;
     let target = if iid == &I_COMPONENT_IID {

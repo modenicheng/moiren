@@ -81,6 +81,13 @@ pub const I_SIZEABLE_STREAM_IID: TUID =
     inline_uid(0x04F9_549E, 0xE02F_4E6E, 0x87E8_6A87, 0x47F4_E17F);
 pub const I_CONNECTION_POINT_IID: TUID =
     inline_uid(0x70A4_156F, 0x6E6E_4026, 0x9891_48BF, 0xAA60_D8D1);
+pub const I_PLUG_VIEW_IID: TUID = inline_uid(0x5BC3_2507, 0xD060_49EA, 0xA615_1B52, 0x2B75_5B29);
+pub const I_PLUG_FRAME_IID: TUID = inline_uid(0x367F_AF01, 0xAFA9_4693, 0x8D4D_A2A0, 0xED08_82A3);
+pub const I_PLUG_VIEW_CONTENT_SCALE_SUPPORT_IID: TUID =
+    inline_uid(0x65ED_9690, 0x8AC4_4525, 0x8AAD_EF7A, 0x72EA_703F);
+
+pub const K_PLATFORM_TYPE_HWND: &[u8] = b"HWND\0";
+pub const K_VIEW_TYPE_EDITOR: &[u8] = b"editor\0";
 
 /// VST3 effect class category (kVstAudioEffectClass).
 pub const VST_AUDIO_EFFECT_CLASS: &str = "Audio Module Class";
@@ -627,6 +634,14 @@ impl IEditController {
         let vtable = unsafe { *(this.cast::<*const IEditControllerVtable>()) };
         unsafe { ((*vtable).set_component_handler)(this, handler) }
     }
+    /// # Safety
+    ///
+    /// `this` must be a live controller; `name` must be a NUL-terminated view type string.
+    pub unsafe fn create_view(this: *mut Self, name: *const c_char) -> *mut IPlugView {
+        // SAFETY: as above.
+        let vtable = unsafe { *(this.cast::<*const IEditControllerVtable>()) };
+        unsafe { ((*vtable).create_view)(this, name).cast::<IPlugView>() }
+    }
 }
 
 // Host-implemented interfaces: same object layout, but this side owns the
@@ -734,6 +749,133 @@ impl IConnectionPoint {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl ViewRect {
+    pub fn width(self) -> u32 {
+        self.right.saturating_sub(self.left).max(0) as u32
+    }
+
+    pub fn height(self) -> u32 {
+        self.bottom.saturating_sub(self.top).max(0) as u32
+    }
+}
+
+interface!(IPlugView, IPlugViewVtable, {
+    is_platform_type_supported: unsafe extern "system" fn(*mut IPlugView, *const c_char) -> i32,
+    attached: unsafe extern "system" fn(*mut IPlugView, *mut c_void, *const c_char) -> i32,
+    removed: unsafe extern "system" fn(*mut IPlugView) -> i32,
+    on_wheel: unsafe extern "system" fn(*mut IPlugView, f32) -> i32,
+    on_key_down: unsafe extern "system" fn(*mut IPlugView, u16, i16, i16) -> i32,
+    on_key_up: unsafe extern "system" fn(*mut IPlugView, u16, i16, i16) -> i32,
+    get_size: unsafe extern "system" fn(*mut IPlugView, *mut ViewRect) -> i32,
+    on_size: unsafe extern "system" fn(*mut IPlugView, *mut ViewRect) -> i32,
+    on_focus: unsafe extern "system" fn(*mut IPlugView, TBool) -> i32,
+    set_frame: unsafe extern "system" fn(*mut IPlugView, *mut c_void) -> i32,
+    can_resize: unsafe extern "system" fn(*mut IPlugView) -> i32,
+    check_size_constraint: unsafe extern "system" fn(*mut IPlugView, *mut ViewRect) -> i32,
+});
+
+impl IPlugView {
+    /// # Safety
+    ///
+    /// `this` must be a live view object; `iid` a valid interface ID.
+    pub unsafe fn query_interface_as<T>(this: *mut Self, iid: &TUID) -> *mut T {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let rc = unsafe {
+            ((*vtable).query_interface)(this.cast(), iid.as_ptr(), &mut out as *mut *mut c_void)
+        };
+        if rc == K_RESULT_OK {
+            out.cast::<T>()
+        } else {
+            std::ptr::null_mut()
+        }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object; `type_` NUL-terminated ASCII.
+    pub unsafe fn is_platform_type_supported(this: *mut Self, type_: *const c_char) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).is_platform_type_supported)(this, type_) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object; `parent` a valid native handle.
+    pub unsafe fn attached(this: *mut Self, parent: *mut c_void, type_: *const c_char) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).attached)(this, parent, type_) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object.
+    pub unsafe fn removed(this: *mut Self) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).removed)(this) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object; `size` writable.
+    pub unsafe fn get_size(this: *mut Self, size: *mut ViewRect) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).get_size)(this, size) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object; `new_size` readable/writable.
+    pub unsafe fn on_size(this: *mut Self, new_size: *mut ViewRect) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).on_size)(this, new_size) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object; `frame` a live `IPlugFrame` or null.
+    pub unsafe fn set_frame(this: *mut Self, frame: *mut c_void) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).set_frame)(this, frame) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object.
+    pub unsafe fn can_resize(this: *mut Self) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).can_resize)(this) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live view object; `rect` readable/writable.
+    pub unsafe fn check_size_constraint(this: *mut Self, rect: *mut ViewRect) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewVtable>()) };
+        unsafe { ((*vtable).check_size_constraint)(this, rect) }
+    }
+}
+
+interface!(IPlugFrame, IPlugFrameVtable, {
+    resize_view: unsafe extern "system" fn(*mut IPlugFrame, *mut IPlugView, *mut ViewRect) -> i32,
+});
+
+interface!(IPlugViewContentScaleSupport, IPlugViewContentScaleSupportVtable, {
+    set_content_scale_factor:
+        unsafe extern "system" fn(*mut IPlugViewContentScaleSupport, f32) -> i32,
+});
+
+impl IPlugViewContentScaleSupport {
+    /// # Safety
+    ///
+    /// `this` must be a live interface object.
+    pub unsafe fn set_content_scale_factor(this: *mut Self, factor: f32) -> i32 {
+        let vtable = unsafe { *(this.cast::<*const IPlugViewContentScaleSupportVtable>()) };
+        unsafe { ((*vtable).set_content_scale_factor)(this, factor) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,5 +920,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<IBStreamVtable>(), slot * 7); // FUnknown + 4
         assert_eq!(std::mem::size_of::<ISizeableStreamVtable>(), slot * 5); // FUnknown + 2
         assert_eq!(std::mem::size_of::<IConnectionPointVtable>(), slot * 6); // FUnknown + 3
+        assert_eq!(std::mem::size_of::<IPlugViewVtable>(), slot * 15); // FUnknown + 12
+        assert_eq!(std::mem::size_of::<IPlugFrameVtable>(), slot * 4); // FUnknown + 1
+        assert_eq!(
+            std::mem::size_of::<IPlugViewContentScaleSupportVtable>(),
+            slot * 4
+        ); // FUnknown + 1
     }
 }

@@ -367,13 +367,13 @@ impl StudioShell {
         let settings_plugin_search = cx.new(|cx| {
             component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
         });
-        let inspector_plugin_search = cx.new(|cx| {
+        let library_plugin_search = cx.new(|cx| {
             component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
         });
-        cx.subscribe(&inspector_plugin_search, |shell, _, event, cx| {
+        cx.subscribe(&library_plugin_search, |shell, _, event, cx| {
             if matches!(event, component::input::InputEvent::Change) {
                 shell
-                    .inspector
+                    .library
                     .plugin_scroll
                     .0
                     .borrow()
@@ -568,9 +568,6 @@ impl StudioShell {
                 node_name,
                 rename_focus: cx.focus_handle(),
                 node_name_editing: None,
-                plugin_search: inspector_plugin_search,
-                plugin_format: None,
-                plugin_scroll: UniformListScrollHandle::new(),
                 dials: pages::inspector_dials::InspectorDials::new(window, cx),
                 meters: inspector_meters,
                 meter_layer: inspector_meter_layer,
@@ -586,6 +583,17 @@ impl StudioShell {
                 rail_scroll: ScrollHandle::new(),
                 panel: library_panel,
                 rail_panel: library_rail_panel,
+                width: theme::LIBRARY_WIDTH,
+                tab: sidebar::LibraryTab::default(),
+                plugin_search: library_plugin_search,
+                plugin_format: None,
+                plugin_group: sidebar::PluginGroupMode::default(),
+                collapsed_groups: Default::default(),
+                collapsed_revision: 0,
+                selected_plugin: None,
+                show_unsupported: false,
+                replace_target: None,
+                plugin_scroll: UniformListScrollHandle::new(),
             },
             desktop,
             window_state: desktop::capture_window_state(window, Page::Graph),
@@ -1268,7 +1276,7 @@ impl StudioShell {
     pub(crate) fn text_input_entities(&self) -> Vec<Entity<component::input::InputState>> {
         let mut inputs = vec![
             self.inspector.node_name.clone(),
-            self.inspector.plugin_search.clone(),
+            self.library.plugin_search.clone(),
             self.settings.plugins.search.clone(),
         ];
         inputs.extend(self.mixer.presentation.text_input_entities().cloned());
@@ -1293,6 +1301,20 @@ impl StudioShell {
             .chain(self.mixer.presentation.sends.values())
             .chain(self.mixer.presentation.inspector_faders.values())
             .chain(self.inspector.dials.slots.values())
+    }
+
+    pub(crate) fn open_plugin_browser_for_replace(
+        &mut self,
+        node: moiren_core::graph::NodeId,
+        cx: &mut Context<Self>,
+    ) {
+        self.chrome.sidebar_open = true;
+        if self.chrome.compact {
+            self.chrome.inspector_open = false;
+        }
+        self.library.tab = sidebar::LibraryTab::Plugins;
+        self.library.replace_target = Some(node);
+        cx.notify();
     }
 
     /// Cancels every in-flight slider drag: a journal step landing under a

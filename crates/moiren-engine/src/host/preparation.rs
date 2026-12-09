@@ -381,11 +381,29 @@ fn bind_host_processors<S: ProcessingSample>(
                     )
                 } else {
                     let engine = &job.project.processing.engine;
-                    match PluginProcessor::<S>::new(
-                        settings,
-                        engine.processing_sr,
-                        engine.max_block_frames,
-                    ) {
+                    let constructed = if let Some(plugin_host) = &shared.plugin_host {
+                        plugin_host
+                            .instantiate(
+                                node,
+                                settings,
+                                engine.processing_sr,
+                                engine.max_block_frames,
+                                &job.cancel,
+                            )
+                            .map(|prepared| {
+                                PluginProcessor::<S>::from_prepared(
+                                    prepared,
+                                    engine.max_block_frames,
+                                )
+                            })
+                    } else {
+                        PluginProcessor::<S>::new(
+                            settings,
+                            engine.processing_sr,
+                            engine.max_block_frames,
+                        )
+                    };
+                    match constructed {
                         Ok(mut processor) => {
                             processor.resolve_initials(initial);
                             bindings.bind_plugin(node, processor)

@@ -610,6 +610,7 @@ pub(crate) fn page(
             on_delete: interactions::delete(&this),
             on_cancel: interactions::cancel(&this),
             on_drop_node: interactions::drop_node(&this),
+            on_drop_plugin: interactions::drop_plugin(&this),
             on_background_down: interactions::background_down(&this),
             on_canvas_mouse_move: interactions::background_move(&this),
             on_zoom: interactions::zoom(&this),

@@ -21,6 +21,8 @@ pub(super) const AUTOSAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct AutosaveStamp {
     revision: u64,
+    plugin_state_generation: u64,
+    library_width_bits: u32,
     processing: moiren_engine::audio_config::ProcessingSettings,
     camera: (f32, f32, f32),
     workspace: crate::project::WorkspaceDocument,
@@ -50,6 +52,8 @@ impl AutosaveStamp {
         let state = shell.state.read(cx);
         Self {
             revision: state.snapshot.graph.candidate_revision,
+            plugin_state_generation: state.snapshot.graph.plugin_state_generation,
+            library_width_bits: shell.library.width.to_bits(),
             processing: state.snapshot.audio_settings.processing,
             camera: (
                 shell.graph_view.camera.pan_x,
@@ -117,6 +121,8 @@ impl AutosaveStamp {
     fn matches(&self, shell: &StudioShell, cx: &App) -> bool {
         let state = shell.state.read(cx);
         self.revision == state.snapshot.graph.candidate_revision
+            && self.plugin_state_generation == state.snapshot.graph.plugin_state_generation
+            && self.library_width_bits == shell.library.width.to_bits()
             && self.processing == state.snapshot.audio_settings.processing
             && self.camera
                 == (

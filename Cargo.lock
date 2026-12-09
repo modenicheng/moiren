@@ -4611,6 +4611,7 @@ name = "moiren-plugins"
 version = "0.1.0"
 dependencies = [
  "libloading 0.8.9",
+ "rtrb",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

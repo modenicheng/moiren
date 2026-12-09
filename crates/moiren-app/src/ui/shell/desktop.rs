@@ -121,6 +121,11 @@ impl Desktop {
         });
         cx.on_app_quit(|desktop, cx| {
             desktop.shutting_down = true;
+            let _ = desktop
+                .state
+                .read(cx)
+                .handle
+                .try_request(AppRequest::CloseAllPluginEditors);
             if let (Some(window), Some(shell)) = (desktop.window, desktop.shell.clone()) {
                 let state = shell.update(cx, |shell, cx| {
                     window.update(cx, |_, window, _| {
@@ -383,6 +388,11 @@ impl Desktop {
         if self.shutting_down {
             return;
         }
+        let _ = self
+            .state
+            .read(cx)
+            .handle
+            .try_request(AppRequest::CloseAllPluginEditors);
         shell
             .preferences
             .quitting
