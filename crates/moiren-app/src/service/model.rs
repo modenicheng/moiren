@@ -108,34 +108,9 @@ pub struct VadApplicationMoveResult {
     pub status: VadApplicationMoveStatus,
 }
 
-#[cfg(windows)]
 pub use moiren_windows_audio::session_mixer::{
     MoveFailure as VadApplicationMoveFailure, MoveStatus as VadApplicationMoveStatus,
 };
-
-#[cfg(not(windows))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VadApplicationMoveStatus {
-    Pending,
-    WaitingForStream,
-    Applied,
-    Failed(VadApplicationMoveFailure),
-}
-
-#[cfg(not(windows))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VadApplicationMoveFailure {
-    Unsupported,
-    Unavailable,
-    Busy,
-    SourceChanged,
-    TargetChanged,
-    ProcessChanged,
-    PolicyRejected,
-    PartialWrite,
-    SavedButUnconfirmed,
-    StreamNotObserved,
-}
 
 pub type VadApplicationMoves = BTreeMap<(VirtualEndpointId, String), VadApplicationMoveResult>;
 

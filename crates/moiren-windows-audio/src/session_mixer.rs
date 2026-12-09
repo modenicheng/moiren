@@ -3,6 +3,7 @@
 //! A detached MTA owns session subscriptions and Windows output preferences.
 //! The public methods are for control/UI threads, not audio callbacks.
 
+#[cfg(any(windows, test))]
 use std::collections::BTreeMap;
 
 #[cfg(windows)]
@@ -32,6 +33,7 @@ pub enum MoveStatus {
     Failed(MoveFailure),
 }
 
+#[cfg(windows)]
 #[derive(Debug, Clone)]
 pub struct MoveApplication {
     pub token: u64,
@@ -1312,6 +1314,7 @@ pub struct EndpointSessions {
     pub write_error: Option<String>,
 }
 
+#[cfg(any(windows, test))]
 impl EndpointSessions {
     fn permits(&self, generation: u64, sorted_instances: &[String]) -> bool {
         self.error.is_none()
@@ -1332,6 +1335,7 @@ impl EndpointSessions {
     }
 }
 
+#[cfg(any(windows, test))]
 struct ObservedSession<'a> {
     kind: SessionRowKind,
     application: Option<&'a str>,
@@ -1342,6 +1346,7 @@ struct ObservedSession<'a> {
     mute: Option<bool>,
 }
 
+#[cfg(any(windows, test))]
 fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<ApplicationSession> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (instance, session) in sessions {
@@ -1385,22 +1390,26 @@ fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<Applicat
         .collect()
 }
 
+#[cfg(any(windows, test))]
 fn valid_scalar(volume: f32) -> bool {
     (0.0..=1.0).contains(&volume)
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Admission {
     token: [u64; 3],
     serial: u64,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Default)]
 struct Targets {
     admitted: BTreeMap<String, Admission>,
     serial: u64,
 }
 
+#[cfg(any(windows, test))]
 impl Targets {
     fn replace(&mut self, endpoints: Vec<(String, [u64; 3])>) -> BTreeMap<String, Admission> {
         let previous = std::mem::take(&mut self.admitted);
