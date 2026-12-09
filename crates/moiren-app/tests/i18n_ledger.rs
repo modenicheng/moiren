@@ -242,6 +242,21 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "The audio engine rejected the routing plan",
     "The audio engine reported an internal fault",
     "The audio session is waiting for an audio device or resource",
+    // Plugin preparation, initialization, and scan failure causes.
+    "No plugin is assigned to this channel",
+    "The assigned plugin has not been verified",
+    "The assigned plugin is outside the scan locations",
+    "The assigned plugin file is missing",
+    "The assigned plugin was quarantined during scanning",
+    "The assigned plugin has unsupported audio buses",
+    "The assigned plugin could not be verified during scanning",
+    "The plugin and channel require the same channel count",
+    "The assigned plugin could not be opened for playback",
+    "Plugin scan locations contain an invalid path",
+    "One or more selected paths cannot be imported as plugins",
+    "The selected plugin module could not be retried",
+    "Plugin scanning could not be completed",
+    "Plugin scanning requires the managed audio service",
     // Stored audio-settings validation failures: `UiFailure::InvalidAudioSettings`
     // renders the `AudioConfigError` Display string in src/ui/presentation.rs.
     "sample rate must be 44.1, 48, 88.2 or 96 kHz",

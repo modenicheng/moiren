@@ -11,9 +11,18 @@ use super::{
 pub struct StartupDocuments {
     pub preferences: AppPreferences,
     pub project: Option<ProjectDocument>,
+    preferences_path: Option<PathBuf>,
 }
 
 impl StartupDocuments {
+    pub fn new(preferences: AppPreferences, project: Option<ProjectDocument>) -> Self {
+        Self {
+            preferences,
+            project,
+            preferences_path: None,
+        }
+    }
+
     pub fn load() -> Result<Self, PersistenceError> {
         Self::load_at(preferences_path()?)
     }
@@ -38,6 +47,7 @@ impl StartupDocuments {
         Ok(Self {
             preferences,
             project,
+            preferences_path: Some(path.as_ref().to_path_buf()),
         })
     }
 
@@ -45,7 +55,8 @@ impl StartupDocuments {
         self.preferences
             .validate()
             .map_err(|error| error.to_string())?;
-        let mut context = context_with_preferences(&self.preferences)?;
+        let mut context =
+            context_with_preferences(&self.preferences, self.preferences_path.as_deref())?;
         if let Some(project) = self.project {
             context.load_project(project)?;
         }
@@ -55,6 +66,7 @@ impl StartupDocuments {
 
 fn context_with_preferences(
     preferences: &AppPreferences,
+    preferences_path: Option<&Path>,
 ) -> Result<crate::service::ServiceContext, String> {
     let mut context = crate::service::ServiceContext::with_settings(
         preferences.audio.clone(),
@@ -63,6 +75,7 @@ fn context_with_preferences(
     context
         .exports
         .set_authorizations(&preferences.export_authorizations)?;
+    context.restore_plugin_scan(preferences.plugin_scan_config(), preferences_path);
     Ok(context)
 }
 
@@ -89,7 +102,7 @@ impl DesktopPreferences {
             Ok(preferences) => preferences,
             Err(error) => return Self::fallback(error),
         };
-        let mut context = match context_with_preferences(&preferences) {
+        let mut context = match context_with_preferences(&preferences, Some(&path)) {
             Ok(context) => context,
             Err(error) => return Self::fallback(format!("{}: {error}", path.display())),
         };

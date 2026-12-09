@@ -105,6 +105,9 @@ impl AppHandle {
             | AppRequest::SetAudioConfiguration { settings, .. } => settings
                 .validate()
                 .map_err(|_| DispatchError::InvalidConfig)?,
+            AppRequest::SetPluginScanConfig(config) if !config.valid() => {
+                return Err(DispatchError::InvalidConfig);
+            }
             AppRequest::SetGainPan { gain, pan } if !model::valid_gain_pan(*gain, *pan) => {
                 return Err(DispatchError::InvalidConfig);
             }

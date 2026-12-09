@@ -160,12 +160,9 @@ fn project_import_keeps_local_authorization_and_startup_is_desired_before_first_
             .exports
             .allow_default(document.exports[0].endpoint_id)
     );
-    let no_authorization = StartupDocuments {
-        preferences: AppPreferences::default(),
-        project: Some(document.clone()),
-    }
-    .into_context()
-    .unwrap();
+    let no_authorization = StartupDocuments::new(AppPreferences::default(), Some(document.clone()))
+        .into_context()
+        .unwrap();
     assert!(
         !no_authorization
             .exports
@@ -238,10 +235,7 @@ fn duplicate_or_v1_local_authorization_is_rejected_before_resource_creation() {
         ..Default::default()
     };
     assert!(legacy.migrate().is_err());
-    let startup = StartupDocuments {
-        preferences: duplicate,
-        project: None,
-    };
+    let startup = StartupDocuments::new(duplicate, None);
     assert!(ServiceRuntime::spawn_with_startup(TestDriver, startup).is_err());
     struct TestDriver;
     impl ServiceDriver for TestDriver {

@@ -92,6 +92,60 @@ fn replacement_owner_refreshes_observations_without_waiting_for_cadence() {
 }
 
 impl ManagedDriver {
+    pub(super) fn poll_plugin_init_faults(
+        &self,
+        c: &mut ServiceContext,
+        snapshot: &host::ProjectSnapshot,
+    ) {
+        let active = self
+            .owner
+            .as_ref()
+            .filter(|owner| owner.document == self.document && c.fresh(owner.generation))
+            .and(snapshot.active.as_deref());
+        let library = &c.plugins;
+        let faults: Vec<_> = active
+            .into_iter()
+            .flat_map(|active| {
+                let graph = c.graph.snapshot_ref();
+                snapshot
+                    .state
+                    .plugin_init_failures
+                    .iter()
+                    .filter_map(move |(&node, error)| {
+                        let topology = graph.graph.get_node(node).ok()?;
+                        if topology.kind() != moiren_core::graph::NodeKind::Plugin {
+                            return None;
+                        }
+                        let (assignment, entry) =
+                            graph::plugin_entry(library, graph.node(node)?, topology.channels())
+                                .ok()?;
+                        let host::NodeConfig::Plugin(settings) = active.nodes.get(&node)? else {
+                            return None;
+                        };
+                        (settings.descriptor == entry.descriptor
+                            && settings.preset == assignment.preset
+                            && settings.preset_program == assignment.preset_program
+                            && settings.parameters == entry.parameters)
+                            .then_some((node, error))
+                    })
+            })
+            .collect();
+        c.graph.retain_faults(|fault| {
+            fault.cause != fault_causes::PLUGIN_INIT_FAILED
+                || faults
+                    .iter()
+                    .any(|(node, _)| fault.subject == GraphSubject::Node(*node))
+        });
+        for (node, error) in faults {
+            if c.graph.record_fault(GraphFault {
+                subject: GraphSubject::Node(node),
+                cause: fault_causes::PLUGIN_INIT_FAILED.into(),
+                hint: None,
+            }) {
+                log::warn!(target: "moiren::audio::service", "plugin initialization failed for {node:?}: {error}");
+            }
+        }
+    }
     #[cfg(windows)]
     fn native_observation(
         &self,

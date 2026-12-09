@@ -24,6 +24,39 @@
 use moiren_engine::host::{BackendError, Diagnostic};
 use moiren_signal::{RegisterError, UnregisterError};
 
+pub(super) const PLUGIN_UNASSIGNED: &str = "No plugin is assigned to this channel";
+pub(super) const PLUGIN_UNKNOWN: &str = "The assigned plugin has not been verified";
+pub(super) const PLUGIN_OUT_OF_SCOPE: &str = "The assigned plugin is outside the scan locations";
+pub(super) const PLUGIN_MISSING: &str = "The assigned plugin file is missing";
+pub(super) const PLUGIN_QUARANTINED: &str = "The assigned plugin was quarantined during scanning";
+pub(super) const PLUGIN_UNSUPPORTED: &str = "The assigned plugin has unsupported audio buses";
+pub(super) const PLUGIN_PROBE_FAILED: &str =
+    "The assigned plugin could not be verified during scanning";
+pub(super) const PLUGIN_CHANNELS: &str = "The plugin and channel require the same channel count";
+pub(super) const PLUGIN_INIT_FAILED: &str = "The assigned plugin could not be opened for playback";
+
+pub(super) fn is_plugin_preparation_cause(cause: &str) -> bool {
+    matches!(
+        cause,
+        PLUGIN_UNASSIGNED
+            | PLUGIN_UNKNOWN
+            | PLUGIN_OUT_OF_SCOPE
+            | PLUGIN_MISSING
+            | PLUGIN_QUARANTINED
+            | PLUGIN_UNSUPPORTED
+            | PLUGIN_PROBE_FAILED
+            | PLUGIN_CHANNELS
+    )
+}
+
+pub(super) const PLUGIN_SCAN_INVALID_CONFIG: &str = "Plugin scan locations contain an invalid path";
+pub(super) const PLUGIN_SCAN_INVALID_IMPORT: &str =
+    "One or more selected paths cannot be imported as plugins";
+pub(super) const PLUGIN_SCAN_RETRY_FAILED: &str = "The selected plugin module could not be retried";
+pub(super) const PLUGIN_SCAN_FAILED: &str = "Plugin scanning could not be completed";
+pub(super) const PLUGIN_SCAN_UNAVAILABLE: &str =
+    "Plugin scanning requires the managed audio service";
+
 /// The cause a waiting session reports when neither a blocked update nor a
 /// stored fault names the diagnosis (the old code recorded the `Option`'s
 /// Debug string `None` here).

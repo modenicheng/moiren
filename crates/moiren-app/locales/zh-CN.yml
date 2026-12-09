@@ -1450,6 +1450,49 @@ _version: 2
   en: "The audio session is waiting for an audio device or resource"
   zh-CN: "音频会话正在等待音频设备或资源"
 
+"No plugin is assigned to this channel":
+  en: "No plugin is assigned to this channel"
+  zh-CN: "此通道尚未分配插件"
+"The assigned plugin has not been verified":
+  en: "The assigned plugin has not been verified"
+  zh-CN: "尚未验证已分配的插件"
+"The assigned plugin is outside the scan locations":
+  en: "The assigned plugin is outside the scan locations"
+  zh-CN: "已分配的插件不在扫描位置内"
+"The assigned plugin file is missing":
+  en: "The assigned plugin file is missing"
+  zh-CN: "已分配的插件文件缺失"
+"The assigned plugin was quarantined during scanning":
+  en: "The assigned plugin was quarantined during scanning"
+  zh-CN: "已分配的插件在扫描时被隔离"
+"The assigned plugin has unsupported audio buses":
+  en: "The assigned plugin has unsupported audio buses"
+  zh-CN: "已分配插件的音频总线不受支持"
+"The assigned plugin could not be verified during scanning":
+  en: "The assigned plugin could not be verified during scanning"
+  zh-CN: "扫描时无法验证已分配的插件"
+"The plugin and channel require the same channel count":
+  en: "The plugin and channel require the same channel count"
+  zh-CN: "插件与通道的声道数必须一致"
+"The assigned plugin could not be opened for playback":
+  en: "The assigned plugin could not be opened for playback"
+  zh-CN: "无法打开已分配的插件进行播放"
+"Plugin scan locations contain an invalid path":
+  en: "Plugin scan locations contain an invalid path"
+  zh-CN: "插件扫描位置包含无效路径"
+"One or more selected paths cannot be imported as plugins":
+  en: "One or more selected paths cannot be imported as plugins"
+  zh-CN: "有选中的路径无法作为插件导入"
+"The selected plugin module could not be retried":
+  en: "The selected plugin module could not be retried"
+  zh-CN: "无法重试选中的插件模块"
+"Plugin scanning could not be completed":
+  en: "Plugin scanning could not be completed"
+  zh-CN: "无法完成插件扫描"
+"Plugin scanning requires the managed audio service":
+  en: "Plugin scanning requires the managed audio service"
+  zh-CN: "插件扫描需要受管音频服务"
+
 "Interface":
   en: Interface
   zh-CN: 界面

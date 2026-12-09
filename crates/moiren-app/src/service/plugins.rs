@@ -1,79 +1,338 @@
-//! The plugin library: what a sandboxed scan found, keyed for assignment.
-//!
-//! The library is the service-side home of scan results. Keys are
-//! [`PluginDescriptor::stable_id`] values, so a node's assignment survives
-//! rescans and refers to the same plugin binary until it moves on disk. The
-//! parameter tables arrived from the scanner subprocess's probe, which
-//! guarantees the engine's `PluginSettings` contract: they match what a
-//! fresh instance reports.
-//!
-//! Scans are cached per root on disk (see [`super::plugin_cache`]): a root
-//! whose plugin tree is unchanged since its last scan serves its cached
-//! report instead of spawning a scanner subprocess, and only changed roots
-//! pay for the sandbox. The forced rescan (the picker's "force" row)
-//! bypasses the cache and refreshes every entry.
+//! Plugin availability and the worker that discovers and probes module binaries.
 
-use std::{collections::BTreeMap, path::Path, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use moiren_plugins::{
-    sandbox::{self, SandboxReport},
-    scan,
-    spec::{PluginDescriptor, PluginParameterSpec},
+    sandbox::{
+        self, ModuleProbeOutcome, PluginClassIdentity, PluginClassOutcome, PluginProbeResult,
+        PluginSupportError, ProbeFailureKind, SandboxConfig, SandboxDescriptor, SandboxError,
+        SandboxReport,
+    },
+    scan::{self, PluginCandidate},
+    spec::{PluginDescriptor, PluginFormat, PluginParameterSpec},
 };
 use serde::{Deserialize, Serialize};
 
-/// One plugin the picker can offer: everything preparation needs to lower a
-/// Plugin node, straight from the sandboxed scan-and-probe.
+use super::{
+    BackendError, PluginScanConfig, PluginScanProgress,
+    plugin_cache::{
+        CachedModule, Fingerprint, ModuleReport, ScanCache, binary_key, cache_path_at, path_key,
+    },
+};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginEntry {
     pub descriptor: PluginDescriptor,
     pub parameters: Vec<PluginParameterSpec>,
     pub latency_frames: u32,
-    /// Factory preset names in selection order, as the probe reported them;
-    /// empty when the format or plugin exposes none. The preset picker
-    /// renders exactly this list, and a selection persists the index.
+    /// Factory preset names in selection order.
     pub presets: Vec<String>,
 }
 
-/// The latest sandboxed scan, published as one immutable snapshot.
-#[derive(Debug, Clone, Default, PartialEq)]
+impl From<&SandboxDescriptor> for PluginEntry {
+    fn from(probed: &SandboxDescriptor) -> Self {
+        Self {
+            descriptor: probed.descriptor.clone(),
+            parameters: probed.parameters.clone(),
+            latency_frames: probed.latency_frames,
+            presets: probed.presets.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginUnsupported {
+    pub identity: PluginClassIdentity,
+    pub reason: PluginSupportError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginProbeFailure {
+    pub module: PathBuf,
+    pub kind: PluginProbeFailureKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginProbeFailureKind {
+    Class {
+        identity: PluginClassIdentity,
+        kind: ProbeFailureKind,
+    },
+    Process(SandboxError),
+    Metadata(io::ErrorKind),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginQuarantine {
+    pub module: PathBuf,
+    pub error: SandboxError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PluginAvailability<'a> {
+    Available(&'a PluginEntry),
+    Unknown,
+    OutOfScope,
+    /// The worker received `NotFound` for the assigned module binary.
+    Missing,
+    Quarantined(&'a PluginQuarantine),
+    Unsupported(&'a PluginUnsupported),
+    ProbeFailed(&'a PluginProbeFailure),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginScanScope {
+    configured: bool,
+    default_folders: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+    /// An explicit input maps to its resolved module or unresolved bundle root.
+    files: BTreeMap<PathBuf, Option<PathBuf>>,
+    /// Folder scans stop at encountered VST3 bundles. Remember the selected
+    /// platform module for scope queries and cache restoration.
+    bundles: BTreeMap<PathBuf, Option<PathBuf>>,
+    /// Other in-scope spellings of the same canonical module in this scan.
+    aliases: BTreeMap<PathBuf, PathBuf>,
+}
+
+impl PluginScanScope {
+    fn new(config: &PluginScanConfig) -> Self {
+        Self {
+            configured: true,
+            default_folders: if config.use_default_folders {
+                scan::default_directories()
+            } else {
+                Vec::new()
+            },
+            folders: config.folders.clone(),
+            files: config
+                .files
+                .iter()
+                .map(|path| (path_key(path), None))
+                .collect(),
+            bundles: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+        }
+    }
+
+    fn includes_record(&self, record: &ModuleRecord) -> bool {
+        !self.configured
+            || self.contains(&record.path, record.format)
+            || (matches!(record.state, ModuleState::Missing)
+                && self
+                    .unresolved_bundle_for(&record.path, record.format)
+                    .is_some())
+    }
+
+    fn roots(&self) -> Vec<PathBuf> {
+        let mut seen = BTreeSet::new();
+        self.default_folders
+            .iter()
+            .chain(&self.folders)
+            .filter(|path| seen.insert(path_key(path)))
+            .cloned()
+            .collect()
+    }
+
+    pub fn default_folders(&self) -> &[PathBuf] {
+        &self.default_folders
+    }
+
+    /// Whether the configured folders or exact imports cover this module.
+    /// This query uses the snapshot and does no filesystem work.
+    pub fn contains(&self, path: &Path, format: PluginFormat) -> bool {
+        let key = path_key(path);
+        self.files
+            .iter()
+            .any(|(input, resolved)| &key == resolved.as_ref().unwrap_or(input))
+            || self.folder_covers(&key, format)
+    }
+
+    fn folder_covers(&self, path: &Path, format: PluginFormat) -> bool {
+        self.folders
+            .iter()
+            .map(|root| (root, true))
+            .chain(self.default_folders.iter().map(|root| (root, false)))
+            .any(|(root, allow_vst2)| {
+                let root = path_key(root);
+                (allow_vst2 || format != PluginFormat::Vst2)
+                    && path.starts_with(&root)
+                    && self.bundles.iter().all(|(bundle, resolved)| {
+                        !bundle.starts_with(&root)
+                            || !path.starts_with(bundle)
+                            || bundle == path
+                            || resolved.as_deref() == Some(path)
+                    })
+            })
+    }
+
+    fn inspect_bundle_ancestors(&mut self, path: &Path) {
+        for bundle in path.ancestors().filter(|ancestor| is_bundle_path(ancestor)) {
+            let key = path_key(bundle);
+            if self.bundles.contains_key(&key) || !self.folder_covers(&key, PluginFormat::Vst3) {
+                continue;
+            }
+            if let Ok(metadata) = fs::metadata(bundle)
+                && metadata.is_dir()
+            {
+                let module = scan::resolve_candidate(bundle, false)
+                    .filter(|candidate| candidate.failure.is_none())
+                    .map(|candidate| path_key(&candidate.path));
+                self.bundles.insert(key, module);
+            }
+        }
+    }
+
+    fn remember_resolution(&mut self, input: &Path, candidate: &PluginCandidate) {
+        if candidate.path != input {
+            self.bundles
+                .insert(path_key(input), Some(path_key(&candidate.path)));
+        } else if candidate.failure.is_some() {
+            self.bundles.insert(path_key(input), None);
+        }
+        self.files
+            .insert(path_key(input), Some(path_key(&candidate.path)));
+    }
+
+    fn resolve_files(&mut self, config: &PluginScanConfig) -> Vec<PluginCandidate> {
+        config
+            .files
+            .iter()
+            .filter_map(|path| {
+                let candidate = scan::resolve_candidate(path, true)?;
+                self.remember_resolution(path, &candidate);
+                Some(candidate)
+            })
+            .collect()
+    }
+
+    /// An assignment may name a formerly resolved binary of a bundle that is
+    /// now missing. Only paths from assignments or recorded modules use this.
+    fn unresolved_bundle_for(&self, path: &Path, format: PluginFormat) -> Option<PathBuf> {
+        if format != PluginFormat::Vst3 {
+            return None;
+        }
+        let key = path_key(path);
+        let contents = key.parent()?.parent()?;
+        if !contents.file_name()?.eq_ignore_ascii_case("Contents") {
+            return None;
+        }
+        let bundle = contents.parent()?;
+        if !is_bundle_path(bundle) {
+            return None;
+        }
+        let imported = self
+            .files
+            .get(bundle)
+            .is_some_and(|resolved| resolved.as_ref().is_none_or(|resolved| resolved == bundle));
+        let discovered = self.bundles.get(bundle).is_some_and(Option::is_none)
+            && self.folder_covers(bundle, format);
+        (imported || discovered).then(|| bundle.to_path_buf())
+    }
+}
+
+fn is_bundle_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("vst3") || extension.eq_ignore_ascii_case("vst")
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ModuleState {
+    Report(ModuleReport),
+    Metadata(io::ErrorKind),
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ModuleRecord {
+    path: PathBuf,
+    format: PluginFormat,
+    state: ModuleState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lookup {
+    Entry(String),
+    Unsupported(usize),
+    ProbeFailed(usize),
+    Quarantined(usize),
+    Missing,
+}
+
+/// The plugin library published in the service snapshot.
+#[derive(Debug, Clone, Default)]
 pub struct PluginLibrary {
-    /// Probed plugins keyed by stable id; the first entry wins when two
-    /// roots report the same binary, keeping rescans deterministic.
     entries: BTreeMap<String, PluginEntry>,
-    /// Roots whose scanner crashed or timed out, plus per-plugin scan/probe
-    /// failures. Surfaced by the picker so an exclusion is visible, never
-    /// silent.
+    unsupported: Vec<PluginUnsupported>,
+    probe_failures: Vec<PluginProbeFailure>,
+    quarantined: Vec<PluginQuarantine>,
+    scope: PluginScanScope,
+    records: Arc<BTreeMap<PathBuf, ModuleRecord>>,
+    classes: BTreeMap<String, Lookup>,
+    module_fallbacks: BTreeMap<PathBuf, Lookup>,
+    cache: Arc<ScanCache>,
+    legacy_failures: Arc<Vec<(PathBuf, String)>>,
+    /// Compatibility projection of the structured scan problems.
     pub failures: Vec<(PathBuf, String)>,
-    /// The roots this library scanned; kept for display and cache keys.
     pub roots: Vec<PathBuf>,
+}
+
+impl PartialEq for PluginLibrary {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && (Arc::ptr_eq(&self.records, &other.records) || self.records == other.records)
+            && (Arc::ptr_eq(&self.cache, &other.cache) || self.cache == other.cache)
+            && self.failures == other.failures
+            && self.roots == other.roots
+    }
 }
 
 impl PluginLibrary {
     pub fn from_sandbox_report(report: SandboxReport) -> Self {
-        let mut library = Self {
-            roots: Vec::new(),
-            failures: report
-                .failures
-                .into_iter()
-                .map(|failure| (failure.path, failure.reason))
-                .collect(),
-            entries: BTreeMap::new(),
-        };
+        let mut records = BTreeMap::new();
         for probed in report.descriptors {
-            let key = probed.descriptor.stable_id();
-            library.entries.entry(key).or_insert(PluginEntry {
-                descriptor: probed.descriptor,
-                parameters: probed.parameters,
-                latency_frames: probed.latency_frames,
-                presets: probed.presets,
-            });
+            let path = probed.descriptor.path.clone();
+            let record = records
+                .entry(path_key(&path))
+                .or_insert_with(|| ModuleRecord {
+                    path: path.clone(),
+                    format: probed.descriptor.format,
+                    state: ModuleState::Report(ModuleReport::Probed(PluginProbeResult {
+                        module: path,
+                        classes: Vec::new(),
+                    })),
+                });
+            if let ModuleState::Report(ModuleReport::Probed(result)) = &mut record.state {
+                result.classes.push(PluginClassOutcome::Usable(probed));
+            }
         }
-        library
+        Self::project(
+            PluginScanScope::default(),
+            Arc::new(records),
+            Arc::default(),
+            Arc::new(
+                report
+                    .failures
+                    .into_iter()
+                    .map(|failure| (failure.path, failure.reason))
+                    .collect(),
+            ),
+        )
     }
 
     pub fn get(&self, id: &str) -> Option<&PluginEntry> {
-        self.entries.get(id)
+        match self.resolve_assignment(id) {
+            PluginAvailability::Available(entry) => Some(entry),
+            _ => None,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -84,395 +343,274 @@ impl PluginLibrary {
         self.entries.len()
     }
 
-    /// The picker's ordered rows: stable id (the assignment value) paired
-    /// with a display label.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &PluginEntry)> {
+        self.entries.iter().map(|(id, entry)| (id.as_str(), entry))
+    }
+
+    pub fn unsupported(&self) -> &[PluginUnsupported] {
+        &self.unsupported
+    }
+
+    pub fn probe_failures(&self) -> &[PluginProbeFailure] {
+        &self.probe_failures
+    }
+
+    pub fn quarantined(&self) -> &[PluginQuarantine] {
+        &self.quarantined
+    }
+
+    pub fn scope(&self) -> &PluginScanScope {
+        &self.scope
+    }
+
+    /// Lookup uses class results first, then module-level evidence from the
+    /// worker. Assignments may predate the cache and still carry their path.
+    pub fn resolve_assignment(&self, id: &str) -> PluginAvailability<'_> {
+        if let Some(entry) = self.entries.get(id) {
+            return PluginAvailability::Available(entry);
+        }
+        let Some((format, class, module)) = assignment_identity(id) else {
+            return PluginAvailability::Unknown;
+        };
+        if self.scope.configured
+            && !self.scope.contains(module, format)
+            && self.scope.unresolved_bundle_for(module, format).is_none()
+        {
+            return PluginAvailability::OutOfScope;
+        }
+        let path = path_key(module);
+        let module = self.scope.aliases.get(&path).unwrap_or(&path);
+        let lookup = self
+            .classes
+            .get(&class_key(format, class, module))
+            .or_else(|| self.module_fallbacks.get(module));
+        match lookup {
+            Some(Lookup::Entry(key)) => PluginAvailability::Available(&self.entries[key]),
+            Some(Lookup::Unsupported(index)) => {
+                PluginAvailability::Unsupported(&self.unsupported[*index])
+            }
+            Some(Lookup::ProbeFailed(index)) => {
+                PluginAvailability::ProbeFailed(&self.probe_failures[*index])
+            }
+            Some(Lookup::Quarantined(index)) => {
+                PluginAvailability::Quarantined(&self.quarantined[*index])
+            }
+            Some(Lookup::Missing) => PluginAvailability::Missing,
+            None => PluginAvailability::Unknown,
+        }
+    }
+
     pub fn picker_rows(&self) -> Vec<(String, String)> {
         self.entries
             .iter()
             .map(|(id, entry)| {
+                let descriptor = &entry.descriptor;
                 (
                     id.clone(),
                     format!(
                         "{} · {} {}",
-                        entry.descriptor.name,
-                        entry.descriptor.format.label(),
-                        entry.descriptor.version
+                        descriptor.name,
+                        descriptor.format.label(),
+                        descriptor.version
                     ),
                 )
             })
             .collect()
     }
-}
 
-/// What a Plugin node is bound to: the scanned plugin's stable id plus an
-/// optional preset — either a captured state chunk (see
-/// `PluginSettings::preset`, restored projects) or a factory preset index
-/// into the scan-reported preset list (the Inspector's preset picker).
-/// Assignments are plain data — they persist in project documents and
-/// survive rescans — and the two preset forms are mutually exclusive.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PluginAssignment {
-    pub id: String,
-    /// Saved plugin state chunk; today only restored projects carry one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset: Option<Vec<u8>>,
-    /// Factory preset, by index into the plugin's scanned preset list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset_program: Option<u32>,
-}
+    /// Apply a scope change immediately using prior worker resolutions for
+    /// retained imports. New imports are resolved by the next worker scan.
+    pub(crate) fn with_scan_config(&self, config: &PluginScanConfig) -> Self {
+        let mut scope = PluginScanScope::new(config);
+        scope.retain_file_resolutions(&self.scope);
+        let records = self
+            .records
+            .iter()
+            .filter(|(_, record)| {
+                self.scope.includes_record(record) && scope.includes_record(record)
+            })
+            .map(|(path, record)| (path.clone(), record.clone()))
+            .collect();
+        Self::project(
+            scope,
+            Arc::new(records),
+            Arc::clone(&self.cache),
+            Arc::clone(&self.legacy_failures),
+        )
+    }
 
-/// Run one full sandboxed scan over the standard roots, reusing cached
-/// per-root reports whose trees are unchanged (see [`super::plugin_cache`]).
-/// Blocking — submit through the job pool; never call on the service thread.
-/// Failures (a missing scanner executable, for instance) surface as `Err`
-/// while per-plugin problems stay inside the report as failures.
-pub fn run_sandbox_scan() -> Result<PluginLibrary, super::BackendError> {
-    scan_with_cache(false)
-}
-
-/// Run a full sandboxed scan that bypasses the cache: every root re-scans
-/// and refreshes its cache entry. This is the user's "something is wrong
-/// with my plugin list" action, so no root is served from disk.
-pub fn run_forced_plugin_scan() -> Result<PluginLibrary, super::BackendError> {
-    scan_with_cache(true)
-}
-
-/// The scan cache lives beside the preferences; the injectable core keeps
-/// the production wrappers free of test plumbing.
-fn scan_with_cache(force: bool) -> Result<PluginLibrary, super::BackendError> {
-    let cache_path = super::plugin_cache::cache_path()
-        .map_err(|error| super::BackendError::new("plugin-scan", error.to_string()))?;
-    let config = sandbox::SandboxConfig::discover()
-        .map_err(|error| super::BackendError::new("plugin-scan", error.to_string()))?;
-    let roots = scan::default_directories();
-    scan_with_cache_at(&roots, &config, &cache_path, force)
-}
-
-/// Scan every root, serving unchanged trees from the cache unless `force`.
-/// A fresh report updates its cache entry; a failed re-scan of a changed
-/// root drops the stale entry so the next scan retries the root.
-pub(crate) fn scan_with_cache_at(
-    roots: &[PathBuf],
-    config: &sandbox::SandboxConfig,
-    cache_path: &Path,
-    force: bool,
-) -> Result<PluginLibrary, super::BackendError> {
-    let mut cache = super::plugin_cache::ScanCache::load_at(cache_path);
-    let mut report = sandbox::SandboxReport::default();
-    for root in roots {
-        if !force && let Some(cached) = cache.usable(root) {
-            report
-                .descriptors
-                .extend(cached.descriptors.iter().cloned());
-            report.failures.extend(cached.failures.iter().cloned());
-            continue;
-        }
-        match sandbox::scan_root_sandboxed(root, config) {
-            Ok(part) => {
-                cache.record(root, part.clone());
-                report.descriptors.extend(part.descriptors);
-                report.failures.extend(part.failures);
+    fn project(
+        scope: PluginScanScope,
+        records: Arc<BTreeMap<PathBuf, ModuleRecord>>,
+        cache: Arc<ScanCache>,
+        legacy_failures: Arc<Vec<(PathBuf, String)>>,
+    ) -> Self {
+        let mut library = Self {
+            roots: scope.roots(),
+            failures: legacy_failures.as_ref().clone(),
+            scope,
+            records,
+            cache,
+            legacy_failures,
+            ..Self::default()
+        };
+        for record in Arc::clone(&library.records).values() {
+            if !library.scope.includes_record(record) {
+                continue;
             }
-            Err((path, error)) => {
-                cache.drop_root(root);
-                report.failures.push(sandbox::SandboxFailure {
-                    path,
-                    reason: error.to_string(),
+            match &record.state {
+                ModuleState::Report(ModuleReport::Probed(result)) => {
+                    for class in &result.classes {
+                        library.project_class(class);
+                    }
+                }
+                ModuleState::Report(ModuleReport::ProcessFailed(failure)) => {
+                    let error = failure.error();
+                    if failure.quarantines() {
+                        library
+                            .failures
+                            .push((record.path.clone(), error.to_string()));
+                        library.module_fallbacks.insert(
+                            path_key(&record.path),
+                            Lookup::Quarantined(library.quarantined.len()),
+                        );
+                        library.quarantined.push(PluginQuarantine {
+                            module: record.path.clone(),
+                            error,
+                        });
+                    } else {
+                        library.project_module_failure(
+                            &record.path,
+                            PluginProbeFailureKind::Process(error),
+                        );
+                    }
+                }
+                ModuleState::Metadata(kind) => library
+                    .project_module_failure(&record.path, PluginProbeFailureKind::Metadata(*kind)),
+                ModuleState::Missing => {
+                    library
+                        .module_fallbacks
+                        .insert(path_key(&record.path), Lookup::Missing);
+                }
+            }
+        }
+        library
+    }
+
+    fn project_class(&mut self, class: &PluginClassOutcome) {
+        match class {
+            PluginClassOutcome::Usable(probed) => {
+                let descriptor = &probed.descriptor;
+                let id = descriptor.stable_id();
+                self.classes
+                    .entry(class_key(
+                        descriptor.format,
+                        &descriptor.id,
+                        &descriptor.path,
+                    ))
+                    .or_insert_with(|| Lookup::Entry(id.clone()));
+                self.entries
+                    .entry(id)
+                    .or_insert_with(|| PluginEntry::from(probed));
+            }
+            PluginClassOutcome::Unsupported { identity, reason } => {
+                self.index_class(identity, Lookup::Unsupported(self.unsupported.len()));
+                self.failures
+                    .push((identity.module.clone(), reason.to_string()));
+                self.unsupported.push(PluginUnsupported {
+                    identity: identity.clone(),
+                    reason: reason.clone(),
+                });
+            }
+            PluginClassOutcome::ProbeFailed { identity, kind } => {
+                self.index_class(identity, Lookup::ProbeFailed(self.probe_failures.len()));
+                self.failures
+                    .push((identity.module.clone(), kind.to_string()));
+                self.probe_failures.push(PluginProbeFailure {
+                    module: identity.module.clone(),
+                    kind: PluginProbeFailureKind::Class {
+                        identity: identity.clone(),
+                        kind: kind.clone(),
+                    },
                 });
             }
         }
     }
-    cache.save(roots);
-    let mut library = PluginLibrary::from_sandbox_report(report);
-    library.roots = roots.to_vec();
-    Ok(library)
+
+    fn index_class(&mut self, identity: &PluginClassIdentity, lookup: Lookup) {
+        if let Some(id) = &identity.class_id {
+            self.classes
+                .entry(class_key(identity.format, id, &identity.module))
+                .or_insert(lookup);
+        } else {
+            self.module_fallbacks
+                .entry(path_key(&identity.module))
+                .or_insert(lookup);
+        }
+    }
+
+    fn project_module_failure(&mut self, path: &Path, kind: PluginProbeFailureKind) {
+        let reason = match &kind {
+            PluginProbeFailureKind::Process(error) => error.to_string(),
+            PluginProbeFailureKind::Metadata(error) => io::Error::from(*error).to_string(),
+            PluginProbeFailureKind::Class { kind, .. } => kind.to_string(),
+        };
+        self.failures.push((path.to_path_buf(), reason));
+        self.module_fallbacks.insert(
+            path_key(path),
+            Lookup::ProbeFailed(self.probe_failures.len()),
+        );
+        self.probe_failures.push(PluginProbeFailure {
+            module: path.to_path_buf(),
+            kind,
+        });
+    }
 }
 
-/// A ready-to-share empty library for contexts that never scanned.
+fn class_key(format: PluginFormat, class: &str, path: &Path) -> String {
+    format!("{}|{class}|{}", format.label(), path_key(path).display())
+}
+
+fn assignment_identity(id: &str) -> Option<(PluginFormat, &str, &Path)> {
+    let (format, class_and_path) = id.split_once('|')?;
+    // A plugin-provided class ID may contain `|`. Windows module paths cannot.
+    #[cfg(windows)]
+    let (class, path) = class_and_path.rsplit_once('|')?;
+    #[cfg(not(windows))]
+    let (class, path) = class_and_path.split_once('|')?;
+    let format = match format {
+        "CLAP" => PluginFormat::Clap,
+        "VST3" => PluginFormat::Vst3,
+        "VST2" => PluginFormat::Vst2,
+        _ => return None,
+    };
+    if class.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some((format, class, Path::new(path)))
+}
+
+/// The project's stable plugin ID and optional saved state or factory preset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginAssignment {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_program: Option<u32>,
+}
+
 pub fn empty_library() -> Arc<PluginLibrary> {
     Arc::new(PluginLibrary::default())
 }
 
+#[path = "plugins/worker.rs"]
+mod worker;
+pub(crate) use worker::{
+    PluginScanMode, PluginScanOutcome, PluginScanRequest, restore_library, scan_plugins,
+};
+pub use worker::{run_forced_plugin_scan, run_sandbox_scan};
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use moiren_plugins::sandbox::{SandboxDescriptor, SandboxFailure};
-    use moiren_plugins::spec::PluginFormat;
-
-    fn descriptor(path: &str, id: &str) -> PluginDescriptor {
-        PluginDescriptor {
-            format: PluginFormat::Vst3,
-            path: PathBuf::from(path),
-            id: id.into(),
-            name: format!("Plugin {id}"),
-            vendor: "Example".into(),
-            version: "1.0".into(),
-            input_channels: 2,
-            output_channels: 2,
-            is_synth: false,
-            has_editor: false,
-        }
-    }
-
-    fn report() -> SandboxReport {
-        SandboxReport {
-            descriptors: vec![
-                SandboxDescriptor {
-                    descriptor: descriptor("/a/gain.vst3", "AAAA"),
-                    parameters: Vec::new(),
-                    latency_frames: 0,
-                    presets: Vec::new(),
-                },
-                SandboxDescriptor {
-                    descriptor: descriptor("/a/gain.vst3", "AAAA"),
-                    parameters: Vec::new(),
-                    latency_frames: 0,
-                    presets: Vec::new(),
-                },
-                SandboxDescriptor {
-                    descriptor: descriptor("/b/other.vst3", "BBBB"),
-                    parameters: Vec::new(),
-                    latency_frames: 12,
-                    presets: vec!["Default".into()],
-                },
-            ],
-            failures: vec![SandboxFailure {
-                path: PathBuf::from("/c/broken.clap"),
-                reason: "module failed to load".into(),
-            }],
-        }
-    }
-
-    #[test]
-    fn library_keys_entries_by_stable_id_and_dedupes() {
-        let library = PluginLibrary::from_sandbox_report(report());
-        assert_eq!(library.len(), 2);
-        let key = descriptor("/a/gain.vst3", "AAAA").stable_id();
-        assert!(library.get(&key).is_some());
-        let other = library.get(&descriptor("/b/other.vst3", "BBBB").stable_id());
-        assert_eq!(other.expect("distinct entry").latency_frames, 12);
-        // The probe's preset list rides into the entry untouched.
-        assert_eq!(
-            other.expect("distinct entry").presets,
-            vec!["Default".to_string()]
-        );
-    }
-
-    #[test]
-    fn same_id_in_different_files_stays_distinct() {
-        let library = PluginLibrary::from_sandbox_report(report());
-        let moved = descriptor("/moved/gain.vst3", "AAAA").stable_id();
-        assert!(library.get(&moved).is_none(), "the path is part of the key");
-    }
-
-    #[test]
-    fn failures_and_picker_rows_survive_the_mapping() {
-        let library = PluginLibrary::from_sandbox_report(report());
-        assert_eq!(library.failures.len(), 1);
-        assert_eq!(library.failures[0].0, PathBuf::from("/c/broken.clap"));
-        let rows = library.picker_rows();
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].1.contains("Plugin AAAA"));
-        assert!(rows[0].1.contains("VST3"));
-    }
-
-    #[test]
-    fn assignment_round_trips_with_and_without_a_preset() {
-        let plain = PluginAssignment {
-            id: "VST3|AA|/a/gain.vst3".into(),
-            preset: None,
-            preset_program: None,
-        };
-        let json = serde_json::to_string(&plain).unwrap();
-        assert_eq!(
-            serde_json::from_str::<PluginAssignment>(&json).unwrap(),
-            plain
-        );
-        let preset = PluginAssignment {
-            id: "VST3|AA|/a/gain.vst3".into(),
-            preset: Some(vec![1, 2, 3]),
-            preset_program: None,
-        };
-        let json = serde_json::to_string(&preset).unwrap();
-        assert_eq!(
-            serde_json::from_str::<PluginAssignment>(&json).unwrap(),
-            preset
-        );
-        // The factory-program form round-trips too.
-        let program = PluginAssignment {
-            id: "VST3|AA|/a/gain.vst3".into(),
-            preset: None,
-            preset_program: Some(2),
-        };
-        let json = serde_json::to_string(&program).unwrap();
-        assert_eq!(
-            serde_json::from_str::<PluginAssignment>(&json).unwrap(),
-            program
-        );
-        // Old documents without the preset fields load with neither form.
-        let restored = serde_json::from_str::<PluginAssignment>("{\"id\":\"x\"}").unwrap();
-        assert!(restored.preset.is_none());
-        assert!(restored.preset_program.is_none());
-    }
-
-    /// Scan-cache integration over the injectable scan core. The scanner
-    /// path deliberately names nothing: a cache hit must serve the cached
-    /// report without touching the sandbox (no failure rows), while a miss
-    /// or a forced scan must attempt the spawn and surface its failure.
-    mod scan_cache {
-        use super::*;
-        use crate::service::plugin_cache::test_support::TempDir;
-
-        fn config() -> sandbox::SandboxConfig {
-            sandbox::SandboxConfig::new("missing-scanner-binary", std::time::Duration::ZERO)
-        }
-
-        fn descriptor(path: &Path, id: &str) -> PluginDescriptor {
-            PluginDescriptor {
-                format: PluginFormat::Vst3,
-                path: path.to_path_buf(),
-                id: id.into(),
-                name: format!("Plugin {id}"),
-                vendor: "Example".into(),
-                version: "1.0".into(),
-                input_channels: 2,
-                output_channels: 2,
-                is_synth: false,
-                has_editor: false,
-            }
-        }
-
-        fn plugin_root(guard: &TempDir) -> PathBuf {
-            let root = guard.path().join("VST3");
-            let bundle = root.join("gain.vst3").join("Contents").join("x86_64-win");
-            std::fs::create_dir_all(&bundle).expect("nested bundle directories");
-            std::fs::write(bundle.join("gain.vst3"), "binary").expect("plugin file");
-            root
-        }
-
-        fn cached_library(root: &Path) -> PluginLibrary {
-            let mut library = PluginLibrary::from_sandbox_report(sandbox::SandboxReport {
-                descriptors: vec![sandbox::SandboxDescriptor {
-                    descriptor: descriptor(&root.join("gain.vst3"), "AAAA"),
-                    parameters: Vec::new(),
-                    latency_frames: 0,
-                    presets: Vec::new(),
-                }],
-                failures: Vec::new(),
-            });
-            library.roots = vec![root.to_path_buf()];
-            library
-        }
-
-        fn write_cache(cache_path: &Path, roots: &[PathBuf]) {
-            let mut cache = super::super::super::plugin_cache::ScanCache::load_at(cache_path);
-            cache.record(
-                &roots[0],
-                sandbox::SandboxReport {
-                    descriptors: vec![sandbox::SandboxDescriptor {
-                        descriptor: descriptor(&roots[0].join("gain.vst3"), "AAAA"),
-                        parameters: Vec::new(),
-                        latency_frames: 0,
-                        presets: Vec::new(),
-                    }],
-                    failures: Vec::new(),
-                },
-            );
-            cache.save(roots);
-        }
-
-        fn scan_roots(roots: &[PathBuf], cache_path: &Path, force: bool) -> PluginLibrary {
-            scan_with_cache_at(roots, &config(), cache_path, force).expect("scan succeeds")
-        }
-
-        #[test]
-        fn unchanged_roots_are_served_from_the_cache_without_spawning() {
-            let guard = TempDir::new("scan-hit");
-            let root = plugin_root(&guard);
-            let cache_path = guard.path().join("plugin-scan-cache.json");
-            let seeded = cached_library(&root);
-            write_cache(&cache_path, std::slice::from_ref(&root));
-
-            let library = scan_roots(std::slice::from_ref(&root), &cache_path, false);
-            // No failures means no sandbox spawn was attempted: the cached
-            // report answered for this root.
-            assert!(library.failures.is_empty(), "{:?}", library.failures);
-            assert_eq!(library.len(), 1);
-            assert_eq!(library, seeded);
-        }
-
-        #[test]
-        fn changed_roots_rescan_and_a_failed_rescan_drops_the_entry() {
-            let guard = TempDir::new("scan-miss");
-            let root = plugin_root(&guard);
-            let cache_path = guard.path().join("plugin-scan-cache.json");
-            write_cache(&cache_path, std::slice::from_ref(&root));
-
-            // Touch a nested file: the tree changed, so the sandbox is
-            // attempted (and fails, since no scanner binary exists here).
-            // The pause clears the recorded stamp's coarse-clock tick (see
-            // `test_support::MTIME_SETTLING`).
-            std::thread::sleep(crate::service::plugin_cache::test_support::MTIME_SETTLING);
-            std::fs::write(
-                root.join("gain.vst3/Contents/x86_64-win/gain.vst3"),
-                "updated",
-            )
-            .expect("touch nested file");
-            let library = scan_roots(std::slice::from_ref(&root), &cache_path, false);
-            assert_eq!(library.failures.len(), 1, "a miss must attempt the spawn");
-
-            // The failed re-scan dropped the stale entry: the next scan
-            // retries the root rather than trusting the stale report.
-            let retry = scan_roots(std::slice::from_ref(&root), &cache_path, false);
-            assert_eq!(retry.failures.len(), 1);
-            assert_eq!(retry.len(), 0, "no stale descriptors survive the drop");
-        }
-
-        #[test]
-        fn forced_scans_bypass_a_valid_cache() {
-            let guard = TempDir::new("scan-force");
-            let root = plugin_root(&guard);
-            let cache_path = guard.path().join("plugin-scan-cache.json");
-            write_cache(&cache_path, std::slice::from_ref(&root));
-
-            let library = scan_roots(std::slice::from_ref(&root), &cache_path, true);
-            assert_eq!(
-                library.failures.len(),
-                1,
-                "a forced scan must attempt the spawn despite the valid cache"
-            );
-        }
-
-        #[test]
-        fn corrupt_cache_files_degrade_to_a_full_rescan() {
-            let guard = TempDir::new("scan-corrupt");
-            let root = plugin_root(&guard);
-            let cache_path = guard.path().join("plugin-scan-cache.json");
-            std::fs::write(&cache_path, "{ definitely not json").expect("corrupt cache");
-
-            let library = scan_roots(std::slice::from_ref(&root), &cache_path, false);
-            assert_eq!(
-                library.failures.len(),
-                1,
-                "a corrupt cache must not block or skew the scan"
-            );
-        }
-
-        #[test]
-        fn scan_level_failures_still_surface_as_err() {
-            // A scanner config that cannot even resolve reports spawn-level
-            // failure inside the report; a broken *config discovery* path is
-            // the Err half and stays covered by the production wrapper's
-            // mapping, which this test mirrors through a bad root only.
-            let guard = TempDir::new("scan-err");
-            let root = plugin_root(&guard);
-            let cache_path = guard.path().join("plugin-scan-cache.json");
-            // An empty cache and a missing scanner: every root fails inside
-            // the report, and the call still succeeds with failures recorded.
-            let library = scan_with_cache_at(&[root], &config(), &cache_path, false)
-                .expect("scan-level success with per-root failures");
-            assert_eq!(library.len(), 0);
-            assert_eq!(library.failures.len(), 1);
-        }
-    }
-}
+#[path = "plugins/tests.rs"]
+mod tests;

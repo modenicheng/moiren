@@ -2156,7 +2156,7 @@ fn plugin_assignment_edits_are_kind_checked_and_clearable() {
 }
 
 #[test]
-fn plugin_preparation_lowers_assignments_and_fails_at_the_node() {
+fn plugin_preparation_lowers_assignments_or_mutes_only_the_faulted_node() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;
     let mut service = ServiceGraph::default();
@@ -2185,12 +2185,29 @@ fn plugin_preparation_lowers_assignments_and_fails_at_the_node() {
     let mut preparation = service.preparation();
     preparation.plugins = std::sync::Arc::new(library);
 
-    // Unassigned: node-aimed failure.
-    let failure = preparation
-        .configured_engine_project(256, &AudioSettings::default(), AudioLatencyProfile::Low)
-        .unwrap_err();
-    assert_eq!(failure.node, Some(plugin));
-    assert!(failure.cause.contains("no plugin assigned"));
+    let prepare = |preparation: &GraphPreparation, node, cause| {
+        let mut faults = Vec::new();
+        let project = preparation
+            .configured_engine_project_with_faults(
+                256,
+                &AudioSettings::default(),
+                AudioLatencyProfile::Low,
+                &mut faults,
+            )
+            .unwrap();
+        assert_eq!(project.nodes[&node], NodeConfig::SilentPlugin);
+        assert!(matches!(project.nodes[&sink], NodeConfig::Output(_)));
+        assert_eq!(
+            faults,
+            [GraphFault {
+                subject: GraphSubject::Node(node),
+                cause,
+                hint: None
+            }]
+        );
+    };
+    use crate::service::fault_causes;
+    prepare(&preparation, plugin, fault_causes::PLUGIN_UNASSIGNED.into());
 
     // Unknown id: node-aimed failure pointing at a rescan.
     service
@@ -2206,11 +2223,7 @@ fn plugin_preparation_lowers_assignments_and_fails_at_the_node() {
         .unwrap();
     let mut preparation = service.preparation();
     preparation.plugins = std::sync::Arc::new(plugin_library_fixture().0);
-    let failure = preparation
-        .configured_engine_project(256, &AudioSettings::default(), AudioLatencyProfile::Low)
-        .unwrap_err();
-    assert_eq!(failure.node, Some(plugin));
-    assert!(failure.cause.contains("missing from the library"));
+    prepare(&preparation, plugin, fault_causes::PLUGIN_UNKNOWN.into());
 
     // Assigned: lowers to the engine's plugin settings with the probe's
     // parameter table and the assignment's preset.
@@ -2269,11 +2282,7 @@ fn plugin_preparation_lowers_assignments_and_fails_at_the_node() {
         .unwrap();
     let mut preparation = narrow.preparation();
     preparation.plugins = std::sync::Arc::new(plugin_library_fixture().0);
-    let failure = preparation
-        .configured_engine_project(256, &AudioSettings::default(), AudioLatencyProfile::Low)
-        .unwrap_err();
-    assert_eq!(failure.node, Some(mono));
-    assert!(failure.cause.contains("channels"));
+    prepare(&preparation, mono, fault_causes::PLUGIN_CHANNELS.into());
 }
 
 /// The preset picker's writes: a factory program is one of the two preset
