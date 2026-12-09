@@ -51,7 +51,17 @@ pub(crate) struct InspectorKey {
     editing_send: Option<moiren_core::graph::EdgeId>,
     compact: bool,
     collapsed_sections: u16,
-    preferences: crate::project::AppPreferences,
+    recording_directory: Option<std::path::PathBuf>,
+    recording_format: crate::service::RecordingFormat,
+    recording_mp3: moiren_engine::recorder::Mp3Encoding,
+    recording_flac: moiren_engine::recorder::FlacEncoding,
+    plugin_search: SharedString,
+    plugin_format: Option<moiren_plugins::spec::PluginFormat>,
+    plugin_scroll: Pixels,
+    plugin_import_pending: bool,
+    plugin_request_pending: bool,
+    plugin_dispatch_error: Option<crate::service::DispatchError>,
+    plugin_dialog_error: Option<String>,
     /// The panel scrolls inside the cached splice, whose paint bakes
     /// coordinates: the offsets must ride the key or a scroll freezes.
     /// `override_scroll` is the device overrides editor nested in the device
@@ -89,7 +99,24 @@ impl CachedPanel for InspectorPanel {
             editing_send: shell.mixer.presentation.editing_send,
             compact: shell.chrome.compact,
             collapsed_sections: shell.inspector.collapsed_sections,
-            preferences: shell.preferences.values.clone(),
+            recording_directory: shell.preferences.values.recording_directory.clone(),
+            recording_format: shell.recording_format(),
+            recording_mp3: shell.recording_mp3(),
+            recording_flac: shell.recording_flac(),
+            plugin_search: shell.inspector.plugin_search.read(cx).value(),
+            plugin_format: shell.inspector.plugin_format,
+            plugin_scroll: shell
+                .inspector
+                .plugin_scroll
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y,
+            plugin_import_pending: shell.plugin_import_pending(cx),
+            plugin_request_pending: shell.plugin_scan_action_pending(cx),
+            plugin_dispatch_error: shell.settings.plugins.dispatch_error.clone(),
+            plugin_dialog_error: shell.settings.plugins.dialog_error.clone(),
             inspector_scroll: shell.inspector.scroll.offset().y,
             override_scroll: shell.devices.device_override_scroll.offset().y,
         }
@@ -193,7 +220,6 @@ pub(crate) struct LibraryKey {
     selected_node: Option<moiren_core::graph::NodeId>,
     pending_spawn: bool,
     compact: bool,
-    preferences: crate::project::AppPreferences,
     /// The list and the rail scroll inside their cached splices: offsets
     /// ride the key (see `InspectorKey`'s scroll fields).
     scroll: Pixels,
@@ -206,7 +232,6 @@ fn library_key(shell: &StudioShell, cx: &App) -> LibraryKey {
         selected_node: shell.selection.node,
         pending_spawn: shell.graph_view.pending_node_spawn.is_some(),
         compact: shell.chrome.compact,
-        preferences: shell.preferences.values.clone(),
         scroll: shell.library.scroll.offset().y,
         rail_scroll: shell.library.rail_scroll.offset().y,
     }
@@ -438,6 +463,9 @@ pub(crate) struct InspectorState {
     pub(crate) rename_focus: FocusHandle,
     /// Node whose label is being edited inline in the inspector.
     pub(crate) node_name_editing: Option<moiren_core::graph::NodeId>,
+    pub(crate) plugin_search: Entity<component::input::InputState>,
+    pub(crate) plugin_format: Option<moiren_plugins::spec::PluginFormat>,
+    pub(crate) plugin_scroll: UniformListScrollHandle,
     pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
     pub(crate) meters: InspectorMeterFrame,
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,

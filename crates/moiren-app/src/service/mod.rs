@@ -42,8 +42,9 @@ use managed::LevelRegistry;
 pub use managed::{LevelLease, LevelSource, ManagedDriver};
 pub use moiren_engine::audio_config::*;
 pub use plugins::{
-    PluginAssignment, PluginEntry, PluginLibrary, empty_library, run_forced_plugin_scan,
-    run_sandbox_scan,
+    PluginAssignment, PluginAvailability, PluginEntry, PluginLibrary, PluginProbeFailure,
+    PluginProbeFailureKind, PluginQuarantine, PluginScanScope, PluginUnsupported, empty_library,
+    run_forced_plugin_scan, run_sandbox_scan,
 };
 pub(crate) use publish::snapshot;
 use publish::{small_snapshot_inputs_match, snapshot_revision};
@@ -155,11 +156,12 @@ pub struct ServiceContext {
     /// Content token for the snapshot publisher: bumped whenever the catalog
     /// Arc is swapped for different content (see [`Self::replace_catalog`]).
     catalog_epoch: u64,
-    /// The latest sandboxed plugin scan; empty until a scan completes. The
-    /// picker reads it, preparation resolves Plugin-node assignments against
-    /// it, and the token below advances only on content changes.
+    /// The validated startup cache or the latest committed scan.
     pub plugins: Arc<PluginLibrary>,
     plugins_epoch: u64,
+    pub(crate) plugin_scan_config: Arc<PluginScanConfig>,
+    pub(crate) plugin_scan: PluginScanSnapshot,
+    plugin_cache_path: Option<std::path::PathBuf>,
     pub control: ControlSummary,
     signals: signals::SignalService,
     /// The level subscription registry (decision D-4 route B): holds the
@@ -251,6 +253,9 @@ impl Default for ServiceContext {
             catalog_epoch: 0,
             plugins: plugins::empty_library(),
             plugins_epoch: 0,
+            plugin_scan_config: Arc::default(),
+            plugin_scan: PluginScanSnapshot::default(),
+            plugin_cache_path: None,
             control: ControlSummary::default(),
             signals,
             levels,
@@ -284,6 +289,29 @@ impl ServiceContext {
             latency_profile,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn restore_plugin_scan(
+        &mut self,
+        config: PluginScanConfig,
+        preferences_path: Option<&std::path::Path>,
+    ) {
+        self.plugin_cache_path = preferences_path.map(plugin_cache::cache_path_at);
+        let library = match &self.plugin_cache_path {
+            Some(path) => plugins::restore_library(&config, path),
+            None => self.plugins.with_scan_config(&config),
+        };
+        self.plugin_scan_config = Arc::new(config);
+        self.replace_plugins(library);
+    }
+
+    pub(crate) fn set_plugin_scan_config(&mut self, config: PluginScanConfig) -> bool {
+        if *self.plugin_scan_config == config {
+            return false;
+        }
+        self.replace_plugins(self.plugins.with_scan_config(&config));
+        self.plugin_scan_config = Arc::new(config);
+        true
     }
 
     /// Decode and validate the entire candidate before publishing any part of
@@ -451,10 +479,23 @@ impl ServiceDriver for CoreDriver {
             AppRequest::SetGainPan { gain, pan } => c.control.pending_gain_pan = Some((gain, pan)),
             // The core driver owns no workers; only the managed driver runs
             // sandboxed scans.
-            AppRequest::ScanPlugins { .. } => {
-                c.graph
-                    .record_error("Plugin scanning requires the managed audio service");
+            AppRequest::SetPluginScanConfig(config) => {
+                if config.valid() {
+                    c.set_plugin_scan_config(config);
+                } else {
+                    c.plugin_scan.result = Some(PluginScanSummary::Error {
+                        cause: fault_causes::PLUGIN_SCAN_INVALID_CONFIG,
+                    });
+                }
             }
+            AppRequest::ScanPlugins { .. }
+            | AppRequest::ImportPluginPaths { .. }
+            | AppRequest::RetryPluginModule { .. } => {
+                c.plugin_scan.result = Some(PluginScanSummary::Error {
+                    cause: fault_causes::PLUGIN_SCAN_UNAVAILABLE,
+                });
+            }
+            AppRequest::CancelPluginScan => {}
             AppRequest::SetAudioConfiguration { settings, profile } => {
                 if c.set_audio_settings(settings) {
                     c.latency_profile = profile;

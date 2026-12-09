@@ -46,7 +46,10 @@ impl ServiceGraph {
                 || self.snapshot.pending_revision == Some(revision))
         {
             self.snapshot.last_error = None;
-            self.snapshot.faults.clear();
+            self.snapshot.faults.retain(|fault| {
+                crate::service::fault_causes::is_plugin_preparation_cause(&fault.cause)
+                    || fault.cause == crate::service::fault_causes::PLUGIN_INIT_FAILED
+            });
             changed = true;
         }
         if self.snapshot.active_revision != Some(revision) {

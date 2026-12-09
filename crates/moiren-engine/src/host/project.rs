@@ -35,6 +35,7 @@ pub enum NodeConfig {
     SpectrumAnalyzer(crate::spectrum::SpectrumSettings),
     ChannelSplitter,
     Plugin(crate::processor::PluginSettings),
+    SilentPlugin,
     Bus,
 }
 
@@ -224,7 +225,7 @@ impl EngineProject {
                 NodeConfig::Meter(_) => NodeKind::Meter,
                 NodeConfig::SpectrumAnalyzer(_) => NodeKind::SpectrumAnalyzer,
                 NodeConfig::ChannelSplitter => NodeKind::ChannelSplitter,
-                NodeConfig::Plugin(_) => NodeKind::Plugin,
+                NodeConfig::Plugin(_) | NodeConfig::SilentPlugin => NodeKind::Plugin,
                 NodeConfig::Bus => NodeKind::Bus,
             };
             if kind != node.kind() {
@@ -336,6 +337,7 @@ impl EngineProject {
                 self.graph.get_node(node).is_ok()
                     && match self.nodes.get(&node) {
                         Some(NodeConfig::Eq(settings)) => settings.contains_parameter(parameter),
+                        Some(NodeConfig::SilentPlugin) => false,
                         _ => true,
                     }
             }

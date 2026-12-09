@@ -1,13 +1,16 @@
 use super::*;
 use crate::{buffer::ProcessIo, control::ProcessParameters, processor::ProcessContext};
 
-struct ReservedIo {
+struct ReservedProcessor {
     schema: ProcessorSchema,
 }
 
-impl<S: ProcessingSample> RtProcessor<S> for ReservedIo {
+impl<S: ProcessingSample> RtProcessor<S> for ReservedProcessor {
     fn state_type_id(&self) -> TypeId {
         self.schema.state_type
+    }
+    fn state_layout(&self) -> Box<[u8]> {
+        self.schema.state_layout.clone()
     }
     fn role(&self) -> ProcessorRole {
         self.schema.role
@@ -54,9 +57,9 @@ impl PlanSnapshot {
             .map(|schema| schema.role)
     }
 
-    /// The reservation owns only immutable metadata, never a live bridge or
-    /// DSP borrow. Exact basis identity is checked again before activation.
-    pub(crate) fn reserve_io<S: ProcessingSample>(
+    /// The reservation owns only immutable metadata. The matching live
+    /// processor transfers from the exact basis at the block boundary.
+    pub(crate) fn reserve_processor<S: ProcessingSample>(
         &self,
         previous: ProcessorId,
         next: ProcessorId,
@@ -67,9 +70,6 @@ impl PlanSnapshot {
             .iter()
             .find(|schema| schema.id == previous)
             .ok_or(PlanSwapError::MissingProcessor)?;
-        if !matches!(schema.role, ProcessorRole::Source | ProcessorRole::Sink) {
-            return Err(PlanSwapError::IncompatibleProcessor);
-        }
         let mut parameters: Vec<_> = self
             .0
             .parameters
@@ -84,7 +84,7 @@ impl PlanSnapshot {
             ProcessorInstance {
                 id: next,
                 state_type: schema.state_type,
-                processor: Box::new(ReservedIo {
+                processor: Box::new(ReservedProcessor {
                     schema: schema.clone(),
                 }),
                 reservation: Some((self.clone(), previous)),

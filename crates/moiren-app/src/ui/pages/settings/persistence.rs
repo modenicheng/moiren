@@ -115,8 +115,27 @@ impl StudioShell {
         self.save_preferences_inner(cx, false);
     }
 
+    pub(crate) fn sync_plugin_scan_preferences(&mut self, cx: &mut Context<Self>) {
+        let config = self.state.read(cx).snapshot.plugin_scan_config.clone();
+        if self.preferences.mirror_plugin_scan_config(&config) {
+            self.save_preferences_with_feedback(cx, false, true);
+        }
+    }
+
     fn save_preferences_inner(&mut self, cx: &mut Context<Self>, report: bool) {
-        let Some(path) = self.preferences.path.clone() else {
+        self.save_preferences_with_feedback(cx, report, false);
+    }
+
+    fn save_preferences_with_feedback(
+        &mut self,
+        cx: &mut Context<Self>,
+        report: bool,
+        plugin_change: bool,
+    ) {
+        let Some((revision, completion)) = self
+            .preferences
+            .queue_write(cx.background_executor(), plugin_change)
+        else {
             if report {
                 self.project_io.message = Some(project::ProjectMessage::Persisted(
                     crate::project::PersistenceError::ConfigurationDirectoryUnavailable.into(),
@@ -124,50 +143,11 @@ impl StudioShell {
             }
             return;
         };
-        let previous = self.preferences.save.take();
-        let preferences = self.preferences.values.clone();
-        self.preferences.save_revision = self
-            .preferences
-            .save_revision
-            .checked_add(1)
-            .expect("preference save revision exhausted");
-        let revision = self.preferences.save_revision;
-        let completion =
-            std::sync::Arc::new(std::sync::Mutex::new(PreferenceWriteCompletion::default()));
-        let publish = completion.clone();
-        let executor = cx.background_executor().clone();
-        self.preferences.save = Some(executor.spawn(async move {
-            if let Some(previous) = previous {
-                previous.await;
-            }
-            let result = crate::project::save_preferences_at(path, &preferences)
-                .map_err(|error| error.to_string());
-            if let Err(error) = &result {
-                eprintln!("Moiren preferences: {error}");
-            }
-            let waiter = {
-                let mut completion = publish.lock().unwrap_or_else(|p| p.into_inner());
-                completion.result = Some(result);
-                completion.waiter.take()
-            };
-            if let Some(waiter) = waiter {
-                waiter.wake();
-            }
-        }));
         // Presentation watches completion independently. Shutdown only owns the
         // background chain and can finish it after foreground tasks stop running.
         let quitting = self.preferences.quitting.clone();
         cx.spawn(async move |this, cx| {
-            let result = std::future::poll_fn(move |cx| {
-                let mut completion = completion.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(result) = completion.result.take() {
-                    std::task::Poll::Ready(result)
-                } else {
-                    completion.waiter = Some(cx.waker().clone());
-                    std::task::Poll::Pending
-                }
-            })
-            .await;
+            let result = completion.await;
             if quitting.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
@@ -186,5 +166,86 @@ impl StudioShell {
         if report {
             self.project_io.message = Some(project::ProjectMessage::PreferencesSaveQueued);
         }
+    }
+}
+
+impl crate::ui::shell::preferences::PreferenceStore {
+    pub(crate) fn sync_closed_plugin_scan_preferences(
+        &mut self,
+        config: &std::sync::Arc<crate::service::PluginScanConfig>,
+        executor: &BackgroundExecutor,
+    ) {
+        if self.mirror_plugin_scan_config(config) {
+            let _ = self.queue_write(executor, true);
+        }
+    }
+
+    fn queue_write(
+        &mut self,
+        executor: &BackgroundExecutor,
+        plugin_change: bool,
+    ) -> Option<(u64, impl Future<Output = Result<(), String>> + use<>)> {
+        let Some(path) = self.path.clone() else {
+            if plugin_change {
+                self.plugin_write
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .error = Some(
+                    crate::ui::shell::preferences::PluginPreferenceError::DirectoryUnavailable,
+                );
+            }
+            return None;
+        };
+        let previous = self.save.take();
+        let preferences = self.values.clone();
+        self.save_revision = self
+            .save_revision
+            .checked_add(1)
+            .expect("preference save revision exhausted");
+        let revision = self.save_revision;
+        let plugin_write = self.plugin_write.clone();
+        if plugin_change {
+            plugin_write
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pending_revision = Some(revision);
+        }
+        let completion =
+            std::sync::Arc::new(std::sync::Mutex::new(PreferenceWriteCompletion::default()));
+        let publish = completion.clone();
+        self.save = Some(executor.spawn(async move {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = crate::project::save_preferences_at(path, &preferences)
+                .map_err(|error| error.to_string());
+            if let Err(error) = &result {
+                eprintln!("Moiren preferences: {error}");
+            }
+            plugin_write
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .finish(revision, &result);
+            let waiter = {
+                let mut completion = publish.lock().unwrap_or_else(|p| p.into_inner());
+                completion.result = Some(result);
+                completion.waiter.take()
+            };
+            if let Some(waiter) = waiter {
+                waiter.wake();
+            }
+        }));
+        Some((
+            revision,
+            std::future::poll_fn(move |cx| {
+                let mut completion = completion.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(result) = completion.result.take() {
+                    std::task::Poll::Ready(result)
+                } else {
+                    completion.waiter = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }),
+        ))
     }
 }

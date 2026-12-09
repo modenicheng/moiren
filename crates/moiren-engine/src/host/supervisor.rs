@@ -286,6 +286,8 @@ impl<S: ProcessingSample> Supervisor<S> {
         snapshot.state.plan_revision = None;
         snapshot.state.timeline = None;
         snapshot.state.update = UpdateState::Idle;
+        snapshot.state.plugin_faults.clear();
+        snapshot.state.plugin_init_failures.clear();
     }
     fn reclaimed(&mut self) {
         while let Ok(result) = self.reclaimed.try_recv() {

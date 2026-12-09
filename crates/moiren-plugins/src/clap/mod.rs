@@ -255,9 +255,7 @@ pub(crate) fn instantiate(
     let parameters = collect_parameters(plugin_ref, unsafe {
         extension::<ClapParams>(plugin_ref, CLAP_EXT_PARAMS)
     });
-    let latency = unsafe { extension::<ClapLatency>(plugin_ref, CLAP_EXT_LATENCY) }
-        .map(|ext| unsafe { ext.latency(plugin) })
-        .unwrap_or(0);
+    let latency_ext = unsafe { extension::<ClapLatency>(plugin_ref, CLAP_EXT_LATENCY) };
     let state_ext = unsafe { extension::<ClapState>(plugin_ref, CLAP_EXT_STATE) };
     let has_editor = !unsafe { extension_bytes(plugin_ref, b"clap.gui\0") }.is_null();
     let is_synth = owned.is_instrument();
@@ -282,6 +280,8 @@ pub(crate) fn instantiate(
         return Err(PluginError::Init("start_processing failed".into()));
     }
 
+    // CLAP latency is queried while the plugin is active.
+    let latency = latency_ext.map_or(0, |ext| unsafe { ext.latency(plugin) });
     let descriptor = PluginDescriptor {
         format: PluginFormat::Clap,
         path: source.path.clone(),
@@ -443,7 +443,10 @@ fn main_bus_widths(
         }
         None
     };
-    Some((main_width(true)?, main_width(false)?))
+    Some((
+        main_width(true).unwrap_or(0),
+        main_width(false).unwrap_or(0),
+    ))
 }
 
 fn collect_parameters(plugin: &ClapPlugin, ext: Option<&ClapParams>) -> Vec<PluginParameterSpec> {

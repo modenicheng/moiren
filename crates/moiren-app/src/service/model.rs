@@ -1,6 +1,11 @@
 use moiren_core::protocol::ControlReply;
 use moiren_engine::node::VirtualEndpointId;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SessionGeneration(pub u64);
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +119,85 @@ pub use moiren_windows_audio::session_mixer::{
 
 pub type VadApplicationMoves = BTreeMap<(VirtualEndpointId, String), VadApplicationMoveResult>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginScanConfig {
+    pub use_default_folders: bool,
+    pub folders: Vec<PathBuf>,
+    /// Explicit files or VST3 bundle roots. Each resolves to at most one module.
+    pub files: Vec<PathBuf>,
+}
+
+impl PluginScanConfig {
+    pub(crate) fn valid(&self) -> bool {
+        self.folders
+            .iter()
+            .chain(&self.files)
+            .all(|path| valid_plugin_path(path))
+    }
+}
+
+impl Default for PluginScanConfig {
+    fn default() -> Self {
+        Self {
+            use_default_folders: true,
+            folders: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn valid_plugin_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && !path.as_os_str().as_encoded_bytes().contains(&0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginImportKind {
+    File,
+    Vst3Bundle,
+    Directory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginScanId(pub u64);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PluginScanPhase {
+    #[default]
+    Idle,
+    Discovering,
+    Scanning,
+    Cancelling,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PluginScanProgress {
+    pub total_files: usize,
+    pub settled_files: usize,
+    pub cache_hits: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginScanSummary {
+    Completed {
+        usable_plugins: usize,
+        unsupported_plugins: usize,
+        probe_failures: usize,
+        quarantined_modules: usize,
+    },
+    Cancelled,
+    Error {
+        cause: &'static str,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginScanSnapshot {
+    pub id: Option<PluginScanId>,
+    pub phase: PluginScanPhase,
+    pub progress: Option<PluginScanProgress>,
+    pub result: Option<PluginScanSummary>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppRequest {
     LoadProject(crate::project::ProjectDocument),
@@ -146,10 +230,16 @@ pub enum AppRequest {
     },
     ApplyGraph,
     Start(SessionSpec),
-    /// Scan plugin directories in the sandboxed scanner subprocesses and
-    /// replace the published plugin library. Unchanged scan roots are served
-    /// from the on-disk cache unless `force` bypasses it (the picker's
-    /// forced-rescan row).
+    SetPluginScanConfig(PluginScanConfig),
+    ImportPluginPaths {
+        kind: PluginImportKind,
+        paths: Vec<PathBuf>,
+    },
+    CancelPluginScan,
+    RetryPluginModule {
+        module: PathBuf,
+    },
+    /// Refresh the effective scope. Force bypasses both cache hits and quarantine.
     ScanPlugins {
         force: bool,
     },
@@ -272,8 +362,10 @@ pub struct AppSnapshot {
     /// Refresh failure retains the last successful rows without changing the
     /// session phase/error. A successful refresh clears this owned diagnostic.
     pub catalog_error: Option<String>,
-    /// The latest sandboxed plugin scan; empty until the first scan lands.
+    /// Validated cache entries on startup, followed by completed scans.
     pub plugins: Arc<super::PluginLibrary>,
+    pub plugin_scan_config: Arc<PluginScanConfig>,
+    pub plugin_scan: PluginScanSnapshot,
     pub control: ControlSummary,
     pub signal_topics: super::SignalTopics,
     /// Whether the active session feeds its levels into the tone topic
@@ -312,6 +404,8 @@ impl PartialEq for AppSnapshot {
             && same_arc(&self.loaded_project, &other.loaded_project)
             && (Arc::ptr_eq(&self.catalog, &other.catalog) || self.catalog == other.catalog)
             && (Arc::ptr_eq(&self.plugins, &other.plugins) || self.plugins == other.plugins)
+            && self.plugin_scan_config == other.plugin_scan_config
+            && self.plugin_scan == other.plugin_scan
             && self.exports == other.exports
             && self.export_plan == other.export_plan
             && self.latency_profile == other.latency_profile

@@ -18,7 +18,7 @@ pub(crate) use messages::{ProjectMessage, message_text};
 /// Flattens a file-dialog outcome into the chosen path or the failure
 /// prose. Both fallible layers — the dialog itself and the answer channel —
 /// carry Display errors, so the payload never needs a Debug blob.
-fn dialog_outcome<T>(
+pub(super) fn dialog_outcome<T>(
     outcome: Result<Result<Option<T>, anyhow::Error>, impl std::fmt::Display>,
 ) -> Result<Option<T>, String> {
     match outcome {

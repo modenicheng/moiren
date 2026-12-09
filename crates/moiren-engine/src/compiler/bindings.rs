@@ -1,7 +1,13 @@
 //! Control-side backend ownership is kept apart from graph-to-plan construction.
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::{Arc, atomic::AtomicU64},
+};
 
-use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, PortRole};
+use moiren_core::{
+    graph::{LogicalGraph, NodeId, NodeKind, PortId, PortRole},
+    protocol::{ParamValue, ParameterId, ProcessorId},
+};
 use moiren_signal::{LatestValue, PreparedPublisher};
 
 use super::CompileError;
@@ -40,6 +46,13 @@ pub(super) enum Binding<S: ProcessingSample> {
     /// A live plugin instance with the parameter schema it serves; the
     /// schema must reach the plan's spec table alongside the kernel.
     Plugin(crate::processor::plugin::PluginProcessor<S>),
+    ReusedPlugin {
+        basis: crate::runtime::PlanSnapshot,
+        previous: ProcessorId,
+        faults: Arc<AtomicU64>,
+        initials: Vec<(ParameterId, ParamValue)>,
+    },
+    SilentPlugin(Option<String>),
     Observed(NodeKind, Box<dyn crate::processor::RtObserver<S>>),
     Unmanaged(NodeKind),
 }
@@ -156,8 +169,13 @@ impl<S: ProcessingSample> NodeBindings<S> {
                 | (NodeKind::Limiter, Binding::Limiter(_, _))
                 | (NodeKind::Delay, Binding::Delay(_))
                 | (NodeKind::ChannelMapper, Binding::ChannelMapper(_)) => true,
-                // Plugin nodes bind their processor plus the schema it serves.
-                (NodeKind::Plugin, Binding::Plugin(_)) => true,
+                (NodeKind::Plugin, Binding::Plugin(_) | Binding::SilentPlugin(_)) => true,
+                (
+                    NodeKind::Plugin,
+                    Binding::ReusedPlugin {
+                        basis, previous, ..
+                    },
+                ) => basis.processor_role(*previous) == Some(ProcessorRole::Transform),
                 (kind, Binding::Unmanaged(expected)) => kind == *expected,
                 (kind, Binding::Observed(expected, _)) => kind == *expected,
                 _ => false,
@@ -308,6 +326,33 @@ impl<S: ProcessingSample> NodeBindings<S> {
     ) -> Result<(), CompileError> {
         self.insert(node, Binding::Plugin(processor))
     }
+    pub(crate) fn bind_reused_plugin(
+        &mut self,
+        node: NodeId,
+        basis: crate::runtime::PlanSnapshot,
+        previous: ProcessorId,
+        faults: Arc<AtomicU64>,
+        initials: Vec<(ParameterId, ParamValue)>,
+    ) -> Result<(), CompileError> {
+        self.insert(
+            node,
+            Binding::ReusedPlugin {
+                basis,
+                previous,
+                faults,
+                initials,
+            },
+        )
+    }
+
+    pub(crate) fn bind_silent_plugin(
+        &mut self,
+        node: NodeId,
+        failure: Option<String>,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::SilentPlugin(failure))
+    }
+
     /// Bind a node whose processing is the implicit PassThrough, with all
     /// observation attached through the signal path instead (Meter nodes:
     /// their level signal is prepared by the host's `prepare_levels`).

@@ -75,7 +75,25 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::SetAudioSettings(settings) => {
                 c.set_audio_settings(settings);
             }
-            AppRequest::ScanPlugins { force } => self.plugin_scan.request(force),
+            AppRequest::SetPluginScanConfig(config) => self.set_scan_config(c, config),
+            AppRequest::ImportPluginPaths { kind, paths } => {
+                self.queue_plugin_scan(c, PluginScanWork::Import { kind, paths });
+            }
+            AppRequest::CancelPluginScan => self.cancel_plugin_scan(c),
+            AppRequest::RetryPluginModule { module } => {
+                self.queue_plugin_scan(
+                    c,
+                    PluginScanWork::Scan(plugins::PluginScanMode::Retry(module)),
+                );
+            }
+            AppRequest::ScanPlugins { force } => self.queue_plugin_scan(
+                c,
+                PluginScanWork::Scan(if force {
+                    plugins::PluginScanMode::Force
+                } else {
+                    plugins::PluginScanMode::Incremental
+                }),
+            ),
             #[cfg(windows)]
             AppRequest::SetVadApplicationVolume(request) => {
                 self.set_vad_application_volume(c, request);
@@ -237,7 +255,7 @@ impl ServiceDriver for ManagedDriver {
     fn poll(&mut self, c: &mut ServiceContext, pool: &mut JobPool, budget: RoundBudget) {
         self.poll_completions(c, budget);
         self.poll_catalog(pool);
-        self.poll_plugin_scan(pool);
+        self.poll_plugin_scan(c, pool);
         if let Some(deadline) = self.auto_apply_deadline
             && deadline <= Instant::now()
         {
@@ -258,6 +276,7 @@ impl ServiceDriver for ManagedDriver {
             self.poll_parameters(c);
             self.pump_parameters(c, budget);
             self.finish_apply_confirmation(c, &snapshot);
+            self.poll_plugin_init_faults(c, &snapshot);
             self.poll_reductions(c, &snapshot);
             self.poll_meters(c);
         }
@@ -277,6 +296,7 @@ impl ServiceDriver for ManagedDriver {
     }
     fn begin_exit(&mut self, c: &mut ServiceContext, _: &mut JobPool) {
         self.exiting = true;
+        self.cancel_plugin_scan(c);
         self.apply = false;
         self.retry_failed_streams = false;
         self.apply_configuration = None;
@@ -294,7 +314,7 @@ impl ServiceDriver for ManagedDriver {
             && self.recording_sessions.is_empty()
             && self.cleaning == 0
             && !self.catalog.is_running()
-            && !self.plugin_scan.running
+            && self.plugin_scan.is_drained()
             && self.exports_runtime.is_drained()
             && self
                 .completions

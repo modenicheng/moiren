@@ -80,6 +80,9 @@ impl<S: ProcessingSample> Supervisor<S> {
                 .flat_map(|active| active.bindings.plugin_faults())
                 .filter(|&(_, failed)| failed != 0)
                 .collect(),
+            plugin_init_failures: active
+                .map(|active| active.bindings.plugin_init_failures().clone())
+                .unwrap_or_default(),
             cleanup_error: self.cleanup_error.clone(),
         };
     }

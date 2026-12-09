@@ -66,6 +66,21 @@ impl GraphPreparation {
         settings: &crate::service::AudioSettings,
         profile: crate::service::AudioLatencyProfile,
     ) -> Result<moiren_engine::host::EngineProject, PreparationFailure> {
+        self.configured_engine_project_with_faults(
+            max_block_frames,
+            settings,
+            profile,
+            &mut Vec::new(),
+        )
+    }
+
+    pub(crate) fn configured_engine_project_with_faults(
+        &self,
+        max_block_frames: usize,
+        settings: &crate::service::AudioSettings,
+        profile: crate::service::AudioLatencyProfile,
+        plugin_faults: &mut Vec<GraphFault>,
+    ) -> Result<moiren_engine::host::EngineProject, PreparationFailure> {
         use moiren_core::protocol::ParamValue;
         use moiren_engine::{
             boundary::ClockRole,
@@ -249,40 +264,24 @@ impl GraphPreparation {
                     })?,
                 NodeKind::Bus => NodeConfig::Bus,
                 NodeKind::ChannelSplitter => NodeConfig::ChannelSplitter,
-                NodeKind::Plugin => {
-                    // The assignment resolves against the service's current
-                    // plugin library: preparation instantiates through the
-                    // existing moiren-plugins host (engine-side
-                    // NodeConfig::Plugin lowering), never a new one.
-                    let Some(assignment) = &state.plugin else {
-                        return Err(PreparationFailure::at(
-                            node.id(),
-                            "The Plugin node has no plugin assigned",
-                        ));
-                    };
-                    let Some(entry) = self.plugins.get(&assignment.id) else {
-                        return Err(PreparationFailure::at(
-                            node.id(),
-                            "The assigned plugin is missing from the library; scan plugins",
-                        ));
-                    };
-                    if entry.descriptor.channels() as usize != node.channels() {
-                        return Err(PreparationFailure::at(
-                            node.id(),
-                            format!(
-                                "The plugin needs {} channels but the node has {}",
-                                entry.descriptor.channels(),
-                                node.channels()
-                            ),
-                        ));
+                NodeKind::Plugin => match plugin_entry(&self.plugins, state, node.channels()) {
+                    Ok((assignment, entry)) => {
+                        NodeConfig::Plugin(moiren_engine::processor::PluginSettings {
+                            descriptor: entry.descriptor.clone(),
+                            parameters: entry.parameters.clone(),
+                            preset: assignment.preset.clone(),
+                            preset_program: assignment.preset_program,
+                        })
                     }
-                    NodeConfig::Plugin(moiren_engine::processor::PluginSettings {
-                        descriptor: entry.descriptor.clone(),
-                        parameters: entry.parameters.clone(),
-                        preset: assignment.preset.clone(),
-                        preset_program: assignment.preset_program,
-                    })
-                }
+                    Err(cause) => {
+                        plugin_faults.push(GraphFault {
+                            subject: GraphSubject::Node(node.id()),
+                            cause: cause.into(),
+                            hint: None,
+                        });
+                        NodeConfig::SilentPlugin
+                    }
+                },
             };
             project.nodes.insert(node.id(), config);
             let values = match node.kind() {
@@ -369,4 +368,31 @@ impl GraphPreparation {
             primary_node_of(&self.graph, NodeKind::Pan)?.id(),
         ))
     }
+}
+
+pub(in crate::service) fn plugin_entry<'a>(
+    library: &'a PluginLibrary,
+    state: &'a GraphNodeState,
+    channels: usize,
+) -> Result<(&'a PluginAssignment, &'a crate::service::PluginEntry), &'static str> {
+    use crate::service::{PluginAvailability, fault_causes::*};
+
+    let assignment = state.plugin.as_ref().ok_or(PLUGIN_UNASSIGNED)?;
+    let entry = match library.resolve_assignment(&assignment.id) {
+        PluginAvailability::Available(entry) => entry,
+        PluginAvailability::Unknown => return Err(PLUGIN_UNKNOWN),
+        PluginAvailability::OutOfScope => return Err(PLUGIN_OUT_OF_SCOPE),
+        PluginAvailability::Missing => return Err(PLUGIN_MISSING),
+        PluginAvailability::Quarantined(_) => return Err(PLUGIN_QUARANTINED),
+        PluginAvailability::Unsupported(_) => return Err(PLUGIN_UNSUPPORTED),
+        PluginAvailability::ProbeFailed(_) => return Err(PLUGIN_PROBE_FAILED),
+    };
+    let width = entry
+        .descriptor
+        .effect_bus_width()
+        .map_err(|_| PLUGIN_UNSUPPORTED)?;
+    if width.get() as usize != channels {
+        return Err(PLUGIN_CHANNELS);
+    }
+    Ok((assignment, entry))
 }

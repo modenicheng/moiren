@@ -42,7 +42,15 @@ impl<S: ProcessingSample> Supervisor<S> {
                                     Some(NodeConfig::Input(_) | NodeConfig::Output(_))
                                 ) && previous.nodes.get(node) == self.project.nodes.get(node)
                             });
-                            if same_structure(&previous, &self.project) {
+                            // An explicit resubmission can retry a transient
+                            // plugin failure without changing stored settings.
+                            let retry_plugin_init = previous == self.project
+                                && self.active.as_ref().is_some_and(|active| {
+                                    active.confirmed
+                                        && active.graph == self.desired
+                                        && !active.bindings.plugin_init_failures().is_empty()
+                                });
+                            if !retry_plugin_init && same_structure(&previous, &self.project) {
                                 self.send_values(&previous);
                                 accept_result();
                                 self.publish_snapshot();

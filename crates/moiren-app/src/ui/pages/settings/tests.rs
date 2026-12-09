@@ -9,6 +9,8 @@ use crate::ui::widgets::actions::Density;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, size};
 
+mod plugins;
+
 /// One cached-path frame: notified views re-render, unnotified cached
 /// subtrees replay their paint. `render_frame` refreshes the whole window and
 /// would rebuild every panel regardless of the caches.

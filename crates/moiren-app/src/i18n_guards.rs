@@ -821,6 +821,10 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The audio engine rejected the routing plan",
     "The audio engine reported an internal fault",
     "The audio session is waiting for an audio device or resource",
+    // Plugin preparation, initialization, and scan failure causes.
+    "No plugin is assigned to this channel",
+    "The plugin and channel require the same channel count",
+    "The assigned plugin could not be opened for playback",
     "The channel's channel count disagrees with its wiring",
     "The channel's configuration does not match its kind",
     "The configuration points at a channel that no longer exists",

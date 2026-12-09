@@ -261,17 +261,35 @@ static CLAP_DESCRIPTOR: ClapPluginDescriptor = ClapPluginDescriptor {
     features: [c"audio-effect".as_ptr(), std::ptr::null()].as_ptr(),
 };
 
+#[cfg(scanner_multi_class)]
+static UNSUPPORTED_CLAP_DESCRIPTOR: ClapPluginDescriptor = ClapPluginDescriptor {
+    clap_version: CLAP_VERSION_1_2,
+    id: c"org.moiren.test.no-input".as_ptr(),
+    features: [c"instrument".as_ptr(), std::ptr::null()].as_ptr(),
+    ..CLAP_DESCRIPTOR
+};
+
+#[cfg(scanner_multi_class)]
+static FAILING_CLAP_DESCRIPTOR: ClapPluginDescriptor = ClapPluginDescriptor {
+    clap_version: CLAP_VERSION_1_2,
+    id: c"org.moiren.test.init-failure".as_ptr(),
+    ..CLAP_DESCRIPTOR
+};
+
 unsafe extern "C" fn factory_count(_factory: *const ClapPluginFactory) -> u32 {
-    1
+    if cfg!(scanner_multi_class) { 3 } else { 1 }
 }
 unsafe extern "C" fn factory_descriptor(
     _factory: *const ClapPluginFactory,
     index: u32,
 ) -> *const ClapPluginDescriptor {
-    if index == 0 {
-        &CLAP_DESCRIPTOR
-    } else {
-        std::ptr::null()
+    match index {
+        0 => &CLAP_DESCRIPTOR,
+        #[cfg(scanner_multi_class)]
+        1 => &UNSUPPORTED_CLAP_DESCRIPTOR,
+        #[cfg(scanner_multi_class)]
+        2 => &FAILING_CLAP_DESCRIPTOR,
+        _ => std::ptr::null(),
     }
 }
 unsafe extern "C" fn factory_create(
@@ -280,12 +298,15 @@ unsafe extern "C" fn factory_create(
     plugin_id: *const c_char,
 ) -> *const ClapPlugin {
     let id = unsafe { std::ffi::CStr::from_ptr(plugin_id) };
-    if id.to_bytes() != b"org.moiren.test.gain" {
-        return std::ptr::null();
-    }
+    let descriptor = match id.to_bytes() {
+        b"org.moiren.test.gain" => &CLAP_DESCRIPTOR,
+        #[cfg(scanner_multi_class)]
+        b"org.moiren.test.no-input" => &UNSUPPORTED_CLAP_DESCRIPTOR,
+        _ => return std::ptr::null(),
+    };
     let gain = Box::new(DEFAULT_GAIN);
     let plugin = Box::new(ClapPlugin {
-        desc: &CLAP_DESCRIPTOR,
+        desc: descriptor,
         plugin_data: Box::into_raw(gain).cast(),
         init: clap_plugin_init,
         destroy: clap_plugin_destroy,
@@ -383,6 +404,10 @@ unsafe extern "C" fn clap_plugin_get_extension(
 }
 
 unsafe extern "C" fn ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
+    #[cfg(scanner_multi_class)]
+    if _is_input && std::ptr::eq(unsafe { (*_plugin).desc }, &UNSUPPORTED_CLAP_DESCRIPTOR) {
+        return 0;
+    }
     1
 }
 unsafe extern "C" fn ports_get(
@@ -395,8 +420,9 @@ unsafe extern "C" fn ports_get(
     info.id = if is_input { 1 } else { 2 };
     info.name = [0; 256];
     info.flags = 1; // CLAP_AUDIO_PORT_IS_MAIN
-    info.channel_count = CHANNELS as u32;
-    info.port_type = c"stereo".as_ptr();
+    let (width, port_type) = if cfg!(scanner_multi_class) { (1, c"mono") } else { (CHANNELS as u32, c"stereo") };
+    info.channel_count = width;
+    info.port_type = port_type.as_ptr();
     info.in_place_pair = 0;
     true
 }

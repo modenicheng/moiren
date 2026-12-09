@@ -1,92 +1,118 @@
-//! The scanner half of the out-of-process scan sandbox (see
-//! `moiren_plugins::sandbox`). The parent spawns this binary once per scan
-//! root with `ROOT REPORT_PATH` as its arguments; this process enumerates,
-//! loads and probes every plugin binary it finds under the root, writes the
-//! JSON report to `REPORT_PATH`, and exits zero. Any crash, hang, or plugin
-//! that takes the process down surfaces to the parent as a typed
-//! `SandboxError` for this root only — never in the host process.
-//!
-//! The report travels through the file argument, not stdout: loaded plugins
-//! may print to this process's stdout, and one stray write would corrupt a
-//! stream-carried report.
-//!
-//! Two environment hooks exist for the sandbox test suite (they compare
-//! against the root path and are inert for every other value):
-//! `MOIREN_SCANNER_TEST_HANG=<root>` parks forever, and
-//! `MOIREN_SCANNER_TEST_CRASH=<root>` exits with a distinctive code.
+//! Out-of-process plugin scanner. `ROOT REPORT_PATH` writes the legacy report.
+//! `--probe-files MANIFEST REPORT_PATH` reads a JSON array of candidates and
+//! writes a JSON array of module results in the same order.
 
-use std::{env, fs, io::Write as _, path::PathBuf};
-
-use moiren_plugins::{
-    instantiate,
-    sandbox::{
-        PROBE_MAX_BLOCK_FRAMES, PROBE_SAMPLE_RATE, SandboxDescriptor, SandboxFailure, SandboxReport,
-    },
-    scan,
+use std::{
+    env,
+    fs::{File, OpenOptions},
+    io::{self, BufReader, BufWriter, Write as _},
+    path::{Path, PathBuf},
 };
 
-/// The exit code of the deliberate test crash; the suite matches it. Kept
-/// inside one byte: POSIX exit statuses truncate to the low 8 bits, so a
-/// wider "distinctive" code would read differently across platforms.
+use moiren_plugins::{
+    sandbox::{PluginClassOutcome, SandboxFailure, SandboxReport, probe_candidate},
+    scan::{PluginCandidate, discover_candidates},
+};
+use serde::Serialize;
+
+// Kept inside one byte so POSIX and Windows expose the same exit code.
 const TEST_CRASH_EXIT_CODE: i32 = 0x5C;
 
 fn main() {
     let mut arguments = env::args_os().skip(1);
-    let (Some(root), Some(report_path)) = (arguments.next(), arguments.next()) else {
-        // A malformed invocation is a caller bug, not a plugin failure.
+    let (Some(first), Some(second)) = (arguments.next(), arguments.next()) else {
         std::process::exit(2);
     };
-    let root = PathBuf::from(root);
-    if env::var_os("MOIREN_SCANNER_TEST_HANG").is_some_and(|hook| hook == root) {
+    let result = if first == "--probe-files" {
+        let Some(report) = arguments.next() else {
+            std::process::exit(2);
+        };
+        let heartbeat = arguments.next();
+        probe_files(
+            Path::new(&second),
+            Path::new(&report),
+            heartbeat.as_deref().map(Path::new),
+        )
+    } else {
+        scan_root(&PathBuf::from(first), Path::new(&second))
+    };
+    if let Err(error) = result {
+        eprintln!("scanner failed: {error}");
+        std::process::exit(3);
+    }
+}
+
+fn probe_files(manifest: &Path, report: &Path, heartbeat: Option<&Path>) -> io::Result<()> {
+    let candidates: Vec<PluginCandidate> =
+        serde_json::from_reader(BufReader::new(File::open(manifest)?))?;
+    // One byte per finished module resets the parent's per-file deadline.
+    let mut heartbeat = heartbeat
+        .map(|path| OpenOptions::new().write(true).create_new(true).open(path))
+        .transpose()?;
+    let mut results = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        test_fault(&candidate.path);
+        results.push(probe_candidate(&candidate));
+        if let Some(file) = &mut heartbeat {
+            file.write_all(b".")?;
+        }
+    }
+    write_report(report, &results)
+}
+
+fn scan_root(root: &Path, report_path: &Path) -> io::Result<()> {
+    test_fault(root);
+    let mut report = SandboxReport::default();
+    for candidate in discover_candidates(&[root.to_path_buf()], true) {
+        let result = probe_candidate(&candidate);
+        for outcome in result.classes {
+            match outcome {
+                PluginClassOutcome::Usable(descriptor) => report.descriptors.push(descriptor),
+                PluginClassOutcome::Unsupported { identity, reason } => {
+                    report.failures.push(SandboxFailure {
+                        path: identity.module,
+                        reason: format!(
+                            "{} {} could not be instantiated: {reason}",
+                            identity.format.label(),
+                            identity.name
+                        ),
+                    })
+                }
+                PluginClassOutcome::ProbeFailed { identity, kind } => {
+                    let reason = if identity.class_id.is_some() {
+                        format!(
+                            "{} {} could not be instantiated: {kind}",
+                            identity.format.label(),
+                            identity.name
+                        )
+                    } else {
+                        kind.to_string()
+                    };
+                    report.failures.push(SandboxFailure {
+                        path: identity.module,
+                        reason,
+                    });
+                }
+            }
+        }
+    }
+    write_report(report_path, &report)
+}
+
+fn write_report(path: &Path, report: &impl Serialize) -> io::Result<()> {
+    let file = File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer(&mut writer, report)?;
+    writer.flush()
+}
+
+fn test_fault(path: &Path) {
+    if env::var_os("MOIREN_SCANNER_TEST_HANG").is_some_and(|hook| hook == path) {
         loop {
             std::thread::park();
         }
     }
-    if env::var_os("MOIREN_SCANNER_TEST_CRASH").is_some_and(|hook| hook == root) {
+    if env::var_os("MOIREN_SCANNER_TEST_CRASH").is_some_and(|hook| hook == path) {
         std::process::exit(TEST_CRASH_EXIT_CODE);
-    }
-
-    let outcome = scan::scan_directories(std::slice::from_ref(&root));
-    let mut report = SandboxReport {
-        descriptors: Vec::new(),
-        failures: outcome
-            .failures
-            .into_iter()
-            .map(|(path, reason)| SandboxFailure { path, reason })
-            .collect(),
-    };
-    for descriptor in outcome.descriptors {
-        // The probe is the dangerous half of a scan — it runs real plugin
-        // code — which is exactly why it lives in this process.
-        match instantiate(&descriptor, PROBE_SAMPLE_RATE, PROBE_MAX_BLOCK_FRAMES) {
-            Ok(instance) => report.descriptors.push(SandboxDescriptor {
-                parameters: instance.parameters().to_vec(),
-                latency_frames: instance.latency_frames(),
-                presets: instance.preset_names(),
-                descriptor,
-            }),
-            Err(error) => report.failures.push(SandboxFailure {
-                path: descriptor.path.clone(),
-                reason: format!(
-                    "{} {} could not be instantiated: {error}",
-                    descriptor.format.label(),
-                    descriptor.name
-                ),
-            }),
-        }
-    }
-
-    let report_path = PathBuf::from(report_path);
-    let write = || -> std::io::Result<()> {
-        let mut file = fs::File::create(&report_path)?;
-        serde_json::to_writer(&mut file, &report)?;
-        file.flush()
-    };
-    if let Err(error) = write() {
-        // Exit non-zero so the parent sees a crash rather than trusting a
-        // half-written file; stderr carries the cause for anyone running the
-        // scanner by hand (the parent attaches no stream to it).
-        eprintln!("report write failed: {error}");
-        std::process::exit(3);
     }
 }

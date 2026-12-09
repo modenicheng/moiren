@@ -21,7 +21,7 @@ pub(crate) struct Desktop {
     resume: Option<PresentationSnapshot>,
     pub(super) state_path: Option<std::path::PathBuf>,
     state_save: Option<Task<()>>,
-    preference_saves: Vec<Task<()>>,
+    closed_preferences: Option<preferences::PreferenceStore>,
     closed_autosave: Option<autosave::Autosave>,
     shutting_down: bool,
     /// Last poll's minimized state of the main window; a restore transition
@@ -55,7 +55,6 @@ struct PresentationSnapshot {
         crate::project::ProjectDocument,
         std::path::PathBuf,
     )>,
-    preferences: crate::project::AppPreferences,
 }
 
 impl PresentationSnapshot {
@@ -78,7 +77,6 @@ impl PresentationSnapshot {
             project_message: shell.project_io.message.take(),
             startup_recovery: shell.project_io.startup_recovery.take(),
             pending_project: shell.project_io.pending.take(),
-            preferences: shell.preferences.values.clone(),
         }
     }
 
@@ -102,11 +100,6 @@ impl PresentationSnapshot {
         shell.project_io.startup_recovery = self.startup_recovery;
         shell.project_io.busy = self.pending_project.is_some();
         shell.project_io.pending = self.pending_project;
-        shell.chrome.density = match self.preferences.density {
-            crate::project::UiDensity::Compact => Density::Compact,
-            crate::project::UiDensity::Comfortable => Density::Comfortable,
-        };
-        shell.preferences.values = self.preferences;
     }
 }
 
@@ -144,7 +137,10 @@ impl Desktop {
             }
             desktop.save_window_state(cx);
             let save = desktop.state_save.take();
-            let preferences = std::mem::take(&mut desktop.preference_saves);
+            let preferences = desktop
+                .closed_preferences
+                .take()
+                .and_then(|store| store.save);
             let autosave = desktop
                 .closed_autosave
                 .as_ref()
@@ -153,7 +149,7 @@ impl Desktop {
                 if let Some(save) = save {
                     save.await;
                 }
-                for pending in preferences {
+                if let Some(pending) = preferences {
                     pending.await;
                 }
                 if let Some(autosave) = autosave {
@@ -176,7 +172,7 @@ impl Desktop {
             resume: None,
             state_path,
             state_save: None,
-            preference_saves: Vec::new(),
+            closed_preferences: None,
             closed_autosave: None,
             shutting_down: false,
             main_window_minimized: false,
@@ -233,7 +229,6 @@ impl Desktop {
                     if let Some(resume) = resume {
                         resume.restore(&mut shell);
                     }
-                    shell.sync_recording_preview(cx);
                     shell.window_state = capture_window_state(window, shell.presentation.page());
                     shell
                 })
@@ -250,15 +245,20 @@ impl Desktop {
                 true
             });
         })?;
-        let preferences = std::mem::take(&mut self.preference_saves);
-        if !preferences.is_empty() {
-            let pending = cx.background_executor().spawn(async move {
-                for pending in preferences {
-                    pending.await;
-                }
+        if let Some(mut preferences) = self.closed_preferences.take() {
+            // Old window completion watchers stay retired; the writer and
+            // plugin save feedback continue with the new window.
+            preferences.quitting = Default::default();
+            shell.update(cx, |shell, cx| {
+                shell.chrome.density = match preferences.values.density {
+                    crate::project::UiDensity::Compact => Density::Compact,
+                    _ => Density::Comfortable,
+                };
+                shell.preferences = preferences;
+                shell.sync_plugin_scan_preferences(cx);
             });
-            shell.update(cx, |shell, _| shell.preferences.save = Some(pending));
         }
+        shell.update(cx, |shell, cx| shell.sync_recording_preview(cx));
         if let Some(save) = self.closed_autosave.take() {
             shell.update(cx, |shell, _| shell.autosave = save);
         }
@@ -395,9 +395,7 @@ impl Desktop {
         self.resume = Some(PresentationSnapshot::capture(shell));
         self.window = None;
         self.shell = None;
-        if let Some(pending) = shell.preferences.save.take() {
-            self.preference_saves.push(pending);
-        }
+        self.closed_preferences = Some(std::mem::take(&mut shell.preferences));
         self.save_window_state(cx);
     }
 
@@ -535,6 +533,12 @@ impl Desktop {
             // actions.
             self.poll_without_window(cx)
         };
+        if changed && let Some(preferences) = &mut self.closed_preferences {
+            preferences.sync_closed_plugin_scan_preferences(
+                &self.state.read(cx).snapshot.plugin_scan_config,
+                cx.background_executor(),
+            );
+        }
         if self.state.read(cx).snapshot.phase == SessionPhase::Exited {
             // The pump tick already requested the quit when it drained the
             // exit (and requesting it again is harmless); either way the

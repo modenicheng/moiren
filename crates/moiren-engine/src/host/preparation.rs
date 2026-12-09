@@ -1,7 +1,9 @@
 use std::{
+    collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
+        atomic::AtomicU64,
         mpsc::{Receiver, SyncSender},
     },
     thread,
@@ -9,7 +11,7 @@ use std::{
 
 use moiren_core::{
     graph::{EdgeId, LogicalGraph, NodeId, NodeKind},
-    protocol::{ParamValue, ProcessorId},
+    protocol::{ParamValue, ParameterId, ProcessorId},
 };
 
 use super::{
@@ -42,6 +44,7 @@ pub(crate) struct PrepareJob {
     pub epoch: u64,
     pub project: EngineProject,
     pub reuse: Vec<(NodeId, ProcessorId)>,
+    pub plugin_reuse: BTreeMap<NodeId, (ProcessorId, Arc<AtomicU64>)>,
     pub edge_reuse: Vec<(EdgeId, ProcessorId)>,
     pub initial_parameters: Vec<ParameterTarget>,
     pub observer_reuse: Vec<(NodeId, ProcessorId)>,
@@ -349,22 +352,49 @@ fn bind_host_processors<S: ProcessingSample>(
             }
             NodeConfig::ChannelSplitter => continue,
             NodeConfig::Plugin(settings) => {
-                // Instantiation runs control-side here; the activated
-                // instance is adapted straight onto the plugin binding.
-                let engine = &job.project.processing.engine;
-                match PluginProcessor::<S>::new(
-                    settings,
-                    engine.processing_sr,
-                    engine.max_block_frames,
-                ) {
-                    Ok(processor) => bindings.bind_plugin(node, processor),
-                    Err(error) => {
-                        return Err(Diagnostic::Compile(format!(
-                            "plugin instantiation failed: {error}"
-                        )));
+                if let Some((previous, faults)) = job.plugin_reuse.get(&node) {
+                    let basis = job
+                        .active
+                        .as_ref()
+                        .expect("plugin reuse has an active plan");
+                    let initials = settings
+                        .parameters
+                        .iter()
+                        .filter_map(|spec| {
+                            let parameter = ParameterId(spec.id);
+                            job.initial_parameters
+                                .contains(&ParameterTarget::Node { node, parameter })
+                                .then(|| {
+                                    (
+                                        parameter,
+                                        initial(parameter, ParamValue::Float(spec.default)),
+                                    )
+                                })
+                        })
+                        .collect();
+                    bindings.bind_reused_plugin(
+                        node,
+                        basis.clone(),
+                        *previous,
+                        Arc::clone(faults),
+                        initials,
+                    )
+                } else {
+                    let engine = &job.project.processing.engine;
+                    match PluginProcessor::<S>::new(
+                        settings,
+                        engine.processing_sr,
+                        engine.max_block_frames,
+                    ) {
+                        Ok(mut processor) => {
+                            processor.resolve_initials(initial);
+                            bindings.bind_plugin(node, processor)
+                        }
+                        Err(error) => bindings.bind_silent_plugin(node, Some(error.to_string())),
                     }
                 }
             }
+            NodeConfig::SilentPlugin => bindings.bind_silent_plugin(node, None),
             _ => unreachable!(),
         };
         result.map_err(|error| Diagnostic::Compile(error.to_string()))?;

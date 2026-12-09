@@ -22,6 +22,7 @@ use controls::*;
 use moiren_core::graph::NodeKind;
 
 mod builtin_controls;
+mod plugins;
 mod recorder_controls;
 mod sections;
 
@@ -236,7 +237,7 @@ fn node_properties(
         properties = sections::sink_section(properties, snapshot, entry, cx);
     }
     if node.kind() == NodeKind::Plugin {
-        properties = sections::plugin_section(properties, snapshot, entry, cx);
+        properties = properties.child(plugins::plugin_section(shell, snapshot, entry, cx));
     }
     if node.kind() == NodeKind::Gain {
         properties = sections::gain_section(properties, shell, id, cx);

@@ -20,6 +20,7 @@ mod model;
 mod model_tests;
 mod open_failures;
 mod persistence;
+mod plugins;
 mod transaction;
 use fields::{choices, pref_choices, rate_title, row_with_note, rows, select_trigger};
 // `row` rides the pub(crate) re-export below: the devices page's creation
@@ -33,6 +34,7 @@ pub(crate) use model::{
     Direction, Draft, Editor, Section, SettingsEditor, StreamTarget, device_stream_mut,
 };
 pub(crate) use open_failures::open_failure_panel;
+pub(crate) use plugins::PluginSettingsState;
 
 /// The settings workspace: rebuilt only when the published snapshot
 /// (diagnostics), the active section, the audio draft, or one of the
@@ -55,6 +57,7 @@ pub(crate) struct SettingsKey {
     pending_request: bool,
     saving_audio: bool,
     project_message: Option<project::ProjectMessage>,
+    plugins: Option<plugins::PluginSettingsKey>,
 }
 
 pub(crate) type SettingsPanelHost = PanelHost<SettingsPanel>;
@@ -76,7 +79,8 @@ impl CachedPanel for SettingsPanel {
             pending_request: state.pending_request,
             saving_audio: settings.busy(),
             project_message: shell.project_io.message.clone(),
-            scroll: shell.settings.scroll.offset().y,
+            scroll: page_scroll(shell).offset().y,
+            plugins: (settings.section == Section::Plugins).then(|| plugins::key(shell, cx)),
         }
     }
 
@@ -94,11 +98,20 @@ impl CachedPanel for SettingsPanel {
         owner: &Entity<Self::Owner>,
         cx: &mut Context<PanelHost<Self>>,
     ) -> Vec<Subscription> {
-        let inputs = owner.read_with(cx, |shell, _| shell.settings.editor.buffer_inputs.globals());
-        inputs
-            .iter()
-            .map(|input| cx.observe(input, |host, _, cx| host.notify_nested(cx)))
-            .collect()
+        let section = owner.read(cx).settings.editor.section;
+        match section {
+            Section::Audio => owner
+                .read(cx)
+                .settings
+                .editor
+                .buffer_inputs
+                .globals()
+                .iter()
+                .map(|input| cx.observe(input, |host, _, cx| host.notify_nested(cx)))
+                .collect(),
+            Section::Plugins => vec![plugins::observe_search(owner, cx)],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -112,7 +125,16 @@ pub(crate) struct SettingsPageState {
     pub(crate) editor: SettingsEditor,
     pub(crate) menu: Option<ValueMenu>,
     pub(crate) scroll: ScrollHandle,
+    pub(crate) plugins: PluginSettingsState,
     pub(crate) panel: Entity<SettingsPanelHost>,
+}
+
+fn page_scroll(shell: &StudioShell) -> &ScrollHandle {
+    if shell.settings.editor.section == Section::Plugins {
+        &shell.settings.plugins.page_scroll
+    } else {
+        &shell.settings.scroll
+    }
 }
 
 pub(crate) fn mount(shell: &StudioShell, _window: &Window) -> AnyElement {
@@ -148,6 +170,12 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
             ActionIcon::Sliders,
             t!("Interface"),
             Section::Interface,
+        ),
+        (
+            "settings-nav-plugins",
+            ActionIcon::Plug,
+            t!("Plugins"),
+            Section::Plugins,
         ),
         (
             "settings-nav-diagnostics",
@@ -198,8 +226,10 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
     let content = match shell.settings.editor.section {
         Section::Audio => audio(shell, cx).into_any_element(),
         Section::Interface => interface(shell, cx).into_any_element(),
+        Section::Plugins => plugins::page(shell, cx).into_any_element(),
         Section::Diagnostics => diagnostics(shell, cx).into_any_element(),
     };
+    let scroll = page_scroll(shell);
     div()
         .id("settings-page")
         .size_full()
@@ -273,7 +303,7 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                     div().flex_1().min_w_0().min_h_0().flex().flex_col().child(
                         scroll_region(
                             "scrollbar-settings-scroll",
-                            &shell.settings.scroll,
+                            scroll,
                             ScrollbarAxis::Vertical,
                             div()
                                 .id("settings-scroll")
@@ -285,7 +315,7 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                                 // past the page.
                                 .w_full()
                                 .h_full()
-                                .track_scroll(&shell.settings.scroll)
+                                .track_scroll(scroll)
                                 .restrict_scroll_to_axis()
                                 .overflow_y_scroll()
                                 .on_scroll_wheel(notify_owner(this.clone()))

@@ -299,6 +299,23 @@ fn small_snapshot_inputs_match_tracks_directly_compared_fields() {
     assert!(oracle(&c, &published), "catalog error: both agree");
     let published = snapshot(&c);
 
+    c.set_plugin_scan_config(PluginScanConfig {
+        use_default_folders: false,
+        ..Default::default()
+    });
+    assert!(!small_snapshot_inputs_match(&c, &published));
+    assert!(oracle(&c, &published), "plugin scan scope: both agree");
+    let published = snapshot(&c);
+
+    c.plugin_scan.phase = PluginScanPhase::Scanning;
+    c.plugin_scan.progress = Some(PluginScanProgress {
+        total_files: 1,
+        ..Default::default()
+    });
+    assert!(!small_snapshot_inputs_match(&c, &published));
+    assert!(oracle(&c, &published), "plugin scan progress: both agree");
+    let published = snapshot(&c);
+
     c.tone_session = true;
     assert!(!small_snapshot_inputs_match(&c, &published));
     assert!(oracle(&c, &published), "tone session: both agree");

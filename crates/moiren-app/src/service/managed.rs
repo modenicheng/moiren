@@ -9,6 +9,8 @@ use moiren_engine::host::{
 };
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 mod driver;
@@ -88,31 +90,53 @@ struct PendingParameter {
 enum Completion {
     Reaped(SessionGeneration),
     Catalog(Result<DeviceCatalog, BackendError>),
-    /// One sandboxed plugin scan; per-plugin problems stay inside the
-    /// library's failures, this carries only scan-level failures (a missing
-    /// scanner executable, for instance).
-    PluginScan(Result<PluginLibrary, BackendError>),
+    PluginScan {
+        token: PluginScanToken,
+        result: Result<Option<plugins::PluginScanOutcome>, BackendError>,
+    },
+    PluginImport {
+        token: PluginScanToken,
+        result: Result<PluginScanConfig, BackendError>,
+    },
     Exports(Result<super::exports::runtime::Batch, String>),
 }
 
-/// Sandbox-scan bookkeeping in the CatalogRefresher shape: at most one
-/// in-flight scan, explicit requests only (no startup automation — spawning
-/// scanner subprocesses on every launch is not wanted yet). The scan itself
-/// consults the on-disk per-root cache; `force` marks a user-initiated
-/// rescan that must bypass it, and the latest request's flag wins.
-#[derive(Default)]
-struct PluginScanState {
-    requested: bool,
-    force: bool,
-    running: bool,
-}
-impl PluginScanState {
-    fn request(&mut self, force: bool) {
-        self.requested = true;
-        self.force = force;
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PluginScanToken {
+    id: PluginScanId,
+    config_generation: u64,
 }
 
+#[derive(Clone)]
+enum PluginScanWork {
+    Scan(plugins::PluginScanMode),
+    Import {
+        kind: PluginImportKind,
+        paths: Vec<PathBuf>,
+    },
+}
+
+struct QueuedPluginScan {
+    token: PluginScanToken,
+    work: PluginScanWork,
+}
+
+struct ActivePluginScan {
+    token: PluginScanToken,
+    cancelled: Arc<AtomicBool>,
+    progress: Arc<Mutex<Option<PluginScanProgress>>>,
+    last_progress: Option<Instant>,
+    error_cause: &'static str,
+}
+
+#[derive(Default)]
+struct PluginScanState {
+    next_id: u64,
+    config_generation: u64,
+    queued: Option<QueuedPluginScan>,
+    active: Option<ActivePluginScan>,
+    cache_to_save: Option<Arc<plugin_cache::ScanCache>>,
+}
 /// Delay before a structure edit automatically applies; consecutive edits
 /// within the window coalesce into one rebuild.
 const AUTO_APPLY_DELAY: Duration = Duration::from_millis(200);
