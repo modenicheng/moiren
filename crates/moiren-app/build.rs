@@ -90,4 +90,37 @@ fn main() {
             .manifest_optional()
             .unwrap();
     }
+
+    // Plugin editor strip icons (Tabler). White strokes so the Win32 blit can
+    // tint them to any theme color at draw time.
+    let icons = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("assets/icons");
+    for (name, file) in [
+        ("plugin-pin", "pin.svg"),
+        ("plugin-maximize", "arrows-maximize.svg"),
+        ("plugin-minimize", "arrows-minimize.svg"),
+        ("plugin-close", "x.svg"),
+    ] {
+        let path = icons.join(file);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let svg = fs::read_to_string(&path)
+            .unwrap()
+            .replace("currentColor", "#FFFFFF");
+        for size in [16u32, 24, 32] {
+            let pixels = render(&svg, size);
+            let rgba: Vec<u8> = pixels
+                .pixels()
+                .iter()
+                .flat_map(|pixel| {
+                    let straight = pixel.demultiply();
+                    [
+                        straight.red(),
+                        straight.green(),
+                        straight.blue(),
+                        straight.alpha(),
+                    ]
+                })
+                .collect();
+            fs::write(output.join(format!("{name}-{size}.rgba")), rgba).unwrap();
+        }
+    }
 }

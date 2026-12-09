@@ -3,6 +3,12 @@
 //! All `unsafe` Win32 FFI is isolated inside `win.rs`; this module exposes a
 //! safe interface implementing [`moiren_engine::host::PluginLifecycleHost`].
 
+// The non-Windows stub does not consume the Win32 host surface; the
+// Windows backend is the only consumer of these messages and helpers.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+#[cfg(windows)]
+mod icons;
 #[cfg(not(windows))]
 mod stub;
 #[cfg(windows)]

@@ -21,12 +21,14 @@ use moiren_plugins::{
 };
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
             Gdi::{
-                BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
-                InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject,
+                AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+                BLENDFUNCTION, BeginPaint, CreateCompatibleDC, CreateDIBSection, CreatePen,
+                CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, FillRect, HDC,
+                InvalidateRect, PAINTSTRUCT, PS_SOLID, RoundRect, ScreenToClient, SelectObject,
             },
         },
         System::{
@@ -34,26 +36,30 @@ use windows::{
             Ole::{OleInitialize, OleUninitialize},
         },
         UI::{
-            HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             WindowsAndMessaging::{
                 CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW,
                 DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
-                GetWindowLongPtrW, HCURSOR, HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-                IDC_HAND, KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
-                RegisterClassExW, SIZE_MINIMIZED, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
+                GetWindowLongPtrW, HCURSOR, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+                HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_MESSAGE,
+                HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsZoomed, KillTimer,
+                LoadCursorW, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage,
+                RegisterClassExW, SIZE_MINIMIZED, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
+                SM_CYSIZEFRAME, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
                 SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer,
                 SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
                 WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
-                WM_DPICHANGED, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCMOUSEMOVE,
-                WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-                WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+                WM_DPICHANGED, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE,
+                WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE,
+                WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_MAXIMIZEBOX, WS_POPUP,
+                WS_THICKFRAME, WS_VISIBLE,
             },
         },
     },
     core::{PCWSTR, w},
 };
 
-use super::{PluginLiveStatus, PreparedPayload, SharedHostState, UiCommand};
+use super::{PluginLiveStatus, PreparedPayload, SharedHostState, UiCommand, icons::StripIcon};
 
 const WM_APP_CMD: u32 = WM_APP + 1;
 const TIMER_ID_PUMP: usize = 1;
@@ -61,19 +67,22 @@ const TIMER_PERIOD_MS: u32 = 16;
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 const HOST_STRIP_LOGICAL_HEIGHT: i32 = 26;
-const PIN_BTN_LOGICAL_W: i32 = 24;
-const PIN_BTN_LOGICAL_H: i32 = 20;
-const PIN_BTN_LOGICAL_RIGHT_PAD: i32 = 6;
+const BTN_LOGICAL_W: i32 = 24;
+const BTN_LOGICAL_H: i32 = 20;
+const BTN_LOGICAL_GAP: i32 = 2;
+const BTN_LOGICAL_RIGHT_PAD: i32 = 6;
 const MIN_EDITOR_WIDTH: u32 = 160;
 const MIN_EDITOR_HEIGHT: u32 = 100;
 
-const BG_COLOR: COLORREF = COLORREF(0x001D_1816); // #16181D
-const DIVIDER_COLOR: COLORREF = COLORREF(0x0036_2C28); // #282C36
+const BG_COLOR: COLORREF = COLORREF(0x001B_1511); // #11151B, theme SURFACE
+const DIVIDER_COLOR: COLORREF = COLORREF(0x003A_302A); // #2A303A, theme BORDER
 const BTN_HOVER_BG: COLORREF = COLORREF(0x0038_2D28); // #282D38
 const BTN_PINNED_BG: COLORREF = COLORREF(0x0054_3A24); // #243A54
 const BTN_PINNED_BORDER: COLORREF = COLORREF(0x00F5_9F5B); // #5B9FF5
 const ICON_IDLE_COLOR: COLORREF = COLORREF(0x00B2_A39A); // #9AA3B2
 const ICON_PINNED_COLOR: COLORREF = COLORREF(0x00FF_B974); // #74B9FF
+const ICON_HOVER_COLOR: COLORREF = COLORREF(0x00FA_F8F6); // #F6F8FA, theme TEXT
+const ICON_CLOSE_HOVER_COLOR: COLORREF = COLORREF(0x005A_6BE7); // #E76B5A, close hover
 
 const CMD_CLASS: PCWSTR = w!("MoirenPluginCmdWindow");
 const WRAPPER_CLASS: PCWSTR = w!("MoirenPluginWrapperWindow");
@@ -163,17 +172,8 @@ impl ResizeControl {
         let strip = strip_height_px(dpi);
         let content_w = size.width.max(MIN_EDITOR_WIDTH) as i32;
         let content_h = size.height.max(MIN_EDITOR_HEIGHT) as i32;
-        let client_h = content_h + strip;
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: content_w,
-            bottom: client_h,
-        };
-        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-        unsafe {
-            let _ = AdjustWindowRectExForDpi(&mut rect, style, false, WINDOW_EX_STYLE(0), dpi);
-        }
+        // Frameless wrapper: the client area is the whole window, so the outer
+        // size is the plugin content plus the caption strip.
         self.in_host_resize.store(true, Ordering::Release);
         unsafe {
             let _ = SetWindowPos(
@@ -181,8 +181,8 @@ impl ResizeControl {
                 None,
                 0,
                 0,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
+                content_w,
+                content_h + strip,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
             let _ = SetWindowPos(
@@ -235,7 +235,7 @@ struct WindowUserData {
     node: NodeId,
     sta: Weak<StaState>,
     resize: Arc<ResizeControl>,
-    pin_hovered: Cell<bool>,
+    hovered: Cell<Option<StripButton>>,
     pinned: Cell<bool>,
 }
 
@@ -274,20 +274,125 @@ fn strip_height_px(dpi: u32) -> i32 {
     mul_div(HOST_STRIP_LOGICAL_HEIGHT, dpi.max(96), 96).max(20)
 }
 
-fn pin_button_rect(client_w: i32, dpi: u32) -> RECT {
+/// Frameless wrapper style: no native title bar; the strip drawn in
+/// `wrapper_wndproc` acts as the caption and resize borders are manual.
+fn wrapper_style() -> WINDOW_STYLE {
+    WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripButton {
+    Pin,
+    Maximize,
+    Close,
+}
+
+/// Right-to-left: Close, Maximize, Pin; every button the same size.
+fn strip_button_rects(client_w: i32, dpi: u32) -> [(StripButton, RECT); 3] {
     let dpi = dpi.max(96);
     let strip = strip_height_px(dpi);
-    let btn_w = mul_div(PIN_BTN_LOGICAL_W, dpi, 96);
-    let btn_h = mul_div(PIN_BTN_LOGICAL_H, dpi, 96);
-    let pad_r = mul_div(PIN_BTN_LOGICAL_RIGHT_PAD, dpi, 96);
-    let right = (client_w - pad_r).max(btn_w);
-    let left = right - btn_w;
+    let btn_w = mul_div(BTN_LOGICAL_W, dpi, 96);
+    let btn_h = mul_div(BTN_LOGICAL_H, dpi, 96);
+    let gap = mul_div(BTN_LOGICAL_GAP, dpi, 96);
+    let pad_r = mul_div(BTN_LOGICAL_RIGHT_PAD, dpi, 96);
     let top = (strip - btn_h) / 2;
-    RECT {
-        left,
-        top,
-        right,
-        bottom: top + btn_h,
+    let mut right = (client_w - pad_r).max(btn_w);
+    let mut rects = [
+        (StripButton::Close, RECT::default()),
+        (StripButton::Maximize, RECT::default()),
+        (StripButton::Pin, RECT::default()),
+    ];
+    for (_, rect) in &mut rects {
+        let left = (right - btn_w).max(0);
+        *rect = RECT {
+            left,
+            top,
+            right,
+            bottom: top + btn_h,
+        };
+        right = left - gap;
+    }
+    rects
+}
+
+fn strip_button_at(client_w: i32, dpi: u32, x: i32, y: i32) -> Option<StripButton> {
+    strip_button_rects(client_w, dpi)
+        .into_iter()
+        .find(|(_, rect)| point_in_rect(*rect, x, y))
+        .map(|(btn, _)| btn)
+}
+
+/// `COLORREF` stores `0x00BBGGRR`; the icon rasterizer tints from `0xRRGGBB`.
+fn colorref_to_rgb(color: COLORREF) -> u32 {
+    let r = color.0 & 0xff;
+    let g = (color.0 >> 8) & 0xff;
+    let b = (color.0 >> 16) & 0xff;
+    (r << 16) | (g << 8) | b
+}
+
+/// Blits one rasterized strip icon centred inside `rect` with per-pixel
+/// alpha. GDI failures are ignored: the glyph is simply skipped.
+fn blit_icon(hdc: HDC, rect: RECT, icon: StripIcon, rgb: u32, dpi: u32) {
+    let icon_px = mul_div(14, dpi, 96).max(12) as u32;
+    let Some((w, h, bgra)) = super::icons::premultiplied_bgra(icon, icon_px, rgb) else {
+        return;
+    };
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32), // negative height: top-down rows
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let bitmap = unsafe { CreateDIBSection(Some(hdc), &info, DIB_RGB_COLORS, &mut bits, None, 0) };
+    let Ok(bitmap) = bitmap else {
+        return;
+    };
+    if bits.is_null() {
+        unsafe {
+            let _ = DeleteObject(bitmap.into());
+        }
+        return;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast::<u8>(), bgra.len()) };
+    let mem = unsafe { CreateCompatibleDC(Some(hdc)) };
+    if mem.is_invalid() {
+        unsafe {
+            let _ = DeleteObject(bitmap.into());
+        }
+        return;
+    }
+    let old = unsafe { SelectObject(mem, bitmap.into()) };
+    let x = rect.left + ((rect.right - rect.left - w as i32) / 2).max(0);
+    let y = rect.top + ((rect.bottom - rect.top - h as i32) / 2).max(0);
+    unsafe {
+        let _ = AlphaBlend(
+            hdc,
+            x,
+            y,
+            w as i32,
+            h as i32,
+            mem,
+            0,
+            0,
+            w as i32,
+            h as i32,
+            BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            },
+        );
+        SelectObject(mem, old);
+        let _ = DeleteDC(mem);
+        let _ = DeleteObject(bitmap.into());
     }
 }
 
@@ -611,11 +716,12 @@ impl StaState {
                         if self.windows.borrow().contains_key(&node) {
                             if let Some(prev_id) = prev_active
                                 && prev_id != id
-                                && let Some(mut prev_entry) =
-                                    self.entries.borrow_mut().remove(&prev_id)
                             {
-                                prev_entry.controller.close_editor();
-                                self.entries.borrow_mut().insert(prev_id, prev_entry);
+                                let removed = self.entries.borrow_mut().remove(&prev_id);
+                                if let Some(mut prev_entry) = removed {
+                                    prev_entry.controller.close_editor();
+                                    self.entries.borrow_mut().insert(prev_id, prev_entry);
+                                }
                             }
                             let _ = self.attach_into_existing_window(node, id);
                         }
@@ -837,14 +943,14 @@ impl StaState {
         let hinstance =
             unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let wide_title = to_wide_nul(title);
-        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+        let style = wrapper_style();
         let initial_resize =
             ResizeControl::new(HWND(std::ptr::null_mut()), HWND(std::ptr::null_mut()), 96);
         let user_data = Box::into_raw(Box::new(WindowUserData {
             node,
             sta: Rc::downgrade(self),
             resize: Arc::clone(&initial_resize),
-            pin_hovered: Cell::new(false),
+            hovered: Cell::new(None),
             pinned: Cell::new(false),
         }));
         let wrapper = unsafe {
@@ -925,16 +1031,18 @@ impl StaState {
     }
 
     fn close_editor_window(&self, node: NodeId) {
-        if let Some(id) = self.active_by_node.borrow().get(&node).copied()
-            && let Some(mut entry) = self.entries.borrow_mut().remove(&id)
-        {
-            *entry
-                .callbacks
-                .resize
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = None;
-            entry.controller.close_editor();
-            self.entries.borrow_mut().insert(id, entry);
+        let active = self.active_by_node.borrow().get(&node).copied();
+        if let Some(id) = active {
+            let removed = self.entries.borrow_mut().remove(&id);
+            if let Some(mut entry) = removed {
+                *entry
+                    .callbacks
+                    .resize
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = None;
+                entry.controller.close_editor();
+                self.entries.borrow_mut().insert(id, entry);
+            }
         }
         if let Some(win) = self.windows.borrow_mut().remove(&node) {
             win.resize.wrapper_hwnd.store(0, Ordering::Release);
@@ -1170,11 +1278,11 @@ unsafe extern "system" fn wrapper_wndproc(
                 let _ = GetClientRect(hwnd, &mut client);
             }
             let dpi = ud.resize.dpi.load(Ordering::Acquire).max(96);
-            let btn = pin_button_rect(client.right - client.left, dpi);
+            let client_w = client.right - client.left;
             let x = loword(lparam.0 as usize);
             let y = hiword(lparam.0 as usize);
-            let hovered = point_in_rect(btn, x, y);
-            if hovered != ud.pin_hovered.replace(hovered) {
+            let hovered = strip_button_at(client_w, dpi, x, y);
+            if hovered != ud.hovered.replace(hovered) {
                 let strip_rect = RECT {
                     left: 0,
                     top: 0,
@@ -1188,7 +1296,7 @@ unsafe extern "system" fn wrapper_wndproc(
             LRESULT(0)
         }
         WM_NCMOUSEMOVE => {
-            if ud.pin_hovered.replace(false) {
+            if ud.hovered.replace(None).is_some() {
                 let mut client = RECT::default();
                 let dpi = ud.resize.dpi.load(Ordering::Acquire).max(96);
                 unsafe {
@@ -1206,7 +1314,7 @@ unsafe extern "system" fn wrapper_wndproc(
         }
         WM_SETCURSOR => {
             if loword(lparam.0 as usize) == 1
-                && ud.pin_hovered.get()
+                && ud.hovered.get().is_some()
                 && let Ok(hand) = unsafe { LoadCursorW(None, IDC_HAND) }
             {
                 unsafe {
@@ -1222,38 +1330,137 @@ unsafe extern "system" fn wrapper_wndproc(
                 let _ = GetClientRect(hwnd, &mut client);
             }
             let dpi = ud.resize.dpi.load(Ordering::Acquire).max(96);
-            let btn = pin_button_rect(client.right - client.left, dpi);
+            let client_w = client.right - client.left;
             let x = loword(lparam.0 as usize);
             let y = hiword(lparam.0 as usize);
-            if point_in_rect(btn, x, y) {
-                let next_pinned = !ud.pinned.get();
-                ud.pinned.set(next_pinned);
-                let z = if next_pinned {
-                    HWND_TOPMOST
-                } else {
-                    HWND_NOTOPMOST
-                };
-                unsafe {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        Some(z),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                    let strip_rect = RECT {
-                        left: 0,
-                        top: 0,
-                        right: client.right - client.left,
-                        bottom: strip_height_px(dpi),
+            let strip_rect = RECT {
+                left: 0,
+                top: 0,
+                right: client_w,
+                bottom: strip_height_px(dpi),
+            };
+            match strip_button_at(client_w, dpi, x, y) {
+                Some(StripButton::Pin) => {
+                    let next_pinned = !ud.pinned.get();
+                    ud.pinned.set(next_pinned);
+                    let z = if next_pinned {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_NOTOPMOST
                     };
-                    let _ = InvalidateRect(Some(hwnd), Some(&strip_rect), false);
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(z),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        let _ = InvalidateRect(Some(hwnd), Some(&strip_rect), false);
+                    }
+                    LRESULT(0)
                 }
-                return LRESULT(0);
+                Some(StripButton::Maximize) => {
+                    unsafe {
+                        let sw = if IsZoomed(hwnd).as_bool() {
+                            SW_RESTORE
+                        } else {
+                            SW_MAXIMIZE
+                        };
+                        let _ = ShowWindow(hwnd, sw);
+                        let _ = InvalidateRect(Some(hwnd), Some(&strip_rect), false);
+                    }
+                    LRESULT(0)
+                }
+                Some(StripButton::Close) => {
+                    // Deferred WM_CLOSE path detaches the plugin child HWND
+                    // before DestroyWindow; never destroy directly here.
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                    LRESULT(0)
+                }
+                None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCCALCSIZE if wparam.0 != 0 => {
+            // Frameless: the whole window is client area; caption and resize
+            // borders are implemented via WM_NCHITTEST below. wparam == 0 (a
+            // plain rect query) still goes to the default handler.
+            let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
+            if unsafe { IsZoomed(hwnd).as_bool() } {
+                // Compensate the maximized overhang so the client rect stays
+                // inside the visible monitor area.
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let frame_x = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) }
+                    + unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+                let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) }
+                    + unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+                params.rgrc[0].left += frame_x;
+                params.rgrc[0].right -= frame_x;
+                params.rgrc[0].top += frame_y;
+                params.rgrc[0].bottom -= frame_y;
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let dpi = ud.resize.dpi.load(Ordering::Acquire).max(96);
+            let mut client = RECT::default();
+            let mut point = POINT {
+                x: loword(lparam.0 as usize),
+                y: hiword(lparam.0 as usize),
+            };
+            unsafe {
+                let _ = GetClientRect(hwnd, &mut client);
+                let _ = ScreenToClient(hwnd, &mut point);
+            }
+            let client_w = client.right - client.left;
+            let client_h = client.bottom - client.top;
+            let x = point.x;
+            let y = point.y;
+            // Manual resize borders along every edge (corners win over edges);
+            // a maximized window does not resize.
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let band = if zoomed {
+                0
+            } else {
+                let band = mul_div(6, dpi, 96).max(4);
+                let (top, bottom, left, right) = (
+                    y < band,
+                    y >= client_h - band,
+                    x < band,
+                    x >= client_w - band,
+                );
+                match (top, bottom, left, right) {
+                    (true, _, true, _) => HTTOPLEFT,
+                    (true, _, _, true) => HTTOPRIGHT,
+                    (_, true, true, _) => HTBOTTOMLEFT,
+                    (_, true, _, true) => HTBOTTOMRIGHT,
+                    (true, _, _, _) => HTTOP,
+                    (_, true, _, _) => HTBOTTOM,
+                    (_, _, true, _) => HTLEFT,
+                    (_, _, _, true) => HTRIGHT,
+                    _ => 0,
+                }
+            };
+            if band != 0 {
+                LRESULT(band as isize)
+            } else if strip_button_at(client_w, dpi, x, y).is_some() {
+                LRESULT(HTCLIENT as isize)
+            } else if y < strip_height_px(dpi) {
+                LRESULT(HTCAPTION as isize)
+            } else {
+                LRESULT(HTCLIENT as isize)
+            }
+        }
+        WM_GETMINMAXINFO => {
+            let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+            let dpi = ud.resize.dpi.load(Ordering::Acquire).max(96);
+            info.ptMinTrackSize.x = MIN_EDITOR_WIDTH as i32;
+            info.ptMinTrackSize.y = MIN_EDITOR_HEIGHT as i32 + strip_height_px(dpi);
+            LRESULT(0)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -1286,63 +1493,46 @@ unsafe extern "system" fn wrapper_wndproc(
                 FillRect(hdc, &div_rect, div);
                 let _ = DeleteObject(div.into());
 
-                let btn = pin_button_rect(client_w, dpi);
+                // Strip buttons: hover/pinned rounded backgrounds, then the
+                // rasterized icons blitted with per-pixel alpha.
                 let pinned = ud.pinned.get();
-                let hovered = ud.pin_hovered.get();
-                if pinned || hovered {
-                    let fill_col = if pinned { BTN_PINNED_BG } else { BTN_HOVER_BG };
-                    let pen_col = if pinned { BTN_PINNED_BORDER } else { fill_col };
-                    let brush = CreateSolidBrush(fill_col);
-                    let pen = CreatePen(PS_SOLID, 1, pen_col);
-                    let old_b = SelectObject(hdc, brush.into());
-                    let old_p = SelectObject(hdc, pen.into());
-                    let r = mul_div(4, dpi, 96);
-                    let _ = RoundRect(hdc, btn.left, btn.top, btn.right, btn.bottom, r, r);
-                    SelectObject(hdc, old_b);
-                    SelectObject(hdc, old_p);
-                    let _ = DeleteObject(brush.into());
-                    let _ = DeleteObject(pen.into());
+                let hovered = ud.hovered.get();
+                let zoomed = IsZoomed(hwnd).as_bool();
+                for (button, rect) in strip_button_rects(client_w, dpi) {
+                    let is_pinned = button == StripButton::Pin && pinned;
+                    let is_hovered = hovered == Some(button);
+                    if is_pinned || is_hovered {
+                        let fill = if is_pinned {
+                            BTN_PINNED_BG
+                        } else {
+                            BTN_HOVER_BG
+                        };
+                        let pen_col = if is_pinned { BTN_PINNED_BORDER } else { fill };
+                        let brush = CreateSolidBrush(fill);
+                        let pen = CreatePen(PS_SOLID, 1, pen_col);
+                        let old_b = SelectObject(hdc, brush.into());
+                        let old_p = SelectObject(hdc, pen.into());
+                        let r = mul_div(4, dpi, 96);
+                        let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, r, r);
+                        SelectObject(hdc, old_b);
+                        SelectObject(hdc, old_p);
+                        let _ = DeleteObject(brush.into());
+                        let _ = DeleteObject(pen.into());
+                    }
+                    let icon = match button {
+                        StripButton::Pin => StripIcon::Pin,
+                        StripButton::Maximize if zoomed => StripIcon::Restore,
+                        StripButton::Maximize => StripIcon::Maximize,
+                        StripButton::Close => StripIcon::Close,
+                    };
+                    let icon_color = match button {
+                        StripButton::Pin if pinned => ICON_PINNED_COLOR,
+                        StripButton::Maximize if is_hovered => ICON_HOVER_COLOR,
+                        StripButton::Close if is_hovered => ICON_CLOSE_HOVER_COLOR,
+                        _ => ICON_IDLE_COLOR,
+                    };
+                    blit_icon(hdc, rect, icon, colorref_to_rgb(icon_color), dpi);
                 }
-
-                // Draw crisp push-pin icon only (no text labels).
-                let icon_col = if pinned {
-                    ICON_PINNED_COLOR
-                } else {
-                    ICON_IDLE_COLOR
-                };
-                let stroke = mul_div(1, dpi, 96).max(1);
-                let icon_pen = CreatePen(PS_SOLID, stroke, icon_col);
-                let old_p = SelectObject(hdc, icon_pen.into());
-                let cx = (btn.left + btn.right) / 2;
-                let cy = (btn.top + btn.bottom) / 2;
-                let u = mul_div(1, dpi, 96).max(1);
-                if pinned {
-                    // Upright engaged pin
-                    let _ = MoveToEx(hdc, cx - 3 * u, cy - 4 * u, None);
-                    let _ = LineTo(hdc, cx + 4 * u, cy - 4 * u);
-                    let _ = MoveToEx(hdc, cx - 2 * u, cy - 4 * u, None);
-                    let _ = LineTo(hdc, cx - 2 * u, cy);
-                    let _ = MoveToEx(hdc, cx + 2 * u, cy - 4 * u, None);
-                    let _ = LineTo(hdc, cx + 2 * u, cy);
-                    let _ = MoveToEx(hdc, cx - 4 * u, cy, None);
-                    let _ = LineTo(hdc, cx + 5 * u, cy);
-                    let _ = MoveToEx(hdc, cx, cy, None);
-                    let _ = LineTo(hdc, cx, cy + 6 * u);
-                } else {
-                    // Angled idle pin
-                    let _ = MoveToEx(hdc, cx - u, cy - 4 * u, None);
-                    let _ = LineTo(hdc, cx + 4 * u, cy + u);
-                    let _ = MoveToEx(hdc, cx, cy - 3 * u, None);
-                    let _ = LineTo(hdc, cx - 2 * u, cy - u);
-                    let _ = MoveToEx(hdc, cx + 3 * u, cy, None);
-                    let _ = LineTo(hdc, cx + u, cy + 2 * u);
-                    let _ = MoveToEx(hdc, cx - 3 * u, cy - u, None);
-                    let _ = LineTo(hdc, cx + u, cy + 3 * u);
-                    let _ = MoveToEx(hdc, cx - u, cy + u, None);
-                    let _ = LineTo(hdc, cx - 4 * u, cy + 5 * u);
-                }
-                SelectObject(hdc, old_p);
-                let _ = DeleteObject(icon_pen.into());
                 let _ = EndPaint(hwnd, &ps);
             }
             LRESULT(0)

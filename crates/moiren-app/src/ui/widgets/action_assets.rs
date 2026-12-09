@@ -399,6 +399,10 @@ mod tests {
             "icons/player-record.svg",
             "icons/player-pause.svg",
         ];
+        // The plugin editor strip rasterizes these at build time (build.rs) instead
+        // of requesting them through the gpui AssetSource; assets/icons/manifest.json
+        // keeps their provenance as it does for the other Tabler icons.
+        const BUILD_TIME_ICONS: &[&str] = &["icons/pin.svg", "icons/arrows-maximize.svg"];
 
         let mut used: HashSet<String> = ActionIcon::ALL
             .iter()
@@ -439,6 +443,9 @@ mod tests {
                     continue;
                 }
                 let path = format!("{dir}/{name}");
+                if BUILD_TIME_ICONS.contains(&path.as_str()) {
+                    continue;
+                }
                 assert!(
                     used.contains(&path),
                     "asset without a request path; delete it or register its consumer: {path}"
