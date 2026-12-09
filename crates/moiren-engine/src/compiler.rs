@@ -98,6 +98,7 @@ pub struct CompiledBindings {
     observers: BTreeMap<NodeId, ProcessorId>,
     edges: BTreeMap<EdgeId, SendParameterKeys>,
     plugin_faults: BTreeMap<NodeId, std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    plugin_init_failures: BTreeMap<NodeId, String>,
     /// Every compiled strip instance of a node: POST per output/sink-input
     /// stream plus the PRE tap instances. One logical strip target fans out
     /// to all of them.
@@ -116,11 +117,22 @@ impl CompiledBindings {
     pub fn edge(&self, edge: EdgeId) -> Option<SendParameterKeys> {
         self.edges.get(&edge).copied()
     }
-    /// Stable slot identity resolved to this plan's processor and parameter keys.
+    /// Failed process blocks for each live plugin in this plan.
     pub fn plugin_faults(&self) -> impl Iterator<Item = (NodeId, u64)> + '_ {
         self.plugin_faults
             .iter()
             .map(|(&node, counter)| (node, counter.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    pub(crate) fn plugin_init_failures(&self) -> &BTreeMap<NodeId, String> {
+        &self.plugin_init_failures
+    }
+
+    pub(crate) fn plugin_fault_counter(
+        &self,
+        node: NodeId,
+    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicU64>> {
+        self.plugin_faults.get(&node).cloned()
     }
 
     pub fn strips(&self, node: NodeId) -> Option<&[StripParameterKeys]> {
