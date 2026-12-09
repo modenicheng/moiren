@@ -266,7 +266,7 @@ impl NodeLayout {
             })
             .collect();
         let chip_top = body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.;
-        let fader_inset = theme::card::FADER_GRAB_W / 2.;
+        let fader_inset = theme::card::VIRTUAL_INPUT_FADER_GRAB / 2.;
         let meter_top = body_top + theme::card::CHIP_BODY_H - theme::SPACE_1;
         let vertical_dial = Bounds::new(
             point(

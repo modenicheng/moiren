@@ -37,7 +37,7 @@ pub(in crate::ui) fn paint_virtual_fader(
         let unity = px(axis.center(knob.origin));
         let scale = layout.scale;
         let middle = track.center().x;
-        let rail_width = px(1.25 * scale);
+        let rail_width = px(theme::card::VIRTUAL_INPUT_RAIL_W * scale);
         let rail = Bounds::new(
             point(middle - rail_width / 2., track.top()),
             size(rail_width, track.size.height),
@@ -56,7 +56,10 @@ pub(in crate::ui) fn paint_virtual_fader(
             ),
             theme::TEXT_FAINT,
         ));
-        let (cap_w, cap_h) = (px(8. * scale), px(8. * scale));
+        let (cap_w, cap_h) = (
+            px(theme::card::VIRTUAL_INPUT_THUMB_W * scale),
+            px(theme::card::VIRTUAL_INPUT_THUMB_H * scale),
+        );
         let cap = Bounds::new(
             point(middle - cap_w / 2., y - cap_h / 2.),
             size(cap_w, cap_h),

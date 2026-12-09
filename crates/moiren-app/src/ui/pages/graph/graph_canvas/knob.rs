@@ -26,16 +26,26 @@ pub struct FaderAxis {
 
 impl FaderAxis {
     pub fn new(left: f32, width: f32, scale: f32) -> Self {
-        Self::with_orientation(left, width, scale, Axis::Horizontal)
+        Self::with_orientation(
+            left,
+            width,
+            crate::ui::theme::card::FADER_GRAB_W * scale,
+            Axis::Horizontal,
+        )
     }
 
     pub fn vertical(top: f32, height: f32, scale: f32) -> Self {
-        Self::with_orientation(top, height, scale, Axis::Vertical)
+        Self::with_orientation(
+            top,
+            height,
+            crate::ui::theme::card::VIRTUAL_INPUT_FADER_GRAB * scale,
+            Axis::Vertical,
+        )
     }
 
-    fn with_orientation(origin: f32, extent: f32, scale: f32, orientation: Axis) -> Self {
+    fn with_orientation(origin: f32, extent: f32, grip: f32, orientation: Axis) -> Self {
         let extent = extent.max(0.);
-        let half_grip = (crate::ui::theme::card::FADER_GRAB_W * scale).min(extent) / 2.;
+        let half_grip = grip.min(extent) / 2.;
         let span = extent - 2. * half_grip;
         let (start, span) = match orientation {
             Axis::Horizontal => (origin + half_grip, span),
