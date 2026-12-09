@@ -196,6 +196,33 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Per
             path: path.to_owned(),
         });
     }
+    replace_file_atomically(path, |file| {
+        file.write_all(&bytes)
+            .map_err(|error| io_error("write temporary file", path, error))
+    })
+}
+
+/// Stream the derived plugin cache without the document size limit used for projects and preferences.
+pub(crate) fn write_plugin_cache<T: Serialize>(
+    path: &Path,
+    cache: &T,
+) -> Result<(), PersistenceError> {
+    replace_file_atomically(path, |file| {
+        let mut writer = io::BufWriter::new(file);
+        serde_json::to_writer(&mut writer, cache).map_err(|source| PersistenceError::Json {
+            path: path.to_owned(),
+            source,
+        })?;
+        writer
+            .flush()
+            .map_err(|error| io_error("flush plugin cache", path, error))
+    })
+}
+
+fn replace_file_atomically(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), PersistenceError>,
+) -> Result<(), PersistenceError> {
     let filename = path
         .file_name()
         .ok_or_else(|| PersistenceError::invalid("path", "must name a file"))?;
@@ -219,8 +246,7 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Per
         .open(&temporary)
         .map_err(|error| io_error("create temporary file", &temporary, error))?;
     let result = (|| {
-        file.write_all(&bytes)
-            .map_err(|error| io_error("write temporary file", &temporary, error))?;
+        write(&mut file)?;
         file.sync_all()
             .map_err(|error| io_error("sync temporary file", &temporary, error))?;
         drop(file);

@@ -20,6 +20,8 @@ $temp = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath())
 $appDir = Join-Path $temp.FullName 'app'
 $exe = Join-Path $appDir 'moiren-app.exe'
 $uninstaller = Join-Path $appDir 'unins000.exe'
+$manifest = Join-Path $temp.FullName 'empty plugin manifest.json'
+[IO.File]::WriteAllText($manifest, '[]')
 $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $previousAppData = $env:APPDATA
 $env:APPDATA = Join-Path $temp.FullName 'profile'
@@ -33,6 +35,14 @@ try {
         $gpuiLicense = Join-Path $appDir 'licenses/LICENSE.gpui-pre.txt'
         if (-not (Test-Path -LiteralPath $gpuiLicense -PathType Leaf)) {
             throw 'The GPUI license is missing from the installation.'
+        }
+        $report = Join-Path $temp.FullName "scanner report $attempt.json"
+        Invoke-CheckedProcess $exe @('--internal-plugin-scanner', '--probe-files', "`"$manifest`"", "`"$report`"")
+        if ((Get-Content -LiteralPath $report -Raw) -cne '[]') {
+            throw 'The installed desktop scanner did not write the expected empty report.'
+        }
+        if ($attempt -eq 1 -and (Test-Path -LiteralPath (Join-Path $env:APPDATA 'Moiren'))) {
+            throw 'The installed desktop scanner touched the app profile.'
         }
         Invoke-CheckedProcess $exe @('--gain', '0.25')
     }

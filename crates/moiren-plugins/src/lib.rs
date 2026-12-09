@@ -27,6 +27,8 @@
 pub mod clap;
 pub mod sandbox;
 pub mod scan;
+#[doc(hidden)]
+pub mod scanner;
 pub mod spec;
 pub mod vst2;
 pub mod vst3;

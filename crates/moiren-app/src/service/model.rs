@@ -169,11 +169,12 @@ pub enum PluginScanPhase {
     Cancelling,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginScanProgress {
     pub total_files: usize,
     pub settled_files: usize,
     pub cache_hits: usize,
+    pub current_module: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

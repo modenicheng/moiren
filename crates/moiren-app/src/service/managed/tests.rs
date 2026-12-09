@@ -3128,6 +3128,99 @@ fn automatic_startup_uses_catalog_defaults_once_and_catalog_refreshes_do_not_res
 }
 
 #[test]
+fn desktop_startup_scans_once_while_audio_catalog_and_control_keep_running() {
+    use crate::ui::{finish_service, wait_for, wait_until};
+
+    let catalog = Arc::new(FakeCatalog::filled());
+    let backend = FakeBackend::default();
+    let state = backend.0.clone();
+    let mut driver =
+        ManagedDriver::new(move |_| Ok(Box::new(backend.clone()))).with_catalog(catalog.clone());
+    let mut c = ServiceContext::default();
+    let config = PluginScanConfig {
+        use_default_folders: false,
+        ..Default::default()
+    };
+    c.set_plugin_scan_config(config.clone());
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release = Mutex::new(release_rx);
+    let timeout = Duration::from_secs(20);
+    let progress = PluginScanProgress {
+        total_files: 1,
+        ..Default::default()
+    };
+    let expected_progress = progress.clone();
+    driver.plugin_scan.scan = Some(Arc::new(move |request, cancelled, publish| {
+        assert!(matches!(request.mode, plugins::PluginScanMode::Incremental));
+        assert_eq!(request.config, config);
+        publish(progress.clone());
+        entered_tx
+            .send(thread::current().name().unwrap().to_owned())
+            .unwrap();
+        release.lock().unwrap().recv_timeout(timeout).unwrap();
+        assert!(!cancelled.load(Ordering::Acquire));
+        publish(PluginScanProgress {
+            settled_files: 1,
+            ..progress.clone()
+        });
+        Ok(Some(plugins::PluginScanOutcome {
+            library: (*request.previous).clone(),
+            cache: Arc::default(),
+        }))
+    }));
+
+    let runtime = spawn_desktop_runtime(driver, c, None).unwrap();
+    let handle = runtime.handle();
+    assert_eq!(entered_rx.recv_timeout(timeout).unwrap(), "app-plugin-scan");
+    let running = wait_for(timeout, || {
+        handle.try_snapshot().filter(|snapshot| {
+            snapshot.phase == SessionPhase::Running
+                && snapshot.plugin_scan.phase == PluginScanPhase::Scanning
+                && snapshot.plugin_scan.progress.as_ref() == Some(&expected_progress)
+        })
+    });
+    let scan = running.plugin_scan.id.expect("startup scan id");
+    let generation = running.generation;
+    assert_eq!(running.desired.as_ref().unwrap().gain, 0.0);
+
+    // Re-enumeration must be able to use the prepare lane while the scan worker
+    // is held. Prove that control changes rendered audio in the same window.
+    catalog.notify();
+    let receipt = handle
+        .try_request_tracked(AppRequest::SetGainPan {
+            gain: 0.5,
+            pan: 0.0,
+        })
+        .unwrap();
+    wait_until(timeout, || {
+        catalog.calls.load(Ordering::Acquire) >= 2
+            && f64::from_bits(state.last_sample.load(Ordering::Acquire)) > 0.1
+            && handle.try_snapshot().is_some_and(|snapshot| {
+                snapshot.consumed_request_id == receipt
+                    && snapshot.plugin_scan.id == Some(scan)
+                    && snapshot.plugin_scan.phase == PluginScanPhase::Scanning
+                    && snapshot.phase == SessionPhase::Running
+                    && snapshot.generation == generation
+            })
+    });
+
+    release_tx.send(()).unwrap();
+    let done = wait_for(timeout, || {
+        handle.try_snapshot().filter(|snapshot| {
+            matches!(
+                snapshot.plugin_scan.result,
+                Some(PluginScanSummary::Completed { .. })
+            )
+        })
+    });
+    assert_eq!(done.plugin_scan.id, Some(scan));
+    assert_eq!(done.plugin_scan.progress.as_ref().unwrap().settled_files, 1);
+    finish_service(runtime);
+    assert!(entered_rx.try_recv().is_err());
+}
+
+#[test]
 fn catalog_reconciles_without_an_endpoint_notification() {
     let catalog = Arc::new(FakeCatalog {
         periodic: Some(Duration::from_millis(20)),
@@ -3893,7 +3986,8 @@ fn imports_keep_bundle_scope_narrow_and_failures_out_of_graph() {
         Some(PluginScanProgress {
             total_files: 1,
             settled_files: 1,
-            cache_hits: 0
+            cache_hits: 0,
+            current_module: None,
         })
     );
     assert!(matches!(

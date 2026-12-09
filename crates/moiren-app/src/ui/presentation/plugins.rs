@@ -9,7 +9,16 @@ use moiren_plugins::{
 };
 use rust_i18n::t;
 
-use crate::service::PluginProbeFailureKind;
+use crate::service::{PluginProbeFailureKind, PluginScanPhase};
+
+pub(crate) fn scan_phase_text(phase: PluginScanPhase) -> Option<Cow<'static, str>> {
+    match phase {
+        PluginScanPhase::Idle => None,
+        PluginScanPhase::Discovering => Some(t!("Discovering plugin files…")),
+        PluginScanPhase::Scanning => Some(t!("Scanning plugins…")),
+        PluginScanPhase::Cancelling => Some(t!("Cancelling plugin scan…")),
+    }
+}
 
 pub(crate) fn format_name(format: PluginFormat) -> Cow<'static, str> {
     match format {

@@ -74,6 +74,62 @@ pub(crate) fn restore_library(config: &PluginScanConfig, cache_path: &Path) -> P
     PluginLibrary::project(scope, Arc::new(records), cache, Arc::default())
 }
 
+/// Restore only the modules the startup graph needs. In particular, a folder
+/// with many cached modules or unrelated imports must not delay graph startup.
+#[cfg(any(windows, test))]
+pub(crate) fn restore_assigned_library<'a>(
+    config: &PluginScanConfig,
+    cache_path: Option<&Path>,
+    assignments: impl Iterator<Item = &'a str>,
+) -> PluginLibrary {
+    let mut scope = PluginScanScope::new(config);
+    let assignments: BTreeMap<_, _> = assignments
+        .filter_map(assignment_identity)
+        .map(|(format, _, path)| ((format.label(), path_key(path)), (format, path)))
+        .collect();
+    let cache = Arc::new(match cache_path {
+        Some(path) if !assignments.is_empty() => ScanCache::load_at(path),
+        _ => ScanCache::default(),
+    });
+    if cache.modules().next().is_none() {
+        return PluginLibrary::project(scope, Arc::default(), cache, Arc::default());
+    }
+    for input in &config.files {
+        let key = path_key(input);
+        if assignments.iter().any(|((_, path), (format, _))| {
+            path == &key
+                || (*format == PluginFormat::Vst3
+                    && is_bundle_path(input)
+                    && path.starts_with(&key))
+        }) && let Some(candidate) = scan::resolve_candidate_without_discovery(input, true)
+        {
+            scope.remember_resolution(input, &candidate);
+        }
+    }
+    let mut records = BTreeMap::new();
+    for ((_, key), (format, path)) in assignments {
+        scope.inspect_bundle_ancestors_with(path, scan::resolve_candidate_without_discovery);
+        if !scope.contains(path, format) {
+            continue;
+        }
+        let candidate = PluginCandidate {
+            path: path.to_path_buf(),
+            format,
+            failure: None,
+        };
+        if let Ok(binary) = binary_key(path)
+            && let Ok(fingerprint) = Fingerprint::read(&candidate)
+            && let Some(report) = cache.matching(&binary, format, fingerprint)
+        {
+            records.insert(
+                key,
+                ModuleRecord::with_state(candidate, ModuleState::Report(report.at(path))),
+            );
+        }
+    }
+    PluginLibrary::project(scope, Arc::new(records), cache, Arc::default())
+}
+
 /// Run an incremental scan using the effective default roots.
 pub fn run_sandbox_scan() -> Result<PluginLibrary, BackendError> {
     run_default_scan(PluginScanMode::Incremental)
@@ -105,18 +161,18 @@ pub(crate) fn scan_plugins(
     cancelled: &AtomicBool,
     progress: impl FnMut(PluginScanProgress),
 ) -> Result<Option<PluginScanOutcome>, BackendError> {
-    scan_with(request, cancelled, progress, SandboxConfig::discover)
+    scan_with(request, cancelled, progress, crate::scanner::invocation)
 }
 
 fn scan_error(error: impl ToString) -> BackendError {
     BackendError::new("plugin-scan", error)
 }
 
-pub(super) fn scan_with(
+pub(super) fn scan_with<S: Into<ScannerInvocation>>(
     request: PluginScanRequest,
     cancelled: &AtomicBool,
     mut publish: impl FnMut(PluginScanProgress),
-    sandbox_config: impl FnOnce() -> io::Result<SandboxConfig>,
+    sandbox_config: impl FnOnce() -> io::Result<S>,
 ) -> Result<Option<PluginScanOutcome>, BackendError> {
     let cancelled = || cancelled.load(Ordering::Acquire);
     if cancelled() {
@@ -208,7 +264,7 @@ pub(super) fn scan_with(
         total_files: prepared.len(),
         ..PluginScanProgress::default()
     };
-    publish(progress);
+    publish(progress.clone());
     if cancelled() {
         return Ok(None);
     }
@@ -253,23 +309,31 @@ pub(super) fn scan_with(
         };
         records.insert(path, ModuleRecord::with_state(candidate, state));
         progress.settled_files += 1;
-        publish(progress);
+        publish(progress.clone());
     }
     if cancelled() {
         return Ok(None);
     }
 
     if !probe.is_empty() {
-        let scanner = sandbox_config().map_err(scan_error)?;
+        let scanner: ScannerInvocation = sandbox_config().map_err(scan_error)?.into();
         let already_settled = progress.settled_files;
-        let outcomes = sandbox::probe_candidates_sandboxed(
+        let outcomes = scanner.probe_candidates_with_activity(
             &probe,
-            &scanner,
             sandbox::DEFAULT_BATCH_SIZE,
             cancelled,
-            |settled, _| {
-                progress.settled_files = already_settled + settled;
-                publish(progress);
+            |update| {
+                match update {
+                    sandbox::ProbeProgress::Settled { count, .. } => {
+                        progress.settled_files = already_settled + count;
+                    }
+                    sandbox::ProbeProgress::Probing(path) => {
+                        progress.current_module = path
+                            .and_then(Path::file_stem)
+                            .map(|name| name.to_string_lossy().into_owned());
+                    }
+                }
+                publish(progress.clone());
             },
         );
         if cancelled() {

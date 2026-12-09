@@ -54,6 +54,10 @@ pub const fn inline_uid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUID {
     ]
 }
 
+pub const F_UNKNOWN_IID: TUID = inline_uid(0, 0, 0xC000_0000, 0x0000_0046);
+pub const I_MESSAGE_IID: TUID = inline_uid(0x936F_033B, 0xC6C0_47DB, 0xBB08_82F8, 0x13C1_E613);
+pub const I_ATTRIBUTE_LIST_IID: TUID =
+    inline_uid(0x1E5F_0AEB, 0xCC7F_4533, 0xA254_4011, 0x38AD_5EE4);
 pub const I_PLUGIN_BASE_IID: TUID = inline_uid(0x2288_8DDB, 0x156E_45AE, 0x8358_B348, 0x0819_0625);
 pub const I_PLUGIN_FACTORY_IID: TUID =
     inline_uid(0x7A4D_811C, 0x5211_4A1F, 0xAED9_D2EE, 0x0B43_BF9F);
@@ -91,8 +95,8 @@ pub const BUS_TYPE_MAIN: i32 = 0;
 
 // SymbolicSampleSizes / ProcessModes.
 pub const SYMBOLIC_SAMPLE_SIZE_32: i32 = 0;
-/// VST3 `ProcessModes`: kOffline = 0, kRealtime = 1, kPrefetch = 2.
-pub const PROCESS_MODE_REALTIME: i32 = 1;
+/// VST3 `ProcessModes`: kRealtime = 0, kPrefetch = 1, kOffline = 2.
+pub const PROCESS_MODE_REALTIME: i32 = 0;
 
 // ParameterInfo flags.
 pub const PARAM_CAN_AUTOMATE: i32 = 1 << 0;
@@ -643,6 +647,27 @@ interface!(IHostApplication, IHostApplicationVtable, {
         *const u8,
         *const u8,
         *mut *mut c_void,
+    ) -> i32,
+});
+
+interface!(IMessage, IMessageVtable, {
+    get_message_id: unsafe extern "system" fn(*mut IMessage) -> *const c_char,
+    set_message_id: unsafe extern "system" fn(*mut IMessage, *const c_char),
+    get_attributes: unsafe extern "system" fn(*mut IMessage) -> *mut IAttributeList,
+});
+
+interface!(IAttributeList, IAttributeListVtable, {
+    set_int: unsafe extern "system" fn(*mut IAttributeList, *const c_char, i64) -> i32,
+    get_int: unsafe extern "system" fn(*mut IAttributeList, *const c_char, *mut i64) -> i32,
+    set_float: unsafe extern "system" fn(*mut IAttributeList, *const c_char, f64) -> i32,
+    get_float: unsafe extern "system" fn(*mut IAttributeList, *const c_char, *mut f64) -> i32,
+    set_string: unsafe extern "system" fn(*mut IAttributeList, *const c_char, *const TChar) -> i32,
+    get_string:
+        unsafe extern "system" fn(*mut IAttributeList, *const c_char, *mut TChar, u32) -> i32,
+    set_binary:
+        unsafe extern "system" fn(*mut IAttributeList, *const c_char, *const c_void, u32) -> i32,
+    get_binary: unsafe extern "system" fn(
+        *mut IAttributeList, *const c_char, *mut *const c_void, *mut u32,
     ) -> i32,
 });
 

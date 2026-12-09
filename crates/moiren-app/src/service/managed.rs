@@ -129,8 +129,19 @@ struct ActivePluginScan {
     error_cause: &'static str,
 }
 
+#[cfg(test)]
+type TestPluginScan = dyn Fn(
+        plugins::PluginScanRequest,
+        &AtomicBool,
+        &mut dyn FnMut(PluginScanProgress),
+    ) -> Result<Option<plugins::PluginScanOutcome>, BackendError>
+    + Send
+    + Sync;
+
 #[derive(Default)]
 struct PluginScanState {
+    #[cfg(test)]
+    scan: Option<Arc<TestPluginScan>>,
     next_id: u64,
     config_generation: u64,
     queued: Option<QueuedPluginScan>,

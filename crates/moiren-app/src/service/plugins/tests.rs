@@ -166,6 +166,44 @@ fn assignment_state_and_factory_program_round_trip() {
 }
 
 #[test]
+fn desktop_startup_restores_only_verified_assigned_modules() {
+    let dir = TempDir::new("assigned-startup");
+    let cache_path = cache_path_at(&dir.path().join("preferences.json"));
+    let assigned = dir.path().join("assigned.clap");
+    let unused = dir.path().join("unused.clap");
+    let stale = dir.path().join("stale.clap");
+    let config = custom_root(dir.path());
+    let mut cache = ScanCache::default();
+    for path in [&assigned, &unused, &stale] {
+        seed(&mut cache, path, PluginFormat::Clap, report(path));
+    }
+    cache.save(&cache_path);
+    fs::write(&stale, b"updated binary").unwrap();
+
+    let empty = restore_assigned_library(&config, Some(&cache_path), std::iter::empty());
+    assert!(empty.is_empty());
+    assert!(empty.cache.modules().next().is_none());
+
+    let assigned = assign(&assigned, "gain");
+    let stale = assign(&stale, "gain");
+    let library = restore_assigned_library(
+        &config,
+        Some(&cache_path),
+        [assigned.as_str(), stale.as_str()].into_iter(),
+    );
+    assert_eq!(library.len(), 1);
+    assert!(library.get(&assigned).is_some());
+    assert_eq!(
+        library.resolve_assignment(&stale),
+        PluginAvailability::Unknown
+    );
+    assert_eq!(
+        library.resolve_assignment(&assign(&unused, "gain")),
+        PluginAvailability::Unknown
+    );
+}
+
+#[test]
 fn disk_startup_restores_only_in_scope_matching_binaries_without_probing() {
     let dir = TempDir::new("startup");
     let preferences_path = dir.path().join("preferences.json");
@@ -267,7 +305,8 @@ fn incremental_reuses_multiclass_reports_and_quarantine_then_retry_and_force_pro
         PluginScanProgress {
             total_files: 3,
             settled_files: 3,
-            cache_hits: 3
+            cache_hits: 3,
+            current_module: None,
         }
     );
     assert_eq!(incremental.library.len(), 1);
@@ -300,7 +339,8 @@ fn incremental_reuses_multiclass_reports_and_quarantine_then_retry_and_force_pro
         PluginScanProgress {
             total_files: 1,
             settled_files: 1,
-            cache_hits: 0
+            cache_hits: 0,
+            current_module: None,
         }
     );
     assert!(matches!(
@@ -333,12 +373,143 @@ fn incremental_reuses_multiclass_reports_and_quarantine_then_retry_and_force_pro
         PluginScanProgress {
             total_files: 3,
             settled_files: 3,
-            cache_hits: 0
+            cache_hits: 0,
+            current_module: None,
         }
     );
     assert_eq!(force.library.len(), 0);
     assert_eq!(force.library.probe_failures().len(), 3);
     assert!(force.library.quarantined().is_empty());
+}
+
+#[test]
+fn incremental_scan_recurses_and_settles_more_than_512_modules() {
+    let dir = TempDir::new("large-library");
+    let cache_path = cache_path_at(&dir.path().join("preferences.json"));
+    let mut cache = ScanCache::default();
+    let total = 530;
+    let base = dir.path().join("Vendor A").join("Suite");
+    let nested = base.join("Effects").join("Dynamics");
+    fs::create_dir_all(&nested).unwrap();
+    for index in 0..total {
+        let folder = if index < 512 { &base } else { &nested };
+        let path = folder.join(format!("plugin-{index}.clap"));
+        let result = ModuleReport::Probed(PluginProbeResult {
+            module: path.clone(),
+            classes: vec![PluginClassOutcome::Usable(probed(
+                &path,
+                PluginFormat::Clap,
+                "gain",
+            ))],
+        });
+        seed(&mut cache, &path, PluginFormat::Clap, result);
+    }
+    cache.save(&cache_path);
+    let mut last = PluginScanProgress::default();
+    let outcome = scan_with(
+        scan_request(
+            custom_root(dir.path()),
+            &cache_path,
+            PluginScanMode::Incremental,
+            empty_library(),
+        ),
+        &AtomicBool::new(false),
+        |progress| last = progress,
+        no_scanner,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome.library.len(), total);
+    assert_eq!(
+        last,
+        PluginScanProgress {
+            total_files: total,
+            settled_files: total,
+            cache_hits: total,
+            current_module: None,
+        }
+    );
+}
+
+#[test]
+fn v2_reports_keep_working_effects_and_reprobe_vst3_failures() {
+    let dir = TempDir::new("old-vst3-reports");
+    let cache_path = cache_path_at(&dir.path().join("preferences.json"));
+    let good = dir.path().join("good.vst3");
+    let crash = dir.path().join("crash.vst3");
+    let failed = dir.path().join("failed.vst3");
+    let clap = dir.path().join("crash.clap");
+    let mut cache = ScanCache::default();
+    seed(
+        &mut cache,
+        &good,
+        PluginFormat::Vst3,
+        ModuleReport::Probed(PluginProbeResult {
+            module: good.clone(),
+            classes: vec![PluginClassOutcome::Usable(probed(
+                &good,
+                PluginFormat::Vst3,
+                "gain",
+            ))],
+        }),
+    );
+    seed(
+        &mut cache,
+        &crash,
+        PluginFormat::Vst3,
+        ModuleReport::ProcessFailed(ProcessFailure::Crashed(Some(1))),
+    );
+    let mut class = identity(&failed, "fx");
+    class.format = PluginFormat::Vst3;
+    seed(
+        &mut cache,
+        &failed,
+        PluginFormat::Vst3,
+        ModuleReport::Probed(PluginProbeResult {
+            module: failed.clone(),
+            classes: vec![PluginClassOutcome::ProbeFailed {
+                identity: class,
+                kind: ProbeFailureKind::Instantiation("refused".into()),
+            }],
+        }),
+    );
+    seed(
+        &mut cache,
+        &clap,
+        PluginFormat::Clap,
+        ModuleReport::ProcessFailed(ProcessFailure::Timeout),
+    );
+    cache.save(&cache_path);
+    let mut raw: serde_json::Value = crate::project::read_json(&cache_path).unwrap();
+    raw["version"] = 2.into();
+    crate::project::write_json(&cache_path, &raw).unwrap();
+
+    let mut last = PluginScanProgress::default();
+    let result = scan_with(
+        scan_request(
+            custom_root(dir.path()),
+            &cache_path,
+            PluginScanMode::Incremental,
+            empty_library(),
+        ),
+        &AtomicBool::new(false),
+        |progress| last = progress,
+        || Ok(unavailable_scanner(dir.path())),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        last,
+        PluginScanProgress {
+            total_files: 4,
+            settled_files: 4,
+            cache_hits: 2,
+            current_module: None,
+        }
+    );
+    assert_eq!(result.library.len(), 1);
+    assert_eq!(result.library.quarantined()[0].module, clap);
+    assert_eq!(result.library.probe_failures().len(), 2);
 }
 
 #[test]

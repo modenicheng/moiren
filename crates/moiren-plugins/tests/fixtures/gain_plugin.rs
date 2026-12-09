@@ -980,8 +980,50 @@ unsafe extern "system" fn plugin_release(this: *mut c_void) -> u32 {
 
 // --- IComponent ---
 
-unsafe extern "system" fn comp_initialize(_this: *mut TestPlugin, _context: *mut c_void) -> i32 {
-    0
+unsafe extern "system" fn comp_initialize(_this: *mut TestPlugin, context: *mut c_void) -> i32 {
+    // Separate VST3 components can ask the host for a message during setup.
+    // Require createInstance to return a real reference-counted IMessage.
+    const HOST: TUID = uid(0x58E5_95CC, 0xDB2D_4969, 0x8B6A_AF8C, 0x36A6_64E5);
+    const MESSAGE: TUID = uid(0x936F_033B, 0xC6C0_47DB, 0xBB08_82F8, 0x13C1_E613);
+    #[repr(C)]
+    struct HostVtable {
+        query: QueryInterfaceFn,
+        add_ref: AddRefFn,
+        release: ReleaseFn,
+        get_name: unsafe extern "system" fn(*mut c_void, *mut String128) -> i32,
+        create:
+            unsafe extern "system" fn(*mut c_void, *const u8, *const u8, *mut *mut c_void) -> i32,
+    }
+    #[repr(C)]
+    struct MessageVtable {
+        query: QueryInterfaceFn,
+        add_ref: AddRefFn,
+        release: ReleaseFn,
+        get_id: unsafe extern "system" fn(*mut c_void) -> *const c_char,
+        set_id: unsafe extern "system" fn(*mut c_void, *const c_char),
+        attributes: unsafe extern "system" fn(*mut c_void) -> *mut c_void,
+    }
+    unsafe {
+        let host_vtable = &**context.cast::<*const HostVtable>();
+        let mut host = std::ptr::null_mut();
+        if (host_vtable.query)(context, HOST.as_ptr(), &mut host) != 0 || host.is_null() {
+            return 1;
+        }
+        let mut message = std::ptr::null_mut();
+        let created = (host_vtable.create)(host, MESSAGE.as_ptr(), MESSAGE.as_ptr(), &mut message);
+        (host_vtable.release)(host);
+        if created != 0 || message.is_null() {
+            return 1;
+        }
+        let message_vtable = &**message.cast::<*const MessageVtable>();
+        (message_vtable.set_id)(message, c"fixture".as_ptr());
+        let id = (message_vtable.get_id)(message);
+        let ok = !id.is_null()
+            && std::ffi::CStr::from_ptr(id) == c"fixture"
+            && !(message_vtable.attributes)(message).is_null();
+        (message_vtable.release)(message);
+        i32::from(!ok)
+    }
 }
 unsafe extern "system" fn comp_terminate(_this: *mut TestPlugin) -> i32 {
     0

@@ -74,6 +74,14 @@ impl ManagedDriver {
         }
     }
 
+    #[cfg(any(windows, test))]
+    pub(in crate::service) fn queue_startup_plugin_scan(&mut self, c: &mut ServiceContext) {
+        self.queue_plugin_scan(
+            c,
+            PluginScanWork::Scan(plugins::PluginScanMode::Incremental),
+        );
+    }
+
     pub(super) fn queue_plugin_scan(&mut self, c: &mut ServiceContext, work: PluginScanWork) {
         let Some(next_id) = self.plugin_scan.next_id.checked_add(1) else {
             c.plugin_scan.result = Some(PluginScanSummary::Error {
@@ -112,7 +120,7 @@ impl ManagedDriver {
                 let cache = cache.clone();
                 let path = path.clone();
                 if pool
-                    .try_submit(JobPriority::Prepare, Box::new(move || cache.save(&path)))
+                    .try_submit(JobPriority::PluginScan, Box::new(move || cache.save(&path)))
                     .is_err()
                 {
                     return;
@@ -174,22 +182,29 @@ impl ManagedDriver {
                         })
                         .collect(),
                 };
+                #[cfg(test)]
+                let test_scan = self.plugin_scan.scan.clone();
                 (
                     error,
                     Box::new(move || {
                         let result = run_plugin_job(|| {
-                            plugins::scan_plugins(request, &worker_cancelled, |update| {
+                            let mut publish = |update| {
                                 *worker_progress
                                     .lock()
                                     .unwrap_or_else(|error| error.into_inner()) = Some(update);
-                            })
+                            };
+                            #[cfg(test)]
+                            if let Some(scan) = test_scan {
+                                return scan(request, &worker_cancelled, &mut publish);
+                            }
+                            plugins::scan_plugins(request, &worker_cancelled, &mut publish)
                         });
                         credit.send_or_dispose(Completion::PluginScan { token, result }, drop);
                     }),
                 )
             }
         };
-        if pool.try_submit(JobPriority::Prepare, job).is_ok() {
+        if pool.try_submit(JobPriority::PluginScan, job).is_ok() {
             self.plugin_scan.queued = None;
             self.plugin_scan.active = Some(ActivePluginScan {
                 token,
@@ -319,7 +334,7 @@ impl PluginScanState {
         if active.cancelled.load(Ordering::Acquire)
             || token.config_generation != self.config_generation
         {
-            c.plugin_scan.progress = active.progress().or(c.plugin_scan.progress);
+            c.plugin_scan.progress = active.progress().or_else(|| c.plugin_scan.progress.take());
             finish_scan(c, PluginScanSummary::Cancelled);
             return None;
         }
@@ -329,10 +344,10 @@ impl PluginScanState {
 
 impl ActivePluginScan {
     fn progress(&self) -> Option<PluginScanProgress> {
-        *self
-            .progress
+        self.progress
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     fn publish_progress(&mut self, c: &mut ServiceContext) {
@@ -344,7 +359,7 @@ impl ActivePluginScan {
             return;
         }
         if let Some(progress) = self.progress()
-            && c.plugin_scan.progress != Some(progress)
+            && c.plugin_scan.progress.as_ref() != Some(&progress)
         {
             self.last_progress = Some(now);
             c.plugin_scan.phase = PluginScanPhase::Scanning;
@@ -473,19 +488,20 @@ mod plugin_scan_state_tests {
             total_files: 5,
             settled_files: 2,
             cache_hits: 2,
+            current_module: None,
         };
-        *active_scan.progress.lock().unwrap() = Some(first);
+        *active_scan.progress.lock().unwrap() = Some(first.clone());
         active_scan.publish_progress(&mut c);
         assert_eq!(c.plugin_scan.phase, PluginScanPhase::Scanning);
-        assert_eq!(c.plugin_scan.progress, Some(first));
+        assert_eq!(c.plugin_scan.progress, Some(first.clone()));
         let latest = PluginScanProgress {
             settled_files: 4,
-            ..first
+            ..first.clone()
         };
-        *active_scan.progress.lock().unwrap() = Some(latest);
+        *active_scan.progress.lock().unwrap() = Some(latest.clone());
         active_scan.last_progress = Some(Instant::now());
         active_scan.publish_progress(&mut c);
-        assert_eq!(c.plugin_scan.progress, Some(first));
+        assert_eq!(c.plugin_scan.progress, Some(first.clone()));
         driver.plugin_scan.active = Some(active_scan);
 
         driver.set_scan_config(

@@ -186,7 +186,7 @@ fn merge_probe(
     }
 }
 
-/// The scanner executable this crate ships beside the host binary.
+/// The standalone scanner executable name used by sibling discovery.
 pub fn scanner_binary_name() -> String {
     format!("moiren-plugin-scanner{}", std::env::consts::EXE_SUFFIX)
 }
@@ -284,10 +284,8 @@ impl SandboxConfig {
         }
     }
 
-    /// The deployed layout: the scanner sits beside the running host
-    /// binary. `Err` describes why the sibling could not be resolved, so a
-    /// missing scanner surfaces as a typed spawn failure instead of a
-    /// silent empty library.
+    /// Use the standalone scanner beside the running host binary. A missing
+    /// scanner surfaces as a typed spawn failure when the caller starts it.
     pub fn discover() -> io::Result<Self> {
         let executable = std::env::current_exe()?;
         let scanner = executable
@@ -295,6 +293,72 @@ impl SandboxConfig {
             .ok_or_else(|| io::Error::other("the host executable has no parent directory"))?
             .join(scanner_binary_name());
         Ok(Self::new(scanner, DEFAULT_ROOT_TIMEOUT))
+    }
+}
+
+/// Live events from candidate probing, reported on the caller's thread.
+pub enum ProbeProgress<'a> {
+    Settled { count: usize, total: usize },
+    Probing(Option<&'a Path>),
+}
+
+/// A scanner executable and its invocation mode for candidate probing.
+#[derive(Debug, Clone)]
+pub struct ScannerInvocation {
+    config: SandboxConfig,
+    hosted: bool,
+}
+
+impl ScannerInvocation {
+    /// Launch an executable that handles the shared scanner mode argument
+    /// before its normal startup.
+    pub fn hosted(executable: impl Into<PathBuf>, timeout: Duration) -> Self {
+        Self {
+            config: SandboxConfig::new(executable, timeout),
+            hosted: true,
+        }
+    }
+
+    /// Probe candidates in input order, retaining the first spelling of each
+    /// canonical module path. The deadline is capped at [`DEFAULT_FILE_TIMEOUT`]
+    /// for each module. The batch size is clamped to `1..=DEFAULT_BATCH_SIZE`.
+    /// Callbacks run on the caller's thread. Progress receives `(settled, total)`
+    /// once per unique candidate. On cancellation the active child is killed and
+    /// reaped, and only outcomes already settled are returned.
+    pub fn probe_candidates(
+        &self,
+        candidates: &[PluginCandidate],
+        batch_size: usize,
+        cancelled: impl Fn() -> bool,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Vec<ModuleProbeOutcome> {
+        self.probe_candidates_with_activity(candidates, batch_size, cancelled, |update| {
+            if let ProbeProgress::Settled { count, total } = update {
+                progress(count, total);
+            }
+        })
+    }
+
+    /// Also report the module the child is currently probing. `None` means
+    /// the child is between batches or writing its report. A retry can revisit
+    /// a module without advancing the settled count.
+    pub fn probe_candidates_with_activity(
+        &self,
+        candidates: &[PluginCandidate],
+        batch_size: usize,
+        cancelled: impl Fn() -> bool,
+        mut progress: impl FnMut(ProbeProgress<'_>),
+    ) -> Vec<ModuleProbeOutcome> {
+        probe_candidates(candidates, self, batch_size, cancelled, &mut progress)
+    }
+}
+
+impl From<SandboxConfig> for ScannerInvocation {
+    fn from(config: SandboxConfig) -> Self {
+        Self {
+            config,
+            hosted: false,
+        }
     }
 }
 
@@ -308,7 +372,7 @@ pub fn scan_root_sandboxed(
     let report = TempPath(unique_report_path());
     let mut command = scanner_command(config);
     command.arg(root).arg(&report.0);
-    run_scanner(&mut command, config.timeout, || false, None)
+    run_scanner(&mut command, config.timeout, || false, None, |_| {})
         .and_then(|_| read_report(&report.0))
         .map_err(|error| (root.to_path_buf(), error))
 }
@@ -334,18 +398,25 @@ pub fn scan_sandboxed(roots: &[PathBuf], config: &SandboxConfig) -> SandboxRepor
     report
 }
 
-/// Probe candidates in input order, retaining the first spelling of each
-/// canonical module path. `config.timeout` is capped at [`DEFAULT_FILE_TIMEOUT`]
-/// for each module. The batch size is clamped to `1..=DEFAULT_BATCH_SIZE`.
-/// Callbacks run on the caller's thread. Progress receives `(settled, total)`
-/// once per unique candidate. On cancellation the active child is killed and
-/// reaped, and only outcomes already settled are returned.
+/// Probe candidates with the standalone scanner. See
+/// [`ScannerInvocation::probe_candidates`] for the batch and deadline behavior.
 pub fn probe_candidates_sandboxed(
     candidates: &[PluginCandidate],
     config: &SandboxConfig,
     batch_size: usize,
     cancelled: impl Fn() -> bool,
-    mut progress: impl FnMut(usize, usize),
+    progress: impl FnMut(usize, usize),
+) -> Vec<ModuleProbeOutcome> {
+    ScannerInvocation::from(config.clone())
+        .probe_candidates(candidates, batch_size, cancelled, progress)
+}
+
+fn probe_candidates(
+    candidates: &[PluginCandidate],
+    scanner: &ScannerInvocation,
+    batch_size: usize,
+    cancelled: impl Fn() -> bool,
+    progress: &mut impl FnMut(ProbeProgress<'_>),
 ) -> Vec<ModuleProbeOutcome> {
     let mut seen = HashSet::new();
     let mut unique = Vec::new();
@@ -389,10 +460,21 @@ pub fn probe_candidates_sandboxed(
                     candidate,
                     ProbeFailureKind::Discovery(failure),
                 )));
-                progress(outcomes.len(), total);
+                progress(ProbeProgress::Settled {
+                    count: outcomes.len(),
+                    total,
+                });
                 continue;
             }
-            let settled = match run_batch(batch, config, &cancelled) {
+            let result = run_batch(batch, scanner, &cancelled, |index| {
+                progress(ProbeProgress::Probing(
+                    index
+                        .and_then(|index| batch.get(index))
+                        .map(|candidate| candidate.path.as_path()),
+                ));
+            });
+            progress(ProbeProgress::Probing(None));
+            let settled = match result {
                 Ok(Some(results)) => results
                     .into_iter()
                     .map(ModuleProbeOutcome::Probed)
@@ -417,7 +499,10 @@ pub fn probe_candidates_sandboxed(
                     return outcomes;
                 }
                 outcomes.push(outcome);
-                progress(outcomes.len(), total);
+                progress(ProbeProgress::Settled {
+                    count: outcomes.len(),
+                    total,
+                });
             }
         }
     }
@@ -426,8 +511,9 @@ pub fn probe_candidates_sandboxed(
 
 fn run_batch(
     candidates: &[PluginCandidate],
-    config: &SandboxConfig,
+    scanner: &ScannerInvocation,
     cancelled: impl Fn() -> bool,
+    mut activity: impl FnMut(Option<usize>),
 ) -> Result<Option<Vec<PluginProbeResult>>, SandboxError> {
     let manifest = TempPath(unique_report_path());
     let report = TempPath(unique_report_path());
@@ -439,14 +525,29 @@ fn run_batch(
         .map_err(|error| SandboxError::Spawn(error.to_string()))?;
     serde_json::to_writer(file, candidates)
         .map_err(|error| SandboxError::Spawn(error.to_string()))?;
-    let mut command = scanner_command(config);
+    let mut command = scanner_command(&scanner.config);
+    if scanner.hosted {
+        command.arg(crate::scanner::HOST_MODE_ARG);
+    }
     command
         .arg("--probe-files")
         .arg(&manifest.0)
         .arg(&report.0)
         .arg(&progress.0);
-    let timeout = config.timeout.min(DEFAULT_FILE_TIMEOUT);
-    if !run_scanner(&mut command, timeout, cancelled, Some(&progress.0))? {
+    let timeout = scanner.config.timeout.min(DEFAULT_FILE_TIMEOUT);
+    if !run_scanner(
+        &mut command,
+        timeout,
+        cancelled,
+        Some(&progress.0),
+        |started| {
+            activity(
+                usize::try_from(started - 1)
+                    .ok()
+                    .filter(|&index| index < candidates.len()),
+            );
+        },
+    )? {
         return Ok(None);
     }
     let results: Vec<PluginProbeResult> = read_report(&report.0)?;
@@ -483,6 +584,7 @@ fn run_scanner(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
     progress: Option<&Path>,
+    mut heartbeat: impl FnMut(u64),
 ) -> Result<bool, SandboxError> {
     if cancelled() {
         return Ok(false);
@@ -491,7 +593,7 @@ fn run_scanner(
         .spawn()
         .map_err(|error| SandboxError::Spawn(error.to_string()))?;
     let mut last_progress = Instant::now();
-    let mut settled = 0;
+    let mut observed = 0;
     let outcome = loop {
         if cancelled() {
             break Ok(false);
@@ -504,9 +606,10 @@ fn run_scanner(
         }
         if let Some(path) = progress
             && let Ok(metadata) = fs::metadata(path)
-            && metadata.len() > settled
+            && metadata.len() > observed
         {
-            settled = metadata.len();
+            observed = metadata.len();
+            heartbeat(observed);
             last_progress = Instant::now();
         }
         let remaining = timeout.saturating_sub(last_progress.elapsed());

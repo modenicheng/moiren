@@ -137,8 +137,31 @@ pub fn discover_candidates(roots: &[PathBuf], allow_vst2: bool) -> Vec<PluginCan
 
 /// Resolve exactly one file or VST3 bundle. Ordinary directories are ignored.
 pub fn resolve_candidate(path: &Path, allow_vst2: bool) -> Option<PluginCandidate> {
+    resolve_candidate_with(path, allow_vst2, true)
+}
+
+/// Resolve a file or a standard named VST3 bundle binary using metadata only.
+/// An unresolved bundle may still be resolved by directory discovery.
+pub fn resolve_candidate_without_discovery(
+    path: &Path,
+    allow_vst2: bool,
+) -> Option<PluginCandidate> {
+    resolve_candidate_with(path, allow_vst2, false)
+}
+
+fn resolve_candidate_with(
+    path: &Path,
+    allow_vst2: bool,
+    discover_bundle_binary: bool,
+) -> Option<PluginCandidate> {
     let metadata = fs::metadata(path).ok()?;
-    resolve_path(path, metadata.is_dir(), metadata.is_file(), allow_vst2)
+    resolve_path(
+        path,
+        metadata.is_dir(),
+        metadata.is_file(),
+        allow_vst2,
+        discover_bundle_binary,
+    )
 }
 
 fn resolve_path(
@@ -146,10 +169,11 @@ fn resolve_path(
     is_dir: bool,
     is_file: bool,
     allow_vst2: bool,
+    discover_bundle_binary: bool,
 ) -> Option<PluginCandidate> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     if is_dir && matches!(extension.as_str(), "vst3" | "vst") {
-        let binary = vst3_bundle_binary(path);
+        let binary = vst3_bundle_binary(path, discover_bundle_binary);
         let failure = binary
             .is_none()
             .then_some(DiscoveryFailureKind::MissingPlatformBinary);
@@ -191,7 +215,8 @@ fn discover_path(root: &Path, allow_vst2: bool, candidates: &mut Vec<PluginCandi
                 continue;
             };
             let path = entry.path();
-            if let Some(candidate) = resolve_path(&path, kind.is_dir(), kind.is_file(), allow_vst2)
+            if let Some(candidate) =
+                resolve_path(&path, kind.is_dir(), kind.is_file(), allow_vst2, true)
             {
                 candidates.push(candidate);
             } else if kind.is_dir() {
@@ -201,7 +226,7 @@ fn discover_path(root: &Path, allow_vst2: bool, candidates: &mut Vec<PluginCandi
     }
 }
 
-fn vst3_bundle_binary(bundle: &Path) -> Option<PathBuf> {
+fn vst3_bundle_binary(bundle: &Path, discover_bundle_binary: bool) -> Option<PathBuf> {
     let (platform, extension) = match (env::consts::OS, env::consts::ARCH) {
         ("windows", "x86_64") => ("x86_64-win", "vst3"),
         ("windows", "x86") => ("x86-win", "vst3"),
@@ -229,6 +254,9 @@ fn vst3_bundle_binary(bundle: &Path) -> Option<PathBuf> {
     let named = directory.join(filename);
     if named.is_file() {
         return Some(named);
+    }
+    if !discover_bundle_binary {
+        return None;
     }
     fs::read_dir(directory)
         .ok()?

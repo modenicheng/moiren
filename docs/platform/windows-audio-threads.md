@@ -97,6 +97,7 @@ negotiation, compilation and reclamation is theirs.
 | `moiren-app-meter` | `session_mixer/meters.rs` | Control worker per admitted process. Drains stereo PCM from the process-loopback capture bridge and accumulates level windows separately from the graph. |
 | `app-service` | `moiren-app` `service/mod.rs` | Application service loop: dispatches requests, runs the managed driver's poll (which reads `EngineObserver` and drives `MeterBridge` levels and `SpectrumAnalysis`), drains the app-side signal bus (`pump_if_due`), publishes snapshots to the UI mailbox, parks with bounded timeouts. |
 | `app-prepare` / `app-cleanup` | `moiren-app` `service/jobs.rs` | Single-slot job lanes for catalog and service jobs. |
+| `app-plugin-scan` | `moiren-app` `service/jobs.rs` | Single-flight plugin discovery and probe coordination, started at desktop launch and reused for manual scans. Plugin binaries load in a child process. |
 | `moiren-asio-capabilities` | `asio/capabilities.rs`, one per query | Dedicated COM owner thread that initializes, queries and releases a registered ASIO driver for capability enumeration. Never sets a rate, creates buffers, starts IO or publishes callbacks. |
 
 Not threads, despite the names: `MeterBridge` and `SpectrumAnalysis`

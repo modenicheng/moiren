@@ -1,7 +1,6 @@
 //! The status bar's interactive items and their hover-opened panels.
 //!
-//! Every item is a VS Code-style control: a quiet hover lift, a click, and —
-//! for the informational ones — a panel that opens on hover and hangs above
+//! Informational items have a quiet hover lift and panels that open above
 //! the bar. The panels anchor in place inside their item (an absolute child
 //! of the relative item, like the web prototype) instead of mounting at the
 //! shell root behind an [`occluding_page`]: an occluding page would swallow
@@ -26,9 +25,10 @@ use std::time::{Duration, Instant};
 use rust_i18n::t;
 
 use super::*;
-use crate::service::AppSnapshot;
-use crate::ui::presentation;
+use crate::service::{AppSnapshot, PluginScanPhase};
+use crate::ui::presentation::{self, plugins::scan_phase_text};
 use controls::*;
+use gpui_kit::base::{Button, Progress};
 
 mod panels;
 
@@ -95,6 +95,7 @@ const FADE_IN: Duration = Duration::from_millis(140);
 /// The hover target's height inside the 28 px bar.
 const ITEM_HEIGHT: f32 = 22.;
 const DOT_SIZE: f32 = 8.;
+const SCAN_TRACK_WIDTH: f32 = 44.;
 
 /// Reconciles hover-open panels with the window's hovered flag: the first
 /// render that observes the pointer gone closes the panel and drops the
@@ -420,6 +421,119 @@ fn spinner(color: Hsla) -> AnyElement {
             |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
         )
         .into_any_element()
+}
+
+impl StudioShell {
+    pub(super) fn plugin_scan_focused(&self, window: &Window, cx: &App) -> bool {
+        self.chrome.plugin_scan_focus.is_focused(window)
+            && self.state.read(cx).snapshot.plugin_scan.phase != PluginScanPhase::Idle
+    }
+}
+
+/// Global scan feedback and a shortcut to its existing controls in Settings.
+pub(super) fn plugin_scan_item(
+    shell: &StudioShell,
+    cx: &Context<StudioShell>,
+) -> Option<AnyElement> {
+    let scan = &shell.state.read(cx).snapshot.plugin_scan;
+    let phase = scan_phase_text(scan.phase)?;
+    let destination = t!("Plugin settings").into_owned();
+    let this = cx.entity();
+    let progress = scan
+        .progress
+        .as_ref()
+        .filter(|_| scan.phase == PluginScanPhase::Scanning);
+    Some(
+        Button::new("statusbar-plugin-scan")
+            .track_focus(&shell.chrome.plugin_scan_focus)
+            .tab_stop(!shell.presentation.workspace.is_settings())
+            .accessibility_label(phase.clone())
+            .aria_description(destination.clone())
+            .flex_initial()
+            .min_w_0()
+            .justify_start()
+            .gap(px(theme::SPACE_1_5))
+            .h(px(ITEM_HEIGHT))
+            .px(px(theme::SPACE_2))
+            .rounded(px(theme::RADIUS_SM))
+            .border_1()
+            .border_color(theme::controls::TRANSPARENT)
+            .text_size(px(theme::TEXT_SM))
+            // Match the status anchors' default line box. The base button
+            // uses font-size line height, which can clip glyph descenders.
+            .line_height(phi())
+            .text_color(theme::TEXT_MUTED)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::SURFACE_4))
+            .focus_visible(|style| style.border_color(theme::controls::FOCUS))
+            .tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(destination.clone()).build(window, cx)
+            })
+            .on_click(move |_, window, cx| {
+                this.update(cx, |shell, cx| shell.open_plugin_settings(window, cx));
+            })
+            .child(
+                div()
+                    .id("statusbar-plugin-scan-phase")
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(phase)
+                    .gpui_test_observe(),
+            )
+            .when_some(progress, |item, progress| {
+                let done = progress.settled_files;
+                let total = progress.total_files;
+                let counts = t!("%{settled}/%{total}", settled = done, total = total);
+                item.child(
+                    div()
+                        .id("statusbar-plugin-scan-counts")
+                        .flex_none()
+                        .font_family(theme::FONT_MONO)
+                        .whitespace_nowrap()
+                        .aria_label(counts.clone())
+                        .child(counts.clone())
+                        .gpui_test_observe(),
+                )
+                .when(total > 0, |item| {
+                    let fraction = (done as f32 / total as f32).min(1.);
+                    item.child(
+                        Progress::new("statusbar-plugin-scan-progress")
+                            .accessibility_label(counts)
+                            .value(100. * fraction)
+                            .flex_none()
+                            .w(px(SCAN_TRACK_WIDTH))
+                            .h(px(theme::ACCENT_BAR_W))
+                            .rounded_full()
+                            .bg(theme::BORDER_STRONG)
+                            .child(
+                                div()
+                                    .id("statusbar-plugin-scan-fill")
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded_full()
+                                    .bg(theme::controls::FOCUS)
+                                    .gpui_test_observe(),
+                            ),
+                    )
+                })
+                .when_some(progress.current_module.as_deref(), |item, name| {
+                    let name = SharedString::from(name.to_owned());
+                    item.child(
+                        div()
+                            .id("statusbar-plugin-scan-module")
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(theme::TEXT_FAINT)
+                            .aria_label(name.clone())
+                            .child(name)
+                            .gpui_test_observe(),
+                    )
+                })
+            })
+            .into_any_element(),
+    )
 }
 
 /// The master clock item: the observed master output's device while

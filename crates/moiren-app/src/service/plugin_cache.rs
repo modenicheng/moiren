@@ -9,14 +9,14 @@ use std::{
 
 use log::warn;
 use moiren_plugins::{
-    sandbox::{PluginProbeResult, SandboxError},
+    sandbox::{PluginClassOutcome, PluginProbeResult, SandboxError},
     scan::{PluginCandidate, candidate_metadata},
     spec::PluginFormat,
 };
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILENAME: &str = "plugin-scan-cache.json";
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 pub(crate) fn cache_path_at(preferences: &Path) -> PathBuf {
     preferences.with_file_name(CACHE_FILENAME)
@@ -173,11 +173,25 @@ impl PartialEq for ScanCache {
 
 impl ScanCache {
     pub(super) fn load_at(path: &Path) -> Self {
-        let file = crate::project::read_json::<ScanCacheFile>(path)
+        let file: Option<ScanCacheFile> = fs::File::open(path)
             .ok()
-            .filter(|file| file.version == CACHE_VERSION)
-            .unwrap_or_default();
-        Self { file, dirty: false }
+            .and_then(|file| serde_json::from_reader(io::BufReader::new(file)).ok());
+        match file {
+            Some(file) if file.version == CACHE_VERSION => Self { file, dirty: false },
+            Some(mut file) if file.version == 2 => {
+                // Older hosts rejected VST3 messages, which could fail a class
+                // or crash its scanner. Keep healthy records so already bound
+                // effects can still start from cache while a new scan runs.
+                file.modules.retain(|_, module| {
+                    module.format != PluginFormat::Vst3
+                        || matches!(&module.report, ModuleReport::Probed(result)
+                            if result.classes.iter().all(|class| matches!(class, PluginClassOutcome::Usable(_) | PluginClassOutcome::Unsupported { .. })))
+                });
+                file.version = CACHE_VERSION;
+                Self { file, dirty: true }
+            }
+            _ => Self::default(),
+        }
     }
 
     pub(super) fn modules(&self) -> impl Iterator<Item = (&Path, &CachedModule)> {
@@ -217,7 +231,7 @@ impl ScanCache {
             {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
-            crate::project::write_json(path, &self.file).map_err(|error| error.to_string())
+            crate::project::write_plugin_cache(path, &self.file).map_err(|error| error.to_string())
         })();
         if let Err(error) = result {
             warn!(target: "moiren::audio::service", "plugin scan cache write failed: {error}");
@@ -273,6 +287,35 @@ mod tests {
         assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
         fs::write(&path, br#"{"version":1,"roots":{}}"#).unwrap();
         assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
+    }
+
+    #[test]
+    fn cache_can_persist_a_library_larger_than_a_project_document() {
+        let dir = test_support::TempDir::new("large-cache");
+        let cache_path = dir.path().join(CACHE_FILENAME);
+        let mut cache = ScanCache::default();
+        let reason = "diagnostic data from an imported plugin module: ".repeat(340);
+        let fingerprint = Fingerprint {
+            modified: SystemTime::UNIX_EPOCH,
+            size: 1,
+        };
+        for index in 0..530 {
+            let key = dir.path().join(format!("plugin-{index}.clap"));
+            cache.record(
+                key.clone(),
+                CachedModule {
+                    path: key,
+                    format: PluginFormat::Clap,
+                    fingerprint,
+                    report: ModuleReport::ProcessFailed(ProcessFailure::InvalidReport(
+                        reason.clone(),
+                    )),
+                },
+            );
+        }
+        cache.save(&cache_path);
+        assert!(fs::metadata(&cache_path).unwrap().len() > 8 * 1024 * 1024);
+        assert_eq!(ScanCache::load_at(&cache_path), cache);
     }
 
     #[test]

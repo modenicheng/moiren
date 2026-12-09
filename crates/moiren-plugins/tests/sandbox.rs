@@ -221,6 +221,51 @@ fn assert_bisects(tag: &str, hook: &str, error: SandboxError) {
 }
 
 #[test]
+fn candidate_probe_scans_all_batches_beyond_512_modules() {
+    let root = CandidateRoot::new("large-library");
+    let nested = root.0.join("vendor").join("effects").join("dynamics");
+    std::fs::create_dir_all(&nested).unwrap();
+    let total = 513;
+    for index in 0..total {
+        let directory = if index < 512 { &root.0 } else { &nested };
+        let path = directory.join(format!("module-{index}.clap"));
+        std::fs::write(path, b"not a plugin binary").unwrap();
+    }
+    let candidates =
+        moiren_plugins::scan::discover_candidates(std::slice::from_ref(&root.0), false);
+    assert_eq!(candidates.len(), total);
+    let mut progress = Vec::new();
+    let outcomes = probe_candidates_sandboxed(
+        &candidates,
+        &scanner_config(),
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |done, total| progress.push((done, total)),
+    );
+    assert_eq!(
+        progress,
+        (1..=total).map(|done| (done, total)).collect::<Vec<_>>()
+    );
+    assert_eq!(outcomes.len(), total);
+    for (outcome, candidate) in outcomes.into_iter().zip(candidates) {
+        let ModuleProbeOutcome::Probed(report) = outcome else {
+            panic!(
+                "the scanner did not report on {}: {outcome:?}",
+                candidate.path.display()
+            );
+        };
+        assert_eq!(report.module, candidate.path);
+        assert!(matches!(
+            report.classes.as_slice(),
+            [PluginClassOutcome::ProbeFailed {
+                kind: ProbeFailureKind::Enumeration(_),
+                ..
+            }]
+        ));
+    }
+}
+
+#[test]
 fn candidate_probe_stops_settling_after_progress_cancels() {
     let root = CandidateRoot::new("cancel-progress");
     let candidates = [
@@ -249,17 +294,26 @@ fn candidate_probe_cancels_while_scanner_is_running() {
     let root = CandidateRoot::new("cancel-wait");
     let bad = fixture_candidate(&root.0, "hanging.clap");
     set_hook("MOIREN_SCANNER_TEST_HANG", Some(&bad.path));
-    let polls = Cell::new(0);
+    use moiren_plugins::sandbox::{ProbeProgress, ScannerInvocation};
+
+    let seen = Cell::new(false);
     let started = Instant::now();
-    let outcomes = probe_candidates_sandboxed(
-        &[bad],
-        &scanner_config(),
+    let outcomes = ScannerInvocation::from(scanner_config()).probe_candidates_with_activity(
+        std::slice::from_ref(&bad),
         DEFAULT_BATCH_SIZE,
-        || {
-            polls.set(polls.get() + 1);
-            polls.get() >= 8
+        || seen.get() || started.elapsed() > Duration::from_secs(5),
+        |event| match event {
+            ProbeProgress::Probing(Some(path)) => {
+                assert_eq!(path, bad.path);
+                seen.set(true);
+            }
+            ProbeProgress::Probing(None) => {}
+            ProbeProgress::Settled { .. } => panic!("cancelled module cannot be settled"),
         },
-        |_, _| panic!("cancelled module cannot be settled"),
+    );
+    assert!(
+        seen.get(),
+        "the hung module should be visible before settling"
     );
     set_hook("MOIREN_SCANNER_TEST_HANG", None);
     assert!(outcomes.is_empty());

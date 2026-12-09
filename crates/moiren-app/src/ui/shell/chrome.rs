@@ -265,6 +265,7 @@ pub(crate) struct ShellChrome {
     pub(crate) density: Density,
     pub(crate) toolbar: Entity<ToolbarChrome>,
     pub(crate) status: Entity<StatusbarChrome>,
+    pub(crate) plugin_scan_focus: FocusHandle,
     pub(crate) fault_popover: Option<fault_popover::FaultPopover>,
     /// The status bar item whose panel is open, if any.
     pub(crate) status_popup: Option<status::StatusItem>,
@@ -368,10 +369,8 @@ pub(super) fn statusbar(shell: &StudioShell, cx: &Context<StudioShell>) -> State
         .bg(theme::SURFACE)
         .border_t_1()
         .border_color(theme::BORDER)
-        // The left group yields: the clock label truncates before the bar
-        // grows wide (design 21 §2). Both groups span the bar's height so an
-        // item's anchor does too — the panels hang off the anchor's bottom
-        // edge, which must be the bar's.
+        // Engine groups span the bar's height so the panels hang off its
+        // bottom edge. The fault and scan labels can yield to the readouts.
         .child(
             div()
                 .flex()
@@ -387,11 +386,13 @@ pub(super) fn statusbar(shell: &StudioShell, cx: &Context<StudioShell>) -> State
                     super::fault_popover::has_unlocated(shell.state.read(cx)),
                     |view| view.child(fault_summary(shell, cx)),
                 )
-                .child(status::clock_item(shell, cx)),
+                .child(status::clock_item(shell, cx))
+                .children(status::plugin_scan_item(shell, cx)),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .h_full()
                 .min_w_0()
                 .items_center()
@@ -413,7 +414,7 @@ fn fault_summary(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoEle
     div()
         .id("statusbar-faults")
         .flex()
-        .flex_none()
+        .flex_initial()
         .min_w_0()
         .max_w(px(420.))
         .items_center()

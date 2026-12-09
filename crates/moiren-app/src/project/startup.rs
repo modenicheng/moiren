@@ -55,8 +55,11 @@ impl StartupDocuments {
         self.preferences
             .validate()
             .map_err(|error| error.to_string())?;
-        let mut context =
-            context_with_preferences(&self.preferences, self.preferences_path.as_deref())?;
+        let mut context = context_with_preferences(&self.preferences)?;
+        context.restore_plugin_scan(
+            self.preferences.plugin_scan_config(),
+            self.preferences_path.as_deref(),
+        );
         if let Some(project) = self.project {
             context.load_project(project)?;
         }
@@ -66,7 +69,6 @@ impl StartupDocuments {
 
 fn context_with_preferences(
     preferences: &AppPreferences,
-    preferences_path: Option<&Path>,
 ) -> Result<crate::service::ServiceContext, String> {
     let mut context = crate::service::ServiceContext::with_settings(
         preferences.audio.clone(),
@@ -75,7 +77,6 @@ fn context_with_preferences(
     context
         .exports
         .set_authorizations(&preferences.export_authorizations)?;
-    context.restore_plugin_scan(preferences.plugin_scan_config(), preferences_path);
     Ok(context)
 }
 
@@ -102,7 +103,7 @@ impl DesktopPreferences {
             Ok(preferences) => preferences,
             Err(error) => return Self::fallback(error),
         };
-        let mut context = match context_with_preferences(&preferences, Some(&path)) {
+        let mut context = match context_with_preferences(&preferences) {
             Ok(context) => context,
             Err(error) => return Self::fallback(format!("{}: {error}", path.display())),
         };
@@ -132,6 +133,7 @@ impl DesktopPreferences {
             // A later Save from the default workspace must prompt for a path.
             preferences.last_project_path = None;
         }
+        context.restore_assigned_plugins(preferences.plugin_scan_config(), &path);
         (
             context,
             Self {
