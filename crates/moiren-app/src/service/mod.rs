@@ -134,6 +134,9 @@ impl Default for RoundBudget {
 pub struct ServiceContext {
     #[cfg(windows)]
     vad_sessions: Option<vad_sessions::SessionSnapshot>,
+    vad_application_moves: Arc<VadApplicationMoves>,
+    #[cfg(windows)]
+    vad_route_control: vad_sessions::RouteControl,
     pub exports: ExportService,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
     #[cfg(windows)]
@@ -184,6 +187,45 @@ pub struct ServiceContext {
     #[cfg(test)]
     snapshot_builds: std::sync::atomic::AtomicU64,
 }
+impl ServiceContext {
+    fn record_vad_move_failure(
+        &mut self,
+        request: VadApplicationMove,
+        failure: VadApplicationMoveFailure,
+    ) {
+        self.record_vad_move(
+            (request.source, request.row_key),
+            VadApplicationMoveResult {
+                target: request.target,
+                status: VadApplicationMoveStatus::Failed(failure),
+            },
+        );
+    }
+
+    fn record_vad_move(
+        &mut self,
+        key: (moiren_engine::node::VirtualEndpointId, String),
+        result: VadApplicationMoveResult,
+    ) {
+        if self.vad_application_moves.get(&key) != Some(&result) {
+            let moves = Arc::make_mut(&mut self.vad_application_moves);
+            if moves.len() >= 64
+                && !moves.contains_key(&key)
+                && let Some(old) = moves.iter().find_map(|(key, value)| {
+                    matches!(
+                        value.status,
+                        VadApplicationMoveStatus::Applied | VadApplicationMoveStatus::Failed(_)
+                    )
+                    .then(|| key.clone())
+                })
+            {
+                moves.remove(&old);
+            }
+            moves.insert(key, result);
+        }
+    }
+}
+
 impl Default for ServiceContext {
     fn default() -> Self {
         let signals = signals::SignalService::new().expect("fixed application signal topics");
@@ -191,6 +233,9 @@ impl Default for ServiceContext {
         Self {
             #[cfg(windows)]
             vad_sessions: None,
+            vad_application_moves: Arc::default(),
+            #[cfg(windows)]
+            vad_route_control: vad_sessions::RouteControl::default(),
             exports: ExportService::default(),
             loaded_project: None,
             #[cfg(windows)]
@@ -468,7 +513,13 @@ impl ServiceDriver for CoreDriver {
                 exports.push(intent);
                 let _ = c.graph.edit(GraphEdit::SetExports(exports));
             }
-            AppRequest::RetryVirtualDevice(_) | AppRequest::SetVadApplicationVolume(_) => {}
+            AppRequest::MoveVadApplication(request) => {
+                c.record_vad_move_failure(request, VadApplicationMoveFailure::Unavailable);
+            }
+            AppRequest::RetryVirtualDevice(_)
+            | AppRequest::SetVadApplicationVolume(_)
+            | AppRequest::SetVadApplicationMonitoring(_)
+            | AppRequest::ResetVadApplicationClip { .. } => {}
             AppRequest::UndoGraph => {
                 c.graph.undo();
             }

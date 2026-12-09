@@ -76,7 +76,7 @@ fn the_card_meter_column_and_its_clip_lamp_hit_the_meter() {
 }
 
 #[test]
-fn app_volume_hit_is_separate_from_binding_and_only_on_bound_playback_sources() {
+fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     use crate::service::{ExportDirection, ExportIntent};
     use moiren_core::graph::NodeKind;
     use moiren_engine::node::VirtualEndpointId;
@@ -129,34 +129,54 @@ fn app_volume_hit_is_separate_from_binding_and_only_on_bound_playback_sources() 
     };
     let source_index = index(source);
     let chip = frame.nodes[source_index].chip.as_ref().unwrap();
-    let app_volume = chip
-        .app_volume
-        .expect("VAD playback card has an app volume button");
     let hit = |bounds| {
         let center = frame.window_rect(bounds).center();
         frame.hit_test((f32::from(center.x), f32::from(center.y)))
     };
     let node = frame.world.nodes[source_index].id.as_str();
     assert_eq!(hit(chip.bounds), Some(HitTarget::Chip { node }));
-    assert_eq!(hit(app_volume), Some(HitTarget::AppVolume { node }));
-    assert!(
-        frame.nodes[index(sink)]
-            .chip
-            .as_ref()
-            .unwrap()
-            .app_volume
-            .is_none()
+    let layout = &frame.nodes[source_index];
+    assert!(layout.virtual_fader);
+    let knob = &layout.knobs[0];
+    assert!(!knob.dial.intersects(&layout.meter));
+    let axis = layout.fader_axis(&frame, knob.dial);
+    let meter = frame.window_rect(layout.meter);
+    assert_close(axis.center(1.), f32::from(meter.top()));
+    assert_close(axis.center(0.), f32::from(meter.bottom()));
+    assert_close(knob.value.bounds.top(), chip.bounds.top());
+    assert_close(
+        knob.value.bounds.center().x,
+        layout.meter.union(&knob.dial).center().x,
     );
-
+    assert_close(layout.meter.bottom(), layout.application_list().bottom());
+    assert_eq!(frame.world.nodes[source_index].knobs[0].value_text, "+0.0");
+    assert_eq!(
+        hit(knob.dial),
+        Some(HitTarget::Knob {
+            node,
+            control: super::KnobControl::VirtualInputGain
+        })
+    );
+    assert_eq!(hit(layout.meter), Some(HitTarget::Node(node)));
+    let clip = point(
+        meter.left() + px(theme::card::METER_W * layout.scale / 2.),
+        meter.top() - px((theme::card::METER_LAMP_REACH - 1.5) * layout.scale),
+    );
+    assert_eq!(
+        frame.hit_test((f32::from(clip.x), f32::from(clip.y))),
+        Some(HitTarget::Meter { node })
+    );
+    assert!(!frame.nodes[index(sink)].virtual_fader);
     for binding in [Some(source), None] {
         let export = &mut Arc::make_mut(&mut snapshot.graph).exports[0];
         export.enabled = binding.is_none();
         export.binding = binding;
-        assert!(project(&snapshot).nodes.iter().all(|card| {
-            card.chip
-                .as_ref()
-                .is_none_or(|chip| chip.app_volume.is_none())
-        }));
+        assert!(
+            project(&snapshot)
+                .nodes
+                .iter()
+                .all(|card| !card.virtual_fader)
+        );
     }
 }
 

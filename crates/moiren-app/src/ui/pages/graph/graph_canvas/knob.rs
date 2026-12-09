@@ -8,6 +8,8 @@
 use crate::service::{
     BuiltinParameter, CompressorParameter, GraphEdit, GraphNodeState, InputSelection,
 };
+use crate::ui::widgets::fader::{FaderScale, send_gain, send_value};
+use gpui_kit::{Axis, Pixels, Point};
 use moiren_core::graph::NodeId;
 
 /// Full vertical sweep of a knob drag, in window pixels.
@@ -16,32 +18,72 @@ pub const DRAG_SWEEP_PX: f64 = 200.;
 /// Screen-space fader travel with extra grip area around the slim cap.
 #[derive(Clone, Copy)]
 pub struct FaderAxis {
-    left: f32,
+    orientation: Axis,
+    start: f32,
     span: f32,
     half_grip: f32,
 }
 
 impl FaderAxis {
     pub fn new(left: f32, width: f32, scale: f32) -> Self {
-        let half_grip = crate::ui::theme::card::FADER_GRAB_W * scale / 2.;
+        Self::with_orientation(
+            left,
+            width,
+            crate::ui::theme::card::FADER_GRAB_W * scale,
+            Axis::Horizontal,
+        )
+    }
+
+    pub fn vertical(top: f32, height: f32, scale: f32) -> Self {
+        Self::with_orientation(
+            top,
+            height,
+            crate::ui::theme::card::VIRTUAL_INPUT_FADER_GRAB * scale,
+            Axis::Vertical,
+        )
+    }
+
+    fn with_orientation(origin: f32, extent: f32, grip: f32, orientation: Axis) -> Self {
+        let extent = extent.max(0.);
+        let half_grip = grip.min(extent) / 2.;
+        let span = extent - 2. * half_grip;
+        let (start, span) = match orientation {
+            Axis::Horizontal => (origin + half_grip, span),
+            Axis::Vertical => (origin + extent - half_grip, -span),
+        };
         Self {
-            left: left + half_grip,
-            span: width - 2. * half_grip,
+            orientation,
+            start,
+            span,
             half_grip,
         }
     }
 
-    pub fn center(self, fraction: f32) -> f32 {
-        self.left + self.span * fraction
+    pub fn orientation(self) -> Axis {
+        self.orientation
     }
 
-    pub fn fraction(self, x: f32) -> f64 {
-        f64::from(((x - self.left) / self.span).clamp(0., 1.))
+    pub fn coordinate(self, position: Point<Pixels>) -> f32 {
+        f32::from(match self.orientation {
+            Axis::Horizontal => position.x,
+            Axis::Vertical => position.y,
+        })
+    }
+
+    pub fn center(self, fraction: f32) -> f32 {
+        self.start + self.span * fraction
+    }
+
+    pub fn fraction(self, coordinate: f32) -> f64 {
+        if self.span == 0. {
+            return 0.;
+        }
+        f64::from(((coordinate - self.start) / self.span).clamp(0., 1.))
     }
 
     /// Keep the press offset when grabbing the cap; a track press jumps.
-    pub fn grab_offset(self, x: f32, fraction: f32) -> Option<f32> {
-        let offset = x - self.center(fraction);
+    pub fn grab_offset(self, coordinate: f32, fraction: f32) -> Option<f32> {
+        let offset = coordinate - self.center(fraction);
         (offset.abs() <= self.half_grip).then_some(offset)
     }
 }
@@ -51,6 +93,7 @@ pub enum KnobControl {
     /// Gain processor level, worked in dB.
     GainLevel,
     StripLevel,
+    VirtualInputGain,
     /// Pan processor position, -1..1.
     PanPosition,
     /// Tone generator frequency, log domain.
@@ -97,6 +140,10 @@ impl KnobControl {
         matches!(self, Self::GainLevel | Self::StripLevel)
     }
 
+    pub fn fader(self) -> bool {
+        self.horizontal() || self == Self::VirtualInputGain
+    }
+
     fn compressor_parameter(self) -> Option<CompressorParameter> {
         match self {
             Self::CompressorThreshold => Some(CompressorParameter::Threshold),
@@ -117,6 +164,14 @@ impl KnobControl {
 
     pub fn spec(&self) -> KnobSpec {
         match self {
+            Self::VirtualInputGain => KnobSpec {
+                min: 0.,
+                max: 16.,
+                default: 1.,
+                step: 1.,
+                log: false,
+                origin: f64::from(send_value(1.)),
+            },
             Self::GainLevel | Self::StripLevel => KnobSpec {
                 min: -60.,
                 max: 24.,
@@ -212,6 +267,7 @@ impl KnobControl {
     /// reads as the sweep's floor; the inspector keeps -inf editing.
     pub fn current(&self, state: &GraphNodeState) -> f64 {
         match self {
+            Self::VirtualInputGain => state.mixer.gain,
             Self::GainLevel | Self::StripLevel => {
                 let gain = if *self == Self::GainLevel {
                     state.gain
@@ -266,6 +322,7 @@ impl KnobControl {
         Some(match self {
             Self::GainLevel => GraphEdit::SetGain { node, gain: gain() },
             Self::StripLevel => GraphEdit::SetStripGain { node, gain: gain() },
+            Self::VirtualInputGain => GraphEdit::SetStripGain { node, gain: value },
             Self::PanPosition => GraphEdit::SetPan { node, pan: value },
             Self::ToneFrequency => GraphEdit::BindSource {
                 node,
@@ -292,6 +349,7 @@ impl KnobControl {
 
     pub fn value_text(&self, value: f64) -> String {
         match self {
+            Self::VirtualInputGain => crate::ui::presentation::db_text_bare(value),
             Self::GainLevel | Self::StripLevel if value <= self.spec().min => "−∞ dB".into(),
             Self::GainLevel | Self::StripLevel => format!("{value:+.1} dB"),
             Self::CompressorThreshold | Self::GateThreshold | Self::LimiterThreshold => {
@@ -315,6 +373,9 @@ impl KnobControl {
 
     /// Position on the 0..1 sweep, log-aware.
     pub fn position(&self, value: f64) -> f32 {
+        if *self == Self::VirtualInputGain {
+            return send_value(value);
+        }
         let spec = self.spec();
         let normalize = |value: f64| {
             if spec.log {
@@ -330,6 +391,12 @@ impl KnobControl {
 
     /// One wheel notch (positive = up = increase).
     pub fn wheel(&self, value: f64, notches: f64) -> f64 {
+        if *self == Self::VirtualInputGain {
+            return send_gain(crate::ui::editors::fader_step(
+                send_value(value),
+                notches as f32,
+            ));
+        }
         let spec = self.spec();
         let stepped = if spec.log {
             value * spec.step.powf(notches)
@@ -346,6 +413,9 @@ impl KnobControl {
     }
 
     pub fn value_at(self, position: f64) -> f64 {
+        if self == Self::VirtualInputGain {
+            return FaderScale::gain(1. - position as f32);
+        }
         let spec = self.spec();
         let value = if spec.log {
             (spec.min.max(1.).ln() + position * (spec.max.ln() - spec.min.max(1.).ln())).exp()
@@ -377,6 +447,30 @@ mod tests {
             let offset = axis.grab_offset(press, 0.5).unwrap();
             assert!((axis.fraction(press - offset) - 0.5).abs() < 1e-5);
             assert!(axis.grab_offset(axis.center(0.8), 0.5).is_none());
+        }
+    }
+
+    #[test]
+    fn horizontal_and_vertical_fader_axes_share_value_math_and_grab_offset() {
+        use gpui_kit::{point, px};
+
+        for scale in [0.25, 0.73, 1., 2.] {
+            let horizontal = FaderAxis::new(40., 220. * scale, scale);
+            let vertical = FaderAxis::vertical(60., 220. * scale, scale);
+            for axis in [horizontal, vertical] {
+                let zero = axis.center(0.);
+                let one = axis.center(1.);
+                assert_eq!(axis.fraction(zero), 0.);
+                assert_eq!(axis.fraction(one), 1.);
+                assert_eq!(axis.grab_offset(zero, 0.), Some(0.));
+                let pressed = axis.center(0.4) + 4. * scale;
+                let offset = axis.grab_offset(pressed, 0.4).unwrap();
+                assert!((axis.fraction(pressed - offset) - 0.4).abs() < 1e-5);
+            }
+            assert_eq!(
+                vertical.coordinate(point(px(999.), px(vertical.center(0.5)))),
+                vertical.center(0.5),
+            );
         }
     }
 

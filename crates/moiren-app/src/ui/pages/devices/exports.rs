@@ -195,7 +195,7 @@ pub(super) fn list(shell: &StudioShell, cx: &Context<StudioShell>) -> Stateful<D
                 .flex_col()
                 .gap(px(theme::SPACE_1_5))
                 .child(label(t!("Virtual speaker: other apps play into a Moiren input. Virtual microphone: a Moiren output feeds other apps. Choose this device on a Graph input/output node; each IO node belongs to one virtual device.")))
-                .child(label(t!("Virtual devices use usbip-win2. Moiren does not set Windows defaults or change app device choices."))),
+                .child(label(t!("Virtual devices use usbip-win2. Move applications between virtual inputs in Graph."))),
         )
         .child(creation_controls(shell, cx));
     if snapshot.exports.is_empty() {

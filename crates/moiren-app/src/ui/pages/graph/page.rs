@@ -4,6 +4,10 @@
 //! replays a cached panel's paint without re-running its closures, so live
 //! bars must be painted by the hot layer at the frame the canvas prepaint
 //! published.
+use super::graph_canvas_view::{
+    ApplicationsPaint, Paint, paint_app_drag, paint_application_status, paint_applications,
+    paint_virtual_fader,
+};
 use super::*;
 use crate::service::RecordingPhase;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, RecordingLayout};
@@ -34,6 +38,7 @@ pub(crate) struct ControlsKey {
     // the page even while the graph compares equal; the ArcSnapshot keeps
     // the usual publish on the pointer fast path.
     catalog: ArcSnapshot<crate::service::DeviceCatalog>,
+    app_rows: Vec<super::virtual_apps::ApplicationLayoutKey>,
     generation: crate::service::SessionGeneration,
     phase: SessionPhase,
     desired: Option<crate::service::SessionSpec>,
@@ -42,6 +47,7 @@ pub(crate) struct ControlsKey {
     text_preview_zoom: Option<f32>,
     canvas: Option<(f32, f32)>,
     selected_nodes: Vec<moiren_core::graph::NodeId>,
+    application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
     // The connection drag's identity: which port it pulls from and — when
     // it picked an edge up off its input — that input. The cursor moves per
@@ -71,6 +77,7 @@ impl ControlsKey {
         Self {
             graph: ArcSnapshot::new(snapshot.graph.clone()),
             catalog: ArcSnapshot::new(snapshot.catalog.clone()),
+            app_rows: super::virtual_apps::row_layouts(snapshot),
             generation: snapshot.generation,
             phase: snapshot.phase,
             desired: snapshot.desired.clone(),
@@ -79,6 +86,7 @@ impl ControlsKey {
             text_preview_zoom: shell.graph_view.shapes.borrow().preview_zoom,
             canvas: shell.graph_view.canvas_size,
             selected_nodes: shell.selection.nodes.iter().copied().collect(),
+            application_scroll: shell.graph_view.application_scroll.clone(),
             selected_route: shell.selection.route,
             connection_drag: shell
                 .graph_gestures
@@ -150,6 +158,7 @@ impl CachedPanel for GraphPanel {
 pub(crate) struct WorldCache {
     graph: ArcSnapshot<crate::service::GraphSnapshot>,
     catalog: ArcSnapshot<crate::service::DeviceCatalog>,
+    app_rows: Vec<super::virtual_apps::ApplicationLayoutKey>,
     positions: std::collections::HashMap<moiren_core::graph::NodeId, (f32, f32)>,
     source_classes:
         std::collections::HashMap<moiren_core::graph::NodeId, super::node_catalog::SourceClass>,
@@ -175,6 +184,7 @@ impl WorldCache {
         Self {
             graph: ArcSnapshot::new(snapshot.graph.clone()),
             catalog: ArcSnapshot::new(snapshot.catalog.clone()),
+            app_rows: super::virtual_apps::row_layouts(snapshot),
             positions,
             source_classes,
             detached,
@@ -198,6 +208,7 @@ impl WorldCache {
         // they mutate in place — the classes key the cards' identity icons.
         self.graph == ArcSnapshot::new(snapshot.graph.clone())
             && self.catalog == ArcSnapshot::new(snapshot.catalog.clone())
+            && self.app_rows == super::virtual_apps::row_layouts(snapshot)
             && self.positions == *positions
             && self.source_classes == *source_classes
             && self.detached == detached
@@ -227,7 +238,6 @@ pub(crate) struct GraphViewState {
     pub(crate) context_menu: Option<super::ContextMenu>,
     pub(crate) binding_menu: Option<super::BindingMenu>,
     pub(crate) binding_menu_scroll: ScrollHandle,
-    pub(in crate::ui) app_volume: Option<super::graph_canvas_view::app_volume::Popover>,
     pub(crate) pending_node_spawn: Option<super::PendingNodeSpawn>,
     pub(crate) node_search: Entity<component::input::InputState>,
     pub(crate) controls: Entity<GraphPanelHost>,
@@ -235,7 +245,10 @@ pub(crate) struct GraphViewState {
     pub(crate) canvas_frame: crate::ui::pages::graph::graph_canvas_view::PreparedFrame,
     pub(crate) overlays: crate::ui::pages::graph::graph_canvas::OverlayRects,
     pub(crate) canvas_size: Option<(f32, f32)>,
+    pub(in crate::ui) application_scroll:
+        std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     pub(crate) hovered_node: Option<moiren_core::graph::NodeId>,
+    pub(in crate::ui) hovered_application: Option<(moiren_core::graph::NodeId, usize)>,
     pub(crate) spectrum_scratch: Vec<f32>,
     /// The canvas world from the last rebuild, reused whenever nothing it
     /// contains moved (audit A-1).
@@ -373,6 +386,7 @@ impl HotSurface for GraphMeters {
             paint_connection_ghost(frame, shell, window, cx);
             paint_box_select_band(frame, shell, window, cx);
             paint_fault_tooltip(frame, shell, window, cx);
+            paint_app_interaction(frame, shell, window, cx);
         });
     }
 }
@@ -494,6 +508,23 @@ fn paint_dragged_entities(
                     },
                     cx,
                 );
+                if layout.virtual_fader {
+                    let snapshot = shell.state.read(cx).snapshot.clone();
+                    paint_applications(
+                        frame,
+                        node,
+                        &layout,
+                        ApplicationsPaint {
+                            snapshot: &snapshot,
+                            pointer: None,
+                        },
+                        Paint {
+                            shapes: &mut shapes,
+                            window,
+                        },
+                        cx,
+                    );
+                }
                 if let Some(strip) = &layout.recording {
                     crate::ui::pages::graph::graph_canvas_view::paint_recording_clocks(
                         frame,
@@ -736,6 +767,49 @@ fn dot_blink_lit(subsec_millis: u32) -> bool {
     subsec_millis < 750
 }
 
+fn paint_app_interaction(
+    frame: &CanvasFrame,
+    shell: &StudioShell,
+    window: &mut Window,
+    cx: &mut Context<StudioShell>,
+) {
+    if shell.graph_gestures.application.is_none() && shell.graph_view.hovered_application.is_none()
+    {
+        return;
+    }
+    let snapshot = shell.state.read(cx).snapshot.clone();
+    let mut shapes = shell.graph_view.shapes.borrow_mut();
+    if let Some((source, name)) = shell
+        .graph_gestures
+        .application
+        .as_ref()
+        .and_then(|drag| drag.move_source())
+    {
+        paint_app_drag(
+            frame,
+            &snapshot,
+            source,
+            name,
+            Paint {
+                shapes: &mut shapes,
+                window,
+            },
+            cx,
+        );
+    } else if shell.graph_view.hovered_application.is_some() && !shell.drag_active() {
+        paint_application_status(
+            frame,
+            &snapshot,
+            window.mouse_position(),
+            Paint {
+                shapes: &mut shapes,
+                window,
+            },
+            cx,
+        );
+    }
+}
+
 fn paint_graph_meter_frame(
     frame: &CanvasFrame,
     shell: &mut StudioShell,
@@ -768,6 +842,46 @@ fn paint_graph_meter_frame(
                 }
                 let layout = &frame.nodes[index];
                 if !layout.card.intersects(&frame.viewport()) {
+                    continue;
+                }
+                if layout.virtual_fader {
+                    let snapshot = shell.state.read(cx).snapshot.clone();
+                    let mut occlusions = overlays.clone();
+                    occlusions.extend(
+                        frame.nodes[index + 1..]
+                            .iter()
+                            .filter(|later| later.card.intersects(&layout.card))
+                            .map(|later| frame.window_rect(later.card)),
+                    );
+                    let pointer = (!shell.drag_active()
+                        && shell
+                            .graph_view
+                            .hovered_application
+                            .is_some_and(|(node, _)| node == id))
+                    .then(|| window.mouse_position());
+                    let pieces =
+                        super::graph_canvas::carve(frame.window_rect(layout.card), &occlusions);
+                    let reading = read_card_meters(shell.state.read(cx), id);
+                    for piece in pieces {
+                        window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
+                            paint_virtual_fader(frame, node, layout, reading.as_ref(), window);
+                            let mut shapes = shell.graph_view.shapes.borrow_mut();
+                            paint_applications(
+                                frame,
+                                node,
+                                layout,
+                                ApplicationsPaint {
+                                    snapshot: &snapshot,
+                                    pointer,
+                                },
+                                Paint {
+                                    shapes: &mut shapes,
+                                    window,
+                                },
+                                cx,
+                            );
+                        });
+                    }
                     continue;
                 }
                 // The canvas paints cards in frame order, later ones on
@@ -912,14 +1026,24 @@ fn read_card_meters(
     id: moiren_core::graph::NodeId,
 ) -> Option<crate::ui::pages::graph::graph_canvas_view::NodeMeterReading> {
     let levels = state.node_meters.levels(id);
+    let mono = state
+        .node_meters
+        .channel_levels(id)
+        .and_then(|levels| match levels {
+            [level] => Some(*level),
+            _ => None,
+        });
     let reduction_db = state.node_reductions.reading_db(id);
-    (levels.is_some() || reduction_db.is_some()).then(|| {
-        crate::ui::pages::graph::graph_canvas_view::NodeMeterReading {
-            levels,
-            clips: state.node_meters.clips(id),
-            reduction_db,
-        }
-    })
+    let clips = state.node_meters.clips(id);
+    (levels.is_some() || mono.is_some() || reduction_db.is_some() || clips.contains(&true))
+        .then_some({
+            crate::ui::pages::graph::graph_canvas_view::NodeMeterReading {
+                levels,
+                mono,
+                clips,
+                reduction_db,
+            }
+        })
 }
 
 #[cfg(test)]

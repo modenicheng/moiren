@@ -4,12 +4,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, Font, FontWeight, Hsla, PaintQuad, Pixels, ShapedLine, TextRun,
-    Window, font, point, px,
+    App, BorderStyle, Bounds, Font, FontWeight, Hsla, PaintQuad, Pixels, RenderImage, ShapedLine,
+    TextRun, Window, font, point, px,
 };
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, TextLayout};
 use crate::ui::theme;
+use moiren_windows_audio::session_mixer::ApplicationIcon;
 
 const TEXT_STEPS_PER_PIXEL: f32 = 4.;
 
@@ -82,11 +83,36 @@ pub(in crate::ui) struct CanvasShapes {
     #[cfg(feature = "gpui-test")]
     pub(in crate::ui) shapes: usize,
     pub(in crate::ui) preview_zoom: Option<f32>,
+    application_icons: HashMap<usize, (std::sync::Weak<ApplicationIcon>, Arc<RenderImage>)>,
 }
 
 impl CanvasShapes {
     pub(super) fn text_scale(&self, zoom: f32) -> f32 {
         self.preview_zoom.map_or(1., |base| zoom / base)
+    }
+
+    pub(super) fn application_icon(
+        &mut self,
+        icon: &Arc<ApplicationIcon>,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        let key = Arc::as_ptr(icon) as usize;
+        if let Some((_, image)) = self.application_icons.get(&key) {
+            return Some(image.clone());
+        }
+        self.application_icons.retain(|_, (source, image)| {
+            if source.strong_count() > 0 {
+                true
+            } else {
+                let _ = window.drop_image(image.clone());
+                false
+            }
+        });
+        let pixels = image::RgbaImage::from_raw(icon.width, icon.height, icon.bgra.to_vec())?;
+        let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
+        self.application_icons
+            .insert(key, (Arc::downgrade(icon), image.clone()));
+        Some(image)
     }
 }
 

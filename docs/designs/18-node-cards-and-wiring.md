@@ -181,7 +181,7 @@ height):
 
 | Kind | Card body | Detail window |
 |---|---|---|
-| Input (Source) | current binding chip (click → picker) + meter | endpoint/process/tone picker |
+| Input (Source) | current binding chip (click → picker) + meter. A bound virtual playback input adds application rows and moves the combined node gain and meter to the right rail. | endpoint or tone picker |
 | Output (Sink) | bound endpoint chip + meter | endpoint picker |
 | Tone | frequency knob + meter | — |
 | Gain | gain knob (dB) + meter | — |

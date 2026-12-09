@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_kit::{Bounds, Pixels, Size, point, px, size};
+use gpui_kit::{Bounds, Pixels, Point, Size, point, px, size};
 
 use super::{
     Camera, CanvasWorld, ConnectionCandidate, ConnectionTarget, NodeLayout, RecordAction,
@@ -8,7 +8,7 @@ use super::{
 };
 use crate::ui::theme;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum HitTarget<'a> {
     Port(PortTarget),
     /// A knob dial on a card body; knobs win over the card so drags
@@ -25,9 +25,11 @@ pub enum HitTarget<'a> {
     Chip {
         node: &'a str,
     },
-    /// A VAD playback card's application volume button.
-    AppVolume {
+    Application {
         node: &'a str,
+        index: usize,
+        row: super::ApplicationRowLayout,
+        control: super::super::virtual_apps::RowControl,
     },
     MatrixCell {
         node: &'a str,
@@ -72,6 +74,7 @@ pub struct CanvasFrame {
     pub bounds: Bounds<Pixels>,
     pub nodes: Vec<NodeLayout>,
     pub wires: Vec<WireGeometry>,
+    pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
 }
 
 impl CanvasFrame {
@@ -90,12 +93,41 @@ impl CanvasFrame {
                 .iter()
                 .map(|wire| WireCurve::new(wire.from, wire.to).project(camera))
                 .collect(),
+            application_scroll: Default::default(),
             world,
             camera,
             bounds,
         }
     }
 
+    pub fn scroll_for(&self, node: &super::CanvasNode) -> f32 {
+        node.node_id
+            .and_then(|id| self.application_scroll.get(&id).copied())
+            .unwrap_or(0.)
+    }
+
+    pub fn scrollable_application_list(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(moiren_core::graph::NodeId, f32, f32)> {
+        let (x, y) = self.local_position((f32::from(position.x), f32::from(position.y)));
+        let cursor = point(x, y);
+        if !self.viewport().contains(&cursor) {
+            return None;
+        }
+        let (node, layout) = self
+            .world
+            .nodes
+            .iter()
+            .zip(&self.nodes)
+            .rev()
+            .find(|(_, layout)| layout.card.contains(&cursor))?;
+        if !layout.virtual_fader || !layout.application_list().contains(&cursor) {
+            return None;
+        }
+        let limit = layout.application_scroll_limit(node.application_rows.len());
+        (limit > 0.).then_some((node.node_id?, limit, layout.scale))
+    }
     pub fn local_position(&self, window: (f32, f32)) -> (f32, f32) {
         (
             window.0 - f32::from(self.bounds.origin.x),
@@ -177,12 +209,6 @@ impl CanvasFrame {
                 if chip.bounds.contains(&cursor) {
                     return Some(HitTarget::Chip { node: &node.id });
                 }
-                if chip
-                    .app_volume
-                    .is_some_and(|bounds| bounds.contains(&cursor))
-                {
-                    return Some(HitTarget::AppVolume { node: &node.id });
-                }
             }
             if let Some((matrix, bounds)) = node.matrix.as_ref().zip(layout.matrix) {
                 let cap = crate::ui::theme::card::MATRIX_LIMIT;
@@ -230,6 +256,35 @@ impl CanvasFrame {
             // presses before the card does: the reset must not also start a
             // card drag or a selection. The painted lamp sits a few pixels
             // above the column, so the hit rect reaches up to it.
+            if layout.virtual_fader {
+                use super::super::virtual_apps::hit_row;
+                let cursor = point(local.0, local.1);
+                let meter = self.window_rect(layout.meter);
+                let pointer = point(px(window.0), px(window.1));
+                if super::super::graph_canvas_view::card_clip_hit(
+                    meter,
+                    node.channels,
+                    layout.scale,
+                    pointer,
+                ) {
+                    return Some(HitTarget::Meter { node: &node.id });
+                }
+                if layout.application_list().contains(&cursor) {
+                    let scroll = self.scroll_for(node);
+                    for (position, &index) in node.application_rows.iter().enumerate() {
+                        let row =
+                            layout.application_row(node.application_rows.len(), position, scroll);
+                        if row.bounds.contains(&cursor) {
+                            return Some(HitTarget::Application {
+                                node: &node.id,
+                                index,
+                                row,
+                                control: hit_row(self, row, layout.scale, cursor),
+                            });
+                        }
+                    }
+                }
+            }
             let meter_hit = Bounds {
                 origin: layout.meter.origin - point(0., theme::card::METER_LAMP_REACH),
                 size: size(
@@ -237,7 +292,7 @@ impl CanvasFrame {
                     layout.meter.size.height + theme::card::METER_LAMP_REACH,
                 ),
             };
-            if meter_hit.contains(&point(local.0, local.1)) {
+            if !layout.virtual_fader && meter_hit.contains(&point(local.0, local.1)) {
                 return Some(HitTarget::Meter { node: &node.id });
             }
             // The "!" badge only exists on a faulted card, so the gate and

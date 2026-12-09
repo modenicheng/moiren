@@ -19,7 +19,9 @@ pub use curves::CurveSpec;
 pub use frame::{CanvasFrame, HitTarget, PortDirection, PortTarget};
 pub use knob::{CardKnob, FaderAxis, KnobControl};
 pub(super) use layout::matrix_cell;
-pub use layout::{ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout};
+pub use layout::{
+    ApplicationRowLayout, ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout,
+};
 pub use overlays::{OverlayRects, carve};
 pub use wire::{WireCurve, WireGeometry};
 
@@ -102,6 +104,8 @@ pub struct CanvasNode {
     pub binding: Option<BindingChip>,
     /// Candidate VAD playback binding; says nothing about native readiness.
     pub vad_playback: Option<moiren_engine::node::VirtualEndpointId>,
+    pub application_rows: Vec<usize>,
+    pub application_generation: Option<u64>,
     pub opens_details: bool,
     /// Channel-mapper preview weights, rows × cols (capped at 8 × 8).
     pub matrix: Option<Vec<Vec<f64>>>,
@@ -183,7 +187,9 @@ impl CanvasNode {
     /// Every card is a strip of one width except the spectrum analyzer,
     /// whose plot earns a wider, 4:3 card.
     pub fn width(&self) -> f32 {
-        if self.spectrum {
+        if self.vad_playback.is_some() {
+            theme::NODE_WIDTH + theme::SPACE_6
+        } else if self.spectrum {
             theme::card::SPECTRUM_W
         } else {
             theme::NODE_WIDTH
@@ -232,6 +238,8 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         knobs: Vec::new(),
         binding: None,
         vad_playback: None,
+        application_rows: Vec::new(),
+        application_generation: None,
         opens_details: false,
         matrix: None,
         channel_splitter: false,
@@ -380,13 +388,13 @@ impl CanvasWorld {
                 .max()
                 .map_or(0, |n: usize| n + 1);
             depth.insert(id, level);
-            let row = rows.entry(level).or_insert(0usize);
+            let row = rows.entry(level).or_insert(80.);
             let key = format!("{id:?}");
             let position = positions
                 .get(&id)
                 .copied()
-                .unwrap_or((32. + level as f32 * 330., 80. + *row as f32 * 170.));
-            *row += 1;
+                .unwrap_or((32. + level as f32 * 330., *row));
+
             let channels = if logical.channels() == 2 {
                 t!("L/R").into_owned()
             } else {
@@ -502,6 +510,20 @@ impl CanvasWorld {
                             && export.direction == crate::service::ExportDirection::Playback
                         {
                             card.vad_playback = Some(export.endpoint_id);
+                            // The export owns this input even when a saved tone binding is present.
+                            card.knobs.clear();
+                            card.knobs
+                                .push(knob(KnobControl::VirtualInputGain, t!("Gain").to_string()));
+                            if let Some((_, sessions)) =
+                                super::virtual_apps::sessions(snapshot, export.endpoint_id)
+                            {
+                                card.application_rows = super::virtual_apps::visible_rows(
+                                    snapshot,
+                                    export.endpoint_id,
+                                    sessions,
+                                );
+                                card.application_generation = Some(sessions.generation);
+                            }
                         }
                         card.binding = Some(BindingChip {
                             label: export.name.clone(),
@@ -560,6 +582,10 @@ impl CanvasWorld {
             }
             if card.binding.is_some() {
                 card.body_height += theme::card::CHIP_BODY_H;
+            }
+            if card.vad_playback.is_some() {
+                card.body_height = theme::card::CHIP_BODY_H
+                    + theme::card::APPLICATION_ROW_H * theme::card::VIRTUAL_INPUT_ROWS as f32;
             }
             // Channel-mapper preview: the explicit weighted matrix, or the
             // mapping rendered as a permutation matrix; capped at 8 × 8.
@@ -657,6 +683,11 @@ impl CanvasWorld {
                     channels: port.channels(),
                 })
                 .collect();
+            *row += if card.vad_playback.is_some() {
+                (card.height() + 24.).max(170.)
+            } else {
+                170.
+            };
             nodes.push(card);
         }
         let wires = graph

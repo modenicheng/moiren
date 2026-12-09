@@ -1,26 +1,86 @@
 //! Control-side mixer for caller-admitted live VAD render endpoints.
 //!
-//! The mixer owns no audio streams and does not change endpoints, routes, or
-//! mute. A detached MTA owns the subscriptions, reads, writes and teardown.
+//! A detached MTA owns session subscriptions and Windows output preferences.
 //! The public methods are for control/UI threads, not audio callbacks.
 
+#[cfg(any(windows, test))]
 use std::collections::BTreeMap;
+use std::{path::Path, sync::Arc};
+
+#[cfg(windows)]
+mod icons;
+#[cfg(windows)]
+mod meters;
+#[cfg(windows)]
+mod policy;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveFailure {
+    Unsupported,
+    Unavailable,
+    Busy,
+    SourceChanged,
+    TargetChanged,
+    ProcessChanged,
+    PolicyRejected,
+    PartialWrite,
+    SavedButUnconfirmed,
+    StreamNotObserved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveStatus {
+    Pending,
+    WaitingForStream,
+    Applied,
+    Failed(MoveFailure),
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone)]
+pub struct MoveApplication {
+    pub token: u64,
+    pub endpoint: String,
+    pub generation: u64,
+    pub row_key: String,
+    pub instances: Vec<String>,
+    pub target: String,
+    pub target_identity: [u64; 3],
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ApplicationLevel {
+    pub peak: f32,
+    pub rms: f32,
+    pub clip: bool,
+}
 
 #[cfg(windows)]
 mod native {
     use super::*;
-    use crate::win32_raii::{Apartment, OwnedHandle, take_string};
+    use super::{
+        meters::{MeterWorker, ProcessKey},
+        policy::Policy,
+    };
+    use crate::{
+        process_loopback::{ProcessIdentity, ancestor_ids, process_parent_ids},
+        win32_raii::{Apartment, Process, take_string},
+    };
     use moiren_engine::threads::{ThreadClass, register_thread};
     use std::{
-        collections::VecDeque,
+        collections::{BTreeSet, VecDeque},
         io,
-        sync::{Arc, Mutex, mpsc},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
         thread::{self, Thread},
         time::{Duration, Instant},
     };
     use windows::{
         Win32::{
-            Foundation::{E_FAIL, S_FALSE, S_OK, WAIT_TIMEOUT},
+            Foundation::{E_FAIL, S_FALSE, S_OK},
             Media::Audio::{
                 AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING,
                 AudioSessionStateActive as ACTIVE, AudioSessionStateExpired as EXPIRED,
@@ -29,13 +89,7 @@ mod native {
                 IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, IMMEndpoint,
                 ISimpleAudioVolume, MMDeviceEnumerator, eRender,
             },
-            System::{
-                Com::{CLSCTX_ALL, CoCreateInstance},
-                Threading::{
-                    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
-                },
-            },
+            System::Com::{CLSCTX_ALL, CoCreateInstance},
         },
         core::{
             AgileReference, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result,
@@ -45,9 +99,12 @@ mod native {
 
     const REFRESH: Duration = Duration::from_millis(250);
     const MAX_PENDING_WRITES: usize = 64;
+    const MAX_MOVES: usize = 16;
+    const MOVE_TIMEOUT: Duration = Duration::from_secs(12);
     // AUDCLNT_SUCCESS(0x00d) from audioclient.h, missing from the Rust bindings.
     const AUDCLNT_S_NO_SINGLE_PROCESS: HRESULT = HRESULT(0x0889_000d);
     type Sessions = BTreeMap<String, EndpointSessions>;
+    type MoveUpdates = Vec<(u64, MoveStatus)>;
 
     /// Control-side handle to a detached Core Audio session worker.
     pub struct SessionMixer {
@@ -87,13 +144,87 @@ mod native {
         /// A changed identity retires the subscription even if its endpoint ID is reused.
         /// This never waits for COM or for the worker to process the update.
         pub fn set_endpoints(&self, endpoints: Vec<(String, [u64; 3])>) {
-            self.mailbox.lock().unwrap().replace_targets(endpoints);
-            self.worker.unpark();
+            let mut mailbox = self.mailbox.lock().unwrap();
+            if endpoints.len() != mailbox.targets.admitted.len()
+                || endpoints.iter().any(|(id, token)| {
+                    mailbox
+                        .targets
+                        .admitted
+                        .get(id)
+                        .is_none_or(|admission| admission.token != *token)
+                })
+            {
+                mailbox.replace_targets(endpoints);
+                self.worker.unpark();
+            }
         }
 
-        /// Returns the latest immutable readback, not an optimistic volume update.
-        pub fn snapshot(&self) -> Arc<BTreeMap<String, EndpointSessions>> {
-            self.mailbox.lock().unwrap().snapshot.clone()
+        pub fn set_monitoring(&self, endpoints: Vec<String>) {
+            let endpoints = endpoints.into_iter().collect();
+            let mut state = self.mailbox.lock().unwrap();
+            if state.monitoring != endpoints {
+                state.monitoring = endpoints;
+                self.worker.unpark();
+            }
+        }
+
+        pub fn reset_clip(&self, endpoint: String, generation: u64, mut instances: Vec<String>) {
+            instances.sort_unstable();
+            let mut state = self.mailbox.lock().unwrap();
+            if state.clip_resets.len() < MAX_PENDING_WRITES {
+                state.clip_resets.push(ClipReset {
+                    endpoint,
+                    generation,
+                    instances,
+                });
+                self.worker.unpark();
+            }
+        }
+
+        pub fn queue_move(
+            &self,
+            mut request: MoveApplication,
+        ) -> std::result::Result<Arc<AtomicBool>, MoveFailure> {
+            request.instances.sort_unstable();
+            let mut state = self.mailbox.lock().unwrap();
+            if state.moves_in_flight >= MAX_MOVES {
+                return Err(MoveFailure::Busy);
+            }
+            let source = state
+                .targets
+                .admitted
+                .get(&request.endpoint)
+                .copied()
+                .ok_or(MoveFailure::SourceChanged)?;
+            let target = state
+                .targets
+                .admitted
+                .get(&request.target)
+                .copied()
+                .filter(|admission| {
+                    admission.token == request.target_identity && source != *admission
+                })
+                .ok_or(MoveFailure::TargetChanged)?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            state.moves.push_back(QueuedMove {
+                request,
+                source,
+                target,
+                cancel: cancel.clone(),
+            });
+            state.moves_in_flight += 1;
+            self.worker.unpark();
+            Ok(cancel)
+        }
+
+        pub fn snapshot_and_move_updates(&self) -> (Arc<Sessions>, MoveUpdates) {
+            let mut state = self.mailbox.lock().unwrap();
+            let updates = std::mem::take(&mut state.move_updates);
+            state.moves_in_flight -= updates
+                .values()
+                .filter(|status| matches!(status, MoveStatus::Applied | MoveStatus::Failed(_)))
+                .count();
+            (state.snapshot.clone(), updates.into_iter().collect())
         }
 
         /// Enqueues a scalar in `0..=1` for the complete row from the given generation.
@@ -133,6 +264,11 @@ mod native {
         targets: Targets,
         snapshot: Arc<Sessions>,
         writes: VecDeque<Write>,
+        monitoring: BTreeSet<String>,
+        clip_resets: Vec<ClipReset>,
+        moves: VecDeque<QueuedMove>,
+        moves_in_flight: usize,
+        move_updates: BTreeMap<u64, MoveStatus>,
         stopped: bool,
     }
 
@@ -189,6 +325,42 @@ mod native {
         }
     }
 
+    struct ClipReset {
+        endpoint: String,
+        generation: u64,
+        instances: Vec<String>,
+    }
+
+    #[derive(Clone)]
+    struct QueuedMove {
+        request: MoveApplication,
+        source: Admission,
+        target: Admission,
+        cancel: Arc<AtomicBool>,
+    }
+
+    struct WaitingMove {
+        request: QueuedMove,
+        processes: Vec<Process>,
+        baseline: BTreeSet<String>,
+        deadline: Instant,
+    }
+
+    impl QueuedMove {
+        fn validate(&self, state: &Mailbox) -> std::result::Result<(), MoveFailure> {
+            if state.stopped
+                || self.cancel.load(Ordering::Acquire)
+                || state.targets.admitted.get(&self.request.endpoint) != Some(&self.source)
+            {
+                return Err(MoveFailure::SourceChanged);
+            }
+            if state.targets.admitted.get(&self.request.target) != Some(&self.target) {
+                return Err(MoveFailure::TargetChanged);
+            }
+            Ok(())
+        }
+    }
+
     struct Write {
         endpoint: String,
         admission: Admission,
@@ -213,8 +385,12 @@ mod native {
                     key: "instance:session".to_owned(),
                     kind: SessionRowKind::Unknown,
                     name: None,
+                    icon: None,
                     instances: instance.clone(),
                     active: true,
+                    can_move: false,
+                    levels: None,
+                    clips: [false; 2],
                     volume: Some(0.6),
                     mixed: false,
                     muted: false,
@@ -241,19 +417,60 @@ mod native {
         assert!(!mailbox.is_current(&dequeued));
     }
 
+    #[cfg(test)]
+    #[test]
+    fn route_rejects_a_replaced_target_and_a_cancelled_source() {
+        let mut state = Mailbox::default();
+        let admissions = || vec![("source".into(), [1, 0, 0]), ("target".into(), [2, 0, 0])];
+        state.replace_targets(admissions());
+        let request = QueuedMove {
+            request: MoveApplication {
+                token: 1,
+                endpoint: "source".into(),
+                generation: 1,
+                row_key: "application".into(),
+                instances: vec!["session".into()],
+                target: "target".into(),
+                target_identity: [2, 0, 0],
+            },
+            source: state.targets.admitted["source"],
+            target: state.targets.admitted["target"],
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        assert_eq!(request.validate(&state), Ok(()));
+        state.replace_targets(vec![("source".into(), [1, 0, 0])]);
+        state.replace_targets(admissions());
+        assert_eq!(request.validate(&state), Err(MoveFailure::TargetChanged));
+        request.cancel.store(true, Ordering::Release);
+        assert_eq!(request.validate(&state), Err(MoveFailure::SourceChanged));
+    }
+
     fn run(mailbox: &Mutex<Mailbox>) {
         let mut endpoints = BTreeMap::<String, Endpoint>::new();
         let mut generation = 0;
         let mut next_poll = Instant::now();
+        let mut moves = Vec::<WaitingMove>::new();
+        let mut policy = None;
+        let mut meters = MeterWorker::default();
+        let mut render_subscriptions = BTreeMap::new();
+        let mut previous_monitoring = BTreeSet::new();
+        let mut icons = BTreeMap::new();
         loop {
-            let (targets, write) = {
+            let (targets, write, queued, monitoring, resets) = {
                 let mut state = mailbox.lock().unwrap();
                 if state.stopped {
                     return;
                 }
-                (state.targets.admitted.clone(), state.writes.pop_front())
+                (
+                    state.targets.admitted.clone(),
+                    state.writes.pop_front(),
+                    state.moves.pop_front(),
+                    state.monitoring.clone(),
+                    std::mem::take(&mut state.clip_resets),
+                )
             };
             endpoints.retain(|id, entry| targets.get(id) == Some(&entry.admission));
+            let new_endpoint = targets.len() != endpoints.len();
             let poll = Instant::now() >= next_poll;
             for (id, admission) in &targets {
                 let first = !endpoints.contains_key(id);
@@ -278,6 +495,45 @@ mod native {
                 entry.write(write, mailbox);
                 entry.refresh(&write.endpoint, &mut generation);
             }
+            let mut updates = BTreeMap::new();
+            if let Some(queued) = queued.as_ref() {
+                let token = queued.request.token;
+                let result = begin_move(
+                    queued,
+                    &mut endpoints,
+                    &mut generation,
+                    mailbox,
+                    &mut policy,
+                    &moves,
+                );
+                let status = match result {
+                    Ok(waiting) => {
+                        moves.push(waiting);
+                        MoveStatus::WaitingForStream
+                    }
+                    Err(failure) => MoveStatus::Failed(failure),
+                };
+                updates.insert(token, status);
+            }
+            moves.retain(|waiting| {
+                if let Some(status) = observe_move(waiting, &endpoints, mailbox) {
+                    updates.insert(waiting.request.request.token, status);
+                    false
+                } else {
+                    true
+                }
+            });
+            if poll || new_endpoint || monitoring != previous_monitoring || !resets.is_empty() {
+                update_meters(
+                    &mut meters,
+                    &mut endpoints,
+                    &mut render_subscriptions,
+                    &monitoring,
+                    resets,
+                );
+                previous_monitoring = monitoring;
+            }
+            update_icons(&mut endpoints, &mut icons);
             let rows: Sessions = endpoints
                 .iter()
                 .map(|(id, entry)| (id.clone(), entry.state.clone()))
@@ -291,10 +547,292 @@ mod native {
                 if *state.snapshot != current {
                     state.snapshot = Arc::new(current);
                 }
+                state.move_updates.extend(updates);
             }
-            if write.is_none() {
+            if write.is_none() && queued.is_none() {
                 thread::park_timeout(next_poll.saturating_duration_since(Instant::now()));
             }
+        }
+    }
+
+    fn begin_move(
+        queued: &QueuedMove,
+        endpoints: &mut BTreeMap<String, Endpoint>,
+        generation: &mut u64,
+        mailbox: &Mutex<Mailbox>,
+        policy: &mut Option<Policy>,
+        waiting: &[WaitingMove],
+    ) -> std::result::Result<WaitingMove, MoveFailure> {
+        let request = &queued.request;
+        queued.validate(&mailbox.lock().unwrap())?;
+        let source = endpoints
+            .get_mut(&request.endpoint)
+            .ok_or(MoveFailure::SourceChanged)?;
+        source.refresh(&request.endpoint, generation);
+        let row = source
+            .state
+            .rows
+            .iter()
+            .find(|row| {
+                source.state.generation == request.generation
+                    && row.key == request.row_key
+                    && row.instances == request.instances
+            })
+            .ok_or(MoveFailure::SourceChanged)?;
+        let subscription = source
+            .subscription
+            .as_ref()
+            .ok_or(MoveFailure::SourceChanged)?;
+        let processes = subscription
+            .row_processes(row)
+            .ok_or(MoveFailure::ProcessChanged)?;
+        let source_device = subscription.device.clone();
+        if waiting
+            .iter()
+            .any(|other| other.request.request.row_key == request.row_key)
+        {
+            return Err(MoveFailure::Busy);
+        }
+        let target = endpoints
+            .get_mut(&request.target)
+            .ok_or(MoveFailure::TargetChanged)?;
+        target.refresh(&request.target, generation);
+        let subscription = target
+            .subscription
+            .as_ref()
+            .ok_or(MoveFailure::TargetChanged)?;
+        let baseline = subscription.active_instances(&processes);
+        let pids: Vec<_> = processes
+            .iter()
+            .map(|process| process.identity.pid)
+            .collect();
+        if policy.is_none() {
+            *policy = Some(Policy::open()?);
+        }
+        policy
+            .as_ref()
+            .unwrap()
+            .set_output(&pids, &request.target, || {
+                queued.validate(&mailbox.lock().unwrap())?;
+                check_active(&source_device).map_err(|_| MoveFailure::SourceChanged)?;
+                check_active(&subscription.device).map_err(|_| MoveFailure::TargetChanged)?;
+                validate_processes(&processes)
+            })?;
+        Ok(WaitingMove {
+            request: queued.clone(),
+            processes,
+            baseline,
+            deadline: Instant::now() + MOVE_TIMEOUT,
+        })
+    }
+
+    fn validate_processes(processes: &[Process]) -> std::result::Result<(), MoveFailure> {
+        if processes
+            .iter()
+            .any(|process| process.exited().unwrap_or(true))
+        {
+            return Err(MoveFailure::ProcessChanged);
+        }
+        Ok(())
+    }
+
+    fn observe_move(
+        waiting: &WaitingMove,
+        endpoints: &BTreeMap<String, Endpoint>,
+        mailbox: &Mutex<Mailbox>,
+    ) -> Option<MoveStatus> {
+        let queued = &waiting.request;
+        if queued.validate(&mailbox.lock().unwrap()).is_err()
+            || validate_processes(&waiting.processes).is_err()
+        {
+            return Some(MoveStatus::Failed(MoveFailure::SavedButUnconfirmed));
+        }
+        let request = &queued.request;
+        let source = endpoints
+            .get(&request.endpoint)
+            .and_then(|e| e.subscription.as_ref());
+        let target = endpoints
+            .get(&request.target)
+            .and_then(|e| e.subscription.as_ref());
+        if let (Some(source), Some(target)) = (source, target)
+            && source.active_instances(&waiting.processes).is_empty()
+            && waiting.processes.iter().all(|process| {
+                target.sessions.iter().any(|(id, session)| {
+                    !waiting.baseline.contains(id)
+                        && session.active
+                        && session.matches(&process.identity)
+                })
+            })
+        {
+            return Some(MoveStatus::Applied);
+        }
+        (Instant::now() >= waiting.deadline)
+            .then_some(MoveStatus::Failed(MoveFailure::StreamNotObserved))
+    }
+
+    type IconCache = BTreeMap<(u32, u64), (Option<Arc<ApplicationIcon>>, bool)>;
+
+    fn update_icons(endpoints: &mut BTreeMap<String, Endpoint>, cache: &mut IconCache) {
+        for endpoint in endpoints.values_mut() {
+            let Some(subscription) = &endpoint.subscription else {
+                continue;
+            };
+            for row in &mut endpoint.state.rows {
+                if row.kind != SessionRowKind::Application {
+                    continue;
+                }
+                row.icon = None;
+                for process in row
+                    .instances
+                    .iter()
+                    .filter_map(|id| subscription.sessions.get(id))
+                    .filter(|session| session.kind == SessionRowKind::Application)
+                    .filter_map(|session| session.process.as_ref())
+                {
+                    let identity = &process.identity;
+                    let (icon, observed) = cache
+                        .entry((identity.pid, identity.creation_time_100ns))
+                        .or_insert_with(|| {
+                            (read_application_icon(&process.executable_path), false)
+                        });
+                    *observed = true;
+                    if row.icon.is_none() {
+                        row.icon = icon.clone();
+                    }
+                }
+            }
+        }
+        // Keep successful reads and misses while any admitted endpoint observes the process.
+        cache.retain(|_, (_, observed)| std::mem::take(observed));
+    }
+
+    fn update_meters(
+        meters: &mut MeterWorker,
+        endpoints: &mut BTreeMap<String, Endpoint>,
+        render_subscriptions: &mut BTreeMap<String, Subscription>,
+        monitoring: &BTreeSet<String>,
+        resets: Vec<ClipReset>,
+    ) {
+        if monitoring.is_empty() {
+            meters.set_processes(BTreeMap::new());
+            render_subscriptions.clear();
+            for endpoint in endpoints.values_mut() {
+                for row in &mut endpoint.state.rows {
+                    row.levels = None;
+                    row.clips = [false; 2];
+                }
+            }
+            return;
+        }
+        // The process loopback source is not endpoint-specific. Require a
+        // unique active render endpoint and no unidentifiable active session
+        // for this PID elsewhere before attributing the sample to a row.
+        let render_sessions = all_render_sessions(endpoints, render_subscriptions).ok();
+        let mut wanted = BTreeMap::new();
+        let mut rows = BTreeMap::new();
+        if let (Some(render_sessions), Ok(parents)) =
+            (render_sessions.as_ref(), process_parent_ids())
+        {
+            for (id, endpoint) in endpoints.iter().filter(|(id, _)| monitoring.contains(*id)) {
+                if let Some(subscription) = endpoint.subscription.as_ref() {
+                    for row in endpoint.state.rows.iter().filter(|row| row.can_move) {
+                        if let Some(process) = subscription.single_meter_process(row)
+                            && render_sessions
+                                .get(&process.pid)
+                                .is_some_and(|devices| devices.len() == 1 && devices.contains(id))
+                            && render_sessions.keys().all(|pid| {
+                                *pid == process.pid
+                                    || !ancestor_ids(&parents, *pid).contains(&process.pid)
+                            })
+                        {
+                            let key = (
+                                process.pid,
+                                process.creation_time_100ns,
+                                endpoint.admission.serial,
+                            );
+                            wanted.insert(key, process);
+                            rows.insert((id.clone(), row.key.clone()), key);
+                        }
+                    }
+                }
+            }
+        }
+        meters.set_processes(wanted);
+        for reset in resets {
+            if let Some(endpoint) = endpoints.get(&reset.endpoint)
+                && endpoint.state.generation == reset.generation
+                && let Some(row) = endpoint
+                    .state
+                    .rows
+                    .iter()
+                    .find(|row| row.instances == reset.instances)
+                && let Some(key) = rows.get(&(reset.endpoint, row.key.clone()))
+            {
+                meters.reset(*key);
+            }
+        }
+        let levels: BTreeMap<ProcessKey, _> =
+            rows.values().map(|key| (*key, meters.take(*key))).collect();
+        for (id, endpoint) in endpoints {
+            for row in &mut endpoint.state.rows {
+                (row.levels, row.clips) = rows
+                    .get(&(id.clone(), row.key.clone()))
+                    .map_or((None, [false; 2]), |key| levels[key]);
+            }
+        }
+    }
+
+    fn all_render_sessions(
+        admitted: &BTreeMap<String, Endpoint>,
+        subscriptions: &mut BTreeMap<String, Subscription>,
+    ) -> std::result::Result<BTreeMap<u32, BTreeSet<String>>, String> {
+        let devices = active_render_ids()?;
+        subscriptions.retain(|id, _| devices.contains(id) && !admitted.contains_key(id));
+        let mut observed = BTreeMap::<u32, BTreeSet<String>>::new();
+        for id in devices {
+            let subscription = if let Some(endpoint) = admitted.get(&id) {
+                endpoint
+                    .subscription
+                    .as_ref()
+                    .ok_or("Virtual endpoint session observation unavailable")?
+            } else {
+                if !subscriptions.contains_key(&id) {
+                    subscriptions.insert(id.clone(), Subscription::open(&id)?);
+                }
+                let subscription = subscriptions.get_mut(&id).expect("inserted subscription");
+                if let Err(error) = subscription.observe() {
+                    subscriptions.remove(&id);
+                    return Err(error);
+                }
+                subscription
+            };
+            for session in subscription.sessions.values() {
+                if let Some(pid) = session.active_render_pid()? {
+                    observed.entry(pid).or_default().insert(id.clone());
+                }
+            }
+        }
+        Ok(observed)
+    }
+
+    fn active_render_ids() -> std::result::Result<BTreeSet<String>, String> {
+        // SAFETY: All endpoint enumerators belong to the mixer MTA.
+        unsafe {
+            let enumerator: IMMDeviceEnumerator = call(
+                "MMDeviceEnumerator",
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL),
+            )?;
+            let devices = call(
+                "EnumAudioEndpoints",
+                enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE),
+            )?;
+            (0..call("IMMDeviceCollection::GetCount", devices.GetCount())?)
+                .map(|index| {
+                    let device = call("IMMDeviceCollection::Item", devices.Item(index))?;
+                    let id = call("IMMDevice::GetId", device.GetId())?;
+                    call("MMDevice identifier", take_string(id))
+                })
+                .collect()
         }
     }
 
@@ -332,9 +870,16 @@ mod native {
                 self.subscription.as_mut().unwrap().observe()
             })();
             match result {
-                Ok(rows) => {
+                Ok(mut rows) => {
                     if self.state.error.take().is_some() || !self.state.same_membership(&rows) {
                         self.state.generation = bump(generation);
+                    } else {
+                        for (new, previous) in rows.iter_mut().zip(&self.state.rows) {
+                            new.clips = previous.clips;
+                            if new.active && previous.active {
+                                new.levels = previous.levels;
+                            }
+                        }
                     }
                     self.state.rows = rows;
                 }
@@ -436,7 +981,7 @@ mod native {
             }
         }
 
-        fn observe(&mut self) -> std::result::Result<Vec<ApplicationSession>, String> {
+        fn gather(&mut self) -> std::result::Result<(), String> {
             check_active(&self.device)?;
             // SAFETY: Owned MTA interfaces. Creation notification is registered before the
             // first enumerator/GetCount. GetCount enables delivery; the enumerator alone
@@ -458,6 +1003,11 @@ mod native {
                     call("Resolve new audio session", reference.resolve())?,
                 )?;
             }
+            Ok(())
+        }
+
+        fn observe(&mut self) -> std::result::Result<Vec<ApplicationSession>, String> {
+            self.gather()?;
             let mut expired = Vec::new();
             let mut observed = BTreeMap::new();
             for (id, session) in &mut self.sessions {
@@ -473,6 +1023,59 @@ mod native {
                 self.sessions.remove(&id);
             }
             Ok(rows)
+        }
+
+        fn single_meter_process(&self, row: &ApplicationSession) -> Option<ProcessIdentity> {
+            let mut active = row
+                .instances
+                .iter()
+                .filter_map(|id| self.sessions.get(id))
+                .filter(|session| session.active);
+            let process = active.next()?.process.as_ref()?;
+            if !active.all(|session| session.matches(&process.identity)) {
+                return None;
+            }
+            Some(process.identity.clone())
+        }
+
+        fn row_processes(&self, row: &ApplicationSession) -> Option<Vec<Process>> {
+            if row.kind != SessionRowKind::Application || !row.active {
+                return None;
+            }
+            let mut processes = BTreeMap::new();
+            for id in &row.instances {
+                let session = self.sessions.get(id)?;
+                if !session.active {
+                    continue;
+                }
+                let identity = &session.process.as_ref()?.identity;
+                if identity.pid == std::process::id() || !session.matches(identity) {
+                    return None;
+                }
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    processes.entry(identity.pid)
+                {
+                    let process = Process::open(identity.pid).ok()?;
+                    if !identity.same_process(&process.identity) || process.exited().ok()? {
+                        return None;
+                    }
+                    entry.insert(process);
+                }
+            }
+            (!processes.is_empty()).then(|| processes.into_values().collect())
+        }
+
+        fn active_instances(&self, processes: &[Process]) -> BTreeSet<String> {
+            self.sessions
+                .iter()
+                .filter(|(_, session)| {
+                    session.active
+                        && processes
+                            .iter()
+                            .any(|process| session.matches(&process.identity))
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
         }
 
         fn set_volume(
@@ -537,8 +1140,9 @@ mod native {
         control: IAudioSessionControl2,
         volume: Option<ISimpleAudioVolume>,
         kind: SessionRowKind,
-        application: Option<String>,
+        process: Option<Process>,
         name: Option<String>,
+        active: bool,
     }
 
     fn track_session(
@@ -556,8 +1160,9 @@ mod native {
             volume: control.cast().ok(),
             control,
             kind: SessionRowKind::Unknown,
-            application: None,
+            process: None,
             name: None,
+            active: false,
         });
         Ok(())
     }
@@ -587,10 +1192,40 @@ mod native {
             }
         }
 
+        fn matches(&self, identity: &ProcessIdentity) -> bool {
+            self.kind == SessionRowKind::Application
+                && self.process.as_ref().is_some_and(|process| {
+                    process.identity.same_process(identity) && matches!(process.exited(), Ok(false))
+                })
+        }
+
+        fn active_render_pid(&self) -> std::result::Result<Option<u32>, String> {
+            if self.live()? != Some(true) {
+                return Ok(None);
+            }
+            // SAFETY: The MTA owns this control, and GetProcessId writes into a valid u32.
+            unsafe {
+                match self.control.IsSystemSoundsSession() {
+                    S_OK => Ok(None),
+                    S_FALSE => {
+                        let mut pid = 0;
+                        let status =
+                            (self.control.vtable().GetProcessId)(self.control.as_raw(), &mut pid);
+                        if status == S_OK && pid != 0 {
+                            Ok(Some(pid))
+                        } else {
+                            Err("Active audio session has no unique process".into())
+                        }
+                    }
+                    status => call("IsSystemSoundsSession", status.ok()).map(|()| None),
+                }
+            }
+        }
         fn observe(&mut self) -> std::result::Result<Option<ObservedSession<'_>>, String> {
             let Some(active) = self.live()? else {
                 return Ok(None);
             };
+            self.active = active;
             // SAFETY: Queries use owned MTA interfaces; raw GetProcessId outputs to a
             // valid u32 so S_OK can be distinguished from a multi-process result.
             unsafe {
@@ -603,10 +1238,17 @@ mod native {
                         S_OK if pid != 0 => {
                             // An inactive session can outlive its process; never first
                             // attribute it to whatever process now owns that PID.
-                            if self.application.is_none() && active {
-                                self.application = process_path(pid);
+                            if self.process.is_none() && active {
+                                self.process = Process::open(pid).ok().filter(|process| {
+                                    matches!(process.exited(), Ok(false))
+                                        && !process.executable_path.as_os_str().is_empty()
+                                });
                             }
-                            if self.application.is_some() {
+                            if self
+                                .process
+                                .as_ref()
+                                .is_some_and(|process| process.identity.pid == pid)
+                            {
                                 SessionRowKind::Application
                             } else {
                                 SessionRowKind::Unknown
@@ -619,14 +1261,13 @@ mod native {
                 } else {
                     SessionRowKind::Unknown
                 };
-                if kind != SessionRowKind::Application {
-                    self.application = None;
-                }
+                let process = self
+                    .process
+                    .as_ref()
+                    .filter(|_| kind == SessionRowKind::Application);
                 if self.kind != kind || self.name.is_none() {
-                    self.name = self
-                        .application
-                        .as_ref()
-                        .and_then(|path| path.rsplit(['\\', '/']).next().map(str::to_owned))
+                    self.name = process
+                        .map(|process| process.identity.executable_name.clone())
                         .or_else(|| read_session_string(self.control.GetDisplayName()).ok());
                     self.kind = kind;
                 }
@@ -642,7 +1283,11 @@ mod native {
                 };
                 Ok(Some(ObservedSession {
                     kind: self.kind,
-                    application: self.application.as_deref(),
+                    application: process.map(|process| process.executable_path.as_path()),
+                    movable: process.is_some_and(|process| {
+                        process.identity.pid != std::process::id()
+                            && matches!(process.exited(), Ok(false))
+                    }),
                     name: self.name.as_deref(),
                     active,
                     volume,
@@ -666,34 +1311,6 @@ mod native {
             Err(_) => Ok(None),
         }
     }
-
-    fn process_path(pid: u32) -> Option<String> {
-        // SAFETY: The handle is owned through the query; the supplied UTF-16 buffer
-        // has `length` writable elements and is read only through the returned length.
-        unsafe {
-            let handle = OwnedHandle(
-                OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                    false,
-                    pid,
-                )
-                .ok()?,
-            );
-            let mut path = vec![0u16; 32768];
-            let mut length = path.len() as u32;
-            QueryFullProcessImageNameW(
-                handle.0,
-                PROCESS_NAME_WIN32,
-                PWSTR(path.as_mut_ptr()),
-                &mut length,
-            )
-            .ok()?;
-            if length == 0 || WaitForSingleObject(handle.0, 0) != WAIT_TIMEOUT {
-                return None;
-            }
-            String::from_utf16(path.get(..length as usize)?).ok()
-        }
-    }
 }
 #[cfg(windows)]
 pub use native::SessionMixer;
@@ -706,16 +1323,41 @@ pub enum SessionRowKind {
     System,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApplicationIcon {
+    pub width: u32,
+    pub height: u32,
+    /// Top-down packed BGRA8 pixels with straight alpha and no row padding.
+    pub bgra: Box<[u8]>,
+}
+
+/// Reads the primary icon resource from an executable file. Call on a control thread.
+#[cfg(windows)]
+pub fn read_application_icon(path: &Path) -> Option<Arc<ApplicationIcon>> {
+    icons::extract(path).map(Arc::new)
+}
+
+/// Executable icon extraction is unavailable on this platform.
+#[cfg(not(windows))]
+pub fn read_application_icon(_path: &Path) -> Option<Arc<ApplicationIcon>> {
+    None
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplicationSession {
     /// UI key scoped to this endpoint. Do not persist it.
     pub key: String,
     pub kind: SessionRowKind,
     pub name: Option<String>,
+    /// Primary executable icon, when observed for an application in this row.
+    pub icon: Option<Arc<ApplicationIcon>>,
     /// Sorted Core Audio session instance identifiers, not process IDs.
     pub instances: Vec<String>,
     /// At least one instance was observed active.
     pub active: bool,
+    pub can_move: bool,
+    pub levels: Option<[ApplicationLevel; 2]>,
+    pub clips: [bool; 2],
     /// `None` if the observed scalars differ or any read is unavailable.
     pub volume: Option<f32>,
     /// At least two observed scalars differ.
@@ -736,6 +1378,7 @@ pub struct EndpointSessions {
     pub write_error: Option<String>,
 }
 
+#[cfg(any(windows, test))]
 impl EndpointSessions {
     fn permits(&self, generation: u64, sorted_instances: &[String]) -> bool {
         self.error.is_none()
@@ -756,20 +1399,25 @@ impl EndpointSessions {
     }
 }
 
+#[cfg(any(windows, test))]
 struct ObservedSession<'a> {
     kind: SessionRowKind,
-    application: Option<&'a str>,
+    application: Option<&'a Path>,
+    movable: bool,
     name: Option<&'a str>,
     active: bool,
     volume: Option<f32>,
     mute: Option<bool>,
 }
 
+#[cfg(any(windows, test))]
 fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<ApplicationSession> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (instance, session) in sessions {
         let key = match (session.kind, session.application) {
-            (SessionRowKind::Application, Some(path)) => format!("application:{path}"),
+            (SessionRowKind::Application, Some(path)) => {
+                format!("application:{}", path.display())
+            }
             _ => format!("instance:{instance}"),
         };
         groups.entry(key).or_default().push((instance, session));
@@ -789,8 +1437,16 @@ fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<Applicat
                 name: sessions
                     .iter()
                     .find_map(|(_, session)| session.name.map(str::to_owned)),
+                icon: None,
                 instances: sessions.iter().map(|(id, _)| (*id).to_owned()).collect(),
                 active: sessions.iter().any(|(_, session)| session.active),
+                can_move: sessions.iter().any(|(_, session)| session.active)
+                    && sessions
+                        .iter()
+                        .filter(|(_, session)| session.active)
+                        .all(|(_, session)| session.movable),
+                levels: None,
+                clips: [false; 2],
                 volume: if complete && !mixed { first } else { None },
                 mixed,
                 muted: sessions
@@ -801,22 +1457,26 @@ fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<Applicat
         .collect()
 }
 
+#[cfg(any(windows, test))]
 fn valid_scalar(volume: f32) -> bool {
     (0.0..=1.0).contains(&volume)
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Admission {
     token: [u64; 3],
     serial: u64,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Default)]
 struct Targets {
     admitted: BTreeMap<String, Admission>,
     serial: u64,
 }
 
+#[cfg(any(windows, test))]
 impl Targets {
     fn replace(&mut self, endpoints: Vec<(String, [u64; 3])>) -> BTreeMap<String, Admission> {
         let previous = std::mem::take(&mut self.admitted);
@@ -849,9 +1509,10 @@ mod tests {
     ) -> ObservedSession<'a> {
         ObservedSession {
             kind,
-            application,
+            application: application.map(Path::new),
             name: Some("Player"),
             active,
+            movable: kind == SessionRowKind::Application,
             volume,
             mute: Some(true),
         }

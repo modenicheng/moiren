@@ -53,7 +53,6 @@ pub(in crate::ui::pages) fn device_panel(
     #[cfg(windows)]
     {
         use crate::service::VadApplicationVolume;
-        use moiren_windows_audio::session_mixer::SessionRowKind;
 
         let status = status.expect("present status");
         let Some((native, endpoint)) = status.windows_name.as_ref().and_then(|name| {
@@ -84,15 +83,7 @@ pub(in crate::ui::pages) fn device_panel(
             )));
         }
         panel.children(sessions.rows.iter().map(|row| {
-            let name = match row.kind {
-                SessionRowKind::Application => row
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| t!("Unidentified audio session").into_owned()),
-                SessionRowKind::System => t!("System sounds").into_owned(),
-                SessionRowKind::Shared => t!("Shared audio session").into_owned(),
-                SessionRowKind::Unknown => t!("Unidentified audio session").into_owned(),
-            };
+            let name = application_name(row).into_owned();
             let readout = if row.mixed {
                 t!("Mixed volumes").into_owned()
             } else {
@@ -141,6 +132,21 @@ pub(in crate::ui::pages) fn device_panel(
                     set,
                 ))
         }))
+    }
+}
+
+pub(in crate::ui::pages::graph) fn application_name(
+    row: &moiren_windows_audio::session_mixer::ApplicationSession,
+) -> std::borrow::Cow<'_, str> {
+    use moiren_windows_audio::session_mixer::SessionRowKind;
+    match row.kind {
+        SessionRowKind::Application => row.name.as_deref().map_or_else(
+            || t!("Unidentified audio session"),
+            std::borrow::Cow::Borrowed,
+        ),
+        SessionRowKind::System => t!("System sounds"),
+        SessionRowKind::Shared => t!("Shared audio session"),
+        SessionRowKind::Unknown => t!("Unidentified audio session"),
     }
 }
 

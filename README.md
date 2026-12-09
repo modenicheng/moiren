@@ -20,9 +20,9 @@ cargo run --locked -p moiren-app -- --gain 0.25
 
 Graph 中的每个 Source、Sink 独立绑定音源或设备，多个输入可通过 Bus 混合到多个输出。首个输出驱动主时钟，其他输出通过有界时钟桥跟随。Compatible 图修改在块边界更新；改变设备或 IO 集合可能重建音频 owner。界面区分候选与引擎确认的活动版本。
 
-安装 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) 后，在「设备 → 虚拟设备」创建扬声器或麦克风。要把游戏声音送入 Moiren，在游戏或 Windows 音量合成器里选择虚拟扬声器，再在图的输入节点选同一设备。设备页和图上的「应用音量」都能单独调节接入的应用。要把混音送给 OBS，在图的输出节点选择虚拟麦克风，再在 OBS 中选择该麦克风。
+安装 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) 后，在「设备 → 虚拟设备」创建扬声器或麦克风。要把游戏声音送入 Moiren，在游戏或 Windows 音量合成器里选择虚拟扬声器，再在图的输入节点选同一设备。虚拟输入节点直接列出应用及其推子。抓住应用行左侧手柄，把它拖到另一个绑定了虚拟扬声器的输入节点，即可请求 Windows 切换该应用的输出。如果应用仍在原设备播放，可在应用内重新开启音频流。要把混音送给 OBS，在图的输出节点选择虚拟麦克风，再在 OBS 中选择该麦克风。
 
-Moiren 不主动设置 Windows 默认输入或输出，也不更改应用的设备设置。添加虚拟设备后，Windows 仍可自行选择默认设备。
+Windows 管理系统默认输入和输出。应用拖放只请求更改该应用的播放设备偏好。
 
 Settings 中的 Compatible、Balanced、Low 保存期望的延迟档位，保存后下次启动生效。档位映射为设备 buffer 请求（Balanced ≈ 512 帧、Low ≈ 256 帧 @ 48 kHz，无显式配置时），不是队列模型；实际设备周期和初始化 fallback 来自原生观测，请求值不代表实测延迟。档位语义的 canonical 描述见[托管路由与低延迟](docs/designs/14-managed-routing-low-latency.md)。
 
@@ -41,7 +41,7 @@ cargo test --locked --workspace
 
 ## 当前边界
 
-- 应用音量调节作用于该虚拟播放设备上的 Windows 共享模式会话；Source 通过 USB/IP 直接收到混合后的 PCM，不是每个应用的独立轨道。设备使用 48 kHz，支持单声道和双声道。没有应用回环捕获、静音端点或旧绑定迁移。见 [虚拟播放设备与应用音量验收](docs/validation/vad-application-mixer.md)。
+- 应用推子调节该设备上 Windows 共享模式会话的音量。节点内的应用电平来自各应用的 WASAPI 进程回环，无法归属的读数显示为空。节点通过 USB/IP 接收混合后的 PCM，使用 48 kHz，支持单声道和双声道。见 [虚拟播放设备与应用音量验收](docs/validation/vad-application-mixer.md)。
 - ProfessionalBackend 支持在一张图中混用多个 WASAPI Shared/Exclusive 端点和一个立体声 ASIO 驱动，支持 f32/f64 Engine；专业路径使用预计算 windowed-sinc SRC，旧 Clock Bridge 路径仍保留原有算法。没有承诺多输出延迟补偿、物理端到端时延或长期无 XRUN。
 - ASIO 已有能力查询、原生回调诊断和有界通知恢复；FL Studio ASIO 能力查询成功，但持续 IO 与正常停止验收尚未通过，不代表原生声卡已验证。任意多通道路由、多 ASIO 驱动并用、虚拟音频驱动、CLAP/VST3、Named Pipe 和远程控制仍属后续能力。
 - EQ 支持 24 个可增删、旁通和精调的频段；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。

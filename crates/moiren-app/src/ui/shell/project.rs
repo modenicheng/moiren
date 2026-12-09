@@ -358,6 +358,7 @@ impl StudioShell {
                 })?;
         }
         self.graph_view.node_positions.clear();
+        self.graph_view.application_scroll.clear();
         self.graph_view.source_classes.clear();
         self.graph_view.pending_node_spawn = None;
         self.inspector.node_name_editing = None;

@@ -48,7 +48,7 @@ pub(super) fn open_selected(selected: &ProcessIdentity) -> Result<Process, Captu
     }
     Ok(process)
 }
-fn ancestor_ids(parents: &BTreeMap<u32, u32>, host: u32) -> BTreeSet<u32> {
+pub(crate) fn ancestor_ids(parents: &BTreeMap<u32, u32>, host: u32) -> BTreeSet<u32> {
     let mut ids = BTreeSet::new();
     let mut current = host;
     while current != 0 && ids.insert(current) {
@@ -56,10 +56,7 @@ fn ancestor_ids(parents: &BTreeMap<u32, u32>, host: u32) -> BTreeSet<u32> {
     }
     ids
 }
-fn reject_feedback_target(target: &ProcessIdentity) -> Result<(), CaptureError> {
-    if target.pid == std::process::id() {
-        return Err(CaptureError::FeedbackTarget);
-    }
+pub(crate) fn process_parent_ids() -> Result<BTreeMap<u32, u32>, CaptureError> {
     let snapshot = OwnedHandle(api("Snapshot(process ancestry)", unsafe {
         CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     })?);
@@ -88,6 +85,14 @@ fn reject_feedback_target(target: &ProcessIdentity) -> Result<(), CaptureError> 
             }
         }
     }
+    Ok(parents)
+}
+
+fn reject_feedback_target(target: &ProcessIdentity) -> Result<(), CaptureError> {
+    if target.pid == std::process::id() {
+        return Err(CaptureError::FeedbackTarget);
+    }
+    let parents = process_parent_ids()?;
     if ancestor_ids(&parents, std::process::id()).contains(&target.pid) {
         // Parent PIDs can be recycled. Only a process created before this host
         // can be its ancestor; conservative rejection avoids output feedback.

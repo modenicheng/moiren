@@ -14,6 +14,7 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
     AppSnapshot {
         #[cfg(windows)]
         vad_sessions: c.vad_sessions.clone(),
+        vad_application_moves: c.vad_application_moves.clone(),
         loaded_project: c.loaded_project.clone(),
         exports: c.exports.statuses(&graph),
         export_plan: c.exports.reconcile(&graph),
@@ -132,6 +133,7 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         return false;
     }
     loaded_project_same
+        && Arc::ptr_eq(&last.vad_application_moves, &c.vad_application_moves)
         && observations_same
         && active_settings_same
         && last.latency_profile == c.latency_profile

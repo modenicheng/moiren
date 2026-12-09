@@ -15,6 +15,7 @@ mod headline;
 mod interactions;
 mod library;
 pub mod node_catalog;
+pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
@@ -55,6 +56,7 @@ pub(crate) struct GraphInteractionState {
     pub(crate) selection_drag: Option<SelectionDrag>,
     pub(crate) connection_drag: Option<ConnectionDrag>,
     pub(crate) knob_drag: Option<KnobDrag>,
+    pub(in crate::ui) application: Option<virtual_apps::Gesture>,
     pub(crate) pan_grab: Option<(f32, f32)>,
     background_click: Option<(f32, f32)>,
     right_press: Option<(f32, f32)>,
@@ -200,7 +202,9 @@ impl StudioShell {
         self.graph_gestures.pan_grab = None;
         self.graph_gestures.background_click = None;
         self.graph_gestures.selection_drag = None;
+        self.graph_gestures.connection_drag = None;
         self.graph_gestures.knob_drag = None;
+        self.graph_gestures.application = None;
         self.sync_drag_demand();
         if self.graph_gestures.hand_tool {
             let position = window.mouse_position();
@@ -238,13 +242,13 @@ impl StudioShell {
         self.graph_gestures.background_click = None;
         self.graph_gestures.selection_drag = None;
         self.graph_gestures.knob_drag = None;
+        self.graph_gestures.application = None;
         // Keyboard focus stays on the canvas while the page's popovers are
         // open, so Escape lands here: it dismisses them too. The session
         // popover and the context menu ride along — they can be open on
         // any page, and on the graph page this is the Escape path that
         // reaches them.
         let dismissed = self.graph_view.binding_menu.take().is_some()
-            | self.graph_view.app_volume.take().is_some()
             | std::mem::take(&mut self.graph_view.context_menu).is_some()
             | std::mem::take(&mut self.graph_gestures.right_press).is_some()
             | std::mem::take(&mut self.chrome.project_menu);
@@ -578,6 +582,7 @@ pub(crate) fn page(
             selected_wire,
             guides,
             drag_hidden,
+            application_scroll: shell.graph_view.application_scroll.clone(),
         },
         crate::ui::pages::graph::graph_canvas_view::CanvasCallbacks {
             focus: shell.graph_view.focus.clone(),
@@ -596,7 +601,8 @@ pub(crate) fn page(
             on_knob_down: interactions::knob_down(&this, &world),
             on_matrix_cell: interactions::matrix_cell(&this, &world),
             on_chip: interactions::chip(&this, &world),
-            on_app_volume: graph_canvas_view::app_volume::open(&this),
+            on_app_row: virtual_apps::press(&this),
+            on_app_release: virtual_apps::release(&this),
             on_record: interactions::record(&this, &world),
             on_badge: interactions::badge(&this, &world),
             on_knob_wheel: interactions::knob_wheel(&this, &world),
@@ -608,6 +614,7 @@ pub(crate) fn page(
             on_canvas_mouse_move: interactions::background_move(&this),
             on_zoom: interactions::zoom(&this),
             on_pan: interactions::scroll_pan(&this),
+            on_application_scroll: virtual_apps::scroll(&this),
             on_select_node: interactions::select_node(&this, &world),
             on_select_wire: interactions::select_wire(&this),
             on_camera_fit: interactions::camera_fit(&this, &world),

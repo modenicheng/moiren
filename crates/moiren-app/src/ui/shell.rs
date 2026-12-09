@@ -522,7 +522,6 @@ impl StudioShell {
                 context_menu: None,
                 binding_menu: None,
                 binding_menu_scroll: ScrollHandle::new(),
-                app_volume: None,
                 pending_node_spawn: None,
                 node_search,
                 controls: graph_controls,
@@ -531,6 +530,8 @@ impl StudioShell {
                 overlays: Default::default(),
                 canvas_size: None,
                 hovered_node: None,
+                application_scroll: Default::default(),
+                hovered_application: None,
                 spectrum_scratch: Vec::new(),
                 world_cache: None,
                 #[cfg(feature = "gpui-test")]
@@ -706,6 +707,7 @@ impl StudioShell {
         }
         self.finish_project_load(cx);
         self.poll_autosave(cx);
+        graph::virtual_apps::sync_monitoring(self, cx);
         let meters_changed = !self.frames_wanted(cx) && self.pump_meters(cx);
         // The performance panel's CPU history samples once a second from this
         // pump; the repaint only matters while its panel is open — closed,
@@ -777,6 +779,7 @@ impl StudioShell {
             || self.graph_gestures.node_drag.is_some()
             || self.graph_gestures.connection_drag.is_some()
             || self.graph_gestures.knob_drag.is_some()
+            || self.graph_gestures.application.is_some()
     }
 
     /// Whether any observed meter still moves: decaying ballistics, a held
@@ -997,7 +1000,6 @@ impl Render for StudioShell {
         // full tree construction forever (#38). The first render after
         // restore rebuilds the real tree.
         if native::window_is_iconic(window) {
-            self.graph_view.app_volume = None;
             return div().into_any_element();
         }
         #[cfg(feature = "gpui-test")]
@@ -1011,7 +1013,6 @@ impl Render for StudioShell {
                 WorkspaceView::Page(_) => WorkspaceView::Page(page),
             };
         }
-        graph::graph_canvas_view::app_volume::sync(self, window, cx);
         let compact = f32::from(window.viewport_size().width) < theme::COMPACT_BREAKPOINT;
         // Design 21 §2: the breakpoint adaptation is enter-only. Crossing
         // below the breakpoint collapses the side panels; growing back above
@@ -1114,10 +1115,6 @@ impl Render for StudioShell {
             .when(self.graph_view.binding_menu.is_some(), |v| {
                 v.child(graph::binding_menu_overlay(self, window, cx))
             })
-            .when_some(
-                graph::graph_canvas_view::app_volume::overlay(self, window, cx),
-                |v, popup| v.child(popup),
-            )
             .when(self.settings.menu.is_some(), |v| {
                 v.child(settings::menu_overlay(self, window, cx))
             })
@@ -1282,8 +1279,7 @@ impl StudioShell {
         if !matches!(
             self.presentation.workspace,
             WorkspaceView::Page(Page::Graph)
-        ) || self.graph_view.app_volume.is_some()
-            || self.graph_view.focus.contains_focused(window, cx)
+        ) || self.graph_view.focus.contains_focused(window, cx)
         {
             return;
         }

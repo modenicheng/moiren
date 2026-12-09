@@ -359,7 +359,7 @@ const FADER_MAX_GAIN: f64 = 16.;
 /// over [`sync_sliders`]) — so one notch is the same 1 dB everywhere. A new
 /// level control reuses this function instead of defining a step of its
 /// own.
-fn fader_step(value: f32, notches: f32) -> f32 {
+pub(crate) fn fader_step(value: f32, notches: f32) -> f32 {
     if notches == 0. {
         return value;
     }

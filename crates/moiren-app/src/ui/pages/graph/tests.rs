@@ -5356,3 +5356,188 @@ fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppC
     );
     finish_service(runtime);
 }
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::TestAppContext) {
+    use super::graph_canvas_view::fader_clip_bounds;
+    use super::virtual_apps::{RowControl, RowPress, row_axis};
+    use crate::ui::shell::capture::virtual_inputs;
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1024.), px(720.))));
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        shell.graph_view.camera = Camera {
+            pan_x: 100.,
+            pan_y: 60.,
+            zoom: 0.8,
+            adjusted: true,
+        };
+        shell.state.update(cx, |state, _| {
+            state.snapshot =
+                Arc::new(virtual_inputs::snapshot(state.snapshot.as_ref().clone(), false).unwrap());
+        });
+        let snapshot = &shell.state.read(cx).snapshot;
+        let source = snapshot.graph.exports[0].binding.unwrap();
+        let destination = snapshot.graph.exports[1].binding.unwrap();
+        shell.graph_view.node_positions.insert(source, (20., 90.));
+        shell
+            .graph_view
+            .node_positions
+            .insert(destination, (20., 395.));
+        for (index, node) in snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .filter(|node| node.id() != source && node.id() != destination)
+            .enumerate()
+        {
+            shell
+                .graph_view
+                .node_positions
+                .insert(node.id(), (600., 90. + index as f32 * 130.));
+        }
+        cx.notify();
+    });
+    settle_panels(cx);
+    render(cx);
+    let frame = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    let mut inputs = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .filter(|(node, _)| node.vad_playback.is_some());
+    let (source, layout) = inputs.next().unwrap();
+    let (_, destination) = inputs.next().unwrap();
+    let row = layout.application_row(source.application_rows.len(), 0, 0.);
+    let handle = frame.window_rect(row.handle).center();
+    let dial = frame.window_rect(row.fader);
+    let clip = fader_clip_bounds(dial, row_axis(&frame, row, layout.scale), layout.scale).center();
+    let drop = frame.window_rect(destination.header).center();
+    let press = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    };
+    let up = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    };
+    press(cx, handle);
+    cx.simulate_mouse_move(drop, Some(MouseButton::Left), Modifiers::default());
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell
+                .graph_gestures
+                .application
+                .as_ref()
+                .and_then(|gesture| gesture.move_source())
+                .map(|(id, _)| id),
+            source.vad_playback
+        );
+        assert!(shell.graph_gestures.node_drag.is_none());
+        assert!(shell.graph_gestures.pan_grab.is_none());
+        assert!(shell.graph_gestures.connection_drag.is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    up(cx, drop);
+    view.read_with(cx, |shell, cx| {
+        assert!(shell.graph_gestures.application.is_none());
+        assert!(!shell.state.read(cx).pending_request);
+    });
+    let fader_press = super::virtual_apps::press(&view);
+    let axis = row_axis(&frame, row, layout.scale);
+    let center = dial.center();
+    let hit = frame.hit_test((f32::from(center.x), f32::from(center.y)));
+    assert!(
+        matches!(
+            hit,
+            Some(super::graph_canvas::HitTarget::Application {
+                control: RowControl::Gain,
+                ..
+            })
+        ),
+        "hit {hit:?} at {center:?} in {row:?}"
+    );
+    cx.simulate_mouse_move(center, None, Modifiers::default());
+    cx.update(|window, cx| {
+        fader_press(
+            RowPress {
+                device: source.vad_playback.unwrap(),
+                generation: source.application_generation.unwrap(),
+                row: 0,
+                control: RowControl::Gain,
+                axis,
+            },
+            window,
+            cx,
+        );
+    });
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_gestures.application.is_some());
+        assert!(
+            shell
+                .graph_gestures
+                .application
+                .as_ref()
+                .unwrap()
+                .move_source()
+                .is_none()
+        );
+        assert!(shell.graph_gestures.node_drag.is_none());
+    });
+    up(cx, dial.center());
+    press(cx, clip);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_gestures.application.is_none());
+        assert!(shell.graph_gestures.node_drag.is_none());
+    });
+    up(cx, clip);
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let snapshot = Arc::make_mut(&mut state.snapshot);
+            let sessions = Arc::make_mut(snapshot.vad_sessions.as_mut().unwrap());
+            let source = sessions.get_mut("Desktop audio").unwrap();
+            source.generation += 1;
+            source.rows.swap(0, 1);
+        });
+    });
+    // The pointer routes through the last painted frame, with the old row order.
+    press(cx, handle);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_gestures.application.is_none());
+        assert!(shell.graph_gestures.node_drag.is_none());
+    });
+    up(cx, handle);
+    render(cx);
+    let before = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    let source_index = before
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.vad_playback == source.vad_playback)
+        .unwrap();
+    let before_layout = &before.nodes[source_index];
+    let position = before
+        .window_rect(before_layout.application_list())
+        .center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -1.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    render(cx);
+    let after = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    assert!(after.scroll_for(&after.world.nodes[source_index]) > 0.);
+    assert_eq!(after.camera, before.camera);
+    assert_eq!(after.nodes[source_index].meter, before_layout.meter);
+    assert_eq!(
+        after.nodes[source_index].knobs[0].dial,
+        before_layout.knobs[0].dial
+    );
+    finish_service(runtime);
+}

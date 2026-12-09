@@ -213,6 +213,32 @@ pub(in crate::ui) fn paint_node(
         // preparing card keeps every control usable under its outline.
         if !node.knobs.is_empty() {
             for (knob, knob_layout) in node.knobs.iter().zip(&layout.knobs) {
+                if layout.virtual_fader {
+                    let readout = &knob_layout.value;
+                    let bounds = frame.window_rect(readout.bounds);
+                    let scale = shapes.text_scale(frame.camera.zoom);
+                    let color = theme::TEXT_MUTED;
+                    let line = shapes.fitted(
+                        window,
+                        &knob.value_text,
+                        ShapeStyle::new(
+                            readout.font_size / scale,
+                            theme::FONT_MONO,
+                            FontWeight::NORMAL,
+                            color,
+                        ),
+                        readout.bounds.size.width / scale,
+                    );
+                    paint_canvas_line(
+                        line,
+                        point(bounds.center().x - line.width() * scale / 2., bounds.top()),
+                        px(readout.line_height),
+                        scale,
+                        color,
+                        window,
+                    );
+                    break;
+                }
                 paint_knob(
                     frame,
                     knob_layout,
@@ -312,7 +338,11 @@ pub(in crate::ui) fn paint_node(
                 cx,
             );
         }
-        paint_meter_bars(frame, layout, live.meters, window);
+        if layout.virtual_fader {
+            super::paint_virtual_fader(frame, node, layout, live.meters, window);
+        } else {
+            paint_meter_bars(frame, layout, live.meters, window);
+        }
     });
     // The outline last, above the rail and the body, so the ring stays
     // whole on every side whatever the state paints underneath.
