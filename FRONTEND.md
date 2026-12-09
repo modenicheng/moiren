@@ -292,7 +292,7 @@ Geometry：`radius/none = 0`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 
 
 - 保持简约专业，节点内部的参数、信号和状态具有清晰的信息密度。类别与状态各有表达，不复制旧卡片的视觉问题。
 - 节点类型用图标与有意义的分类色区分。Source、DSP、Routing、Output、Analysis 等复用公共节点与端口组件。
-- 绑定虚拟扬声器的输入卡片直接列出 Windows 应用会话。左侧展示 Windows 应用图标，独立手柄负责拖放。应用名与横向电平轨左缘对齐，节点总增益位于右栏顶部，与设备下拉框顶边对齐，电平柱和推子底端与应用列表底边对齐。普通行不铺底色，悬停或操作时突出显示；拖动手柄是六点图标。列表溢出时复用公共浮层滚动条。应用电平由独立的 Windows 进程回环测量，实测读数变化时跟随显示帧刷新，不重建会话快照。轨道和 Clip 条各自处理增益和复位，Hand 工具优先平移画布。只有已就绪的其他虚拟输入可以接收应用。等待切换时源行标出进度，失败时用红色描边和状态图标提示，归属跟随 Windows 实际会话。
+- 绑定虚拟扬声器的输入卡片直接列出 Windows 应用会话。左侧展示 Windows 应用图标，独立手柄负责拖放。应用名与横向电平轨左缘对齐，节点总增益位于右栏顶部，与设备下拉框顶边对齐，电平柱和推子底端与应用列表底边对齐。普通行不铺底色，悬停或操作时突出显示；拖动手柄是六点图标。列表溢出时复用公共浮层滚动条。应用电平由独立的 Windows 进程回环测量，每个原生包发布一窗；显示层与节点电平共用同一套弹道、峰值保持、RMS 积分、Clip 锁存与陈旧判定（见上节），只是陈旧阈值取 100 ms——回环每约 10 ms 一包，停发即进程退出或失联，而非静音。有声时跟随显示帧，静止即停帧，会话未运行时同样生效；不重建会话快照。轨道和 Clip 条各自处理增益和复位，Hand 工具优先平移画布。只有已就绪的其他虚拟输入可以接收应用。等待切换时源行标出进度，失败时用红色描边和状态图标提示，归属跟随 Windows 实际会话。
 - Port 不占用节点卡片内部正文区域；放在边缘并与连接端点对齐。
 - 连线使用单线贝塞尔曲线，选中线具有独立高亮；静音和不可用保持可辨认，不展示内部图版本。
 - Inspector 显示当前选中节点或连线的属性；连线展示起点、终点、声道数和发送参数，与 Matrix 共用连接属性面板。
@@ -311,6 +311,7 @@ Geometry：`radius/none = 0`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 
 - 推子是平面长矩形手柄。纯 `FaderScale` 同时决定刻度、电平高度、手柄中心和拖动反算；主要锚点为 `+12 / +6 / 0 / −6 / −12 / −24 / −36 / −48 / −60 / −72 / −∞`，0 dB 位于距顶部 24% 处。低于 −72 dB 的有限值停留在有限下限并保留准确读数，最底端才写入零。推子单位为增益 dB，电平为 dBFS。
 - 按实际声道数绘制 Sample Peak/RMS 与逐声道 Clip，不复制单声道读数。峰值即时上升，按幅度指数衰减，默认 20 dB/s、保持 500 ms；右键选择 `13.3 / 20 / 32 dB/s` 和 `Off / 0.5 / 1 / 2 s`，存入全局展示偏好。采用 Ardour 的 DAW 数字峰值下降速率惯例；Studio Pro 未公开精确下降算法，不声称完全复刻或满足 IEC PPM、True Peak、LUFS 标准。
 - 原生动画帧驱动读取和衰减，跟随显示刷新率。隐式 UI 测量窗为 `max(1, floor(sample_rate / 240))`，显式 Meter 节点窗长保持原设置。存在订阅需求时，引擎泵和兼容桥分别使用 1 ms 轮询预算；无需求时恢复空闲节奏。峰值保持仅由实际收到的新窗续期，Latest 覆盖的未收到峰值无法恢复；较大音频回调会成批产出测量窗。
+- 节点电平与应用回环电平共用一套显示弹道（`ui/monitoring/display.rs`）：瞬升、偏好衰减、峰值保持、150 ms RMS 积分、逐声道 Clip 锁存与 300 ms 复位抑制、陈旧后显示 `—`。RMS 的积分权重取距上一接受窗口的墙钟时长而非窗长，所以窗长（引擎约 4.17 ms、回环约 10 ms）与泵频都不改变尾巴；同一窗重读不推进积分。节点陈旧阈值 500 ms，应用 100 ms，各有一条有理由的常量，一套实现。Clip 锁存属于显示它的那一侧（节点表 / 应用行），不随订阅或可见性消失；点击同时清来源侧锁存与显示侧锁存。
 - 主 Mixer 与托盘的 Strip 参数实时生效。PRE 位于节点 DSP、声道模式、静音/独奏门控和 Balance 之后、增益与 Dim 之前；POST 位于增益与 Dim 之后。
 
 实现细节、参考来源与验证要求原记录于 Mixer 推子改造计划（2026-10-25；计划文档已于
@@ -453,7 +454,8 @@ Slint 文件检查与原生 UI 验证可参考下面的历史接入文档，执�
 | [src/ui/theme.rs](crates/moiren-app/src/ui/theme.rs) 与 [src/ui/theme/controls.rs](crates/moiren-app/src/ui/theme/controls.rs) | 共享语义令牌、字体与密度 |
 | [src/ui/widgets/](crates/moiren-app/src/ui/widgets/) | 按钮、导航、图标与真实电平组件 |
 | [src/ui/state.rs](crates/moiren-app/src/ui/state.rs) | 服务快照投影、候选资源、请求与确认反馈 |
-| [src/ui/monitoring.rs](crates/moiren-app/src/ui/monitoring.rs) | 按窗口、页面、滚动可见性管理独立输入/输出订阅 |
+| [src/ui/monitoring.rs](crates/moiren-app/src/ui/monitoring.rs) | 按窗口、页面、滚动可见性管理独立输入/输出订阅与节点电平表 |
+| [src/ui/monitoring/display.rs](crates/moiren-app/src/ui/monitoring/display.rs) | 节点与应用行共用的电平显示通道：弹道、陈旧判定、序列栅栏与 Clip 锁存 |
 | [src/service/graph.rs](crates/moiren-app/src/service/graph.rs) | 真实 LogicalGraph 权威、事务、候选与活动 revision |
 | [src/project.rs](crates/moiren-app/src/project.rs) | 项目与偏好 JSON，原子保存、版本与结构校验 |
 | [README](crates/moiren-app/README.md) | 运行、实际交互与验证命令 |
