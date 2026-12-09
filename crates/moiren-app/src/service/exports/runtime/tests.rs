@@ -66,6 +66,10 @@ impl Adapter for FakeAdapter {
         !self.usbip
     }
 
+    fn rename_in_place(&self) -> bool {
+        self.usbip
+    }
+
     fn authorize(&self, revision: Option<u64>) -> u64 {
         self.revision
             .store(revision.unwrap_or(0), Ordering::Release);
@@ -185,6 +189,13 @@ impl Adapter for FakeAdapter {
                     if self.fail_remove.load(Ordering::Acquire) {
                         errors.push("REMOVE timeout".into());
                     }
+                }
+                ExportAction::Rename { endpoint_id, name } => {
+                    let record = records.get_mut(&endpoint_id).unwrap();
+                    assert_eq!(dispatch.expected, Some(record.stamp));
+                    assert_eq!(record.resource, ExportResourceState::Present);
+                    record.intent.name = name;
+                    calls.push(("rename".into(), None, thread.clone()));
                 }
                 ExportAction::SetDefaultEligibility { .. } => panic!("eligibility must recreate"),
             }

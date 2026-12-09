@@ -45,6 +45,13 @@ pub enum ExportAction {
         intent: ExportIntent,
         allow_default: bool,
     },
+    /// Change the Windows display name of an endpoint that stays bound to the
+    /// same device instance, so per-device volume, default roles and app
+    /// routing survive.
+    Rename {
+        endpoint_id: VirtualEndpointId,
+        name: String,
+    },
     Remove {
         endpoint_id: VirtualEndpointId,
     },
@@ -90,11 +97,15 @@ pub struct WindowsEndpointNameObservation {
     pub error: Option<String>,
 }
 
+/// Attributes that require a distinct Windows device. The display name is
+/// deliberately absent: it is metadata that an in-place-capable adapter edits
+/// on the existing endpoint.
+pub(super) fn same_shape(a: &ExportIntent, b: &ExportIntent) -> bool {
+    a.endpoint_id == b.endpoint_id && a.direction == b.direction && a.channels == b.channels
+}
+
 pub(super) fn same_resource(a: &ExportIntent, b: &ExportIntent) -> bool {
-    a.endpoint_id == b.endpoint_id
-        && a.direction == b.direction
-        && a.name == b.name
-        && a.channels == b.channels
+    same_shape(a, b) && a.name == b.name
 }
 
 fn confirms_active(observation: &ExportObservation, active_revision: Option<u64>) -> bool {
@@ -141,6 +152,26 @@ impl ExportService {
                 .iter()
                 .find(|intent| intent.endpoint_id == id && intent.enabled);
             let retained = desired.is_some_and(|intent| same_resource(intent, &observation.intent));
+            // A name-only change is metadata when the adapter can edit the
+            // existing endpoint: keep the Windows device instance (and its
+            // volume, default role and app routing) and wait for it to become
+            // present instead of forcing a remove/create cycle.
+            let shape_same = desired.is_some_and(|intent| same_shape(intent, &observation.intent));
+            if self.rename_in_place && shape_same && !retained {
+                match observation.resource {
+                    ExportResourceState::Present => {
+                        if let Some(intent) = desired {
+                            plan.actions.push(ExportAction::Rename {
+                                endpoint_id: id,
+                                name: intent.name.clone(),
+                            });
+                        }
+                        continue;
+                    }
+                    ExportResourceState::Creating => continue,
+                    _ => {}
+                }
+            }
             let active = confirms_active(observation, active_revision);
             let allow_default = self.effective_default_eligibility(&observation.intent);
             let rebuild = retained

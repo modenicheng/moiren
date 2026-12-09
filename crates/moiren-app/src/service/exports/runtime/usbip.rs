@@ -15,10 +15,15 @@ impl Adapter for UsbipAdapter {
         false
     }
 
+    fn rename_in_place(&self) -> bool {
+        true
+    }
+
     fn execute(&self, work: Work) -> Batch {
         if work.shutdown {
             self.0.shutdown();
         }
+        let mut errors = Vec::new();
         for dispatch in work.actions {
             match dispatch.action {
                 ExportAction::Create { intent, .. } => self.0.create(PlaybackDefinition {
@@ -36,6 +41,17 @@ impl Adapter for UsbipAdapter {
                             .set_gate(endpoint_id, stamp[0], if open { work.ticket } else { 0 });
                     }
                 }
+                ExportAction::Rename { endpoint_id, name } => {
+                    let Some(stamp) = dispatch.expected else {
+                        errors.push(format!("rename export {endpoint_id}: no live attachment"));
+                        continue;
+                    };
+                    // A rejected write keeps the endpoint attached; the provider
+                    // bounds retries so the control poll cannot spin.
+                    if let Err(error) = self.0.rename(endpoint_id, stamp[0], &name) {
+                        errors.push(format!("rename export {endpoint_id}: {error}"));
+                    }
+                }
                 ExportAction::Remove { endpoint_id } => {
                     if let Some(stamp) = dispatch.expected {
                         self.0.remove(endpoint_id, stamp[0]);
@@ -46,7 +62,7 @@ impl Adapter for UsbipAdapter {
         }
         Batch {
             observations: self.0.observations().into_iter().map(observe).collect(),
-            errors: Vec::new(),
+            errors,
         }
     }
 }

@@ -4,6 +4,7 @@
 mod cli;
 mod endpoint;
 mod identity;
+mod naming;
 mod pcm;
 #[cfg(test)]
 mod tests;
@@ -146,6 +147,9 @@ struct Record {
     generation: u64,
     streams: Arc<Streams>,
     attachment: Attachment,
+    /// Last failed in-place rename target, bounded so a rejected write is not
+    /// retried on every control poll.
+    rename_attempt: Option<(String, Instant)>,
 }
 
 enum Attachment {
@@ -217,6 +221,7 @@ impl PlaybackProvider {
                 generation,
                 streams,
                 attachment,
+                rename_attempt: None,
             },
         );
     }
@@ -248,6 +253,76 @@ impl PlaybackProvider {
             }
             Attachment::Failed(_, None) | Attachment::Absent => Attachment::Absent,
         };
+    }
+
+    /// Renames a present endpoint in place through its persistent Windows
+    /// property store. The device instance and its per-device settings stay.
+    ///
+    /// A rejected write is retried only after the target name changes or the
+    /// cooldown expires, so a persistent access failure cannot spin the
+    /// control poll.
+    pub fn rename(&self, id: VirtualEndpointId, generation: u64, name: &str) -> Result<(), String> {
+        const RETRY_AFTER: Duration = Duration::from_secs(5);
+        let (endpoint_id, already_named) = {
+            let records = self.records();
+            let record = records
+                .get(&id)
+                .filter(|record| record.generation == generation)
+                .ok_or_else(|| format!("export {id} has no live attachment generation"))?;
+            if let Some((target, at)) = &record.rename_attempt
+                && target == name
+                && at.elapsed() < RETRY_AFTER
+            {
+                return Ok(());
+            }
+            let Attachment::Present(attachment) = &record.attachment else {
+                return Err(format!("export {id} is not present in Windows"));
+            };
+            // Compare the Windows name, not the requested one: a re-attach
+            // re-seeds it from the old device node even after a successful
+            // rename, and a previous write may have failed.
+            let already_named = attachment
+                .name
+                .as_deref()
+                .is_some_and(|display| naming::display_name_matches(display, name));
+            (attachment.endpoint_id.clone(), already_named)
+        };
+        if already_named {
+            let mut records = self.records();
+            if let Some(record) = records
+                .get_mut(&id)
+                .filter(|record| record.generation == generation)
+            {
+                record.definition.name = name.to_owned();
+            }
+            return Ok(());
+        }
+        match naming::set_endpoint_name(&endpoint_id, name) {
+            Ok(display) => {
+                let mut records = self.records();
+                if let Some(record) = records
+                    .get_mut(&id)
+                    .filter(|record| record.generation == generation)
+                    && let Attachment::Present(attachment) = &mut record.attachment
+                    && attachment.endpoint_id == endpoint_id
+                {
+                    record.definition.name = name.to_owned();
+                    attachment.name = Some(display);
+                    record.rename_attempt = None;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(record) = self
+                    .records()
+                    .get_mut(&id)
+                    .filter(|record| record.generation == generation)
+                {
+                    record.rename_attempt = Some((name.to_owned(), Instant::now()));
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn shutdown(&self) {
@@ -577,12 +652,28 @@ impl Attached {
             Ok(endpoint)
         })();
         match result {
-            Ok((endpoint_id, name, windows_state)) => Ok(Self {
-                import,
-                endpoint_id,
-                name,
-                windows_state: Some(windows_state),
-            }),
+            Ok((endpoint_id, name, windows_state)) => {
+                // A re-attached port reuses Windows' old endpoint instance, so
+                // the product string alone cannot rename it. Apply the desired
+                // name now; a failure keeps audio and reports the old name.
+                let name = match naming::set_endpoint_name(&endpoint_id, &definition.name) {
+                    Ok(display) => Some(display),
+                    Err(error) => {
+                        log::warn!(
+                            target: LOG_TARGET,
+                            "could not set the Windows endpoint name for {}: {error}",
+                            definition.id
+                        );
+                        name
+                    }
+                };
+                Ok(Self {
+                    import,
+                    endpoint_id,
+                    name,
+                    windows_state: Some(windows_state),
+                })
+            }
             Err(error) => Err(AttachFailure {
                 error,
                 import: Some(Box::new(import)),

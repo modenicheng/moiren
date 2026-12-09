@@ -360,11 +360,24 @@ fn device_status(
         ExportResourceState::Absent | ExportResourceState::Creating => {
             Some(t!("Adding to Windows"))
         }
-        ExportResourceState::Present => status
-            .windows_name
-            .as_ref()
-            .is_none_or(|name| name.mmdevice_id.is_none())
-            .then(|| t!("Waiting for Windows to discover the device")),
+        ExportResourceState::Present => {
+            let observed = status.windows_name.as_ref();
+            if observed.is_none_or(|name| name.mmdevice_id.is_none()) {
+                return Some(t!("Waiting for Windows to discover the device"));
+            }
+            // The requested name is not proof that Windows accepted it. Report
+            // the endpoint's own name whenever it differs.
+            let display = observed.and_then(|name| name.name.as_deref());
+            let diverged = display.is_some_and(|display| {
+                !crate::service::display_name_matches(display, &desired.name)
+            });
+            diverged.then(|| {
+                t!(
+                    "Windows still shows %{name}",
+                    name = display.unwrap_or_default()
+                )
+            })
+        }
         ExportResourceState::Removing => unreachable!("handled above"),
     }
 }
