@@ -216,10 +216,7 @@ where
     }
 }
 
-pub(crate) type ApplicationReading = (
-    Option<[moiren_windows_audio::session_mixer::ApplicationLevel; 2]>,
-    [bool; 2],
-);
+pub(crate) type ApplicationReading = Option<moiren_windows_audio::session_mixer::ApplicationWindow>;
 
 /// The metering infrastructure (design 20 §4): the legacy I/O
 /// subscription table, the demand sets the pages' canvases register, the

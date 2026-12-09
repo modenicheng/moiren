@@ -342,7 +342,7 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                     },
                     cx,
                 );
-                let (levels, clips) = app
+                let reading = app
                     .meter
                     .as_ref()
                     .map(|meter| {
@@ -352,14 +352,17 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                             .find_map(|(id, reading)| (*id == meter.id()).then_some(*reading))
                             .unwrap_or_else(|| meter.read())
                     })
-                    .unwrap_or((None, [false; 2]));
-                let levels = levels.map(|channels| {
-                    channels.map(|level| DisplayLevel {
+                    .unwrap_or(None);
+                let levels = reading.map(|window| {
+                    window.levels.map(|level| DisplayLevel {
                         bar: level.peak,
                         marker: level.peak,
                         rms: level.rms,
                     })
                 });
+                let clips = reading
+                    .map(|window| [window.levels[0].clip, window.levels[1].clip])
+                    .unwrap_or([false; 2]);
                 paint_fader_meter_track(
                     frame.window_rect(row.fader),
                     axis,
