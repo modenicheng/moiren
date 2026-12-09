@@ -82,6 +82,29 @@ impl ServiceDriver for ManagedDriver {
             }
             #[cfg(not(windows))]
             AppRequest::SetVadApplicationVolume(_) => {}
+            AppRequest::MoveVadApplication(request) => {
+                #[cfg(windows)]
+                self.move_vad_application(c, request);
+                #[cfg(not(windows))]
+                c.record_vad_move_failure(request, VadApplicationMoveFailure::Unsupported);
+            }
+            AppRequest::SetVadApplicationMonitoring(devices) => {
+                #[cfg(windows)]
+                c.set_vad_application_monitoring(devices);
+                #[cfg(not(windows))]
+                let _ = devices;
+            }
+            #[cfg(windows)]
+            AppRequest::ResetVadApplicationClip {
+                device,
+                endpoint,
+                generation,
+                instances,
+            } => {
+                self.reset_vad_application_clip(c, device, endpoint, generation, instances);
+            }
+            #[cfg(not(windows))]
+            AppRequest::ResetVadApplicationClip { .. } => {}
             AppRequest::Start(spec) => {
                 self.cancel_startup_automation();
                 self.auto_apply_deadline = None;
@@ -208,6 +231,8 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::ResumeRecording { node } => self.resume_recording(c, node),
             AppRequest::StopRecording { node } => self.stop_recording(c, node),
         }
+        #[cfg(windows)]
+        c.cancel_stale_vad_moves();
     }
     fn poll(&mut self, c: &mut ServiceContext, pool: &mut JobPool, budget: RoundBudget) {
         self.poll_completions(c, budget);

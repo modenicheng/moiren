@@ -2,6 +2,8 @@
 use super::*;
 use crate::service::test_backend as meter_backend;
 mod mixer_states;
+#[cfg(windows)]
+pub(crate) mod virtual_inputs;
 
 #[cfg(windows)]
 fn audio_recovery_fixture(snapshot: &crate::service::AppSnapshot) -> crate::service::AppSnapshot {
@@ -680,6 +682,39 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     }
                     eprintln!("Capture {}: {result:?}", path.display());
                 };
+                #[cfg(windows)]
+                if std::env::var_os("MOIREN_CAPTURE_VIRTUAL_INPUTS").is_some() {
+                    await_catalog(&shell, &capture_failure, cx).await;
+                    shell.update(cx, |shell, cx| {
+                        shell.chrome.inspector_open = false;
+                        shell.chrome.sidebar_open = false;
+                        shell.set_page(Page::Graph, cx);
+                    });
+                    for (name, width, height) in [("comfortable", 1440., 900.), ("compact", 1024., 720.)] {
+                        let viewport = size(px(width), px(height));
+                        let _ = window.update(cx, |_, window, _| window.resize(viewport));
+                        settle(window, &shell, Some(viewport), &capture_failure, cx).await;
+                        let fixture = shell.read_with(cx, |shell, cx| {
+                            virtual_inputs::snapshot(shell.state.read(cx).snapshot.as_ref().clone())
+                        });
+                        match fixture {
+                            Ok(fixture) => {
+                                shell.update(cx, |shell, cx| {
+                                    shell.state.update(cx, |state, _| state.snapshot = std::sync::Arc::new(fixture));
+                                    shell.graph_view.camera = crate::ui::pages::Camera::default();
+                                    cx.notify();
+                                });
+                                capture(cx, directory.join(format!("graph-virtual-inputs-{name}.png")));
+                            }
+                            Err(error) => {
+                                capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                                eprintln!("Capture: virtual inputs: {error:#}");
+                            }
+                        }
+                    }
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
                 if let Ok(cards) = std::env::var("MOIREN_CAPTURE_GRAPH_CARDS") {
                     use moiren_core::graph::NodeKind;
 
@@ -1247,7 +1282,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                 ] {
                     shell.update(cx, |shell, cx| {
                         shell.set_page(page, cx);
-                        shell.graph_view.camera = Camera::default();
+                        shell.graph_view.camera = crate::ui::pages::Camera::default();
                         shell.chrome.sidebar_open = page == Page::Graph;
                         shell.chrome.inspector_open = true;
                         let gain = shell
@@ -1317,7 +1352,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     if let Some(key) = shell.selection.node {
                         shell.graph_view.node_positions.insert(key, (480., 370.));
                     }
-                    shell.graph_view.camera = Camera::default();
+                    shell.graph_view.camera = crate::ui::pages::Camera::default();
                     cx.notify();
                 });
                 settle(window, &shell, None, &capture_failure, cx).await;

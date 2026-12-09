@@ -17,8 +17,12 @@ use crate::ui::observe::TestObserve;
 use crate::ui::shared_frame::SharedFrame;
 use crate::ui::theme;
 
-pub(in crate::ui) mod app_volume;
+use super::virtual_apps::{self, RowPress};
 mod nodes;
+pub(in crate::ui::pages::graph) use nodes::fader_clip_bounds;
+pub(in crate::ui::pages::graph) use nodes::{
+    ApplicationsPaint, paint_app_drag, paint_application_status, paint_applications,
+};
 
 /// The transport-look decision, re-exported for the canvas
 /// layout tests.
@@ -27,7 +31,7 @@ pub(in crate::ui) use nodes::transport_look;
 pub(in crate::ui) use nodes::{CanvasShapesHandle, Paint};
 pub(in crate::ui) use nodes::{
     paint_fader_track, paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
-    paint_recording_clocks, paint_spectrum_body,
+    paint_recording_clocks, paint_spectrum_body, paint_virtual_fader,
 };
 
 // The callback aliases ride `pub(in crate::ui)` so the window-side page
@@ -50,6 +54,7 @@ pub(in crate::ui) enum ZoomInput {
 #[derive(Debug, Clone, Copy)]
 pub(in crate::ui) struct NodeMeterReading {
     pub levels: Option<[DisplayLevel; 2]>,
+    pub mono: Option<DisplayLevel>,
     pub clips: [bool; 2],
     pub reduction_db: Option<f32>,
 }
@@ -130,7 +135,8 @@ pub struct CanvasCallbacks {
     /// A binding chip was pressed: canvas node id plus the chip's window
     /// rect, which anchors the endpoint menu.
     pub on_chip: Rc<WindowAppCallback<(String, Bounds<Pixels>)>>,
-    pub(super) on_app_volume: Rc<WindowAppCallback<app_volume::Trigger>>,
+    pub(super) on_app_row: Rc<WindowAppCallback<RowPress>>,
+    pub(super) on_app_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
     /// A recorder card's transport slot was pressed, carrying the affordance
     /// the phase offered at that position.
     pub on_record: Rc<WindowAppCallback<(String, RecordAction)>>,
@@ -514,6 +520,8 @@ pub(in crate::ui) fn node_drag_preview(
         knobs: Vec::new(),
         binding: None,
         vad_playback: None,
+        application_rows: Vec::new(),
+        application_generation: None,
         opens_details: false,
         matrix: None,
         channel_splitter: false,
@@ -650,7 +658,8 @@ pub fn graph_canvas_view(
         on_knob_wheel,
         on_expand,
         on_chip,
-        on_app_volume,
+        on_app_row,
+        on_app_release,
         on_record,
         on_badge,
         on_connection_move,
@@ -774,26 +783,19 @@ pub fn graph_canvas_view(
                                             .find(|(card, _)| card.id == node)
                                             .and_then(|(_, layout)| {
                                                 layout.knobs.first().map(|knob| {
-                                                    let dial = frame.window_rect(knob.dial);
-                                                    super::graph_canvas::FaderAxis::new(
-                                                        f32::from(dial.origin.x),
-                                                        f32::from(dial.size.width),
-                                                        layout.scale,
-                                                    )
+                                                    layout.fader_axis(&frame, knob.dial)
                                                 })
                                             })
                                     })
                                     .flatten();
-                                let axis = if fader.is_some() {
-                                    event.position.x
-                                } else {
-                                    event.position.y
-                                };
+                                let axis = fader.map_or(f32::from(event.position.y), |axis| {
+                                    axis.coordinate(event.position)
+                                });
                                 on_knob_down(
                                     KnobPress {
                                         node: node.to_string(),
                                         control,
-                                        axis: f32::from(axis),
+                                        axis,
                                         fader,
                                     },
                                     window,
@@ -820,10 +822,32 @@ pub fn graph_canvas_view(
                                     on_chip((node.to_string(), anchor), window, cx)
                                 }
                             }
-                            Some(HitTarget::AppVolume { node }) => {
-                                if let Some(trigger) = app_volume::Trigger::from_frame(&frame, node)
+                            Some(HitTarget::Application {
+                                node,
+                                index,
+                                row,
+                                control,
+                            }) => {
+                                if let Some((card, layout)) = frame
+                                    .world
+                                    .nodes
+                                    .iter()
+                                    .zip(&frame.nodes)
+                                    .find(|(card, _)| card.id == node)
+                                    && let Some(device) = card.vad_playback
+                                    && let Some(generation) = card.application_generation
                                 {
-                                    on_app_volume(trigger, window, cx);
+                                    on_app_row(
+                                        RowPress {
+                                            device,
+                                            generation,
+                                            row: index,
+                                            control,
+                                            axis: virtual_apps::row_axis(&frame, row, layout.scale),
+                                        },
+                                        window,
+                                        cx,
+                                    );
                                 }
                             }
                             Some(HitTarget::CardAction { node, action }) => {
@@ -891,6 +915,7 @@ pub fn graph_canvas_view(
                     let input_move = input_move.clone();
                     let prepared = prepared.clone();
                     let on_port_up = on_port_up.clone();
+                    let on_app_release = on_app_release.clone();
                     let drag_port = connection.map(|(port, _)| port);
                     move |event, window, cx| {
                         let candidate = prepared.read().and_then(|frame| {
@@ -901,6 +926,7 @@ pub fn graph_canvas_view(
                                 )
                             })
                         });
+                        on_app_release(Some(event.position), window, cx);
                         on_port_up(candidate, window, cx);
                         input_move((event.position, None), window, cx);
                     }
@@ -908,6 +934,7 @@ pub fn graph_canvas_view(
                 .on_mouse_up_out(MouseButton::Left, {
                     let input_move = input_move.clone();
                     move |event, window, cx| {
+                        on_app_release(None, window, cx);
                         on_port_up(None, window, cx);
                         input_move((event.position, None), window, cx);
                     }

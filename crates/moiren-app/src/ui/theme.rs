@@ -147,6 +147,11 @@ pub mod card {
     pub const CHIP_BODY_H: f32 = 34.;
     pub const CHIP_H: f32 = 24.;
     pub const CHIP_ICON: f32 = 14.;
+    pub const APPLICATION_ROW_H: f32 = 46.;
+    pub const APPLICATION_HANDLE_W: f32 = 24.;
+    pub const APPLICATION_VALUE_W: f32 = 64.;
+    pub const VIRTUAL_INPUT_FADER_W: f32 = 30.;
+    pub const VIRTUAL_INPUT_BODY_MIN_H: f32 = 94.;
     /// Curve-thumbnail bodies (EQ response, dynamics transfer).
     pub const CURVE_BODY_H: f32 = 64.;
     /// The spectrum analyzer is the one card wider than the strips: a 4:3

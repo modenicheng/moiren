@@ -5354,3 +5354,107 @@ fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppC
     );
     finish_service(runtime);
 }
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::TestAppContext) {
+    use super::graph_canvas::ApplicationRowLayout;
+    use super::graph_canvas_view::fader_clip_bounds;
+    use super::virtual_apps::row_axis;
+    use crate::ui::shell::capture::virtual_inputs;
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1024.), px(720.))));
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        shell.graph_view.camera = Camera::default();
+        shell.state.update(cx, |state, _| {
+            state.snapshot =
+                Arc::new(virtual_inputs::snapshot(state.snapshot.as_ref().clone()).unwrap());
+        });
+        cx.notify();
+    });
+    render(cx);
+    let frame = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    let mut inputs = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .filter(|(node, _)| node.vad_playback.is_some());
+    let (source, layout) = inputs.next().unwrap();
+    let (_, destination) = inputs.next().unwrap();
+    let row = ApplicationRowLayout::new(layout.body, layout.scale, 0);
+    let handle = frame.window_rect(row.handle).center();
+    let dial = frame.window_rect(row.fader);
+    let clip = fader_clip_bounds(dial, row_axis(&frame, row, layout.scale), layout.scale).center();
+    let drop = frame.window_rect(destination.header).center();
+    let press = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    };
+    let up = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    };
+    press(cx, handle);
+    cx.simulate_mouse_move(drop, Some(MouseButton::Left), Modifiers::default());
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell
+                .graph_gestures
+                .application
+                .as_ref()
+                .and_then(|gesture| gesture.move_source())
+                .map(|(id, _)| id),
+            source.vad_playback
+        );
+        assert!(shell.graph_gestures.node_drag.is_none());
+        assert!(shell.graph_gestures.pan_grab.is_none());
+        assert!(shell.graph_gestures.connection_drag.is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    up(cx, drop);
+    view.read_with(cx, |shell, cx| {
+        assert!(shell.graph_gestures.application.is_none());
+        assert!(!shell.state.read(cx).pending_request);
+    });
+    press(cx, dial.center());
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_gestures.application.is_some());
+        assert!(
+            shell
+                .graph_gestures
+                .application
+                .as_ref()
+                .unwrap()
+                .move_source()
+                .is_none()
+        );
+        assert!(shell.graph_gestures.node_drag.is_none());
+    });
+    up(cx, dial.center());
+    press(cx, clip);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_gestures.application.is_none());
+        assert!(shell.graph_gestures.node_drag.is_none());
+    });
+    up(cx, clip);
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let snapshot = Arc::make_mut(&mut state.snapshot);
+            let sessions = Arc::make_mut(snapshot.vad_sessions.as_mut().unwrap());
+            let source = sessions.get_mut("Desktop audio").unwrap();
+            source.generation += 1;
+            source.rows.swap(0, 1);
+        });
+    });
+    // The pointer routes through the last painted frame, with the old row order.
+    press(cx, handle);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_gestures.application.is_none());
+        assert!(shell.graph_gestures.node_drag.is_none());
+    });
+    up(cx, handle);
+    finish_service(runtime);
+}

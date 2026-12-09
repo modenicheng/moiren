@@ -20,6 +20,11 @@ Set `MOIREN_CAPTURE_AUDIO_RECOVERY=1` on Windows to capture
 `{comfortable,compact}-audio-recovery.png` with simulated input format and
 output buffer rejections. The capture uses the native UI and fixture devices.
 
+Set `MOIREN_CAPTURE_VIRTUAL_INPUTS=1` on Windows for
+`graph-virtual-inputs-{comfortable,compact}.png`. The native Graph renderer
+shows fixture applications, stereo level samples, a latched clip and the
+waiting and failed output-switch states.
+
 The `mixer-*.png`, `platform-*.json` and `meter-frames.json` files are the
 2026-10-28 mixer display-cadence measurements. Regenerate with:
 

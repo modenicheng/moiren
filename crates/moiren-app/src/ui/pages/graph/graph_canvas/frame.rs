@@ -8,7 +8,7 @@ use super::{
 };
 use crate::ui::theme;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum HitTarget<'a> {
     Port(PortTarget),
     /// A knob dial on a card body; knobs win over the card so drags
@@ -25,9 +25,11 @@ pub enum HitTarget<'a> {
     Chip {
         node: &'a str,
     },
-    /// A VAD playback card's application volume button.
-    AppVolume {
+    Application {
         node: &'a str,
+        index: usize,
+        row: super::ApplicationRowLayout,
+        control: super::super::virtual_apps::RowControl,
     },
     MatrixCell {
         node: &'a str,
@@ -177,12 +179,6 @@ impl CanvasFrame {
                 if chip.bounds.contains(&cursor) {
                     return Some(HitTarget::Chip { node: &node.id });
                 }
-                if chip
-                    .app_volume
-                    .is_some_and(|bounds| bounds.contains(&cursor))
-                {
-                    return Some(HitTarget::AppVolume { node: &node.id });
-                }
             }
             if let Some((matrix, bounds)) = node.matrix.as_ref().zip(layout.matrix) {
                 let cap = crate::ui::theme::card::MATRIX_LIMIT;
@@ -230,6 +226,29 @@ impl CanvasFrame {
             // presses before the card does: the reset must not also start a
             // card drag or a selection. The painted lamp sits a few pixels
             // above the column, so the hit rect reaches up to it.
+            if layout.virtual_fader {
+                use super::super::graph_canvas_view::fader_clip_bounds;
+                use super::super::virtual_apps::hit_row;
+                let cursor = point(local.0, local.1);
+                let dial = self.window_rect(layout.meter);
+                let axis = layout.fader_axis(self, layout.meter);
+                if fader_clip_bounds(dial, axis, layout.scale)
+                    .contains(&point(px(window.0), px(window.1)))
+                {
+                    return Some(HitTarget::Meter { node: &node.id });
+                }
+                for (position, &index) in node.application_rows.iter().enumerate() {
+                    let row = super::ApplicationRowLayout::new(layout.body, layout.scale, position);
+                    if row.bounds.contains(&cursor) {
+                        return Some(HitTarget::Application {
+                            node: &node.id,
+                            index,
+                            row,
+                            control: hit_row(self, row, layout.scale, cursor),
+                        });
+                    }
+                }
+            }
             let meter_hit = Bounds {
                 origin: layout.meter.origin - point(0., theme::card::METER_LAMP_REACH),
                 size: size(
@@ -237,7 +256,7 @@ impl CanvasFrame {
                     layout.meter.size.height + theme::card::METER_LAMP_REACH,
                 ),
             };
-            if meter_hit.contains(&point(local.0, local.1)) {
+            if !layout.virtual_fader && meter_hit.contains(&point(local.0, local.1)) {
                 return Some(HitTarget::Meter { node: &node.id });
             }
             // The "!" badge only exists on a faulted card, so the gate and

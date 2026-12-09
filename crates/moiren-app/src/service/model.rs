@@ -1,5 +1,6 @@
 use moiren_core::protocol::ControlReply;
-use std::{sync::Arc, time::Duration};
+use moiren_engine::node::VirtualEndpointId;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SessionGeneration(pub u64);
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +90,55 @@ pub struct VadApplicationVolume {
     pub volume: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VadApplicationMove {
+    pub source: VirtualEndpointId,
+    pub target: VirtualEndpointId,
+    pub endpoint: String,
+    pub generation: u64,
+    pub instances: Vec<String>,
+    pub row_key: String,
+    pub target_endpoint: String,
+    pub target_identity: [u64; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VadApplicationMoveResult {
+    pub target: VirtualEndpointId,
+    pub status: VadApplicationMoveStatus,
+}
+
+#[cfg(windows)]
+pub use moiren_windows_audio::session_mixer::{
+    MoveFailure as VadApplicationMoveFailure, MoveStatus as VadApplicationMoveStatus,
+};
+
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VadApplicationMoveStatus {
+    Pending,
+    WaitingForStream,
+    Applied,
+    Failed(VadApplicationMoveFailure),
+}
+
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VadApplicationMoveFailure {
+    Unsupported,
+    Unavailable,
+    Busy,
+    SourceChanged,
+    TargetChanged,
+    ProcessChanged,
+    PolicyRejected,
+    PartialWrite,
+    SavedButUnconfirmed,
+    StreamNotObserved,
+}
+
+pub type VadApplicationMoves = BTreeMap<(VirtualEndpointId, String), VadApplicationMoveResult>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppRequest {
     LoadProject(crate::project::ProjectDocument),
@@ -103,6 +153,14 @@ pub enum AppRequest {
     CreateVirtualDevice(super::ExportIntent),
     RetryVirtualDevice(moiren_engine::node::VirtualEndpointId),
     SetVadApplicationVolume(VadApplicationVolume),
+    MoveVadApplication(VadApplicationMove),
+    SetVadApplicationMonitoring(Vec<VirtualEndpointId>),
+    ResetVadApplicationClip {
+        device: VirtualEndpointId,
+        endpoint: String,
+        generation: u64,
+        instances: Vec<String>,
+    },
     /// Restore the candidate content recorded before the last user edit.
     UndoGraph,
     /// Re-apply an undone edit; invalidated by any new edit.
@@ -208,6 +266,7 @@ pub struct RequestId(pub u64);
 pub struct AppSnapshot {
     #[cfg(windows)]
     pub vad_sessions: Option<super::vad_sessions::SessionSnapshot>,
+    pub vad_application_moves: Arc<VadApplicationMoves>,
     pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
     pub exports: Vec<super::ExportStatus>,
     pub export_plan: super::ExportReconcilePlan,
@@ -274,7 +333,8 @@ impl PartialEq for AppSnapshot {
                 _ => false,
             }
         }
-        same_arc(&self.loaded_project, &other.loaded_project)
+        Arc::ptr_eq(&self.vad_application_moves, &other.vad_application_moves)
+            && same_arc(&self.loaded_project, &other.loaded_project)
             && (Arc::ptr_eq(&self.catalog, &other.catalog) || self.catalog == other.catalog)
             && (Arc::ptr_eq(&self.plugins, &other.plugins) || self.plugins == other.plugins)
             && self.exports == other.exports

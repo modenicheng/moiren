@@ -1939,9 +1939,45 @@ _version: 2
 "Application volumes":
   en: Application volumes
   zh-CN: 应用音量
-"App volume":
-  en: App volume
-  zh-CN: 应用音量
+"No applications playing here":
+  en: No applications playing here
+  zh-CN: 暂无应用通过此处播放
+"Application sessions unavailable":
+  en: Application sessions unavailable
+  zh-CN: 暂时无法读取应用会话
+"Changing application output…":
+  en: Changing application output…
+  zh-CN: 正在切换应用输出…
+"Waiting for the application on the new output…":
+  en: Waiting for the application on the new output…
+  zh-CN: 正在等待应用通过新设备播放…
+"This version of Windows cannot change the application output here.":
+  en: This version of Windows cannot change the application output here.
+  zh-CN: 此 Windows 版本不支持在这里切换应用输出。
+"Could not change the application output. Try again.":
+  en: Could not change the application output. Try again.
+  zh-CN: 无法切换应用输出。请重试。
+"The application audio session changed. Start playback and try again.":
+  en: The application audio session changed. Start playback and try again.
+  zh-CN: 应用音频会话已变化。请开始播放后重试。
+"The destination audio device changed. Choose an available input.":
+  en: The destination audio device changed. Choose an available input.
+  zh-CN: 目标音频设备已变化。请选择可用的输入节点。
+"Windows rejected the output change. Check the application’s audio settings.":
+  en: Windows rejected the output change. Check the application’s audio settings.
+  zh-CN: Windows 拒绝了输出切换。请检查应用的音频设置。
+"Windows only saved part of the output change. Check Windows Volume Mixer.":
+  en: Windows only saved part of the output change. Check Windows Volume Mixer.
+  zh-CN: Windows 只保存了部分输出设置。请检查 Windows 音量合成器。
+"Windows saved the output setting but could not confirm playback. Check Windows Volume Mixer.":
+  en: Windows saved the output setting but could not confirm playback. Check Windows Volume Mixer.
+  zh-CN: Windows 已保存输出设置，但暂时无法确认播放。请检查 Windows 音量合成器。
+"Application output change failed":
+  en: Application output change failed
+  zh-CN: 应用输出切换失败
+"The app did not start playing on the new output. Reopen its audio stream.":
+  en: The app did not start playing on the new output. Reopen its audio stream.
+  zh-CN: 应用尚未通过新设备播放。请在该应用中重新开始播放。
 "Virtual playback unavailable":
   en: Virtual playback unavailable
   zh-CN: 虚拟播放设备不可用
@@ -1954,9 +1990,9 @@ _version: 2
 "Could not add this device to Windows. Retry on the Devices page.":
   en: Could not add this device to Windows. Retry on the Devices page.
   zh-CN: 无法将此设备添加到 Windows。请在设备页点「重试」。
-"Virtual devices use usbip-win2. Moiren does not set Windows defaults or change app device choices.":
-  en: Virtual devices use usbip-win2. Moiren does not set Windows defaults or change app device choices.
-  zh-CN: 虚拟设备使用 usbip-win2。Moiren 不主动设置 Windows 默认设备，也不更改各应用选择的设备。
+"Virtual devices use usbip-win2. Move applications between virtual inputs in Graph.":
+  en: Virtual devices use usbip-win2. Move applications between virtual inputs in Graph.
+  zh-CN: 虚拟设备使用 usbip-win2。可在节点图中将应用拖到其他虚拟输入。
 "Waiting for virtual playback device":
   en: Waiting for virtual playback device
   zh-CN: 正在等待虚拟播放设备

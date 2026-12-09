@@ -1,3 +1,4 @@
+mod applications;
 mod card;
 mod chips;
 mod curve_thumb;
@@ -9,9 +10,14 @@ mod recording;
 mod shared;
 mod spectrum;
 
+pub(in crate::ui) use applications::paint_virtual_fader;
+pub(in crate::ui::pages::graph) use applications::{
+    ApplicationsPaint, paint_app_drag, paint_application_status, paint_applications,
+};
 pub(in crate::ui) use card::paint_node;
 pub(in crate::ui) use dial::paint_fader_track;
 pub(in crate::ui) use faults::{paint_fault_banner, paint_fault_tooltip};
+pub(in crate::ui) use meters::fader_clip_bounds;
 pub(in crate::ui) use meters::paint_meter_bars;
 pub(in crate::ui) use recording::paint_recording_clocks;
 pub(in crate::ui) use shared::{CanvasShapesHandle, Paint};

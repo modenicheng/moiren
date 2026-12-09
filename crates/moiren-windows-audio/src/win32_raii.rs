@@ -233,6 +233,7 @@ pub(crate) fn current_shared_mode_engine_period(
 pub struct Process {
     pub handle: OwnedHandle,
     pub identity: ProcessIdentity,
+    pub executable_path: String,
 }
 
 impl Process {
@@ -261,15 +262,16 @@ impl Process {
                 &mut length,
             )?;
         }
-        let path = String::from_utf16_lossy(&name[..length as usize]);
+        let executable_path = String::from_utf16_lossy(&name[..length as usize]);
         // Persist only basename, not a user's full application path.
-        let executable_name = path
+        let executable_name = executable_path
             .rsplit(['\\', '/'])
             .next()
             .unwrap_or("unknown")
             .to_owned();
         Ok(Self {
             handle,
+            executable_path,
             identity: ProcessIdentity {
                 pid,
                 creation_time_100ns: (u64::from(creation.dwHighDateTime) << 32)

@@ -468,6 +468,13 @@ impl Desktop {
         }
     }
 
+    fn poll_without_window(&self, cx: &mut Context<Self>) -> bool {
+        self.state.update(cx, |state, _| {
+            state.set_monitored_apps(Vec::new());
+            state.poll()
+        })
+    }
+
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
         // A minimized main window has nothing to repaint: while iconic the
         // poll keeps absorbing snapshot changes silently and skips cx.notify,
@@ -520,13 +527,13 @@ impl Desktop {
             // still sees the latest snapshot.
             match ticked {
                 Ok(changed) => changed,
-                Err(_) => self.state.update(cx, |state, _| state.poll()),
+                Err(_) => self.poll_without_window(cx),
             }
         } else {
             // Tray-only ticks (window closed to the tray) have no shell to
             // pump; the state still needs draining for tray status and
             // actions.
-            self.state.update(cx, |state, _| state.poll())
+            self.poll_without_window(cx)
         };
         if self.state.read(cx).snapshot.phase == SessionPhase::Exited {
             // The pump tick already requested the quit when it drained the

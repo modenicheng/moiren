@@ -8,6 +8,7 @@
 use crate::service::{
     BuiltinParameter, CompressorParameter, GraphEdit, GraphNodeState, InputSelection,
 };
+use gpui_kit::{Axis, Pixels, Point};
 use moiren_core::graph::NodeId;
 
 /// Full vertical sweep of a knob drag, in window pixels.
@@ -16,32 +17,62 @@ pub const DRAG_SWEEP_PX: f64 = 200.;
 /// Screen-space fader travel with extra grip area around the slim cap.
 #[derive(Clone, Copy)]
 pub struct FaderAxis {
-    left: f32,
+    orientation: Axis,
+    start: f32,
     span: f32,
     half_grip: f32,
 }
 
 impl FaderAxis {
     pub fn new(left: f32, width: f32, scale: f32) -> Self {
-        let half_grip = crate::ui::theme::card::FADER_GRAB_W * scale / 2.;
+        Self::with_orientation(left, width, scale, Axis::Horizontal)
+    }
+
+    pub fn vertical(top: f32, height: f32, scale: f32) -> Self {
+        Self::with_orientation(top, height, scale, Axis::Vertical)
+    }
+
+    fn with_orientation(origin: f32, extent: f32, scale: f32, orientation: Axis) -> Self {
+        let extent = extent.max(0.);
+        let half_grip = (crate::ui::theme::card::FADER_GRAB_W * scale).min(extent) / 2.;
+        let span = extent - 2. * half_grip;
+        let (start, span) = match orientation {
+            Axis::Horizontal => (origin + half_grip, span),
+            Axis::Vertical => (origin + extent - half_grip, -span),
+        };
         Self {
-            left: left + half_grip,
-            span: width - 2. * half_grip,
+            orientation,
+            start,
+            span,
             half_grip,
         }
     }
 
-    pub fn center(self, fraction: f32) -> f32 {
-        self.left + self.span * fraction
+    pub fn orientation(self) -> Axis {
+        self.orientation
     }
 
-    pub fn fraction(self, x: f32) -> f64 {
-        f64::from(((x - self.left) / self.span).clamp(0., 1.))
+    pub fn coordinate(self, position: Point<Pixels>) -> f32 {
+        f32::from(match self.orientation {
+            Axis::Horizontal => position.x,
+            Axis::Vertical => position.y,
+        })
+    }
+
+    pub fn center(self, fraction: f32) -> f32 {
+        self.start + self.span * fraction
+    }
+
+    pub fn fraction(self, coordinate: f32) -> f64 {
+        if self.span == 0. {
+            return 0.;
+        }
+        f64::from(((coordinate - self.start) / self.span).clamp(0., 1.))
     }
 
     /// Keep the press offset when grabbing the cap; a track press jumps.
-    pub fn grab_offset(self, x: f32, fraction: f32) -> Option<f32> {
-        let offset = x - self.center(fraction);
+    pub fn grab_offset(self, coordinate: f32, fraction: f32) -> Option<f32> {
+        let offset = coordinate - self.center(fraction);
         (offset.abs() <= self.half_grip).then_some(offset)
     }
 }
@@ -377,6 +408,30 @@ mod tests {
             let offset = axis.grab_offset(press, 0.5).unwrap();
             assert!((axis.fraction(press - offset) - 0.5).abs() < 1e-5);
             assert!(axis.grab_offset(axis.center(0.8), 0.5).is_none());
+        }
+    }
+
+    #[test]
+    fn horizontal_and_vertical_fader_axes_share_value_math_and_grab_offset() {
+        use gpui_kit::{point, px};
+
+        for scale in [0.25, 0.73, 1., 2.] {
+            let horizontal = FaderAxis::new(40., 220. * scale, scale);
+            let vertical = FaderAxis::vertical(60., 220. * scale, scale);
+            for axis in [horizontal, vertical] {
+                let zero = axis.center(0.);
+                let one = axis.center(1.);
+                assert_eq!(axis.fraction(zero), 0.);
+                assert_eq!(axis.fraction(one), 1.);
+                assert_eq!(axis.grab_offset(zero, 0.), Some(0.));
+                let pressed = axis.center(0.4) + 4. * scale;
+                let offset = axis.grab_offset(pressed, 0.4).unwrap();
+                assert!((axis.fraction(pressed - offset) - 0.4).abs() < 1e-5);
+            }
+            assert_eq!(
+                vertical.coordinate(point(px(999.), px(vertical.center(0.5)))),
+                vertical.center(0.5),
+            );
         }
     }
 

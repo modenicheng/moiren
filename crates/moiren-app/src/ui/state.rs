@@ -96,6 +96,7 @@ pub struct UiState {
     /// derived here from consecutive observation snapshots so the counters'
     /// deltas turn into one consistent model for the bar and its panels.
     pub(crate) runtime: crate::ui::monitoring::runtime::RuntimeStats,
+    pub(crate) monitored_apps: Vec<moiren_engine::node::VirtualEndpointId>,
     pub pending_request: bool,
     pub(crate) dispatch_error: Option<UiFailure>,
     request_id: Option<RequestId>,
@@ -113,6 +114,7 @@ impl UiState {
             node_spectra,
             node_reductions: Default::default(),
             runtime: Default::default(),
+            monitored_apps: Vec::new(),
             pending_request: false,
             dispatch_error: None,
             request_id: None,
@@ -239,6 +241,21 @@ impl UiState {
                 self.dispatch_error = Some(UiFailure::Dispatch(error.clone()));
                 Err(error)
             }
+        }
+    }
+
+    /// Share the last admitted demand with the tray-only poll after the window closes.
+    pub(crate) fn set_monitored_apps(
+        &mut self,
+        wanted: Vec<moiren_engine::node::VirtualEndpointId>,
+    ) {
+        if self.monitored_apps != wanted
+            && self
+                .handle
+                .try_request_tracked(AppRequest::SetVadApplicationMonitoring(wanted.clone()))
+                .is_ok()
+        {
+            self.monitored_apps = wanted;
         }
     }
 

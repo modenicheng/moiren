@@ -18,6 +18,9 @@ pub(super) fn zoom(this: &Entity<StudioShell>) -> Rc<ZoomFn> {
     Rc::new(
         move |(factor, anchor, input), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
+                if shell.graph_gestures.application.is_some() {
+                    return;
+                }
                 use gpui_kit::TouchPhase;
                 let graph = &mut shell.graph_view;
                 match input {
@@ -157,6 +160,7 @@ pub(super) fn background_move(
                 if !held {
                     shell.graph_gestures.pan_grab = None;
                     shell.graph_gestures.knob_drag = None;
+                    let application_ended = shell.graph_gestures.application.take().is_some();
                     // The card drag commits here, at release: positions
                     // were frozen during the gesture, so this is the one
                     // place they move (audit A-1).
@@ -172,7 +176,7 @@ pub(super) fn background_move(
                             | HitTarget::Knob { node: id, .. }
                             | HitTarget::Expand { node: id }
                             | HitTarget::Chip { node: id }
-                            | HitTarget::AppVolume { node: id }
+                            | HitTarget::Application { node: id, .. }
                             | HitTarget::MatrixCell { node: id, .. }
                             | HitTarget::CardAction { node: id, .. }
                             | HitTarget::Meter { node: id }
@@ -187,6 +191,17 @@ pub(super) fn background_move(
                             .find(|node| node.id == id)
                             .and_then(|node| node.node_id)
                     });
+                    let application = shell.graph_view.canvas_frame.read().and_then(|frame| {
+                        let HitTarget::Application { node, index, .. } = frame.hit_test((x, y))?
+                        else {
+                            return None;
+                        };
+                        Some((resolve_node(&frame.world, node)?, index))
+                    });
+                    if shell.graph_view.hovered_application != application {
+                        shell.graph_view.hovered_application = application;
+                        cx.notify();
+                    }
                     if shell.graph_view.hovered_node != hovered {
                         shell.graph_view.hovered_node = hovered;
                         cx.notify();
@@ -226,10 +241,15 @@ pub(super) fn background_move(
                     // The drag end must reach the screen: the cached canvas
                     // un-hides the dragged entities and paints their
                     // committed positions.
-                    if drag_ended {
+                    if drag_ended || application_ended {
                         cx.notify();
                     }
                     shell.sync_drag_demand();
+                    return;
+                }
+                if pressed == Some(MouseButton::Left)
+                    && super::virtual_apps::pointer_move(shell, position, cx)
+                {
                     return;
                 }
                 if let Some(super::KnobDrag {
@@ -244,7 +264,7 @@ pub(super) fn background_move(
                     // math is anchored to the press so mid-drag camera or
                     // concurrent edits cannot feedback-loop the knob.
                     let value = if let Some((travel, offset)) = fader {
-                        control.value_at(travel.fraction(x - offset))
+                        control.value_at(travel.fraction(travel.coordinate(position) - offset))
                     } else {
                         control.drag(start_value, f64::from(y - start_axis))
                     };
@@ -364,12 +384,20 @@ pub(super) fn background_down(
                     && let Some(HitTarget::Meter { node }) = frame.hit_test(anchor)
                     && let Some(node_id) = resolve_node(&frame.world, node)
                 {
+                    if shell.begin_pointer_session(window) {
+                        return;
+                    }
                     shell.state.update(cx, |state, _| {
                         state.node_meters.reset_clip_at(node_id, Instant::now())
                     });
                     shell.pump_meters(cx);
                     cx.notify();
                     return;
+                }
+                if event.button != MouseButton::Left {
+                    shell.graph_gestures.connection_drag = None;
+                    shell.graph_gestures.application = None;
+                    shell.graph_gestures.knob_drag = None;
                 }
                 match event.button {
                     // Left on the background: plain click clears the selection
@@ -410,6 +438,9 @@ pub(super) fn scroll_pan(this: &Entity<StudioShell>) -> WindowAppFn<(f32, f32)> 
     Box::new(
         move |(dx, dy): (f32, f32), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
+                if shell.graph_gestures.application.is_some() {
+                    return;
+                }
                 shell.graph_view.camera.pan_by(dx, dy);
                 cx.notify();
             });

@@ -14,7 +14,7 @@ mod stream;
 #[cfg(windows)]
 pub use identity::inspect_process;
 #[cfg(windows)]
-pub(crate) use identity::inspect_selected;
+pub(crate) use identity::{ancestor_ids, inspect_selected, process_parent_ids};
 #[cfg(all(windows, feature = "probe-tools"))]
 pub(crate) use stream::{capture_format, process_loopback_stream_flags};
 #[cfg(windows)]

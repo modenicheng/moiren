@@ -76,7 +76,7 @@ fn the_card_meter_column_and_its_clip_lamp_hit_the_meter() {
 }
 
 #[test]
-fn app_volume_hit_is_separate_from_binding_and_only_on_bound_playback_sources() {
+fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     use crate::service::{ExportDirection, ExportIntent};
     use moiren_core::graph::NodeKind;
     use moiren_engine::node::VirtualEndpointId;
@@ -129,34 +129,40 @@ fn app_volume_hit_is_separate_from_binding_and_only_on_bound_playback_sources() 
     };
     let source_index = index(source);
     let chip = frame.nodes[source_index].chip.as_ref().unwrap();
-    let app_volume = chip
-        .app_volume
-        .expect("VAD playback card has an app volume button");
     let hit = |bounds| {
         let center = frame.window_rect(bounds).center();
         frame.hit_test((f32::from(center.x), f32::from(center.y)))
     };
     let node = frame.world.nodes[source_index].id.as_str();
     assert_eq!(hit(chip.bounds), Some(HitTarget::Chip { node }));
-    assert_eq!(hit(app_volume), Some(HitTarget::AppVolume { node }));
-    assert!(
-        frame.nodes[index(sink)]
-            .chip
-            .as_ref()
-            .unwrap()
-            .app_volume
-            .is_none()
+    let layout = &frame.nodes[source_index];
+    assert!(layout.virtual_fader);
+    assert_eq!(
+        hit(layout.meter),
+        Some(HitTarget::Knob {
+            node,
+            control: super::KnobControl::StripLevel
+        })
     );
-
+    let dial = frame.window_rect(layout.meter);
+    let axis = layout.fader_axis(&frame, layout.meter);
+    let clip =
+        super::super::graph_canvas_view::fader_clip_bounds(dial, axis, layout.scale).center();
+    assert_eq!(
+        frame.hit_test((f32::from(clip.x), f32::from(clip.y))),
+        Some(HitTarget::Meter { node })
+    );
+    assert!(!frame.nodes[index(sink)].virtual_fader);
     for binding in [Some(source), None] {
         let export = &mut Arc::make_mut(&mut snapshot.graph).exports[0];
         export.enabled = binding.is_none();
         export.binding = binding;
-        assert!(project(&snapshot).nodes.iter().all(|card| {
-            card.chip
-                .as_ref()
-                .is_none_or(|chip| chip.app_volume.is_none())
-        }));
+        assert!(
+            project(&snapshot)
+                .nodes
+                .iter()
+                .all(|card| !card.virtual_fader)
+        );
     }
 }
 

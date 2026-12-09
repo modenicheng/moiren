@@ -56,8 +56,34 @@ pub struct ChipLayout {
     pub icon: Bounds<f32>,
     pub label: TextLayout,
     pub chevron: Bounds<f32>,
-    pub app_volume: Option<Bounds<f32>>,
     pub opens_details: bool,
+}
+
+/// A virtual input row uses disjoint press regions for moving, gain and clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ApplicationRowLayout {
+    pub bounds: Bounds<f32>,
+    pub handle: Bounds<f32>,
+    pub fader: Bounds<f32>,
+}
+
+impl ApplicationRowLayout {
+    pub fn new(body: Bounds<f32>, scale: f32, row: usize) -> Self {
+        let h = theme::card::APPLICATION_ROW_H * scale;
+        let bounds = Bounds::new(
+            body.origin + point(0., theme::card::CHIP_BODY_H * scale + row as f32 * h),
+            size(body.size.width, h),
+        );
+        let handle_w = theme::card::APPLICATION_HANDLE_W * scale;
+        Self {
+            bounds,
+            handle: Bounds::new(bounds.origin, size(handle_w, h)),
+            fader: Bounds::new(
+                bounds.origin + point(handle_w, 20. * scale),
+                size(bounds.size.width - handle_w - 12. * scale, 24. * scale),
+            ),
+        }
+    }
 }
 
 /// A recorder card's status, two clock rows and transport. Every rect always exists in every
@@ -92,6 +118,7 @@ pub struct NodeLayout {
     pub body: Bounds<f32>,
     pub detail: TextLayout,
     pub meter: Bounds<f32>,
+    pub virtual_fader: bool,
     pub reduction: Option<Bounds<f32>>,
     pub knobs: Vec<KnobLayout>,
     pub chip: Option<ChipLayout>,
@@ -123,6 +150,26 @@ pub fn matrix_cell(bounds: Bounds<f32>, scale: f32, output: usize, input: usize)
 }
 
 impl NodeLayout {
+    pub(in crate::ui::pages::graph) fn fader_axis(
+        &self,
+        frame: &super::CanvasFrame,
+        dial: Bounds<f32>,
+    ) -> super::FaderAxis {
+        let dial = frame.window_rect(dial);
+        if self.virtual_fader {
+            super::FaderAxis::vertical(
+                f32::from(dial.top()),
+                f32::from(dial.size.height),
+                self.scale,
+            )
+        } else {
+            super::FaderAxis::new(
+                f32::from(dial.left()),
+                f32::from(dial.size.width),
+                self.scale,
+            )
+        }
+    }
     pub fn new(node: &CanvasNode) -> Self {
         let width = node.width();
         let body_top = node.y + theme::card::BODY_TOP;
@@ -131,9 +178,15 @@ impl NodeLayout {
         let padding = theme::card::PADDING;
         let left = node.x + padding;
         let right = node.x + width - padding;
+        let virtual_fader = node.vad_playback.is_some();
+        let meter_gutter = if virtual_fader {
+            theme::card::VIRTUAL_INPUT_FADER_W + theme::SPACE_6
+        } else {
+            theme::card::METER_GUTTER
+        };
         let body_width = width
             - 2. * padding
-            - theme::card::METER_GUTTER
+            - meter_gutter
             - if node.gain_reduction {
                 theme::card::REDUCTION_GUTTER
             } else {
@@ -178,9 +231,22 @@ impl NodeLayout {
                 )
             })
             .collect();
-        let meter = Bounds {
-            origin: point(right - theme::card::METER_SPAN, body_top),
-            size: size(theme::card::METER_SPAN, node.body_height),
+        let meter = if virtual_fader {
+            Bounds::new(
+                point(
+                    right - theme::card::VIRTUAL_INPUT_FADER_W,
+                    body_top + theme::SPACE_6,
+                ),
+                size(
+                    theme::card::VIRTUAL_INPUT_FADER_W,
+                    node.body_height - theme::SPACE_6,
+                ),
+            )
+        } else {
+            Bounds {
+                origin: point(right - theme::card::METER_SPAN, body_top),
+                size: size(theme::card::METER_SPAN, node.body_height),
+            }
         };
         let reduction = node.gain_reduction.then_some(Bounds {
             origin: meter.origin - point(theme::card::REDUCTION_GUTTER, 0.),
@@ -207,6 +273,13 @@ impl NodeLayout {
             .iter()
             .enumerate()
             .map(|(index, knob)| {
+                if virtual_fader && knob.control.horizontal() {
+                    return KnobLayout {
+                        dial: meter,
+                        label: TextLayout::new(0., 0., 0., 0.),
+                        value: TextLayout::new(right - 50., body_top + 1., 50., theme::TEXT_SM),
+                    };
+                }
                 if knob.control.horizontal() {
                     return KnobLayout {
                         dial: Bounds {
@@ -258,13 +331,6 @@ impl NodeLayout {
             })
             .collect();
         let chip = node.binding.as_ref().map(|_| {
-            let app_volume = node.vad_playback.is_some();
-            let button_width = 96.;
-            let chip_width = if app_volume {
-                body_width - button_width - theme::SPACE_1
-            } else {
-                body_width
-            };
             let bounds = Bounds {
                 origin: point(
                     left,
@@ -274,14 +340,10 @@ impl NodeLayout {
                         body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.
                     },
                 ),
-                size: size(chip_width, theme::card::CHIP_H),
+                size: size(body_width, theme::card::CHIP_H),
             };
             ChipLayout {
                 opens_details: node.opens_details,
-                app_volume: app_volume.then_some(Bounds {
-                    origin: point(left + body_width - button_width, bounds.origin.y),
-                    size: size(button_width, theme::card::CHIP_H),
-                }),
                 icon: Bounds {
                     origin: point(
                         bounds.origin.x + 5.,
@@ -438,6 +500,7 @@ impl NodeLayout {
                 },
             ),
             meter,
+            virtual_fader,
             reduction,
             knobs,
             chip,
@@ -464,6 +527,7 @@ impl NodeLayout {
             body: camera.project_rect(self.body),
             detail: self.detail.project(camera),
             meter: camera.project_rect(self.meter),
+            virtual_fader: self.virtual_fader,
             reduction: self.reduction.map(|bounds| camera.project_rect(bounds)),
             knobs: self
                 .knobs
@@ -480,7 +544,6 @@ impl NodeLayout {
                 icon: camera.project_rect(chip.icon),
                 label: chip.label.project(camera),
                 chevron: camera.project_rect(chip.chevron),
-                app_volume: chip.app_volume.map(|bounds| camera.project_rect(bounds)),
             }),
             recording: self.recording.as_ref().map(|strip| RecordingLayout {
                 dot: camera.project_rect(strip.dot),
@@ -559,6 +622,7 @@ impl NodeLayout {
             },
             detail: text(&self.detail),
             meter: self.meter + point(dx, dy),
+            virtual_fader: self.virtual_fader,
             reduction: self.reduction.map(|bounds| bounds + point(dx, dy)),
             knobs: self
                 .knobs
@@ -575,7 +639,6 @@ impl NodeLayout {
                 .collect(),
             chip: self.chip.as_ref().map(|chip| ChipLayout {
                 opens_details: chip.opens_details,
-                app_volume: chip.app_volume.map(|bounds| bounds + point(dx, dy)),
                 bounds: {
                     let mut bounds = chip.bounds;
                     shift(&mut bounds);
