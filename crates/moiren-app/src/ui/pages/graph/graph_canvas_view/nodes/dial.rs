@@ -7,7 +7,7 @@ use crate::ui::monitoring::DisplayLevel;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CardKnob, FaderAxis, KnobLayout};
 use crate::ui::theme;
 
-use super::meters::paint_fader_clips;
+use super::meters::{fader_clip_bounds, paint_fader_clips};
 use super::shared::{Label, Paint, paint_label, rounded};
 
 const TRACK_END_OVERHANG: f32 = 2.;
@@ -47,8 +47,13 @@ pub(in crate::ui) fn paint_fader_meter_track(
             size(track_thickness, length),
         ),
     };
+    let housing = if reading.clips.is_some() && axis.orientation() == Axis::Horizontal {
+        track.union(&fader_clip_bounds(dial, axis, scale))
+    } else {
+        track
+    };
     window.paint_quad(PaintQuad {
-        bounds: track,
+        bounds: housing,
         corner_radii: (3. * scale).into(),
         background: theme::WINDOW_BG.into(),
         border_widths: scale.into(),

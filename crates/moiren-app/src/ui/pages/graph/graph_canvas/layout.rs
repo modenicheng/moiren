@@ -69,11 +69,15 @@ pub struct ApplicationRowLayout {
 }
 
 impl ApplicationRowLayout {
-    pub fn new(body: Bounds<f32>, scale: f32, row: usize) -> Self {
+    pub fn new(list: Bounds<f32>, scale: f32, row: usize, scroll: f32) -> Self {
         let h = theme::card::APPLICATION_ROW_H * scale;
         let bounds = Bounds::new(
-            body.origin + point(0., theme::card::CHIP_BODY_H * scale + row as f32 * h),
-            size(body.size.width, h),
+            list.origin
+                + point(
+                    0.,
+                    (row as f32 * theme::card::APPLICATION_ROW_H - scroll) * scale,
+                ),
+            size(list.size.width, h),
         );
         let handle_w = theme::card::APPLICATION_HANDLE_W * scale;
         let icon_w = theme::card::APPLICATION_ICON_W * scale;
@@ -88,7 +92,9 @@ impl ApplicationRowLayout {
             fader: Bounds::new(
                 bounds.origin + point(text_left, 20. * scale),
                 size(
-                    bounds.size.width - text_left - theme::SPACE_3 * scale,
+                    bounds.size.width
+                        - text_left
+                        - (theme::SPACE_2 + theme::card::APPLICATION_CLIP_W) * scale,
                     24. * scale,
                 ),
             ),
@@ -160,6 +166,24 @@ pub fn matrix_cell(bounds: Bounds<f32>, scale: f32, output: usize, input: usize)
 }
 
 impl NodeLayout {
+    pub fn application_list(&self) -> Bounds<f32> {
+        let inset = theme::card::CHIP_BODY_H * self.scale;
+        Bounds::new(
+            self.body.origin + point(0., inset),
+            size(self.body.size.width, self.body.size.height - inset),
+        )
+    }
+
+    pub fn application_scroll_limit(&self, rows: usize) -> f32 {
+        (rows as f32 * theme::card::APPLICATION_ROW_H
+            - self.application_list().size.height / self.scale)
+            .max(0.)
+    }
+
+    pub fn application_row(&self, rows: usize, index: usize, scroll: f32) -> ApplicationRowLayout {
+        let scroll = scroll.clamp(0., self.application_scroll_limit(rows));
+        ApplicationRowLayout::new(self.application_list(), self.scale, index, scroll)
+    }
     pub(in crate::ui::pages::graph) fn fader_axis(
         &self,
         frame: &super::CanvasFrame,
@@ -241,27 +265,23 @@ impl NodeLayout {
                 )
             })
             .collect();
+        let chip_top = body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.;
+        let fader_inset = theme::card::FADER_GRAB_W / 2.;
+        let meter_top = body_top + theme::card::CHIP_BODY_H - theme::SPACE_1;
         let vertical_dial = Bounds::new(
             point(
                 right - theme::card::VIRTUAL_INPUT_FADER_W,
-                body_top + theme::SPACE_3,
+                meter_top - fader_inset,
             ),
             size(
                 theme::card::VIRTUAL_INPUT_FADER_W,
-                node.body_height - theme::SPACE_3 - theme::SPACE_4,
+                body.bottom() - meter_top + 2. * fader_inset,
             ),
         );
         let meter = if virtual_fader {
-            let inset = theme::card::FADER_GRAB_W / 2.;
             Bounds::new(
-                point(
-                    right - theme::card::VIRTUAL_INPUT_STRIP_W + theme::SPACE_1,
-                    vertical_dial.top() + inset,
-                ),
-                size(
-                    crate::ui::widgets::meters::channel_meter_width(node.channels),
-                    vertical_dial.size.height - inset * 2.,
-                ),
+                point(right - theme::card::VIRTUAL_INPUT_STRIP_W, meter_top),
+                size(theme::card::METER_SPAN, body.bottom() - meter_top),
             )
         } else {
             Bounds::new(
@@ -299,9 +319,9 @@ impl NodeLayout {
                         dial: vertical_dial,
                         label: TextLayout::new(0., 0., 0., 0.),
                         value: TextLayout::new(
-                            right - theme::card::VIRTUAL_INPUT_FADER_W,
-                            vertical_dial.bottom() + theme::SPACE_0_5,
-                            theme::card::VIRTUAL_INPUT_FADER_W,
+                            right - theme::card::VIRTUAL_INPUT_STRIP_W,
+                            chip_top,
+                            theme::card::VIRTUAL_INPUT_STRIP_W,
                             theme::TEXT_XS,
                         ),
                     };
@@ -363,7 +383,7 @@ impl NodeLayout {
                     if node.opens_details {
                         body_top + node.body_height - theme::card::CHIP_H - 4.
                     } else {
-                        body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.
+                        chip_top
                     },
                 ),
                 size: size(body_width, theme::card::CHIP_H),

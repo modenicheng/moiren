@@ -582,6 +582,7 @@ pub(crate) fn page(
             selected_wire,
             guides,
             drag_hidden,
+            application_scroll: shell.graph_view.application_scroll.clone(),
         },
         crate::ui::pages::graph::graph_canvas_view::CanvasCallbacks {
             focus: shell.graph_view.focus.clone(),
@@ -613,6 +614,7 @@ pub(crate) fn page(
             on_canvas_mouse_move: interactions::background_move(&this),
             on_zoom: interactions::zoom(&this),
             on_pan: interactions::scroll_pan(&this),
+            on_application_scroll: virtual_apps::scroll(&this),
             on_select_node: interactions::select_node(&this, &world),
             on_select_wire: interactions::select_wire(&this),
             on_camera_fit: interactions::camera_fit(&this, &world),

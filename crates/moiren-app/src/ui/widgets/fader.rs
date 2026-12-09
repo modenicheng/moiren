@@ -391,71 +391,6 @@ fn thumb_top(value: f32, min: f32, max: f32) -> f32 {
     1. - normalized_value(value, min, max)
 }
 
-const CHANNEL_TRACK_WIDTH: f32 = 6.;
-const CHANNEL_THUMB_WIDTH: f32 = 14.;
-const CHANNEL_THUMB_HEIGHT: f32 = 22.;
-const CHANNEL_THUMB_RADIUS: f32 = 3.;
-
-/// Canvas rendering of the same vertical channel fader, using the projected track.
-pub(crate) fn paint_vertical_fader(
-    track: Bounds<Pixels>,
-    position: f32,
-    scale: f32,
-    window: &mut Window,
-) {
-    let center = track.center().x;
-    let width = px(CHANNEL_TRACK_WIDTH * scale);
-    let slot = Bounds::new(
-        point(center - width / 2., track.top()),
-        size(width, track.size.height),
-    );
-    let y = track.top() + track.size.height * position.clamp(0., 1.);
-    window.paint_quad(PaintQuad {
-        bounds: slot,
-        corner_radii: (theme::RADIUS_SM * scale).into(),
-        background: theme::WINDOW_BG.into(),
-        border_widths: scale.into(),
-        border_color: theme::BORDER,
-        border_style: BorderStyle::default(),
-    });
-    window.paint_quad(fill(
-        Bounds::new(
-            point(slot.left(), y),
-            size(width, (track.bottom() - y).max(px(0.))),
-        ),
-        theme::TRACK_FILL,
-    ));
-    let unity = track.top() + track.size.height * FaderScale::position(1.);
-    window.paint_quad(fill(
-        Bounds::new(
-            point(center - px(5. * scale), unity),
-            size(px(10. * scale), px(scale)),
-        ),
-        theme::TEXT_FAINT,
-    ));
-    let (width, height) = (
-        px(CHANNEL_THUMB_WIDTH * scale),
-        px(CHANNEL_THUMB_HEIGHT * scale),
-    );
-    window.paint_quad(PaintQuad {
-        bounds: Bounds::new(
-            point(center - width / 2., y - height / 2.),
-            size(width, height),
-        ),
-        corner_radii: (CHANNEL_THUMB_RADIUS * scale).into(),
-        background: theme::TEXT.into(),
-        border_widths: scale.into(),
-        border_color: theme::BORDER_STRONG,
-        border_style: BorderStyle::default(),
-    });
-    window.paint_quad(fill(
-        Bounds::new(
-            point(center - width / 2. + px(2. * scale), y - px(scale)),
-            size(width - px(4. * scale), px(2. * scale)),
-        ),
-        theme::controls::RAISED,
-    ));
-}
 /// Vertical channel fader for the main mixer and the tray flyout: a flat
 /// capsule track, a fill from the thumb down to the quiet end, a 0 dB detent
 /// tick, and a classic fader cap — taller than wide, light-bodied with a dark horizontal slot —
@@ -483,7 +418,7 @@ pub fn fader(
                     .absolute()
                     .left(px(13.))
                     .top_0()
-                    .w(px(CHANNEL_TRACK_WIDTH))
+                    .w(px(6.))
                     .h_full(),
             )
             .child(
@@ -492,7 +427,7 @@ pub fn fader(
                     .absolute()
                     .left(px(13.))
                     .top_0()
-                    .w(px(CHANNEL_TRACK_WIDTH))
+                    .w(px(6.))
                     .h_full()
                     .rounded(px(theme::RADIUS_SM))
                     .bg(theme::WINDOW_BG)
@@ -507,7 +442,7 @@ pub fn fader(
                     .left(px(13.))
                     .top(relative(thumb))
                     .bottom_0()
-                    .w(px(CHANNEL_TRACK_WIDTH))
+                    .w(px(6.))
                     .rounded(px(theme::RADIUS_SM))
                     .bg(theme::TRACK_FILL),
             )
@@ -529,10 +464,10 @@ pub fn fader(
                     .left(px(9.))
                     .top(relative(thumb))
                     // Half the 22px cap height keeps it centered on the value.
-                    .mt(px(-CHANNEL_THUMB_HEIGHT / 2.))
-                    .w(px(CHANNEL_THUMB_WIDTH))
-                    .h(px(CHANNEL_THUMB_HEIGHT))
-                    .rounded(px(CHANNEL_THUMB_RADIUS))
+                    .mt(px(-11.))
+                    .w(px(14.))
+                    .h(px(22.))
+                    .rounded(px(3.))
                     // A light body so the cap reads against the dark page; the
                     // grip is a dark slot punched through it.
                     .bg(theme::TEXT)

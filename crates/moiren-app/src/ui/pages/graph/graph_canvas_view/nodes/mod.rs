@@ -17,8 +17,8 @@ pub(in crate::ui::pages::graph) use applications::{
 pub(in crate::ui) use card::paint_node;
 pub(in crate::ui) use dial::paint_fader_track;
 pub(in crate::ui) use faults::{paint_fault_banner, paint_fault_tooltip};
-pub(in crate::ui) use meters::fader_clip_bounds;
 pub(in crate::ui) use meters::paint_meter_bars;
+pub(in crate::ui) use meters::{card_clip_hit, fader_clip_bounds};
 pub(in crate::ui) use recording::paint_recording_clocks;
 pub(in crate::ui) use shared::{CanvasShapesHandle, Paint};
 pub(in crate::ui) use spectrum::paint_spectrum_body;

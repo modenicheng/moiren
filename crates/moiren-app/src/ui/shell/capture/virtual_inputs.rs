@@ -64,6 +64,9 @@ pub(crate) fn snapshot(mut snapshot: AppSnapshot, with_icons: bool) -> anyhow::R
                 vec![
                     row("browser", "Google Chrome", 0.84, [0.36, 0.22]),
                     row("music", "Windows Media Player", 0.62, [1.03, 0.87]),
+                    row("system", "System sounds", 1., [0.06, 0.04]),
+                    row("player", "Media Player", 0.75, [0.21, 0.24]),
+                    row("stream", "Browser audio", 0.90, [0.14, 0.18]),
                 ]
             } else {
                 vec![row("chat", "Microsoft Edge", 0.91, [0.24, 0.16])]

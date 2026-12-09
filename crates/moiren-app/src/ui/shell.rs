@@ -504,6 +504,7 @@ impl StudioShell {
                 overlays: Default::default(),
                 canvas_size: None,
                 hovered_node: None,
+                application_scroll: Default::default(),
                 hovered_application: None,
                 spectrum_scratch: Vec::new(),
                 world_cache: None,

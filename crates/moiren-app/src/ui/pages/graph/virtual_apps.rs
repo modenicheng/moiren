@@ -1,7 +1,7 @@
 //! Graph-side projection and gestures for applications playing to a virtual input.
 
 use super::graph_canvas::{ApplicationRowLayout, CanvasFrame, FaderAxis};
-use super::graph_canvas_view::{WindowAppCallback, fader_clip_bounds};
+use super::graph_canvas_view::{WindowAppCallback, WindowAppFn, fader_clip_bounds};
 use super::*;
 use crate::service::{AppSnapshot, ExportResourceState};
 use moiren_engine::node::VirtualEndpointId;
@@ -392,6 +392,30 @@ pub(super) fn visible_rows(
             .then_some(index)
         })
         .collect()
+}
+pub(super) fn scroll(
+    this: &Entity<StudioShell>,
+) -> WindowAppFn<(moiren_core::graph::NodeId, f32, f32)> {
+    let this = this.clone();
+    Box::new(move |(node, delta, limit), _, cx| {
+        this.update(cx, |shell, cx| {
+            if shell.graph_gestures.hand_tool || shell.drag_active() {
+                return;
+            }
+            let offsets = &mut shell.graph_view.application_scroll;
+            let previous = offsets.get(&node).copied().unwrap_or(0.).min(limit);
+            let next = (previous - delta).clamp(0., limit);
+            if next != previous {
+                if next == 0. {
+                    offsets.remove(&node);
+                } else {
+                    offsets.insert(node, next);
+                }
+                shell.graph_view.hovered_application = None;
+                cx.notify();
+            }
+        })
+    })
 }
 pub(in crate::ui) fn sync_monitoring(shell: &mut StudioShell, cx: &mut Context<StudioShell>) {
     let mut wanted = Vec::new();

@@ -19,10 +19,10 @@ use crate::ui::theme;
 
 use super::virtual_apps::{self, RowPress};
 mod nodes;
-pub(in crate::ui::pages::graph) use nodes::fader_clip_bounds;
 pub(in crate::ui::pages::graph) use nodes::{
     ApplicationsPaint, paint_app_drag, paint_application_status, paint_applications,
 };
+pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds};
 
 /// The transport-look decision, re-exported for the canvas
 /// layout tests.
@@ -152,6 +152,7 @@ pub struct CanvasCallbacks {
 
     pub on_zoom: Rc<ZoomFn>,
     pub on_pan: WindowAppFn<(f32, f32)>,
+    pub on_application_scroll: WindowAppFn<(moiren_core::graph::NodeId, f32, f32)>,
     pub on_select_node: Rc<SelectFn>,
     pub on_select_wire: Rc<SelectFn>,
     pub on_camera_fit: Rc<CameraFitFn>,
@@ -278,6 +279,7 @@ pub struct CanvasPaintState {
     pub selected_wire: Option<std::rc::Rc<str>>,
     pub guides: DragGuides,
     pub drag_hidden: Vec<moiren_core::graph::NodeId>,
+    pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
 }
 
 fn paint_canvas_layer(
@@ -292,6 +294,7 @@ fn paint_canvas_layer(
         selected_wire,
         guides,
         drag_hidden,
+        ..
     } = state;
     let Paint { shapes, window } = paint;
     window.with_content_mask(
@@ -644,6 +647,7 @@ pub fn graph_canvas_view(
         on_canvas_mouse_move,
         on_zoom,
         on_pan,
+        on_application_scroll,
         on_select_node,
         on_select_wire,
         on_camera_fit,
@@ -674,6 +678,7 @@ pub fn graph_canvas_view(
     // The left handler moves `focus`; keep one clone for the right handler,
     // which must also focus the canvas so right-button drags keep keys alive.
     let right_focus = focus.clone();
+    let application_scroll = state.application_scroll.clone();
     let input_move: Rc<WindowAppCallback<(Point<Pixels>, Option<MouseButton>)>> =
         Rc::from(on_canvas_mouse_move);
     div()
@@ -687,7 +692,9 @@ pub fn graph_canvas_view(
                 {
                     let prepared = prepared.clone();
                     move |bounds, window, cx| {
-                        let frame = Rc::new(CanvasFrame::new(world.clone(), camera, bounds));
+                        let mut frame = CanvasFrame::new(world.clone(), camera, bounds);
+                        frame.application_scroll.clone_from(&application_scroll);
+                        let frame = Rc::new(frame);
                         prepared.publish(Rc::clone(&frame));
                         on_camera_fit(&frame.camera, bounds.size, window, cx);
                         frame
@@ -987,6 +994,17 @@ pub fn graph_canvas_view(
                             }
                             ScrollDelta::Lines(lines) => (lines.x * 60., lines.y * 60., false),
                         };
+                        if !control
+                            && !event.modifiers.shift
+                            && delta_y.abs() >= delta_x.abs()
+                            && delta_y != 0.
+                            && let Some((node, limit, scale)) =
+                                frame.scrollable_application_list(event.position)
+                        {
+                            on_application_scroll((node, delta_y / scale, limit), window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         let anchor = frame.local_position((
                             f32::from(event.position.x),
                             f32::from(event.position.y),

@@ -7,7 +7,7 @@ use rust_i18n::t;
 use crate::service::{AppSnapshot, VadApplicationMoveFailure, VadApplicationMoveStatus};
 use crate::ui::monitoring::DisplayLevel;
 use crate::ui::pages::graph::{
-    graph_canvas::{ApplicationRowLayout, CanvasFrame, CanvasNode, NodeLayout, TextLayout},
+    graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout},
     vad_sessions, virtual_apps,
 };
 use crate::ui::theme;
@@ -33,12 +33,42 @@ pub(in crate::ui) fn paint_virtual_fader(
             point(dial.left(), px(axis.center(1.))),
             size(dial.size.width, px(axis.center(0.) - axis.center(1.))),
         );
-        crate::ui::widgets::fader::paint_vertical_fader(
-            track,
-            1. - knob.position,
-            layout.scale,
-            window,
+        let y = px(axis.center(knob.position));
+        let unity = px(axis.center(knob.origin));
+        let scale = layout.scale;
+        let middle = track.center().x;
+        let rail_width = px(1.25 * scale);
+        let rail = Bounds::new(
+            point(middle - rail_width / 2., track.top()),
+            size(rail_width, track.size.height),
         );
+        rounded(rail, theme::WINDOW_BG, scale, window);
+        let gain_fill = Bounds::new(
+            point(rail.left(), y),
+            size(rail_width, (track.bottom() - y).max(px(0.))),
+        );
+        rounded(gain_fill, theme::TRACK_FILL, scale, window);
+        let reference_left = frame.window_rect(layout.meter).right() + px(theme::SPACE_0_5 * scale);
+        window.paint_quad(gpui_kit::fill(
+            Bounds::new(
+                point(reference_left, unity),
+                size(rail.left() - reference_left, px(scale)),
+            ),
+            theme::TEXT_FAINT,
+        ));
+        let (cap_w, cap_h) = (px(8. * scale), px(8. * scale));
+        let cap = Bounds::new(
+            point(middle - cap_w / 2., y - cap_h / 2.),
+            size(cap_w, cap_h),
+        );
+        rounded(cap, theme::TEXT, theme::SPACE_0_5 * scale, window);
+        window.paint_quad(gpui_kit::fill(
+            Bounds::new(
+                point(cap.left() + px(2. * scale), y - px(scale / 2.)),
+                size(cap_w - px(4. * scale), px(scale)),
+            ),
+            theme::GRIP,
+        ));
         let levels = reading.and_then(|reading| {
             reading
                 .levels
@@ -47,7 +77,7 @@ pub(in crate::ui) fn paint_virtual_fader(
                 .or_else(|| reading.mono.as_ref().map(std::slice::from_ref))
         });
         let clips = reading.map_or([false; 2], |reading| reading.clips);
-        crate::ui::widgets::meters::paint_scaled_channel_tracks(
+        super::meters::paint_card_tracks(
             frame.window_rect(layout.meter),
             levels,
             node.channels,
@@ -123,180 +153,217 @@ pub(in crate::ui::pages::graph) fn paint_applications(
         return;
     }
     let Some(sessions) = sessions else { return };
-    for (index, &session) in node.application_rows.iter().enumerate() {
-        let Some(app) = sessions.rows.get(session) else {
-            continue;
-        };
-        let row = ApplicationRowLayout::new(layout.body, scale, index);
-        if !row.bounds.intersects(&frame.viewport()) {
-            continue;
-        }
-        let pointer = state
-            .pointer
-            .filter(|pointer| frame.window_rect(row.bounds).contains(pointer));
-        let outcome = virtual_apps::move_status(state.snapshot, device, &app.key);
-        let failed = matches!(outcome, Some(VadApplicationMoveStatus::Failed(_)));
-        let pending = matches!(
-            outcome,
-            Some(VadApplicationMoveStatus::Pending | VadApplicationMoveStatus::WaitingForStream)
-        );
-        let border = if failed {
-            theme::DANGER
-        } else if pending {
-            theme::WARNING
-        } else {
-            theme::controls::TRANSPARENT
-        };
-        let bounds = frame.window_rect(row.bounds);
-        paint.window.paint_quad(PaintQuad {
-            bounds,
-            corner_radii: (theme::RADIUS_SM * scale).into(),
-            background: if failed {
-                theme::DANGER_WASH
-            } else if pointer.is_some() {
-                theme::SURFACE_4
-            } else {
-                theme::SURFACE
-            }
-            .into(),
-            border_widths: (scale * theme::HAIRLINE_W).into(),
-            border_color: border,
-            border_style: BorderStyle::default(),
-        });
-        let icon_size = theme::ICON_SM * scale;
-        let grip = app.can_move && sessions.error.is_none() && !pending;
-        let app_icon = frame.window_rect(row.icon);
-        if let Some(image) = app
-            .icon
-            .as_ref()
-            .and_then(|icon| paint.shapes.application_icon(icon, paint.window))
-        {
-            let _ = paint
-                .window
-                .paint_image(app_icon, app_icon, px(0.).into(), image, 0, false);
-        } else {
-            let _ = paint.window.paint_svg(
-                app_icon,
-                "icons/app.svg".into(),
-                None,
-                TransformationMatrix::unit(),
-                theme::TEXT_MUTED,
-                cx,
-            );
-        }
-        if grip && pointer.is_some() {
-            let _ = paint.window.paint_svg(
-                frame.window_rect(Bounds::new(
-                    row.handle.center() - point(icon_size / 2., icon_size / 2.),
-                    size(icon_size, icon_size),
-                )),
-                "icons/hand-move.svg".into(),
-                None,
-                TransformationMatrix::unit(),
-                theme::TEXT,
-                cx,
-            );
-        }
-        let name = vad_sessions::application_name(app);
-        let axis = virtual_apps::row_axis(frame, row, scale);
-        let x = fader_track_start(axis, scale) - f32::from(frame.bounds.origin.x);
-        let top = row.bounds.origin.y + theme::SPACE_1 * scale;
-        let value_right = row.bounds.origin.x + row.bounds.size.width - theme::SPACE_2 * scale;
-        let value_left = value_right - theme::card::APPLICATION_VALUE_W * scale;
-        let status_width = if failed || pending {
-            icon_size + theme::SPACE_1 * scale
-        } else {
-            0.
-        };
-        let name_rect = TextLayout::new(
-            x,
-            top,
-            value_left - x - status_width,
-            theme::TEXT_SM * scale,
-        );
-        paint_label(
-            frame,
-            &name_rect,
-            Label {
-                text: &name,
-                family: theme::FONT_UI,
-                color: theme::TEXT,
-                right_aligned: false,
-                weight: FontWeight::NORMAL,
-            },
-            Paint {
+    let list = layout.application_list();
+    let rows = node.application_rows.len();
+    let max_scroll = layout.application_scroll_limit(rows);
+    let scroll = frame.scroll_for(node).clamp(0., max_scroll);
+    let list_bounds = frame.window_rect(list);
+    paint.window.with_content_mask(
+        Some(ContentMask {
+            bounds: list_bounds,
+        }),
+        |window| {
+            let paint = Paint {
                 shapes: paint.shapes,
-                window: paint.window,
-            },
-            cx,
-        );
-        if failed || pending {
-            let _ = paint.window.paint_svg(
-                frame.window_rect(Bounds::new(
-                    point(value_left - status_width, top),
-                    size(icon_size, icon_size),
-                )),
-                if failed {
-                    "icons/alert-triangle.svg"
-                } else {
-                    "icons/clock.svg"
+                window,
+            };
+            for (index, &session) in node.application_rows.iter().enumerate() {
+                let Some(app) = sessions.rows.get(session) else {
+                    continue;
+                };
+                let row = layout.application_row(rows, index, scroll);
+                if !row.bounds.intersects(&list) || !row.bounds.intersects(&frame.viewport()) {
+                    continue;
                 }
-                .into(),
-                None,
-                TransformationMatrix::unit(),
-                border,
-                cx,
-            );
-        }
-        let value = if app.muted {
-            t!("Muted")
-        } else if app.mixed {
-            t!("Mixed volumes")
-        } else {
-            app.volume.map_or_else(
-                || "—".into(),
-                |gain| crate::ui::presentation::db_text(f64::from(gain)).into(),
-            )
-        };
-        let value_rect = TextLayout::new(
-            value_left,
-            top,
-            value_right - value_left,
-            theme::TEXT_SM * scale,
-        );
-        paint_label(
-            frame,
-            &value_rect,
-            Label {
-                text: &value,
-                family: theme::FONT_MONO,
-                color: theme::TEXT_MUTED,
-                right_aligned: true,
-                weight: FontWeight::NORMAL,
-            },
-            Paint {
-                shapes: paint.shapes,
-                window: paint.window,
-            },
-            cx,
-        );
-        let levels = app.levels.map(|channels| {
-            channels.map(|level| DisplayLevel {
-                bar: level.peak,
-                marker: level.peak,
-                rms: level.rms,
-            })
-        });
-        paint_fader_meter_track(
-            frame.window_rect(row.fader),
-            axis,
-            scale,
-            FaderMeterReading {
-                position: app.volume,
-                unity: None,
-                levels: levels.as_ref().map(|levels| levels.as_slice()),
-                clips: Some(app.clips),
-            },
+                let pointer = state
+                    .pointer
+                    .filter(|pointer| frame.window_rect(row.bounds).contains(pointer));
+                let outcome = virtual_apps::move_status(state.snapshot, device, &app.key);
+                let failed = matches!(outcome, Some(VadApplicationMoveStatus::Failed(_)));
+                let pending = matches!(
+                    outcome,
+                    Some(
+                        VadApplicationMoveStatus::Pending
+                            | VadApplicationMoveStatus::WaitingForStream
+                    )
+                );
+                let border = if failed {
+                    theme::DANGER
+                } else if pending {
+                    theme::WARNING
+                } else {
+                    theme::controls::TRANSPARENT
+                };
+                let bounds = frame.window_rect(row.bounds);
+                paint.window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: (theme::RADIUS_SM * scale).into(),
+                    background: if failed {
+                        theme::DANGER_WASH
+                    } else if pointer.is_some() {
+                        theme::SURFACE_4
+                    } else {
+                        theme::SURFACE
+                    }
+                    .into(),
+                    border_widths: (scale * theme::HAIRLINE_W).into(),
+                    border_color: border,
+                    border_style: BorderStyle::default(),
+                });
+                let icon_size = theme::ICON_SM * scale;
+                let grip = app.can_move && sessions.error.is_none() && !pending;
+                let app_icon = frame.window_rect(row.icon);
+                if let Some(image) = app
+                    .icon
+                    .as_ref()
+                    .and_then(|icon| paint.shapes.application_icon(icon, paint.window))
+                {
+                    let _ = paint.window.paint_image(
+                        app_icon,
+                        app_icon,
+                        px(0.).into(),
+                        image,
+                        0,
+                        false,
+                    );
+                } else {
+                    let _ = paint.window.paint_svg(
+                        app_icon,
+                        "icons/app.svg".into(),
+                        None,
+                        TransformationMatrix::unit(),
+                        theme::TEXT_MUTED,
+                        cx,
+                    );
+                }
+                if grip && pointer.is_some() {
+                    let _ = paint.window.paint_svg(
+                        frame.window_rect(Bounds::new(
+                            row.handle.center() - point(icon_size / 2., icon_size / 2.),
+                            size(icon_size, icon_size),
+                        )),
+                        "icons/hand-move.svg".into(),
+                        None,
+                        TransformationMatrix::unit(),
+                        theme::TEXT,
+                        cx,
+                    );
+                }
+                let name = vad_sessions::application_name(app);
+                let axis = virtual_apps::row_axis(frame, row, scale);
+                let x = fader_track_start(axis, scale) - f32::from(frame.bounds.origin.x);
+                let top = row.bounds.origin.y + theme::SPACE_1 * scale;
+                let value_right =
+                    row.bounds.origin.x + row.bounds.size.width - theme::SPACE_2 * scale;
+                let value_left = value_right - theme::card::APPLICATION_VALUE_W * scale;
+                let status_width = if failed || pending {
+                    icon_size + theme::SPACE_1 * scale
+                } else {
+                    0.
+                };
+                let name_rect = TextLayout::new(
+                    x,
+                    top,
+                    value_left - x - status_width,
+                    theme::TEXT_SM * scale,
+                );
+                paint_label(
+                    frame,
+                    &name_rect,
+                    Label {
+                        text: &name,
+                        family: theme::FONT_UI,
+                        color: theme::TEXT,
+                        right_aligned: false,
+                        weight: FontWeight::NORMAL,
+                    },
+                    Paint {
+                        shapes: paint.shapes,
+                        window: paint.window,
+                    },
+                    cx,
+                );
+                if failed || pending {
+                    let _ = paint.window.paint_svg(
+                        frame.window_rect(Bounds::new(
+                            point(value_left - status_width, top),
+                            size(icon_size, icon_size),
+                        )),
+                        if failed {
+                            "icons/alert-triangle.svg"
+                        } else {
+                            "icons/clock.svg"
+                        }
+                        .into(),
+                        None,
+                        TransformationMatrix::unit(),
+                        border,
+                        cx,
+                    );
+                }
+                let value = if app.muted {
+                    t!("Muted")
+                } else if app.mixed {
+                    t!("Mixed volumes")
+                } else {
+                    app.volume.map_or_else(
+                        || "—".into(),
+                        |gain| crate::ui::presentation::db_text(f64::from(gain)).into(),
+                    )
+                };
+                let value_rect = TextLayout::new(
+                    value_left,
+                    top,
+                    value_right - value_left,
+                    theme::TEXT_SM * scale,
+                );
+                paint_label(
+                    frame,
+                    &value_rect,
+                    Label {
+                        text: &value,
+                        family: theme::FONT_MONO,
+                        color: theme::TEXT_MUTED,
+                        right_aligned: true,
+                        weight: FontWeight::NORMAL,
+                    },
+                    Paint {
+                        shapes: paint.shapes,
+                        window: paint.window,
+                    },
+                    cx,
+                );
+                let levels = app.levels.map(|channels| {
+                    channels.map(|level| DisplayLevel {
+                        bar: level.peak,
+                        marker: level.peak,
+                        rms: level.rms,
+                    })
+                });
+                paint_fader_meter_track(
+                    frame.window_rect(row.fader),
+                    axis,
+                    scale,
+                    FaderMeterReading {
+                        position: app.volume,
+                        unity: None,
+                        levels: levels.as_ref().map(|levels| levels.as_slice()),
+                        clips: Some(app.clips),
+                    },
+                    paint.window,
+                );
+            }
+        },
+    );
+    if max_scroll > 0. {
+        let width = px(theme::SPACE_0_5 * scale);
+        let full = list_bounds.size.height + px(max_scroll * scale);
+        let height = list_bounds.size.height * (list_bounds.size.height / full);
+        let top = list_bounds.top() + (list_bounds.size.height - height) * (scroll / max_scroll);
+        rounded(
+            Bounds::new(point(list_bounds.right() + width, top), size(width, height)),
+            theme::GRIP,
+            f32::from(width / 2.),
             paint.window,
         );
     }

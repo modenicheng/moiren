@@ -47,6 +47,7 @@ pub(crate) struct ControlsKey {
     text_preview_zoom: Option<f32>,
     canvas: Option<(f32, f32)>,
     selected_nodes: Vec<moiren_core::graph::NodeId>,
+    application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
     // The connection drag's identity: which port it pulls from and — when
     // it picked an edge up off its input — that input. The cursor moves per
@@ -85,6 +86,7 @@ impl ControlsKey {
             text_preview_zoom: shell.graph_view.shapes.borrow().preview_zoom,
             canvas: shell.graph_view.canvas_size,
             selected_nodes: shell.selection.nodes.iter().copied().collect(),
+            application_scroll: shell.graph_view.application_scroll.clone(),
             selected_route: shell.selection.route,
             connection_drag: shell
                 .graph_gestures
@@ -243,6 +245,8 @@ pub(crate) struct GraphViewState {
     pub(crate) canvas_frame: crate::ui::pages::graph::graph_canvas_view::PreparedFrame,
     pub(crate) overlays: crate::ui::pages::graph::graph_canvas::OverlayRects,
     pub(crate) canvas_size: Option<(f32, f32)>,
+    pub(in crate::ui) application_scroll:
+        std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     pub(crate) hovered_node: Option<moiren_core::graph::NodeId>,
     pub(in crate::ui) hovered_application: Option<(moiren_core::graph::NodeId, usize)>,
     pub(crate) spectrum_scratch: Vec<f32>,

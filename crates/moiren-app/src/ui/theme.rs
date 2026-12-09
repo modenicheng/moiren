@@ -150,10 +150,11 @@ pub mod card {
     pub const APPLICATION_ROW_H: f32 = 46.;
     pub const APPLICATION_HANDLE_W: f32 = 16.;
     pub const APPLICATION_ICON_W: f32 = 26.;
+    pub const APPLICATION_CLIP_W: f32 = 4.;
     pub const APPLICATION_VALUE_W: f32 = 64.;
-    pub const VIRTUAL_INPUT_FADER_W: f32 = 26.;
-    pub const VIRTUAL_INPUT_STRIP_W: f32 = 64.;
-    pub const VIRTUAL_INPUT_BODY_MIN_H: f32 = 94.;
+    pub const VIRTUAL_INPUT_FADER_W: f32 = 12.;
+    pub const VIRTUAL_INPUT_STRIP_W: f32 = VIRTUAL_INPUT_FADER_W + METER_SPAN + super::SPACE_1;
+    pub const VIRTUAL_INPUT_ROWS: usize = 4;
     /// Curve-thumbnail bodies (EQ response, dynamics transfer).
     pub const CURVE_BODY_H: f32 = 64.;
     /// The spectrum analyzer is the one card wider than the strips: a 4:3

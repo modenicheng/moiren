@@ -1,4 +1,4 @@
-use gpui_kit::{Axis, Bounds, Pixels, Window, fill, point, px, size};
+use gpui_kit::{Axis, Bounds, Pixels, Point, Window, fill, point, px, size};
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, FaderAxis, NodeLayout};
 use crate::ui::theme;
@@ -14,11 +14,11 @@ pub(in crate::ui) fn fader_clip_bounds(
     scale: f32,
 ) -> Bounds<Pixels> {
     let gap = px(3. * scale);
-    let thickness = px(4. * scale);
+    let thickness = px(theme::card::APPLICATION_CLIP_W * scale);
     let width = px(theme::card::FADER_TRACK_H * scale);
     match axis.orientation() {
         Axis::Horizontal => Bounds::new(
-            point(dial.right() + gap, dial.center().y - width / 2.),
+            point(dial.right(), dial.center().y - width / 2.),
             size(thickness, width),
         ),
         Axis::Vertical => Bounds::new(
@@ -68,32 +68,18 @@ pub(in crate::ui) fn paint_meter_bars(
     window: &mut Window,
 ) {
     let scale = layout.scale;
-    for channel in 0..theme::card::METER_CHANNELS {
-        let track = frame.window_rect(Bounds {
-            origin: layout.meter.origin
-                + point(channel as f32 * theme::card::METER_STRIDE * scale, 0.),
-            size: size(theme::card::METER_W * scale, layout.meter.size.height),
-        });
-        rounded(track, theme::WINDOW_BG, scale, window);
-        if let Some(level) = reading.and_then(|reading| reading.levels.as_ref()?.get(channel)) {
-            crate::ui::widgets::meters::paint_meter_fill(track, *level, theme::WINDOW_BG, window);
-        }
-        let lamp = frame.window_rect(Bounds {
-            origin: layout.meter.origin
-                + point(
-                    channel as f32 * theme::card::METER_STRIDE * scale,
-                    -theme::card::METER_LAMP_REACH * scale,
-                ),
-            size: size(theme::card::METER_W * scale, 3. * scale),
-        });
-        let clipped = reading.is_some_and(|reading| reading.clips[channel]);
-        rounded(
-            lamp,
-            if clipped { theme::DANGER } else { theme::GRIP },
-            scale,
-            window,
-        );
-    }
+    let levels = reading
+        .and_then(|reading| reading.levels.as_ref())
+        .map(|levels| levels.as_slice());
+    let clips = reading.map_or([false; 2], |reading| reading.clips);
+    paint_card_tracks(
+        frame.window_rect(layout.meter),
+        levels,
+        theme::card::METER_CHANNELS,
+        &clips,
+        scale,
+        window,
+    );
     if let Some(bounds) = layout.reduction
         && let Some(db) = reading
             .and_then(|reading| reading.reduction_db)
@@ -112,6 +98,68 @@ pub(in crate::ui) fn paint_meter_bars(
     }
 }
 
+fn card_tracks(
+    bounds: Bounds<Pixels>,
+    channels: usize,
+    scale: f32,
+) -> impl Iterator<Item = Bounds<Pixels>> {
+    let lanes = channels.min(theme::card::METER_CHANNELS);
+    let width = px(theme::card::METER_W * scale);
+    let stride = px(theme::card::METER_STRIDE * scale);
+    let span = width + stride * lanes.saturating_sub(1) as f32;
+    let left = bounds.center().x - span / 2.;
+    (0..lanes).map(move |channel| {
+        Bounds::new(
+            point(left + stride * channel as f32, bounds.top()),
+            size(width, bounds.size.height),
+        )
+    })
+}
+
+fn card_clip(track: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        point(
+            track.left(),
+            track.top() - px(theme::card::METER_LAMP_REACH * scale),
+        ),
+        size(track.size.width, px(3. * scale)),
+    )
+}
+
+pub(in crate::ui) fn card_clip_hit(
+    bounds: Bounds<Pixels>,
+    channels: usize,
+    scale: f32,
+    point: Point<Pixels>,
+) -> bool {
+    card_tracks(bounds, channels, scale).any(|track| card_clip(track, scale).contains(&point))
+}
+
+pub(super) fn paint_card_tracks(
+    bounds: Bounds<Pixels>,
+    levels: Option<&[crate::ui::monitoring::DisplayLevel]>,
+    channels: usize,
+    clips: &[bool; 2],
+    scale: f32,
+    window: &mut Window,
+) {
+    for (channel, track) in card_tracks(bounds, channels, scale).enumerate() {
+        rounded(track, theme::WINDOW_BG, scale, window);
+        if let Some(level) = levels.and_then(|levels| levels.get(channel)) {
+            crate::ui::widgets::meters::paint_meter_fill(track, *level, theme::WINDOW_BG, window);
+        }
+        rounded(
+            card_clip(track, scale),
+            if clips[channel] {
+                theme::DANGER
+            } else {
+                theme::GRIP
+            },
+            scale,
+            window,
+        );
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,7 +175,7 @@ mod tests {
                 scale,
             );
             let clip = fader_clip_bounds(horizontal_dial, horizontal, scale);
-            assert_eq!(clip.left(), horizontal_dial.right() + px(3. * scale));
+            assert_eq!(clip.left(), horizontal_dial.right());
             assert!(clip.origin.x > px(horizontal.center(1.)));
             assert_eq!(clip.size.width, px(4. * scale));
 

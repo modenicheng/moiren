@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui_kit::{Bounds, Pixels, Size, point, px, size};
+use gpui_kit::{Bounds, Pixels, Point, Size, point, px, size};
 
 use super::{
     Camera, CanvasWorld, ConnectionCandidate, ConnectionTarget, NodeLayout, RecordAction,
@@ -74,6 +74,7 @@ pub struct CanvasFrame {
     pub bounds: Bounds<Pixels>,
     pub nodes: Vec<NodeLayout>,
     pub wires: Vec<WireGeometry>,
+    pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
 }
 
 impl CanvasFrame {
@@ -92,12 +93,41 @@ impl CanvasFrame {
                 .iter()
                 .map(|wire| WireCurve::new(wire.from, wire.to).project(camera))
                 .collect(),
+            application_scroll: Default::default(),
             world,
             camera,
             bounds,
         }
     }
 
+    pub fn scroll_for(&self, node: &super::CanvasNode) -> f32 {
+        node.node_id
+            .and_then(|id| self.application_scroll.get(&id).copied())
+            .unwrap_or(0.)
+    }
+
+    pub fn scrollable_application_list(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(moiren_core::graph::NodeId, f32, f32)> {
+        let (x, y) = self.local_position((f32::from(position.x), f32::from(position.y)));
+        let cursor = point(x, y);
+        if !self.viewport().contains(&cursor) {
+            return None;
+        }
+        let (node, layout) = self
+            .world
+            .nodes
+            .iter()
+            .zip(&self.nodes)
+            .rev()
+            .find(|(_, layout)| layout.card.contains(&cursor))?;
+        if !layout.virtual_fader || !layout.application_list().contains(&cursor) {
+            return None;
+        }
+        let limit = layout.application_scroll_limit(node.application_rows.len());
+        (limit > 0.).then_some((node.node_id?, limit, layout.scale))
+    }
     pub fn local_position(&self, window: (f32, f32)) -> (f32, f32) {
         (
             window.0 - f32::from(self.bounds.origin.x),
@@ -231,7 +261,7 @@ impl CanvasFrame {
                 let cursor = point(local.0, local.1);
                 let meter = self.window_rect(layout.meter);
                 let pointer = point(px(window.0), px(window.1));
-                if crate::ui::widgets::meters::channel_clip_hit(
+                if super::super::graph_canvas_view::card_clip_hit(
                     meter,
                     node.channels,
                     layout.scale,
@@ -239,15 +269,19 @@ impl CanvasFrame {
                 ) {
                     return Some(HitTarget::Meter { node: &node.id });
                 }
-                for (position, &index) in node.application_rows.iter().enumerate() {
-                    let row = super::ApplicationRowLayout::new(layout.body, layout.scale, position);
-                    if row.bounds.contains(&cursor) {
-                        return Some(HitTarget::Application {
-                            node: &node.id,
-                            index,
-                            row,
-                            control: hit_row(self, row, layout.scale, cursor),
-                        });
+                if layout.application_list().contains(&cursor) {
+                    let scroll = self.scroll_for(node);
+                    for (position, &index) in node.application_rows.iter().enumerate() {
+                        let row =
+                            layout.application_row(node.application_rows.len(), position, scroll);
+                        if row.bounds.contains(&cursor) {
+                            return Some(HitTarget::Application {
+                                node: &node.id,
+                                index,
+                                row,
+                                control: hit_row(self, row, layout.scale, cursor),
+                            });
+                        }
                     }
                 }
             }

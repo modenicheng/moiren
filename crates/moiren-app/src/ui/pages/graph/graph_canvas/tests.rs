@@ -139,7 +139,16 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     assert!(layout.virtual_fader);
     let knob = &layout.knobs[0];
     assert!(!knob.dial.intersects(&layout.meter));
-    assert!(knob.value.bounds.top() > knob.dial.bottom());
+    let axis = layout.fader_axis(&frame, knob.dial);
+    let meter = frame.window_rect(layout.meter);
+    assert_close(axis.center(1.), f32::from(meter.top()));
+    assert_close(axis.center(0.), f32::from(meter.bottom()));
+    assert_close(knob.value.bounds.top(), chip.bounds.top());
+    assert_close(
+        knob.value.bounds.center().x,
+        layout.meter.union(&knob.dial).center().x,
+    );
+    assert_close(layout.meter.bottom(), layout.application_list().bottom());
     assert_eq!(frame.world.nodes[source_index].knobs[0].value_text, "+0.0");
     assert_eq!(
         hit(knob.dial),
@@ -149,10 +158,9 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
         })
     );
     assert_eq!(hit(layout.meter), Some(HitTarget::Node(node)));
-    let meter = frame.window_rect(layout.meter);
     let clip = point(
-        meter.left() + px(5. * layout.scale),
-        meter.top() - px((crate::ui::widgets::meters::VERTICAL_CLIP_REACH - 1.5) * layout.scale),
+        meter.left() + px(theme::card::METER_W * layout.scale / 2.),
+        meter.top() - px((theme::card::METER_LAMP_REACH - 1.5) * layout.scale),
     );
     assert_eq!(
         frame.hit_test((f32::from(clip.x), f32::from(clip.y))),

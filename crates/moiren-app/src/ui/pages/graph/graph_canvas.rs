@@ -188,7 +188,7 @@ impl CanvasNode {
     /// whose plot earns a wider, 4:3 card.
     pub fn width(&self) -> f32 {
         if self.vad_playback.is_some() {
-            theme::NODE_WIDTH + 2. * theme::SPACE_6
+            theme::NODE_WIDTH + theme::SPACE_6
         } else if self.spectrum {
             theme::card::SPECTRUM_W
         } else {
@@ -584,9 +584,8 @@ impl CanvasWorld {
                 card.body_height += theme::card::CHIP_BODY_H;
             }
             if card.vad_playback.is_some() {
-                card.body_height = (theme::card::CHIP_BODY_H
-                    + theme::card::APPLICATION_ROW_H * card.application_rows.len().max(1) as f32)
-                    .max(theme::card::VIRTUAL_INPUT_BODY_MIN_H);
+                card.body_height = theme::card::CHIP_BODY_H
+                    + theme::card::APPLICATION_ROW_H * theme::card::VIRTUAL_INPUT_ROWS as f32;
             }
             // Channel-mapper preview: the explicit weighted matrix, or the
             // mapping rendered as a permutation matrix; capped at 8 × 8.

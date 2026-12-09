@@ -5358,7 +5358,6 @@ fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppC
 #[cfg(windows)]
 #[gpui_kit::test]
 fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::TestAppContext) {
-    use super::graph_canvas::ApplicationRowLayout;
     use super::graph_canvas_view::fader_clip_bounds;
     use super::virtual_apps::{RowControl, RowPress, row_axis};
     use crate::ui::shell::capture::virtual_inputs;
@@ -5385,7 +5384,7 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
         shell
             .graph_view
             .node_positions
-            .insert(destination, (20., 350.));
+            .insert(destination, (20., 395.));
         for (index, node) in snapshot
             .graph
             .graph
@@ -5412,7 +5411,7 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
         .filter(|(node, _)| node.vad_playback.is_some());
     let (source, layout) = inputs.next().unwrap();
     let (_, destination) = inputs.next().unwrap();
-    let row = ApplicationRowLayout::new(layout.body, layout.scale, 0);
+    let row = layout.application_row(source.application_rows.len(), 0, 0.);
     let handle = frame.window_rect(row.handle).center();
     let dial = frame.window_rect(row.fader);
     let clip = fader_clip_bounds(dial, row_axis(&frame, row, layout.scale), layout.scale).center();
@@ -5510,5 +5509,33 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
         assert!(shell.graph_gestures.node_drag.is_none());
     });
     up(cx, handle);
+    render(cx);
+    let before = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    let source_index = before
+        .world
+        .nodes
+        .iter()
+        .position(|node| node.vad_playback == source.vad_playback)
+        .unwrap();
+    let before_layout = &before.nodes[source_index];
+    let position = before
+        .window_rect(before_layout.application_list())
+        .center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -1.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    render(cx);
+    let after = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    assert!(after.scroll_for(&after.world.nodes[source_index]) > 0.);
+    assert_eq!(after.camera, before.camera);
+    assert_eq!(after.nodes[source_index].meter, before_layout.meter);
+    assert_eq!(
+        after.nodes[source_index].knobs[0].dial,
+        before_layout.knobs[0].dial
+    );
     finish_service(runtime);
 }
