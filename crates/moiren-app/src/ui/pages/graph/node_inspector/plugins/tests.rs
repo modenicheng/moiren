@@ -21,6 +21,7 @@ fn plugin_picker_adapts_unwired_nodes_and_spares_wired_routes() {
         output_channels: 6,
         is_synth: false,
         has_editor: false,
+        categories: Vec::new(),
     };
     let key = descriptor.stable_id();
     let mut context = ServiceContext::default();

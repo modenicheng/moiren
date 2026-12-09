@@ -55,9 +55,7 @@ pub(crate) struct InspectorKey {
     recording_format: crate::service::RecordingFormat,
     recording_mp3: moiren_engine::recorder::Mp3Encoding,
     recording_flac: moiren_engine::recorder::FlacEncoding,
-    plugin_search: SharedString,
-    plugin_format: Option<moiren_plugins::spec::PluginFormat>,
-    plugin_scroll: Pixels,
+    library_replace_target: Option<moiren_core::graph::NodeId>,
     plugin_import_pending: bool,
     plugin_request_pending: bool,
     plugin_dispatch_error: Option<crate::service::DispatchError>,
@@ -103,16 +101,7 @@ impl CachedPanel for InspectorPanel {
             recording_format: shell.recording_format(),
             recording_mp3: shell.recording_mp3(),
             recording_flac: shell.recording_flac(),
-            plugin_search: shell.inspector.plugin_search.read(cx).value(),
-            plugin_format: shell.inspector.plugin_format,
-            plugin_scroll: shell
-                .inspector
-                .plugin_scroll
-                .0
-                .borrow()
-                .base_handle
-                .offset()
-                .y,
+            library_replace_target: shell.library.replace_target,
             plugin_import_pending: shell.plugin_import_pending(cx),
             plugin_request_pending: shell.plugin_scan_action_pending(cx),
             plugin_dispatch_error: shell.settings.plugins.dispatch_error.clone(),
@@ -205,8 +194,23 @@ fn inspector_panel_for(shell: &StudioShell, _window: &Window) -> AnyElement {
         .into_any_element()
 }
 
-/// The node-library panels behind [`PanelHost`]s: the icon rail and the
-/// detail sleeve, rebuilt only when their inputs changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LibraryTab {
+    #[default]
+    Nodes,
+    Plugins,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PluginGroupMode {
+    #[default]
+    Category,
+    Vendor,
+    Flat,
+}
+
+/// The node-library panel behind [`PanelHost`], rebuilt only when its inputs
+/// changed.
 pub(crate) struct LibraryPanel;
 
 #[derive(PartialEq)]
@@ -220,10 +224,20 @@ pub(crate) struct LibraryKey {
     selected_node: Option<moiren_core::graph::NodeId>,
     pending_spawn: bool,
     compact: bool,
-    /// The list and the rail scroll inside their cached splices: offsets
-    /// ride the key (see `InspectorKey`'s scroll fields).
+    width: f32,
+    tab: LibraryTab,
+    plugin_search: SharedString,
+    plugin_format: Option<moiren_plugins::spec::PluginFormat>,
+    plugin_group: PluginGroupMode,
+    collapsed_revision: u64,
+    selected_plugin: Option<String>,
+    show_unsupported: bool,
+    replace_target: Option<moiren_core::graph::NodeId>,
+    plugin_request_pending: bool,
+    plugin_import_pending: bool,
+    /// The list scrolls inside its cached splice: offsets ride the key.
     scroll: Pixels,
-    rail_scroll: Pixels,
+    plugin_scroll: Pixels,
 }
 
 fn library_key(shell: &StudioShell, cx: &App) -> LibraryKey {
@@ -232,8 +246,26 @@ fn library_key(shell: &StudioShell, cx: &App) -> LibraryKey {
         selected_node: shell.selection.node,
         pending_spawn: shell.graph_view.pending_node_spawn.is_some(),
         compact: shell.chrome.compact,
+        width: shell.library.width,
+        tab: shell.library.tab,
+        plugin_search: shell.library.plugin_search.read(cx).value(),
+        plugin_format: shell.library.plugin_format,
+        plugin_group: shell.library.plugin_group,
+        collapsed_revision: shell.library.collapsed_revision,
+        selected_plugin: shell.library.selected_plugin.clone(),
+        show_unsupported: shell.library.show_unsupported,
+        replace_target: shell.library.replace_target,
+        plugin_request_pending: shell.plugin_scan_action_pending(cx),
+        plugin_import_pending: shell.plugin_import_pending(cx),
         scroll: shell.library.scroll.offset().y,
-        rail_scroll: shell.library.rail_scroll.offset().y,
+        plugin_scroll: shell
+            .library
+            .plugin_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y,
     }
 }
 
@@ -261,22 +293,42 @@ impl CachedPanel for LibraryPanel {
         owner: &Entity<Self::Owner>,
         cx: &mut Context<PanelHost<Self>>,
     ) -> Vec<Subscription> {
-        let search = owner.read_with(cx, |shell, _| shell.graph_view.node_search.clone());
-        vec![cx.observe(&search, |host, _, cx| host.notify_nested(cx))]
+        let (node_search, plugin_search) = owner.read_with(cx, |shell, _| {
+            (
+                shell.graph_view.node_search.clone(),
+                shell.library.plugin_search.clone(),
+            )
+        });
+        vec![
+            cx.observe(&node_search, |host, _, cx| host.notify_nested(cx)),
+            cx.observe(&plugin_search, |host, _, cx| host.notify_nested(cx)),
+        ]
     }
 }
 
-/// The library's icon rail: same inputs as the detail sleeve, no search.
+/// The library's icon rail: keeps its own minimal key so browser-only edits
+/// don't rebuild the rail.
 pub(crate) struct LibraryRailPanel;
+
+#[derive(PartialEq)]
+pub(crate) struct LibraryRailKey {
+    pending_spawn: bool,
+    compact: bool,
+    rail_scroll: Pixels,
+}
 
 pub(crate) type LibraryRailPanelHost = PanelHost<LibraryRailPanel>;
 
 impl CachedPanel for LibraryRailPanel {
     type Owner = StudioShell;
-    type Key = LibraryKey;
+    type Key = LibraryRailKey;
 
-    fn key(&self, shell: &Self::Owner, cx: &App) -> Self::Key {
-        library_key(shell, cx)
+    fn key(&self, shell: &Self::Owner, _cx: &App) -> Self::Key {
+        LibraryRailKey {
+            pending_spawn: shell.graph_view.pending_node_spawn.is_some(),
+            compact: shell.chrome.compact,
+            rail_scroll: shell.library.rail_scroll.offset().y,
+        }
     }
 
     fn render(
@@ -463,9 +515,6 @@ pub(crate) struct InspectorState {
     pub(crate) rename_focus: FocusHandle,
     /// Node whose label is being edited inline in the inspector.
     pub(crate) node_name_editing: Option<moiren_core::graph::NodeId>,
-    pub(crate) plugin_search: Entity<component::input::InputState>,
-    pub(crate) plugin_format: Option<moiren_plugins::spec::PluginFormat>,
-    pub(crate) plugin_scroll: UniformListScrollHandle,
     pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
     pub(crate) meters: InspectorMeterFrame,
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,
@@ -500,13 +549,33 @@ impl InspectorState {
 }
 
 /// The node library's shell-owned state (design 20 §4): both hosts' scroll
-/// containers and their cached panel hosts.
+/// containers, browser state, and their cached panel hosts.
 pub(crate) struct LibraryState {
     pub(crate) scroll: ScrollHandle,
     pub(crate) rail_scroll: ScrollHandle,
     pub(crate) panel: Entity<LibraryPanelHost>,
     pub(crate) rail_panel: Entity<LibraryRailPanelHost>,
+    pub(crate) width: f32,
+    pub(crate) tab: LibraryTab,
+    pub(crate) plugin_search: Entity<component::input::InputState>,
+    pub(crate) plugin_format: Option<moiren_plugins::spec::PluginFormat>,
+    pub(crate) plugin_group: PluginGroupMode,
+    pub(crate) collapsed_groups: std::collections::BTreeSet<String>,
+    pub(crate) collapsed_revision: u64,
+    pub(crate) selected_plugin: Option<String>,
+    pub(crate) show_unsupported: bool,
+    pub(crate) replace_target: Option<moiren_core::graph::NodeId>,
+    pub(crate) plugin_scroll: UniformListScrollHandle,
 }
+
+struct LibraryResize;
+impl gpui_kit::Render for LibraryResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::Empty
+    }
+}
+
+const LIBRARY_RESIZE_REACH: f32 = 4.;
 
 pub(crate) fn library_host(
     shell: &StudioShell,
@@ -514,12 +583,25 @@ pub(crate) fn library_host(
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
     let this = cx.entity();
+    let host_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let measure_host = host_bounds.clone();
+    let resize_shell = this.clone();
     div()
         .id("library-host")
         .relative()
         .flex()
         .flex_none()
         .h_full()
+        .child(
+            canvas(
+                move |bounds, _, _| measure_host.set(bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
         .child(panel(
             "library-rail-width",
             !shell.chrome.sidebar_open,
@@ -548,8 +630,8 @@ pub(crate) fn library_host(
         .child(panel(
             "library-panel-width",
             shell.chrome.sidebar_open,
-            theme::LIBRARY_WIDTH,
-            deselecting(
+            shell.library.width,
+            deselecting_in_nodes_tab(
                 div()
                     .relative()
                     .size_full()
@@ -561,15 +643,43 @@ pub(crate) fn library_host(
                             .cached(StyleRefinement::default().size_full())
                             .into_any_element(),
                     )
-                    .child(overlay_scrollbar(
-                        &shell.library.scroll,
-                        "scrollbar-node-library",
-                        ScrollbarAxis::Vertical,
-                    ))
+                    .when(shell.library.tab == LibraryTab::Nodes, |d| {
+                        d.child(overlay_scrollbar(
+                            &shell.library.scroll,
+                            "scrollbar-node-library",
+                            ScrollbarAxis::Vertical,
+                        ))
+                    })
                     .into_any_element(),
                 &this,
             ),
         ))
+        .when(shell.chrome.sidebar_open, |host| {
+            host.child(
+                div()
+                    .id("library-resize")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(-LIBRARY_RESIZE_REACH))
+                    .w(px(LIBRARY_RESIZE_REACH * 2. + 1.))
+                    .cursor_ew_resize()
+                    .on_drag(LibraryResize, |_, _, _, cx| cx.new(|_| LibraryResize))
+                    .on_drag_move(move |event: &DragMoveEvent<LibraryResize>, _, cx| {
+                        let host = host_bounds.get();
+                        if host.size.width <= px(0.) {
+                            return;
+                        }
+                        let width = f32::from(event.event.position.x - host.left())
+                            .clamp(theme::LIBRARY_MIN_WIDTH, theme::LIBRARY_MAX_WIDTH);
+                        resize_shell.update(cx, |shell, cx| {
+                            shell.library.width = width;
+                            cx.notify();
+                        });
+                    })
+                    .gpui_test_observe(),
+            )
+        })
         .child(edge_handle(
             "library-toggle",
             shell.chrome.sidebar_open,
@@ -585,6 +695,32 @@ pub(crate) fn library_host(
                     .into_any_element(),
             ),
         ))
+}
+
+/// Only clear canvas selection on the Nodes tab (where spawning a node expects
+/// the new node to become sole selection). On the Plugins tab, interactions
+/// may target an existing selected node (Replace mode) and must keep it intact.
+fn deselecting_in_nodes_tab(content: AnyElement, this: &Entity<StudioShell>) -> AnyElement {
+    let this = this.clone();
+    div()
+        .size_full()
+        .capture_any_mouse_down(move |event, _, cx| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            this.update(cx, |shell, cx| {
+                if shell.library.tab == LibraryTab::Nodes
+                    && (shell.selection.node.is_some()
+                        || !shell.selection.nodes.is_empty()
+                        || shell.selection.route.is_some())
+                {
+                    shell.clear_canvas_selection();
+                    cx.notify();
+                }
+            });
+        })
+        .child(content)
+        .into_any_element()
 }
 
 enum Side {
@@ -700,7 +836,12 @@ fn edge_handle(
         .on_click(move |_, _, cx| {
             this.update(cx, |shell, cx| {
                 match side {
-                    Side::Left => shell.chrome.sidebar_open = !shell.chrome.sidebar_open,
+                    Side::Left => {
+                        shell.chrome.sidebar_open = !shell.chrome.sidebar_open;
+                        if shell.chrome.compact && shell.chrome.sidebar_open {
+                            shell.chrome.inspector_open = false;
+                        }
+                    }
                     Side::Right => {
                         shell.chrome.inspector_open = !shell.chrome.inspector_open;
                         if shell.chrome.compact {

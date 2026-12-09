@@ -122,10 +122,15 @@ impl ManagedDriver {
                         let host::NodeConfig::Plugin(settings) = active.nodes.get(&node)? else {
                             return None;
                         };
+                        let state_revision =
+                            graph.plugin_revisions.get(&node).copied().unwrap_or(0);
                         (settings.descriptor == entry.descriptor
-                            && settings.preset == assignment.preset
-                            && settings.preset_program == assignment.preset_program
-                            && settings.parameters == entry.parameters)
+                            && settings.parameters == entry.parameters
+                            && ((settings.state_revision != 0
+                                && settings.state_revision == state_revision)
+                                || (settings.state_revision == 0
+                                    && settings.preset.as_deref() == assignment.preset.as_deref()
+                                    && settings.preset_program == assignment.preset_program)))
                             .then_some((node, error))
                     })
             })

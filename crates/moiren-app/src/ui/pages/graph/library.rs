@@ -1,17 +1,44 @@
+use std::collections::BTreeMap;
+
 use rust_i18n::t;
 
 use super::*;
-use crate::service::{GraphEdit, InputSelection, RequestId};
+use crate::service::{GraphEdit, InputSelection, PluginAssignment, RequestId};
 use crate::ui::pages::graph::node_catalog::NodeTemplate;
+use crate::ui::presentation::failure_text;
+use crate::ui::presentation::plugins::{
+    PluginCategory, channel_summary, class_matches, descriptor_matches, format_name,
+    normalize_category, scan_error, scan_phase_text, unsupported_reason,
+};
+use crate::ui::shell::sidebar::{LibraryTab, PluginGroupMode};
+use crate::ui::state::UiFailure;
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
+use moiren_core::graph::{NodeId, NodeKind};
+use moiren_plugins::spec::PluginFormat;
+
+const PLUGIN_ROW_HEIGHT: f32 = 26.;
 
 #[derive(Clone)]
 pub(crate) struct PendingNodeSpawn {
     request: RequestId,
-    previous: Vec<moiren_core::graph::NodeId>,
+    previous: Vec<NodeId>,
     position: (f32, f32),
-    template: NodeTemplate,
+    kind: PendingSpawnKind,
+}
+
+#[derive(Clone)]
+enum PendingSpawnKind {
+    Template(NodeTemplate),
+    Plugin,
+}
+
+#[derive(Clone)]
+pub(crate) struct PluginDragItem {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) format: PluginFormat,
+    pub(crate) channels: usize,
 }
 
 impl Render for NodeTemplate {
@@ -20,7 +47,106 @@ impl Render for NodeTemplate {
     }
 }
 
+impl Render for PluginDragItem {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::pages::graph::graph_canvas_view::plugin_drag_preview(
+            self.name.clone(),
+            format_name(self.format).into_owned(),
+            self.channels,
+        )
+    }
+}
+
 pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
+    use controls::*;
+    let tab = shell.library.tab;
+    let state = shell.state.read(cx);
+    let plugin_count = state.snapshot.plugins.entries().count();
+    let this = cx.entity();
+
+    let tab_bar = div()
+        .id("library-tabs")
+        .flex_none()
+        .w_full()
+        .px(px(theme::SPACE_2))
+        .pt(px(theme::SPACE_2))
+        .pb(px(theme::SPACE_1))
+        .border_b_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .gap(px(theme::SPACE_1))
+        .child(
+            div().flex_1().child(
+                button("library-tab-nodes", t!("Nodes"))
+                    .size(ControlSize::Small)
+                    .density(Density::Compact)
+                    .full_width()
+                    .variant(if tab == LibraryTab::Nodes {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_click({
+                        let this = this.clone();
+                        move |_, _, cx| {
+                            this.update(cx, |shell, cx| {
+                                shell.library.tab = LibraryTab::Nodes;
+                                shell.library.replace_target = None;
+                                cx.notify();
+                            });
+                        }
+                    }),
+            ),
+        )
+        .child(
+            div().flex_1().child(
+                button(
+                    "library-tab-plugins",
+                    if plugin_count > 0 {
+                        format!("{} ({plugin_count})", t!("Plugins")).into()
+                    } else {
+                        t!("Plugins")
+                    },
+                )
+                .size(ControlSize::Small)
+                .density(Density::Compact)
+                .full_width()
+                .variant(if tab == LibraryTab::Plugins {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |shell, cx| {
+                        shell.library.tab = LibraryTab::Plugins;
+                        cx.notify();
+                    });
+                }),
+            ),
+        )
+        .gpui_test_observe();
+
+    let body = match tab {
+        LibraryTab::Nodes => nodes_tab_content(shell, cx).into_any_element(),
+        LibraryTab::Plugins => plugins_tab_content(shell, cx).into_any_element(),
+    };
+
+    div()
+        .id("session-io-panel")
+        .flex()
+        .flex_col()
+        .flex_none()
+        .h_full()
+        .w_full()
+        .bg(theme::SURFACE)
+        .border_r_1()
+        .border_color(theme::BORDER)
+        .child(tab_bar)
+        .child(body)
+        .gpui_test_observe()
+}
+
+fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     use controls::*;
     let state = shell.state.read(cx);
     let query = shell.graph_view.node_search.read(cx).value();
@@ -185,25 +311,19 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         );
     }
     div()
-        .id("session-io-panel")
+        .flex_1()
+        .min_h_0()
+        .w_full()
         .flex()
         .flex_col()
-        .flex_none()
-        .h_full()
-        .w(px(theme::LIBRARY_WIDTH))
-        .bg(theme::SURFACE)
-        .border_r_1()
-        .border_color(theme::BORDER)
         .child(
             div()
-                .p(px(theme::SPACE_3))
+                .px(px(theme::SPACE_3))
+                .py(px(theme::SPACE_2))
                 .flex_none()
                 .flex()
                 .flex_col()
-                // 10 px: the header stack's gap between the library title
-                // and its search field, off the spacing grid.
-                .gap(px(10.))
-                .child(heading(t!("Node library")))
+                .gap(px(8.))
                 .child(
                     component::input::Input::new(&shell.graph_view.node_search)
                         .id("node-search")
@@ -249,6 +369,696 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                         .child(t!("Or click to add at the canvas center.")),
                 ),
         )
+}
+
+enum BrowserRow {
+    GroupHeader {
+        key: String,
+        title: SharedString,
+        count: usize,
+        collapsed: bool,
+    },
+    Usable {
+        id: String,
+        grouped: bool,
+    },
+    Unsupported {
+        index: usize,
+    },
+}
+
+fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
+    use controls::*;
+    let state = shell.state.read(cx);
+    let snapshot = &state.snapshot;
+    let this = cx.entity();
+    let filter = shell.library.plugin_format;
+    let group_mode = shell.library.plugin_group;
+    let query_raw = shell.library.plugin_search.read(cx).value();
+    let query = query_raw.trim().to_lowercase();
+    let searching = !query.is_empty();
+    let scan_message = scan_phase_text(snapshot.plugin_scan.phase);
+    let scanning = scan_message.is_some();
+
+    let active_replace = shell.library.replace_target.and_then(|node_id| {
+        snapshot
+            .graph
+            .graph
+            .get_node(node_id)
+            .ok()
+            .filter(|n| n.kind() == NodeKind::Plugin)
+            .and_then(|_| snapshot.graph.node(node_id))
+            .map(|entry| (node_id, crate::ui::presentation::display_label(entry)))
+    });
+
+    let matches_format = |format| filter.is_none_or(|selected| selected == format);
+    let mut usable: Vec<(&str, &crate::service::PluginEntry)> = snapshot
+        .plugins
+        .entries()
+        .filter(|(_, plugin)| {
+            matches_format(plugin.descriptor.format)
+                && descriptor_matches(&plugin.descriptor, &query)
+        })
+        .collect();
+    usable.sort_by(|(id_a, a), (id_b, b)| {
+        a.descriptor
+            .name
+            .to_lowercase()
+            .cmp(&b.descriptor.name.to_lowercase())
+            .then_with(|| id_a.cmp(id_b))
+    });
+
+    let unsupported: Vec<usize> = snapshot
+        .plugins
+        .unsupported()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, plugin)| {
+            (matches_format(plugin.identity.format) && class_matches(&plugin.identity, &query))
+                .then_some(index)
+        })
+        .collect();
+
+    let mut rows: Vec<BrowserRow> = Vec::new();
+    match group_mode {
+        PluginGroupMode::Category => {
+            let mut groups: BTreeMap<usize, (PluginCategory, Vec<String>)> = BTreeMap::new();
+            for (id, plugin) in &usable {
+                let category = normalize_category(&plugin.descriptor);
+                groups
+                    .entry(category.sort_key())
+                    .or_insert_with(|| (category, Vec::new()))
+                    .1
+                    .push((*id).to_owned());
+            }
+            for (sort_key, (category, ids)) in groups {
+                let key = format!("cat:{sort_key}");
+                let collapsed = !searching && shell.library.collapsed_groups.contains(&key);
+                let count = ids.len();
+                rows.push(BrowserRow::GroupHeader {
+                    key: key.clone(),
+                    title: category.label().into_owned().into(),
+                    count,
+                    collapsed,
+                });
+                if !collapsed {
+                    for id in ids {
+                        rows.push(BrowserRow::Usable { id, grouped: true });
+                    }
+                }
+            }
+        }
+        PluginGroupMode::Vendor => {
+            let unknown = t!("Unknown vendor").into_owned();
+            let mut groups: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+            for (id, plugin) in &usable {
+                let vendor = plugin.descriptor.vendor.trim();
+                let label_text = if vendor.is_empty() {
+                    unknown.clone()
+                } else {
+                    vendor.to_owned()
+                };
+                let sort_key = label_text.to_lowercase();
+                groups
+                    .entry(sort_key)
+                    .or_insert_with(|| (label_text, Vec::new()))
+                    .1
+                    .push((*id).to_owned());
+            }
+            for (sort_key, (vendor_name, ids)) in groups {
+                let key = format!("vnd:{sort_key}");
+                let collapsed = !searching && shell.library.collapsed_groups.contains(&key);
+                let count = ids.len();
+                rows.push(BrowserRow::GroupHeader {
+                    key: key.clone(),
+                    title: vendor_name.into(),
+                    count,
+                    collapsed,
+                });
+                if !collapsed {
+                    for id in ids {
+                        rows.push(BrowserRow::Usable { id, grouped: true });
+                    }
+                }
+            }
+        }
+        PluginGroupMode::Flat => {
+            for (id, _) in &usable {
+                rows.push(BrowserRow::Usable {
+                    id: (*id).to_owned(),
+                    grouped: false,
+                });
+            }
+        }
+    }
+    if shell.library.show_unsupported && !unsupported.is_empty() {
+        let key = "unsupported".to_owned();
+        let collapsed = !searching && shell.library.collapsed_groups.contains(&key);
+        rows.push(BrowserRow::GroupHeader {
+            key,
+            title: t!("Unsupported plugins").into_owned().into(),
+            count: unsupported.len(),
+            collapsed,
+        });
+        if !collapsed {
+            for index in &unsupported {
+                rows.push(BrowserRow::Unsupported { index: *index });
+            }
+        }
+    }
+
+    let mut header = div()
+        .px(px(theme::SPACE_2))
+        .py(px(theme::SPACE_2))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .border_b_1()
+        .border_color(theme::BORDER);
+
+    if let Some((_, target_label)) = active_replace {
+        let cancel_this = this.clone();
+        header = header.child(
+            div()
+                .id("plugin-replace-banner")
+                .w_full()
+                .px(px(theme::SPACE_2))
+                .py(px(4.))
+                .rounded(px(theme::RADIUS_SM))
+                .bg(theme::soft(theme::controls::FOCUS))
+                .border_1()
+                .border_color(theme::controls::FOCUS)
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_1))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(theme::TEXT_XS))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::TEXT)
+                        .child(t!("Replacing: %{name}", name = target_label)),
+                )
+                .child(
+                    button("plugin-replace-cancel", "×")
+                        .size(ControlSize::Small)
+                        .density(Density::Compact)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(move |_, _, cx| {
+                            cancel_this.update(cx, |shell, cx| {
+                                shell.library.replace_target = None;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .gpui_test_observe(),
+        );
+    }
+
+    header = header
+        .child(
+            component::input::Input::new(&shell.library.plugin_search)
+                .id("plugin-search")
+                .bg(theme::controls::RAISED)
+                .text_color(theme::TEXT)
+                .border_color(theme::BORDER),
+        )
+        .child(plugin_browser_format_filters(filter, cx))
+        .child(plugin_browser_group_filters(group_mode, cx));
+
+    let list_body = if let Some(message) = &scan_message {
+        div()
+            .flex_1()
+            .min_h_0()
+            .p(px(theme::SPACE_3))
+            .child(browser_message("plugin-picker-scanning", message.clone()))
+            .into_any_element()
+    } else if snapshot.plugins.is_empty() && snapshot.plugins.unsupported().is_empty() {
+        div()
+            .flex_1()
+            .min_h_0()
+            .p(px(theme::SPACE_3))
+            .child(browser_message(
+                "plugin-picker-empty",
+                t!("No plugins found"),
+            ))
+            .into_any_element()
+    } else if rows.is_empty() {
+        div()
+            .flex_1()
+            .min_h_0()
+            .p(px(theme::SPACE_3))
+            .child(browser_message(
+                "plugin-picker-no-matches",
+                t!("No matching plugins"),
+            ))
+            .into_any_element()
+    } else {
+        let library = snapshot.plugins.clone();
+        let selected_plugin = shell.library.selected_plugin.clone();
+        let scroll = &shell.library.plugin_scroll;
+        let base_scroll = scroll.0.borrow().base_handle.clone();
+        let list_this = this.clone();
+        let list = uniform_list("plugin-browser-results", rows.len(), move |range, _, _| {
+            range
+                .map(|row_index| match &rows[row_index] {
+                    BrowserRow::GroupHeader {
+                        key,
+                        title,
+                        count,
+                        collapsed,
+                    } => {
+                        let key = key.clone();
+                        let this = list_this.clone();
+                        let icon = if *collapsed {
+                            "icons/chevron-right.svg"
+                        } else {
+                            "icons/chevron-down.svg"
+                        };
+                        div()
+                            .id(SharedString::from(format!("plugin-group-{row_index}")))
+                            .w_full()
+                            .h(px(PLUGIN_ROW_HEIGHT))
+                            .px(px(theme::SPACE_2))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .rounded(px(theme::RADIUS_SM))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::controls::RAISED))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |shell, cx| {
+                                    if !shell.library.collapsed_groups.remove(&key) {
+                                        shell.library.collapsed_groups.insert(key.clone());
+                                    }
+                                    shell.library.collapsed_revision =
+                                        shell.library.collapsed_revision.wrapping_add(1);
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                component::Icon::default()
+                                    .path(icon)
+                                    .size(px(12.))
+                                    .text_color(theme::TEXT_MUTED),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(theme::TEXT_XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::TEXT_MUTED)
+                                    .child(title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(10.))
+                                    .text_color(theme::TEXT_FAINT)
+                                    .child(count.to_string()),
+                            )
+                            .gpui_test_observe()
+                            .into_any_element()
+                    }
+                    BrowserRow::Usable { id, grouped } => {
+                        let plugin = library
+                            .get(id)
+                            .expect("row id belongs to captured plugin library");
+                        let descriptor = &plugin.descriptor;
+                        let selected = selected_plugin.as_deref() == Some(id.as_str());
+                        let name: SharedString = descriptor.name.clone().into();
+                        let format_badge = format_name(descriptor.format);
+                        let channels = channel_summary(descriptor);
+                        let category_label = normalize_category(descriptor).label();
+                        let vendor = if descriptor.vendor.trim().is_empty() {
+                            t!("Unknown vendor").into_owned()
+                        } else {
+                            descriptor.vendor.clone()
+                        };
+                        let tooltip = format!(
+                            "{}\n{} · {} · {} · {}\n{}\n{}",
+                            descriptor.name,
+                            vendor,
+                            descriptor.version,
+                            format_badge,
+                            channels,
+                            category_label,
+                            descriptor.path.to_string_lossy()
+                        );
+                        let drag_item = PluginDragItem {
+                            id: id.clone(),
+                            name: descriptor.name.clone(),
+                            format: descriptor.format,
+                            channels: descriptor.channels().clamp(1, 256) as usize,
+                        };
+                        let click_id = id.clone();
+                        let this = list_this.clone();
+                        div()
+                            .id(SharedString::from(format!("plugin-row-{row_index}")))
+                            .aria_label(name.clone())
+                            .aria_selected(selected)
+                            .w_full()
+                            .h(px(PLUGIN_ROW_HEIGHT))
+                            .pl(px(if *grouped { 16. } else { 8. }))
+                            .pr(px(8.))
+                            .rounded(px(theme::RADIUS_SM))
+                            .border_1()
+                            .border_color(if selected {
+                                theme::controls::FOCUS
+                            } else {
+                                theme::controls::TRANSPARENT
+                            })
+                            .when(selected, |row| row.bg(theme::controls::RAISED))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .hover(|row| row.bg(theme::controls::RAISED))
+                            .tooltip(move |window, cx| {
+                                component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                            })
+                            .on_drag(drag_item, |item, _, _, cx| cx.new(|_| item.clone()))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |shell, cx| {
+                                    shell.library.selected_plugin = Some(click_id.clone());
+                                    if shell.element_double_clicked(StudioShell::element_key(
+                                        "plugin-row",
+                                        &click_id,
+                                    )) {
+                                        shell.activate_plugin_browser_item(&click_id, cx);
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .child(div().flex_none().size(px(5.)).rounded_full().bg(
+                                if descriptor.has_editor {
+                                    theme::controls::FOCUS
+                                } else {
+                                    theme::TEXT_FAINT
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(theme::TEXT)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(4.))
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .bg(theme::SURFACE_4)
+                                    .text_size(px(10.))
+                                    .text_color(theme::TEXT_FAINT)
+                                    .child(format_badge),
+                            )
+                            .gpui_test_observe()
+                            .into_any_element()
+                    }
+                    BrowserRow::Unsupported { index } => {
+                        let plugin = &library.unsupported()[*index];
+                        let identity = &plugin.identity;
+                        let name: SharedString = if identity.name.is_empty() {
+                            identity.module.file_name().map_or_else(
+                                || t!("Unknown").into(),
+                                |n| n.to_string_lossy().into_owned().into(),
+                            )
+                        } else {
+                            identity.name.clone().into()
+                        };
+                        let format_badge = format_name(identity.format);
+                        let reason = unsupported_reason(&plugin.reason);
+                        let tooltip = format!("{name}\n{format_badge}\n{reason}");
+                        div()
+                            .id(SharedString::from(format!("unsupported-plugin-{index}")))
+                            .w_full()
+                            .h(px(PLUGIN_ROW_HEIGHT))
+                            .pl(px(16.))
+                            .pr(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_color(theme::TEXT_FAINT)
+                            .tooltip(move |window, cx| {
+                                component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(theme::TEXT_FAINT)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(10.))
+                                    .text_color(theme::WARNING)
+                                    .child(format_badge),
+                            )
+                            .gpui_test_observe()
+                            .into_any_element()
+                    }
+                })
+                .collect()
+        })
+        .track_scroll(scroll)
+        .on_scroll_wheel(notify_owner(this.clone()))
+        .size_full();
+
+        scroll_region(
+            "scrollbar-plugin-browser",
+            &base_scroll,
+            ScrollbarAxis::Vertical,
+            list,
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px(px(theme::SPACE_1_5))
+        .py(px(theme::SPACE_1))
+        .into_any_element()
+    };
+
+    let unsupported_total = snapshot.plugins.unsupported().len();
+    let plugin_settings = &shell.settings.plugins;
+    let importing = scanning || shell.plugin_import_pending(cx);
+    let scan_this = this.clone();
+    let loc_this = this.clone();
+    let toggle_unsup_this = this.clone();
+
+    let footer = div()
+        .flex_none()
+        .p(px(theme::SPACE_2))
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .when(unsupported_total > 0, |foot| {
+            foot.child(
+                button(
+                    "plugin-browser-toggle-unsupported",
+                    if shell.library.show_unsupported {
+                        t!("Hide unsupported (%{count})", count = unsupported_total)
+                    } else {
+                        t!("Show unsupported (%{count})", count = unsupported_total)
+                    },
+                )
+                .size(ControlSize::Small)
+                .density(Density::Compact)
+                .full_width()
+                .variant(ButtonVariant::Ghost)
+                .justify_start()
+                .on_click(move |_, _, cx| {
+                    toggle_unsup_this.update(cx, |shell, cx| {
+                        shell.library.show_unsupported = !shell.library.show_unsupported;
+                        cx.notify();
+                    });
+                }),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .gap(px(theme::SPACE_1))
+                .child(
+                    div().flex_1().child(
+                        button("plugin-scan-now", t!("Scan now"))
+                            .size(ControlSize::Small)
+                            .density(Density::Compact)
+                            .full_width()
+                            .variant(ButtonVariant::Ghost)
+                            .disabled(importing)
+                            .on_click(move |_, _, cx| {
+                                scan_this.update(cx, |shell, cx| {
+                                    shell.request_plugin_action(
+                                        AppRequest::ScanPlugins { force: false },
+                                        cx,
+                                    );
+                                });
+                            }),
+                    ),
+                )
+                .child(
+                    div().flex_1().child(
+                        button("plugin-manage-locations", t!("Locations"))
+                            .size(ControlSize::Small)
+                            .density(Density::Compact)
+                            .full_width()
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(move |_, window, cx| {
+                                loc_this
+                                    .update(cx, |shell, cx| shell.open_plugin_settings(window, cx));
+                            }),
+                    ),
+                ),
+        )
+        .when_some(plugin_settings.dispatch_error.as_ref(), |foot, error| {
+            foot.child(browser_message(
+                "plugin-picker-dispatch-error",
+                t!(
+                    "Could not submit the plugin request: %{error}",
+                    error = failure_text(&UiFailure::Dispatch(error.clone()))
+                ),
+            ))
+        })
+        .when_some(plugin_settings.dialog_error.as_deref(), |foot, error| {
+            foot.child(browser_message(
+                "plugin-picker-dialog-error",
+                t!("Could not open the plugin picker: %{error}", error = error),
+            ))
+        })
+        .when_some(snapshot.plugin_scan.result.as_ref(), |foot, result| {
+            foot.when_some(
+                match result {
+                    crate::service::PluginScanSummary::Error { cause } => Some(t!(
+                        "Plugin scan failed: %{error}",
+                        error = scan_error(cause)
+                    )),
+                    _ => None,
+                },
+                |foot, error| foot.child(browser_message("plugin-picker-scan-error", error)),
+            )
+        });
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(list_body)
+        .child(footer)
+}
+
+fn plugin_browser_format_filters(filter: Option<PluginFormat>, cx: &Context<StudioShell>) -> Div {
+    use controls::*;
+    let this = cx.entity();
+    div().flex().gap(px(4.)).children(
+        [
+            ("plugin-format-all", None),
+            ("plugin-format-vst3", Some(PluginFormat::Vst3)),
+            ("plugin-format-clap", Some(PluginFormat::Clap)),
+            ("plugin-format-vst2", Some(PluginFormat::Vst2)),
+        ]
+        .map(|(id, format)| {
+            let this = this.clone();
+            let text: SharedString =
+                format.map_or_else(|| t!("All").into(), |format| format_name(format).into());
+            div().flex_1().child(
+                button(id, text)
+                    .size(ControlSize::Small)
+                    .density(Density::Compact)
+                    .full_width()
+                    .variant(if filter == format {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |shell, cx| {
+                            if shell.library.plugin_format != format {
+                                shell.library.plugin_format = format;
+                                shell
+                                    .library
+                                    .plugin_scroll
+                                    .0
+                                    .borrow()
+                                    .base_handle
+                                    .set_offset(point(px(0.), px(0.)));
+                                cx.notify();
+                            }
+                        });
+                    }),
+            )
+        }),
+    )
+}
+
+fn plugin_browser_group_filters(mode: PluginGroupMode, cx: &Context<StudioShell>) -> Div {
+    use controls::*;
+    let this = cx.entity();
+    div().flex().gap(px(4.)).children(
+        [
+            (
+                "plugin-group-category",
+                PluginGroupMode::Category,
+                t!("Category"),
+            ),
+            ("plugin-group-vendor", PluginGroupMode::Vendor, t!("Vendor")),
+            ("plugin-group-flat", PluginGroupMode::Flat, t!("Flat")),
+        ]
+        .map(|(id, target, text)| {
+            let this = this.clone();
+            div().flex_1().child(
+                button(id, text)
+                    .size(ControlSize::Small)
+                    .density(Density::Compact)
+                    .full_width()
+                    .variant(if mode == target {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |shell, cx| {
+                            if shell.library.plugin_group != target {
+                                shell.library.plugin_group = target;
+                                shell
+                                    .library
+                                    .plugin_scroll
+                                    .0
+                                    .borrow()
+                                    .base_handle
+                                    .set_offset(point(px(0.), px(0.)));
+                                cx.notify();
+                            }
+                        });
+                    }),
+            )
+        }),
+    )
+}
+
+fn browser_message(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+    let text = text.into();
+    controls::label(text.clone())
+        .id(id)
+        .aria_label(text)
         .gpui_test_observe()
 }
 
@@ -370,7 +1180,105 @@ impl StudioShell {
                 request,
                 previous,
                 position,
-                template,
+                kind: PendingSpawnKind::Template(template),
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn activate_plugin_browser_item(&mut self, id: &str, cx: &mut Context<Self>) {
+        let replace_target = self.library.replace_target;
+        if let Some(target) = replace_target {
+            let valid_target = {
+                let snapshot = &self.state.read(cx).snapshot;
+                snapshot
+                    .graph
+                    .graph
+                    .get_node(target)
+                    .is_ok_and(|node| node.kind() == NodeKind::Plugin)
+            };
+            if valid_target {
+                self.state.update(cx, |state, _| {
+                    if let Some(edit) = super::node_inspector::plugins::plugin_bind_edit(
+                        &state.snapshot,
+                        target,
+                        id,
+                    ) {
+                        state.dispatch(AppRequest::EditGraph(edit));
+                    }
+                });
+                self.select_single_node(target);
+                self.library.replace_target = None;
+                cx.notify();
+                return;
+            }
+            self.library.replace_target = None;
+        }
+        let center = self
+            .graph_view
+            .canvas_size
+            .map(|(width, height)| (width / 2., height / 2.))
+            .unwrap_or((320., 220.));
+        let world_pos = self.graph_view.camera.canvas_to_world(center);
+        self.spawn_plugin_node(id, world_pos, None, cx);
+    }
+
+    pub(super) fn spawn_plugin_node(
+        &mut self,
+        plugin_id: &str,
+        position: (f32, f32),
+        target_node: Option<NodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = target_node {
+            self.state.update(cx, |state, _| {
+                if let Some(edit) = super::node_inspector::plugins::plugin_bind_edit(
+                    &state.snapshot,
+                    target,
+                    plugin_id,
+                ) {
+                    state.dispatch(AppRequest::EditGraph(edit));
+                }
+            });
+            self.select_single_node(target);
+            self.library.replace_target = None;
+            cx.notify();
+            return;
+        }
+        if self.graph_view.pending_node_spawn.is_some()
+            || !position.0.is_finite()
+            || !position.1.is_finite()
+        {
+            return;
+        }
+        let (label, channels, previous) = {
+            let snapshot = &self.state.read(cx).snapshot;
+            let Some(plugin) = snapshot.plugins.get(plugin_id) else {
+                return;
+            };
+            let channels = usize::try_from(plugin.descriptor.channels())
+                .unwrap_or(2)
+                .clamp(1, 256);
+            let previous = snapshot.graph.nodes.iter().map(|entry| entry.id).collect();
+            (plugin.descriptor.name.clone(), channels, previous)
+        };
+        if let Ok(request) = self.state.update(cx, |state, _| {
+            state.try_dispatch(AppRequest::EditGraph(GraphEdit::AddPluginNode {
+                label,
+                channels,
+                assignment: PluginAssignment {
+                    id: plugin_id.to_owned(),
+                    preset: None,
+                    preset_program: None,
+                },
+            }))
+        }) {
+            self.graph_view.camera.adjusted = true;
+            self.graph_view.pending_node_spawn = Some(PendingNodeSpawn {
+                request,
+                previous,
+                position,
+                kind: PendingSpawnKind::Plugin,
             });
         }
         cx.notify();
@@ -403,12 +1311,6 @@ impl StudioShell {
         };
         let id = entry.id;
         self.graph_view.node_positions.insert(id, pending.position);
-        // The template's class rides the node (OBS-style split): tone and
-        // unbound nodes need it to know which resources to offer; bound
-        // nodes re-derive theirs from the live binding.
-        if let Some(class) = pending.template.source_class() {
-            self.graph_view.source_classes.insert(id, class);
-        }
         // The spawned node is the whole selection: anything selected before
         // must not ride along with the drag that usually follows a spawn.
         self.selection.nodes.clear();
@@ -416,32 +1318,40 @@ impl StudioShell {
         self.selection.node = Some(id);
         self.selection.route = None;
         self.open_inspector();
-        let source = match pending.template {
-            NodeTemplate::Tone => Some(InputSelection::Tone { frequency_hz: 440. }),
-            _ => None,
-        };
-        // Input/Output templates keep the default label so their card name
-        // follows the bound device; other kinds pin the template title.
-        let follows_binding = matches!(
-            pending.template,
-            NodeTemplate::Input
-                | NodeTemplate::VirtualDevice
-                | NodeTemplate::Tone
-                | NodeTemplate::Output
-        );
-        self.state.update(cx, |state, _| {
-            if !follows_binding {
-                state.dispatch(AppRequest::EditGraph(GraphEdit::SetLabel {
-                    node: id,
-                    label: pending.template.title().into(),
-                }));
+        if let PendingSpawnKind::Template(template) = pending.kind {
+            // The template's class rides the node (OBS-style split): tone and
+            // unbound nodes need it to know which resources to offer; bound
+            // nodes re-derive theirs from the live binding.
+            if let Some(class) = template.source_class() {
+                self.graph_view.source_classes.insert(id, class);
             }
-            if let Some(source) = source {
-                state.dispatch(AppRequest::EditGraph(GraphEdit::BindSource {
-                    node: id,
-                    source,
-                }));
-            }
-        });
+            let source = match template {
+                NodeTemplate::Tone => Some(InputSelection::Tone { frequency_hz: 440. }),
+                _ => None,
+            };
+            // Input/Output templates keep the default label so their card name
+            // follows the bound device; other kinds pin the template title.
+            let follows_binding = matches!(
+                template,
+                NodeTemplate::Input
+                    | NodeTemplate::VirtualDevice
+                    | NodeTemplate::Tone
+                    | NodeTemplate::Output
+            );
+            self.state.update(cx, |state, _| {
+                if !follows_binding {
+                    state.dispatch(AppRequest::EditGraph(GraphEdit::SetLabel {
+                        node: id,
+                        label: template.title().into(),
+                    }));
+                }
+                if let Some(source) = source {
+                    state.dispatch(AppRequest::EditGraph(GraphEdit::BindSource {
+                        node: id,
+                        source,
+                    }));
+                }
+            });
+        }
     }
 }

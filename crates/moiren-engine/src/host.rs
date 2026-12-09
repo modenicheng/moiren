@@ -20,8 +20,11 @@ pub use signals::{
 };
 pub use snapshot::*;
 
-use crate::sample::ProcessingSample;
-use moiren_core::protocol::ParamValue;
+use crate::{
+    processor::{PluginSettings, PreparedPluginInstance},
+    sample::ProcessingSample,
+};
+use moiren_core::{graph::NodeId, protocol::ParamValue};
 use std::{
     marker::PhantomData,
     sync::{
@@ -33,7 +36,20 @@ use std::{
     time::Duration,
 };
 
-#[derive(Debug, Clone)]
+/// Optional control-side host owning split plugin lifecycles (e.g., an STA
+/// GUI thread holding plugin controllers while handing audio halves to the engine).
+pub trait PluginLifecycleHost: Send + Sync {
+    fn instantiate(
+        &self,
+        node: NodeId,
+        settings: &PluginSettings,
+        sample_rate: f64,
+        max_block_frames: usize,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedPluginInstance, moiren_plugins::PluginError>;
+}
+
+#[derive(Clone)]
 pub struct HostConfig {
     pub command_capacity: usize,
     pub receipt_capacity: usize,
@@ -44,7 +60,26 @@ pub struct HostConfig {
     pub signal_bindings: usize,
     pub signals: moiren_signal::BusConfig,
     pub poll_interval: Duration,
+    pub plugin_host: Option<Arc<dyn PluginLifecycleHost>>,
 }
+
+impl std::fmt::Debug for HostConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostConfig")
+            .field("command_capacity", &self.command_capacity)
+            .field("receipt_capacity", &self.receipt_capacity)
+            .field("cleanup_capacity", &self.cleanup_capacity)
+            .field("max_nodes", &self.max_nodes)
+            .field("max_edges", &self.max_edges)
+            .field("max_parameters", &self.max_parameters)
+            .field("signal_bindings", &self.signal_bindings)
+            .field("signals", &self.signals)
+            .field("poll_interval", &self.poll_interval)
+            .field("plugin_host", &self.plugin_host.is_some())
+            .finish()
+    }
+}
+
 impl Default for HostConfig {
     fn default() -> Self {
         Self {
@@ -60,6 +95,7 @@ impl Default for HostConfig {
                 ..Default::default()
             },
             poll_interval: Duration::from_millis(5),
+            plugin_host: None,
         }
     }
 }
@@ -103,6 +139,7 @@ pub(crate) struct Shared {
     permits: Arc<AtomicUsize>,
     parameter_ids: AtomicU64,
     signals: Arc<signals::SignalHub>,
+    plugin_host: Option<Arc<dyn PluginLifecycleHost>>,
 }
 impl Shared {
     pub(crate) fn notify(&self) {
@@ -177,6 +214,7 @@ impl<S: ProcessingSample> EngineHost<S> {
             permits: Arc::new(AtomicUsize::new(0)),
             parameter_ids: AtomicU64::new(1),
             signals,
+            plugin_host: config.plugin_host.clone(),
         });
         let (commands, receiver) = mpsc::sync_channel(config.command_capacity);
         let worker = supervisor::spawn(

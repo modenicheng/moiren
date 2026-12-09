@@ -28,6 +28,7 @@ pub(crate) mod test_backend;
 mod vad_sessions;
 #[cfg(windows)]
 mod windows;
+pub use crate::plugin_host::PluginLiveStatus;
 pub use backend::*;
 pub use exports::*;
 use graph::primary_node_of;
@@ -175,6 +176,8 @@ pub struct ServiceContext {
     plugins_epoch: u64,
     pub(crate) plugin_scan_config: Arc<PluginScanConfig>,
     pub(crate) plugin_scan: PluginScanSnapshot,
+    pub(crate) plugin_live:
+        std::collections::BTreeMap<moiren_core::graph::NodeId, PluginLiveStatus>,
     plugin_cache_path: Option<std::path::PathBuf>,
     pub control: ControlSummary,
     signals: signals::SignalService,
@@ -269,6 +272,7 @@ impl Default for ServiceContext {
             plugins_epoch: 0,
             plugin_scan_config: Arc::default(),
             plugin_scan: PluginScanSnapshot::default(),
+            plugin_live: std::collections::BTreeMap::new(),
             plugin_cache_path: None,
             control: ControlSummary::default(),
             signals,
@@ -570,7 +574,11 @@ impl ServiceDriver for CoreDriver {
                 c.graph
                     .record_error("No native audio backend is configured");
             }
-            AppRequest::SetRecordingPreviewDirectory(_) => {}
+            AppRequest::SetRecordingPreviewDirectory(_)
+            | AppRequest::OpenPluginEditor(_)
+            | AppRequest::ClosePluginEditor(_)
+            | AppRequest::CloseAllPluginEditors
+            | AppRequest::FlushPluginStates => {}
             AppRequest::StartRecording { .. }
             | AppRequest::PauseRecording { .. }
             | AppRequest::ResumeRecording { .. }

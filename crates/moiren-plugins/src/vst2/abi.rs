@@ -25,10 +25,15 @@ pub const EFF_GET_PARAM_NAME: i32 = 8;
 pub const EFF_SET_SAMPLE_RATE: i32 = 10;
 pub const EFF_SET_BLOCK_SIZE: i32 = 11;
 pub const EFF_MAINS_CHANGED: i32 = 12;
+pub const EFF_EDIT_GET_RECT: i32 = 13;
+pub const EFF_EDIT_OPEN: i32 = 14;
+pub const EFF_EDIT_CLOSE: i32 = 15;
+pub const EFF_EDIT_IDLE: i32 = 19;
 pub const EFF_GET_CHUNK: i32 = 23;
 pub const EFF_SET_CHUNK: i32 = 24;
 pub const EFF_CAN_BE_AUTOMATED: i32 = 26;
 pub const EFF_GET_PROGRAM_NAME_INDEXED: i32 = 29;
+pub const EFF_GET_PLUG_CATEGORY: i32 = 35;
 pub const EFF_GET_EFFECT_NAME: i32 = 45;
 pub const EFF_GET_VENDOR_STRING: i32 = 47;
 pub const EFF_GET_PRODUCT_STRING: i32 = 48;
@@ -41,6 +46,7 @@ pub const AUDIO_MASTER_AUTOMATE: i32 = 0;
 pub const AUDIO_MASTER_VERSION: i32 = 1;
 pub const AUDIO_MASTER_CURRENT_ID: i32 = 2;
 pub const AUDIO_MASTER_IDLE: i32 = 3;
+pub const AUDIO_MASTER_SIZE_WINDOW: i32 = 15;
 pub const AUDIO_MASTER_GET_SAMPLE_RATE: i32 = 16;
 pub const AUDIO_MASTER_GET_BLOCK_SIZE: i32 = 17;
 pub const AUDIO_MASTER_GET_CURRENT_PROCESS_LEVEL: i32 = 23;
@@ -85,6 +91,15 @@ pub type GetParameterProc = unsafe extern "C" fn(effect: *mut AEffect, index: i3
 
 /// `VSTPluginMain` entry point; the legacy name is `main`.
 pub type PluginMain = unsafe extern "C" fn(callback: HostCallbackProc) -> *mut AEffect;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ERect {
+    pub top: i16,
+    pub left: i16,
+    pub bottom: i16,
+    pub right: i16,
+}
 
 /// VST 2.4 `AEffect` structure, field order and types matching aeffectx.h.
 #[repr(C)]

@@ -878,6 +878,42 @@ pub(super) fn chip(
             shell.selection.nodes.insert(node_id);
             shell.selection.node = Some(node_id);
             shell.selection.route = None;
+            let plugin_node = {
+                let snapshot = &shell.state.read(cx).snapshot;
+                snapshot
+                    .graph
+                    .graph
+                    .get_node(node_id)
+                    .ok()
+                    .filter(|node| node.kind() == moiren_core::graph::NodeKind::Plugin)
+                    .and_then(|_| snapshot.graph.node(node_id))
+                    .map(|state| state.plugin.is_some())
+            };
+            match plugin_node {
+                Some(false) => {
+                    shell.open_plugin_browser_for_replace(node_id, cx);
+                    return;
+                }
+                Some(true) => {
+                    let can_open = shell
+                        .state
+                        .read(cx)
+                        .snapshot
+                        .plugin_live
+                        .get(&node_id)
+                        .is_some_and(|status| status.live && status.has_editor);
+                    if can_open {
+                        shell.state.update(cx, |state, _| {
+                            state.dispatch(AppRequest::OpenPluginEditor(node_id));
+                        });
+                    } else {
+                        shell.open_inspector();
+                    }
+                    cx.notify();
+                    return;
+                }
+                None => {}
+            }
             if nodes
                 .nodes
                 .iter()
@@ -1070,6 +1106,30 @@ pub(super) fn drop_node(
     let this = this.clone();
     Rc::new(move |(template, position), _, cx| {
         this.update(cx, |shell, cx| shell.spawn_node(template, position, cx));
+    })
+}
+
+pub(super) fn drop_plugin(
+    this: &Entity<StudioShell>,
+) -> Rc<super::graph_canvas_view::PluginDropFn> {
+    let this = this.clone();
+    Rc::new(move |(plugin, position, target_card), _, cx| {
+        this.update(cx, |shell, cx| {
+            let target_node = target_card.and_then(|card_id| {
+                let snapshot = &shell.state.read(cx).snapshot;
+                snapshot
+                    .graph
+                    .graph
+                    .nodes()
+                    .iter()
+                    .find(|n| {
+                        n.kind() == moiren_core::graph::NodeKind::Plugin
+                            && format!("{:?}", n.id()) == card_id
+                    })
+                    .map(|n| n.id())
+            });
+            shell.spawn_plugin_node(&plugin.id, position, target_node, cx);
+        });
     })
 }
 

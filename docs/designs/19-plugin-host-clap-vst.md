@@ -106,8 +106,21 @@ fixture 侧的接口指针偏移错误(VST3 多接口对象的 this 调整),证�
 
 ## 6. 验证
 
-- `cargo test -p moiren-plugins`:5 个 FFI 集成测试(三格式扫描/实例化/
-  处理/参数/状态往返)。
+- `cargo test -p moiren-plugins`:FFI 与 split GUI 集成测试(三格式扫描/实例化/
+  处理/参数/状态往返、`IPlugView`/`clap.gui`/`EFF_EDIT_*`、lockless `rtrb` UI↔RT 参数同步)。
 - `cargo test -p moiren-engine --test compiler`:插件节点经编译器渲染立体声
   gain 固定块。
 - 全 workspace fmt / clippy(-D warnings)/ test 通过(见 CI)。
+
+## 7. 演进记录(GUI 宿主与浏览器)
+
+- **Split 生命周期与桌面宿主(`crates/moiren-plugins` + `crates/moiren-app/src/plugin_host/`)**:
+  支持 `instantiate_split` 拆分为 `Send` 的音频实例与 `!Send` 的控制/GUI 端,通过无锁
+  `rtrb` 队列双向同步参数并维持非结构化状态 checkpoint (`state_revision` 区分实例重建);
+  桌面端由独立的 Win32 STA 线程 `moiren-plugin-ui` (`OleInitialize`, 模态循环延迟队列,
+  非阻塞 `ReleaseAudio` 回收, 无属主深色包裹窗口 + 仅图标置顶条) 实现
+  `PluginLifecycleHost`, 并在托盘隐藏/加载工程时关闭编辑窗, 显式保存前刷新插件状态。
+- **插件分类与高密度浏览器(`moiren-app`)**:
+  扫描管线采集归一化分类标签与 `has_editor` (缓存升级至 `CACHE_VERSION = 4`), Graph
+  左侧栏支持可拖拽调整宽度并持久化, 提供 Studio One 风格的高密度折叠分类树浏览、
+  格式筛选、拖拽插入/替换、双击插入/替换与编辑器启停联动。

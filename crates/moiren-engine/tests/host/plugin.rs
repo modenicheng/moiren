@@ -19,10 +19,12 @@ fn settings(path: PathBuf, channels: u32) -> PluginSettings {
             output_channels: channels,
             is_synth: true,
             has_editor: false,
+            categories: Vec::new(),
         },
         parameters: Vec::new(),
         preset: None,
         preset_program: None,
+        state_revision: 0,
     }
 }
 

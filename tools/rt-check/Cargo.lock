@@ -72,6 +72,7 @@ name = "moiren-plugins"
 version = "0.1.0"
 dependencies = [
  "libloading",
+ "rtrb",
  "serde",
  "serde_json",
  "thiserror",

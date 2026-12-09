@@ -38,6 +38,8 @@ pub struct PluginClassIdentity {
     pub version: String,
     pub is_synth: bool,
     pub has_editor: bool,
+    #[serde(default)]
+    pub categories: Vec<String>,
 }
 
 /// Where the scan failed before a usable instance could be measured.
@@ -104,6 +106,7 @@ fn module_probe_failure(candidate: &PluginCandidate, kind: ProbeFailureKind) -> 
                 version: String::new(),
                 is_synth: false,
                 has_editor: false,
+                categories: Vec::new(),
             },
             kind,
         }],
@@ -168,6 +171,7 @@ fn class_identity(descriptor: PluginDescriptor) -> PluginClassIdentity {
         version: descriptor.version,
         is_synth: descriptor.is_synth,
         has_editor: descriptor.has_editor,
+        categories: descriptor.categories,
     }
 }
 
@@ -178,6 +182,7 @@ fn merge_probe(
     let live = instance.descriptor();
     enumerated.input_channels = live.input_channels;
     enumerated.output_channels = live.output_channels;
+    enumerated.has_editor = live.has_editor;
     SandboxDescriptor {
         descriptor: enumerated,
         parameters: instance.parameters().to_vec(),
@@ -692,7 +697,8 @@ mod tests {
             input_channels: 2,
             output_channels: 2,
             is_synth: true,
-            has_editor: true,
+            has_editor: false,
+            categories: vec!["Fx".into(), "EQ".into()],
         };
         let live = LiveInstance(PluginDescriptor {
             format: PluginFormat::Clap,
@@ -704,7 +710,8 @@ mod tests {
             input_channels: 4,
             output_channels: 4,
             is_synth: false,
-            has_editor: false,
+            has_editor: true,
+            categories: vec!["Other".into()],
         });
         let probed = merge_probe(enumerated.clone(), &live);
         assert_eq!(
@@ -712,6 +719,7 @@ mod tests {
             PluginDescriptor {
                 input_channels: 4,
                 output_channels: 4,
+                has_editor: true,
                 ..enumerated
             }
         );
@@ -734,6 +742,7 @@ mod tests {
                     output_channels: 2,
                     is_synth: false,
                     has_editor: false,
+                    categories: Vec::new(),
                 },
                 parameters: vec![PluginParameterSpec {
                     id: 7,
@@ -780,6 +789,7 @@ mod tests {
                 output_channels: 2,
                 is_synth: false,
                 has_editor: false,
+                categories: Vec::new(),
             },
             parameters: Vec::new(),
             latency_frames: 0,

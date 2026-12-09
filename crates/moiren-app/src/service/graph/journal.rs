@@ -87,11 +87,26 @@ impl ServiceGraph {
         nodes: Vec<GraphNodeState>,
         exports: Vec<ExportIntent>,
     ) -> Result<(), String> {
+        let mut next_revs = std::collections::BTreeMap::new();
+        for node in &nodes {
+            if node.plugin.is_some() {
+                let next_rev = self
+                    .snapshot
+                    .plugin_revisions
+                    .get(&node.id)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .max(1);
+                next_revs.insert(node.id, next_rev);
+            }
+        }
         GraphPreparation {
             exports: exports.clone(),
             graph: graph.clone(),
             nodes: nodes.clone(),
             revision: 0,
+            plugin_revisions: next_revs.clone(),
             plugins: super::super::plugins::empty_library(),
         }
         .validate_state()?;
@@ -104,6 +119,7 @@ impl ServiceGraph {
         self.snapshot.graph = graph;
         self.snapshot.exports = exports;
         self.snapshot.nodes = nodes;
+        self.snapshot.plugin_revisions = next_revs;
         self.snapshot.candidate_revision = revision;
         self.snapshot.last_error = None;
         self.snapshot.faults.retain(|fault| {

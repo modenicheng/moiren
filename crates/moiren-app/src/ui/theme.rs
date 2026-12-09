@@ -65,7 +65,9 @@ pub const SPACE_6: f32 = 24.;
 /// The shell toolbar's height, aliased from the action-component tokens so
 /// the chrome and the navigation controls share one source (design 21 §1.4).
 pub use controls::TOOLBAR as TOOLBAR_HEIGHT;
-pub const LIBRARY_WIDTH: f32 = 210.;
+pub const LIBRARY_WIDTH: f32 = 248.;
+pub const LIBRARY_MIN_WIDTH: f32 = 200.;
+pub const LIBRARY_MAX_WIDTH: f32 = 420.;
 /// Always-visible icon rail on the library's outer edge; also its collapsed form.
 pub const LIBRARY_RAIL_WIDTH: f32 = 44.;
 pub const INSPECTOR_WIDTH: f32 = 280.;

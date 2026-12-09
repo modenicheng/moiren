@@ -473,7 +473,7 @@ impl StudioShell {
         self.graph_view.node_search.update(cx, |search, cx| {
             search.set_placeholder(t!("Search nodes"), window, cx);
         });
-        for input in [&self.settings.plugins.search, &self.inspector.plugin_search] {
+        for input in [&self.settings.plugins.search, &self.library.plugin_search] {
             input.update(cx, |search, cx| {
                 search.set_placeholder(t!("Search plugins"), window, cx);
             });

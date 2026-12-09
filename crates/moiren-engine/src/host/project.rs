@@ -39,6 +39,19 @@ pub enum NodeConfig {
     Bus,
 }
 
+impl NodeConfig {
+    /// Whether two configurations require no structural plan rebuild or
+    /// plugin re-instantiation. For `Plugin`, live GUI state bytes (`preset`)
+    /// are excluded because [`PluginSettings::state_revision`] versions
+    /// structural/user preset changes independently of non-structural checkpoints.
+    pub fn same_structure(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Plugin(a), Self::Plugin(b)) => a.same_instance_identity(b),
+            _ => self == other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendParameter {
     Gain,

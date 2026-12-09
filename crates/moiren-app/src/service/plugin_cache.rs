@@ -9,14 +9,14 @@ use std::{
 
 use log::warn;
 use moiren_plugins::{
-    sandbox::{PluginClassOutcome, PluginProbeResult, SandboxError},
+    sandbox::{PluginProbeResult, SandboxError},
     scan::{PluginCandidate, candidate_metadata},
     spec::PluginFormat,
 };
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILENAME: &str = "plugin-scan-cache.json";
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 
 pub(crate) fn cache_path_at(preferences: &Path) -> PathBuf {
     preferences.with_file_name(CACHE_FILENAME)
@@ -178,18 +178,6 @@ impl ScanCache {
             .and_then(|file| serde_json::from_reader(io::BufReader::new(file)).ok());
         match file {
             Some(file) if file.version == CACHE_VERSION => Self { file, dirty: false },
-            Some(mut file) if file.version == 2 => {
-                // Older hosts rejected VST3 messages, which could fail a class
-                // or crash its scanner. Keep healthy records so already bound
-                // effects can still start from cache while a new scan runs.
-                file.modules.retain(|_, module| {
-                    module.format != PluginFormat::Vst3
-                        || matches!(&module.report, ModuleReport::Probed(result)
-                            if result.classes.iter().all(|class| matches!(class, PluginClassOutcome::Usable(_) | PluginClassOutcome::Unsupported { .. })))
-                });
-                file.version = CACHE_VERSION;
-                Self { file, dirty: true }
-            }
             _ => Self::default(),
         }
     }
@@ -279,14 +267,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_corrupt_and_version_one_are_empty() {
+    fn missing_corrupt_and_obsolete_versions_are_empty() {
         let dir = test_support::TempDir::new("obsolete");
         let path = dir.path().join(CACHE_FILENAME);
         assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
         fs::write(&path, "not JSON").unwrap();
         assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
-        fs::write(&path, br#"{"version":1,"roots":{}}"#).unwrap();
-        assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
+        for version in [1, 2, 3] {
+            fs::write(&path, format!(r#"{{"version":{version},"modules":{{}}}}"#)).unwrap();
+            assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
+        }
     }
 
     #[test]

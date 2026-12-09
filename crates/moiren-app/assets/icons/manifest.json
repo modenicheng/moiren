@@ -293,6 +293,20 @@
       "collection_version": "3.55.0",
       "license": "MIT",
       "sha256": "b658086b2e7059b0e6fa229ad9ca9348b6e526ea458687dbb6e93735e86c0dd7"
+    },
+    {
+      "file": "pin.svg",
+      "icon": "tabler:pin",
+      "url": "https://api.iconify.design/tabler/pin.svg",
+      "license": "MIT",
+      "sha256": "d0c988c867a42df84680ef148379ed1803fefecbb420d1550d9042f5818a39bc"
+    },
+    {
+      "file": "arrows-maximize.svg",
+      "icon": "tabler:arrows-maximize",
+      "url": "https://api.iconify.design/tabler/arrows-maximize.svg",
+      "license": "MIT",
+      "sha256": "b2c0a74ec0bbb1207584ec55b57d2e3338db7c9d708b165ee9d838a01c0c86df"
     }
   ]
 }

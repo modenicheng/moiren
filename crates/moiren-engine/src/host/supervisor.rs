@@ -364,7 +364,13 @@ fn same_structure(previous: &EngineProject, desired: &EngineProject) -> bool {
     // Strip values are live parameters (like edge SendParams): changes flow
     // through send_values without a recompile. Strip presence still recompiles
     // because instances only materialize at compile time.
-    previous.nodes == desired.nodes
+    previous.nodes.len() == desired.nodes.len()
+        && previous.nodes.iter().all(|(id, cfg)| {
+            desired
+                .nodes
+                .get(id)
+                .is_some_and(|other| cfg.same_structure(other))
+        })
         && previous.strips.keys().eq(desired.strips.keys())
         && previous.processing == desired.processing
         && previous.graph.nodes() == desired.graph.nodes()

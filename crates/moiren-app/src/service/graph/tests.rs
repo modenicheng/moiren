@@ -2035,6 +2035,7 @@ fn plugin_library_fixture_at(channels: u32) -> (PluginLibrary, String) {
         output_channels: channels,
         is_synth: false,
         has_editor: false,
+        categories: Vec::new(),
     };
     let key = descriptor.stable_id();
     (
@@ -2153,6 +2154,170 @@ fn plugin_assignment_edits_are_kind_checked_and_clearable() {
         .unwrap();
     service.edit(GraphEdit::ClearBinding(plugin)).unwrap();
     assert!(service.snapshot().node(plugin).unwrap().plugin.is_none());
+}
+
+#[test]
+fn add_plugin_node_sanitizes_label_binds_plugin_and_tracks_undo() {
+    let mut service = ServiceGraph::default();
+    let (_, key) = plugin_library_fixture();
+    let structural = service
+        .edit(GraphEdit::AddPluginNode {
+            label: "  Fab\0Filter\nPro\u{2026} ".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: key.clone(),
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    assert!(structural);
+    let added = service
+        .snapshot()
+        .nodes
+        .iter()
+        .find(|n| n.plugin.as_ref().is_some_and(|p| p.id == key))
+        .expect("plugin node inserted")
+        .clone();
+    assert!(!added.label.contains('\0'));
+    assert!(added.label.starts_with("FabFilter"));
+    assert_eq!(added.plugin.as_ref().unwrap().id, key);
+
+    // Oversized UTF-8 and whitespace-only labels sanitize cleanly without panicking or failing validation.
+    service
+        .edit(GraphEdit::AddPluginNode {
+            label: "测".repeat(200),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: key.clone(),
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::AddPluginNode {
+            label: "   \0  ".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: key,
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    let nodes = &service.snapshot().nodes;
+    assert!(nodes[nodes.len() - 2].label.len() <= 256);
+    assert!(!nodes[nodes.len() - 1].label.trim().is_empty());
+
+    assert!(service.undo());
+    assert_eq!(service.snapshot().nodes.len(), nodes.len() - 1);
+}
+
+#[test]
+fn checkpoint_plugin_state_preserves_instance_identity_and_candidate_revision() {
+    use crate::service::{AudioLatencyProfile, AudioSettings};
+    use moiren_engine::host::NodeConfig;
+    use std::sync::Arc;
+
+    let (library, key) = plugin_library_fixture();
+    let mut service = ServiceGraph::default();
+    let (.., sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "render".into(),
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: key.clone(),
+                preset: None,
+                preset_program: Some(1),
+            },
+        })
+        .unwrap();
+    let plugin = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|n| n.kind() == NodeKind::Plugin)
+        .unwrap()
+        .id();
+    let rev_before = service.snapshot().candidate_revision;
+    let gen_before = service.snapshot().plugin_state_generation;
+    let mut prep_before = service.preparation();
+    prep_before.plugins = Arc::new(library.clone());
+    let project_before = prep_before
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .unwrap();
+
+    assert!(service.checkpoint_plugin_state(plugin, vec![10, 20, 30]));
+    assert!(!service.checkpoint_plugin_state(plugin, vec![10, 20, 30]));
+    assert_eq!(service.snapshot().candidate_revision, rev_before);
+    assert_eq!(service.snapshot().plugin_state_generation, gen_before + 1);
+    assert_eq!(
+        service
+            .snapshot()
+            .node(plugin)
+            .unwrap()
+            .plugin
+            .as_ref()
+            .unwrap()
+            .preset_program,
+        None
+    );
+
+    let mut prep_after = service.preparation();
+    prep_after.plugins = Arc::new(library.clone());
+    let project_after = prep_after
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .unwrap();
+
+    let (NodeConfig::Plugin(a), NodeConfig::Plugin(b)) = (
+        project_before.nodes.get(&plugin).unwrap(),
+        project_after.nodes.get(&plugin).unwrap(),
+    ) else {
+        panic!("expected plugin configs");
+    };
+    assert!(a.same_instance_identity(b));
+
+    service
+        .edit(GraphEdit::BindPlugin {
+            node: plugin,
+            assignment: Some(PluginAssignment {
+                id: key,
+                preset: None,
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let mut prep_reset = service.preparation();
+    prep_reset.plugins = Arc::new(library);
+    let project_reset = prep_reset
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .unwrap();
+    let NodeConfig::Plugin(c) = project_reset.nodes.get(&plugin).unwrap() else {
+        panic!("expected plugin config");
+    };
+    assert!(!a.same_instance_identity(c));
 }
 
 #[test]

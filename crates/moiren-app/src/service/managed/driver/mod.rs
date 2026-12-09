@@ -60,6 +60,10 @@ impl ServiceDriver for ManagedDriver {
             }
             AppRequest::LoadProject(document) => match c.load_project(document) {
                 Ok(()) => {
+                    if let Some(host) = &self.plugin_ui_host {
+                        host.close_all_editors();
+                        c.plugin_live = host.live_statuses();
+                    }
                     self.exports_runtime.revoke();
                     self.cancel_startup_automation();
                     self.document = self
@@ -257,6 +261,39 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::PauseRecording { node } => self.pause_recording(c, node),
             AppRequest::ResumeRecording { node } => self.resume_recording(c, node),
             AppRequest::StopRecording { node } => self.stop_recording(c, node),
+            AppRequest::OpenPluginEditor(node) => {
+                if let Some(host) = &self.plugin_ui_host {
+                    let title = c
+                        .graph
+                        .snapshot_ref()
+                        .node(node)
+                        .map(|entry| entry.label.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Plugin".to_owned());
+                    let _ = host.open_editor(node, title);
+                    c.plugin_live = host.live_statuses();
+                }
+            }
+            AppRequest::ClosePluginEditor(node) => {
+                if let Some(host) = &self.plugin_ui_host {
+                    host.close_editor(node);
+                    c.plugin_live = host.live_statuses();
+                }
+            }
+            AppRequest::CloseAllPluginEditors => {
+                if let Some(host) = &self.plugin_ui_host {
+                    host.close_all_editors();
+                    c.plugin_live = host.live_statuses();
+                }
+            }
+            AppRequest::FlushPluginStates => {
+                if let Some(host) = &self.plugin_ui_host {
+                    for (node, state) in host.flush_all_states() {
+                        c.graph.checkpoint_plugin_state(node, state.to_vec());
+                    }
+                    c.plugin_live = host.live_statuses();
+                }
+            }
         }
         #[cfg(windows)]
         c.cancel_stale_vad_moves();
@@ -302,9 +339,22 @@ impl ServiceDriver for ManagedDriver {
         if !self.exiting {
             self.poll_vad_sessions(c);
         }
+        if let Some(host) = &self.plugin_ui_host {
+            for (node, state) in host.drain_dirty_checkpoints() {
+                c.graph.checkpoint_plugin_state(node, state.to_vec());
+            }
+            let live = host.live_statuses();
+            if c.plugin_live != live {
+                c.plugin_live = live;
+            }
+        }
     }
     fn begin_exit(&mut self, c: &mut ServiceContext, _: &mut JobPool) {
         self.exiting = true;
+        if let Some(host) = &self.plugin_ui_host {
+            host.close_all_editors();
+            c.plugin_live = host.live_statuses();
+        }
         self.cancel_plugin_scan(c);
         self.apply = false;
         self.retry_failed_streams = false;

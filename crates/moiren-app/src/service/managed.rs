@@ -159,6 +159,7 @@ pub struct ManagedDriver {
     factory: Arc<Factory<f32>>,
     f64_factory: Option<Arc<Factory<f64>>>,
     catalog_backend: Option<Arc<dyn CatalogBackend>>,
+    plugin_ui_host: Option<Arc<crate::plugin_host::PluginUiHost>>,
     host_config: HostConfig,
     owner: Option<Owner>,
     /// Live recording sessions, one per recorder node at most; each reserves
@@ -224,6 +225,7 @@ impl ManagedDriver {
             factory: Arc::new(move |profile, _| factory(profile)),
             f64_factory: None,
             catalog_backend: None,
+            plugin_ui_host: None,
             host_config: HostConfig {
                 max_nodes: 4096,
                 max_edges: 16384,
@@ -287,6 +289,11 @@ impl ManagedDriver {
     /// catalog defaults, which would overwrite the restored devices.
     pub fn with_automatic_resume(mut self) -> Self {
         self.automatic_resume = true;
+        self
+    }
+    pub fn with_plugin_ui_host(mut self, host: Arc<crate::plugin_host::PluginUiHost>) -> Self {
+        self.host_config.plugin_host = Some(Arc::clone(&host) as _);
+        self.plugin_ui_host = Some(host);
         self
     }
     #[cfg(windows)]
@@ -353,10 +360,26 @@ impl ManagedDriver {
             Some(provider) => Some(Arc::new(UsbipAdapter(provider))),
             None => native.map(|provider| Arc::new(WindowsAdapter(provider)) as _),
         };
+        match crate::plugin_host::PluginUiHost::new() {
+            Ok(ui_host) => {
+                driver = driver.with_plugin_ui_host(ui_host);
+            }
+            Err(error) => {
+                log::warn!("Could not start plugin UI host: {error}");
+            }
+        }
         driver
     }
     fn queue(&mut self) -> &CompletionQueue<Completion> {
         self.completions
             .get_or_insert_with(|| CompletionQueue::new(thread::current()))
+    }
+}
+
+impl Drop for ManagedDriver {
+    fn drop(&mut self) {
+        if let Some(host) = self.plugin_ui_host.take() {
+            host.shutdown();
+        }
     }
 }

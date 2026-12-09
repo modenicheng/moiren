@@ -41,6 +41,7 @@ fn seeded_plugin(name: &str, vendor: &str, format: PluginFormat, file: &str) -> 
             output_channels: 2,
             is_synth: false,
             has_editor: false,
+            categories: Vec::new(),
         },
         parameters: Vec::new(),
         latency_frames: 0,

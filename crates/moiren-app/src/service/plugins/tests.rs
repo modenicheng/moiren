@@ -14,6 +14,7 @@ fn descriptor(path: &Path, format: PluginFormat, id: &str) -> PluginDescriptor {
         output_channels: 2,
         is_synth: false,
         has_editor: false,
+        categories: Vec::new(),
     }
 }
 
@@ -36,6 +37,7 @@ fn identity(path: &Path, id: &str) -> PluginClassIdentity {
         version: "1.0".into(),
         is_synth: false,
         has_editor: false,
+        categories: Vec::new(),
     }
 }
 
@@ -432,13 +434,10 @@ fn incremental_scan_recurses_and_settles_more_than_512_modules() {
 }
 
 #[test]
-fn v2_reports_keep_working_effects_and_reprobe_vst3_failures() {
-    let dir = TempDir::new("old-vst3-reports");
-    let cache_path = cache_path_at(&dir.path().join("preferences.json"));
+fn obsolete_cache_versions_are_discarded_before_scan() {
+    let dir = TempDir::new("obsolete-cache");
     let good = dir.path().join("good.vst3");
-    let crash = dir.path().join("crash.vst3");
-    let failed = dir.path().join("failed.vst3");
-    let clap = dir.path().join("crash.clap");
+    let cache_path = cache_path_at(&dir.path().join("preferences.json"));
     let mut cache = ScanCache::default();
     seed(
         &mut cache,
@@ -453,63 +452,11 @@ fn v2_reports_keep_working_effects_and_reprobe_vst3_failures() {
             ))],
         }),
     );
-    seed(
-        &mut cache,
-        &crash,
-        PluginFormat::Vst3,
-        ModuleReport::ProcessFailed(ProcessFailure::Crashed(Some(1))),
-    );
-    let mut class = identity(&failed, "fx");
-    class.format = PluginFormat::Vst3;
-    seed(
-        &mut cache,
-        &failed,
-        PluginFormat::Vst3,
-        ModuleReport::Probed(PluginProbeResult {
-            module: failed.clone(),
-            classes: vec![PluginClassOutcome::ProbeFailed {
-                identity: class,
-                kind: ProbeFailureKind::Instantiation("refused".into()),
-            }],
-        }),
-    );
-    seed(
-        &mut cache,
-        &clap,
-        PluginFormat::Clap,
-        ModuleReport::ProcessFailed(ProcessFailure::Timeout),
-    );
     cache.save(&cache_path);
     let mut raw: serde_json::Value = crate::project::read_json(&cache_path).unwrap();
-    raw["version"] = 2.into();
+    raw["version"] = 3.into();
     crate::project::write_json(&cache_path, &raw).unwrap();
-
-    let mut last = PluginScanProgress::default();
-    let result = scan_with(
-        scan_request(
-            custom_root(dir.path()),
-            &cache_path,
-            PluginScanMode::Incremental,
-            empty_library(),
-        ),
-        &AtomicBool::new(false),
-        |progress| last = progress,
-        || Ok(unavailable_scanner(dir.path())),
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        last,
-        PluginScanProgress {
-            total_files: 4,
-            settled_files: 4,
-            cache_hits: 2,
-            current_module: None,
-        }
-    );
-    assert_eq!(result.library.len(), 1);
-    assert_eq!(result.library.quarantined()[0].module, clap);
-    assert_eq!(result.library.probe_failures().len(), 2);
+    assert_eq!(ScanCache::load_at(&cache_path).modules().count(), 0);
 }
 
 #[test]

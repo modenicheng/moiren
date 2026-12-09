@@ -276,7 +276,12 @@ impl<S: ProcessingSample> Supervisor<S> {
                     .graph
                     .get_node(node.id())
                     .is_ok_and(|old| old == node)
-                    && active.project.nodes.get(&node.id()) == self.project.nodes.get(&node.id())
+                    && active.project.nodes.get(&node.id()).is_some_and(|old| {
+                        self.project
+                            .nodes
+                            .get(&node.id())
+                            .is_some_and(|new_cfg| old.same_structure(new_cfg))
+                    })
                     && let Some(processor) = active.bindings.node(node.id())
                 {
                     if let Some(NodeConfig::Plugin(_)) = self.project.nodes.get(&node.id()) {

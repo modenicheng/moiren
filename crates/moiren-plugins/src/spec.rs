@@ -83,6 +83,8 @@ pub struct PluginDescriptor {
     pub output_channels: u32,
     pub is_synth: bool,
     pub has_editor: bool,
+    #[serde(default)]
+    pub categories: Vec<String>,
 }
 
 impl PluginDescriptor {
@@ -171,6 +173,7 @@ mod support_tests {
             output_channels: 2,
             is_synth: true,
             has_editor: false,
+            categories: Vec::new(),
         };
         assert_eq!(descriptor.effect_bus_width().unwrap().get(), 2);
         let mut invalid = descriptor.clone();

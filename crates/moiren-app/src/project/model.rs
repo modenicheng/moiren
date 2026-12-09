@@ -278,6 +278,7 @@ pub struct ProjectLayout {
     /// on load and rewritten with the defaults on save.
     pub mixer_width: f32,
     pub mixer_dock_width: f32,
+    pub library_width: f32,
     pub workspace: WorkspaceDocument,
     pub camera_x: f32,
     pub camera_y: f32,
@@ -292,6 +293,7 @@ impl Default for ProjectLayout {
             mixer_order: Vec::new(),
             mixer_width: 160.0,
             mixer_dock_width: 360.0,
+            library_width: 248.0,
             camera_x: 0.0,
             camera_y: 0.0,
             zoom: 1.0,
@@ -306,6 +308,8 @@ impl ProjectLayout {
             || !(136.0..=280.0).contains(&self.mixer_width)
             || !self.mixer_dock_width.is_finite()
             || !(160.0..=640.0).contains(&self.mixer_dock_width)
+            || !self.library_width.is_finite()
+            || !(200.0..=420.0).contains(&self.library_width)
             || self.mixer_order.iter().collect::<BTreeSet<_>>().len() != self.mixer_order.len()
         {
             return Err(PersistenceError::invalid(

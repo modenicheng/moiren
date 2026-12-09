@@ -647,16 +647,22 @@ impl CanvasWorld {
             }
             card.channel_splitter = logical.kind() == NodeKind::ChannelSplitter;
             let details = match logical.kind() {
-                NodeKind::ChannelMapper => Some((t!("Edit routing"), "route")),
-                NodeKind::Plugin => Some((t!("Plugin settings"), "settings")),
-                NodeKind::Meter | NodeKind::SpectrumAnalyzer => Some((t!("Settings"), "settings")),
+                NodeKind::ChannelMapper => Some((t!("Edit routing"), "route", false)),
+                NodeKind::Plugin => Some(if state.plugin.is_some() {
+                    (t!("Open UI"), "sliders", false)
+                } else {
+                    (t!("Choose plugin"), "plug", true)
+                }),
+                NodeKind::Meter | NodeKind::SpectrumAnalyzer => {
+                    Some((t!("Settings"), "settings", false))
+                }
                 _ => None,
             };
-            if let Some((label, icon)) = details {
+            if let Some((label, icon, unbound)) = details {
                 card.binding = Some(BindingChip {
                     label: label.into_owned(),
                     icon,
-                    unbound: false,
+                    unbound,
                 });
                 card.opens_details = true;
                 if matches!(

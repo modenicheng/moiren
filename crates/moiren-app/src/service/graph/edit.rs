@@ -277,6 +277,38 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                 tint: None,
             });
         }
+        GraphEdit::AddPluginNode {
+            label,
+            channels,
+            assignment,
+        } => {
+            if next.graph.nodes().len() >= 4096 || channels > 256 {
+                return Err(
+                    "The graph is limited to 4096 nodes with at most 256 channels each".into(),
+                );
+            }
+            let id = next
+                .graph
+                .create_node(NodeKind::Plugin, channels)
+                .map_err(|e| e.to_string())?;
+            next.nodes.push(GraphNodeState {
+                id,
+                label: sanitize_plugin_node_label(&label),
+                gain: 1.0,
+                pan: 0.0,
+                mono: false,
+                swap: false,
+                mixer: super::MixerState::default(),
+                compressor: super::CompressorState::default(),
+                builtin: super::BuiltinState::for_kind(NodeKind::Plugin),
+                source: None,
+                output_endpoint_id: None,
+                plugin: Some(assignment),
+                tint: None,
+            });
+            next.plugin_revisions.insert(id, 1);
+            validate_edited_node(next, id)?;
+        }
         GraphEdit::SetMixer { node, state } => {
             next.nodes
                 .iter_mut()
@@ -294,6 +326,7 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
             entry.source = None;
             entry.output_endpoint_id = None;
             entry.plugin = None;
+            next.plugin_revisions.remove(&node);
             for export in &mut next.exports {
                 if export.binding == Some(node) {
                     export.binding = None;
@@ -301,6 +334,7 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
             }
         }
         GraphEdit::RemoveNode(node) => {
+            next.plugin_revisions.remove(&node);
             let released: Vec<_> = next
                 .graph
                 .edges()
@@ -508,11 +542,25 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                     state.mixer.channel_mode = 0;
                 }
             }
-            next.nodes
+            let entry = next
+                .nodes
                 .iter_mut()
                 .find(|s| s.id == node)
-                .ok_or("The node does not exist")?
-                .plugin = assignment;
+                .ok_or("The node does not exist")?;
+            let changed = entry.plugin != assignment;
+            entry.plugin = assignment.clone();
+            if assignment.is_none() {
+                next.plugin_revisions.remove(&node);
+            } else if changed || !next.plugin_revisions.contains_key(&node) {
+                let rev = next
+                    .plugin_revisions
+                    .get(&node)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .max(1);
+                next.plugin_revisions.insert(node, rev);
+            }
             validate_edited_node(next, node)?;
         }
         GraphEdit::BindExport { endpoint_id, node } => {
@@ -569,6 +617,27 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
         }
     }
     Ok(())
+}
+
+fn sanitize_plugin_node_label(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|&ch| ch != '\0').collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return default_label(NodeKind::Plugin).into();
+    }
+    if trimmed.len() <= 256 {
+        return trimmed.into();
+    }
+    let mut end = 256;
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let truncated = trimmed[..end].trim_end();
+    if truncated.is_empty() {
+        default_label(NodeKind::Plugin).into()
+    } else {
+        truncated.into()
+    }
 }
 
 fn eq_settings_mut(

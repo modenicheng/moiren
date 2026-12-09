@@ -60,6 +60,7 @@ fn fixture_settings() -> &'static PluginSettings {
             parameters: probe.parameters().to_vec(),
             preset: None,
             preset_program: None,
+            state_revision: 0,
         }
     })
 }
