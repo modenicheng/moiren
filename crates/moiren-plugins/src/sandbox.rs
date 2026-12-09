@@ -1,22 +1,15 @@
 //! Out-of-process plugin scanning.
 //!
-//! Loading a third-party plugin binary runs its module entry code, so a
-//! misbehaving plugin can crash or hang the process that hosts it. Scanning
-//! therefore never loads a plugin in this process: the parent spawns the
-//! `moiren-plugin-scanner` subprocess once per scan root with a deadline,
-//! and the child enumerates, loads and probes every candidate binary it
-//! finds there. A scanner that crashes or exceeds its deadline costs exactly
-//! one root — the failure is recorded as a typed [`SandboxError`] and the
-//! remaining roots scan on; the parent process stays untouched.
-//!
-//! The child hands its report back through a temp file (passed as its second
-//! argument), not stdout: plugins are free to print to their own stdout, and
-//! one `printf` inside a loaded module would corrupt a stdout-carried JSON
-//! report.
+//! Loading a plugin can crash or hang the process. The candidate API probes
+//! batches in the scanner child and splits crashed or timed-out batches until
+//! it isolates each failing module. Legacy scans use one child per root.
+//! Reports use files so output printed by plugins cannot corrupt the protocol.
 
 use std::{
+    collections::HashSet,
     fmt,
-    io::{self, Read},
+    fs::{self, OpenOptions},
+    io::{self, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -25,7 +18,173 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::spec::{PluginDescriptor, PluginParameterSpec};
+pub use crate::spec::PluginSupportError;
+
+use crate::{
+    PluginInstance, instantiate,
+    scan::{DiscoveryFailureKind, PluginCandidate, enumerate_candidate},
+    spec::{PluginDescriptor, PluginError, PluginFormat, PluginParameterSpec, effect_bus_width},
+};
+
+/// Identity copied from enumeration before live probing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginClassIdentity {
+    pub module: PathBuf,
+    pub format: PluginFormat,
+    /// `None` when discovery or enumeration failed before any class was known.
+    pub class_id: Option<String>,
+    pub name: String,
+    pub vendor: String,
+    pub version: String,
+    pub is_synth: bool,
+    pub has_editor: bool,
+}
+
+/// Where the scan failed before a usable instance could be measured.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+pub enum ProbeFailureKind {
+    #[error(transparent)]
+    Discovery(DiscoveryFailureKind),
+    #[error("{0}")]
+    Enumeration(String),
+    #[error("{0}")]
+    Instantiation(String),
+}
+
+/// Result for one class in a plugin module.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PluginClassOutcome {
+    Usable(SandboxDescriptor),
+    Unsupported {
+        identity: PluginClassIdentity,
+        reason: PluginSupportError,
+    },
+    ProbeFailed {
+        identity: PluginClassIdentity,
+        kind: ProbeFailureKind,
+    },
+}
+
+/// Structured probe result for one module (which may expose multiple classes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginProbeResult {
+    pub module: PathBuf,
+    pub classes: Vec<PluginClassOutcome>,
+}
+
+/// A module result or a process-level failure requiring isolation/retry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModuleProbeOutcome {
+    Probed(PluginProbeResult),
+    ProcessFailed {
+        module: PathBuf,
+        error: SandboxError,
+    },
+}
+
+impl ModuleProbeOutcome {
+    pub fn module(&self) -> &Path {
+        match self {
+            Self::Probed(result) => &result.module,
+            Self::ProcessFailed { module, .. } => module,
+        }
+    }
+}
+
+fn module_probe_failure(candidate: &PluginCandidate, kind: ProbeFailureKind) -> PluginProbeResult {
+    PluginProbeResult {
+        module: candidate.path.clone(),
+        classes: vec![PluginClassOutcome::ProbeFailed {
+            identity: PluginClassIdentity {
+                module: candidate.path.clone(),
+                format: candidate.format,
+                class_id: None,
+                name: String::new(),
+                vendor: String::new(),
+                version: String::new(),
+                is_synth: false,
+                has_editor: false,
+            },
+            kind,
+        }],
+    }
+}
+
+/// Probe one candidate in the scanner subprocess. This executes plugin code
+/// in the current process. Host callers should use [`probe_candidates_sandboxed`].
+#[doc(hidden)]
+pub fn probe_candidate(candidate: &PluginCandidate) -> PluginProbeResult {
+    if let Some(failure) = &candidate.failure {
+        return module_probe_failure(candidate, ProbeFailureKind::Discovery(failure.clone()));
+    }
+    match enumerate_candidate(candidate) {
+        Ok(descriptors) if !descriptors.is_empty() => PluginProbeResult {
+            module: candidate.path.clone(),
+            classes: descriptors.into_iter().map(probe_class).collect(),
+        },
+        Ok(_) => module_probe_failure(
+            candidate,
+            ProbeFailureKind::Enumeration("module exposes no plugin classes".into()),
+        ),
+        Err(error) => {
+            module_probe_failure(candidate, ProbeFailureKind::Enumeration(error.to_string()))
+        }
+    }
+}
+
+fn probe_class(descriptor: PluginDescriptor) -> PluginClassOutcome {
+    let unsupported = |reason, descriptor: PluginDescriptor| PluginClassOutcome::Unsupported {
+        identity: class_identity(descriptor),
+        reason,
+    };
+    match instantiate(&descriptor, PROBE_SAMPLE_RATE, PROBE_MAX_BLOCK_FRAMES) {
+        Ok(instance) => {
+            let probed = merge_probe(descriptor, instance.as_ref());
+            match probed.descriptor.effect_bus_width() {
+                Ok(_) => PluginClassOutcome::Usable(probed),
+                Err(reason) => unsupported(reason, probed.descriptor),
+            }
+        }
+        Err(PluginError::NoAudioPorts { input, output }) => {
+            let reason = effect_bus_width(input, output)
+                .err()
+                .unwrap_or(PluginSupportError::NoAudioPorts { input, output });
+            unsupported(reason, descriptor)
+        }
+        Err(error) => PluginClassOutcome::ProbeFailed {
+            identity: class_identity(descriptor),
+            kind: ProbeFailureKind::Instantiation(error.to_string()),
+        },
+    }
+}
+
+fn class_identity(descriptor: PluginDescriptor) -> PluginClassIdentity {
+    PluginClassIdentity {
+        module: descriptor.path,
+        format: descriptor.format,
+        class_id: Some(descriptor.id),
+        name: descriptor.name,
+        vendor: descriptor.vendor,
+        version: descriptor.version,
+        is_synth: descriptor.is_synth,
+        has_editor: descriptor.has_editor,
+    }
+}
+
+fn merge_probe(
+    mut enumerated: PluginDescriptor,
+    instance: &dyn PluginInstance,
+) -> SandboxDescriptor {
+    let live = instance.descriptor();
+    enumerated.input_channels = live.input_channels;
+    enumerated.output_channels = live.output_channels;
+    SandboxDescriptor {
+        descriptor: enumerated,
+        parameters: instance.parameters().to_vec(),
+        latency_frames: instance.latency_frames(),
+        presets: instance.preset_names(),
+    }
+}
 
 /// The scanner executable this crate ships beside the host binary.
 pub fn scanner_binary_name() -> String {
@@ -36,6 +195,10 @@ pub fn scanner_binary_name() -> String {
 /// healthy root enumerates and probes every plugin in well under this; a
 /// plugin that deadlocks its factory or instantiation is the target.
 pub const DEFAULT_ROOT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default time budget for probing one candidate module.
+pub const DEFAULT_FILE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum module count sent to one scanner process before isolation fallback.
+pub const DEFAULT_BATCH_SIZE: usize = 8;
 
 /// The sample-rate/block-size pair the scanner probes instances at. The
 /// collected parameter tables do not depend on either value; they only need
@@ -142,60 +305,12 @@ pub fn scan_root_sandboxed(
     root: &Path,
     config: &SandboxConfig,
 ) -> Result<SandboxReport, (PathBuf, SandboxError)> {
-    let fail = |error| Err((root.to_path_buf(), error));
-    let report_path = unique_report_path();
-    let mut child = match Command::new(&config.scanner)
-        .arg(root)
-        .arg(&report_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => return fail(SandboxError::Spawn(error.to_string())),
-    };
-    // Poll-wait with a deadline: std has no timed wait, and a plugin that
-    // deadlocks the child must not wedge the parent's scan.
-    let deadline = Instant::now() + config.timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(error) => return fail(SandboxError::Spawn(error.to_string())),
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_file(&report_path);
-            return fail(SandboxError::Timeout);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    let read_report = || -> io::Result<SandboxReport> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(&report_path)?.read_to_end(&mut bytes)?;
-        Ok(serde_json::from_slice(&bytes)?)
-    };
-    let report = match read_report() {
-        Ok(report) => report,
-        Err(error) => {
-            let _ = std::fs::remove_file(&report_path);
-            if !status.success() {
-                // Prefer the process fate over the (then meaningless) missing
-                // or truncated report file.
-                return fail(SandboxError::Crashed(status.code()));
-            }
-            return fail(SandboxError::InvalidReport(error.to_string()));
-        }
-    };
-    let _ = std::fs::remove_file(&report_path);
-    if !status.success() {
-        // A scanner that writes a report and still exits non-zero crashed
-        // after (or while) writing it; the report cannot be trusted.
-        return fail(SandboxError::Crashed(status.code()));
-    }
-    Ok(report)
+    let report = TempPath(unique_report_path());
+    let mut command = scanner_command(config);
+    command.arg(root).arg(&report.0);
+    run_scanner(&mut command, config.timeout, || false, None)
+        .and_then(|_| read_report(&report.0))
+        .map_err(|error| (root.to_path_buf(), error))
 }
 
 /// Scan every root, one sandboxed subprocess per root. A root whose scanner
@@ -219,6 +334,207 @@ pub fn scan_sandboxed(roots: &[PathBuf], config: &SandboxConfig) -> SandboxRepor
     report
 }
 
+/// Probe candidates in input order, retaining the first spelling of each
+/// canonical module path. `config.timeout` is capped at [`DEFAULT_FILE_TIMEOUT`]
+/// for each module. The batch size is clamped to `1..=DEFAULT_BATCH_SIZE`.
+/// Callbacks run on the caller's thread. Progress receives `(settled, total)`
+/// once per unique candidate. On cancellation the active child is killed and
+/// reaped, and only outcomes already settled are returned.
+pub fn probe_candidates_sandboxed(
+    candidates: &[PluginCandidate],
+    config: &SandboxConfig,
+    batch_size: usize,
+    cancelled: impl Fn() -> bool,
+    mut progress: impl FnMut(usize, usize),
+) -> Vec<ModuleProbeOutcome> {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for candidate in candidates {
+        if cancelled() {
+            return Vec::new();
+        }
+        let key = fs::canonicalize(&candidate.path).unwrap_or_else(|_| candidate.path.clone());
+        if seen.insert(key) {
+            unique.push(candidate.clone());
+        }
+    }
+    let total = unique.len();
+    let mut outcomes = Vec::with_capacity(total);
+    let batch_size = batch_size.clamp(1, DEFAULT_BATCH_SIZE);
+    // Keep discovery failures in input order and settle them without launching
+    // a scanner. Push the right half first so the left half is probed first.
+    for initial in unique.chunks(batch_size) {
+        let mut pending = vec![initial];
+        while let Some(batch) = pending.pop() {
+            if cancelled() {
+                return outcomes;
+            }
+            if let Some(index) = batch
+                .iter()
+                .position(|candidate| candidate.failure.is_some())
+            {
+                let (before, rest) = batch.split_at(index);
+                let (failed, after) = rest.split_at(1);
+                if !after.is_empty() {
+                    pending.push(after);
+                }
+                if !before.is_empty() {
+                    pending.push(failed);
+                    pending.push(before);
+                    continue;
+                }
+                let candidate = &failed[0];
+                let failure = candidate.failure.clone().expect("discovery failure");
+                outcomes.push(ModuleProbeOutcome::Probed(module_probe_failure(
+                    candidate,
+                    ProbeFailureKind::Discovery(failure),
+                )));
+                progress(outcomes.len(), total);
+                continue;
+            }
+            let settled = match run_batch(batch, config, &cancelled) {
+                Ok(Some(results)) => results
+                    .into_iter()
+                    .map(ModuleProbeOutcome::Probed)
+                    .collect::<Vec<_>>(),
+                Ok(None) => return outcomes,
+                Err(SandboxError::Timeout | SandboxError::Crashed(_)) if batch.len() > 1 => {
+                    let (left, right) = batch.split_at(batch.len() / 2);
+                    pending.push(right);
+                    pending.push(left);
+                    continue;
+                }
+                Err(error) => batch
+                    .iter()
+                    .map(|candidate| ModuleProbeOutcome::ProcessFailed {
+                        module: candidate.path.clone(),
+                        error: error.clone(),
+                    })
+                    .collect(),
+            };
+            for outcome in settled {
+                if cancelled() {
+                    return outcomes;
+                }
+                outcomes.push(outcome);
+                progress(outcomes.len(), total);
+            }
+        }
+    }
+    outcomes
+}
+
+fn run_batch(
+    candidates: &[PluginCandidate],
+    config: &SandboxConfig,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<Vec<PluginProbeResult>>, SandboxError> {
+    let manifest = TempPath(unique_report_path());
+    let report = TempPath(unique_report_path());
+    let progress = TempPath(unique_report_path());
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&manifest.0)
+        .map_err(|error| SandboxError::Spawn(error.to_string()))?;
+    serde_json::to_writer(file, candidates)
+        .map_err(|error| SandboxError::Spawn(error.to_string()))?;
+    let mut command = scanner_command(config);
+    command
+        .arg("--probe-files")
+        .arg(&manifest.0)
+        .arg(&report.0)
+        .arg(&progress.0);
+    let timeout = config.timeout.min(DEFAULT_FILE_TIMEOUT);
+    if !run_scanner(&mut command, timeout, cancelled, Some(&progress.0))? {
+        return Ok(None);
+    }
+    let results: Vec<PluginProbeResult> = read_report(&report.0)?;
+    if results.len() != candidates.len()
+        || results
+            .iter()
+            .zip(candidates)
+            .any(|(result, candidate)| result.module != candidate.path)
+    {
+        return Err(SandboxError::InvalidReport(
+            "module results do not match the manifest".into(),
+        ));
+    }
+    Ok(Some(results))
+}
+
+fn scanner_command(config: &SandboxConfig) -> Command {
+    let mut command = Command::new(&config.scanner);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn run_scanner(
+    command: &mut Command,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+    progress: Option<&Path>,
+) -> Result<bool, SandboxError> {
+    if cancelled() {
+        return Ok(false);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| SandboxError::Spawn(error.to_string()))?;
+    let mut last_progress = Instant::now();
+    let mut settled = 0;
+    let outcome = loop {
+        if cancelled() {
+            break Ok(false);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(true),
+            Ok(Some(status)) => return Err(SandboxError::Crashed(status.code())),
+            Ok(None) => {}
+            Err(error) => break Err(SandboxError::Spawn(error.to_string())),
+        }
+        if let Some(path) = progress
+            && let Ok(metadata) = fs::metadata(path)
+            && metadata.len() > settled
+        {
+            settled = metadata.len();
+            last_progress = Instant::now();
+        }
+        let remaining = timeout.saturating_sub(last_progress.elapsed());
+        if remaining.is_zero() {
+            break Err(SandboxError::Timeout);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    outcome
+}
+
+fn read_report<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, SandboxError> {
+    let file =
+        fs::File::open(path).map_err(|error| SandboxError::InvalidReport(error.to_string()))?;
+    serde_json::from_reader(BufReader::new(file))
+        .map_err(|error| SandboxError::InvalidReport(error.to_string()))
+}
+
+struct TempPath(PathBuf);
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// A collision-free report path in the system temp directory. The parent
 /// owns the name and deletes the file after reading; a leftover from a
 /// killed run is inert garbage the OS temp policy reaps.
@@ -234,6 +550,71 @@ fn unique_report_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_merges_only_live_capability_fields() {
+        use crate::spec::{PluginParamEvent, PluginProcessError};
+
+        struct LiveInstance(PluginDescriptor);
+        impl PluginInstance for LiveInstance {
+            fn descriptor(&self) -> &PluginDescriptor {
+                &self.0
+            }
+            fn parameters(&self) -> &[PluginParameterSpec] {
+                &[]
+            }
+            fn latency_frames(&self) -> u32 {
+                12
+            }
+            fn preset_names(&self) -> Vec<String> {
+                vec!["Live preset".into()]
+            }
+            fn process(
+                &mut self,
+                _: &[&[f32]],
+                _: &mut [&mut [f32]],
+                _: &[PluginParamEvent],
+            ) -> Result<(), PluginProcessError> {
+                unreachable!("probe must never run the audio callback")
+            }
+        }
+
+        let enumerated = PluginDescriptor {
+            format: PluginFormat::Vst3,
+            path: PathBuf::from("enumerated.vst3"),
+            id: "class-id".into(),
+            name: "Factory name".into(),
+            vendor: "Factory vendor".into(),
+            version: "1".into(),
+            input_channels: 2,
+            output_channels: 2,
+            is_synth: true,
+            has_editor: true,
+        };
+        let live = LiveInstance(PluginDescriptor {
+            format: PluginFormat::Clap,
+            path: PathBuf::from("live.clap"),
+            id: "live".into(),
+            name: "Live".into(),
+            vendor: String::new(),
+            version: String::new(),
+            input_channels: 4,
+            output_channels: 4,
+            is_synth: false,
+            has_editor: false,
+        });
+        let probed = merge_probe(enumerated.clone(), &live);
+        assert_eq!(
+            probed.descriptor,
+            PluginDescriptor {
+                input_channels: 4,
+                output_channels: 4,
+                ..enumerated
+            }
+        );
+        assert_eq!(probed.latency_frames, 12);
+        assert_eq!(probed.presets, ["Live preset"]);
+    }
 
     #[test]
     fn report_round_trips_through_json() {

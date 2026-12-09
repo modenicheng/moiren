@@ -5,10 +5,29 @@
 //! normalized `0..1` values. `min`/`max` therefore describe the format's own
 //! unit and map one-to-one onto the engine's `ParamDomain::Float`.
 
-use std::path::PathBuf;
+use std::{num::NonZeroU32, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Why a scanned plugin cannot be adapted to the host's equal-width effect bus.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
+pub enum PluginSupportError {
+    #[error("plugin has no usable main audio bus pair (input {input}, output {output})")]
+    NoAudioPorts { input: u32, output: u32 },
+    #[error("plugin main bus widths differ (input {input}, output {output})")]
+    MismatchedBusWidths { input: u32, output: u32 },
+}
+
+pub(crate) fn effect_bus_width(input: u32, output: u32) -> Result<NonZeroU32, PluginSupportError> {
+    let width = NonZeroU32::new(output)
+        .filter(|_| input > 0)
+        .ok_or(PluginSupportError::NoAudioPorts { input, output })?;
+    if input != output {
+        return Err(PluginSupportError::MismatchedBusWidths { input, output });
+    }
+    Ok(width)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PluginFormat {
@@ -67,6 +86,12 @@ pub struct PluginDescriptor {
 }
 
 impl PluginDescriptor {
+    /// Validate that the main effect buses have one supported, equal width.
+    /// Synth status is descriptive metadata and does not change this rule.
+    pub fn effect_bus_width(&self) -> Result<NonZeroU32, PluginSupportError> {
+        effect_bus_width(self.input_channels, self.output_channels)
+    }
+
     /// The bus width a plugin node must have; this host requires equal-width
     /// main buses so the node's single `channels` value serves both ports.
     pub fn channels(&self) -> u32 {
@@ -127,4 +152,52 @@ pub enum PluginProcessError {
     Vst2MissingProcess,
     #[error("received {received} parameter events but prepared for {capacity}")]
     ParameterCapacity { received: usize, capacity: usize },
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+
+    #[test]
+    fn effect_bus_width_checks_nonzero_equal_width_and_allows_synth_label() {
+        let descriptor = PluginDescriptor {
+            format: PluginFormat::Clap,
+            path: PathBuf::new(),
+            id: "id".into(),
+            name: "name".into(),
+            vendor: String::new(),
+            version: String::new(),
+            input_channels: 2,
+            output_channels: 2,
+            is_synth: true,
+            has_editor: false,
+        };
+        assert_eq!(descriptor.effect_bus_width().unwrap().get(), 2);
+        let mut invalid = descriptor.clone();
+        invalid.input_channels = 0;
+        assert_eq!(
+            invalid.effect_bus_width(),
+            Err(PluginSupportError::NoAudioPorts {
+                input: 0,
+                output: 2
+            })
+        );
+        invalid.input_channels = 1;
+        invalid.output_channels = 0;
+        assert_eq!(
+            invalid.effect_bus_width(),
+            Err(PluginSupportError::NoAudioPorts {
+                input: 1,
+                output: 0
+            })
+        );
+        invalid.output_channels = 2;
+        assert_eq!(
+            invalid.effect_bus_width(),
+            Err(PluginSupportError::MismatchedBusWidths {
+                input: 1,
+                output: 2
+            })
+        );
+    }
 }

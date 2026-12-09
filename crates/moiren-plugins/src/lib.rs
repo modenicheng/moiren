@@ -38,7 +38,7 @@ mod module;
 pub use instance::PluginInstance;
 pub use spec::{
     PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
-    PluginProcessError,
+    PluginProcessError, PluginSupportError,
 };
 
 /// Create a live, activated plugin instance from a scanned descriptor.
