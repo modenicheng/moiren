@@ -8,11 +8,11 @@ use crate::service::{
 use moiren_core::graph::NodeKind;
 use moiren_engine::node::VirtualEndpointId;
 use moiren_windows_audio::session_mixer::{
-    ApplicationLevel, ApplicationSession, EndpointSessions, SessionRowKind,
+    ApplicationLevel, ApplicationSession, EndpointSessions, SessionRowKind, read_application_icon,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(crate) fn snapshot(mut snapshot: AppSnapshot) -> anyhow::Result<AppSnapshot> {
+pub(crate) fn snapshot(mut snapshot: AppSnapshot, with_icons: bool) -> anyhow::Result<AppSnapshot> {
     let mut graph = ServiceGraph::default();
     let first_source = graph
         .snapshot()
@@ -60,14 +60,19 @@ pub(crate) fn snapshot(mut snapshot: AppSnapshot) -> anyhow::Result<AppSnapshot>
         .map(|(index, intent)| {
             let identity = [index as u64 + 1, 0, 0];
             let name = intent.name.clone();
-            let rows = if index == 0 {
+            let mut rows = if index == 0 {
                 vec![
-                    row("browser", "Firefox", 0.84, [0.36, 0.22]),
-                    row("music", "Music Player", 0.62, [1.03, 0.87]),
+                    row("browser", "Google Chrome", 0.84, [0.36, 0.22]),
+                    row("music", "Windows Media Player", 0.62, [1.03, 0.87]),
                 ]
             } else {
-                vec![row("chat", "Voice Chat", 0.91, [0.24, 0.16])]
+                vec![row("chat", "Microsoft Edge", 0.91, [0.24, 0.16])]
             };
+            if with_icons {
+                for row in &mut rows {
+                    row.icon = capture_icon(&row.key);
+                }
+            }
             sessions.insert(
                 name.clone(),
                 EndpointSessions {
@@ -119,11 +124,30 @@ pub(crate) fn snapshot(mut snapshot: AppSnapshot) -> anyhow::Result<AppSnapshot>
     Ok(snapshot)
 }
 
+fn capture_icon(key: &str) -> Option<Arc<moiren_windows_audio::session_mixer::ApplicationIcon>> {
+    use std::path::{Path, PathBuf};
+    let profile_dirs = [
+        std::env::var_os("ProgramFiles"),
+        std::env::var_os("ProgramFiles(x86)"),
+    ];
+    let relative = match key {
+        "browser" => Path::new("Google/Chrome/Application/chrome.exe"),
+        "music" => Path::new("Windows Media Player/wmplayer.exe"),
+        "chat" => Path::new("Microsoft/Edge/Application/msedge.exe"),
+        _ => return None,
+    };
+    profile_dirs
+        .into_iter()
+        .flatten()
+        .find_map(|path| read_application_icon(&PathBuf::from(path).join(relative)))
+}
+
 fn row(key: &str, name: &str, volume: f32, peaks: [f32; 2]) -> ApplicationSession {
     ApplicationSession {
         key: key.into(),
         name: Some(name.into()),
         kind: SessionRowKind::Application,
+        icon: None,
         instances: vec![key.into()],
         active: true,
         volume: Some(volume),

@@ -10,7 +10,13 @@ use crate::ui::theme;
 use super::meters::paint_fader_clips;
 use super::shared::{Label, Paint, paint_label, rounded};
 
-/// One shared two-channel fader/meter paint request. Missing position leaves
+const TRACK_END_OVERHANG: f32 = 2.;
+
+pub(super) fn fader_track_start(axis: FaderAxis, scale: f32) -> f32 {
+    axis.center(0.).min(axis.center(1.)) - TRACK_END_OVERHANG * scale
+}
+
+/// One shared fader/meter paint request. Missing position leaves
 /// the cap absent; missing levels stay unknown and missing clips omit lamps.
 pub(in crate::ui) struct FaderMeterReading<'a> {
     pub position: Option<f32>,
@@ -28,23 +34,17 @@ pub(in crate::ui) fn paint_fader_meter_track(
 ) {
     use theme::card::{FADER_CAP_H, FADER_CAP_RADIUS, FADER_CAP_W, FADER_TRACK_H};
 
-    let start = px(axis.center(0.));
-    let end = px(axis.center(1.));
+    let start = px(fader_track_start(axis, scale));
+    let length = px((axis.center(1.) - axis.center(0.)).abs() + 2. * TRACK_END_OVERHANG * scale);
     let track_thickness = px(FADER_TRACK_H * scale);
     let track = match axis.orientation() {
         Axis::Horizontal => Bounds::new(
-            point(
-                start - px(2. * scale),
-                dial.center().y - track_thickness / 2.,
-            ),
-            size((end - start).abs() + px(4. * scale), track_thickness),
+            point(start, dial.center().y - track_thickness / 2.),
+            size(length, track_thickness),
         ),
         Axis::Vertical => Bounds::new(
-            point(
-                dial.center().x - track_thickness / 2.,
-                end.min(start) - px(2. * scale),
-            ),
-            size(track_thickness, (end - start).abs() + px(4. * scale)),
+            point(dial.center().x - track_thickness / 2., start),
+            size(track_thickness, length),
         ),
     };
     window.paint_quad(PaintQuad {

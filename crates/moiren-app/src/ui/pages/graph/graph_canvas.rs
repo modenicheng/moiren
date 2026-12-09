@@ -187,7 +187,9 @@ impl CanvasNode {
     /// Every card is a strip of one width except the spectrum analyzer,
     /// whose plot earns a wider, 4:3 card.
     pub fn width(&self) -> f32 {
-        if self.spectrum {
+        if self.vad_playback.is_some() {
+            theme::NODE_WIDTH + theme::SPACE_6
+        } else if self.spectrum {
             theme::card::SPECTRUM_W
         } else {
             theme::NODE_WIDTH

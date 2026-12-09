@@ -5,7 +5,10 @@
 
 #[cfg(any(windows, test))]
 use std::collections::BTreeMap;
+use std::{path::Path, sync::Arc};
 
+#[cfg(windows)]
+mod icons;
 #[cfg(windows)]
 mod meters;
 #[cfg(windows)]
@@ -382,6 +385,7 @@ mod native {
                     key: "instance:session".to_owned(),
                     kind: SessionRowKind::Unknown,
                     name: None,
+                    icon: None,
                     instances: instance.clone(),
                     active: true,
                     can_move: false,
@@ -450,6 +454,7 @@ mod native {
         let mut meters = MeterWorker::default();
         let mut render_subscriptions = BTreeMap::new();
         let mut previous_monitoring = BTreeSet::new();
+        let mut icons = BTreeMap::new();
         loop {
             let (targets, write, queued, monitoring, resets) = {
                 let mut state = mailbox.lock().unwrap();
@@ -528,6 +533,7 @@ mod native {
                 );
                 previous_monitoring = monitoring;
             }
+            update_icons(&mut endpoints, &mut icons);
             let rows: Sessions = endpoints
                 .iter()
                 .map(|(id, entry)| (id.clone(), entry.state.clone()))
@@ -662,6 +668,42 @@ mod native {
         }
         (Instant::now() >= waiting.deadline)
             .then_some(MoveStatus::Failed(MoveFailure::StreamNotObserved))
+    }
+
+    type IconCache = BTreeMap<(u32, u64), (Option<Arc<ApplicationIcon>>, bool)>;
+
+    fn update_icons(endpoints: &mut BTreeMap<String, Endpoint>, cache: &mut IconCache) {
+        for endpoint in endpoints.values_mut() {
+            let Some(subscription) = &endpoint.subscription else {
+                continue;
+            };
+            for row in &mut endpoint.state.rows {
+                if row.kind != SessionRowKind::Application {
+                    continue;
+                }
+                row.icon = None;
+                for process in row
+                    .instances
+                    .iter()
+                    .filter_map(|id| subscription.sessions.get(id))
+                    .filter(|session| session.kind == SessionRowKind::Application)
+                    .filter_map(|session| session.process.as_ref())
+                {
+                    let identity = &process.identity;
+                    let (icon, observed) = cache
+                        .entry((identity.pid, identity.creation_time_100ns))
+                        .or_insert_with(|| {
+                            (read_application_icon(&process.executable_path), false)
+                        });
+                    *observed = true;
+                    if row.icon.is_none() {
+                        row.icon = icon.clone();
+                    }
+                }
+            }
+        }
+        // Keep successful reads and misses while any admitted endpoint observes the process.
+        cache.retain(|_, (_, observed)| std::mem::take(observed));
     }
 
     fn update_meters(
@@ -1199,7 +1241,7 @@ mod native {
                             if self.process.is_none() && active {
                                 self.process = Process::open(pid).ok().filter(|process| {
                                     matches!(process.exited(), Ok(false))
-                                        && !process.executable_path.is_empty()
+                                        && !process.executable_path.as_os_str().is_empty()
                                 });
                             }
                             if self
@@ -1241,7 +1283,7 @@ mod native {
                 };
                 Ok(Some(ObservedSession {
                     kind: self.kind,
-                    application: process.map(|process| process.executable_path.as_str()),
+                    application: process.map(|process| process.executable_path.as_path()),
                     movable: process.is_some_and(|process| {
                         process.identity.pid != std::process::id()
                             && matches!(process.exited(), Ok(false))
@@ -1281,12 +1323,34 @@ pub enum SessionRowKind {
     System,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApplicationIcon {
+    pub width: u32,
+    pub height: u32,
+    /// Top-down packed BGRA8 pixels with straight alpha and no row padding.
+    pub bgra: Box<[u8]>,
+}
+
+/// Reads the primary icon resource from an executable file. Call on a control thread.
+#[cfg(windows)]
+pub fn read_application_icon(path: &Path) -> Option<Arc<ApplicationIcon>> {
+    icons::extract(path).map(Arc::new)
+}
+
+/// Executable icon extraction is unavailable on this platform.
+#[cfg(not(windows))]
+pub fn read_application_icon(_path: &Path) -> Option<Arc<ApplicationIcon>> {
+    None
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplicationSession {
     /// UI key scoped to this endpoint. Do not persist it.
     pub key: String,
     pub kind: SessionRowKind,
     pub name: Option<String>,
+    /// Primary executable icon, when observed for an application in this row.
+    pub icon: Option<Arc<ApplicationIcon>>,
     /// Sorted Core Audio session instance identifiers, not process IDs.
     pub instances: Vec<String>,
     /// At least one instance was observed active.
@@ -1338,7 +1402,7 @@ impl EndpointSessions {
 #[cfg(any(windows, test))]
 struct ObservedSession<'a> {
     kind: SessionRowKind,
-    application: Option<&'a str>,
+    application: Option<&'a Path>,
     movable: bool,
     name: Option<&'a str>,
     active: bool,
@@ -1351,7 +1415,9 @@ fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<Applicat
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (instance, session) in sessions {
         let key = match (session.kind, session.application) {
-            (SessionRowKind::Application, Some(path)) => format!("application:{path}"),
+            (SessionRowKind::Application, Some(path)) => {
+                format!("application:{}", path.display())
+            }
             _ => format!("instance:{instance}"),
         };
         groups.entry(key).or_default().push((instance, session));
@@ -1371,6 +1437,7 @@ fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<Applicat
                 name: sessions
                     .iter()
                     .find_map(|(_, session)| session.name.map(str::to_owned)),
+                icon: None,
                 instances: sessions.iter().map(|(id, _)| (*id).to_owned()).collect(),
                 active: sessions.iter().any(|(_, session)| session.active),
                 can_move: sessions.iter().any(|(_, session)| session.active)
@@ -1442,7 +1509,7 @@ mod tests {
     ) -> ObservedSession<'a> {
         ObservedSession {
             kind,
-            application,
+            application: application.map(Path::new),
             name: Some("Player"),
             active,
             movable: kind == SessionRowKind::Application,

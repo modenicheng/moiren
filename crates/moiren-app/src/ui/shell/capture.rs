@@ -695,7 +695,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         let _ = window.update(cx, |_, window, _| window.resize(viewport));
                         settle(window, &shell, Some(viewport), &capture_failure, cx).await;
                         let fixture = shell.read_with(cx, |shell, cx| {
-                            virtual_inputs::snapshot(shell.state.read(cx).snapshot.as_ref().clone())
+                            virtual_inputs::snapshot(shell.state.read(cx).snapshot.as_ref().clone(), true)
                         });
                         match fixture {
                             Ok(fixture) => {

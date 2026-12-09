@@ -137,6 +137,7 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     assert_eq!(hit(chip.bounds), Some(HitTarget::Chip { node }));
     let layout = &frame.nodes[source_index];
     assert!(layout.virtual_fader);
+    assert!(layout.knobs[0].value.bounds.top() > layout.meter.bottom());
     assert_eq!(
         hit(layout.meter),
         Some(HitTarget::Knob {

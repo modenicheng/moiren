@@ -64,6 +64,7 @@ pub struct ChipLayout {
 pub struct ApplicationRowLayout {
     pub bounds: Bounds<f32>,
     pub handle: Bounds<f32>,
+    pub icon: Bounds<f32>,
     pub fader: Bounds<f32>,
 }
 
@@ -75,12 +76,21 @@ impl ApplicationRowLayout {
             size(body.size.width, h),
         );
         let handle_w = theme::card::APPLICATION_HANDLE_W * scale;
+        let icon_w = theme::card::APPLICATION_ICON_W * scale;
+        let text_left = handle_w + icon_w + theme::SPACE_2 * scale;
         Self {
             bounds,
             handle: Bounds::new(bounds.origin, size(handle_w, h)),
+            icon: Bounds::new(
+                bounds.origin + point(handle_w, (h - icon_w) / 2.),
+                size(icon_w, icon_w),
+            ),
             fader: Bounds::new(
-                bounds.origin + point(handle_w, 20. * scale),
-                size(bounds.size.width - handle_w - 12. * scale, 24. * scale),
+                bounds.origin + point(text_left, 20. * scale),
+                size(
+                    bounds.size.width - text_left - theme::SPACE_3 * scale,
+                    24. * scale,
+                ),
             ),
         }
     }
@@ -235,11 +245,11 @@ impl NodeLayout {
             Bounds::new(
                 point(
                     right - theme::card::VIRTUAL_INPUT_FADER_W,
-                    body_top + theme::SPACE_6,
+                    body_top + theme::SPACE_3,
                 ),
                 size(
                     theme::card::VIRTUAL_INPUT_FADER_W,
-                    node.body_height - theme::SPACE_6,
+                    node.body_height - theme::SPACE_3 - theme::SPACE_4,
                 ),
             )
         } else {
@@ -277,7 +287,12 @@ impl NodeLayout {
                     return KnobLayout {
                         dial: meter,
                         label: TextLayout::new(0., 0., 0., 0.),
-                        value: TextLayout::new(right - 50., body_top + 1., 50., theme::TEXT_SM),
+                        value: TextLayout::new(
+                            right - theme::card::VIRTUAL_INPUT_VALUE_W,
+                            meter.bottom() + theme::SPACE_0_5,
+                            theme::card::VIRTUAL_INPUT_VALUE_W,
+                            theme::TEXT_SM,
+                        ),
                     };
                 }
                 if knob.control.horizontal() {

@@ -5376,7 +5376,7 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
         };
         shell.state.update(cx, |state, _| {
             state.snapshot =
-                Arc::new(virtual_inputs::snapshot(state.snapshot.as_ref().clone()).unwrap());
+                Arc::new(virtual_inputs::snapshot(state.snapshot.as_ref().clone(), false).unwrap());
         });
         cx.notify();
     });

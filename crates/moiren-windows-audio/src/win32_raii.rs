@@ -2,7 +2,9 @@
 //! audio-client stream lifetimes, kernel handle and task-memory ownership,
 //! MMCSS registration, WASAPI packet leases and bounded handle waits.
 pub use crate::process_loopback::ProcessIdentity;
-use std::{marker::PhantomData, rc::Rc};
+use std::{
+    ffi::OsString, marker::PhantomData, os::windows::ffi::OsStringExt, path::PathBuf, rc::Rc,
+};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, E_INVALIDARG, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -233,7 +235,7 @@ pub(crate) fn current_shared_mode_engine_period(
 pub struct Process {
     pub handle: OwnedHandle,
     pub identity: ProcessIdentity,
-    pub executable_path: String,
+    pub executable_path: PathBuf,
 }
 
 impl Process {
@@ -262,13 +264,12 @@ impl Process {
                 &mut length,
             )?;
         }
-        let executable_path = String::from_utf16_lossy(&name[..length as usize]);
+        let executable_path = PathBuf::from(OsString::from_wide(&name[..length as usize]));
         // Persist only basename, not a user's full application path.
-        let executable_name = executable_path
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or("unknown")
-            .to_owned();
+        let executable_name = executable_path.file_name().map_or_else(
+            || "unknown".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
         Ok(Self {
             handle,
             executable_path,

@@ -13,7 +13,7 @@ use crate::ui::pages::graph::{
 use crate::ui::theme;
 
 use super::super::NodeMeterReading;
-use super::dial::{FaderMeterReading, paint_fader_meter_track};
+use super::dial::{FaderMeterReading, fader_track_start, paint_fader_meter_track};
 use super::shared::{Label, Paint, paint_label, rounded};
 
 pub(in crate::ui) fn paint_virtual_fader(
@@ -152,33 +152,45 @@ pub(in crate::ui::pages::graph) fn paint_applications(
         });
         let icon_size = theme::ICON_SM * scale;
         let grip = app.can_move && sessions.error.is_none() && !pending;
-        let (icon, icon_color) = if pending {
-            ("icons/clock.svg", theme::WARNING)
-        } else if grip && pointer.is_some() {
-            ("icons/hand-move.svg", theme::TEXT)
+        let app_icon = frame.window_rect(row.icon);
+        if let Some(image) = app
+            .icon
+            .as_ref()
+            .and_then(|icon| paint.shapes.application_icon(icon, paint.window))
+        {
+            let _ = paint
+                .window
+                .paint_image(app_icon, app_icon, px(0.).into(), image, 0, false);
         } else {
-            ("icons/app.svg", theme::TEXT_MUTED)
-        };
-        let _ = paint.window.paint_svg(
-            frame.window_rect(Bounds::new(
-                point(
-                    row.handle.center().x - icon_size / 2.,
-                    row.bounds.center().y - icon_size / 2.,
-                ),
-                size(icon_size, icon_size),
-            )),
-            icon.into(),
-            None,
-            TransformationMatrix::unit(),
-            icon_color,
-            cx,
-        );
+            let _ = paint.window.paint_svg(
+                app_icon,
+                "icons/app.svg".into(),
+                None,
+                TransformationMatrix::unit(),
+                theme::TEXT_MUTED,
+                cx,
+            );
+        }
+        if grip && pointer.is_some() {
+            let _ = paint.window.paint_svg(
+                frame.window_rect(Bounds::new(
+                    row.handle.center() - point(icon_size / 2., icon_size / 2.),
+                    size(icon_size, icon_size),
+                )),
+                "icons/hand-move.svg".into(),
+                None,
+                TransformationMatrix::unit(),
+                theme::TEXT,
+                cx,
+            );
+        }
         let name = vad_sessions::application_name(app);
-        let x = row.fader.origin.x;
+        let axis = virtual_apps::row_axis(frame, row, scale);
+        let x = fader_track_start(axis, scale) - f32::from(frame.bounds.origin.x);
         let top = row.bounds.origin.y + theme::SPACE_1 * scale;
         let value_right = row.bounds.origin.x + row.bounds.size.width - theme::SPACE_2 * scale;
         let value_left = value_right - theme::card::APPLICATION_VALUE_W * scale;
-        let status_width = if failed {
+        let status_width = if failed || pending {
             icon_size + theme::SPACE_1 * scale
         } else {
             0.
@@ -205,13 +217,18 @@ pub(in crate::ui::pages::graph) fn paint_applications(
             },
             cx,
         );
-        if failed {
+        if failed || pending {
             let _ = paint.window.paint_svg(
                 frame.window_rect(Bounds::new(
                     point(value_left - status_width, top),
                     size(icon_size, icon_size),
                 )),
-                "icons/alert-triangle.svg".into(),
+                if failed {
+                    "icons/alert-triangle.svg"
+                } else {
+                    "icons/clock.svg"
+                }
+                .into(),
                 None,
                 TransformationMatrix::unit(),
                 border,
@@ -259,7 +276,7 @@ pub(in crate::ui::pages::graph) fn paint_applications(
         });
         paint_fader_meter_track(
             frame.window_rect(row.fader),
-            virtual_apps::row_axis(frame, row, scale),
+            axis,
             scale,
             FaderMeterReading {
                 position: app.volume,
