@@ -510,8 +510,10 @@ impl CanvasWorld {
                             && export.direction == crate::service::ExportDirection::Playback
                         {
                             card.vad_playback = Some(export.endpoint_id);
-                            card.knobs[0] =
-                                knob(KnobControl::VirtualInputGain, t!("Gain").to_string());
+                            // The export owns this input even when a saved tone binding is present.
+                            card.knobs.clear();
+                            card.knobs
+                                .push(knob(KnobControl::VirtualInputGain, t!("Gain").to_string()));
                             if let Some((_, sessions)) =
                                 super::virtual_apps::sessions(snapshot, export.endpoint_id)
                             {

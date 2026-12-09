@@ -5378,6 +5378,27 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
             state.snapshot =
                 Arc::new(virtual_inputs::snapshot(state.snapshot.as_ref().clone(), false).unwrap());
         });
+        let snapshot = &shell.state.read(cx).snapshot;
+        let source = snapshot.graph.exports[0].binding.unwrap();
+        let destination = snapshot.graph.exports[1].binding.unwrap();
+        shell.graph_view.node_positions.insert(source, (20., 90.));
+        shell
+            .graph_view
+            .node_positions
+            .insert(destination, (20., 350.));
+        for (index, node) in snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .filter(|node| node.id() != source && node.id() != destination)
+            .enumerate()
+        {
+            shell
+                .graph_view
+                .node_positions
+                .insert(node.id(), (600., 90. + index as f32 * 130.));
+        }
         cx.notify();
     });
     settle_panels(cx);
@@ -5428,13 +5449,17 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
     let fader_press = super::virtual_apps::press(&view);
     let axis = row_axis(&frame, row, layout.scale);
     let center = dial.center();
-    assert!(matches!(
-        frame.hit_test((f32::from(center.x), f32::from(center.y))),
-        Some(super::graph_canvas::HitTarget::Application {
-            control: RowControl::Gain,
-            ..
-        })
-    ));
+    let hit = frame.hit_test((f32::from(center.x), f32::from(center.y)));
+    assert!(
+        matches!(
+            hit,
+            Some(super::graph_canvas::HitTarget::Application {
+                control: RowControl::Gain,
+                ..
+            })
+        ),
+        "hit {hit:?} at {center:?} in {row:?}"
+    );
     cx.simulate_mouse_move(center, None, Modifiers::default());
     cx.update(|window, cx| {
         fader_press(
