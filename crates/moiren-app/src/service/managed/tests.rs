@@ -467,6 +467,61 @@ fn export_name_apply_recreates_without_restarting_audio() {
 }
 
 #[test]
+fn usbip_export_name_change_renames_in_place_without_recreating() {
+    let mut rig = Rig::new();
+    let adapter = Arc::new(super::super::exports::runtime::tests::FakeAdapter::usbip());
+    rig.driver.exports_runtime.adapter = Some(adapter.clone());
+    let export = ExportIntent {
+        endpoint_id: moiren_engine::node::VirtualEndpointId::from_bytes([0x91; 16]),
+        direction: ExportDirection::Playback,
+        name: "User named playback".into(),
+        channels: 2,
+        enabled: true,
+        binding: Some(rig.node(NodeKind::Source)),
+    };
+    rig.request(AppRequest::EditGraph(GraphEdit::BindOutput {
+        node: rig.node(NodeKind::Sink),
+        endpoint_id: "output".into(),
+    }));
+    rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
+        export.clone(),
+    ])));
+    rig.request(AppRequest::ApplyGraph);
+    rig.wait(|r| r.c.exports.statuses(&r.c.graph.snapshot())[0].gate_open);
+
+    let mut renamed = export.clone();
+    renamed.name = "Renamed playback from project".into();
+    rig.request(AppRequest::EditGraph(GraphEdit::SetExports(vec![
+        renamed.clone(),
+    ])));
+    rig.request(AppRequest::ApplyGraph);
+    rig.wait(|r| {
+        r.c.exports
+            .observations
+            .get(&export.endpoint_id)
+            .is_some_and(|o| o.intent.name == renamed.name && o.gate_open)
+    });
+
+    let calls = adapter.calls.lock().unwrap();
+    assert_eq!(
+        calls.iter().filter(|(kind, _, _)| kind == "create").count(),
+        1,
+        "an in-place rename must not replace the Windows device"
+    );
+    assert_eq!(
+        calls.iter().filter(|(kind, _, _)| kind == "rename").count(),
+        1
+    );
+    assert!(
+        calls.iter().all(|(kind, _, _)| kind != "remove"),
+        "an in-place rename must not detach the endpoint"
+    );
+    drop(calls);
+    assert_eq!(rig.state.starts.load(Ordering::Acquire), 1);
+    assert_eq!(rig.state.stops.load(Ordering::Acquire), 0);
+}
+
+#[test]
 fn unapplied_export_unbinding_and_removal_keep_confirmed_resources() {
     let (mut rig, adapter) = export_rig();
     rig.request(AppRequest::ApplyGraph);

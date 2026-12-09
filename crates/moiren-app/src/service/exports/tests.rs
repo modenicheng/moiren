@@ -19,6 +19,110 @@ pub(super) fn intent(graph: &ServiceGraph) -> ExportIntent {
 }
 
 #[test]
+fn a_name_change_renames_in_place_when_the_adapter_can() {
+    let mut graph = ServiceGraph::default();
+    let export = intent(&graph);
+    graph
+        .edit(GraphEdit::SetExports(vec![export.clone()]))
+        .unwrap();
+    let revision = graph.snapshot().candidate_revision;
+    let mut service = ExportService::default();
+    service.set_available(true);
+    service.set_rename_in_place(true);
+    service
+        .observe(ExportObservation {
+            intent: export.clone(),
+            generation: 1,
+            resource: ExportResourceState::Present,
+            allow_default: false,
+            // An open gate must survive a metadata-only change.
+            gate_open: true,
+            active_revision: Some(revision),
+        })
+        .unwrap();
+
+    let mut renamed = export.clone();
+    renamed.name = "Renamed playback".into();
+    graph
+        .edit(GraphEdit::SetExports(vec![renamed.clone()]))
+        .unwrap();
+
+    assert_eq!(
+        service.reconcile(&graph.snapshot()).actions,
+        vec![ExportAction::Rename {
+            endpoint_id: renamed.endpoint_id,
+            name: renamed.name.clone(),
+        }]
+    );
+}
+
+#[test]
+fn a_name_change_recreates_when_the_adapter_cannot_rename() {
+    let mut graph = ServiceGraph::default();
+    let export = intent(&graph);
+    graph
+        .edit(GraphEdit::SetExports(vec![export.clone()]))
+        .unwrap();
+    let mut service = ExportService::default();
+    service.set_available(true);
+    service
+        .observe(ExportObservation {
+            intent: export.clone(),
+            generation: 1,
+            resource: ExportResourceState::Present,
+            allow_default: false,
+            gate_open: false,
+            active_revision: None,
+        })
+        .unwrap();
+
+    let mut renamed = export.clone();
+    renamed.name = "Renamed playback".into();
+    graph.edit(GraphEdit::SetExports(vec![renamed])).unwrap();
+
+    assert_eq!(
+        service.reconcile(&graph.snapshot()).actions,
+        vec![ExportAction::Remove {
+            endpoint_id: export.endpoint_id,
+        }]
+    );
+}
+
+#[test]
+fn a_shape_change_recreates_even_when_rename_is_in_place() {
+    let mut graph = ServiceGraph::default();
+    let mut export = intent(&graph);
+    export.binding = None;
+    graph
+        .edit(GraphEdit::SetExports(vec![export.clone()]))
+        .unwrap();
+    let mut service = ExportService::default();
+    service.set_available(true);
+    service.set_rename_in_place(true);
+    service
+        .observe(ExportObservation {
+            intent: export.clone(),
+            generation: 1,
+            resource: ExportResourceState::Present,
+            allow_default: false,
+            gate_open: false,
+            active_revision: None,
+        })
+        .unwrap();
+
+    let mut narrower = export.clone();
+    narrower.channels = 1;
+    graph.edit(GraphEdit::SetExports(vec![narrower])).unwrap();
+
+    assert_eq!(
+        service.reconcile(&graph.snapshot()).actions,
+        vec![ExportAction::Remove {
+            endpoint_id: export.endpoint_id,
+        }]
+    );
+}
+
+#[test]
 fn native_name_limits_are_validated_before_applying_an_export() {
     for invalid in [
         "".into(),

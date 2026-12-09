@@ -5,8 +5,10 @@ use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
 use moiren_engine::node::VirtualEndpointId;
 use serde::{Deserialize, Serialize};
 
+mod display_name;
 mod reconcile;
 pub(crate) mod runtime;
+pub use display_name::display_name_matches;
 pub use reconcile::*;
 #[cfg(test)]
 mod tests;
@@ -116,6 +118,9 @@ pub struct ExportService {
     pub(super) available: bool,
     microphone_unavailable: bool,
     default_unsupported: bool,
+    /// The adapter can change a present endpoint's display name without
+    /// replacing the Windows device instance.
+    rename_in_place: bool,
     pub(super) authorizations: BTreeMap<VirtualEndpointId, bool>,
     pub(super) observations: BTreeMap<VirtualEndpointId, ExportObservation>,
     pub(super) windows_names: BTreeMap<VirtualEndpointId, WindowsEndpointNameObservation>,
@@ -157,6 +162,13 @@ impl ExportService {
     fn set_default_eligibility(&mut self, available: bool) {
         if self.default_unsupported == available {
             self.default_unsupported = !available;
+            self.mark_changed();
+        }
+    }
+
+    fn set_rename_in_place(&mut self, in_place: bool) {
+        if self.rename_in_place != in_place {
+            self.rename_in_place = in_place;
             self.mark_changed();
         }
     }

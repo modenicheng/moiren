@@ -2237,6 +2237,9 @@ _version: 2
 "Waiting for Windows to discover the device":
   en: Waiting for Windows to discover the device
   zh-CN: 正在等待 Windows 识别设备
+"Windows still shows %{name}":
+  en: Windows still shows %{name}
+  zh-CN: Windows 仍显示 %{name}
 "Windows audio sessions unavailable":
   en: Windows audio sessions unavailable
   zh-CN: 无法访问 Windows 音频会话

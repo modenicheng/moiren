@@ -54,6 +54,11 @@ pub(crate) trait Adapter: Send + Sync {
     fn default_eligibility(&self) -> bool {
         true
     }
+    /// Whether a display-name change keeps the Windows device instance. Only
+    /// adapters that can edit the endpoint's persistent property store may.
+    fn rename_in_place(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) struct Runtime {
@@ -267,6 +272,11 @@ impl Runtime {
                 .as_ref()
                 .is_none_or(|a| a.default_eligibility()),
         );
+        service.set_rename_in_place(
+            self.adapter
+                .as_ref()
+                .is_some_and(|adapter| adapter.rename_in_place()),
+        );
         if self.basis != basis {
             self.ticket = self
                 .adapter
@@ -346,6 +356,7 @@ impl Runtime {
                 let id = match &action {
                     ExportAction::Create { intent, .. } => intent.endpoint_id,
                     ExportAction::Remove { endpoint_id }
+                    | ExportAction::Rename { endpoint_id, .. }
                     | ExportAction::SetGate { endpoint_id, .. }
                     | ExportAction::SetDefaultEligibility { endpoint_id, .. } => *endpoint_id,
                 };
@@ -487,6 +498,9 @@ impl Adapter for WindowsAdapter {
                         "export snapshot is unknown; retirement remains pending".to_string()
                     })
                     .and_then(|expected| dispatched(self.0.retire_export(endpoint_id, expected))),
+                ExportAction::Rename { .. } => {
+                    Err("in-place export rename is not supported by the native VAD adapter".into())
+                }
                 _ => Err("export retirement requires a drained owner".into()),
             };
             if let Err(error) = result {
