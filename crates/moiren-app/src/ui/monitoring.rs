@@ -35,17 +35,23 @@ const REST_BELOW_TICK_DB: f32 = 24.;
 pub(super) const REST_DB: f32 = SCALE_TICK_DB - REST_BELOW_TICK_DB;
 
 mod ballistics;
+mod display;
 pub(crate) mod perf;
 mod reduction;
 pub(crate) mod runtime;
 mod spectrum;
 mod table;
 use crate::project::MeterDisplayPreferences;
+#[cfg(test)]
 use ballistics::ChannelBallistics;
 #[cfg(test)]
 use ballistics::{PEAK_HOLD, RMS_INTEGRATION};
+pub use display::CLIP_RESET_HOLD;
+use display::{ClipLatch, MeterDisplay};
 pub use reduction::NodeReductions;
 pub use spectrum::{NodeSpectra, OctaveGrid, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
+#[cfg(test)]
+use table::SUBSCRIPTION_GRACE;
 use table::{SubscriptionTable, TopicSubscription};
 
 /// Ballistics-processed presentation reading for one channel: the moving
@@ -175,7 +181,7 @@ impl MeterSubscriptions {
     pub fn display_input(&self) -> Option<[DisplayLevel; 2]> {
         self.input_subscription
             .as_ref()
-            .and_then(|subscription| stereo_display(subscription.display.as_deref()))
+            .and_then(|subscription| stereo_display(subscription.display.levels()))
     }
 
     /// Whether every observed point is parked at the scale bottom, so the
@@ -192,7 +198,7 @@ impl MeterSubscriptions {
     pub fn display_output(&self) -> Option<[DisplayLevel; 2]> {
         self.output_subscription
             .as_ref()
-            .and_then(|subscription| stereo_display(subscription.display.as_deref()))
+            .and_then(|subscription| stereo_display(subscription.display.levels()))
     }
 
     fn update_points_at(
@@ -268,16 +274,16 @@ impl MeterSubscriptions {
             // status did, which still wakes every lifecycle transition
             // (fresh subscription, stall, hide, stop).
             if let Some(subscription) = self.input_subscription.as_mut() {
-                subscription.settings = self.settings;
+                subscription.display.set_preferences(self.settings);
                 subscription.poll(now);
-                self.input = stereo_levels(subscription.levels.as_deref());
-                self.input_status = subscription.status.clone();
+                self.input = stereo_levels(subscription.display.raw_levels());
+                self.input_status = subscription.display.status();
             }
             if let Some(subscription) = self.output_subscription.as_mut() {
-                subscription.settings = self.settings;
+                subscription.display.set_preferences(self.settings);
                 subscription.poll(now);
-                self.output = stereo_levels(subscription.levels.as_deref());
-                self.output_status = subscription.status.clone();
+                self.output = stereo_levels(subscription.display.raw_levels());
+                self.output_status = subscription.display.status();
             }
         } else {
             self.clear();
@@ -350,29 +356,15 @@ struct MeterSubscription {
     /// restarts sequence numbering, so the fences reset with it.
     subscription_epoch: u64,
     sequence_fence: u64,
-    last_delivery: Option<Instant>,
     last_window: Option<(u64, u64)>,
-    levels: Option<Box<[ChannelLevel]>>,
     channels: usize,
-    status: MeterStatus,
-    settings: MeterDisplayPreferences,
-    ballistics: Vec<ChannelBallistics>,
-    display: Option<Box<[DisplayLevel]>>,
-    /// Whether the last poll drained a publication: only a published
-    /// window may latch a clip, so a manual clip reset holds while the
-    /// stream stalls instead of re-latching off the persisted reading.
-    /// The table's caller reads this after the pass.
-    last_poll_published: bool,
+    /// Everything display-bearing about the meter — the raw reading, its
+    /// ballistics-smoothed presentation, and the delivery bookkeeping
+    /// (sequence fence, staleness, wake rule) both need. The subscription
+    /// keeps only the source-side half: reading the lease's newest window
+    /// and fencing it.
+    display: MeterDisplay,
 }
-
-/// How long a manually reset clip latch refuses to re-latch. A running
-/// stream at or over 0 dBFS republishes an overloading window every few
-/// milliseconds, so without a hold a reset would be undone between the
-/// press's own frame and the next one and the lamp would never appear to
-/// go out. The hold covers the click's visual acknowledgement; after it a
-/// genuinely continuing overload latches again, so the lamp still warns
-/// about a signal that keeps clipping instead of hiding it.
-pub const CLIP_RESET_HOLD: Duration = Duration::from_millis(300);
 
 /// The per-node level table: one [`MeterSubscription`] per visible node
 /// (outliving visibility by the shared grace window), plus the payload
@@ -385,35 +377,10 @@ pub struct NodeMeters {
     generation: Option<SessionGeneration>,
     settings: MeterDisplayPreferences,
     table: SubscriptionTable<MeterSubscription>,
-    clips: BTreeMap<NodeId, ClipHold>,
-    /// When each node's clip latch was last reset by hand. Entries older
-    /// than [`CLIP_RESET_HOLD`] are dropped as they are read, so the map
-    /// holds at most the nodes reset in the last half second.
-    clip_resets: BTreeMap<NodeId, Instant>,
-}
-
-#[derive(Default)]
-struct ClipHold(Vec<bool>);
-
-impl ClipHold {
-    /// Latches overload per channel and reports whether the latch state
-    /// changed, so the pump can wake on a freshly lit clip without cloning
-    /// the latch vector to compare (HC-14). A widening (new channels)
-    /// counts as a change, exactly as the previous before/after compare did.
-    /// While `held` — the manual-reset hold has not expired — an overload
-    /// is observed but not latched: the next window after the hold expires
-    /// latches it normally.
-    fn observe(&mut self, levels: &[ChannelLevel], held: bool) -> bool {
-        let mut changed = self.0.len() != levels.len();
-        self.0.resize(levels.len(), false);
-        for (clip, level) in self.0.iter_mut().zip(levels) {
-            if !*clip && !held && level.peak >= 1. {
-                *clip = true;
-                changed = true;
-            }
-        }
-        changed
-    }
+    /// Each node's clip latch. The latch carries its own manual-reset
+    /// timestamp, so the hold is judged live against the pump's clock and
+    /// needs no second map of expiring reset entries.
+    clips: BTreeMap<NodeId, ClipLatch>,
 }
 
 impl NodeMeters {
@@ -423,7 +390,6 @@ impl NodeMeters {
             settings: MeterDisplayPreferences::default(),
             table: SubscriptionTable::new(handle),
             clips: BTreeMap::new(),
-            clip_resets: BTreeMap::new(),
         }
     }
 
@@ -446,10 +412,9 @@ impl NodeMeters {
         now: Instant,
     ) -> bool {
         if self.generation != Some(snapshot.generation) {
-            self.clips.clear();
             // A manual reset belongs to the latch it cleared: a new session
             // generation starts over, with nothing to hold back.
-            self.clip_resets.clear();
+            self.clips.clear();
             self.generation = Some(snapshot.generation);
         }
         let resolve = |id: NodeId| {
@@ -475,12 +440,7 @@ impl NodeMeters {
             .retain(|id, _| snapshot.graph.node(*id).is_some());
         for id in self.table.take_rebuilt() {
             self.clips.remove(&id);
-            self.clip_resets.remove(&id);
         }
-        // Expired holds are dropped as they are read, so the map only ever
-        // holds the nodes reset inside the current hold.
-        self.clip_resets
-            .retain(|_, reset| now.saturating_duration_since(*reset) < CLIP_RESET_HOLD);
         // Only a freshly published window may latch a clip: observing the
         // persisted reading between windows would re-latch a manually reset
         // latch while the stream stalls. A manually reset latch also
@@ -488,11 +448,14 @@ impl NodeMeters {
         // still overloading cannot relight the lamp in the instant after
         // the click.
         for (id, subscription) in self.table.iter() {
-            if subscription.last_poll_published
-                && let Some(levels) = subscription.levels.as_deref()
+            if subscription.display.took_window()
+                && let Some(levels) = subscription.display.raw_levels()
             {
-                let held = self.clip_resets.contains_key(id);
-                changed |= self.clips.entry(*id).or_default().observe(levels, held);
+                // The latch is looked up by its node key while the peaks
+                // borrow the stored reading, so the two borrows stay
+                // disjoint and nothing is copied per pump (HC-14).
+                let latch = self.clips.entry(*id).or_default();
+                changed |= latch.observe(levels.len(), |index| levels[index].peak, now);
             }
         }
         changed
@@ -514,19 +477,19 @@ impl NodeMeters {
     pub fn channel_levels(&self, id: NodeId) -> Option<&[DisplayLevel]> {
         self.table
             .get(id)
-            .and_then(|subscription| subscription.display.as_deref())
+            .and_then(|subscription| subscription.display.levels())
     }
 
     pub fn raw_levels(&self, id: NodeId) -> Option<&[ChannelLevel]> {
         self.table
             .get(id)
-            .and_then(|subscription| subscription.levels.as_deref())
+            .and_then(|subscription| subscription.display.raw_levels())
     }
 
     pub fn status(&self, id: NodeId) -> MeterStatus {
         self.table
             .get(id)
-            .map(|subscription| subscription.status.clone())
+            .map(|subscription| subscription.display.status())
             .unwrap_or(MeterStatus::Waiting)
     }
 
@@ -541,7 +504,7 @@ impl NodeMeters {
     pub fn channel_clips(&self, id: NodeId) -> &[bool] {
         self.clips
             .get(&id)
-            .map(|hold| hold.0.as_slice())
+            .map(ClipLatch::clips)
             .unwrap_or_default()
     }
 
@@ -551,27 +514,16 @@ impl NodeMeters {
     /// faster than the user can see it. Takes the reset's instant so tests
     /// can drive the hold; the click handler passes the live clock.
     pub fn reset_clip_at(&mut self, id: NodeId, now: Instant) {
-        self.clips.remove(&id);
-        self.clip_resets.insert(id, now);
+        // The entry is materialized even for a node holding no latch yet:
+        // the reset's hold is a fact about the node, independent of
+        // whether a latch existed to clear.
+        self.clips.entry(id).or_default().reset(now);
     }
 
     /// Whether `id`'s manual reset still holds its latch off at `now`.
     pub fn clip_reset_held(&self, id: NodeId, now: Instant) -> bool {
-        self.clip_resets
-            .get(&id)
-            .is_some_and(|reset| now.saturating_duration_since(*reset) < CLIP_RESET_HOLD)
+        self.clips.get(&id).is_some_and(|latch| latch.held(now))
     }
-}
-
-/// What one pump of a subscription observed. `published` says windows were
-/// accepted; `raw_changed` says the stored reading moved. Callers may wake
-/// the interface only on the latter (plus status and clip changes): a
-/// running stream publishes unchanged windows at its own cadence, so a
-/// publication alone must not notify, and reporting the change from the
-/// drain itself spares the caller a pre-poll clone of every reading.
-struct MeterPoll {
-    published: bool,
-    raw_changed: bool,
 }
 
 impl TopicSubscription for MeterSubscription {
@@ -584,7 +536,7 @@ impl TopicSubscription for MeterSubscription {
 
     fn build(_handle: AppHandle, topic: &Self::Topic, settings: &MeterDisplayPreferences) -> Self {
         let mut this = Self::new(topic.0.clone(), topic.1);
-        this.settings = *settings;
+        this.display.set_preferences(*settings);
         this
     }
 
@@ -593,22 +545,21 @@ impl TopicSubscription for MeterSubscription {
     }
 
     fn prepare(&mut self, settings: &MeterDisplayPreferences) {
-        self.settings = *settings;
+        self.display.set_preferences(*settings);
     }
 
-    /// Drain, step the display ballistics, and report the payload's wake
-    /// rule: a raw reading change or a status transition. A publication
-    /// alone must not wake the interface — a running stream publishes
-    /// silence windows too, and notifying on each would repaint at the
-    /// control-poll rate forever. (Clip-latch changes wake as well; the
-    /// table's caller folds those in, observing only freshly published
-    /// readings.)
+    /// Drain, step the display, and report whether the interface must
+    /// wake: a new window, a raw reading change, a status transition, or a
+    /// display layer that moved. A running stream keeps publishing silence
+    /// windows whose readings never move a layer, so those never wake —
+    /// notifying on each would repaint at the control-poll rate forever.
+    /// (Clip-latch changes wake as well; the table's caller folds those
+    /// in, observing only freshly published readings.)
     fn poll(&mut self, now: Instant) -> bool {
-        let status = self.status.clone();
-        let poll = self.poll_windows(now);
-        self.advance_display(now);
-        self.last_poll_published = poll.published;
-        poll.raw_changed || self.status != status
+        let source_present = self.topic.publisher_present();
+        let published = self.poll_windows(now, source_present);
+        let visible = self.display.poll(now, source_present);
+        published || visible
     }
 }
 
@@ -616,7 +567,7 @@ impl MeterSubscription {
     /// Whether every layer of every channel is parked at the scale bottom:
     /// further frames would not move anything a viewer can see.
     fn at_rest(&self) -> bool {
-        self.ballistics.iter().all(|channel| channel.at_rest())
+        self.display.at_rest()
     }
 
     fn new(topic: LevelSource, channels: usize) -> Self {
@@ -631,57 +582,47 @@ impl MeterSubscription {
             // retained values by activation generation, so anything from
             // before this lease's demand burst is filtered on the bus side.
             sequence_fence: 0,
-            last_delivery: None,
             last_window: None,
-            levels: None,
             channels,
-            status: MeterStatus::Waiting,
-            settings: MeterDisplayPreferences::default(),
-            ballistics: Vec::new(),
-            display: None,
-            last_poll_published: false,
+            display: MeterDisplay::new(STALE_AFTER),
         }
     }
 
     /// Reads the newest engine window through the lease — the engine topic
     /// supersedes, so windows published between two reads collapse into the
-    /// newest — and folds it exactly as the relay-era drain did. Reports
-    /// whether a new publication was accepted and whether the raw reading
-    /// moved.
-    fn poll_windows(&mut self, now: Instant) -> MeterPoll {
-        let mut raw_changed = false;
-        if !self.topic.publisher_present() {
-            raw_changed |= self.levels.is_some();
-            self.levels = None;
-            self.last_delivery = None;
+    /// newest — and folds it into the display exactly as the relay-era
+    /// drain did. Reports whether a new publication was accepted or the
+    /// raw reading moved (including a drop to none). The delivery
+    /// bookkeeping itself — staleness, waiting — lives in
+    /// [`MeterDisplay::poll`], which runs once per pump after this drain.
+    fn poll_windows(&mut self, now: Instant, source_present: bool) -> bool {
+        if !source_present {
+            // The transition is itself the wake: an absent publisher is
+            // news exactly once, whether or not a reading was stored (and
+            // a persisted stall without readings — a Waiting meter whose
+            // publisher vanished — must wake just the same).
+            let dropped = self.display.raw_levels().is_some()
+                || self.display.status() != MeterStatus::NoPublisher;
+            self.display.drop_source();
             self.subscription_epoch = 0;
             self.sequence_fence = 0;
             self.last_window = None;
-            self.status = MeterStatus::NoPublisher;
-            return MeterPoll {
-                published: false,
-                raw_changed,
-            };
+            return dropped;
         }
         // Split the borrows for the in-place read: the lease reads the
         // engine slot under its lock while the fold below mutates only the
-        // payload fields.
+        // display.
         let MeterSubscription {
             lease,
             subscription_epoch,
             sequence_fence,
             last_window,
-            last_delivery,
-            levels,
             channels,
-            status,
-            settings,
-            ballistics,
             display,
             ..
         } = self;
         let channels = *channels;
-        let settings = *settings;
+        let mut raw_changed = false;
         let accepted = lease.as_ref().and_then(|lease| {
             lease.read_latest(|epoch, window| {
                 // A renewed engine subscription restarts sequence numbering:
@@ -690,6 +631,7 @@ impl MeterSubscription {
                     *subscription_epoch = epoch;
                     *sequence_fence = 0;
                     *last_window = None;
+                    display.reset_sequence_fence();
                 }
                 let meta = window.meta();
                 let header = *window.header();
@@ -708,105 +650,12 @@ impl MeterSubscription {
                 let fresh = *last_window != Some(window_id);
                 *sequence_fence = meta.sequence;
                 *last_window = Some(window_id);
-                *last_delivery = Some(now);
-                *status = MeterStatus::Live;
-                match levels.as_deref_mut() {
-                    Some(levels) => {
-                        // `levels` carries one published window's readings.
-                        // The max fold below only re-reads the *same* window
-                        // between polls, so a peak may hold what that window
-                        // reported — never a peak from an earlier window: a
-                        // carried-over full-scale peak latched the clip lamp
-                        // long after the signal had settled below 0 dBFS.
-                        // A new window replaces the readings instead.
-                        if fresh {
-                            for (level, element) in levels.iter_mut().zip(elements) {
-                                *level = *element;
-                            }
-                            raw_changed = true;
-                        } else {
-                            for (level, element) in levels.iter_mut().zip(elements) {
-                                raw_changed |=
-                                    element.peak > level.peak || element.rms != level.rms;
-                                level.peak = level.peak.max(element.peak);
-                                level.rms = element.rms;
-                            }
-                        }
-                    }
-                    None => {
-                        *levels = Some(elements.to_vec().into_boxed_slice());
-                        raw_changed = true;
-                    }
-                }
-                let duration = window_secs(header);
-                sync_ballistics(ballistics, display, channels);
-                for (channel, element) in ballistics.iter_mut().zip(elements) {
-                    channel.settings = settings;
-                    channel.ingest(*element, duration, now);
-                }
+                raw_changed |=
+                    display.observe(meta.sequence, fresh, elements, window_secs(header), now);
                 Some(())
             })
         });
-        if accepted.is_some() {
-            return MeterPoll {
-                published: true,
-                raw_changed,
-            };
-        }
-        if last_delivery.is_some_and(|last| now.saturating_duration_since(last) >= STALE_AFTER) {
-            raw_changed |= levels.is_some();
-            *levels = None;
-            *status = MeterStatus::Stale;
-        } else if last_delivery.is_none() {
-            *status = MeterStatus::Waiting;
-        }
-        MeterPoll {
-            published: false,
-            raw_changed,
-        }
-    }
-
-    /// Step the display ballistics. Runs on every pump (display frame or
-    /// control-side timer); a frame that drained no window holds every
-    /// layer, and the display is `None` exactly when the raw observation is.
-    fn advance_display(&mut self, now: Instant) {
-        let Some(levels) = self.levels.as_deref() else {
-            self.display = None;
-            self.ballistics.clear();
-            return;
-        };
-        sync_ballistics(&mut self.ballistics, &mut self.display, levels.len());
-        let display = self.display.as_deref_mut().expect("sized with ballistics");
-        for (channel, shown) in self.ballistics.iter_mut().zip(display.iter_mut()) {
-            channel.settings = self.settings;
-            channel.advance(now);
-            *shown = channel.level();
-        }
-    }
-}
-
-fn sync_ballistics(
-    ballistics: &mut Vec<ChannelBallistics>,
-    display: &mut Option<Box<[DisplayLevel]>>,
-    channels: usize,
-) {
-    if ballistics.len() != channels
-        || display
-            .as_deref()
-            .is_none_or(|display| display.len() != channels)
-    {
-        *ballistics = (0..channels).map(|_| ChannelBallistics::new()).collect();
-        *display = Some(
-            vec![
-                DisplayLevel {
-                    bar: 0.,
-                    marker: 0.,
-                    rms: 0.
-                };
-                channels
-            ]
-            .into(),
-        );
+        accepted.is_some() || raw_changed
     }
 }
 
@@ -917,56 +766,33 @@ mod tests {
     }
 
     #[test]
-    fn clip_hold_retains_each_channel_until_explicit_reset() {
-        let mut hold = ClipHold::default();
-        hold.observe(
-            &[
-                ChannelLevel { peak: 1., rms: 0.5 },
-                ChannelLevel {
-                    peak: 0.9,
-                    rms: 0.5,
-                },
-            ],
-            false,
-        );
-        hold.observe(
-            &[
-                ChannelLevel { peak: 0., rms: 0. },
-                ChannelLevel { peak: 0., rms: 0. },
-            ],
-            false,
-        );
-        assert_eq!(hold.0, [true, false]);
-        hold.observe(
-            &[
-                ChannelLevel { peak: 0., rms: 0. },
-                ChannelLevel {
-                    peak: 1.1,
-                    rms: 0.8,
-                },
-            ],
-            false,
-        );
-        assert_eq!(hold.0, [true, true]);
-        hold = ClipHold::default();
-        assert!(hold.0.is_empty());
+    fn clip_latch_retains_each_channel_until_explicit_reset() {
+        let now = Instant::now();
+        let mut latch = ClipLatch::default();
+        latch.observe_slice(&[1., 0.9][..], now);
+        latch.observe_slice(&[0., 0.][..], now);
+        assert_eq!(latch.clips(), &[true, false]);
+        latch.observe_slice(&[0., 1.1][..], now);
+        assert_eq!(latch.clips(), &[true, true]);
+        latch = ClipLatch::default();
+        assert!(latch.clips().is_empty());
     }
 
     #[test]
-    fn clip_hold_observes_but_does_not_latch_while_a_manual_reset_holds() {
-        let mut hold = ClipHold::default();
-        let overload = [ChannelLevel {
-            peak: 1.2,
-            rms: 0.9,
-        }; 2];
-        // A fresh hold widens to the first window's channel count, which is
+    fn clip_latch_observes_but_does_not_latch_while_a_manual_reset_holds() {
+        let start = Instant::now();
+        let mut latch = ClipLatch::default();
+        // The manual reset starts the hold: overloads are observed but the
+        // latch stays off while it lasts.
+        latch.reset(start);
+        // A fresh latch widens to the first window's channel count, which is
         // reported as a layout change, but nothing lights.
-        assert!(hold.observe(&overload, true));
-        assert_eq!(hold.0, [false, false], "a held latch stays dark");
+        assert!(latch.observe_slice(&[1.2, 1.2][..], start));
+        assert_eq!(latch.clips(), &[false, false], "a held latch stays dark");
         // The hold expiring is what lets the same still-overloading window
         // latch again: the latch itself remembers nothing about the hold.
-        assert!(hold.observe(&overload, false));
-        assert_eq!(hold.0, [true, true]);
+        assert!(latch.observe_slice(&[1.2, 1.2][..], start + CLIP_RESET_HOLD));
+        assert_eq!(latch.clips(), &[true, true]);
     }
 
     /// The manual reset's hold is time, not a latch: inside
@@ -1074,23 +900,139 @@ mod tests {
         crate::ui::shell::test_harness::finish_service(runtime);
     }
 
+    /// A clip latch belongs to the node, not to its meter subscription:
+    /// dropping the subscription (an empty visible set pushed past the
+    /// shared grace window) must leave a lit latch lit, because the lamp's
+    /// truth outlives the meter that fed it.
+    #[test]
+    fn clip_latch_survives_a_dropped_subscription() {
+        use crate::service::{
+            AppRequest, InputSelection, ManagedDriver, ServiceRuntime, SessionPhase, SessionSpec,
+            test_backend::FakeBackend,
+        };
+        use std::sync::atomic::Ordering;
+
+        let backend = FakeBackend::default();
+        backend.0.timed_meter_frames.store(96, Ordering::Relaxed);
+        let runtime = ServiceRuntime::spawn_with_driver(ManagedDriver::new(move |_| {
+            Ok(Box::new(backend.clone()))
+        }))
+        .unwrap();
+        let handle = runtime.handle();
+        handle
+            .try_request(AppRequest::Start(SessionSpec {
+                source: InputSelection::Physical {
+                    endpoint_id: "input".into(),
+                },
+                output_endpoint_id: "output".into(),
+                gain: 1.,
+                pan: 0.,
+                max_block_frames: 256,
+            }))
+            .unwrap();
+        let snapshot = crate::ui::shell::test_harness::wait_for(Duration::from_secs(3), || {
+            handle
+                .try_snapshot()
+                .filter(|snapshot| snapshot.phase == SessionPhase::Running)
+        });
+        let node = snapshot.graph.graph.nodes()[0].id();
+        let mut meters = NodeMeters::new(handle.clone());
+        // The subscription is built on its first pass; after that every pass
+        // drains a fresh full-scale window (the fake backend keeps rendering
+        // 96-frame blocks), so each `update_at` below observes an overload.
+        crate::ui::shell::test_harness::wait_until(Duration::from_secs(3), || {
+            let now = Instant::now();
+            meters.update_at(&snapshot, [node], now);
+            std::thread::sleep(Duration::from_millis(5));
+            meters.clips(node) == [true, true]
+        });
+        assert!(
+            meters.levels(node).is_some(),
+            "the fixture must hold a live, reading subscription"
+        );
+        // An empty visible set pushed past SUBSCRIPTION_GRACE drops the
+        // node's subscription…
+        meters.update_at(
+            &snapshot,
+            [],
+            Instant::now() + SUBSCRIPTION_GRACE + Duration::from_millis(50),
+        );
+        assert!(
+            meters.levels(node).is_none(),
+            "the subscription must be dropped past the grace window"
+        );
+        // …while the node's clip latch survives it.
+        assert_eq!(
+            meters.clips(node),
+            [true, true],
+            "the latch must outlive the dropped subscription"
+        );
+        crate::ui::shell::test_harness::finish_service(runtime);
+    }
+
+    /// The display owns a sequence fence of its own: a window whose
+    /// sequence does not advance past the last accepted one is a replay,
+    /// not fresh audio, and must leave the stored reading untouched.
+    #[test]
+    fn display_rejects_a_replayed_sequence() {
+        let start = Instant::now();
+        let mut display = MeterDisplay::new(STALE_AFTER);
+        let levels = [ChannelLevel {
+            peak: 0.5,
+            rms: 0.3,
+        }; 2];
+        assert!(display.observe(1, true, &levels, WINDOW, start));
+        let accepted = display
+            .raw_levels()
+            .expect("the first window is stored")
+            .to_vec();
+        assert!(
+            !display.observe(1, true, &levels, WINDOW, start + WINDOW),
+            "a replayed sequence must be refused"
+        );
+        assert_eq!(
+            display.raw_levels(),
+            Some(accepted.as_slice()),
+            "the refused window must not touch the stored reading"
+        );
+    }
+
+    /// Dropping the source clears the sequence fence with the readings, so
+    /// a re-subscribed topic that restarts its numbering at low sequences
+    /// is accepted again instead of being fenced out forever.
+    #[test]
+    fn drop_source_resets_the_fence() {
+        let start = Instant::now();
+        let mut display = MeterDisplay::new(STALE_AFTER);
+        let levels = [ChannelLevel {
+            peak: 0.5,
+            rms: 0.3,
+        }; 2];
+        assert!(display.observe(5, true, &levels, WINDOW, start));
+        display.drop_source();
+        assert_eq!(display.status(), MeterStatus::NoPublisher);
+        assert_eq!(display.raw_levels(), None);
+        assert_eq!(display.levels(), None);
+        assert!(
+            display.observe(1, true, &levels, WINDOW, start + WINDOW),
+            "a restarted numbering below the old fence must be accepted"
+        );
+    }
+
     /// The clip judges one window's own peak, and a re-read of that same
     /// window keeps what it reported. A peak from an earlier window must
     /// never linger: carried over, it latched the lamp again long after the
     /// signal had settled below 0 dBFS.
     #[test]
-    fn the_clip_judges_the_rereread_window_and_keeps_its_latch() {
-        let mut hold = ClipHold::default();
-        let hot = [ChannelLevel {
-            peak: 1.4,
-            rms: 0.9,
-        }];
+    fn clip_latch_judges_the_reread_window_and_keeps_its_latch() {
+        let now = Instant::now();
+        let mut latch = ClipLatch::default();
         // A full-scale window latches.
-        assert!(hold.observe(&hot, false));
-        assert_eq!(hold.0, [true]);
+        assert!(latch.observe_slice(&[1.4][..], now));
+        assert_eq!(latch.clips(), &[true]);
         // Re-reading that same window again keeps the latch (nothing to do).
-        assert!(!hold.observe(&hot, false));
-        assert_eq!(hold.0, [true]);
+        assert!(!latch.observe_slice(&[1.4][..], now));
+        assert_eq!(latch.clips(), &[true]);
     }
 
     /// After a manual reset, a settled window must leave the lamp out at any
@@ -1098,49 +1040,36 @@ mod tests {
     /// which for a settled signal is below full scale. A carried-over peak
     /// from before the reset is exactly what used to relight it.
     #[test]
-    fn a_settled_window_after_a_reset_keeps_the_lamp_out() {
-        let mut hold = ClipHold::default();
-        hold.observe(
-            &[ChannelLevel {
-                peak: 1.4,
-                rms: 0.9,
-            }],
-            false,
-        );
-        assert_eq!(hold.0, [true]);
+    fn a_settled_window_after_a_clip_latch_reset_keeps_the_lamp_out() {
+        let start = Instant::now();
+        let mut latch = ClipLatch::default();
+        latch.observe_slice(&[1.4][..], start);
+        assert_eq!(latch.clips(), &[true]);
         // The press clears the latch; the hold keeps it clear.
-        hold.0.clear();
-        let settled = [ChannelLevel {
-            peak: 0.25,
-            rms: 0.2,
-        }];
-        for _ in 0..100 {
-            hold.observe(&settled, false);
+        latch.reset(start);
+        let settled = [0.25_f32];
+        // Every observe below sits past the hold, so what keeps the lamp
+        // out is the settled reading itself, not the hold.
+        for step in 1..=100 {
+            let now = start + CLIP_RESET_HOLD + WINDOW * step;
+            latch.observe_slice(&settled[..], now);
         }
-        assert_eq!(hold.0, [false]);
+        assert_eq!(latch.clips(), &[false]);
         // A genuine overload latches again.
-        assert!(hold.observe(
-            &[ChannelLevel {
-                peak: 1.01,
-                rms: 1.0,
-            }],
-            false
-        ));
-        assert_eq!(hold.0, [true]);
+        assert!(latch.observe_slice(&[1.01][..], start + CLIP_RESET_HOLD + WINDOW * 101));
+        assert_eq!(latch.clips(), &[true]);
     }
 
     #[test]
-    fn clip_hold_retains_overloads_beyond_the_stereo_pair() {
-        let mut hold = ClipHold::default();
-        let mut levels = [ChannelLevel { peak: 0., rms: 0. }; 6];
-        levels[5].peak = 1.2;
-        hold.observe(&levels, false);
-        levels[5].peak = 0.;
-        hold.observe(&levels, false);
-        assert_eq!(
-            hold.0.as_slice(),
-            &[false, false, false, false, false, true]
-        );
+    fn clip_latch_retains_overloads_beyond_the_stereo_pair() {
+        let now = Instant::now();
+        let mut latch = ClipLatch::default();
+        let mut peaks = [0f32; 6];
+        peaks[5] = 1.2;
+        latch.observe_slice(&peaks[..], now);
+        peaks[5] = 0.;
+        latch.observe_slice(&peaks[..], now);
+        assert_eq!(latch.clips(), &[false, false, false, false, false, true]);
     }
 
     #[test]
