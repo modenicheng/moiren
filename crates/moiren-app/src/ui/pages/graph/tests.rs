@@ -5368,13 +5368,19 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
     view.update(cx, |shell, cx| {
         shell.chrome.sidebar_open = false;
         shell.chrome.inspector_open = false;
-        shell.graph_view.camera = Camera::default();
+        shell.graph_view.camera = Camera {
+            pan_x: 100.,
+            pan_y: 60.,
+            zoom: 0.8,
+            adjusted: true,
+        };
         shell.state.update(cx, |state, _| {
             state.snapshot =
                 Arc::new(virtual_inputs::snapshot(state.snapshot.as_ref().clone()).unwrap());
         });
         cx.notify();
     });
+    settle_panels(cx);
     render(cx);
     let frame = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
     let mut inputs = frame
