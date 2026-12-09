@@ -773,7 +773,7 @@ pub fn graph_canvas_view(
                             ),
                             Some(HitTarget::Knob { node, control }) => {
                                 let fader = control
-                                    .horizontal()
+                                    .fader()
                                     .then(|| {
                                         frame
                                             .world

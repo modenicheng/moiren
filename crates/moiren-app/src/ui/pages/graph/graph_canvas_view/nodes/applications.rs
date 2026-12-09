@@ -24,22 +24,35 @@ pub(in crate::ui) fn paint_virtual_fader(
     window: &mut Window,
 ) {
     if let Some(knob) = node.knobs.first() {
-        paint_fader_meter_track(
-            frame.window_rect(layout.meter),
-            layout.fader_axis(frame, layout.meter),
+        let Some(fader) = layout.knobs.first() else {
+            return;
+        };
+        let axis = layout.fader_axis(frame, fader.dial);
+        let dial = frame.window_rect(fader.dial);
+        let track = Bounds::new(
+            point(dial.left(), px(axis.center(1.))),
+            size(dial.size.width, px(axis.center(0.) - axis.center(1.))),
+        );
+        crate::ui::widgets::fader::paint_vertical_fader(
+            track,
+            1. - knob.position,
             layout.scale,
-            FaderMeterReading {
-                position: Some(knob.position),
-                unity: Some(knob.origin),
-                levels: reading.and_then(|reading| {
-                    reading
-                        .levels
-                        .as_ref()
-                        .map(|levels| levels.as_slice())
-                        .or_else(|| reading.mono.as_ref().map(std::slice::from_ref))
-                }),
-                clips: Some(reading.map_or([false; 2], |reading| reading.clips)),
-            },
+            window,
+        );
+        let levels = reading.and_then(|reading| {
+            reading
+                .levels
+                .as_ref()
+                .map(|levels| levels.as_slice())
+                .or_else(|| reading.mono.as_ref().map(std::slice::from_ref))
+        });
+        let clips = reading.map_or([false; 2], |reading| reading.clips);
+        crate::ui::widgets::meters::paint_scaled_channel_tracks(
+            frame.window_rect(layout.meter),
+            levels,
+            node.channels,
+            &clips,
+            layout.scale,
             window,
         );
     }

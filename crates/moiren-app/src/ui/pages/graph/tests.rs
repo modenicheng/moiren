@@ -5360,7 +5360,7 @@ fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppC
 fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::TestAppContext) {
     use super::graph_canvas::ApplicationRowLayout;
     use super::graph_canvas_view::fader_clip_bounds;
-    use super::virtual_apps::row_axis;
+    use super::virtual_apps::{RowControl, RowPress, row_axis};
     use crate::ui::shell::capture::virtual_inputs;
 
     let (view, cx, runtime) = test_shell(cx);
@@ -5425,7 +5425,30 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
         assert!(shell.graph_gestures.application.is_none());
         assert!(!shell.state.read(cx).pending_request);
     });
-    press(cx, dial.center());
+    let fader_press = super::virtual_apps::press(&view);
+    let axis = row_axis(&frame, row, layout.scale);
+    let center = dial.center();
+    assert!(matches!(
+        frame.hit_test((f32::from(center.x), f32::from(center.y))),
+        Some(super::graph_canvas::HitTarget::Application {
+            control: RowControl::Gain,
+            ..
+        })
+    ));
+    cx.simulate_mouse_move(center, None, Modifiers::default());
+    cx.update(|window, cx| {
+        fader_press(
+            RowPress {
+                device: source.vad_playback.unwrap(),
+                generation: source.application_generation.unwrap(),
+                row: 0,
+                control: RowControl::Gain,
+                axis,
+            },
+            window,
+            cx,
+        );
+    });
     view.read_with(cx, |shell, _| {
         assert!(shell.graph_gestures.application.is_some());
         assert!(

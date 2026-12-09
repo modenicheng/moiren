@@ -220,7 +220,7 @@ pub(in crate::ui) fn paint_node(
                         Label {
                             text: &knob.value_text,
                             family: theme::FONT_MONO,
-                            color: theme::TEXT,
+                            color: theme::TEXT_MUTED,
                             right_aligned: true,
                             weight: FontWeight::NORMAL,
                         },

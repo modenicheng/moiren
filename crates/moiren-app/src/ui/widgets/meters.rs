@@ -43,16 +43,7 @@ pub(crate) fn paint_clip_lamp(
     clipped: bool,
     window: &mut Window,
 ) {
-    let lamp = match axis {
-        Axis::Vertical => Bounds::new(
-            point(track.left(), track.top() - px(VERTICAL_CLIP_REACH)),
-            size(track.size.width, px(3.)),
-        ),
-        Axis::Horizontal => Bounds::new(
-            point(track.right() + px(3.), track.top()),
-            size(px(3.), track.size.height),
-        ),
-    };
+    let lamp = clip_lamp_bounds(track, axis, 1.);
     window.paint_quad(fill(
         lamp,
         if clipped {
@@ -63,6 +54,45 @@ pub(crate) fn paint_clip_lamp(
     ));
 }
 
+fn clip_lamp_bounds(track: Bounds<Pixels>, axis: Axis, scale: f32) -> Bounds<Pixels> {
+    match axis {
+        Axis::Vertical => Bounds::new(
+            point(track.left(), track.top() - px(VERTICAL_CLIP_REACH * scale)),
+            size(track.size.width, px(3. * scale)),
+        ),
+        Axis::Horizontal => Bounds::new(
+            point(track.right() + px(3. * scale), track.top()),
+            size(px(3. * scale), track.size.height),
+        ),
+    }
+}
+
+fn vertical_tracks(
+    bounds: Bounds<Pixels>,
+    channels: usize,
+    scale: f32,
+) -> impl Iterator<Item = Bounds<Pixels>> {
+    let (width, gap) = channel_track_layout(channels);
+    (0..channels).map(move |channel| {
+        Bounds::new(
+            point(
+                bounds.left() + px(channel as f32 * (width + gap) * scale),
+                bounds.top(),
+            ),
+            size(px(width * scale), bounds.size.height),
+        )
+    })
+}
+
+pub(crate) fn channel_clip_hit(
+    bounds: Bounds<Pixels>,
+    channels: usize,
+    scale: f32,
+    pointer: Point<Pixels>,
+) -> bool {
+    vertical_tracks(bounds, channels, scale)
+        .any(|track| clip_lamp_bounds(track, Axis::Vertical, scale).contains(&pointer))
+}
 pub(crate) fn paint_channel_meter(
     bounds: Bounds<Pixels>,
     levels: Option<&[DisplayLevel]>,
@@ -124,28 +154,32 @@ pub(crate) fn paint_channel_tracks(
     clips: &[bool],
     window: &mut Window,
 ) {
-    let (width, gap) = channel_track_layout(channels);
-    for index in 0..channels {
-        let left = bounds.left() + px(index as f32 * (width + gap));
-        let track = Bounds::new(
-            point(left, bounds.top()),
-            size(px(width), bounds.size.height),
-        );
+    paint_scaled_channel_tracks(bounds, levels, channels, clips, 1., window);
+}
+
+pub(crate) fn paint_scaled_channel_tracks(
+    bounds: Bounds<Pixels>,
+    levels: Option<&[DisplayLevel]>,
+    channels: usize,
+    clips: &[bool],
+    scale: f32,
+    window: &mut Window,
+) {
+    for (index, track) in vertical_tracks(bounds, channels, scale).enumerate() {
         if let Some(level) = levels.and_then(|levels| levels.get(index)) {
             paint_meter_fill(track, *level, theme::BORDER, window);
         } else {
             window.paint_quad(fill(track, theme::BORDER));
         }
-        // A held marker is not a new overload: trust the raw clip latch.
-        paint_clip_lamp(
-            track,
-            Axis::Vertical,
-            clips.get(index).copied().unwrap_or(false),
-            window,
-        );
+        let lamp = clip_lamp_bounds(track, Axis::Vertical, scale);
+        let color = if clips.get(index).copied().unwrap_or(false) {
+            theme::DANGER
+        } else {
+            theme::BORDER
+        };
+        window.paint_quad(fill(lamp, color));
     }
 }
-
 /// Writes `number`'s decimal digits into `buffer` and returns how many it
 /// wrote. The hot layer spells the per-channel labels every display frame,
 /// so they are formatted on the stack instead of through `to_string` (audit

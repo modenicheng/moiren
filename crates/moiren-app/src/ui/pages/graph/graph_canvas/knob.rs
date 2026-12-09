@@ -8,6 +8,7 @@
 use crate::service::{
     BuiltinParameter, CompressorParameter, GraphEdit, GraphNodeState, InputSelection,
 };
+use crate::ui::widgets::fader::{FaderScale, send_gain, send_value};
 use gpui_kit::{Axis, Pixels, Point};
 use moiren_core::graph::NodeId;
 
@@ -82,6 +83,7 @@ pub enum KnobControl {
     /// Gain processor level, worked in dB.
     GainLevel,
     StripLevel,
+    VirtualInputGain,
     /// Pan processor position, -1..1.
     PanPosition,
     /// Tone generator frequency, log domain.
@@ -128,6 +130,10 @@ impl KnobControl {
         matches!(self, Self::GainLevel | Self::StripLevel)
     }
 
+    pub fn fader(self) -> bool {
+        self.horizontal() || self == Self::VirtualInputGain
+    }
+
     fn compressor_parameter(self) -> Option<CompressorParameter> {
         match self {
             Self::CompressorThreshold => Some(CompressorParameter::Threshold),
@@ -148,6 +154,14 @@ impl KnobControl {
 
     pub fn spec(&self) -> KnobSpec {
         match self {
+            Self::VirtualInputGain => KnobSpec {
+                min: 0.,
+                max: 16.,
+                default: 1.,
+                step: 1.,
+                log: false,
+                origin: f64::from(send_value(1.)),
+            },
             Self::GainLevel | Self::StripLevel => KnobSpec {
                 min: -60.,
                 max: 24.,
@@ -243,6 +257,7 @@ impl KnobControl {
     /// reads as the sweep's floor; the inspector keeps -inf editing.
     pub fn current(&self, state: &GraphNodeState) -> f64 {
         match self {
+            Self::VirtualInputGain => state.mixer.gain,
             Self::GainLevel | Self::StripLevel => {
                 let gain = if *self == Self::GainLevel {
                     state.gain
@@ -297,6 +312,7 @@ impl KnobControl {
         Some(match self {
             Self::GainLevel => GraphEdit::SetGain { node, gain: gain() },
             Self::StripLevel => GraphEdit::SetStripGain { node, gain: gain() },
+            Self::VirtualInputGain => GraphEdit::SetStripGain { node, gain: value },
             Self::PanPosition => GraphEdit::SetPan { node, pan: value },
             Self::ToneFrequency => GraphEdit::BindSource {
                 node,
@@ -323,6 +339,7 @@ impl KnobControl {
 
     pub fn value_text(&self, value: f64) -> String {
         match self {
+            Self::VirtualInputGain => crate::ui::presentation::db_text_bare(value),
             Self::GainLevel | Self::StripLevel if value <= self.spec().min => "−∞ dB".into(),
             Self::GainLevel | Self::StripLevel => format!("{value:+.1} dB"),
             Self::CompressorThreshold | Self::GateThreshold | Self::LimiterThreshold => {
@@ -346,6 +363,9 @@ impl KnobControl {
 
     /// Position on the 0..1 sweep, log-aware.
     pub fn position(&self, value: f64) -> f32 {
+        if *self == Self::VirtualInputGain {
+            return send_value(value);
+        }
         let spec = self.spec();
         let normalize = |value: f64| {
             if spec.log {
@@ -361,6 +381,12 @@ impl KnobControl {
 
     /// One wheel notch (positive = up = increase).
     pub fn wheel(&self, value: f64, notches: f64) -> f64 {
+        if *self == Self::VirtualInputGain {
+            return send_gain(crate::ui::editors::fader_step(
+                send_value(value),
+                notches as f32,
+            ));
+        }
         let spec = self.spec();
         let stepped = if spec.log {
             value * spec.step.powf(notches)
@@ -377,6 +403,9 @@ impl KnobControl {
     }
 
     pub fn value_at(self, position: f64) -> f64 {
+        if self == Self::VirtualInputGain {
+            return FaderScale::gain(1. - position as f32);
+        }
         let spec = self.spec();
         let value = if spec.log {
             (spec.min.max(1.).ln() + position * (spec.max.ln() - spec.min.max(1.).ln())).exp()

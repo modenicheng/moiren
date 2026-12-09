@@ -137,18 +137,23 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     assert_eq!(hit(chip.bounds), Some(HitTarget::Chip { node }));
     let layout = &frame.nodes[source_index];
     assert!(layout.virtual_fader);
-    assert!(layout.knobs[0].value.bounds.top() > layout.meter.bottom());
+    let knob = &layout.knobs[0];
+    assert!(!knob.dial.intersects(&layout.meter));
+    assert!(knob.value.bounds.top() > knob.dial.bottom());
+    assert_eq!(frame.world.nodes[source_index].knobs[0].value_text, "+0.0");
     assert_eq!(
-        hit(layout.meter),
+        hit(knob.dial),
         Some(HitTarget::Knob {
             node,
-            control: super::KnobControl::StripLevel
+            control: super::KnobControl::VirtualInputGain
         })
     );
-    let dial = frame.window_rect(layout.meter);
-    let axis = layout.fader_axis(&frame, layout.meter);
-    let clip =
-        super::super::graph_canvas_view::fader_clip_bounds(dial, axis, layout.scale).center();
+    assert_eq!(hit(layout.meter), Some(HitTarget::Node(node)));
+    let meter = frame.window_rect(layout.meter);
+    let clip = point(
+        meter.left() + px(5. * layout.scale),
+        meter.top() - px((crate::ui::widgets::meters::VERTICAL_CLIP_REACH - 1.5) * layout.scale),
+    );
     assert_eq!(
         frame.hit_test((f32::from(clip.x), f32::from(clip.y))),
         Some(HitTarget::Meter { node })

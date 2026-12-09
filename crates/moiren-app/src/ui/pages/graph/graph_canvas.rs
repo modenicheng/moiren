@@ -188,7 +188,7 @@ impl CanvasNode {
     /// whose plot earns a wider, 4:3 card.
     pub fn width(&self) -> f32 {
         if self.vad_playback.is_some() {
-            theme::NODE_WIDTH + theme::SPACE_6
+            theme::NODE_WIDTH + 2. * theme::SPACE_6
         } else if self.spectrum {
             theme::card::SPECTRUM_W
         } else {
@@ -510,6 +510,8 @@ impl CanvasWorld {
                             && export.direction == crate::service::ExportDirection::Playback
                         {
                             card.vad_playback = Some(export.endpoint_id);
+                            card.knobs[0] =
+                                knob(KnobControl::VirtualInputGain, t!("Gain").to_string());
                             if let Some((_, sessions)) =
                                 super::virtual_apps::sessions(snapshot, export.endpoint_id)
                             {

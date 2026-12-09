@@ -190,7 +190,7 @@ impl NodeLayout {
         let right = node.x + width - padding;
         let virtual_fader = node.vad_playback.is_some();
         let meter_gutter = if virtual_fader {
-            theme::card::VIRTUAL_INPUT_FADER_W + theme::SPACE_6
+            theme::card::VIRTUAL_INPUT_STRIP_W + theme::SPACE_2
         } else {
             theme::card::METER_GUTTER
         };
@@ -241,22 +241,33 @@ impl NodeLayout {
                 )
             })
             .collect();
+        let vertical_dial = Bounds::new(
+            point(
+                right - theme::card::VIRTUAL_INPUT_FADER_W,
+                body_top + theme::SPACE_3,
+            ),
+            size(
+                theme::card::VIRTUAL_INPUT_FADER_W,
+                node.body_height - theme::SPACE_3 - theme::SPACE_4,
+            ),
+        );
         let meter = if virtual_fader {
+            let inset = theme::card::FADER_GRAB_W / 2.;
             Bounds::new(
                 point(
-                    right - theme::card::VIRTUAL_INPUT_FADER_W,
-                    body_top + theme::SPACE_3,
+                    right - theme::card::VIRTUAL_INPUT_STRIP_W + theme::SPACE_1,
+                    vertical_dial.top() + inset,
                 ),
                 size(
-                    theme::card::VIRTUAL_INPUT_FADER_W,
-                    node.body_height - theme::SPACE_3 - theme::SPACE_4,
+                    crate::ui::widgets::meters::channel_meter_width(node.channels),
+                    vertical_dial.size.height - inset * 2.,
                 ),
             )
         } else {
-            Bounds {
-                origin: point(right - theme::card::METER_SPAN, body_top),
-                size: size(theme::card::METER_SPAN, node.body_height),
-            }
+            Bounds::new(
+                point(right - theme::card::METER_SPAN, body_top),
+                size(theme::card::METER_SPAN, node.body_height),
+            )
         };
         let reduction = node.gain_reduction.then_some(Bounds {
             origin: meter.origin - point(theme::card::REDUCTION_GUTTER, 0.),
@@ -283,15 +294,15 @@ impl NodeLayout {
             .iter()
             .enumerate()
             .map(|(index, knob)| {
-                if virtual_fader && knob.control.horizontal() {
+                if knob.control == super::KnobControl::VirtualInputGain {
                     return KnobLayout {
-                        dial: meter,
+                        dial: vertical_dial,
                         label: TextLayout::new(0., 0., 0., 0.),
                         value: TextLayout::new(
-                            right - theme::card::VIRTUAL_INPUT_VALUE_W,
-                            meter.bottom() + theme::SPACE_0_5,
-                            theme::card::VIRTUAL_INPUT_VALUE_W,
-                            theme::TEXT_SM,
+                            right - theme::card::VIRTUAL_INPUT_FADER_W,
+                            vertical_dial.bottom() + theme::SPACE_0_5,
+                            theme::card::VIRTUAL_INPUT_FADER_W,
+                            theme::TEXT_XS,
                         ),
                     };
                 }

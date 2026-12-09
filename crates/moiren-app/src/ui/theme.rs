@@ -151,8 +151,8 @@ pub mod card {
     pub const APPLICATION_HANDLE_W: f32 = 16.;
     pub const APPLICATION_ICON_W: f32 = 26.;
     pub const APPLICATION_VALUE_W: f32 = 64.;
-    pub const VIRTUAL_INPUT_FADER_W: f32 = 30.;
-    pub const VIRTUAL_INPUT_VALUE_W: f32 = 56.;
+    pub const VIRTUAL_INPUT_FADER_W: f32 = 26.;
+    pub const VIRTUAL_INPUT_STRIP_W: f32 = 64.;
     pub const VIRTUAL_INPUT_BODY_MIN_H: f32 = 94.;
     /// Curve-thumbnail bodies (EQ response, dynamics transfer).
     pub const CURVE_BODY_H: f32 = 64.;
