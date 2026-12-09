@@ -69,6 +69,17 @@ impl ApplicationMeter {
         Self(Arc::new(Readings::default()))
     }
 
+    /// Test construction: a live meter together with the publisher that
+    /// drives it. Production meters are built by their capture owner, which
+    /// keeps the publishing side ([`ApplicationPublisher`]) private —
+    /// publishing is a single-owner contract — so the app crate cannot
+    /// otherwise exercise a live (`is_live`) row in tests.
+    #[cfg(any(windows, test))]
+    pub fn from_publisher() -> (Self, ApplicationPublisher) {
+        let readings = Arc::new(Readings::default());
+        (Self(readings.clone()), ApplicationPublisher(readings))
+    }
+
     #[cfg(any(windows, test))]
     pub(crate) fn publish(&self, levels: [(f32, f32); 2], frames: usize) {
         self.0.publish_at(levels, frames);
@@ -99,6 +110,30 @@ impl PartialEq for ApplicationMeter {
 impl fmt::Debug for ApplicationMeter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("ApplicationMeter").field(&self.0.id).finish()
+    }
+}
+
+/// The publishing side of one [`ApplicationMeter`], handed out only by
+/// [`ApplicationMeter::from_publisher`] for tests: a production meter's
+/// publisher stays private to the capture thread that owns it, and the
+/// single-publisher contract below holds whoever holds this handle — one
+/// publisher per meter, or the sequence bookkeeping loses its meaning.
+#[cfg(any(windows, test))]
+pub struct ApplicationPublisher(Arc<Readings>);
+
+#[cfg(any(windows, test))]
+impl ApplicationPublisher {
+    /// Publish one complete stereo window: `levels` are the per-channel
+    /// `(peak, rms)` readings and `frames` its length at the native sample
+    /// rate. The window sequence advances by exactly one per call.
+    pub fn publish(&self, levels: [(f32, f32); 2], frames: usize) {
+        self.0.publish_at(levels, frames);
+    }
+
+    /// Retire the meter: every later `read` returns `None`, exactly as the
+    /// capture owner's exit does.
+    pub fn retire(&self) {
+        self.0.retired.store(true, SeqCst);
     }
 }
 

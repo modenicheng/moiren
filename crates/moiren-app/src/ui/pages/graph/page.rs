@@ -517,7 +517,7 @@ fn paint_dragged_entities(
                             snapshot: &snapshot,
                             pointer: None,
                             gesture: shell.graph_gestures.application.as_ref(),
-                            readings: &shell.metering.application_readings,
+                            views: &shell.metering.application_views,
                         },
                         Paint {
                             shapes: &mut shapes,
@@ -875,7 +875,7 @@ fn paint_graph_meter_frame(
                                     snapshot: &snapshot,
                                     pointer,
                                     gesture: shell.graph_gestures.application.as_ref(),
-                                    readings: &shell.metering.application_readings,
+                                    views: &shell.metering.application_views,
                                 },
                                 Paint {
                                     shapes: &mut shapes,

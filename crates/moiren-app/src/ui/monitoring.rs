@@ -47,7 +47,7 @@ use ballistics::ChannelBallistics;
 #[cfg(test)]
 use ballistics::{PEAK_HOLD, RMS_INTEGRATION};
 pub use display::CLIP_RESET_HOLD;
-use display::{ClipLatch, MeterDisplay};
+pub(crate) use display::{ClipLatch, MeterDisplay};
 pub use reduction::NodeReductions;
 pub use spectrum::{NodeSpectra, OctaveGrid, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
 #[cfg(test)]
