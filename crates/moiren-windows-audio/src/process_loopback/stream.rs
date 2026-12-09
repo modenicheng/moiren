@@ -6,7 +6,7 @@ use crate::{
         CaptureError, CaptureReport, CaptureSource, CaptureStatus, PreparedCapture,
         wasapi::{Startup, api, handle, start_owner, stream},
     },
-    win32_raii::{Apartment, OwnedHandle},
+    win32_raii::{Apartment, OwnedHandle, Process},
 };
 use std::{
     os::windows::io::OwnedHandle as StdHandle,
@@ -19,7 +19,7 @@ use windows::Win32::{
         Audio::{
             AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
+            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient, WAVEFORMATEX,
         },
         Multimedia::WAVE_FORMAT_IEEE_FLOAT,
     },
@@ -33,6 +33,7 @@ pub fn start_process_capture(
     let stop = api("CreateEvent(process stop)", StopSignal::new())?;
     start_process_capture_with_stop(options, stop)
 }
+
 pub fn start_process_capture_with_stop(
     options: ProcessLoopbackOptions,
     stop: StopSignal,
@@ -43,6 +44,7 @@ pub fn start_process_capture_with_stop(
     gate.activate()?;
     Ok(prepared)
 }
+
 pub fn prepare_process_capture_with_gate(
     options: ProcessLoopbackOptions,
     stop: StopSignal,
@@ -74,6 +76,7 @@ pub fn prepare_process_capture_with_gate(
         (report, result)
     })
 }
+
 fn cancelled(stop: &StdHandle) -> Result<(), CaptureError> {
     match unsafe { WaitForSingleObject(handle(stop), 0) } {
         WAIT_OBJECT_0 => Err(CaptureError::Cancelled),
@@ -85,8 +88,7 @@ fn cancelled(stop: &StdHandle) -> Result<(), CaptureError> {
     }
 }
 
-/// Shared Process Loopback flags: event delivery plus Windows conversion into
-/// the fixed bridge format. Every owner waits on the event after initialization.
+/// Shared Process Loopback flags: event delivery plus Windows conversion.
 pub(crate) fn process_loopback_stream_flags() -> u32 {
     AUDCLNT_STREAMFLAGS_LOOPBACK
         | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -107,43 +109,8 @@ fn owner(
     let _apartment = api("CoInitializeEx(process capture)", Apartment::new())?;
     let process = identity::open_selected(&options.target)?;
     report.process = Some(process.identity.clone());
-    let check = || {
-        cancelled(stop)?;
-        if api("Process liveness(activation)", process.exited())? {
-            return Err(CaptureError::TargetExited);
-        }
-        Ok(())
-    };
-    check()?;
-    let activation_started = Instant::now();
-    let activation = activation::activate(options.target.pid, check);
-    report.activation_seconds = Some(activation_started.elapsed().as_secs_f64());
-    let client = activation?;
-    check()?;
-    let event = api("CreateEvent(process audio)", OwnedHandle::event())?;
-    let format = capture_format();
-    let buffer_duration = duration_100ns(options.buffer_duration_frames)
-        .ok_or(CaptureError::InvalidBufferDuration)?;
-    let stage = if options.buffer_duration_frames.is_some() {
-        "Initialize(process Shared, requested buffer duration)"
-    } else {
-        "Initialize(process Shared)"
-    };
-    // Virtual process loopback is not an endpoint-native capture. Request a
-    // fixed bridge format and allow Windows to convert the target's streams.
-    // SAFETY: The activated client and format are valid on this owner thread.
-    api(stage, unsafe {
-        client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            process_loopback_stream_flags(),
-            buffer_duration,
-            0,
-            &format,
-            None,
-        )
-    })?;
-    api("SetEventHandle(process capture)", unsafe {
-        client.SetEventHandle(event.0)
+    let (client, event) = open_client(&process, stop, options.buffer_duration_frames, |elapsed| {
+        report.activation_seconds = Some(elapsed.as_secs_f64());
     })?;
     let result = stream::run(
         stream::StreamInput {
@@ -163,14 +130,58 @@ fn owner(
         sender,
         report,
     );
-    // The target can exit between a liveness check and a WASAPI call.
-    // Keep that race local to Process Loopback even if Stop or packet IO
-    // reports a native failure before the wait loop sees the exit.
     match result {
         Err(_) if process.exited().unwrap_or(false) => Err(CaptureError::TargetExited),
         result => result,
     }
 }
+
+/// Runs on the caller's COM owner, with no playback transport or MMCSS policy.
+pub(super) fn open_client(
+    process: &Process,
+    stop: &StdHandle,
+    buffer_duration_frames: Option<u32>,
+    activation_timed: impl FnOnce(std::time::Duration),
+) -> Result<(IAudioClient, OwnedHandle), CaptureError> {
+    let check = || {
+        cancelled(stop)?;
+        if api("Process liveness(activation)", process.exited())? {
+            return Err(CaptureError::TargetExited);
+        }
+        Ok(())
+    };
+    check()?;
+    let activation_started = Instant::now();
+    let activation = activation::activate(process.identity.pid, check);
+    activation_timed(activation_started.elapsed());
+    let client = activation?;
+    check()?;
+    let event = api("CreateEvent(process audio)", OwnedHandle::event())?;
+    let format = capture_format();
+    let buffer_duration =
+        duration_100ns(buffer_duration_frames).ok_or(CaptureError::InvalidBufferDuration)?;
+    // SAFETY: The activated client and format are valid on this owner thread.
+    let stage = if buffer_duration_frames.is_some() {
+        "Initialize(process Shared, requested buffer duration)"
+    } else {
+        "Initialize(process Shared)"
+    };
+    api(stage, unsafe {
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            process_loopback_stream_flags(),
+            buffer_duration,
+            0,
+            &format,
+            None,
+        )
+    })?;
+    api("SetEventHandle(process capture)", unsafe {
+        client.SetEventHandle(event.0)
+    })?;
+    Ok((client, event))
+}
+
 pub(crate) fn capture_format() -> WAVEFORMATEX {
     WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
@@ -182,6 +193,7 @@ pub(crate) fn capture_format() -> WAVEFORMATEX {
         cbSize: 0,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

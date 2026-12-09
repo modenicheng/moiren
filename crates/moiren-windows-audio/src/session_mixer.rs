@@ -9,8 +9,10 @@ use std::{path::Path, sync::Arc};
 
 #[cfg(windows)]
 mod icons;
+pub(crate) mod meter_readings;
 #[cfg(windows)]
 mod meters;
+pub use meter_readings::ApplicationMeter;
 #[cfg(windows)]
 mod policy;
 
@@ -58,10 +60,7 @@ pub struct ApplicationLevel {
 #[cfg(windows)]
 mod native {
     use super::*;
-    use super::{
-        meters::{MeterWorker, ProcessKey},
-        policy::Policy,
-    };
+    use super::{meters::MeterWorker, policy::Policy};
     use crate::{
         process_loopback::{ProcessIdentity, ancestor_ids, process_parent_ids},
         win32_raii::{Apartment, Process, take_string},
@@ -159,6 +158,11 @@ mod native {
             }
         }
 
+        /// Wakes this control thread when session metadata or route updates change.
+        pub fn set_listener(&self, listener: Thread) {
+            self.mailbox.lock().unwrap().listener = Some(listener);
+        }
+
         pub fn set_monitoring(&self, endpoints: Vec<String>) {
             let endpoints = endpoints.into_iter().collect();
             let mut state = self.mailbox.lock().unwrap();
@@ -254,7 +258,15 @@ mod native {
 
     impl Drop for SessionMixer {
         fn drop(&mut self) {
-            self.mailbox.lock().unwrap().stopped = true;
+            let mut state = self.mailbox.lock().unwrap();
+            state.stopped = true;
+            for endpoint in state.snapshot.values() {
+                endpoint
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.meter.as_ref())
+                    .for_each(ApplicationMeter::retire);
+            }
             self.worker.unpark();
         }
     }
@@ -269,6 +281,7 @@ mod native {
         moves: VecDeque<QueuedMove>,
         moves_in_flight: usize,
         move_updates: BTreeMap<u64, MoveStatus>,
+        listener: Option<Thread>,
         stopped: bool,
     }
 
@@ -278,7 +291,17 @@ mod native {
             let admitted = &self.targets.admitted;
             let unchanged = |id: &String| admitted.get(id) == previous.get(id);
             if self.snapshot.keys().any(|id| !unchanged(id)) {
-                Arc::make_mut(&mut self.snapshot).retain(|id, _| unchanged(id));
+                Arc::make_mut(&mut self.snapshot).retain(|id, endpoint| {
+                    if unchanged(id) {
+                        return true;
+                    }
+                    endpoint
+                        .rows
+                        .iter()
+                        .filter_map(|row| row.meter.as_ref())
+                        .for_each(ApplicationMeter::retire);
+                    false
+                });
             }
             self.writes
                 .retain(|write| admitted.get(&write.endpoint) == Some(&write.admission));
@@ -389,8 +412,7 @@ mod native {
                     instances: instance.clone(),
                     active: true,
                     can_move: false,
-                    levels: None,
-                    clips: [false; 2],
+                    meter: None,
                     volume: Some(0.6),
                     mixed: false,
                     muted: false,
@@ -469,9 +491,12 @@ mod native {
                     std::mem::take(&mut state.clip_resets),
                 )
             };
+            let previous_endpoints = endpoints.len();
             endpoints.retain(|id, entry| targets.get(id) == Some(&entry.admission));
+            let endpoint_removed = endpoints.len() != previous_endpoints;
             let new_endpoint = targets.len() != endpoints.len();
             let poll = Instant::now() >= next_poll;
+            let previous_generation = generation;
             for (id, admission) in &targets {
                 let first = !endpoints.contains_key(id);
                 let entry = endpoints
@@ -523,15 +548,32 @@ mod native {
                     true
                 }
             });
-            if poll || new_endpoint || monitoring != previous_monitoring || !resets.is_empty() {
-                update_meters(
+            if poll
+                || new_endpoint
+                || endpoint_removed
+                || monitoring != previous_monitoring
+                || generation != previous_generation
+            {
+                reconcile_meters(
                     &mut meters,
                     &mut endpoints,
                     &mut render_subscriptions,
                     &monitoring,
-                    resets,
                 );
                 previous_monitoring = monitoring;
+            }
+            for reset in resets {
+                if let Some(endpoint) = endpoints.get(&reset.endpoint)
+                    && endpoint.state.generation == reset.generation
+                    && let Some(meter) = endpoint
+                        .state
+                        .rows
+                        .iter()
+                        .find(|row| row.instances == reset.instances)
+                        .and_then(|row| row.meter.as_ref())
+                {
+                    meter.reset_clip();
+                }
             }
             update_icons(&mut endpoints, &mut icons);
             let rows: Sessions = endpoints
@@ -544,10 +586,17 @@ mod native {
                     .into_iter()
                     .filter(|(id, _)| state.targets.admitted.get(id) == targets.get(id))
                     .collect();
-                if *state.snapshot != current {
+                let metadata_changed = *state.snapshot != current;
+                let routes_changed = !updates.is_empty();
+                if metadata_changed {
                     state.snapshot = Arc::new(current);
                 }
                 state.move_updates.extend(updates);
+                if (metadata_changed || routes_changed)
+                    && let Some(listener) = &state.listener
+                {
+                    listener.unpark();
+                }
             }
             if write.is_none() && queued.is_none() {
                 thread::park_timeout(next_poll.saturating_duration_since(Instant::now()));
@@ -706,20 +755,18 @@ mod native {
         cache.retain(|_, (_, observed)| std::mem::take(observed));
     }
 
-    fn update_meters(
+    fn reconcile_meters(
         meters: &mut MeterWorker,
         endpoints: &mut BTreeMap<String, Endpoint>,
         render_subscriptions: &mut BTreeMap<String, Subscription>,
         monitoring: &BTreeSet<String>,
-        resets: Vec<ClipReset>,
     ) {
         if monitoring.is_empty() {
             meters.set_processes(BTreeMap::new());
             render_subscriptions.clear();
             for endpoint in endpoints.values_mut() {
                 for row in &mut endpoint.state.rows {
-                    row.levels = None;
-                    row.clips = [false; 2];
+                    row.meter = None;
                 }
             }
             return;
@@ -757,27 +804,13 @@ mod native {
                 }
             }
         }
-        meters.set_processes(wanted);
-        for reset in resets {
-            if let Some(endpoint) = endpoints.get(&reset.endpoint)
-                && endpoint.state.generation == reset.generation
-                && let Some(row) = endpoint
-                    .state
-                    .rows
-                    .iter()
-                    .find(|row| row.instances == reset.instances)
-                && let Some(key) = rows.get(&(reset.endpoint, row.key.clone()))
-            {
-                meters.reset(*key);
-            }
-        }
-        let levels: BTreeMap<ProcessKey, _> =
-            rows.values().map(|key| (*key, meters.take(*key))).collect();
+        let readings = meters.set_processes(wanted);
         for (id, endpoint) in endpoints {
             for row in &mut endpoint.state.rows {
-                (row.levels, row.clips) = rows
+                let reading = rows
                     .get(&(id.clone(), row.key.clone()))
-                    .map_or((None, [false; 2]), |key| levels[key]);
+                    .and_then(|key| readings.get(key));
+                row.meter = reading.cloned();
             }
         }
     }
@@ -874,11 +907,8 @@ mod native {
                     if self.state.error.take().is_some() || !self.state.same_membership(&rows) {
                         self.state.generation = bump(generation);
                     } else {
-                        for (new, previous) in rows.iter_mut().zip(&self.state.rows) {
-                            new.clips = previous.clips;
-                            if new.active && previous.active {
-                                new.levels = previous.levels;
-                            }
+                        for (next, previous) in rows.iter_mut().zip(&mut self.state.rows) {
+                            next.meter = previous.meter.take();
                         }
                     }
                     self.state.rows = rows;
@@ -1356,8 +1386,7 @@ pub struct ApplicationSession {
     /// At least one instance was observed active.
     pub active: bool,
     pub can_move: bool,
-    pub levels: Option<[ApplicationLevel; 2]>,
-    pub clips: [bool; 2],
+    pub meter: Option<ApplicationMeter>,
     /// `None` if the observed scalars differ or any read is unavailable.
     pub volume: Option<f32>,
     /// At least two observed scalars differ.
@@ -1445,8 +1474,7 @@ fn group_sessions(sessions: BTreeMap<&str, ObservedSession<'_>>) -> Vec<Applicat
                         .iter()
                         .filter(|(_, session)| session.active)
                         .all(|(_, session)| session.movable),
-                levels: None,
-                clips: [false; 2],
+                meter: None,
                 volume: if complete && !mixed { first } else { None },
                 mixed,
                 muted: sessions

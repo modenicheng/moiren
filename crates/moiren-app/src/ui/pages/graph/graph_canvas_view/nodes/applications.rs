@@ -94,6 +94,8 @@ pub(in crate::ui) fn paint_virtual_fader(
 pub(in crate::ui::pages::graph) struct ApplicationsPaint<'a> {
     pub snapshot: &'a AppSnapshot,
     pub pointer: Option<Point<Pixels>>,
+    pub gesture: Option<&'a virtual_apps::Gesture>,
+    pub readings: &'a [(usize, crate::ui::shell::ApplicationReading)],
 }
 
 pub(in crate::ui::pages::graph) fn paint_applications(
@@ -197,22 +199,26 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                 } else {
                     theme::controls::TRANSPARENT
                 };
-                let bounds = frame.window_rect(row.bounds);
-                paint.window.paint_quad(PaintQuad {
-                    bounds,
-                    corner_radii: (theme::RADIUS_SM * scale).into(),
-                    background: if failed {
-                        theme::DANGER_WASH
-                    } else if pointer.is_some() {
-                        theme::SURFACE_4
-                    } else {
-                        theme::SURFACE
-                    }
-                    .into(),
-                    border_widths: (scale * theme::HAIRLINE_W).into(),
-                    border_color: border,
-                    border_style: BorderStyle::default(),
-                });
+                let active = state
+                    .gesture
+                    .is_some_and(|gesture| gesture.is_for(device, sessions.generation, &app.key));
+                if pointer.is_some() || active || failed || pending {
+                    paint.window.paint_quad(PaintQuad {
+                        bounds: frame.window_rect(row.bounds),
+                        corner_radii: (theme::RADIUS_SM * scale).into(),
+                        background: if failed {
+                            theme::DANGER_WASH
+                        } else if pointer.is_some() || active {
+                            theme::SURFACE_4
+                        } else {
+                            theme::controls::TRANSPARENT
+                        }
+                        .into(),
+                        border_widths: (scale * theme::HAIRLINE_W).into(),
+                        border_color: border,
+                        border_style: BorderStyle::default(),
+                    });
+                }
                 let icon_size = theme::ICON_SM * scale;
                 let grip = app.can_move && sessions.error.is_none() && !pending;
                 let app_icon = frame.window_rect(row.icon);
@@ -239,13 +245,13 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                         cx,
                     );
                 }
-                if grip && pointer.is_some() {
+                if grip && (pointer.is_some() || active) {
                     let _ = paint.window.paint_svg(
                         frame.window_rect(Bounds::new(
                             row.handle.center() - point(icon_size / 2., icon_size / 2.),
                             size(icon_size, icon_size),
                         )),
-                        "icons/hand-move.svg".into(),
+                        "icons/grip-vertical.svg".into(),
                         None,
                         TransformationMatrix::unit(),
                         theme::TEXT,
@@ -336,7 +342,18 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                     },
                     cx,
                 );
-                let levels = app.levels.map(|channels| {
+                let (levels, clips) = app
+                    .meter
+                    .as_ref()
+                    .map(|meter| {
+                        state
+                            .readings
+                            .iter()
+                            .find_map(|(id, reading)| (*id == meter.id()).then_some(*reading))
+                            .unwrap_or_else(|| meter.read())
+                    })
+                    .unwrap_or((None, [false; 2]));
+                let levels = levels.map(|channels| {
                     channels.map(|level| DisplayLevel {
                         bar: level.peak,
                         marker: level.peak,
@@ -351,25 +368,13 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                         position: app.volume,
                         unity: None,
                         levels: levels.as_ref().map(|levels| levels.as_slice()),
-                        clips: Some(app.clips),
+                        clips: Some(clips),
                     },
                     paint.window,
                 );
             }
         },
     );
-    if max_scroll > 0. {
-        let width = px(theme::SPACE_0_5 * scale);
-        let full = list_bounds.size.height + px(max_scroll * scale);
-        let height = list_bounds.size.height * (list_bounds.size.height / full);
-        let top = list_bounds.top() + (list_bounds.size.height - height) * (scroll / max_scroll);
-        rounded(
-            Bounds::new(point(list_bounds.right() + width, top), size(width, height)),
-            theme::GRIP,
-            f32::from(width / 2.),
-            paint.window,
-        );
-    }
 }
 
 pub(in crate::ui::pages::graph) fn paint_application_status(

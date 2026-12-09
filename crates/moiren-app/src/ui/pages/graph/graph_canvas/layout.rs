@@ -175,9 +175,7 @@ impl NodeLayout {
     }
 
     pub fn application_scroll_limit(&self, rows: usize) -> f32 {
-        (rows as f32 * theme::card::APPLICATION_ROW_H
-            - self.application_list().size.height / self.scale)
-            .max(0.)
+        rows.saturating_sub(theme::card::VIRTUAL_INPUT_ROWS) as f32 * theme::card::APPLICATION_ROW_H
     }
 
     pub fn application_row(&self, rows: usize, index: usize, scroll: f32) -> ApplicationRowLayout {

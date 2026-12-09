@@ -21,7 +21,7 @@
 //! child order wrong.
 
 use gpui_kit::InteractiveElement;
-use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarMode, ScrollbarStyles};
+use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode, ScrollbarStyles};
 use gpui_kit::*;
 
 use crate::ui::observe::TestObserve;
@@ -58,33 +58,34 @@ const THUMB_DRAG: Hsla = Hsla {
 /// The moiren bar look: transparent tracks, a thin translucent neutral thumb
 /// that widens under the cursor and while dragged. Built as the closure the
 /// library's [`Scrollbar::styles`] expects so the caller passes it verbatim.
-fn scrollbar_styles() -> impl FnOnce(ScrollbarStyles) -> ScrollbarStyles {
-    // `s` arrives as the library default; the tracks never paint (only the
-    // thumb shows, Firefox-style) — the width still shapes the hit strip.
-    |s: ScrollbarStyles| {
-        s.track(|t| t.width(px(TRACK_WIDTH)))
-            .track_hover(|t| t.width(px(TRACK_WIDTH)))
-            .track_active(|t| t.width(px(TRACK_WIDTH)))
+fn scrollbar_styles(scale: f32) -> impl FnOnce(ScrollbarStyles) -> ScrollbarStyles {
+    // The tracks never paint (only the thumb shows, Firefox-style), but
+    // their width still shapes the hit strip.
+    move |s: ScrollbarStyles| {
+        let track_width = px(TRACK_WIDTH * scale);
+        s.track(|t| t.width(track_width))
+            .track_hover(|t| t.width(track_width))
+            .track_active(|t| t.width(track_width))
             .thumb(|t| {
                 t.bg(THUMB)
-                    .width(px(THUMB_WIDTH))
-                    .inset(px(THUMB_INSET))
-                    .radius(px(THUMB_RADIUS))
-                    .min_length(px(MIN_THUMB_LENGTH))
+                    .width(px(THUMB_WIDTH * scale))
+                    .inset(px(THUMB_INSET * scale))
+                    .radius(px(THUMB_RADIUS * scale))
+                    .min_length(px(MIN_THUMB_LENGTH * scale))
             })
             .thumb_hover(|t| {
                 t.bg(THUMB_HOVER)
-                    .width(px(THUMB_ACTIVE_WIDTH))
-                    .inset(px(THUMB_INSET))
-                    .radius(px(THUMB_RADIUS))
-                    .min_length(px(MIN_THUMB_LENGTH))
+                    .width(px(THUMB_ACTIVE_WIDTH * scale))
+                    .inset(px(THUMB_INSET * scale))
+                    .radius(px(THUMB_RADIUS * scale))
+                    .min_length(px(MIN_THUMB_LENGTH * scale))
             })
             .thumb_active(|t| {
                 t.bg(THUMB_DRAG)
-                    .width(px(THUMB_ACTIVE_WIDTH))
-                    .inset(px(THUMB_INSET))
-                    .radius(px(THUMB_RADIUS))
-                    .min_length(px(MIN_THUMB_LENGTH))
+                    .width(px(THUMB_ACTIVE_WIDTH * scale))
+                    .inset(px(THUMB_INSET * scale))
+                    .radius(px(THUMB_RADIUS * scale))
+                    .min_length(px(MIN_THUMB_LENGTH * scale))
             })
     }
 }
@@ -115,11 +116,28 @@ pub fn overlay_scrollbar(
         // The bar's own element state keys off the full ancestry path,
         // which the overlay's unique id above already makes distinct per
         // container.
-        Scrollbar::new(handle)
-            .axis(axis)
-            .mode(ScrollbarMode::Scrolling)
-            .viewport_from_layout()
-            .styles(scrollbar_styles()),
+        styled_scrollbar(handle, axis, 1.).viewport_from_layout(),
+    )
+}
+
+/// Shared scrollbar styling for viewports painted directly onto a canvas.
+pub(crate) fn styled_scrollbar(
+    handle: &(impl ScrollbarHandle + Clone),
+    axis: ScrollbarAxis,
+    scale: f32,
+) -> Scrollbar {
+    Scrollbar::new(handle)
+        .axis(axis)
+        .mode(ScrollbarMode::Scrolling)
+        .styles(scrollbar_styles(scale))
+}
+
+/// The vertical hit strip includes the transparent track around the thumb.
+pub(crate) fn vertical_scrollbar_track(viewport: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let width = px(TRACK_WIDTH * scale);
+    Bounds::new(
+        point(viewport.right() - width, viewport.top()),
+        size(width, viewport.size.height),
     )
 }
 

@@ -11,6 +11,15 @@ mod exports;
 mod observations;
 
 impl ServiceDriver for ManagedDriver {
+    fn on_service_thread(&mut self, thread: &std::thread::Thread) {
+        #[cfg(windows)]
+        if let Some(worker) = &self.vad_session_worker {
+            worker.set_listener(thread.clone());
+        }
+        #[cfg(not(windows))]
+        let _ = thread;
+    }
+
     fn request(&mut self, c: &mut ServiceContext, _: &mut JobPool, request: AppRequest) {
         match request {
             AppRequest::CreateVirtualDevice(intent) => {

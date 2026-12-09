@@ -10,6 +10,8 @@ mod buffer;
 #[cfg(windows)]
 mod identity;
 #[cfg(windows)]
+pub(crate) mod meter;
+#[cfg(windows)]
 mod stream;
 #[cfg(windows)]
 pub use identity::inspect_process;

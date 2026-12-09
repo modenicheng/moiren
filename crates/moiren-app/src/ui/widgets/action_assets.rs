@@ -211,6 +211,9 @@ impl AssetSource for ActionAssets {
                 Some(include_bytes!("../../../assets/icons/cursor-arrow.svg"))
             }
             "icons/hand-move.svg" => Some(include_bytes!("../../../assets/icons/hand-move.svg")),
+            "icons/grip-vertical.svg" => {
+                Some(include_bytes!("../../../assets/icons/grip-vertical.svg"))
+            }
             "icons/minus.svg" => Some(include_bytes!("../../../assets/icons/minus.svg")),
             "icons/plus.svg" => Some(include_bytes!("../../../assets/icons/plus.svg")),
             "icons/arrow-left.svg" => Some(include_bytes!("../../../assets/icons/arrow-left.svg")),
@@ -365,6 +368,7 @@ mod tests {
         const FIGMA_NODE_ASSETS: &[&str] = &["input-port", "output-port", "more"];
         // Fixed paths outside the ActionIcon/canvas/catalog pipelines.
         const FIXED_REQUESTS: &[&str] = &[
+            "icons/grip-vertical.svg", // graph application row's drag handle
             "icons/chevron-left.svg",  // sidebar collapse control
             "icons/chevron-right.svg", // sidebar collapse control
             "icons/zoom-scan.svg",     // inspector zoom-to-scan button

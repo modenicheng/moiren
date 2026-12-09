@@ -484,6 +484,7 @@ impl ServiceContext {
 /// preparing, dispose failed handoffs on the worker, and report drained only
 /// after every completion and owned resource has moved to cleanup/reaping.
 pub trait ServiceDriver: Send + 'static {
+    fn on_service_thread(&mut self, _thread: &thread::Thread) {}
     fn request(&mut self, context: &mut ServiceContext, pool: &mut JobPool, request: AppRequest);
     fn poll(&mut self, _context: &mut ServiceContext, _pool: &mut JobPool, _budget: RoundBudget) {}
     fn begin_exit(&mut self, _context: &mut ServiceContext, _pool: &mut JobPool) {}
@@ -660,6 +661,7 @@ impl ServiceRuntime {
             .name("app-service".into())
             .spawn(move || {
                 thread_guard.enter();
+                driver.on_service_thread(&thread::current());
                 let (handle, mailbox) =
                     ServiceMailbox::with_snapshot(thread::current(), snapshot(&c));
                 // Snapshot publishing is token-gated: `snapshot(&c)` deep-copies

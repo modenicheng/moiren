@@ -24,6 +24,38 @@ pub(super) fn transfer_packet(
     capacity: u32,
     ingress: &mut CaptureIngress,
 ) -> Result<CaptureTransfer, CaptureError> {
+    let frame_bytes = ingress
+        .input_channels()
+        .checked_mul(4)
+        .ok_or(CaptureError::InvalidPacket)?;
+    let Some((packet, accepted_frames)) =
+        with_capture_packet(client, capacity, frame_bytes, |bytes, packet| {
+            ingress
+                .push_packet(bytes, packet)
+                .map_err(CaptureError::from)
+        })?
+    else {
+        return Ok(CaptureTransfer::default());
+    };
+    Ok(CaptureTransfer {
+        native_frames: packet.frames as u32,
+        accepted_frames,
+        #[cfg(debug_assertions)]
+        flags: packet.flags,
+        #[cfg(debug_assertions)]
+        qpc_100ns: packet.qpc_100ns,
+    })
+}
+
+/// Borrows one validated native packet only for the owner-thread callback.
+/// The caller owns the capture client and must finish consuming the data before
+/// the callback returns. Even an error releases the full native packet.
+pub(crate) fn with_capture_packet<T>(
+    client: &IAudioCaptureClient,
+    capacity: u32,
+    frame_bytes: usize,
+    consume: impl FnOnce(&[u8], CapturePacket) -> Result<T, CaptureError>,
+) -> Result<Option<(CapturePacket, T)>, CaptureError> {
     let (mut data, mut frames, mut flags, mut position, mut qpc) =
         (std::ptr::null_mut(), 0, 0, 0, 0);
     api("GetBuffer(capture)", unsafe {
@@ -37,35 +69,21 @@ pub(super) fn transfer_packet(
     })?;
     // AUDCLNT_S_BUFFER_EMPTY has no lease; outputs other than frames are undefined.
     if frames == 0 {
-        return Ok(CaptureTransfer::default());
+        return Ok(None);
     }
     let lease = PacketLease::new(client, frames, LeaseFallback::CapturePacket);
-    let frame_bytes = ingress
-        .input_channels()
-        .checked_mul(4)
-        .ok_or(CaptureError::InvalidPacket)?;
     // SAFETY: data is borrowed from this live GetBuffer lease until the
     // ReleaseBuffer call below.
     let bytes =
         unsafe { borrow_capture_packet(data, frames, capacity, flags & SILENT != 0, frame_bytes) }
             .map_err(|_| CaptureError::InvalidPacket)?;
-    let accepted_frames = ingress.push_packet(
-        bytes,
-        CapturePacket {
-            frames: frames as usize,
-            flags,
-            device_position_frames: position,
-            qpc_100ns: qpc,
-        },
-    )?;
-    // Release the entire packet even when bridge overflow discarded its tail.
-    api("ReleaseBuffer(capture)", lease.release())?;
-    Ok(CaptureTransfer {
-        native_frames: frames,
-        accepted_frames,
-        #[cfg(debug_assertions)]
+    let packet = CapturePacket {
+        frames: frames as usize,
         flags,
-        #[cfg(debug_assertions)]
+        device_position_frames: position,
         qpc_100ns: qpc,
-    })
+    };
+    let result = consume(bytes, packet)?;
+    api("ReleaseBuffer(capture)", lease.release())?;
+    Ok(Some((packet, result)))
 }

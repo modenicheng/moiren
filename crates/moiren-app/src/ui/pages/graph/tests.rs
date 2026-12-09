@@ -5539,5 +5539,30 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
         after.nodes[source_index].knobs[0].dial,
         before_layout.knobs[0].dial
     );
+
+    let bar = format!("scrollbar-application-list-{}", source.id);
+    let short_bar =
+        format!("scrollbar-application-list-{}", before.world.nodes.iter()
+        .find(|node| node.vad_playback.is_some() && node.vad_playback != source.vad_playback)
+        .unwrap().id);
+    let track = cx.update(|window, _| {
+        assert!(
+            window
+                .try_find(gpui_kit::SharedString::from(short_bar))
+                .is_none()
+        );
+        window.find(gpui_kit::SharedString::from(bar)).bounds()
+    });
+    // The wheel put the list at the bottom. Grab the lower part of the
+    // thumb and move it to the top without touching the canvas or faders.
+    let grab = point(track.center().x, track.bottom() - track.size.height / 4.);
+    let release = point(grab.x, track.top());
+    press(cx, grab);
+    cx.simulate_mouse_move(release, Some(MouseButton::Left), Modifiers::default());
+    up(cx, release);
+    render(cx);
+    let dragged = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    assert_eq!(dragged.scroll_for(&dragged.world.nodes[source_index]), 0.);
+    assert_eq!(dragged.camera, before.camera);
     finish_service(runtime);
 }
