@@ -2,7 +2,7 @@
 //! mapping, per-node state validation, and the transaction that commits a
 //! new candidate revision.
 use super::edit::edit_candidate;
-use super::{GraphEdit, GraphNodeState, GraphSubject, ServiceGraph};
+use super::{GraphEdit, GraphNodeState, GraphSnapshot, GraphSubject, ServiceGraph};
 use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId};
 use moiren_core::protocol::ParamValue;
 use moiren_engine::host::ParameterTarget;
@@ -293,6 +293,22 @@ pub fn validate_node_state(
     Ok(())
 }
 
+fn same_plugin_binding(
+    before: &GraphSnapshot,
+    nodes: &[GraphNodeState],
+    graph: &LogicalGraph,
+    node: NodeId,
+) -> bool {
+    let Some(state) = nodes.iter().find(|state| state.id == node) else {
+        return false;
+    };
+    before
+        .node(node)
+        .is_some_and(|previous| previous.plugin == state.plugin)
+        && before.graph.get_node(node).ok().map(|node| node.channels())
+            == graph.get_node(node).ok().map(|node| node.channels())
+}
+
 impl ServiceGraph {
     /// Applies a validated edit and reports whether the prepared structure
     /// changed and a rebuild is required (see
@@ -320,7 +336,14 @@ impl ServiceGraph {
             .checked_add(1)
             .ok_or("The graph revision space is exhausted")?;
         next.last_error = None;
-        next.faults.clear();
+        next.faults.retain(|fault| {
+            use crate::service::fault_causes::{PLUGIN_INIT_FAILED, is_plugin_preparation_cause};
+            let GraphSubject::Node(node) = fault.subject else {
+                return false;
+            };
+            (is_plugin_preparation_cause(&fault.cause) || fault.cause == PLUGIN_INIT_FAILED)
+                && same_plugin_binding(&before, &next.nodes, &next.graph, node)
+        });
         let structural = edit_affects_prepared_structure(&edit, &previous);
         if structural {
             // The engine will re-prepare these nodes; keep any still

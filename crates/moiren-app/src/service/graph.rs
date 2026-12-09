@@ -21,6 +21,7 @@ pub use compressor::{CompressorParameter, CompressorState};
 use journal::UndoJournal;
 pub use mixer::MixerState;
 pub use preparation::clock_master;
+pub(super) use preparation::plugin_entry;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphNodeState {
@@ -75,8 +76,7 @@ pub struct GraphSnapshot {
     pub active_revision: Option<u64>,
     pub pending_revision: Option<u64>,
     pub last_error: Option<String>,
-    /// Unresolved faults; the group clears on the next successful edit
-    /// landing or activation.
+    /// Unresolved faults, including plugins that currently render silence.
     pub faults: Vec<GraphFault>,
     /// Whether the undo/redo journal can step back / forward right now.
     pub can_undo: bool,
@@ -576,6 +576,32 @@ impl ServiceGraph {
         }
         fresh
     }
+    pub(super) fn replace_plugin_preparation_faults(&mut self, faults: Vec<GraphFault>) {
+        use super::fault_causes::is_plugin_preparation_cause;
+        if self
+            .snapshot
+            .faults
+            .iter()
+            .filter(|fault| is_plugin_preparation_cause(&fault.cause))
+            .eq(&faults)
+        {
+            return;
+        }
+        self.retain_faults(|fault| !is_plugin_preparation_cause(&fault.cause));
+        if !faults.is_empty() {
+            self.snapshot.faults.extend(faults);
+            self.bump();
+        }
+    }
+
+    pub(super) fn retain_faults(&mut self, keep: impl FnMut(&GraphFault) -> bool) {
+        let before = self.snapshot.faults.len();
+        self.snapshot.faults.retain(keep);
+        if self.snapshot.faults.len() != before {
+            self.bump();
+        }
+    }
+
     pub fn configure_session(&mut self, spec: &SessionSpec) -> Result<(), String> {
         spec.validate().map_err(|e| format!("{e:?}"))?;
         let preparation = self.preparation();

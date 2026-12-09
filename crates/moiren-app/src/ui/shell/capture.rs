@@ -661,6 +661,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     let mut shell = StudioShell::new(state, window, cx, None);
                     // Capture runs must not touch the developer's real files.
                     shell.autosave.path = None;
+                    shell.preferences.path = None;
                     shell
                 }),
             )
@@ -1039,6 +1040,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     for (suffix, section) in [
                         ("settings", settings::Section::Audio),
                         ("settings-interface", settings::Section::Interface),
+                        ("settings-plugins", settings::Section::Plugins),
                         ("settings-diagnostics", settings::Section::Diagnostics),
                     ] {
                         shell.update(cx, |s, cx| {

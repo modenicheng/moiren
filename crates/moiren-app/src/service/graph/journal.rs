@@ -106,6 +106,10 @@ impl ServiceGraph {
         self.snapshot.nodes = nodes;
         self.snapshot.candidate_revision = revision;
         self.snapshot.last_error = None;
+        self.snapshot.faults.retain(|fault| {
+            !crate::service::fault_causes::is_plugin_preparation_cause(&fault.cause)
+                && fault.cause != crate::service::fault_causes::PLUGIN_INIT_FAILED
+        });
         self.snapshot.can_undo = !self.journal.undo.is_empty();
         self.snapshot.can_redo = !self.journal.redo.is_empty();
         // The replaced candidate advances the revision: a real content change.

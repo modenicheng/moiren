@@ -3777,3 +3777,147 @@ fn eq_point_edited_during_band_preparation_reaches_the_active_plan() {
         }));
     }
 }
+
+#[test]
+fn plugin_init_fault_is_located_and_rebinding_replaces_its_cause() {
+    use moiren_plugins::{
+        sandbox::{SandboxDescriptor, SandboxReport},
+        spec::{PluginDescriptor, PluginFormat},
+    };
+
+    let mut rig = Rig::new();
+    rig.start();
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Plugin,
+        channels: 2,
+    }));
+    let node = rig.node(NodeKind::Plugin);
+    let has_cause = |rig: &Rig, expected| {
+        rig.c
+            .graph
+            .snapshot_ref()
+            .faults
+            .iter()
+            .any(|fault| fault.subject == GraphSubject::Node(node) && fault.cause == expected)
+    };
+    rig.wait(|rig| {
+        has_cause(rig, fault_causes::PLUGIN_UNASSIGNED)
+            && rig.c.graph.active_revision() == Some(rig.c.graph.candidate_revision())
+    });
+    let scratch = plugin_cache::test_support::TempDir::new("plugin-init-failure");
+    let descriptor = PluginDescriptor {
+        format: PluginFormat::Clap,
+        path: scratch.path().join("unloadable.clap"),
+        id: "unloadable".into(),
+        name: "Unloadable plugin".into(),
+        vendor: String::new(),
+        version: String::new(),
+        input_channels: 2,
+        output_channels: 2,
+        is_synth: false,
+        has_editor: false,
+    };
+    let id = descriptor.stable_id();
+    rig.c
+        .replace_plugins(PluginLibrary::from_sandbox_report(SandboxReport {
+            descriptors: vec![SandboxDescriptor {
+                descriptor,
+                parameters: Vec::new(),
+                latency_frames: 0,
+                presets: Vec::new(),
+            }],
+            failures: Vec::new(),
+        }));
+    rig.request(AppRequest::EditGraph(GraphEdit::BindPlugin {
+        node,
+        assignment: Some(PluginAssignment {
+            id,
+            preset: None,
+            preset_program: None,
+        }),
+        adapt_channels: None,
+    }));
+    rig.wait(|rig| has_cause(rig, fault_causes::PLUGIN_INIT_FAILED));
+    assert_eq!(rig.c.core.phase(), SessionPhase::Running);
+    assert!(!has_cause(&rig, fault_causes::PLUGIN_UNASSIGNED));
+    assert!(rig.c.graph.snapshot_ref().last_error.is_none());
+    rig.request(AppRequest::EditGraph(GraphEdit::ClearBinding(node)));
+    rig.wait(|rig| {
+        has_cause(rig, fault_causes::PLUGIN_UNASSIGNED)
+            && rig.c.graph.active_revision() == Some(rig.c.graph.candidate_revision())
+    });
+    assert!(!has_cause(&rig, fault_causes::PLUGIN_INIT_FAILED));
+}
+
+#[test]
+fn imports_keep_bundle_scope_narrow_and_failures_out_of_graph() {
+    let mut rig = Rig::new();
+    let scratch = plugin_cache::test_support::TempDir::new("import-bundle");
+    let bundle = scratch.path().join("Selected.vst3");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("unrelated.dll"), b"unrelated").unwrap();
+    rig.request(AppRequest::SetPluginScanConfig(PluginScanConfig {
+        use_default_folders: false,
+        ..Default::default()
+    }));
+    let revision = rig.c.graph.candidate_revision();
+    rig.request(AppRequest::ImportPluginPaths {
+        kind: PluginImportKind::Directory,
+        paths: vec![bundle.clone()],
+    });
+    let id = rig.c.plugin_scan.id;
+    assert_eq!(rig.c.plugin_scan.phase, PluginScanPhase::Discovering);
+    rig.wait(|rig| rig.c.plugin_scan.phase == PluginScanPhase::Idle);
+    assert_eq!(rig.c.plugin_scan.id, id);
+    assert_eq!(
+        rig.c.plugin_scan.result,
+        Some(PluginScanSummary::Error {
+            cause: fault_causes::PLUGIN_SCAN_INVALID_IMPORT
+        })
+    );
+    assert!(rig.c.plugin_scan_config.folders.is_empty());
+    assert!(rig.c.plugin_scan_config.files.is_empty());
+
+    rig.request(AppRequest::ImportPluginPaths {
+        kind: PluginImportKind::Vst3Bundle,
+        paths: vec![bundle.clone()],
+    });
+    let imported = rig.c.plugin_scan.id;
+    rig.wait(|rig| rig.c.plugin_scan.phase == PluginScanPhase::Idle);
+    assert_ne!(imported, id);
+    assert_eq!(rig.c.plugin_scan.id, imported);
+    assert_eq!(rig.c.plugin_scan_config.files, [bundle]);
+    assert!(rig.c.plugin_scan_config.folders.is_empty());
+    assert_eq!(
+        rig.c.plugin_scan.progress,
+        Some(PluginScanProgress {
+            total_files: 1,
+            settled_files: 1,
+            cache_hits: 0
+        })
+    );
+    assert!(matches!(
+        rig.c.plugin_scan.result,
+        Some(PluginScanSummary::Completed {
+            probe_failures: 1,
+            ..
+        })
+    ));
+    assert_eq!(rig.c.graph.candidate_revision(), revision);
+    assert!(rig.c.graph.snapshot_ref().faults.is_empty());
+}
+
+#[test]
+fn cancelling_a_queued_plugin_scan_preserves_the_library_and_publishes_the_result() {
+    let mut rig = Rig::new();
+    let prior = rig.c.plugins.clone();
+    rig.request(AppRequest::ScanPlugins { force: true });
+    let scan = rig.c.plugin_scan.id;
+    assert!(scan.is_some());
+    rig.request(AppRequest::CancelPluginScan);
+    rig.tick();
+    assert_eq!(rig.c.plugin_scan.id, scan);
+    assert_eq!(rig.c.plugin_scan.phase, PluginScanPhase::Idle);
+    assert_eq!(rig.c.plugin_scan.result, Some(PluginScanSummary::Cancelled));
+    assert!(Arc::ptr_eq(&rig.c.plugins, &prior));
+}

@@ -24,26 +24,11 @@ impl ManagedDriver {
                     );
                     c.core.owner_reaped(generation);
                 }
-                Completion::PluginScan(result) => {
-                    self.plugin_scan.running = false;
-                    match result {
-                        Ok(library) => {
-                            log::info!(
-                                target: "moiren::audio::service",
-                                "plugin scan completed: {} plugin(s), {} failure(s)",
-                                library.len(),
-                                library.failures.len(),
-                            );
-                            c.replace_plugins(library);
-                        }
-                        Err(error) => {
-                            log::error!(
-                                target: "moiren::audio::service",
-                                "plugin scan failed: {error}"
-                            );
-                            c.graph.record_error(error.to_string());
-                        }
-                    }
+                Completion::PluginScan { token, result } => {
+                    self.complete_plugin_scan(c, token, result)
+                }
+                Completion::PluginImport { token, result } => {
+                    self.complete_plugin_import(c, token, result)
                 }
                 Completion::Catalog(result) => {
                     self.catalog.finished();

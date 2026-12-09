@@ -1001,6 +1001,59 @@ fn preferences_persist_density_and_missing_file_uses_defaults() {
 }
 
 #[test]
+fn plugin_scan_preferences_round_trip_and_default_to_standard_locations() {
+    let directory = TestDirectory::new();
+    let path = directory.file("preferences.json");
+    let expected = crate::service::PluginScanConfig {
+        use_default_folders: false,
+        folders: vec![directory.file("custom")],
+        files: vec![directory.file("one.clap"), directory.file("bundle.vst3")],
+    };
+    let mut preferences = AppPreferences::default();
+    preferences.set_plugin_scan_config(&expected);
+    save_preferences_at(&path, &preferences).unwrap();
+    assert_eq!(
+        load_preferences_at(&path).unwrap().plugin_scan_config(),
+        expected
+    );
+    let start = StartupDocuments::load_at(&path)
+        .unwrap()
+        .into_context()
+        .unwrap();
+    assert_eq!(*start.plugin_scan_config, expected);
+    assert_eq!(
+        start.plugin_scan.phase,
+        crate::service::PluginScanPhase::Idle
+    );
+
+    for version in [1, PREFERENCES_VERSION] {
+        let old = serde_json::json!({ "version": version });
+        fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(
+            load_preferences_at(&path).unwrap().plugin_scan_config(),
+            Default::default()
+        );
+    }
+}
+
+#[test]
+fn plugin_scan_preferences_reject_empty_and_nul_paths() {
+    for invalid in [PathBuf::new(), PathBuf::from("path\0plugin")] {
+        for field in ["plugin_folders", "plugin_files"] {
+            let mut preferences = AppPreferences::default();
+            if field == "plugin_folders" {
+                preferences.plugin_folders.push(invalid.clone());
+            } else {
+                preferences.plugin_files.push(invalid.clone());
+            }
+            assert!(
+                matches!(preferences.validate(), Err(PersistenceError::Invalid { field: rejected, .. }) if rejected == field)
+            );
+        }
+    }
+}
+
+#[test]
 fn preferences_restore_every_latency_profile_and_default_older_documents() {
     use crate::service::AudioLatencyProfile;
     let directory = TestDirectory::new();

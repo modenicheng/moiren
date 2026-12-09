@@ -13,7 +13,7 @@ use std::sync::{
 };
 
 use crate::{
-    buffer::{AudioBlockMut, PreparedIo, ProcessIo},
+    buffer::{AudioBlockMut, IoMode, PreparedIo, ProcessIo},
     control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
     processor::{ProcessContext, ProcessorError, ProcessorRole, RtProcessor},
     sample::ProcessingSample,
@@ -69,7 +69,9 @@ impl PluginSettings {
     /// Whether this plugin can serve a node of `channels`: equal main-bus
     /// width and a finite, self-consistent parameter table.
     pub fn valid_for_channels(&self, channels: usize) -> bool {
-        self.descriptor.channels() as usize == channels
+        self.descriptor
+            .effect_bus_width()
+            .is_ok_and(|width| width.get() as usize == channels)
             && self.parameters.iter().all(|parameter| {
                 parameter.min.is_finite()
                     && parameter.max.is_finite()
@@ -77,6 +79,37 @@ impl PluginSettings {
                     && parameter.default >= parameter.min
                     && parameter.default <= parameter.max
             })
+    }
+}
+
+/// Prepared placeholder for a plugin whose audio output must stay silent.
+pub(crate) struct SilentPlugin;
+
+impl<S: ProcessingSample> RtProcessor<S> for SilentPlugin {
+    fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
+        if io.mode() == IoMode::Separate
+            && io.input_count() == 1
+            && io.output_count() == 1
+            && io.input_channels(0) == io.output_channels(0)
+        {
+            Ok(())
+        } else {
+            Err(ProcessorError::InvalidIo)
+        }
+    }
+
+    fn process(
+        &mut self,
+        _ctx: &ProcessContext,
+        io: ProcessIo<'_, S>,
+        _params: ProcessParameters<'_>,
+        _signals: crate::signal::ProcessSignals<'_>,
+    ) {
+        if let ProcessIo::Separate { mut outputs, .. } = io
+            && let Some(mut output) = outputs.get_mut(0)
+        {
+            output.clear();
+        }
     }
 }
 
@@ -164,6 +197,20 @@ impl<S: ProcessingSample> PluginProcessor<S> {
             events: Vec::with_capacity(parameter_count),
             _sample: std::marker::PhantomData,
         })
+    }
+
+    pub(crate) fn resolve_initials(
+        &mut self,
+        initial: impl Fn(ParameterId, ParamValue) -> ParamValue,
+    ) {
+        for (parameter, value) in self.parameters.iter().zip(&mut self.initial_values) {
+            if let ParamValue::Float(requested) =
+                initial(ParameterId(parameter.id), ParamValue::Float(*value))
+                && (parameter.min..=parameter.max).contains(&requested)
+            {
+                *value = requested;
+            }
+        }
     }
 
     /// The automation schema this live instance serves.

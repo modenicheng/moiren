@@ -266,6 +266,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             self.epoch = epoch;
         }
         let mut reuse = Vec::new();
+        let mut plugin_reuse = BTreeMap::new();
         let mut edge_reuse = Vec::new();
         let mut observer_reuse = Vec::new();
         if let Some(active) = &self.active {
@@ -278,6 +279,14 @@ impl<S: ProcessingSample> Supervisor<S> {
                     && active.project.nodes.get(&node.id()) == self.project.nodes.get(&node.id())
                     && let Some(processor) = active.bindings.node(node.id())
                 {
+                    if let Some(NodeConfig::Plugin(_)) = self.project.nodes.get(&node.id()) {
+                        // A failed plugin has no live state. Prepare it again
+                        // and transfer state only for plugins that loaded.
+                        let Some(faults) = active.bindings.plugin_fault_counter(node.id()) else {
+                            continue;
+                        };
+                        plugin_reuse.insert(node.id(), (processor, faults));
+                    }
                     reuse.push((node.id(), processor));
                     if let Some(observer) = active.bindings.observer(node.id()) {
                         observer_reuse.push((node.id(), observer));
@@ -304,6 +313,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             epoch: self.epoch,
             project: self.project.clone(),
             reuse,
+            plugin_reuse,
             edge_reuse,
             observer_reuse,
             initial_parameters: self

@@ -79,11 +79,6 @@ fn row(this: Entity<StudioShell>, choice: BindingChoice) -> impl IntoElement {
                         });
                         shell.graph_view.binding_menu = None;
                     }
-                    // The list re-renders from the replaced plugin library
-                    // once the sandboxed scan lands.
-                    BindingAction::ScanPlugins { force } => shell.state.update(cx, |state, _| {
-                        state.dispatch(AppRequest::ScanPlugins { force })
-                    }),
                 }
                 cx.notify();
             })

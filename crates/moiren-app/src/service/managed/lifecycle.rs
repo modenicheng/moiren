@@ -65,6 +65,8 @@ impl ManagedDriver {
                 unreachable!("owner cleanup permit belongs to context");
             }
         }
+        c.graph
+            .retain_faults(|fault| fault.cause != fault_causes::PLUGIN_INIT_FAILED);
         c.graph.stopped();
         c.graph.clear_pending();
     }
@@ -75,8 +77,7 @@ impl ManagedDriver {
         let retry =
             std::mem::take(&mut self.retry_failed_streams) && self.has_null_physical_stream();
         let mut preparation = c.graph.preparation();
-        // Plugin assignments resolve against the service's current library;
-        // an id that vanished since assignment fails at its node.
+
         preparation.plugins = c.plugins.clone();
         let virtual_transport_ready = self.exports_runtime.adapter.is_some();
         c.exports.set_available(virtual_transport_ready);
@@ -86,8 +87,18 @@ impl ManagedDriver {
             .expect("Apply captures the requested audio configuration")
             .clone();
         let block = settings.processing.block_frames as usize;
-        let project = match preparation.configured_engine_project(block, &settings, profile) {
-            Ok(project) => project,
+        let mut plugin_faults = Vec::new();
+        let project = preparation.configured_engine_project_with_faults(
+            block,
+            &settings,
+            profile,
+            &mut plugin_faults,
+        );
+        let project = match project {
+            Ok(project) => {
+                c.graph.replace_plugin_preparation_faults(plugin_faults);
+                project
+            }
             Err(failure) => {
                 if self.owner.is_none() && self.cleaning == 0 {
                     c.core.failed(c.core.generation(), failure.cause.clone());

@@ -766,6 +766,24 @@ fn closed_window_keeps_preference_writes_until_application_shutdown(
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
     assert!(!path.exists(), "writes must remain behind the predecessor");
+    // A path update may be accepted while no window exists, e.g. when an
+    // import completes after closing to the tray. It must join that queue.
+    let scan_config = crate::service::PluginScanConfig {
+        use_default_folders: false,
+        folders: vec![directory.join("effects")],
+        files: Vec::new(),
+    };
+    let receipt = handle
+        .try_request_tracked(crate::service::AppRequest::SetPluginScanConfig(
+            scan_config.clone(),
+        ))
+        .unwrap();
+    wait_until(Duration::from_secs(3), || {
+        handle
+            .try_snapshot()
+            .is_some_and(|snapshot| snapshot.consumed_request_id >= receipt)
+    });
+    cx.update(|cx| desktop.update(cx, |desktop, cx| desktop.poll(cx)));
     cx.update(|cx| {
         cx.on_app_quit(move |_| {
             let gate = gate.clone();
@@ -780,11 +798,13 @@ fn closed_window_keeps_preference_writes_until_application_shutdown(
         .detach();
     });
     cx.app.borrow_mut().shutdown();
+    let saved = crate::project::load_preferences_at(&path).unwrap();
     assert_eq!(
-        crate::project::load_preferences_at(&path).unwrap().density,
+        saved.density,
         crate::project::UiDensity::Comfortable,
         "shutdown must drain the latest write after the window is destroyed"
     );
+    assert_eq!(saved.plugin_scan_config(), scan_config);
     finish_service(runtime);
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -1688,12 +1708,7 @@ fn undo_redo_requests_round_trip_candidate_content(cx: &mut gpui_kit::TestAppCon
 fn ctrl_z_keystroke_steps_the_undo_journal(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};
     let (view, cx, runtime) = test_shell(cx);
-    cx.update(|_, cx| {
-        cx.bind_keys([
-            gpui_kit::KeyBinding::new("ctrl-z", super::actions::Undo, None),
-            gpui_kit::KeyBinding::new("ctrl-y", super::actions::Redo, None),
-        ]);
-    });
+    cx.update(|_, cx| super::bind_graph_history_shortcuts(cx));
     cx.update(|window, cx| {
         window.resize(gpui_kit::size(px(1440.), px(900.)));
         window.render_frame(cx);

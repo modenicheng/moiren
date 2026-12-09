@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use moiren_engine::audio_config::{AudioSettings, ProcessingSettings};
 use serde::{Deserialize, Serialize};
 
 use super::{ExportDocument, GraphDocument, PersistenceError};
-use crate::service::{AudioLatencyProfile, InputSelection, SessionSpec};
+use crate::service::{AudioLatencyProfile, InputSelection, PluginScanConfig, SessionSpec};
 
 pub const PROJECT_VERSION: u32 = 2;
 pub const PREFERENCES_VERSION: u32 = 2;
@@ -419,6 +419,9 @@ pub struct AppPreferences {
     /// Recently opened project files, most recent first, for the session
     /// menu's quick switch.
     pub recent_projects: Vec<std::path::PathBuf>,
+    pub plugin_folders: Vec<PathBuf>,
+    pub plugin_files: Vec<PathBuf>,
+    pub use_default_plugin_folders: bool,
 }
 
 impl Default for AppPreferences {
@@ -439,11 +442,28 @@ impl Default for AppPreferences {
             recording_mp3: Default::default(),
             recording_flac: Default::default(),
             recent_projects: Vec::new(),
+            plugin_folders: Vec::new(),
+            plugin_files: Vec::new(),
+            use_default_plugin_folders: true,
         }
     }
 }
 
 impl AppPreferences {
+    pub fn plugin_scan_config(&self) -> PluginScanConfig {
+        PluginScanConfig {
+            use_default_folders: self.use_default_plugin_folders,
+            folders: self.plugin_folders.clone(),
+            files: self.plugin_files.clone(),
+        }
+    }
+
+    pub fn set_plugin_scan_config(&mut self, config: &PluginScanConfig) {
+        self.use_default_plugin_folders = config.use_default_folders;
+        self.plugin_folders.clone_from(&config.folders);
+        self.plugin_files.clone_from(&config.files);
+    }
+
     pub fn migrate(mut self) -> Result<Self, PersistenceError> {
         if self.version == 1 {
             if !self.export_authorizations.is_empty() {
@@ -503,6 +523,20 @@ impl AppPreferences {
                 "recent_projects",
                 "must hold at most RECENT_PROJECT_LIMIT entries",
             ));
+        }
+        for (field, paths) in [
+            ("plugin_folders", &self.plugin_folders),
+            ("plugin_files", &self.plugin_files),
+        ] {
+            if paths
+                .iter()
+                .any(|path| !crate::service::valid_plugin_path(path))
+            {
+                return Err(PersistenceError::invalid(
+                    field,
+                    "entries must be nonempty paths without NUL",
+                ));
+            }
         }
         for path in &self.recent_projects {
             if path.as_os_str().is_empty() || path.to_string_lossy().contains('\0') {

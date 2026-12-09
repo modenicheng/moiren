@@ -5,13 +5,25 @@
 #![cfg(not(miri))]
 
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, OnceLock},
-    time::Duration,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use moiren_plugins::sandbox::{SandboxConfig, SandboxError, scan_root_sandboxed, scan_sandboxed};
+use moiren_plugins::{
+    PluginSupportError,
+    sandbox::{
+        DEFAULT_BATCH_SIZE, ModuleProbeOutcome, PluginClassOutcome, ProbeFailureKind,
+        SandboxConfig, SandboxError, probe_candidates_sandboxed, scan_root_sandboxed,
+        scan_sandboxed,
+    },
+    scan::{DiscoveryFailureKind, PluginCandidate, resolve_candidate},
+};
 
 /// Serializes the tests that flip the scanner's environment hooks: the hooks
 /// are process-global and cargo runs #[test]s in parallel threads.
@@ -120,6 +132,236 @@ fn crashed_scanner_maps_to_the_typed_crash_error() {
     // One-byte code: POSIX truncates exit statuses to the low 8 bits, so
     // the constant reads identically on every platform.
     assert_eq!(error, SandboxError::Crashed(Some(0x5C)));
+}
+
+/// Keep candidate artifacts out of the shared Cargo fixture scan root.
+struct CandidateRoot(PathBuf);
+
+impl CandidateRoot {
+    fn new(tag: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("moiren-sandbox-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for CandidateRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture_candidate(root: &Path, name: &str) -> PluginCandidate {
+    let path = root.join(name);
+    std::fs::copy(fixture_root().join("moiren_test_gain.clap"), &path).unwrap();
+    resolve_candidate(&path, false).unwrap()
+}
+
+fn assert_usable(outcome: &ModuleProbeOutcome, module: &Path) {
+    let ModuleProbeOutcome::Probed(result) = outcome else {
+        panic!("expected a healthy module, got {outcome:?}");
+    };
+    assert_eq!(result.module, module);
+    assert!(matches!(
+        result.classes.as_slice(),
+        [PluginClassOutcome::Usable(_)]
+    ));
+}
+
+#[test]
+fn candidate_probe_bisects_crashed_file_and_keeps_healthy_modules() {
+    assert_bisects(
+        "bisect-crash",
+        "MOIREN_SCANNER_TEST_CRASH",
+        SandboxError::Crashed(Some(0x5C)),
+    );
+}
+
+#[test]
+fn candidate_probe_bisects_timed_out_file_and_keeps_healthy_modules() {
+    assert_bisects(
+        "bisect-timeout",
+        "MOIREN_SCANNER_TEST_HANG",
+        SandboxError::Timeout,
+    );
+}
+
+fn assert_bisects(tag: &str, hook: &str, error: SandboxError) {
+    let _guard = ENV_HOOK.lock().unwrap_or_else(|p| p.into_inner());
+    let root = CandidateRoot::new(tag);
+    let first = fixture_candidate(&root.0, "first.clap");
+    let bad = fixture_candidate(&root.0, "broken.clap");
+    let last = fixture_candidate(&root.0, "last.clap");
+    let mut progress = Vec::new();
+    set_hook(hook, Some(&bad.path));
+    let config = SandboxConfig::new(
+        env!("CARGO_BIN_EXE_moiren-plugin-scanner"),
+        Duration::from_millis(500),
+    );
+    let report = probe_candidates_sandboxed(
+        &[first.clone(), bad.clone(), first.clone(), last.clone()],
+        &config,
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |done, total| progress.push((done, total)),
+    );
+    set_hook(hook, None);
+    assert_eq!(report.len(), 3);
+    assert_eq!(progress, [(1, 3), (2, 3), (3, 3)]);
+    assert_usable(&report[0], &first.path);
+    assert_eq!(
+        report[1],
+        ModuleProbeOutcome::ProcessFailed {
+            module: bad.path,
+            error
+        }
+    );
+    assert_usable(&report[2], &last.path);
+}
+
+#[test]
+fn candidate_probe_stops_settling_after_progress_cancels() {
+    let root = CandidateRoot::new("cancel-progress");
+    let candidates = [
+        fixture_candidate(&root.0, "first.clap"),
+        fixture_candidate(&root.0, "second.clap"),
+    ];
+    let cancelled = AtomicBool::new(false);
+    let mut progress = Vec::new();
+    let outcomes = probe_candidates_sandboxed(
+        &candidates,
+        &scanner_config(),
+        DEFAULT_BATCH_SIZE,
+        || cancelled.load(Ordering::Relaxed),
+        |done, total| {
+            progress.push((done, total));
+            cancelled.store(true, Ordering::Relaxed);
+        },
+    );
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(progress, [(1, 2)]);
+}
+
+#[test]
+fn candidate_probe_cancels_while_scanner_is_running() {
+    let _guard = ENV_HOOK.lock().unwrap_or_else(|p| p.into_inner());
+    let root = CandidateRoot::new("cancel-wait");
+    let bad = fixture_candidate(&root.0, "hanging.clap");
+    set_hook("MOIREN_SCANNER_TEST_HANG", Some(&bad.path));
+    let polls = Cell::new(0);
+    let started = Instant::now();
+    let outcomes = probe_candidates_sandboxed(
+        &[bad],
+        &scanner_config(),
+        DEFAULT_BATCH_SIZE,
+        || {
+            polls.set(polls.get() + 1);
+            polls.get() >= 8
+        },
+        |_, _| panic!("cancelled module cannot be settled"),
+    );
+    set_hook("MOIREN_SCANNER_TEST_HANG", None);
+    assert!(outcomes.is_empty());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn candidate_probe_reports_each_class_with_measured_width() {
+    let root = CandidateRoot::new("multi-class");
+    let binary = root.0.join("multi.clap");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gain_plugin.rs");
+    let status = Command::new("rustc")
+        .args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "cdylib",
+            "-O",
+            "--cfg",
+            "scanner_multi_class",
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(&binary)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let candidate = resolve_candidate(&binary, false).unwrap();
+    let outcomes = probe_candidates_sandboxed(
+        &[candidate],
+        &scanner_config(),
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
+    let [ModuleProbeOutcome::Probed(result)] = outcomes.as_slice() else {
+        panic!("expected one module result, got {outcomes:?}");
+    };
+    assert_eq!(result.module, binary);
+    let [
+        PluginClassOutcome::Usable(gain),
+        PluginClassOutcome::Unsupported {
+            identity: unsupported,
+            reason,
+        },
+        PluginClassOutcome::ProbeFailed {
+            identity: failed,
+            kind: ProbeFailureKind::Instantiation(_),
+        },
+    ] = result.classes.as_slice()
+    else {
+        panic!(
+            "expected three independent class outcomes, got {:?}",
+            result.classes
+        );
+    };
+    assert_eq!(gain.descriptor.id, "org.moiren.test.gain");
+    assert_eq!(gain.descriptor.effect_bus_width().unwrap().get(), 1);
+    assert_eq!(gain.parameters[0].name, "Gain");
+    assert_eq!(gain.latency_frames, 3);
+    assert_eq!(
+        unsupported.class_id.as_deref(),
+        Some("org.moiren.test.no-input")
+    );
+    assert!(unsupported.is_synth);
+    assert_eq!(
+        *reason,
+        PluginSupportError::NoAudioPorts {
+            input: 0,
+            output: 1
+        }
+    );
+    assert_eq!(
+        failed.class_id.as_deref(),
+        Some("org.moiren.test.init-failure")
+    );
+}
+
+#[test]
+fn discovery_failure_settles_without_a_scanner() {
+    let root = CandidateRoot::new("discovery-failure");
+    let bundle = root.0.join("missing.vst3");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let candidate = resolve_candidate(&bundle, false).unwrap();
+    let config = SandboxConfig::new(bundle.join("missing-scanner"), Duration::ZERO);
+    let outcomes = probe_candidates_sandboxed(
+        &[candidate],
+        &config,
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
+    let [ModuleProbeOutcome::Probed(result)] = outcomes.as_slice() else {
+        panic!("expected discovery failure, got {outcomes:?}");
+    };
+    assert_eq!(result.module, bundle);
+    assert!(
+        matches!(result.classes.as_slice(), [PluginClassOutcome::ProbeFailed {
+        identity,
+        kind: ProbeFailureKind::Discovery(DiscoveryFailureKind::MissingPlatformBinary),
+    }] if identity.class_id.is_none())
+    );
 }
 
 #[test]

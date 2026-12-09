@@ -1,9 +1,9 @@
 //! Lower logical topology to a schedule with explicit signal reads and writes.
 use moiren_core::{
     graph::{GraphError, LogicalGraph, NodeId, NodeKind, SendTap},
-    protocol::{ParameterId, ParameterKey, ProcessorId},
+    protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::{
     CompileError, CompiledBindings, NodeBindings, StripParameterKeys,
@@ -15,7 +15,7 @@ use crate::{
     control::ParamSpec,
     processor::{
         Bus, ChannelMapper, ChannelMapperSettings, Compressor, Delay, Eq, Gain, Gate, Limiter, Pan,
-        PassThrough, RtProcessor,
+        PassThrough, RtProcessor, plugin::SilentPlugin,
     },
     runtime::{CompiledOpSpec, FusedMixInputSpec, FusedOpSpec, ProcessorInstance, RuntimeError},
     sample::ProcessingSample,
@@ -93,6 +93,31 @@ impl<S: ProcessingSample> Builder<S> {
         Ok(id)
     }
 
+    fn reuse_processor(
+        &mut self,
+        node: NodeId,
+        basis: &crate::runtime::PlanSnapshot,
+        previous: ProcessorId,
+        initials: &[(ParameterId, ParamValue)],
+    ) -> Result<ProcessorId, CompileError> {
+        let id = self.reserved_id()?;
+        let (instance, mut parameters) = basis
+            .reserve_processor(previous, id)
+            .map_err(|_| CompileError::BindingKind { node })?;
+        for spec in &mut parameters {
+            if let Some(&(_, value)) = initials
+                .iter()
+                .find(|&&(parameter, _)| parameter == spec.key.parameter)
+                && spec.accepts(value, 0)
+            {
+                spec.initial = value;
+            }
+        }
+        self.instances.push(instance);
+        self.params.extend(parameters);
+        Ok(id)
+    }
+
     /// Reserve the next runtime id without committing its instance: a fixed
     /// schema needs the id before its kernel can be prepared.
     fn reserved_id(&self) -> Result<ProcessorId, CompileError> {
@@ -138,13 +163,7 @@ impl<S: ProcessingSample> Builder<S> {
             NodeKind::Source | NodeKind::Sink => match binding {
                 Some(Binding::Io(processor)) => self.processor(BoundIo(processor))?,
                 Some(Binding::ReusedIo(basis, previous)) => {
-                    let id = self.reserved_id()?;
-                    let (instance, parameters) = basis
-                        .reserve_io(previous, id)
-                        .map_err(|_| CompileError::BindingKind { node })?;
-                    self.instances.push(instance);
-                    self.params.extend(parameters);
-                    id
+                    self.reuse_processor(node, &basis, previous, &[])?
                 }
                 _ => return Err(CompileError::MissingBinding { node }),
             },
@@ -243,18 +262,20 @@ impl<S: ProcessingSample> Builder<S> {
                 crate::processor::builtin::ChannelSplitter::new(channels)
                     .ok_or(CompileError::BindingKind { node })?,
             )?,
-            // A plugin kernel arrives with its own parameter schema; both
-            // commit together, like every `prepared` kernel.
-            NodeKind::Plugin => {
-                let Some(Binding::Plugin(processor)) = binding else {
-                    return Err(CompileError::MissingBinding { node });
-                };
-                let id = self.reserved_id()?;
-                let specs = processor.specs(id);
-                self.instances.push(ProcessorInstance::new(id, processor));
-                self.params.extend(specs);
-                id
-            }
+            NodeKind::Plugin => match binding {
+                Some(Binding::Plugin(processor)) => {
+                    let specs = processor.specs(self.reserved_id()?);
+                    self.prepared(processor, specs)?
+                }
+                Some(Binding::ReusedPlugin {
+                    basis,
+                    previous,
+                    initials,
+                    ..
+                }) => self.reuse_processor(node, &basis, previous, &initials)?,
+                Some(Binding::SilentPlugin(_)) => self.processor(SilentPlugin)?,
+                _ => return Err(CompileError::MissingBinding { node }),
+            },
             NodeKind::Bus => self.processor(Bus)?,
         })
     }
@@ -275,6 +296,7 @@ pub(super) fn build<S: ProcessingSample>(
         observers: BTreeMap::new(),
         edges: BTreeMap::new(),
         plugin_faults: BTreeMap::new(),
+        plugin_init_failures: BTreeMap::new(),
         strips: BTreeMap::new(),
     };
     let mut builder = Builder {
@@ -354,9 +376,20 @@ pub(super) fn build<S: ProcessingSample>(
                 }
             }
         }
-        let binding = bindings.take(id);
-        if let Some(Binding::Plugin(processor)) = &binding {
-            mapping.plugin_faults.insert(id, processor.fault_counter());
+        let mut binding = bindings.take(id);
+        match &mut binding {
+            Some(Binding::Plugin(processor)) => {
+                mapping.plugin_faults.insert(id, processor.fault_counter());
+            }
+            Some(Binding::ReusedPlugin { faults, .. }) => {
+                mapping.plugin_faults.insert(id, Arc::clone(faults));
+            }
+            Some(Binding::SilentPlugin(failure)) => {
+                if let Some(error) = failure.take() {
+                    mapping.plugin_init_failures.insert(id, error);
+                }
+            }
+            _ => {}
         }
         let (binding, observer) = match binding {
             Some(Binding::Observed(kind, observer)) => {

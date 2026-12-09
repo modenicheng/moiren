@@ -56,6 +56,8 @@ pub struct HostSnapshot {
     pub fault: Option<Diagnostic>,
     /// Failed process blocks for each plugin in the confirmed plan.
     pub plugin_faults: std::collections::BTreeMap<moiren_core::graph::NodeId, u64>,
+    /// Plugin instances whose initialization failed in the confirmed plan.
+    pub plugin_init_failures: std::collections::BTreeMap<moiren_core::graph::NodeId, String>,
     pub cleanup_error: Option<BackendError>,
 }
 

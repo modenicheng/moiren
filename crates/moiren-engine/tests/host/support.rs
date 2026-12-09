@@ -279,17 +279,24 @@ impl<S: ProcessingSample> BackendOwner<S> for Owner<S> {
 }
 
 pub fn project() -> (EngineProject, NodeId, NodeId, NodeId) {
+    project_with_channels(1)
+}
+
+pub fn project_with_channels(channels: usize) -> (EngineProject, NodeId, NodeId, NodeId) {
     let mut project = EngineProject::default();
-    let input = project.graph.create_node(NodeKind::Source, 1).unwrap();
-    let gain = project.graph.create_node(NodeKind::Gain, 1).unwrap();
-    let output = project.graph.create_node(NodeKind::Sink, 1).unwrap();
+    let input = project
+        .graph
+        .create_node(NodeKind::Source, channels)
+        .unwrap();
+    let gain = project.graph.create_node(NodeKind::Gain, channels).unwrap();
+    let output = project.graph.create_node(NodeKind::Sink, channels).unwrap();
     project.nodes.insert(
         input,
         NodeConfig::Input(InputConfig {
             source: InputSource::Software {
                 name: "constant".into(),
             },
-            channels: 1,
+            channels,
             device: DeviceOptions::default(),
         }),
     );
@@ -302,7 +309,7 @@ pub fn project() -> (EngineProject, NodeId, NodeId, NodeId) {
             target: OutputTarget::Software {
                 name: "probe".into(),
             },
-            channels: 1,
+            channels,
             device: DeviceOptions::default(),
         }),
     );
