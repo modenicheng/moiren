@@ -220,7 +220,7 @@ impl crate::ui::shell::preferences::PreferenceStore {
             let result = crate::project::save_preferences_at(path, &preferences)
                 .map_err(|error| error.to_string());
             if let Err(error) = &result {
-                eprintln!("Moiren preferences: {error}");
+                log::warn!(target: "moiren::ui", "Moiren preferences: {error}");
             }
             plugin_write
                 .lock()

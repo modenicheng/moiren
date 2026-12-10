@@ -21,6 +21,7 @@
 //! cause — the UI-facing "kind" is localized, the detail is not (the
 //! `UiFailure::ExportInvalid` precedent for producer free text).
 
+use moiren_core::graph::GraphError;
 use moiren_engine::host::{BackendError, Diagnostic};
 use moiren_signal::{RegisterError, UnregisterError};
 
@@ -62,6 +63,128 @@ pub(super) const PLUGIN_SCAN_UNAVAILABLE: &str =
 /// Debug string `None` here).
 pub(super) const RESOURCE_WAIT_CAUSE: &str =
     "The audio session is waiting for an audio device or resource";
+
+/// Cause keys for the two payload-free engine project rejections that used
+/// to fall through the managed driver's ack barrier as bare Display strings
+/// (audit remediation: `ProjectError::InvalidProcessing` / `::Capacity`).
+pub(super) const INVALID_PROCESSING: &str = "The audio processing configuration is invalid";
+pub(super) const HOST_CAPACITY: &str = "The audio project exceeds the host's capacity";
+
+/// The channel strip state is out of range for the node width (raised by
+/// `candidate.rs validate_node_state`, the single node-state source).
+pub(super) const MIXER_INVALID: &str = "Mixer gain or channel mode is invalid";
+/// Mono/Swap switches applied to a node that is not a Balance node (the same
+/// single source).
+pub(super) const MONO_SWAP_ONLY_BALANCE: &str = "Mono and Swap only apply to Balance nodes";
+
+/// The structured kind behind a rejected edit's cause (audit remediation):
+/// the rejected-edit hint matches this instead of guessing from cause
+/// substrings, and any cause without a kind carries no hint. Variants name
+/// the production sites of the hint-carrying causes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditFailureKind {
+    /// A Source node has no input source bound (graph preparation).
+    SourceUnbound,
+    /// A Sink node has no output device bound (graph preparation).
+    SinkUnbound,
+    /// Two Source/Sink nodes claim the same physical device (preparation).
+    SharedDevice,
+    /// The channel strip state is out of range for the node (node-state
+    /// validation).
+    MixerStateInvalid,
+    /// Mono/Swap requested on a non-Balance node (node-state validation).
+    MonoSwapOnNonBalance,
+}
+
+/// Plain-language fixes for the common validation causes. Causes and hints
+/// are English catalog keys; the UI translates them when rendering.
+pub(crate) fn edit_hint(kind: EditFailureKind) -> &'static str {
+    match kind {
+        EditFailureKind::SourceUnbound => {
+            "Choose an input source at the top of the channel, or delete the channel"
+        }
+        EditFailureKind::SinkUnbound => {
+            "Choose an output device at the top of the channel, or delete the channel"
+        }
+        EditFailureKind::SharedDevice => {
+            "Each device can feed one channel; unbind the other one first"
+        }
+        EditFailureKind::MixerStateInvalid => {
+            "Faders cover −∞ to +24 dB; cycle the channel-mode button back to a valid setting"
+        }
+        EditFailureKind::MonoSwapOnNonBalance => {
+            "These two switches only apply to Balance channels"
+        }
+    }
+}
+
+/// The category of an engine graph rejection (`ProjectError::Graph`). The
+/// wrapped [`GraphError`] is closed and payload-free, so the variant-by-
+/// variant mapping below is exhaustive — a new variant without a category is
+/// a compile error — and the user-facing cause is the category key while the
+/// specific variant stays diagnostic data in the service log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GraphRejection {
+    /// The edit names a node, port or edge that is not in the graph.
+    MissingReference,
+    /// Node, port or edge identity capacity exhausted.
+    GraphCapacity,
+    /// A channel count is zero or unsupported, or a route's ends differ.
+    ChannelMismatch,
+    /// The route conflicts with the existing wiring (direction, occupied
+    /// input, cycle).
+    RouteConflict,
+    /// The change needs the affected routes disconnected first.
+    DisconnectFirst,
+    /// Only Bus inputs can be added or removed independently.
+    FixedPortLayout,
+    /// The route's send gain or position is outside its valid range.
+    InvalidSend,
+    /// The layout violates the graph model contract (internal invariant).
+    InvalidLayout,
+}
+
+impl GraphRejection {
+    /// The stable cause key for this category.
+    pub(crate) fn cause(self) -> &'static str {
+        match self {
+            Self::MissingReference => {
+                "The edit names a node, port or route that is not in the graph"
+            }
+            Self::GraphCapacity => "The graph has reached its node, port or route limit",
+            Self::ChannelMismatch => {
+                "A channel count is zero or unsupported, or the route's ends differ"
+            }
+            Self::RouteConflict => "The route conflicts with the existing wiring",
+            Self::DisconnectFirst => "Disconnect the affected routes before this change",
+            Self::FixedPortLayout => "Only Bus inputs can be added or removed independently",
+            Self::InvalidSend => "The route's send gain or position is outside its valid range",
+            Self::InvalidLayout => "The graph layout violates the model contract",
+        }
+    }
+}
+
+/// One category per closed [`GraphError`] variant, here and nowhere else.
+pub(crate) fn graph_rejection(error: &GraphError) -> GraphRejection {
+    match error {
+        GraphError::NodeNotFound | GraphError::PortNotFound | GraphError::EdgeNotFound => {
+            GraphRejection::MissingReference
+        }
+        GraphError::TooManyNodes | GraphError::TooManyPorts | GraphError::TooManyEdges => {
+            GraphRejection::GraphCapacity
+        }
+        GraphError::InvalidChannelCount | GraphError::ChannelMismatch => {
+            GraphRejection::ChannelMismatch
+        }
+        GraphError::PortDirectionMismatch
+        | GraphError::InputAlreadyConnected
+        | GraphError::CycleDetected => GraphRejection::RouteConflict,
+        GraphError::PortConnected | GraphError::StrandedEdges => GraphRejection::DisconnectFirst,
+        GraphError::FixedPortLayout => GraphRejection::FixedPortLayout,
+        GraphError::InvalidSendParameters => GraphRejection::InvalidSend,
+        GraphError::InvalidNodeLayout => GraphRejection::InvalidLayout,
+    }
+}
 
 /// One complete cause key per [`RegisterError`] variant: the spectrum relay
 /// registers one application topic per analyzer node
@@ -200,5 +323,48 @@ mod tests {
             );
         }
         hits_catalog(RESOURCE_WAIT_CAUSE);
+    }
+
+    #[test]
+    fn graph_rejections_map_to_catalog_keys() {
+        let variants = [
+            GraphError::NodeNotFound,
+            GraphError::PortNotFound,
+            GraphError::EdgeNotFound,
+            GraphError::TooManyPorts,
+            GraphError::TooManyNodes,
+            GraphError::TooManyEdges,
+            GraphError::InvalidChannelCount,
+            GraphError::ChannelMismatch,
+            GraphError::PortDirectionMismatch,
+            GraphError::InputAlreadyConnected,
+            GraphError::CycleDetected,
+            GraphError::FixedPortLayout,
+            GraphError::PortConnected,
+            GraphError::StrandedEdges,
+            GraphError::InvalidSendParameters,
+            GraphError::InvalidNodeLayout,
+        ];
+        for variant in variants {
+            hits_catalog(graph_rejection(&variant).cause());
+        }
+        hits_catalog(INVALID_PROCESSING);
+        hits_catalog(HOST_CAPACITY);
+    }
+
+    #[test]
+    fn edit_failure_kinds_map_to_catalog_hints() {
+        let kinds = [
+            EditFailureKind::SourceUnbound,
+            EditFailureKind::SinkUnbound,
+            EditFailureKind::SharedDevice,
+            EditFailureKind::MixerStateInvalid,
+            EditFailureKind::MonoSwapOnNonBalance,
+        ];
+        for kind in kinds {
+            hits_catalog(edit_hint(kind));
+        }
+        hits_catalog(MIXER_INVALID);
+        hits_catalog(MONO_SWAP_ONLY_BALANCE);
     }
 }

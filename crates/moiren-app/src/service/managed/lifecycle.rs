@@ -110,6 +110,7 @@ impl ManagedDriver {
                     Some(node) => c.graph.record_error_with_subject(
                         crate::service::GraphSubject::Node(node),
                         &failure.cause,
+                        failure.kind,
                     ),
                     None => c.graph.record_error(failure.cause),
                 }

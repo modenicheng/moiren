@@ -1386,6 +1386,39 @@ _version: 2
 "Parameters are outside their valid range":
   en: "Parameters are outside their valid range"
   zh-CN: "参数超出有效范围"
+# Engine project rejections that used to fall through the ack barrier as bare
+# Display strings: the two payload-free kinds and the closed GraphError
+# category keys mapped in src/service/fault_causes.rs (graph_rejection).
+"The audio processing configuration is invalid":
+  en: "The audio processing configuration is invalid"
+  zh-CN: "音频处理配置无效"
+"The audio project exceeds the host's capacity":
+  en: "The audio project exceeds the host's capacity"
+  zh-CN: "音频工程超出宿主容量上限"
+"The edit names a node, port or route that is not in the graph":
+  en: "The edit names a node, port or route that is not in the graph"
+  zh-CN: "编辑引用的节点、端口或连线在图中不存在"
+"The graph has reached its node, port or route limit":
+  en: "The graph has reached its node, port or route limit"
+  zh-CN: "图已达到节点、端口或连线的数量上限"
+"A channel count is zero or unsupported, or the route's ends differ":
+  en: "A channel count is zero or unsupported, or the route's ends differ"
+  zh-CN: "通道数为零或不受支持，或连线两端不一致"
+"The route conflicts with the existing wiring":
+  en: "The route conflicts with the existing wiring"
+  zh-CN: "连线与现有接线冲突"
+"Disconnect the affected routes before this change":
+  en: "Disconnect the affected routes before this change"
+  zh-CN: "请先断开受影响的连线，再进行此更改"
+"Only Bus inputs can be added or removed independently":
+  en: "Only Bus inputs can be added or removed independently"
+  zh-CN: "只有 Bus 输入可以独立增删"
+"The route's send gain or position is outside its valid range":
+  en: "The route's send gain or position is outside its valid range"
+  zh-CN: "连线的发送增益或位置超出有效范围"
+"The graph layout violates the model contract":
+  en: "The graph layout violates the model contract"
+  zh-CN: "图布局违反模型契约"
 "Spectrum analyzer streams could not be registered: bus byte budget exceeded":
   en: "Spectrum analyzer streams could not be registered: bus byte budget exceeded"
   zh-CN: "无法注册频谱分析器数据流：超出总线字节预算"
@@ -2013,6 +2046,9 @@ _version: 2
 "The VST3 bundle has no binary for this platform":
   en: "The VST3 bundle has no binary for this platform"
   zh-CN: "VST3 插件包缺少当前平台的二进制文件"
+"The plugin scan failed: %{error}":
+  en: "The plugin scan failed: %{error}"
+  zh-CN: "插件扫描失败：%{error}"
 "The plugin scanner crashed":
   en: "The plugin scanner crashed"
   zh-CN: "插件扫描器崩溃"

@@ -368,7 +368,7 @@ fn open_button(cx: &Context<TrayMixer>) -> impl IntoElement {
                 if let Some(desktop) = flyout.desktop.clone() {
                     let _ = desktop.update(cx, |desktop, cx| {
                         if let Err(error) = desktop.show_window(cx) {
-                            eprintln!("Moiren show window: {error}");
+                            log::warn!(target: "moiren::ui", "Moiren show window: {error}");
                         }
                     });
                 }

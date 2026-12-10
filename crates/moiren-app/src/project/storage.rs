@@ -116,7 +116,7 @@ pub fn load_autosave_at(path: impl AsRef<Path>) -> Option<ProjectDocument> {
             None
         }
         Err(error) => {
-            eprintln!("Moiren autosave: {error}");
+            log::warn!(target: "moiren::project", "Moiren autosave: {error}");
             None
         }
     }

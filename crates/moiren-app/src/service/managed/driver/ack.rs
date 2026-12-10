@@ -245,9 +245,28 @@ fn project_fault(error: &moiren_engine::host::ProjectError) -> super::GraphFault
             "Parameters are outside their valid range".to_string(),
             None,
         ),
-        E::Graph(_) | E::InvalidProcessing | E::Capacity => {
-            (super::GraphSubject::Graph, error.to_string(), None)
+        E::Graph(reason) => {
+            // The closed `GraphError` maps to a category key here and nowhere
+            // else; the specific variant is diagnostic detail for the log and
+            // never enters the cause (fault_causes.rs's payload convention).
+            let rejection = crate::service::fault_causes::graph_rejection(reason);
+            log::warn!(target: "moiren::audio::service", "engine rejected the project graph: {reason}");
+            (
+                super::GraphSubject::Graph,
+                rejection.cause().to_string(),
+                None,
+            )
         }
+        E::InvalidProcessing => (
+            super::GraphSubject::Graph,
+            crate::service::fault_causes::INVALID_PROCESSING.to_string(),
+            None,
+        ),
+        E::Capacity => (
+            super::GraphSubject::Graph,
+            crate::service::fault_causes::HOST_CAPACITY.to_string(),
+            None,
+        ),
     };
     super::GraphFault {
         subject,

@@ -1,6 +1,7 @@
 //! Compact channel actions and the strip-specific balance control.
 
 use super::*;
+use crate::service::MixerModeLabel;
 use crate::ui::editors::{
     EditableValueFamily, balance_text, mixer_edit, pan_step, start_value_edit,
 };
@@ -8,6 +9,23 @@ use crate::ui::widgets::scroll_step::{ScrollGesture, scroll_gesture};
 
 fn control(button: impl IntoElement) -> Div {
     div().flex_1().min_w_0().child(button)
+}
+
+/// Translate the service-side stable mode key at paint (APP-9): the keys
+/// ("ST", "MONO", "L", "R", "SWAP", "%{channels} CH", "CH %{n} ONLY") stay
+/// zh-CN catalog keys that only this UI layer looks up.
+fn mode_label_text(label: MixerModeLabel) -> String {
+    match label {
+        MixerModeLabel::Stereo => t!("ST").into_owned(),
+        MixerModeLabel::Channels(channels) => {
+            t!("%{channels} CH", channels = channels).into_owned()
+        }
+        MixerModeLabel::Mono => t!("MONO").into_owned(),
+        MixerModeLabel::Swap => t!("SWAP").into_owned(),
+        MixerModeLabel::Left => t!("L").into_owned(),
+        MixerModeLabel::Right => t!("R").into_owned(),
+        MixerModeLabel::SoloChannel(channel) => t!("CH %{n} ONLY", n = channel).into_owned(),
+    }
 }
 
 /// One flat cell of the strip's M/S group: the same unstyled
@@ -139,7 +157,7 @@ pub(crate) fn node_controls(
                         .h(px(metrics.height))
                         .child(control(group_cell(
                             SharedString::from(format!("strip-mode-{id:?}")),
-                            requested.mode_label(channels),
+                            mode_label_text(requested.mode_label(channels)),
                             requested.channel_mode != 0,
                             if channels == 2 {
                                 t!("Stereo -> Mono average -> Left to both -> Right to both -> Swap")

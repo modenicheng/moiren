@@ -15,11 +15,11 @@ mod preparation;
 mod revisions;
 pub use builtin::{BuiltinState, channel_weights};
 pub(crate) use candidate::edit_parameter_values;
+use candidate::node_of_port;
 pub use candidate::validate_node_state;
-use candidate::{edit_hint, node_of_port};
 pub use compressor::{CompressorParameter, CompressorState};
 use journal::UndoJournal;
-pub use mixer::MixerState;
+pub use mixer::{MixerModeLabel, MixerState};
 pub use preparation::clock_master;
 pub(super) use preparation::plugin_entry;
 
@@ -597,12 +597,20 @@ impl ServiceGraph {
         }
     }
     /// Record a fault whose subject is already known (a rejected edit names
-    /// its own channel or route).
-    pub fn record_error_with_subject(&mut self, subject: GraphSubject, error: &str) {
+    /// its own channel or route). A structured failure kind adds the
+    /// catalogued hint; causes without one carry no hint.
+    pub(crate) fn record_error_with_subject(
+        &mut self,
+        subject: GraphSubject,
+        error: &str,
+        kind: Option<crate::service::fault_causes::EditFailureKind>,
+    ) {
         self.record_fault(GraphFault {
             subject,
             cause: error.to_string(),
-            hint: edit_hint(error).map(str::to_string),
+            hint: kind
+                .map(crate::service::fault_causes::edit_hint)
+                .map(str::to_string),
         });
         if self.snapshot.last_error.as_deref() != Some(error) {
             self.snapshot.last_error = Some(error.to_string());

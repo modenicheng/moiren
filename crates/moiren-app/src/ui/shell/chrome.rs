@@ -135,7 +135,7 @@ pub(super) fn toolbar(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                     WindowControlButton::new("win-max", WindowAction::Maximize).on_click(
                         |_, window, _| {
                             if let Err(error) = super::native::toggle_maximize(window) {
-                                eprintln!("Moiren maximize: {error}");
+                                log::warn!(target: "moiren::ui", "Moiren maximize: {error}");
                             }
                         },
                     ),

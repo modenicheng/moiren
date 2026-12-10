@@ -243,7 +243,7 @@ impl Desktop {
         window.update(cx, |_, window, cx| {
             #[cfg(windows)]
             if let Err(error) = super::super::branding::set_window_icon(window) {
-                eprintln!("Moiren window icon: {error}");
+                log::warn!(target: "moiren::ui", "Moiren window icon: {error}");
             }
             window.on_window_should_close(cx, move |window, cx| {
                 let _ = weak_shell.update(cx, |shell, cx| shell.prepare_close(window, cx));
@@ -421,7 +421,7 @@ impl Desktop {
                 previous.await;
             }
             if let Err(error) = crate::project::save_window_state_at(path, &saved) {
-                eprintln!("Moiren window state: {error}");
+                log::warn!(target: "moiren::ui", "Moiren window state: {error}");
             }
         }));
     }
@@ -563,12 +563,12 @@ impl Desktop {
                 match action {
                     super::super::tray::TrayAction::ShowWindow => {
                         if let Err(error) = self.show_window(cx) {
-                            eprintln!("Moiren show window: {error}");
+                            log::warn!(target: "moiren::ui", "Moiren show window: {error}");
                         }
                     }
                     super::super::tray::TrayAction::ShowMixer(anchor) => {
                         if let Err(error) = self.toggle_mixer_flyout(&anchor, cx) {
-                            eprintln!("Moiren tray mixer: {error}");
+                            log::warn!(target: "moiren::ui", "Moiren tray mixer: {error}");
                         }
                     }
                     super::super::tray::TrayAction::ExitApp => cx.quit(),

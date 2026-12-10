@@ -3,6 +3,7 @@
 //! new candidate revision.
 use super::edit::edit_candidate;
 use super::{GraphEdit, GraphNodeState, GraphSnapshot, GraphSubject, ServiceGraph};
+use crate::service::fault_causes::{EditFailureKind, MIXER_INVALID, MONO_SWAP_ONLY_BALANCE};
 use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId};
 use moiren_core::protocol::ParamValue;
 use moiren_engine::host::ParameterTarget;
@@ -161,22 +162,15 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
     }
 }
 
-/// Plain-language fixes for the common validation causes. Causes and hints
-/// are English catalog keys; the UI translates them when rendering, so the
-/// matching here keys on stable English substrings regardless of locale.
-pub(super) fn edit_hint(error: &str) -> Option<&'static str> {
-    if error.contains("not bound to an input source") {
-        Some("Choose an input source at the top of the channel, or delete the channel")
-    } else if error.contains("not bound to an output device") {
-        Some("Choose an output device at the top of the channel, or delete the channel")
-    } else if error.contains("Mixer") {
-        Some("Faders cover −∞ to +24 dB; cycle the channel-mode button back to a valid setting")
-    } else if error.contains("Mono and Swap") {
-        Some("These two switches only apply to Balance channels")
-    } else if error.contains("the same") {
-        Some("Each device can feed one channel; unbind the other one first")
-    } else {
-        None
+/// The structured kind behind a node-state validation failure: exact equality
+/// against the module's own single-source messages (the constants
+/// `validate_node_state` returns), never substring guessing. Failures without
+/// a kind carry no hint.
+fn node_state_failure_kind(error: &str) -> Option<EditFailureKind> {
+    match error {
+        MONO_SWAP_ONLY_BALANCE => Some(EditFailureKind::MonoSwapOnNonBalance),
+        MIXER_INVALID => Some(EditFailureKind::MixerStateInvalid),
+        _ => None,
     }
 }
 
@@ -238,13 +232,13 @@ pub fn validate_node_state(
 ) -> Result<(), String> {
     state.builtin.validate(kind, input_channels, channels)?;
     if kind != NodeKind::Pan && (state.mono || state.swap) {
-        return Err("Mono and Swap only apply to Balance nodes".into());
+        return Err(MONO_SWAP_ONLY_BALANCE.into());
     }
     if !state.compressor.valid() {
         return Err("Compressor parameters are outside their valid range".into());
     }
     if !state.mixer.valid(kind.strip_channels(channels)) {
-        return Err("Mixer gain or channel mode is invalid".into());
+        return Err(MIXER_INVALID.into());
     }
     if state.label.trim().is_empty() || state.label.len() > 256 || state.label.contains('\0') {
         return Err("Node names cannot be empty and are limited to 256 bytes".into());
@@ -322,15 +316,15 @@ impl ServiceGraph {
         let mut next = self.snapshot.clone();
         let result = edit_candidate(&mut next, edit.clone());
         if let Err(error) = result {
-            self.record_error_with_subject(subject, &error);
+            self.record_error_with_subject(subject, &error, node_state_failure_kind(&error));
             return Err(error);
         }
         if let Err(error) = next.graph.validate().map_err(|e| e.to_string()) {
-            self.record_error_with_subject(subject, &error);
+            self.record_error_with_subject(subject, &error, None);
             return Err(error);
         }
         if let Err(error) = super::validate_exports(&next.exports, &next.graph) {
-            self.record_error_with_subject(subject, &error);
+            self.record_error_with_subject(subject, &error, None);
             return Err(error);
         }
         next.candidate_revision = next

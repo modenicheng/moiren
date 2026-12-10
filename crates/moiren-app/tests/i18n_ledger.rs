@@ -13,7 +13,10 @@
 //!    runtime tables enumerated in [`ALLOWED_RUNTIME_KEYS`] below — a key
 //!    nobody can look up is dead weight that hides real gaps;
 //! 4. every `zh-CN` value interpolates exactly the key's `%{placeholder}`
-//!    set, so a renamed argument cannot silently render literally.
+//!    set, so a renamed argument cannot silently render literally;
+//! 5. every `DYNAMIC_KEY_EXCEPTIONS` entry in `src/i18n_guards.rs` sits under
+//!    a comment naming its production site, so the exception list cannot
+//!    grow unowned.
 //!
 //! The reachability scanner is deliberately conservative: it skips `#[cfg(test)]`
 //! items, dedicated test files, and the `gpui-test` capture harness, because
@@ -242,6 +245,20 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "The audio engine rejected the routing plan",
     "The audio engine reported an internal fault",
     "The audio session is waiting for an audio device or resource",
+    // Graph-rejection categories and the two payload-free project rejections
+    // from the same file's `graph_rejection` mapping (managed driver ack
+    // barrier `project_fault`, src/service/managed/driver/ack.rs). Mirrored
+    // in src/i18n_guards.rs DYNAMIC_KEY_EXCEPTIONS.
+    "The audio processing configuration is invalid",
+    "The audio project exceeds the host's capacity",
+    "The edit names a node, port or route that is not in the graph",
+    "The graph has reached its node, port or route limit",
+    "A channel count is zero or unsupported, or the route's ends differ",
+    "The route conflicts with the existing wiring",
+    "Disconnect the affected routes before this change",
+    "Only Bus inputs can be added or removed independently",
+    "The route's send gain or position is outside its valid range",
+    "The graph layout violates the model contract",
     // Plugin preparation, initialization, and scan failure causes.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",
@@ -734,6 +751,58 @@ fn every_ledger_key_is_reachable() {
         "ledger keys no literal t! call or allowlisted runtime table can reach \
          (delete them, or extend the scanner/allowlist with the code that uses them):\n{}",
         dead.join("\n")
+    );
+}
+
+/// The exception list in `src/i18n_guards.rs` must stay attributable: every
+/// run of entries sits under a comment naming the production site (a `.rs`
+/// path). A comment appearing after entries starts a new run, so a new site
+/// cannot slip in unannotated; entries extending an existing run inherit
+/// that run's attribution, and the check refuses any run whose introducing
+/// comment names no site.
+#[test]
+fn dynamic_key_exceptions_carry_a_site_comment() {
+    let guards = fs::read_to_string(manifest_dir().join("src").join("i18n_guards.rs"))
+        .expect("readable i18n_guards.rs");
+    let start = guards
+        .lines()
+        .position(|line| line.contains("const DYNAMIC_KEY_EXCEPTIONS"))
+        .expect("DYNAMIC_KEY_EXCEPTIONS const not found in src/i18n_guards.rs");
+    let mut comment_block = String::new();
+    let mut after_entry = false;
+    let mut unattributed = Vec::new();
+    let mut entries = 0usize;
+    for line in guards.lines().skip(start + 1) {
+        let trimmed = line.trim();
+        if trimmed.starts_with(']') {
+            break;
+        }
+        if trimmed.starts_with("//") {
+            if after_entry {
+                // A comment after entries introduces a new run.
+                comment_block.clear();
+            }
+            comment_block.push_str(trimmed);
+            comment_block.push(' ');
+            after_entry = false;
+        } else if trimmed.starts_with('"') {
+            entries += 1;
+            if !comment_block.contains(".rs") {
+                unattributed.push(trimmed.trim_end_matches(',').trim_matches('"').to_string());
+            }
+            after_entry = true;
+        }
+    }
+    assert!(
+        entries >= 140,
+        "the DYNAMIC_KEY_EXCEPTIONS scan went blind: only {entries} entries found"
+    );
+    assert!(
+        unattributed.is_empty(),
+        "DYNAMIC_KEY_EXCEPTIONS entr(y|ies) whose run names no production .rs \
+         site — cluster the entry under a comment naming where it is produced \
+         (see the const's doc in src/i18n_guards.rs):\n{:?}",
+        unattributed
     );
 }
 
