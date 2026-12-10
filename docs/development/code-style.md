@@ -25,16 +25,14 @@
 
 ## i18n 与用户可见文本
 
-- `moiren-app` 的所有用户可见文本走 `t!`，键集以 `crates/moiren-app/locales/zh-CN.yml` 为唯一事实源；`tests/i18n_ledger.rs` 与 `src/i18n_guards.rs` 会拒绝漂移。
-- 完整句子照常汉化；音频术语简称（M/S、ST、MONO、SWAP、L/R、n CH、DIM 等）所有语言恒等英文，不做汉化。
-- 新增/改文案必须同步 catalog 的 `en`/`zh-CN` 双字段与 `%{placeholder}` 集合；不要在代码里拼 `t!` 的动态 key（除非在 `DYNAMIC_KEY_EXCEPTIONS` 中有据登记）。
+- 用户可见文本与 i18n 守卫：见 [app-ui.md](app-ui.md) 的 i18n 节。
 
 ## 测试
 
 - 用 Rust `#[test]`；测试名描述行为，`snake_case` 长句（例如 `compatible_update_retains_delay_history_across_block_boundary`）。
 - 回归测试放在受影响行为旁边：模块内 `#[cfg(test)] mod tests` 或同目录 `tests.rs`；跨 crate 黑盒测试放 `crates/<crate>/tests/`。
 - 保留既有的分配、并发、图校验与 DSP 覆盖；`moiren-signal` 的分配断言与 barrier 并发测试是范本，RT 测试不要用 `sleep` 等待条件，用 deadline + 轮询/通道。
-- UI headless 测试用 `--features gpui-test`；测试构造 shell 时必须清空 `autosave.path`/`preferences.path`（共享 harness 已处理），否则可能覆盖真实 `%APPDATA%\Moiren`。
+- UI headless 测试用 `--features gpui-test`；测试构造 shell 时必须清空 `autosave.path`/`preferences.path`（共享 harness 已处理，否则可能覆盖真实 `%APPDATA%\Moiren`；细节见 [moiren-app.md](crates/moiren-app.md)）。
 - 不靠测试伪造观测数据；没有真实来源的读数用 Unknown/`—`。
 - TODO/FIXME 不留在代码里：要么当场做，要么记入 [docs/TODO.md](../TODO.md)。
 

@@ -1,6 +1,6 @@
 # Moiren 前端设计与协作要求
 
-本文件面向后续修改 Moiren UI 的开发者和设计会话，集中记录公共设计要求、资源入口、数据语义与协作约束。更新日期：2026-11-11。
+本文件面向后续修改 Moiren UI 的开发者和设计会话，集中记录公共设计要求、资源入口、数据语义与协作约束。更新日期：2026-12-11。
 
 **2026-10-14 UI 框架迁移完成：Slint 已完全移除，桌面 UI 改为 gpui-kit 0.7.3（纯 Rust）。** 下文的 Slint 组件/断点描述是历史设计参考；现行实现见 `crates/moiren-app/src/ui/`（theme.rs 令牌、widgets/ 组件、pages/ 页面、shell.rs 壳）。设计令牌与配色语义已 1:1 移植。Slint 时代的验收方式作废，headless 测试用 `cargo test -p moiren-app --features gpui-test`。
 
@@ -42,7 +42,7 @@
 - **Matrix 只有内部表格采用直角、无边框。外部容器、筛选、按钮、搜索框、摘要与 Inspector 保留各自的圆角和边框。**
 - Mixer 采用已授权旧设计的竖向通道条、细轨推子、刻度和电平表语言；保留 Mono、Swap、Dim 等功能。底部 3 张目的地卡片可以取消。
 - 不把未知实时数据画成 0，不把候选配置标成活动配置，不把 Accepted 当成 Applied，不把原型控件表示成已接入运行时。
-- Figma 设计任务与源码实现任务分开。只要求改设计时，不顺手修改 Rust 或 Slint 源码。
+- Figma 设计任务与源码实现任务分开。只要求改设计时，不顺手修改 Rust 源码。
 - 每个小组件与有意义的设计块都要实际导出并目视检查，发现问题先修复，再组装下一层。
 - 永远不自己绘制 Icon ，要么使用 Figma 自带的， 要么去 Iconify 下载 Apache/MIT 协议的开源图标（优先 Material 系列）
 
@@ -171,7 +171,7 @@ Figma 的公共变量分为以下集合：
 
 当前 Figma 颜色集合只有 Dark，不能声称 Light 已完成。主题化要求组件引用语义变量并能统一调整；实现其他主题时同样遵守这些角色与对比度要求。
 
-颜色从 Primitives 经语义别名进入组件。页面不要自行复制 HEX；Slint 重写应提供对应的 Theme token，并在公共组件中使用。下表 HEX 仅用于核对当前设计，不是要求到处写死。
+颜色从 Primitives 经语义别名进入组件。页面不要自行复制 HEX；实现应提供对应的 Theme token（`crates/moiren-app/src/ui/theme/`），并在公共组件中使用。下表 HEX 仅用于核对当前设计，不是要求到处写死。
 
 ### 5.2 当前颜色参考
 
@@ -383,7 +383,7 @@ Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏
 1. 查找现有组件、图标、语义变量和文字样式，能复用就使用。
 2. 在对应组件库分区先建新的设计 Frame，先形成整体结构，再制作与验证零件。
 3. 为相关内容保留 Auto Layout，明确 FIXED / HUG / FILL、padding、间距和裁剪责任。
-4. 配置适用变体与属性；组件说明包含用途、Slint 对应属性 / callback，以及 Runtime-ready / Prototype 边界。
+4. 配置适用变体与属性；组件说明包含用途、gpui（`moiren-app::ui`）对应属性 / callback，以及 Runtime-ready / Prototype 边界。
 5. 验证后替换实例，保存文字覆盖、图标、选择状态、尺寸、回调和内容语义。
 6. 删除旧母版前确认引用已迁移，包括组件库 Review、页面、Prototype 和 QA 缩略图。仍有引用时保留并标明旧版，不制造孤立实例。
 7. 整理设计板，保证完整内容不重叠、不越出画板、不因父级裁剪丢失按钮或脚注。
@@ -417,18 +417,7 @@ Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏
 
 只写文档或只改 Figma 时，不需要编译整个 Rust workspace。实现阶段按变更范围验证，并提供真实应用截图；硬件音频验收与便携测试分开。
 
-仓库常用命令：
-
-```sh
-cargo check --locked --workspace --all-targets
-cargo build --locked --workspace
-cargo test --locked --workspace
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo run --locked -p moiren-app
-```
-
-Slint 文件检查与原生 UI 验证可参考下面的历史接入文档，执行前核对当前工具、构建入口与测试用途。过去通过的命令与截图只证明当时的状态；涉及声源或实际设备的验收要明确其运行范围。
+完整验证命令集（check、build、test、fmt、clippy 与 gpui-test 验收等）见[开发与协作细则](docs/development/verification.md)。历史接入文档中的命令与截图只证明当时的状态，执行前核对当前工具、构建入口与测试用途；涉及声源或实际设备的验收要明确其运行范围。
 
 ## 10. 资料索引与维护
 

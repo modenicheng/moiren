@@ -6,7 +6,7 @@ Moiren 是 Rust 2024 音频工作区。桌面界面使用 gpui-kit，Graph、Mix
 
 ## 安装
 
-Windows 11 x64 用户可从 GitHub Releases 下载 `Moiren-<版本>-windows-x64-setup.exe`。安装到当前用户后，从开始菜单打开 Moiren。安装和卸载保留用户项目与偏好设置。PR 和 `main` 的构建可从对应 Actions 运行下载 `Moiren-Windows-x64`。
+Windows 11 x64 用户可从 GitHub Releases 下载 `Moiren-<版本>-windows-x64-setup.exe`。安装到当前用户后，从开始菜单打开 Moiren。安装和卸载保留用户项目与偏好设置。版本 PR 与 `main` 的构建可从对应 Actions 运行下载 `Moiren-Windows-x64`（普通 PR 不构建安装包，见[安装与发行](docs/development/release.md)）。
 
 应用安装包目前未签名。虚拟扬声器和虚拟麦克风都需要单独安装 `usbip-win2`，不需要安装 Moiren 自研音频驱动。下载校验、本地打包与发版流程见[安装与发行](docs/development/release.md)。
 

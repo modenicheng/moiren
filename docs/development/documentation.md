@@ -15,6 +15,7 @@
 | `docs/audit/YYYY-MM-DD/` | 只读审计：发现、证据、优先级、整改建议 | 审计轮次 |
 | `docs/validation/` | 验收契约/能力边界 | 验收范围变化 |
 | `docs/experiments/` | 按日期的实验记录与原始数据 | 实验完成 |
+| `docs/*.md`（根散件） | 带日期快照、证据日志与历史基线；快照性质，冲突以现行文档与 TODO 决议为准 | 对应主题 owner |
 | `docs/designs/screenshots/`、`evidence/` | UI 截图与测量证据 | 对应 UI/性能改动 |
 | `docs/superpowers/specs/` | 历史设计快照（冻结） | 不再修改，仅保留 |
 | `crates/*/README.md` | 面向使用者的 crate 契约 | crate 行为变化 |
@@ -50,7 +51,7 @@
 | 用户可见行为/边界 | `README.md` 对应段落；必要时设计文档状态 |
 | 跨 crate 架构/实时约束 | 本目录 `architecture.md`；对应设计文档修订注记 |
 | 新增 crate/feature gate/NodeKind | 本目录索引、`repository.md`、`architecture.md`、crate 指南 |
-| UI 交互/数据语义 | `FRONTEND.md` 或 `app-ui.md`；设计文档；截图 |
+| UI 交互/数据语义 | `FRONTEND.md`（修订时同步头部日期）或 `app-ui.md`；设计文档；截图 |
 | CI/验证命令 | `verification.md`；`.github` 对应文件 |
 | 工作流/协作规则 | `workflow.md` / `collaboration.md`；根 AGENTS 仅在最高优先级规则变化时改 |
 | 决策/排期 | `docs/TODO.md`；对应设计文档 |

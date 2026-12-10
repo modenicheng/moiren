@@ -20,6 +20,8 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `scripts/` | 支持脚本（如 `vad-soak.ps1`） | — |
 | `assets/logos/` | 共享品牌 SVG | `assets/logos/README.md` |
 | `docs/` | 设计、审计、验证、平台说明与开发规则 | [documentation.md](documentation.md) |
+| `packaging/` | Windows 安装包脚本 | [release.md](release.md) |
+| `vendor/gpui-pre` | vendored gpui 补丁 | [gpui-fork.md](../platform/gpui-fork.md) |
 
 ## crate 依赖方向
 

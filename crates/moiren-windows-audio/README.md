@@ -9,7 +9,10 @@ recovery and finite opt-in probes are documented in the
 [ASIO v1 acceptance record](../../docs/validation/asio-v1.md).
 
 This crate contains Engine-backed Shared capture/render paths and independent,
-opt-in W00 probes. It does not yet implement the complete W01–W17 backend contracts.
+opt-in W00 probes. Not-yet-implemented items (multiple simultaneous ASIO
+drivers, multi-output latency compensation, and similar) are described in the
+[ASIO/WASAPI mixed routing design](../../docs/designs/14-managed-routing-low-latency.md#asio-与-wasapi-混合路由)
+and the current-boundaries section of the [root README](../../README.md).
 
 ## Virtual playback application volumes
 
