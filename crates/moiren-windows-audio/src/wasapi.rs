@@ -6,12 +6,14 @@ use crate::capture_packet::borrow_capture_packet;
 use crate::codec::SampleCodec;
 use crate::native::{NativeStream, NativeStreamInfo, NativeStreamStats, StereoFrame};
 use crate::negotiation::{
-    EnginePeriods, MAX_BUFFER_FRAMES, MAX_CHANNELS, MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ,
-    SUBFORMAT_FLOAT, SUBFORMAT_PCM, StageError, client3_rejects_format, exclusive_format_supported,
-    exclusive_frames_duration, friendly_name, initialize_exclusive, initialize_legacy_shared,
+    EnginePeriods, MAX_BUFFER_FRAMES, MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ, SUBFORMAT_FLOAT,
+    SUBFORMAT_PCM, StageError, client3_rejects_format, friendly_name, initialize_legacy_shared,
     parse_descriptor, shared_engine_periods,
 };
 use crate::win32_raii::{Apartment, LeaseFallback, OwnedHandle, PacketLease, TaskMemory};
+use format_negotiation::{
+    SelectedFormat, negotiate_exclusive, negotiate_shared_exact, select_format,
+};
 use moiren_engine::{
     audio_config::{
         MIN_STREAM_BUFFER_FRAMES, STREAM_BUFFER_ALIGNMENT, SampleFormat, validate_stream_buffer,
@@ -19,22 +21,26 @@ use moiren_engine::{
     host::BackendError,
     node::{DefaultDeviceRole, DeviceMode, DeviceOptions, EndpointSelector},
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use notifications::EndpointNotificationRegistration;
 use std::{ptr, time::Duration};
 use windows::{
     Win32::{
-        Foundation::{ERROR_NOT_FOUND, PROPERTYKEY, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        Media::Audio::{IMMNotificationClient_Impl, *},
+        Foundation::{ERROR_NOT_FOUND, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Media::Audio::*,
         System::{
-            Com::{CLSCTX_ALL, CoCreateInstance, IAgileObject, IAgileObject_Impl},
+            Com::{CLSCTX_ALL, CoCreateInstance},
             Threading::WaitForSingleObject,
         },
     },
-    core::{HRESULT, HSTRING, Interface, PCWSTR, implement},
+    core::{HRESULT, HSTRING, Interface},
 };
+
+// Split-out child modules (pure moves): `notifications.rs` holds the COM
+// endpoint-notification object and its per-stream registration;
+// `format_negotiation.rs` holds the format-negotiation phases
+// (`select_format`, `negotiate_exclusive`, `negotiate_shared_exact`).
+mod format_negotiation;
+mod notifications;
 
 #[derive(Debug, Clone)]
 pub struct WasapiOptions {
@@ -174,135 +180,8 @@ pub struct WasapiStream {
     _apartment: Apartment,
 }
 
-/// Endpoint notifications are control events, not a PCM-progress watchdog.
-/// Callbacks only latch invalidation; the native owner observes it on its
-/// existing bounded wait and reports the concrete endpoint state change.
-struct EndpointNotificationRegistration {
-    enumerator: IMMDeviceEnumerator,
-    callback: IMMNotificationClient,
-    invalidated: Arc<AtomicBool>,
-    registered: bool,
-}
-
-#[implement(IMMNotificationClient, IAgileObject)]
-struct EndpointNotifications {
-    endpoint_id: Box<[u16]>,
-    invalidated: Arc<AtomicBool>,
-}
-
-impl IAgileObject_Impl for EndpointNotifications_Impl {}
-
-impl EndpointNotifications {
-    fn matches(&self, endpoint_id: &PCWSTR) -> bool {
-        if endpoint_id.0.is_null() {
-            return false;
-        }
-        for (index, expected) in self.endpoint_id.iter().enumerate() {
-            // Stop at the callback's terminator so a shorter unrelated ID
-            // never causes reads beyond the borrowed string allocation.
-            let actual = unsafe { endpoint_id.0.add(index).read() };
-            if actual != *expected {
-                return false;
-            }
-            if *expected == 0 {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn invalidate_if_matching(&self, endpoint_id: &PCWSTR) {
-        if self.matches(endpoint_id) {
-            self.invalidated.store(true, Ordering::Release);
-        }
-    }
-}
-
-impl IMMNotificationClient_Impl for EndpointNotifications_Impl {
-    fn OnDeviceStateChanged(
-        &self,
-        endpoint_id: &PCWSTR,
-        state: DEVICE_STATE,
-    ) -> windows::core::Result<()> {
-        if state != DEVICE_STATE_ACTIVE {
-            self.invalidate_if_matching(endpoint_id);
-        }
-        Ok(())
-    }
-
-    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
-        Ok(())
-    }
-
-    fn OnDeviceRemoved(&self, endpoint_id: &PCWSTR) -> windows::core::Result<()> {
-        self.invalidate_if_matching(endpoint_id);
-        Ok(())
-    }
-
-    fn OnDefaultDeviceChanged(
-        &self,
-        _: EDataFlow,
-        _: ERole,
-        _: &PCWSTR,
-    ) -> windows::core::Result<()> {
-        Ok(())
-    }
-
-    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
-        Ok(())
-    }
-}
-
-impl EndpointNotificationRegistration {
-    fn register(enumerator: IMMDeviceEnumerator, endpoint_id: &str) -> Result<Self, BackendError> {
-        let invalidated = Arc::new(AtomicBool::new(false));
-        let callback: IMMNotificationClient = EndpointNotifications {
-            endpoint_id: endpoint_id.encode_utf16().chain([0]).collect(),
-            invalidated: invalidated.clone(),
-        }
-        .into();
-        api("RegisterEndpointNotificationCallback", unsafe {
-            enumerator.RegisterEndpointNotificationCallback(&callback)
-        })?;
-        Ok(Self {
-            enumerator,
-            callback,
-            invalidated,
-            registered: true,
-        })
-    }
-
-    fn check(&self) -> Result<(), BackendError> {
-        if self.invalidated.load(Ordering::Acquire) {
-            // The runtime unplug signal: OnDeviceRemoved or a transition away
-            // from ACTIVE latched while the stream was running. Absence-class,
-            // so the owner degrades the endpoint to a null stream and the
-            // absence watch revives the real device on its return.
-            Err(BackendError::ResourceAbsent(
-                "selected WASAPI endpoint was removed or became inactive".into(),
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn unregister(&mut self) -> Result<(), BackendError> {
-        if self.registered {
-            api("UnregisterEndpointNotificationCallback", unsafe {
-                self.enumerator
-                    .UnregisterEndpointNotificationCallback(&self.callback)
-            })?;
-            self.registered = false;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for EndpointNotificationRegistration {
-    fn drop(&mut self) {
-        let _ = self.unregister();
-    }
-}
+// Endpoint notifications — the COM `IMMNotificationClient` object and the
+// registration a stream holds for its lifetime — live in `notifications.rs`.
 
 impl WasapiStream {
     pub fn open(options: WasapiOptions) -> Result<Self, BackendError> {
@@ -549,189 +428,9 @@ fn select_client_format(
     Ok((client, selected))
 }
 
-struct SelectedFormat {
-    format: WAVEFORMATEXTENSIBLE,
-    sample_format: SampleFormat,
-    codec: SampleCodec,
-    shared_conversion: bool,
-}
-
-/// Phase 1: choose the client format descriptor from the requested options
-/// and the device's mix format, including the Exclusive fallback matrix.
-fn select_format(
-    options: &WasapiOptions,
-    client: &IAudioClient,
-    mix: WAVEFORMATEXTENSIBLE,
-    mix_channels: u16,
-    endpoint_name: &str,
-    exclusive: bool,
-) -> Result<SelectedFormat, BackendError> {
-    let channels = if options.device.mode == DeviceMode::Shared {
-        usize::from(mix_channels)
-    } else {
-        2
-    };
-    let mut format = if options.device.sample_format == SampleFormat::Native {
-        let mut mix = mix;
-        mix.Format.nSamplesPerSec = options.sample_rate;
-        mix.Format.nAvgBytesPerSec = options
-            .sample_rate
-            .checked_mul(u32::from(mix.Format.nBlockAlign))
-            .ok_or_else(|| unsupported("native format size overflow"))?;
-        mix
-    } else {
-        wave_format(options.device.sample_format, options.sample_rate, channels)?
-    };
-    let shared_conversion =
-        options.device.mode == DeviceMode::Shared && !same_format(&format, &mix);
-    if shared_conversion {
-        let mix_rate = mix.Format.nSamplesPerSec;
-        let client_rate = format.Format.nSamplesPerSec;
-        log::info!(
-            target: "moiren::audio::wasapi",
-            "WASAPI Shared format conversion selected: endpoint={:?} name={:?} mix_rate={} mix_format={:?} client_rate={} client_format={:?}",
-            options.endpoint_id,
-            endpoint_name,
-            mix_rate,
-            codec_for(&mix)?.0,
-            client_rate,
-            codec_for(&format)?.0,
-        );
-    }
-    if exclusive && !supported(client, &format.Format)? {
-        if options.device.sample_format != SampleFormat::Native {
-            return Err(BackendError::ExclusiveFormatUnsupported {
-                sample_rate: options.sample_rate,
-            });
-        }
-        let mut selected = None;
-        for candidate in [
-            SampleFormat::Float32,
-            SampleFormat::Pcm32,
-            SampleFormat::Pcm24,
-            SampleFormat::Pcm16,
-            SampleFormat::Float64,
-        ] {
-            let candidate = wave_format(candidate, options.sample_rate, 2)?;
-            if supported(client, &candidate.Format)? {
-                selected = Some(candidate);
-                break;
-            }
-        }
-        format = selected.ok_or(BackendError::ExclusiveFormatUnsupported {
-            sample_rate: options.sample_rate,
-        })?;
-    }
-    let (sample_format, codec) = codec_for(&format)?;
-    Ok(SelectedFormat {
-        format,
-        sample_format,
-        codec,
-        shared_conversion,
-    })
-}
-
-/// Phase 2 (Exclusive): device-period precheck and Initialize with the
-/// alignment retry. Consumes the audio client because a
-/// BUFFER_SIZE_NOT_ALIGNED failure requires activating a fresh one; the
-/// (possibly realigned) client is returned for service setup.
-fn negotiate_exclusive(
-    options: &WasapiOptions,
-    device: &IMMDevice,
-    mut client: IAudioClient,
-    selected: &SelectedFormat,
-    endpoint_name: &str,
-) -> Result<IAudioClient, BackendError> {
-    let format = &selected.format;
-    let sample_format = selected.sample_format;
-    let rate = format.Format.nSamplesPerSec;
-    let (default_period, minimum_period) = device_periods(&client)?;
-    let duration = options
-        .device
-        .period_frames
-        .map_or(default_period, |frames| {
-            exclusive_frames_duration(frames as u32, rate)
-        });
-    if let Some(requested_frames) = options.device.period_frames
-        && let Some(minimum_frames) = minimum_exclusive_frames(minimum_period, rate)
-        && u64::try_from(requested_frames)
-            .is_ok_and(|requested| requested < u64::from(minimum_frames))
-    {
-        let next_preset = next_exclusive_preset(minimum_frames);
-        log::warn!(
-            target: "moiren::audio::wasapi",
-            "WASAPI exclusive period rejected before Initialize: endpoint={:?} name={:?} rate={} requested_frames={} minimum_frames={} next_preset={:?}",
-            options.endpoint_id,
-            endpoint_name,
-            rate,
-            requested_frames,
-            minimum_frames,
-            next_preset,
-        );
-        return Err(BackendError::ExclusiveBufferBelowMinimum {
-            requested_frames,
-            minimum_frames,
-            sample_rate: rate,
-            next_preset,
-        });
-    }
-    let selected_channels = format.Format.nChannels;
-    let selected_bits = format.Format.wBitsPerSample;
-    log::debug!(
-        target: "moiren::audio::wasapi",
-        "WASAPI initialize request: endpoint={:?} name={:?} direction={} requested_rate={} selected_format={:?} channels={} bits={} period_frames={:?} duration_100ns={} device_default_period_100ns={} device_minimum_period_100ns={}",
-        options.endpoint_id,
-        endpoint_name,
-        if options.input { "input" } else { "output" },
-        rate,
-        sample_format,
-        selected_channels,
-        selected_bits,
-        options.device.period_frames,
-        duration,
-        default_period,
-        minimum_period,
-    );
-    // SAFETY: `format.Format` remains part of `selected` for this call.
-    let initialized = unsafe { initialize_exclusive(&client, &format.Format, duration) };
-    if initialized
-        .as_ref()
-        .is_err_and(|e| e.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED)
-    {
-        let aligned = api("GetBufferSize(alignment)", unsafe {
-            client.GetBufferSize()
-        })?;
-        if options
-            .device
-            .period_frames
-            .is_some_and(|requested| requested != aligned as usize)
-        {
-            return Err(unsupported(format!(
-                "requested Exclusive buffer requires {aligned} aligned frames"
-            )));
-        }
-        // Failed initialization requires a fresh audio client.
-        drop(client);
-        client = api("Activate(aligned client)", unsafe {
-            device.Activate(CLSCTX_ALL, None)
-        })?;
-        api(
-            "Initialize(Exclusive aligned)",
-            // The shared negotiation helper owns the raw COM call; this map
-            // keeps the professional BackendError stage and policy.
-            unsafe {
-                initialize_exclusive(
-                    &client,
-                    &format.Format,
-                    exclusive_frames_duration(aligned, rate),
-                )
-            },
-        )?;
-    } else {
-        api("Initialize(Exclusive)", initialized)?;
-    }
-    Ok(client)
-}
+// `SelectedFormat`, the phase-1 format selection (`select_format`) and the
+// Exclusive phase-2 negotiation (`negotiate_exclusive`) live in
+// `format_negotiation.rs`.
 
 fn device_periods(client: &IAudioClient) -> Result<(i64, i64), BackendError> {
     let (mut default, mut minimum) = (0, 0);
@@ -774,70 +473,8 @@ fn shared_support(periods: EnginePeriods) -> Result<BufferSupport, BackendError>
     .ok_or_else(|| unsupported("WASAPI Client3 reported invalid Shared period capabilities"))
 }
 
-/// Phase 2 (Shared, explicit period): exact Client3 initialization, or legacy
-/// compatibility when the requested format cannot use Client3.
-fn negotiate_shared_exact(
-    options: &WasapiOptions,
-    client: &IAudioClient,
-    selected: &SelectedFormat,
-    endpoint_name: &str,
-    period_frames: usize,
-) -> Result<(), BackendError> {
-    let format = &selected.format;
-    let sample_format = selected.sample_format;
-    let rate = format.Format.nSamplesPerSec;
-    let period = period_frames as u32;
-    let Some((client3, periods)) = exact_shared_periods(client, selected)? else {
-        log::warn!(
-            target: "moiren::audio::wasapi",
-            "WASAPI Shared exact period unavailable; using compatibility initialization: endpoint={:?} requested_rate={} requested_format={:?} requested_frames={}",
-            options.endpoint_id,
-            rate,
-            sample_format,
-            period,
-        );
-        return initialize_shared_legacy(
-            client,
-            &format.Format,
-            "Initialize(Shared compatibility)",
-        );
-    };
-    let EnginePeriods {
-        default_frames: default,
-        fundamental_frames: fundamental,
-        min_frames: minimum,
-        max_frames: maximum,
-    } = periods;
-    log::info!(
-        target: "moiren::audio::wasapi",
-        "WASAPI shared period capabilities: endpoint={:?} name={:?} direction={} rate={} default_frames={} fundamental_frames={} minimum_frames={} maximum_frames={} requested_frames={}",
-        options.endpoint_id,
-        endpoint_name,
-        if options.input { "input" } else { "output" },
-        rate,
-        default,
-        fundamental,
-        minimum,
-        maximum,
-        period,
-    );
-    if !shared_support(periods)?.supports(period) {
-        return Err(unsupported(format!(
-            "requested Shared period {period} is outside {minimum}..={maximum} or not a multiple of {fundamental}"
-        )));
-    }
-    // An explicit Client3 period is exact: PERIODICITY_LOCKED surfaces
-    // instead of retrying with the engine's current period.
-    // SAFETY: the live selected format owns the full descriptor.
-    api("InitializeSharedAudioStream", unsafe {
-        client3.InitializeSharedAudioStream(
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            period,
-            &format.Format,
-            None,
-        )
-    })
-}
+// The Shared exact-period phase-2 negotiation (`negotiate_shared_exact`)
+// lives in `format_negotiation.rs`.
 
 impl NativeStream for WasapiStream {
     fn info(&self) -> NativeStreamInfo {
@@ -1036,79 +673,9 @@ fn initialize_shared_legacy(
     })
 }
 
-fn same_format(left: &WAVEFORMATEXTENSIBLE, right: &WAVEFORMATEXTENSIBLE) -> bool {
-    let left_base = left.Format;
-    let right_base = right.Format;
-    let left_valid = unsafe { left.Samples.wValidBitsPerSample };
-    let right_valid = unsafe { right.Samples.wValidBitsPerSample };
-    let left_mask = left.dwChannelMask;
-    let right_mask = right.dwChannelMask;
-    let left_sub_format = left.SubFormat;
-    let right_sub_format = right.SubFormat;
-    left_base.wFormatTag == right_base.wFormatTag
-        && left_base.nChannels == right_base.nChannels
-        && left_base.nSamplesPerSec == right_base.nSamplesPerSec
-        && left_base.nAvgBytesPerSec == right_base.nAvgBytesPerSec
-        && left_base.nBlockAlign == right_base.nBlockAlign
-        && left_base.wBitsPerSample == right_base.wBitsPerSample
-        && left_base.cbSize == right_base.cbSize
-        && left_valid == right_valid
-        && left_mask == right_mask
-        && left_sub_format == right_sub_format
-}
+// `same_format`, `supported` and `wave_format` — the negotiation phases'
+// private descriptor helpers — live in `format_negotiation.rs`.
 
-fn supported(client: &IAudioClient, format: &WAVEFORMATEX) -> Result<bool, BackendError> {
-    // Preserve the professional error mapping around the shared raw query.
-    let result = exclusive_format_supported(client, std::ptr::from_ref(format));
-    match result {
-        Ok(supported) => Ok(supported),
-        Err(error) => api("IsFormatSupported(Exclusive)", Err(error)),
-    }
-}
-fn wave_format(
-    format: SampleFormat,
-    rate: u32,
-    channels: usize,
-) -> Result<WAVEFORMATEXTENSIBLE, BackendError> {
-    let bits = match format {
-        SampleFormat::Pcm16 => 16,
-        SampleFormat::Pcm24 => 24,
-        SampleFormat::Pcm32 | SampleFormat::Float32 => 32,
-        SampleFormat::Float64 => 64,
-        SampleFormat::Native => return Err(unsupported("Native format needs a device descriptor")),
-    };
-    if !(1..=MAX_CHANNELS).contains(&channels) {
-        return Err(unsupported("unsupported native channel layout"));
-    }
-    let float = matches!(format, SampleFormat::Float32 | SampleFormat::Float64);
-    let align = channels as u16 * (bits / 8);
-    Ok(WAVEFORMATEXTENSIBLE {
-        Format: WAVEFORMATEX {
-            wFormatTag: 0xfffe,
-            nChannels: channels as u16,
-            nSamplesPerSec: rate,
-            nAvgBytesPerSec: rate * u32::from(align),
-            nBlockAlign: align,
-            wBitsPerSample: bits,
-            cbSize: (size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()) as u16,
-        },
-        Samples: WAVEFORMATEXTENSIBLE_0 {
-            wValidBitsPerSample: bits,
-        },
-        dwChannelMask: if channels == 1 {
-            4
-        } else if channels == 2 {
-            3
-        } else {
-            0
-        },
-        SubFormat: if float {
-            SUBFORMAT_FLOAT
-        } else {
-            SUBFORMAT_PCM
-        },
-    })
-}
 fn descriptor(pointer: *const WAVEFORMATEX) -> Result<WAVEFORMATEXTENSIBLE, BackendError> {
     // SAFETY: GetMixFormat owns a complete base+cbSize allocation. The
     // kernel parse copies packed fields by value; no reference to an
@@ -1168,19 +735,14 @@ fn codec_for(format: &WAVEFORMATEXTENSIBLE) -> Result<(SampleFormat, SampleCodec
 #[cfg(test)]
 mod tests {
     use super::{
-        DeviceMode, EndpointNotifications, api, capture_packet_frames, frames_milliseconds,
-        minimum_exclusive_frames, next_exclusive_preset,
+        DeviceMode, api, capture_packet_frames, frames_milliseconds, minimum_exclusive_frames,
+        next_exclusive_preset,
     };
     use moiren_engine::host::BackendError;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
     use windows::Win32::Media::Audio::{
         AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING,
         AUDCLNT_E_UNSUPPORTED_FORMAT,
     };
-    use windows::core::PCWSTR;
 
     #[test]
     fn device_removal_hresults_classify_as_absence_not_unavailable() {
@@ -1295,47 +857,10 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_notifications_match_only_the_selected_identity() {
-        let selected = EndpointNotifications {
-            endpoint_id: "selected-endpoint".encode_utf16().chain([0]).collect(),
-            invalidated: Arc::new(AtomicBool::new(false)),
-        };
-        let selected_id: Vec<_> = "selected-endpoint\0".encode_utf16().collect();
-        let other_id: Vec<_> = "other-endpoint\0".encode_utf16().collect();
-        selected.invalidate_if_matching(&PCWSTR(selected_id.as_ptr()));
-        assert!(selected.invalidated.load(Ordering::Acquire));
-
-        selected.invalidated.store(false, Ordering::Release);
-        selected.invalidate_if_matching(&PCWSTR(other_id.as_ptr()));
-        assert!(!selected.invalidated.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn shorter_endpoint_id_stops_comparison_at_its_terminator() {
-        let selected = EndpointNotifications {
-            endpoint_id: "selected-endpoint".encode_utf16().chain([0]).collect(),
-            invalidated: Arc::new(AtomicBool::new(false)),
-        };
-        let shorter_id: Vec<_> = "selected\0".encode_utf16().collect();
-        selected.invalidate_if_matching(&PCWSTR(shorter_id.as_ptr()));
-        assert!(!selected.invalidated.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn null_endpoint_identity_is_ignored() {
-        let selected = EndpointNotifications {
-            endpoint_id: "selected-endpoint".encode_utf16().chain([0]).collect(),
-            invalidated: Arc::new(AtomicBool::new(false)),
-        };
-        selected.invalidate_if_matching(&PCWSTR::null());
-        assert!(!selected.invalidated.load(Ordering::Acquire));
-    }
-
-    #[test]
     fn minimum_period_rounds_up_to_a_complete_frame() {
         assert_eq!(minimum_exclusive_frames(30_000, 96_000), Some(288));
         assert_eq!(minimum_exclusive_frames(1, 44_100), Some(1));
-        let rounded = super::exclusive_frames_duration(128, 48_000);
+        let rounded = crate::negotiation::exclusive_frames_duration(128, 48_000);
         assert_eq!(minimum_exclusive_frames(rounded, 48_000), Some(128));
         assert_eq!(minimum_exclusive_frames(rounded + 1, 48_000), Some(129));
         assert_eq!(minimum_exclusive_frames(0, 48_000), None);
