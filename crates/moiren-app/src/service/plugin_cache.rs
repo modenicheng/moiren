@@ -16,7 +16,10 @@ use moiren_plugins::{
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILENAME: &str = "plugin-scan-cache.json";
-const CACHE_VERSION: u32 = 4;
+// Bumped whenever the cached report shape changes in a way old readers must
+// not trust. 5: descriptors gained `buses`, so version 4 entries would decode
+// with a silently empty bus layout and must be re-probed.
+const CACHE_VERSION: u32 = 5;
 
 pub(crate) fn cache_path_at(preferences: &Path) -> PathBuf {
     preferences.with_file_name(CACHE_FILENAME)
@@ -281,7 +284,7 @@ mod tests {
         assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
         fs::write(&path, "not JSON").unwrap();
         assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
-        for version in [1, 2, 3] {
+        for version in [1, 2, 3, 4] {
             fs::write(&path, format!(r#"{{"version":{version},"modules":{{}}}}"#)).unwrap();
             assert_eq!(ScanCache::load_at(&path).modules().count(), 0);
         }

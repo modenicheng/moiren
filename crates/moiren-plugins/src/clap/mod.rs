@@ -32,8 +32,8 @@ use crate::{
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
     spec::{
-        PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
-        PluginProcessError,
+        PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
+        PluginParameterSpec, PluginProcessError,
     },
 };
 use abi::*;
@@ -547,6 +547,7 @@ fn instantiate_parts(
         is_synth,
         has_editor,
         categories: owned.features,
+        buses: PluginBusLayout::default(),
     };
     let mut input_ptrs =
         vec![std::ptr::null_mut::<f32>(); input_channels as usize].into_boxed_slice();
@@ -1236,6 +1237,7 @@ pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, Plu
             is_synth,
             has_editor: false,
             categories: owned.features,
+            buses: PluginBusLayout::default(),
         });
     }
     Ok(descriptors)

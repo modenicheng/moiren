@@ -1,5 +1,6 @@
 use super::*;
 use crate::service::plugin_cache::{ProcessFailure, test_support::TempDir};
+use moiren_plugins::spec::PluginBusLayout;
 use worker::scan_with;
 
 fn descriptor(path: &Path, format: PluginFormat, id: &str) -> PluginDescriptor {
@@ -15,6 +16,7 @@ fn descriptor(path: &Path, format: PluginFormat, id: &str) -> PluginDescriptor {
         is_synth: false,
         has_editor: false,
         categories: Vec::new(),
+        buses: PluginBusLayout::default(),
     }
 }
 

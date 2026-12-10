@@ -63,6 +63,43 @@ pub struct PluginParameterSpec {
     pub stepped: bool,
 }
 
+/// Why an audio bus exists, as the format reports it. `Main` names the
+/// primary pair, and the descriptor keeps those widths in
+/// `input_channels` / `output_channels`, so buses listed in
+/// [`PluginBusLayout`] only ever carry `Sidechain` or `Aux`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginBusRole {
+    Main,
+    Sidechain,
+    Aux,
+}
+
+/// One audio bus besides the main pair (design 27 §4.2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginAudioBus {
+    /// Format-native index: the bus index for VST3 / CLAP, the first channel
+    /// for VST2.
+    pub index: u32,
+    pub name: String,
+    pub channels: u32,
+    pub role: PluginBusRole,
+    /// The plugin asks the host to activate this bus by default (VST3
+    /// `kDefaultActive`).
+    #[serde(default)]
+    pub default_active: bool,
+}
+
+/// Audio buses beyond the main pair. The main widths stay in
+/// `PluginDescriptor::input_channels` / `output_channels` so the main bus
+/// width has exactly one source of truth.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginBusLayout {
+    #[serde(default)]
+    pub aux_inputs: Vec<PluginAudioBus>,
+    #[serde(default)]
+    pub aux_outputs: Vec<PluginAudioBus>,
+}
+
 /// Everything the host knows about a loadable plugin. Scanned descriptors may
 /// carry zero channel counts when a format cannot answer without
 /// instantiation; a live instance always reports the real values.
@@ -77,19 +114,25 @@ pub struct PluginDescriptor {
     pub name: String,
     pub vendor: String,
     pub version: String,
-    /// Main audio bus channel counts. This host only links plugins whose main
-    /// input and output buses have equal width.
+    /// Main audio bus channel counts, always the widths of the main bus pair
+    /// even when the descriptor lists further buses in `buses`. This host
+    /// only links plugins whose main input and output buses have equal width.
     pub input_channels: u32,
     pub output_channels: u32,
     pub is_synth: bool,
     pub has_editor: bool,
     #[serde(default)]
     pub categories: Vec<String>,
+    /// Audio buses beyond the main pair. Empty until a format backend fills
+    /// it; the widths above stay the main pair's.
+    #[serde(default)]
+    pub buses: PluginBusLayout,
 }
 
 impl PluginDescriptor {
-    /// Validate that the main effect buses have one supported, equal width.
-    /// Synth status is descriptive metadata and does not change this rule.
+    /// Validate that the main effect bus pair has one supported, equal width.
+    /// Buses declared in `buses` beyond the main pair do not participate, and
+    /// synth status is descriptive metadata that does not change this rule.
     pub fn effect_bus_width(&self) -> Result<NonZeroU32, PluginSupportError> {
         effect_bus_width(self.input_channels, self.output_channels)
     }
@@ -98,6 +141,21 @@ impl PluginDescriptor {
     /// main buses so the node's single `channels` value serves both ports.
     pub fn channels(&self) -> u32 {
         self.output_channels
+    }
+
+    /// All declared non-main input buses in declaration order, regardless of
+    /// role. Empty until a format backend fills the layout.
+    pub fn aux_input_buses(&self) -> &[PluginAudioBus] {
+        &self.buses.aux_inputs
+    }
+
+    /// The declared sidechain input buses in declaration order. `Aux` inputs
+    /// are not sidechains and are skipped here.
+    pub fn sidechain_inputs(&self) -> impl Iterator<Item = &PluginAudioBus> {
+        self.buses
+            .aux_inputs
+            .iter()
+            .filter(|bus| bus.role == PluginBusRole::Sidechain)
     }
 
     /// Stable library key for one scanned plugin: the format, the
@@ -160,9 +218,8 @@ pub enum PluginProcessError {
 mod support_tests {
     use super::*;
 
-    #[test]
-    fn effect_bus_width_checks_nonzero_equal_width_and_allows_synth_label() {
-        let descriptor = PluginDescriptor {
+    fn sample_descriptor() -> PluginDescriptor {
+        PluginDescriptor {
             format: PluginFormat::Clap,
             path: PathBuf::new(),
             id: "id".into(),
@@ -171,9 +228,18 @@ mod support_tests {
             version: String::new(),
             input_channels: 2,
             output_channels: 2,
-            is_synth: true,
+            is_synth: false,
             has_editor: false,
             categories: Vec::new(),
+            buses: PluginBusLayout::default(),
+        }
+    }
+
+    #[test]
+    fn effect_bus_width_checks_nonzero_equal_width_and_allows_synth_label() {
+        let descriptor = PluginDescriptor {
+            is_synth: true,
+            ..sample_descriptor()
         };
         assert_eq!(descriptor.effect_bus_width().unwrap().get(), 2);
         let mut invalid = descriptor.clone();
@@ -201,6 +267,87 @@ mod support_tests {
                 input: 1,
                 output: 2
             })
+        );
+    }
+
+    #[test]
+    fn descriptor_json_without_buses_reads_as_an_empty_layout() {
+        // A cache or report written before `buses` existed carries no such
+        // key; it must load as "no buses declared", not fail.
+        let json = r#"{
+            "format": "Clap",
+            "path": "/plugins/gain.clap",
+            "id": "org.example.gain",
+            "name": "Gain",
+            "vendor": "Example",
+            "version": "1.0",
+            "input_channels": 2,
+            "output_channels": 2,
+            "is_synth": false,
+            "has_editor": false
+        }"#;
+        let descriptor: PluginDescriptor = serde_json::from_str(json).unwrap();
+        assert_eq!(descriptor.buses, PluginBusLayout::default());
+        assert!(descriptor.aux_input_buses().is_empty());
+        assert!(descriptor.sidechain_inputs().next().is_none());
+    }
+
+    #[test]
+    fn sidechain_inputs_keep_declaration_order_and_skip_aux() {
+        let mut descriptor = sample_descriptor();
+        descriptor.buses.aux_inputs = vec![
+            PluginAudioBus {
+                index: 1,
+                name: "First sidechain".into(),
+                channels: 2,
+                role: PluginBusRole::Sidechain,
+                default_active: true,
+            },
+            PluginAudioBus {
+                index: 3,
+                name: "Aux".into(),
+                channels: 1,
+                role: PluginBusRole::Aux,
+                default_active: false,
+            },
+            PluginAudioBus {
+                index: 5,
+                name: "Second sidechain".into(),
+                channels: 1,
+                role: PluginBusRole::Sidechain,
+                default_active: false,
+            },
+        ];
+        let names: Vec<_> = descriptor
+            .sidechain_inputs()
+            .map(|bus| bus.name.as_str())
+            .collect();
+        assert_eq!(names, ["First sidechain", "Second sidechain"]);
+        // `aux_input_buses` keeps every declared bus regardless of role.
+        assert_eq!(descriptor.aux_input_buses().len(), 3);
+    }
+
+    #[test]
+    fn descriptor_buses_round_trip_through_json() {
+        let mut descriptor = sample_descriptor();
+        descriptor.buses.aux_inputs.push(PluginAudioBus {
+            index: 2,
+            name: "Sidechain in".into(),
+            channels: 2,
+            role: PluginBusRole::Sidechain,
+            default_active: true,
+        });
+        descriptor.buses.aux_outputs.push(PluginAudioBus {
+            index: 1,
+            name: "Aux out".into(),
+            channels: 1,
+            role: PluginBusRole::Aux,
+            default_active: false,
+        });
+        let bytes = serde_json::to_vec(&descriptor).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PluginDescriptor>(&bytes).unwrap(),
+            descriptor
         );
     }
 }

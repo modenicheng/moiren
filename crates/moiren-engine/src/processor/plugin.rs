@@ -483,7 +483,7 @@ mod tests {
     };
     use moiren_plugins::{
         PluginError, PluginInstance, PluginProcessError,
-        spec::{PluginDescriptor, PluginFormat, PluginParameterSpec},
+        spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec},
     };
     use std::sync::Mutex;
 
@@ -547,6 +547,7 @@ mod tests {
             is_synth: false,
             has_editor: false,
             categories: Vec::new(),
+            buses: PluginBusLayout::default(),
         }
     }
 

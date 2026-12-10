@@ -14,7 +14,7 @@ use moiren_engine::{
     compiler::{NodeBindings, compile_with_signals},
     processor::{PluginProcessor, PluginSettings},
 };
-use moiren_plugins::spec::{PluginDescriptor, PluginFormat, PluginParameterSpec};
+use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec};
 use moiren_signal::Bus;
 
 use super::common::{connect_with as connect, pump};
@@ -52,6 +52,7 @@ fn fixture_settings() -> PluginSettings {
             is_synth: false,
             has_editor: false,
             categories: Vec::new(),
+            buses: PluginBusLayout::default(),
         },
         parameters: vec![PluginParameterSpec {
             id: 0,
@@ -85,6 +86,7 @@ fn vst2_settings() -> PluginSettings {
             is_synth: false,
             has_editor: false,
             categories: Vec::new(),
+            buses: PluginBusLayout::default(),
         },
         parameters: vec![PluginParameterSpec {
             id: 0,

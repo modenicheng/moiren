@@ -28,8 +28,8 @@ use crate::{
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
     spec::{
-        PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
-        PluginProcessError,
+        PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
+        PluginParameterSpec, PluginProcessError,
     },
 };
 use abi::*;
@@ -316,6 +316,7 @@ unsafe fn open_effect(
         is_synth: flags & EFF_FLAGS_IS_SYNTH != 0,
         has_editor: flags & EFF_FLAGS_HAS_EDITOR != 0,
         categories,
+        buses: PluginBusLayout::default(),
     };
 
     Ok(OpenedEffect {
