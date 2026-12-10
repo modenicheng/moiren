@@ -455,6 +455,28 @@ fn instantiate_split_typed(
         ));
     }
 
+    // Design 27 §4.2.3: describe the buses beyond the main pair while the
+    // component is initialized — after `initialize`, before
+    // `setupProcessing`, the lifecycle window where bus arrangements are
+    // settable. Discovery is metadata-only here: the activation loop below
+    // and the RT plumbing stay untouched, so plugins without auxiliary
+    // buses see no difference. A failed discovery must not fail a plugin
+    // that would otherwise load (R-am): log it and keep the empty layout,
+    // which is exactly what hosts recorded before discovery existed.
+    // SAFETY: live initialized component/processor pair; `initialize`
+    // succeeded above and nothing terminated it since.
+    let discovered = unsafe { buses::discover_buses(&source.path, component, audio) };
+    let bus_layout = match discovered {
+        Ok(discovered) => discovered.layout,
+        Err(error) => {
+            eprintln!(
+                "vst3 bus discovery failed for {}: {error}; continuing with no auxiliary buses",
+                source.name
+            );
+            PluginBusLayout::default()
+        }
+    };
+
     // Controller: a separate class when the component names one, otherwise
     // the component's own IEditController interface.
     let mut controller: *mut IEditController = std::ptr::null_mut();
@@ -714,7 +736,7 @@ fn instantiate_split_typed(
         is_synth: source.is_synth,
         has_editor: !controller.is_null(),
         categories: source.categories.clone(),
-        buses: PluginBusLayout::default(),
+        buses: bus_layout,
     };
 
     let core = Arc::new(Vst3Core {

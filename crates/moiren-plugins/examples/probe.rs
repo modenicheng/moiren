@@ -7,11 +7,13 @@
 //! round-trips a state save/load. Scan failures are reported per file.
 //!
 //! With `--buses` as the first argument the per-descriptor work is swapped
-//! for read-only bus diagnostics (design 27 S0): VST3 audio-bus tables
-//! around one `setBusArrangements` negotiation attempt (S0-a), CLAP audio
-//! port tables read from `clap.audio-ports` (S0-b), and VST2 pin properties
-//! read from `effGetInputProperties` / `effGetOutputProperties` (S0-b) —
-//! no render, no state round-trip.
+//! for read-only bus diagnostics: VST3 audio-bus tables from the production
+//! discovery (`vst3::buses::discover_buses`, design 27 §4.2.3) around its
+//! one `setBusArrangements` negotiation attempt (the S0-a experiment,
+//! retained for log comparison), CLAP audio port tables read from
+//! `clap.audio-ports` (S0-b), and VST2 pin properties read from
+//! `effGetInputProperties` / `effGetOutputProperties` (S0-b) — no render,
+//! no state round-trip.
 //!
 //! Usage:
 //!
@@ -170,7 +172,8 @@ fn probe_buses(
 }
 
 /// Prints the read-only VST3 bus report (design 27 S0-a): the bus tables
-/// around the one-shot `setBusArrangements` experiment.
+/// from the production discovery around its one-shot `setBusArrangements`
+/// fallback, printed in the S0 log format for comparison.
 fn probe_vst3_buses(descriptor: &PluginDescriptor) {
     // Flush before the plugin runs: if it hangs or crashes, this line is
     // the only clue about which plugin was at fault.
