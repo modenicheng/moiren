@@ -20,6 +20,7 @@ mod gain;
 mod golden;
 mod golden_legacy;
 mod pan;
+mod sidechain;
 
 const CONTEXT: ProcessContext = ProcessContext {
     timeline_epoch: 1,

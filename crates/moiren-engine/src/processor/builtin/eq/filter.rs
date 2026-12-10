@@ -3,7 +3,7 @@ use crate::processor::builtin::dynamics::sanitize_sample_rate;
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct State {
+pub(in crate::processor::builtin) struct State {
     band: f64,
     low: f64,
 }
@@ -127,7 +127,7 @@ impl Section {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Coefficients {
+pub(in crate::processor::builtin) struct Coefficients {
     sections: [Section; 4],
     count: usize,
 }
@@ -142,7 +142,7 @@ impl Default for Coefficients {
 }
 
 impl Coefficients {
-    pub(super) fn new(band: EqBand, sample_rate: f64) -> Self {
+    pub(in crate::processor::builtin) fn new(band: EqBand, sample_rate: f64) -> Self {
         let mut filter = Self::default();
         if !band.enabled {
             return filter;
@@ -216,7 +216,11 @@ impl Coefficients {
     }
 
     #[inline]
-    pub(super) fn process(&self, states: &mut [State; 4], mut input: f64) -> f64 {
+    pub(in crate::processor::builtin) fn process(
+        &self,
+        states: &mut [State; 4],
+        mut input: f64,
+    ) -> f64 {
         for (&section, state) in self.sections[..self.count].iter().zip(states) {
             input = section.process(state, input);
         }
