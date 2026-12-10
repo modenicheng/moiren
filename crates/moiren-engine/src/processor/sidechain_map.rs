@@ -21,8 +21,6 @@ use crate::sample::ProcessingSample;
 /// An empty `source` is caller misuse (an unconnected feed): the kernel
 /// writes zeros instead of reading out of bounds. Pure, stateless and
 /// allocation-free, so it is safe on the audio thread.
-// No callers yet; wired by the sidechain conditioner task.
-#[allow(dead_code)]
 pub(crate) fn adapt_frame<S: ProcessingSample>(source: &[S], target: &mut [S]) {
     let src = source.len();
     let dst = target.len();
