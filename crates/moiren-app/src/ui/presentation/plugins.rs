@@ -288,6 +288,7 @@ pub(crate) fn sandbox_error(error: &SandboxError) -> String {
             code = code
         ),
         SandboxError::Crashed(None) => t!("The plugin scanner crashed"),
+        SandboxError::Failed(error) => t!("The plugin scan failed: %{error}", error = error),
         SandboxError::InvalidReport(error) => t!(
             "Could not read the plugin scan report: %{error}",
             error = error

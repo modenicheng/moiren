@@ -90,11 +90,17 @@ pub(super) enum ProcessFailure {
     Timeout,
     Crashed(Option<i32>),
     Spawn(String),
+    /// A diagnosed scanner failure persisted by the child (exit code 4).
+    /// The process did not break, so like `InvalidReport` it does not
+    /// quarantine: a re-probe may succeed.
+    Failed(String),
     InvalidReport(String),
 }
 
 impl ProcessFailure {
     pub(super) fn quarantines(&self) -> bool {
+        // Only process-breaking outcomes quarantine; a diagnosed protocol
+        // failure may not recur on a re-probe.
         matches!(self, Self::Timeout | Self::Crashed(_))
     }
 
@@ -103,6 +109,7 @@ impl ProcessFailure {
             Self::Timeout => SandboxError::Timeout,
             Self::Crashed(code) => SandboxError::Crashed(*code),
             Self::Spawn(message) => SandboxError::Spawn(message.clone()),
+            Self::Failed(reason) => SandboxError::Failed(reason.clone()),
             Self::InvalidReport(message) => SandboxError::InvalidReport(message.clone()),
         }
     }
@@ -114,6 +121,7 @@ impl From<SandboxError> for ProcessFailure {
             SandboxError::Timeout => Self::Timeout,
             SandboxError::Crashed(code) => Self::Crashed(code),
             SandboxError::Spawn(message) => Self::Spawn(message),
+            SandboxError::Failed(reason) => Self::Failed(reason),
             SandboxError::InvalidReport(message) => Self::InvalidReport(message),
         }
     }

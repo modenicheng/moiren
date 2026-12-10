@@ -2,8 +2,8 @@
 //!
 //! Loading a plugin can crash or hang the process. The candidate API probes
 //! batches in the scanner child and splits crashed or timed-out batches until
-//! it isolates each failing module. Legacy scans use one child per root.
-//! Reports use files so output printed by plugins cannot corrupt the protocol.
+//! it isolates each failing module. Reports use files so output printed by
+//! plugins cannot corrupt the protocol.
 
 use std::{
     collections::HashSet,
@@ -23,6 +23,7 @@ pub use crate::spec::PluginSupportError;
 use crate::{
     PluginInstance, instantiate,
     scan::{DiscoveryFailureKind, PluginCandidate, enumerate_candidate},
+    scanner::EXPECTED_FAILURE_EXIT_CODE,
     spec::{PluginDescriptor, PluginError, PluginFormat, PluginParameterSpec, effect_bus_width},
 };
 
@@ -114,7 +115,8 @@ fn module_probe_failure(candidate: &PluginCandidate, kind: ProbeFailureKind) -> 
 }
 
 /// Probe one candidate in the scanner subprocess. This executes plugin code
-/// in the current process. Host callers should use [`probe_candidates_sandboxed`].
+/// in the current process. Host callers should use
+/// [`ScannerInvocation::probe_candidates`].
 #[doc(hidden)]
 pub fn probe_candidate(candidate: &PluginCandidate) -> PluginProbeResult {
     if let Some(failure) = &candidate.failure {
@@ -241,18 +243,24 @@ pub struct SandboxReport {
     pub failures: Vec<SandboxFailure>,
 }
 
-/// Why one root's sandboxed scan did not produce a report. Typed so callers
-/// can distinguish "this plugin is broken" (per-path failures inside a
-/// report) from "the sandbox for this root died" (this error).
+/// Why one sandboxed scanner run did not produce a report. Typed so callers
+/// can distinguish "this plugin is broken" (per-path outcomes inside a
+/// report) from "the sandbox itself failed" (this error).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SandboxError {
     /// The scanner process could not be spawned.
     Spawn(String),
     /// The scanner exceeded its deadline and was killed.
     Timeout,
-    /// The scanner exited non-zero: it crashed, or one of the plugins it
-    /// loaded took the process down with it.
+    /// The scanner exited non-zero without reporting a failure: it crashed,
+    /// or one of the plugins it loaded took the process down with it. A
+    /// diagnosed child failure maps to [`SandboxError::Failed`] instead.
     Crashed(Option<i32>),
+    /// The scanner ran, diagnosed its own failure (a manifest, heartbeat or
+    /// report file error), persisted the reason in the report path and
+    /// exited with [`EXPECTED_FAILURE_EXIT_CODE`]. Distinct from
+    /// [`SandboxError::Crashed`], where the child reports nothing.
+    Failed(String),
     /// The scanner exited zero but its report could not be read or parsed.
     InvalidReport(String),
 }
@@ -266,6 +274,7 @@ impl fmt::Display for SandboxError {
                 Some(code) => write!(f, "scanner crashed (exit code {code})"),
                 None => write!(f, "scanner crashed (no exit code)"),
             },
+            Self::Failed(reason) => write!(f, "scanner failed: {reason}"),
             Self::InvalidReport(error) => write!(f, "scanner report unreadable: {error}"),
         }
     }
@@ -367,44 +376,11 @@ impl From<SandboxConfig> for ScannerInvocation {
     }
 }
 
-/// Scan one root in the scanner subprocess and return its report. The
-/// caller-facing error carries the root so an aggregate scan can place the
-/// failure without a second lookup.
-pub fn scan_root_sandboxed(
-    root: &Path,
-    config: &SandboxConfig,
-) -> Result<SandboxReport, (PathBuf, SandboxError)> {
-    let report = TempPath(unique_report_path());
-    let mut command = scanner_command(config);
-    command.arg(root).arg(&report.0);
-    run_scanner(&mut command, config.timeout, || false, None, |_| {})
-        .and_then(|_| read_report(&report.0))
-        .map_err(|error| (root.to_path_buf(), error))
-}
-
-/// Scan every root, one sandboxed subprocess per root. A root whose scanner
-/// crashed or timed out becomes one failure entry; the remaining roots scan
-/// on and their findings are merged. This is the isolation contract: the
-/// worst a plugin can do to a library scan is lose its own root.
-pub fn scan_sandboxed(roots: &[PathBuf], config: &SandboxConfig) -> SandboxReport {
-    let mut report = SandboxReport::default();
-    for root in roots {
-        match scan_root_sandboxed(root, config) {
-            Ok(part) => {
-                report.descriptors.extend(part.descriptors);
-                report.failures.extend(part.failures);
-            }
-            Err((path, error)) => report.failures.push(SandboxFailure {
-                path,
-                reason: error.to_string(),
-            }),
-        }
-    }
-    report
-}
-
-/// Probe candidates with the standalone scanner. See
-/// [`ScannerInvocation::probe_candidates`] for the batch and deadline behavior.
+/// Test convenience surface for [`ScannerInvocation::probe_candidates`]:
+/// integration tests drive the standalone scanner through this free
+/// function. Hosts and new callers must use
+/// [`ScannerInvocation::probe_candidates`] directly.
+#[doc(hidden)]
 pub fn probe_candidates_sandboxed(
     candidates: &[PluginCandidate],
     config: &SandboxConfig,
@@ -545,6 +521,7 @@ fn run_batch(
         timeout,
         cancelled,
         Some(&progress.0),
+        &report.0,
         |started| {
             activity(
                 usize::try_from(started - 1)
@@ -589,6 +566,7 @@ fn run_scanner(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
     progress: Option<&Path>,
+    report: &Path,
     mut heartbeat: impl FnMut(u64),
 ) -> Result<bool, SandboxError> {
     if cancelled() {
@@ -605,7 +583,7 @@ fn run_scanner(
         }
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(true),
-            Ok(Some(status)) => return Err(SandboxError::Crashed(status.code())),
+            Ok(Some(status)) => return Err(child_exit_error(status.code(), report)),
             Ok(None) => {}
             Err(error) => break Err(SandboxError::Spawn(error.to_string())),
         }
@@ -626,6 +604,37 @@ fn run_scanner(
     let _ = child.kill();
     let _ = child.wait();
     outcome
+}
+
+/// Map a scanner exit to its sandbox error. An exit with
+/// [`EXPECTED_FAILURE_EXIT_CODE`] is a diagnosed failure whose reason the
+/// child persisted in the report path, so it maps to [`SandboxError::Failed`]
+/// and never bisects. Any other non-zero exit stays a crash; a missing or
+/// unparsable diagnostic falls back to the crash mapping so a lost record
+/// cannot soften a dead child.
+fn child_exit_error(code: Option<i32>, report: &Path) -> SandboxError {
+    if code == Some(EXPECTED_FAILURE_EXIT_CODE)
+        && let Some(error) = read_scanner_failure(report)
+    {
+        return error;
+    }
+    SandboxError::Crashed(code)
+}
+
+/// The failure record a scanner child persists in the report path when it
+/// exits with [`EXPECTED_FAILURE_EXIT_CODE`]. Kept apart from the probe
+/// results so a success report can never be mistaken for a failure.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ScannerFailure {
+    pub(crate) error: String,
+}
+
+/// Read the failure record a child persisted in the report path. `None` when
+/// the file is missing or is not a failure record.
+fn read_scanner_failure(report: &Path) -> Option<SandboxError> {
+    let file = fs::File::open(report).ok()?;
+    let failure: ScannerFailure = serde_json::from_reader(BufReader::new(file)).ok()?;
+    Some(SandboxError::Failed(failure.error))
 }
 
 fn read_report<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, SandboxError> {
@@ -771,6 +780,31 @@ mod tests {
     #[test]
     fn report_paths_are_unique_per_call() {
         assert_ne!(unique_report_path(), unique_report_path());
+    }
+
+    #[test]
+    fn scanner_exit_four_maps_to_the_structured_failure_only_with_a_record() {
+        let record = TempPath(unique_report_path());
+        fs::write(&record.0, br#"{"error":"manifest unreadable"}"#).unwrap();
+        let four = Some(EXPECTED_FAILURE_EXIT_CODE);
+        assert_eq!(
+            child_exit_error(four, &record.0),
+            SandboxError::Failed("manifest unreadable".into())
+        );
+        // A lost diagnostic must not read as a structured failure.
+        assert_eq!(
+            child_exit_error(four, &unique_report_path()),
+            SandboxError::Crashed(Some(4))
+        );
+        // Crashes keep the crash mapping regardless of any persisted record.
+        assert_eq!(
+            child_exit_error(Some(0x5C), &record.0),
+            SandboxError::Crashed(Some(0x5C))
+        );
+        assert_eq!(
+            child_exit_error(None, &record.0),
+            SandboxError::Crashed(None)
+        );
     }
 
     #[test]

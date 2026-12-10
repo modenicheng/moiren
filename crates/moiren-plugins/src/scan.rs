@@ -58,8 +58,10 @@ pub struct ScanOutcome {
     pub failures: Vec<(PathBuf, String)>,
 }
 
-/// Enumerate descriptors in-process. This executes plugin code and is for
-/// trusted plugins or the scanner subprocess. Legacy callers scan all formats.
+/// Enumerate descriptors in-process. This executes plugin code: the surface
+/// is for tests and diagnostics only — hosts scan through
+/// [`crate::sandbox::ScannerInvocation`], which isolates every plugin in a
+/// scanner subprocess.
 pub fn scan_directories(directories: &[PathBuf]) -> ScanOutcome {
     let mut outcome = ScanOutcome::default();
     for candidate in discover_candidates(directories, true) {
