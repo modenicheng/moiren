@@ -7,10 +7,11 @@
 //! round-trips a state save/load. Scan failures are reported per file.
 //!
 //! With `--buses` as the first argument the per-descriptor work is swapped
-//! for a read-only VST3 bus report (design 27 S0-a): bus type, name,
-//! channel count, default-active flag, and speaker arrangement before and
-//! after one `setBusArrangements` negotiation attempt — no render, no
-//! state round-trip. Non-VST3 descriptors are skipped.
+//! for read-only bus diagnostics (design 27 S0): VST3 audio-bus tables
+//! around one `setBusArrangements` negotiation attempt (S0-a), CLAP audio
+//! port tables read from `clap.audio-ports` (S0-b), and VST2 pin properties
+//! read from `effGetInputProperties` / `effGetOutputProperties` (S0-b) —
+//! no render, no state round-trip.
 //!
 //! Usage:
 //!
@@ -22,11 +23,14 @@
 //! This crate has no crash isolation, so a misbehaving plugin can crash or
 //! hang the probe; that is part of what the probe reveals.
 
-use std::{io::Write as _, path::PathBuf, time::Instant};
+use std::{collections::HashMap, io::Write as _, path::PathBuf, time::Instant};
 
 use moiren_plugins::{
-    PluginDescriptor, PluginFormat, PluginInstance, instantiate,
+    PluginDescriptor, PluginFormat, PluginInstance,
+    clap::ports,
+    instantiate,
     scan::{default_directories, scan_directories},
+    vst2::pins,
     vst3::{abi, buses},
 };
 
@@ -63,10 +67,15 @@ fn main() {
         outcome.descriptors.len(),
         outcome.failures.len()
     );
+    // CLAP factories serve one plugin per index; the scan yields the
+    // non-null factory descriptors in order, so a running count per path
+    // reproduces each scanned descriptor's scan-order index (the probe
+    // resolves that index the same way).
+    let mut clap_factory_indexes: HashMap<PathBuf, usize> = HashMap::new();
     for (index, descriptor) in outcome.descriptors.iter().enumerate() {
         println!();
         if buses_mode {
-            probe_buses(index, descriptor);
+            probe_buses(index, descriptor, &mut clap_factory_indexes);
         } else {
             probe(index, descriptor);
         }
@@ -134,11 +143,14 @@ fn probe(index: usize, descriptor: &PluginDescriptor) {
     round_trip_state(&mut *instance);
 }
 
-/// Prints the read-only VST3 bus report for one scanned descriptor
-/// (design 27 S0-a): the bus tables around the one-shot
-/// `setBusArrangements` experiment. Skips instantiation for render and the
-/// state round-trip; non-VST3 descriptors have no bus probe.
-fn probe_buses(index: usize, descriptor: &PluginDescriptor) {
+/// Prints the read-only bus diagnostic for one scanned descriptor
+/// (design 27 S0): the format-specific tables from the probe modules.
+/// Skips instantiation for render and the state round-trip.
+fn probe_buses(
+    index: usize,
+    descriptor: &PluginDescriptor,
+    clap_factory_indexes: &mut HashMap<PathBuf, usize>,
+) {
     println!(
         "=== [{index}] {} {} ===",
         descriptor.format.label(),
@@ -150,14 +162,16 @@ fn probe_buses(index: usize, descriptor: &PluginDescriptor) {
         descriptor.vendor, descriptor.version
     );
     println!("  path: {}", descriptor.path.display());
-    if descriptor.format != PluginFormat::Vst3 {
-        println!(
-            "  buses: skipped ({}, bus probe is VST3-only)",
-            descriptor.format.label()
-        );
-        return;
+    match descriptor.format {
+        PluginFormat::Vst3 => probe_vst3_buses(descriptor),
+        PluginFormat::Clap => probe_clap_ports(descriptor, clap_factory_indexes),
+        PluginFormat::Vst2 => probe_vst2_pins(descriptor),
     }
+}
 
+/// Prints the read-only VST3 bus report (design 27 S0-a): the bus tables
+/// around the one-shot `setBusArrangements` experiment.
+fn probe_vst3_buses(descriptor: &PluginDescriptor) {
     // Flush before the plugin runs: if it hangs or crashes, this line is
     // the only clue about which plugin was at fault.
     print!("  probing component buses... ");
@@ -183,6 +197,126 @@ fn probe_buses(index: usize, descriptor: &PluginDescriptor) {
     for bus in &report.after {
         println!("    {}", bus_line(bus));
     }
+}
+
+/// Prints the read-only CLAP port report for one scanned descriptor
+/// (design 27 S0-b): the `clap.audio-ports` tables plus the main-flag
+/// position (hypothesis A-3). No activation; a plugin without the
+/// extension falls back to the spec-default stereo 2/2 note.
+fn probe_clap_ports(
+    descriptor: &PluginDescriptor,
+    clap_factory_indexes: &mut HashMap<PathBuf, usize>,
+) {
+    // The scan serves the factory's non-null descriptors in order, so the
+    // running per-path count is this descriptor's scan-order index (the
+    // probe resolves that index the same way).
+    let slot = clap_factory_indexes
+        .entry(descriptor.path.clone())
+        .or_default();
+    let plugin_index = *slot;
+    *slot += 1;
+
+    // Flush before the plugin runs: if it hangs or crashes, this line is
+    // the only clue about which plugin was at fault.
+    print!("  probing plugin ports... ");
+    std::io::stdout().flush().expect("stdout flush");
+    let report = match ports::probe_plugin_ports(&descriptor.path, plugin_index) {
+        Ok(report) => report,
+        Err(error) => {
+            println!("FAILED: {error}");
+            return;
+        }
+    };
+    println!("ok");
+
+    println!(
+        "  audio-ports extension: {}",
+        if report.has_audio_ports_ext {
+            "yes"
+        } else {
+            "no (spec default: stereo 2 in / 2 out)"
+        }
+    );
+    println!(
+        "  audio-ports-activation extension: {}",
+        if report.has_activation_ext {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    for port in report.inputs.iter().chain(&report.outputs) {
+        println!("    {}", port_line(port));
+    }
+    let format_index =
+        |index: Option<u32>| index.map_or_else(|| "none".to_owned(), |value| value.to_string());
+    println!(
+        "  main flag index: in {}, out {}",
+        format_index(report.main_flag_index_in),
+        format_index(report.main_flag_index_out),
+    );
+}
+
+/// One grep-able line per port.
+fn port_line(port: &ports::PortReport) -> String {
+    format!(
+        "port {}[{}] id={} main={} name=\"{}\" ch={} type={} in_place_pair={} flags=0x{:x}",
+        port.direction,
+        port.index,
+        port.id,
+        port.is_main,
+        port.name,
+        port.channel_count,
+        if port.port_type.is_empty() {
+            "<unspecified>"
+        } else {
+            port.port_type.as_str()
+        },
+        port.in_place_pair,
+        port.flags,
+    )
+}
+
+/// Prints the read-only VST2 pin report for one scanned descriptor
+/// (design 27 S0-b): header pin counts plus per-pin properties from
+/// `effGetInputProperties` / `effGetOutputProperties` (hypothesis A-2).
+/// No activation, no rendering.
+fn probe_vst2_pins(descriptor: &PluginDescriptor) {
+    // Flush before the plugin runs: if it hangs or crashes, this line is
+    // the only clue about which plugin was at fault.
+    print!("  probing effect pins... ");
+    std::io::stdout().flush().expect("stdout flush");
+    let report = match pins::probe_effect_pins(&descriptor.path) {
+        Ok(report) => report,
+        Err(error) => {
+            println!("FAILED: {error}");
+            return;
+        }
+    };
+    println!("ok");
+
+    println!(
+        "  pins: num_inputs={} num_outputs={} flags=0x{:x} initial_delay={}",
+        report.num_inputs, report.num_outputs, report.flags, report.initial_delay
+    );
+    for pin in report.inputs.iter().chain(&report.outputs) {
+        println!("    {}", pin_line(pin));
+    }
+}
+
+/// One grep-able line per pin.
+fn pin_line(pin: &pins::PinReport) -> String {
+    format!(
+        "pin {}[{}] query={} label=\"{}\" short=\"{}\" active={} stereo={} arrangement=0x{:x}",
+        pin.direction,
+        pin.index,
+        pin.query_result,
+        pin.label,
+        pin.short_label,
+        pin.is_active,
+        pin.is_stereo,
+        pin.arrangement_type,
+    )
 }
 
 /// One grep-able line per bus.

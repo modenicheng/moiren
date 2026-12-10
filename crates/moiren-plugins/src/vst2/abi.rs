@@ -6,7 +6,7 @@
 //! declarations are the public, widely documented binary interface that
 //! existing plugins were built against. No SDK code is included.
 
-use std::os::raw::c_void;
+use std::os::raw::{c_char, c_void};
 
 pub const VST_MAGIC: i32 = 0x5673_7450; // 'VstP'
 
@@ -33,6 +33,13 @@ pub const EFF_GET_CHUNK: i32 = 23;
 pub const EFF_SET_CHUNK: i32 = 24;
 pub const EFF_CAN_BE_AUTOMATED: i32 = 26;
 pub const EFF_GET_PROGRAM_NAME_INDEXED: i32 = 29;
+// Pin properties: values verified against yabridge's public vst24.h
+// transcription (`constexpr int effGetInputProperties = 33`) and the
+// verbatim vst2sdk aeffectx.h copy (AEffectOpcodes 31 connectOutput →
+// 33 getInputProperties → 34 getOutputProperties → 35 getPlugCategory,
+// consistent with the surrounding opcodes above).
+pub const EFF_GET_INPUT_PROPERTIES: i32 = 33;
+pub const EFF_GET_OUTPUT_PROPERTIES: i32 = 34;
 pub const EFF_GET_PLUG_CATEGORY: i32 = 35;
 pub const EFF_GET_EFFECT_NAME: i32 = 45;
 pub const EFF_GET_VENDOR_STRING: i32 = 47;
@@ -138,4 +145,54 @@ pub struct AEffect {
         ),
     >,
     pub future: [u8; 56],
+}
+
+// Pin flags (VstPinProperties.flags), aeffectx.h `VstPinPropertiesFlags`,
+// transcribed from the verbatim vst2sdk copy
+// (github.com/RomanKubiak/ctrlr, Source/Misc/vst2sdk/pluginterfaces/vst2.x/
+// aeffectx.h).
+pub const VST_PIN_IS_ACTIVE: i32 = 1 << 0;
+pub const VST_PIN_IS_STEREO: i32 = 1 << 1;
+
+/// VST 2.4 pin properties (`VstPinProperties` in aeffectx.h). The official
+/// SDK is no longer distributed; layout transcribed from the verbatim
+/// vst2sdk copy (github.com/RomanKubiak/ctrlr,
+/// Source/Misc/vst2sdk/pluginterfaces/vst2.x/aeffectx.h: `label[64]`,
+/// `flags`, `arrangementType`, `shortLabel[8]`, `future[48]` with
+/// kVstMaxLabelLen = 64, kVstMaxShortLabelLen = 8).
+#[repr(C)]
+pub struct VstPinProperties {
+    /// Pin label, fixed-size and null-terminated.
+    pub label: [c_char; 64],
+    /// `VST_PIN_*` flags.
+    pub flags: i32,
+    /// `VstSpeakerArrangementType`; valid when the plugin sets the header's
+    /// kVstPinUseSpeaker flag (not transcribed here — unused by this host).
+    pub arrangement_type: i32,
+    /// Short label, fixed-size and null-terminated.
+    pub short_label: [c_char; 8],
+    pub future: [u8; 48],
+}
+
+// Layout pin: aeffectx.h fixes VstPinProperties at 64 + 4 + 4 + 8 + 48 =
+// 128 bytes; any drift would corrupt every real plugin's pin query, so the
+// size is checked at compile time as well as in the test below.
+const _: () = assert!(std::mem::size_of::<VstPinProperties>() == 128);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Field offsets and total size of `VstPinProperties` per aeffectx.h,
+    /// same rationale as the vst3 vtable slot assertions: a layout drift
+    /// shifts every real plugin's pin answer into the wrong fields while
+    /// fixtures without pin properties stay green.
+    #[test]
+    fn pin_properties_layout_matches_aeffectx_header() {
+        assert_eq!(std::mem::size_of::<VstPinProperties>(), 128);
+        assert_eq!(std::mem::offset_of!(VstPinProperties, flags), 64);
+        assert_eq!(std::mem::offset_of!(VstPinProperties, arrangement_type), 68);
+        assert_eq!(std::mem::offset_of!(VstPinProperties, short_label), 72);
+        assert_eq!(std::mem::offset_of!(VstPinProperties, future), 80);
+    }
 }

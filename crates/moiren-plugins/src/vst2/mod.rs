@@ -17,6 +17,7 @@ use std::{
 use rtrb::{Consumer, Producer, RingBuffer};
 
 pub mod abi;
+pub mod pins;
 
 use crate::{
     editor::{
