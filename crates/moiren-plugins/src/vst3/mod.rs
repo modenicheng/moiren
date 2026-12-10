@@ -36,8 +36,8 @@ use crate::{
     instance::PluginInstance,
     module::{SharedModule, acquire_module},
     spec::{
-        PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
-        PluginProcessError,
+        PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
+        PluginParameterSpec, PluginProcessError,
     },
 };
 use abi::*;
@@ -714,6 +714,7 @@ fn instantiate_split_typed(
         is_synth: source.is_synth,
         has_editor: !controller.is_null(),
         categories: source.categories.clone(),
+        buses: PluginBusLayout::default(),
     };
 
     let core = Arc::new(Vst3Core {

@@ -223,7 +223,7 @@ fn sidechain_wiring_keeps_plugin_identity_while_nominal_change_breaks_it() {
 
     use moiren_core::graph::NodeId;
     use moiren_engine::processor::PluginSettings;
-    use moiren_plugins::spec::{PluginDescriptor, PluginFormat};
+    use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat};
 
     fn settings() -> PluginSettings {
         PluginSettings {
@@ -239,6 +239,7 @@ fn sidechain_wiring_keeps_plugin_identity_while_nominal_change_breaks_it() {
                 is_synth: false,
                 has_editor: false,
                 categories: Vec::new(),
+                buses: PluginBusLayout::default(),
             },
             parameters: Vec::new(),
             preset: None,

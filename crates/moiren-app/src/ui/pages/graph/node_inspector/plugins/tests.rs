@@ -4,7 +4,7 @@ use crate::service::{GraphEdit, PluginLibrary, ServiceContext, ServiceGraph};
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_plugins::{
     sandbox::{SandboxDescriptor, SandboxReport},
-    spec::{PluginDescriptor, PluginFormat},
+    spec::{PluginBusLayout, PluginDescriptor, PluginFormat},
 };
 use std::sync::Arc;
 
@@ -22,6 +22,7 @@ fn plugin_picker_adapts_unwired_nodes_and_spares_wired_routes() {
         is_synth: false,
         has_editor: false,
         categories: Vec::new(),
+        buses: PluginBusLayout::default(),
     };
     let key = descriptor.stable_id();
     let mut context = ServiceContext::default();

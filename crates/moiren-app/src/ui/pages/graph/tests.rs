@@ -4950,7 +4950,9 @@ fn graph_panel_rebuilds_on_a_catalog_only_republish(cx: &mut gpui_kit::TestAppCo
 /// plugin with two factory presets, under a stable id both the picker rows
 /// and the assignment key share.
 fn preset_library_fixture_at(channels: u32) -> (crate::service::PluginLibrary, String) {
-    use moiren_plugins::spec::{PluginDescriptor, PluginFormat, PluginParameterSpec};
+    use moiren_plugins::spec::{
+        PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec,
+    };
     let descriptor = PluginDescriptor {
         format: PluginFormat::Clap,
         path: "/plugins/preset-fixture.clap".into(),
@@ -4963,6 +4965,7 @@ fn preset_library_fixture_at(channels: u32) -> (crate::service::PluginLibrary, S
         is_synth: false,
         has_editor: false,
         categories: Vec::new(),
+        buses: PluginBusLayout::default(),
     };
     let key = descriptor.stable_id();
     (
