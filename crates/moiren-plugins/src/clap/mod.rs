@@ -29,7 +29,7 @@ use crate::{
         SplitPluginPair,
     },
     guard::guarded,
-    instance::PluginInstance,
+    instance::{PluginInstance, PluginProcessAudio},
     module::{SharedModule, acquire_module},
     spec::{
         PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
@@ -786,10 +786,20 @@ impl PluginInstance for ClapAudio {
 
     fn process(
         &mut self,
-        inputs: &[&[f32]],
-        outputs: &mut [&mut [f32]],
+        audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError> {
+        // Aux input buses are wired by the CLAP multi-bus task; nothing may
+        // route into them until that task reads them here.
+        debug_assert!(
+            audio.aux_inputs.is_empty(),
+            "aux inputs are wired by the CLAP multi-bus task"
+        );
+        let PluginProcessAudio {
+            main_inputs: inputs,
+            main_outputs: outputs,
+            ..
+        } = audio;
         debug_assert_eq!(self.input_ptrs.len(), inputs.len());
         debug_assert_eq!(self.output_ptrs.len(), outputs.len());
         if !self.processing_started {

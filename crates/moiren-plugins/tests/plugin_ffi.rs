@@ -15,8 +15,8 @@ use std::{
 
 use libloading::Library;
 use moiren_plugins::{
-    EditorHostCallbacks, EditorSize, PluginInstance, RawWindowHandle, instantiate,
-    instantiate_split, scan,
+    EditorHostCallbacks, EditorSize, PluginInstance, PluginProcessAudio, RawWindowHandle,
+    instantiate, instantiate_split, scan,
     spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParamEvent},
 };
 
@@ -95,7 +95,14 @@ fn run_block(instance: &mut Box<dyn PluginInstance>, gain_events: &[PluginParamE
     let inputs = [left.as_slice(), right.as_slice()];
     let mut outputs = [out_left.as_mut_slice(), out_right.as_mut_slice()];
     instance
-        .process(&inputs, &mut outputs, gain_events)
+        .process(
+            PluginProcessAudio {
+                main_inputs: &inputs,
+                main_outputs: &mut outputs,
+                aux_inputs: &[],
+            },
+            gain_events,
+        )
         .expect("process succeeds");
     [out_left[1], out_right[1], out_left[3], out_right[3]]
 }

@@ -32,7 +32,7 @@ use moiren_engine::{
 };
 use moiren_plugins::{
     PluginDescriptor, PluginError, PluginInstance, PluginInstanceId, PluginParameterSpec,
-    PluginProcessError, spec::PluginParamEvent,
+    PluginProcessAudio, PluginProcessError, spec::PluginParamEvent,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -154,14 +154,13 @@ impl PluginInstance for HostedPluginAudio {
 
     fn process(
         &mut self,
-        inputs: &[&[f32]],
-        outputs: &mut [&mut [f32]],
+        audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError> {
         self.inner
             .as_mut()
             .expect("audio half stays live until Drop")
-            .process(inputs, outputs, events)
+            .process(audio, events)
     }
 }
 
