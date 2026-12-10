@@ -1260,6 +1260,15 @@ _version: 2
 "Only Sink nodes can bind a valid output device":
   en: "Only Sink nodes can bind a valid output device"
   zh-CN: "只有输出节点可以绑定有效设备"
+"Only Plugin nodes can carry a plugin assignment":
+  en: "Only Plugin nodes can carry a plugin assignment"
+  zh-CN: "只有插件节点可以携带插件分配"
+"The plugin assignment id is invalid":
+  en: "The plugin assignment id is invalid"
+  zh-CN: "插件分配的标识无效"
+"The plugin preset is too large":
+  en: "The plugin preset is too large"
+  zh-CN: "插件预设过大"
 "The graph revision space is exhausted":
   en: "The graph revision space is exhausted"
   zh-CN: "图版本空间已耗尽"
@@ -1299,6 +1308,21 @@ _version: 2
 "The virtual export and graph node have different channel counts":
   en: "The virtual export and graph node have different channel counts"
   zh-CN: "虚拟设备与图节点声道数不一致"
+"Channel routes only apply to a Channel Mapper node":
+  en: "Channel routes only apply to a Channel Mapper node"
+  zh-CN: "通道路由只能用于声道映射器节点"
+"Channel route is outside the node layout":
+  en: "Channel route is outside the node layout"
+  zh-CN: "通道路由超出节点布局"
+"Parameter does not belong to this processor":
+  en: "Parameter does not belong to this processor"
+  zh-CN: "参数不属于此处理器"
+"The EQ node does not exist":
+  en: "The EQ node does not exist"
+  zh-CN: "EQ 节点不存在"
+"The EQ band does not exist":
+  en: "The EQ band does not exist"
+  zh-CN: "EQ 频段不存在"
 "Compressor parameters only apply to Compressor nodes":
   en: "Compressor parameters only apply to Compressor nodes"
   zh-CN: "Compressor 参数只能用于 Compressor 节点"
@@ -1332,6 +1356,9 @@ _version: 2
 "The graph needs a Sink node":
   en: "The graph needs a Sink node"
   zh-CN: "图需要输出节点"
+"The graph needs a Source node and a Sink node":
+  en: "The graph needs a Source node and a Sink node"
+  zh-CN: "图需要输入节点和输出节点"
 "Node state count does not match the graph, or the graph exceeds 4096 nodes":
   en: "Node state count does not match the graph, or the graph exceeds 4096 nodes"
   zh-CN: "节点状态数量不匹配或图超过 4096 个节点"

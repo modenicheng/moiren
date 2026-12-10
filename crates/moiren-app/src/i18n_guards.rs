@@ -793,6 +793,9 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Only Source nodes can bind an input source",
     "The input source configuration is invalid",
     "Only Sink nodes can bind a valid output device",
+    "Only Plugin nodes can carry a plugin assignment",
+    "The plugin assignment id is invalid",
+    "The plugin preset is too large",
     "Compressor parameters only apply to Compressor nodes",
     "Only Gain nodes have an adjustable gain",
     "Only Balance nodes have an adjustable position",
@@ -807,6 +810,11 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The virtual export does not exist",
     "This virtual playback device is already bound to another input",
     "The virtual export and graph node have different channel counts",
+    "Channel routes only apply to a Channel Mapper node",
+    "Channel route is outside the node layout",
+    "Parameter does not belong to this processor",
+    "The EQ node does not exist",
+    "The EQ band does not exist",
     // Edit hints: src/service/fault_causes.rs `edit_hint`, attached by
     // ServiceGraph::record_error_with_subject and translated at paint via
     // t!(hint) (src/ui/shell/fault_popover.rs).
@@ -821,6 +829,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Choose an output device",
     "The graph needs a Source node",
     "The graph needs a Sink node",
+    "The graph needs a Source node and a Sink node",
     // Graph preparation failures: src/service/graph/preparation.rs
     // `configured_engine_project` / `validate_state`, recorded via
     // ServiceGraph::record_error_with_subject in
