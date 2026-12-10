@@ -3,7 +3,7 @@
 use super::{Channels, PcmFormatError, SampleFormat, decode_interleaved, encode_interleaved};
 use moiren_engine::{
     boundary::{AudioReader, AudioWriter},
-    host::BackendError,
+    host::{BackendError, UnsupportedKind},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,10 @@ impl From<PcmFormatError> for PcmBoundaryError {
 
 impl From<PcmBoundaryError> for BackendError {
     fn from(value: PcmBoundaryError) -> Self {
-        Self::Unsupported(value.to_string())
+        Self::Unsupported {
+            kind: UnsupportedKind::BoundaryLayout,
+            detail: value.to_string(),
+        }
     }
 }
 

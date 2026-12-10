@@ -18,7 +18,7 @@ use moiren_engine::{
     audio_config::{
         MIN_STREAM_BUFFER_FRAMES, STREAM_BUFFER_ALIGNMENT, SampleFormat, validate_stream_buffer,
     },
-    host::BackendError,
+    host::{AbsentKind, BackendError, UnavailableKind, UnsupportedKind},
     node::{DefaultDeviceRole, DeviceMode, DeviceOptions, EndpointSelector},
 };
 use notifications::EndpointNotificationRegistration;
@@ -81,11 +81,17 @@ fn api<T>(stage: &'static str, result: windows::core::Result<T>) -> Result<T, Ba
             || code == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED.0
             || code == AUDCLNT_E_BUFFER_SIZE_ERROR.0
         {
-            BackendError::Unsupported(message)
+            BackendError::Unsupported {
+                kind: UnsupportedKind::DeviceRejected,
+                detail: message,
+            }
         } else if code == AUDCLNT_E_DEVICE_IN_USE.0 {
-            BackendError::ResourceUnavailable(format!(
-                "{message}; the endpoint is already owned by another exclusive stream"
-            ))
+            BackendError::ResourceUnavailable {
+                kind: UnavailableKind::Busy,
+                detail: format!(
+                    "{message}; the endpoint is already owned by another exclusive stream"
+                ),
+            }
         } else if code == AUDCLNT_E_DEVICE_INVALIDATED.0
             || code == AUDCLNT_E_SERVICE_NOT_RUNNING.0
             || (matches!(stage, "GetDevice" | "resolve endpoint")
@@ -96,9 +102,15 @@ fn api<T>(stage: &'static str, result: windows::core::Result<T>) -> Result<T, Ba
             // every stage — a running owner degrades this endpoint to a null
             // stream instead of parking the session (issue #105 runtime
             // unplug). Open can lose the device after successful enumeration.
-            BackendError::ResourceAbsent(message)
+            BackendError::ResourceAbsent {
+                kind: AbsentKind::DeviceInvalidated,
+                detail: message,
+            }
         } else {
-            BackendError::ResourceUnavailable(message)
+            BackendError::ResourceUnavailable {
+                kind: UnavailableKind::PlatformFailure,
+                detail: message,
+            }
         }
     })
 }
@@ -112,7 +124,9 @@ pub(super) fn resolve_endpoint(
     selector: &EndpointSelector,
     input: bool,
 ) -> Result<Option<String>, BackendError> {
-    selector.validate().map_err(unsupported)?;
+    selector
+        .validate()
+        .map_err(|error| unsupported(UnsupportedKind::InvalidSelector, error))?;
     let _apartment = api("CoInitializeEx(resolve)", Apartment::new())?;
     let enumerator: IMMDeviceEnumerator = api("MMDeviceEnumerator", unsafe {
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -121,7 +135,10 @@ pub(super) fn resolve_endpoint(
     let device = match selector {
         EndpointSelector::PinnedEndpoint { endpoint_id, .. } => {
             if endpoint_id.contains('\0') {
-                return Err(unsupported("endpoint ID contains NUL"));
+                return Err(unsupported(
+                    UnsupportedKind::InvalidRequest,
+                    "endpoint ID contains NUL",
+                ));
             }
             unsafe { enumerator.GetDevice(&HSTRING::from(endpoint_id)) }
         }
@@ -138,7 +155,7 @@ pub(super) fn resolve_endpoint(
     };
     let device = match api("resolve endpoint", device) {
         Ok(device) => device,
-        Err(error @ BackendError::ResourceAbsent(_)) => {
+        Err(error @ BackendError::ResourceAbsent { .. }) => {
             log::debug!(
                 target: "moiren::audio::wasapi",
                 "endpoint resolve reports absence: {error}"
@@ -207,7 +224,8 @@ impl WasapiStream {
     fn open_inner(options: WasapiOptions) -> Result<Self, BackendError> {
         if let Some(frames) = options.device.period_frames {
             let frames = u32::try_from(frames).unwrap_or(u32::MAX);
-            validate_stream_buffer(frames).map_err(unsupported)?;
+            validate_stream_buffer(frames)
+                .map_err(|error| unsupported(UnsupportedKind::BufferShape, error))?;
         }
         validate_endpoint_request(&options)?;
         let apartment = api("CoInitializeEx(WASAPI)", Apartment::new())?;
@@ -224,9 +242,10 @@ impl WasapiStream {
             device.GetState()
         })? != DEVICE_STATE_ACTIVE
         {
-            return Err(BackendError::ResourceAbsent(
-                "selected WASAPI endpoint became inactive during stream preparation".into(),
-            ));
+            return Err(BackendError::ResourceAbsent {
+                kind: AbsentKind::EndpointInactive,
+                detail: "selected WASAPI endpoint became inactive during stream preparation".into(),
+            });
         }
         let event = api("CreateEvent", OwnedHandle::event())?;
         let (client, selected) = select_client_format(&options, &device, &endpoint_name)?;
@@ -251,6 +270,7 @@ impl WasapiStream {
         let capacity = api("GetBufferSize", unsafe { client.GetBufferSize() })?;
         if capacity == 0 || capacity > MAX_BUFFER_FRAMES {
             return Err(unsupported(
+                UnsupportedKind::BufferShape,
                 "native WASAPI buffer exceeds the prepared frame limit",
             ));
         }
@@ -260,9 +280,10 @@ impl WasapiStream {
                 .period_frames
                 .is_some_and(|requested| requested != capacity as usize)
         {
-            return Err(unsupported(format!(
-                "driver returned {capacity} frames instead of requested Exclusive buffer"
-            )));
+            return Err(unsupported(
+                UnsupportedKind::DeviceRejected,
+                format!("driver returned {capacity} frames instead of requested Exclusive buffer"),
+            ));
         }
         let negotiated_channels = format.Format.nChannels;
         log::info!(
@@ -331,9 +352,10 @@ pub(super) fn query_buffer_support(
     let _apartment = api("CoInitializeEx(WASAPI)", Apartment::new())?;
     let (_enumerator, device) = open_device(&options)?;
     if api("GetState", unsafe { device.GetState() })? != DEVICE_STATE_ACTIVE {
-        return Err(BackendError::ResourceAbsent(
-            "selected WASAPI endpoint is not active".into(),
-        ));
+        return Err(BackendError::ResourceAbsent {
+            kind: AbsentKind::EndpointInactive,
+            detail: "selected WASAPI endpoint is not active".into(),
+        });
     }
     let endpoint_name = friendly_name(&device).unwrap_or_else(|_| "<unknown>".into());
     let (client, selected) = select_client_format(&options, &device, &endpoint_name)?;
@@ -342,12 +364,16 @@ pub(super) fn query_buffer_support(
         let minimum =
             minimum_exclusive_frames(minimum_100ns, selected.format.Format.nSamplesPerSec)
                 .ok_or_else(|| {
-                    unsupported("WASAPI did not report a valid Exclusive minimum period")
+                    unsupported(
+                        UnsupportedKind::DriverContract,
+                        "WASAPI did not report a valid Exclusive minimum period",
+                    )
                 })?;
         return Ok(BufferSupport::exclusive(minimum));
     }
     let Some((_, periods)) = exact_shared_periods(&client, &selected)? else {
         return Err(unsupported(
+            UnsupportedKind::CapabilityMissing,
             "WASAPI Shared compatibility initialization cannot guarantee an exact period",
         ));
     };
@@ -360,6 +386,7 @@ fn validate_endpoint_request(options: &WasapiOptions) -> Result<(), BackendError
         || !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&options.sample_rate)
     {
         return Err(unsupported(
+            UnsupportedKind::InvalidRequest,
             "invalid WASAPI endpoint or sample rate request",
         ));
     }
@@ -379,7 +406,10 @@ fn open_device(options: &WasapiOptions) -> Result<(IMMDeviceEnumerator, IMMDevic
     if api("GetDataFlow", unsafe { endpoint.GetDataFlow() })?
         != if options.input { eCapture } else { eRender }
     {
-        return Err(unsupported("WASAPI endpoint direction does not match node"));
+        return Err(unsupported(
+            UnsupportedKind::InvalidRequest,
+            "WASAPI endpoint direction does not match node",
+        ));
     }
     Ok((enumerator, device))
 }
@@ -396,7 +426,10 @@ fn select_client_format(
     })?;
     let memory = TaskMemory(api("GetMixFormat", unsafe { client.GetMixFormat() })?);
     if memory.0.is_null() {
-        return Err(unsupported("device returned a null mix format"));
+        return Err(unsupported(
+            UnsupportedKind::DriverContract,
+            "device returned a null mix format",
+        ));
     }
     let base = unsafe { memory.0.read_unaligned() };
     let mix = descriptor(memory.0)?;
@@ -470,7 +503,12 @@ fn shared_support(periods: EnginePeriods) -> Result<BufferSupport, BackendError>
         periods.max_frames,
         periods.fundamental_frames,
     )
-    .ok_or_else(|| unsupported("WASAPI Client3 reported invalid Shared period capabilities"))
+    .ok_or_else(|| {
+        unsupported(
+            UnsupportedKind::DriverContract,
+            "WASAPI Client3 reported invalid Shared period capabilities",
+        )
+    })
 }
 
 // The Shared exact-period phase-2 negotiation (`negotiate_shared_exact`)
@@ -558,13 +596,18 @@ impl NativeStream for WasapiStream {
                     self.codec.frame_bytes(),
                 )
             }
-            .map_err(|error| unsupported(format!("invalid capture packet: {error:?}")))?;
+            .map_err(|error| {
+                unsupported(
+                    UnsupportedKind::BufferShape,
+                    format!("invalid capture packet: {error:?}"),
+                )
+            })?;
             if silent {
                 self.captured[..frames as usize].fill([0.0; 2]);
             } else {
                 self.codec
                     .decode(bytes, &mut self.captured)
-                    .map_err(unsupported)?;
+                    .map_err(|error| unsupported(UnsupportedKind::SampleFormat, error))?;
             }
             api("ReleaseBuffer(capture)", lease.release())?;
             self.captured_frames = frames as usize;
@@ -593,7 +636,10 @@ impl NativeStream for WasapiStream {
                 self.client.GetCurrentPadding()
             })?;
             if padding > self.info.buffer_frames {
-                return Err(unsupported("render padding exceeds native capacity"));
+                return Err(unsupported(
+                    UnsupportedKind::BufferShape,
+                    "render padding exceeds native capacity",
+                ));
             }
             input
                 .len()
@@ -608,14 +654,17 @@ impl NativeStream for WasapiStream {
         })?;
         let lease = PacketLease::new(render, count as u32, LeaseFallback::RenderSilent);
         if data.is_null() {
-            return Err(unsupported("render packet has a null data pointer"));
+            return Err(unsupported(
+                UnsupportedKind::DriverContract,
+                "render packet has a null data pointer",
+            ));
         }
         // A successful GetBuffer reserves this complete writable frame region.
         let bytes =
             unsafe { std::slice::from_raw_parts_mut(data, count * self.codec.frame_bytes()) };
         self.codec
             .encode(&input[..count], bytes)
-            .map_err(unsupported)?;
+            .map_err(|error| unsupported(UnsupportedKind::SampleFormat, error))?;
         api("ReleaseBuffer(render)", lease.release())?;
         self.render_ready = false;
         self.stats.write_calls += 1;
@@ -681,7 +730,12 @@ fn descriptor(pointer: *const WAVEFORMATEX) -> Result<WAVEFORMATEXTENSIBLE, Back
     // kernel parse copies packed fields by value; no reference to an
     // unaligned native field escapes.
     let result = unsafe { parse_descriptor(pointer) }
-        .map_err(|_| unsupported("unsupported native mix descriptor"))?
+        .map_err(|_| {
+            unsupported(
+                UnsupportedKind::SampleFormat,
+                "unsupported native mix descriptor",
+            )
+        })?
         .into_extensible();
     codec_for(&result)?;
     Ok(result)
@@ -703,17 +757,30 @@ fn codec_for(format: &WAVEFORMATEXTENSIBLE) -> Result<(SampleFormat, SampleCodec
         match base.wBitsPerSample {
             32 => SampleFormat::Float32,
             64 => SampleFormat::Float64,
-            _ => return Err(unsupported("unsupported floating-point descriptor")),
+            _ => {
+                return Err(unsupported(
+                    UnsupportedKind::SampleFormat,
+                    "unsupported floating-point descriptor",
+                ));
+            }
         }
     } else if sub_format == SUBFORMAT_PCM {
         match valid {
             16 if base.wBitsPerSample == 16 => SampleFormat::Pcm16,
             24 => SampleFormat::Pcm24,
             _ if base.wBitsPerSample == 32 => SampleFormat::Pcm32,
-            _ => return Err(unsupported("unsupported PCM descriptor")),
+            _ => {
+                return Err(unsupported(
+                    UnsupportedKind::SampleFormat,
+                    "unsupported PCM descriptor",
+                ));
+            }
         }
     } else {
-        return Err(unsupported("non-PCM device format"));
+        return Err(unsupported(
+            UnsupportedKind::SampleFormat,
+            "non-PCM device format",
+        ));
     };
     let codec = SampleCodec::with_layout(
         sample,
@@ -721,13 +788,16 @@ fn codec_for(format: &WAVEFORMATEXTENSIBLE) -> Result<(SampleFormat, SampleCodec
         base.wBitsPerSample,
         valid,
     )
-    .map_err(unsupported)?;
+    .map_err(|error| unsupported(UnsupportedKind::SampleFormat, error))?;
     if base.nSamplesPerSec == 0
         || codec.frame_bytes() != usize::from(base.nBlockAlign)
         || u64::from(base.nAvgBytesPerSec)
             != u64::from(base.nSamplesPerSec) * u64::from(base.nBlockAlign)
     {
-        return Err(unsupported("inconsistent native format sizes"));
+        return Err(unsupported(
+            UnsupportedKind::DriverContract,
+            "inconsistent native format sizes",
+        ));
     }
     Ok((sample, codec))
 }
@@ -756,7 +826,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(error, BackendError::ResourceAbsent(_)),
+                matches!(error, BackendError::ResourceAbsent { .. }),
                 "{code:?} must classify as absence: {error:?}"
             );
         }
@@ -765,7 +835,7 @@ mod tests {
             Err(windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_IN_USE)),
         )
         .unwrap_err();
-        assert!(matches!(in_use, BackendError::ResourceUnavailable(_)));
+        assert!(matches!(in_use, BackendError::ResourceUnavailable { .. }));
         let unsupported: BackendError = api::<()>(
             "IsFormatSupported",
             Err(windows::core::Error::from_hresult(
@@ -773,7 +843,7 @@ mod tests {
             )),
         )
         .unwrap_err();
-        assert!(matches!(unsupported, BackendError::Unsupported(_)));
+        assert!(matches!(unsupported, BackendError::Unsupported { .. }));
     }
 
     #[test]

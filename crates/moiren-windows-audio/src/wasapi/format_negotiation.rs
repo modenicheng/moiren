@@ -12,7 +12,11 @@ use crate::negotiation::{
     EnginePeriods, MAX_CHANNELS, SUBFORMAT_FLOAT, SUBFORMAT_PCM, exclusive_format_supported,
     exclusive_frames_duration, initialize_exclusive,
 };
-use moiren_engine::{audio_config::SampleFormat, host::BackendError, node::DeviceMode};
+use moiren_engine::{
+    audio_config::SampleFormat,
+    host::{BackendError, UnsupportedKind},
+    node::DeviceMode,
+};
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient, IMMDevice,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
@@ -47,7 +51,9 @@ pub(super) fn select_format(
         mix.Format.nAvgBytesPerSec = options
             .sample_rate
             .checked_mul(u32::from(mix.Format.nBlockAlign))
-            .ok_or_else(|| unsupported("native format size overflow"))?;
+            .ok_or_else(|| {
+                unsupported(UnsupportedKind::SampleFormat, "native format size overflow")
+            })?;
         mix
     } else {
         wave_format(options.device.sample_format, options.sample_rate, channels)?
@@ -176,9 +182,10 @@ pub(super) fn negotiate_exclusive(
             .period_frames
             .is_some_and(|requested| requested != aligned as usize)
         {
-            return Err(unsupported(format!(
-                "requested Exclusive buffer requires {aligned} aligned frames"
-            )));
+            return Err(unsupported(
+                UnsupportedKind::BufferShape,
+                format!("requested Exclusive buffer requires {aligned} aligned frames"),
+            ));
         }
         // Failed initialization requires a fresh audio client.
         drop(client);
@@ -251,9 +258,12 @@ pub(super) fn negotiate_shared_exact(
         period,
     );
     if !shared_support(periods)?.supports(period) {
-        return Err(unsupported(format!(
-            "requested Shared period {period} is outside {minimum}..={maximum} or not a multiple of {fundamental}"
-        )));
+        return Err(unsupported(
+            UnsupportedKind::BufferShape,
+            format!(
+                "requested Shared period {period} is outside {minimum}..={maximum} or not a multiple of {fundamental}"
+            ),
+        ));
     }
     // An explicit Client3 period is exact: PERIODICITY_LOCKED surfaces
     // instead of retrying with the engine's current period.
@@ -307,10 +317,18 @@ fn wave_format(
         SampleFormat::Pcm24 => 24,
         SampleFormat::Pcm32 | SampleFormat::Float32 => 32,
         SampleFormat::Float64 => 64,
-        SampleFormat::Native => return Err(unsupported("Native format needs a device descriptor")),
+        SampleFormat::Native => {
+            return Err(unsupported(
+                UnsupportedKind::InvalidRequest,
+                "Native format needs a device descriptor",
+            ));
+        }
     };
     if !(1..=MAX_CHANNELS).contains(&channels) {
-        return Err(unsupported("unsupported native channel layout"));
+        return Err(unsupported(
+            UnsupportedKind::InvalidRequest,
+            "unsupported native channel layout",
+        ));
     }
     let float = matches!(format, SampleFormat::Float32 | SampleFormat::Float64);
     let align = channels as u16 * (bits / 8);

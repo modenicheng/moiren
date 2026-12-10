@@ -16,7 +16,7 @@ use moiren_engine::{
     compiler::CompiledBindings,
     host::{
         AttachFailure, BackendError, BackendOwner, CancellationToken, OwnerReturn, OwnerStatus,
-        OwnerTimeline, PreparedTransport,
+        OwnerTimeline, PreparedTransport, UnavailableKind, UnsupportedKind,
     },
     runtime::Engine,
     sample::ProcessingSample,
@@ -78,9 +78,10 @@ pub(super) trait AuxiliaryOwner: Send {
     fn finished(&self) -> bool;
     fn status(&self) -> OwnerStatus {
         if self.finished() {
-            OwnerStatus::Failed(BackendError::ResourceUnavailable(
-                "process capture stopped".into(),
-            ))
+            OwnerStatus::Failed(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::OwnerStopped,
+                detail: "process capture stopped".into(),
+            })
         } else if self.running() {
             OwnerStatus::Running
         } else {
@@ -166,7 +167,10 @@ impl RunState {
             return Err(BackendError::Cancelled);
         }
         if self.active.swap(true, Ordering::AcqRel) {
-            return Err(unsupported("professional owner was already activated"));
+            return Err(unsupported(
+                UnsupportedKind::InvalidRequest,
+                "professional owner was already activated",
+            ));
         }
         self.gate.notify_all();
         Ok(())
@@ -247,9 +251,10 @@ impl Worker {
             }
             if Instant::now() >= deadline {
                 self.abandon();
-                return Err(BackendError::ResourceUnavailable(
-                    "native worker did not finish teardown within its deadline".into(),
-                ));
+                return Err(BackendError::ResourceUnavailable {
+                    kind: UnavailableKind::Timeout,
+                    detail: "native worker did not finish teardown within its deadline".into(),
+                });
             }
             thread::sleep(TEARDOWN_POLL_SLICE);
         }
@@ -364,9 +369,10 @@ pub(super) fn spawn<S: ProcessingSample>(
                 remaining = remaining.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
                     drop(opening);
-                    return Err(BackendError::ResourceUnavailable(
-                        "native open timed out".into(),
-                    ));
+                    return Err(BackendError::ResourceUnavailable {
+                        kind: UnavailableKind::Timeout,
+                        detail: "native open timed out".into(),
+                    });
                 }
             }
         }
@@ -488,7 +494,10 @@ fn native_owner<S: ProcessingSample>(
         || info.channels == 0
         || info.channels > MAX_CHANNELS
     {
-        let _ = sender.send(Err(unsupported("native stream returned invalid metadata")));
+        let _ = sender.send(Err(unsupported(
+            UnsupportedKind::DriverContract,
+            "native stream returned invalid metadata",
+        )));
         return;
     }
     let mut pump = match Pump::new(
@@ -559,8 +568,8 @@ fn native_owner<S: ProcessingSample>(
         }
         Ok(())
     }));
-    let lost_stream =
-        request.absence.is_some() && matches!(&result, Ok(Err(BackendError::ResourceAbsent(_))));
+    let lost_stream = request.absence.is_some()
+        && matches!(&result, Ok(Err(BackendError::ResourceAbsent { .. })));
     // Native Start is the final device admission step. Before the first PCM
     // transfer its failure affects only this group's preallocated boundaries.
     #[cfg(windows)]
@@ -664,7 +673,7 @@ fn native_owner<S: ProcessingSample>(
             );
             if failure.as_ref().is_none_or(|previous| {
                 *previous != BackendError::WorkerPanicked
-                    && !matches!(error, BackendError::ResourceAbsent(_))
+                    && !matches!(error, BackendError::ResourceAbsent { .. })
             }) {
                 failure = Some(error);
             }
@@ -687,7 +696,7 @@ fn native_owner<S: ProcessingSample>(
         // transport already moved on, and the cleanup lane recorded the
         // abandonment fault itself.
         if !fence.load(Ordering::Acquire) {
-            if matches!(error, BackendError::ResourceAbsent(_))
+            if matches!(error, BackendError::ResourceAbsent { .. })
                 && let Some(absence) = &request.absence
             {
                 absence.report();
@@ -750,7 +759,7 @@ impl Pump {
         let src = if render.is_some() {
             Some(
                 StereoResampler::new(engine_rate, info.sample_rate, capacity)
-                    .map_err(unsupported)?,
+                    .map_err(|error| unsupported(UnsupportedKind::BoundaryLayout, error))?,
             )
         } else {
             None
@@ -808,7 +817,10 @@ impl Pump {
             for _ in 0..4 {
                 let frames = native.read(&mut self.input)?;
                 if frames > self.input.len() {
-                    return Err(unsupported("native capture exceeded its destination"));
+                    return Err(unsupported(
+                        UnsupportedKind::BufferShape,
+                        "native capture exceeded its destination",
+                    ));
                 }
                 if frames == 0 {
                     break;
@@ -860,12 +872,13 @@ impl Pump {
                         break;
                     }
                     if self.master {
-                        let engine = engine
-                            .as_mut()
-                            .ok_or_else(|| unsupported("master has no Engine"))?;
+                        let engine = engine.as_mut().ok_or_else(|| {
+                            unsupported(UnsupportedKind::InvalidRequest, "master has no Engine")
+                        })?;
                         let block = engine.config().max_block_frames;
                         if rendered > self.max_engine_frames + block {
                             return Err(unsupported(
+                                UnsupportedKind::DriverContract,
                                 "Engine did not produce its prepared master sink",
                             ));
                         }
@@ -922,7 +935,10 @@ impl Pump {
             }
             let written = native.write(&self.output[self.offset..self.pending])?;
             if written > self.pending - self.offset {
-                return Err(unsupported("native render consumed beyond its source"));
+                return Err(unsupported(
+                    UnsupportedKind::BufferShape,
+                    "native render consumed beyond its source",
+                ));
             }
             self.offset += written;
             progress |= written > 0;
@@ -967,6 +983,7 @@ impl<S: ProcessingSample> Transport<S> {
     ) -> Result<Box<dyn VirtualResourceSession>, BackendError> {
         if !self.sinks.is_empty() {
             return Err(unsupported(
+                UnsupportedKind::InvalidRequest,
                 "render transports cannot become capture followers",
             ));
         }
@@ -1136,7 +1153,10 @@ impl<S: ProcessingSample> PreparedTransport<S> for Transport<S> {
             }
             for node in &self.sinks {
                 if bindings.node(*node).is_none() {
-                    return Err(unsupported("compiled transport sink is missing"));
+                    return Err(unsupported(
+                        UnsupportedKind::InvalidRequest,
+                        "compiled transport sink is missing",
+                    ));
                 }
             }
             Ok(())
@@ -1149,7 +1169,7 @@ impl<S: ProcessingSample> PreparedTransport<S> for Transport<S> {
                 if let Err(error) = engine.require_sink_reuse(bindings.node(*node).unwrap()) {
                     return Err(Box::new(AttachFailure {
                         engine,
-                        error: unsupported(error),
+                        error: unsupported(UnsupportedKind::InvalidRequest, error),
                     }));
                 }
             }

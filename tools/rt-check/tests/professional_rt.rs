@@ -4,23 +4,22 @@
 use moiren_core::graph::{LogicalGraph, NodeKind, SendParams};
 // Mirrors `NATIVE_TEARDOWN_DEADLINE` from the library root so the
 // shadow-compiled owner resolves the same teardown bound.
-pub(crate) const NATIVE_TEARDOWN_DEADLINE: std::time::Duration =
-    std::time::Duration::from_secs(2);
+pub(crate) const NATIVE_TEARDOWN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 use moiren_engine::{
     audio_config::SampleFormat,
     boundary::{BoundaryReport, RtAudioSource},
     buffer::{AudioBlockMut, BufferArena, BufferSlotLayout, PortAccess, ProcessIo},
     compiler::{CompileConfig, CompiledGraph, NodeBindings, compile},
-    host::{BackendError, CancellationToken, OwnerStatus, PreparedTransport},
+    host::{BackendError, CancellationToken, OwnerStatus, PreparedTransport, UnavailableKind},
     processor::ProcessContext,
     runtime::EngineConfig,
     sample::ProcessingSample,
 };
 use moiren_windows_audio::clock_bridge;
 use moiren_windows_audio::latency;
+use moiren_windows_audio::native;
 #[cfg(windows)]
 use moiren_windows_audio::process_loopback;
-use moiren_windows_audio::native;
 use moiren_windows_audio::virtual_owner;
 #[cfg(windows)]
 use moiren_windows_audio::{Activation, ActivationGate, StopSignal};
@@ -41,11 +40,11 @@ mod asio_rt;
 mod bridge;
 #[path = "../../../crates/moiren-windows-audio/src/codec.rs"]
 mod codec;
-#[path = "../../../crates/moiren-windows-audio/src/engine_backend/observations.rs"]
-mod observations;
 #[cfg(windows)]
 #[path = "../../../crates/moiren-windows-audio/src/negotiation.rs"]
 mod negotiation;
+#[path = "../../../crates/moiren-windows-audio/src/engine_backend/observations.rs"]
+mod observations;
 #[cfg(not(windows))]
 mod negotiation {
     // The professional owner imports the WASAPI negotiation limits; the
@@ -361,7 +360,10 @@ impl Drop for FakeNative {
     }
 }
 fn injected() -> BackendError {
-    BackendError::ResourceUnavailable("injected native failure".into())
+    BackendError::ResourceUnavailable {
+        kind: UnavailableKind::OwnerStopped,
+        detail: "injected native failure".into(),
+    }
 }
 fn info() -> NativeStreamInfo {
     NativeStreamInfo {
@@ -702,20 +704,18 @@ fn transport_with_recovery<S: ProcessingSample>(
 fn recoverable_notifications_are_published_only_after_owner_cleanup() {
     let mut graph = LogicalGraph::new();
     let node = graph.create_node(NodeKind::Sink, 2).unwrap();
-    let config = moiren_engine::host::NodeConfig::Output(
-        moiren_engine::node::OutputConfig {
-                target: moiren_engine::node::OutputTarget::Physical(
-                    moiren_engine::node::EndpointSelector::FollowDefault(
-                        moiren_engine::node::DefaultDeviceRole::Multimedia,
-                    ),
-                ),
-                channels: 2,
-                device: moiren_engine::node::DeviceOptions {
-                    clock_role: moiren_engine::boundary::ClockRole::Master,
-                    ..Default::default()
-                },
+    let config = moiren_engine::host::NodeConfig::Output(moiren_engine::node::OutputConfig {
+        target: moiren_engine::node::OutputTarget::Physical(
+            moiren_engine::node::EndpointSelector::FollowDefault(
+                moiren_engine::node::DefaultDeviceRole::Multimedia,
+            ),
+        ),
+        channels: 2,
+        device: moiren_engine::node::DeviceOptions {
+            clock_role: moiren_engine::boundary::ClockRole::Master,
+            ..Default::default()
         },
-    );
+    });
     for failure in [
         Failure::Recover,
         Failure::RecoverStop,
@@ -779,20 +779,19 @@ fn deferred_recovery_respects_explicit_cancellation_and_rejected_tickets() {
         for exhaust_ticket in [false, true] {
             let mut graph = LogicalGraph::new();
             let node = graph.create_node(NodeKind::Sink, 2).unwrap();
-            let config = moiren_engine::host::NodeConfig::Output(
-                moiren_engine::node::OutputConfig {
-                        target: moiren_engine::node::OutputTarget::Physical(
-                            moiren_engine::node::EndpointSelector::FollowDefault(
-                                moiren_engine::node::DefaultDeviceRole::Multimedia,
-                            ),
+            let config =
+                moiren_engine::host::NodeConfig::Output(moiren_engine::node::OutputConfig {
+                    target: moiren_engine::node::OutputTarget::Physical(
+                        moiren_engine::node::EndpointSelector::FollowDefault(
+                            moiren_engine::node::DefaultDeviceRole::Multimedia,
                         ),
-                        channels: 2,
-                        device: moiren_engine::node::DeviceOptions {
-                            clock_role: moiren_engine::boundary::ClockRole::Master,
-                            ..Default::default()
-                        },
-                },
-            );
+                    ),
+                    channels: 2,
+                    device: moiren_engine::node::DeviceOptions {
+                        clock_role: moiren_engine::boundary::ClockRole::Master,
+                        ..Default::default()
+                    },
+                });
             let monitor = recovery::RecoveryMonitor::default();
             let ticket = monitor.register(3, vec![(node, config)], 96000);
             if exhaust_ticket {
@@ -975,20 +974,18 @@ fn combined_native_and_dsp_faults_keep_panic_dominance_and_control_side_engine_d
 fn assert_combined_faults(faults: Faults, dsp_panic: bool) {
     let mut graph = LogicalGraph::new();
     let node = graph.create_node(NodeKind::Sink, 2).unwrap();
-    let config = moiren_engine::host::NodeConfig::Output(
-        moiren_engine::node::OutputConfig {
-                target: moiren_engine::node::OutputTarget::Physical(
-                    moiren_engine::node::EndpointSelector::FollowDefault(
-                        moiren_engine::node::DefaultDeviceRole::Multimedia,
-                    ),
-                ),
-                channels: 2,
-                device: moiren_engine::node::DeviceOptions {
-                    clock_role: moiren_engine::boundary::ClockRole::Master,
-                    ..Default::default()
-                },
+    let config = moiren_engine::host::NodeConfig::Output(moiren_engine::node::OutputConfig {
+        target: moiren_engine::node::OutputTarget::Physical(
+            moiren_engine::node::EndpointSelector::FollowDefault(
+                moiren_engine::node::DefaultDeviceRole::Multimedia,
+            ),
+        ),
+        channels: 2,
+        device: moiren_engine::node::DeviceOptions {
+            clock_role: moiren_engine::boundary::ClockRole::Master,
+            ..Default::default()
         },
-    );
+    });
     let monitor = recovery::RecoveryMonitor::default();
     let ticket = monitor.register(3, vec![(node, config)], 96000);
     let (transport, compiled, released, probe) =

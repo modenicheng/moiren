@@ -33,8 +33,12 @@ fn catalog_refresh_preserves_owned_ids_until_confirmed_absence() {
         vad_endpoints: [(id, "owned-mmdevice".into())].into_iter().collect(),
         ..Default::default()
     });
-    let mut driver =
-        ManagedDriver::new(|_| Err(host::BackendError::Unsupported("catalog-only test".into())));
+    let mut driver = ManagedDriver::new(|_| {
+        Err(host::BackendError::Unsupported {
+            kind: host::UnsupportedKind::InvalidRequest,
+            detail: "catalog-only test".into(),
+        })
+    });
     driver.completions = Some(CompletionQueue::new(std::thread::current()));
     assert!(
         driver

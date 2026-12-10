@@ -28,7 +28,7 @@ use moiren_engine::{
     compiler::NodeBindings,
     host::{
         BackendError, CancellationToken, EngineBackend, NodeConfig, PrepareMode, PrepareRequest,
-        PreparedBackend,
+        PreparedBackend, UnavailableKind, UnsupportedKind,
     },
     node::{DeviceMode, DeviceOptions, EndpointSelector, InputSource, OutputTarget},
     sample::ProcessingSample,
@@ -213,10 +213,13 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                     NodeConfig::Input(input) => match &input.source {
                         InputSource::Software { name } => bindings
                             .bind_source(node, Tone::new(name, rate)?)
-                            .map_err(unsupported)?,
+                            .map_err(|error| {
+                                unsupported(UnsupportedKind::InvalidSelector, error)
+                            })?,
                         InputSource::VirtualPlayback { .. } => {}
                         _ => {
                             return Err(unsupported(
+                                UnsupportedKind::InvalidRequest,
                                 "native IO changes require a stopped professional transport",
                             ));
                         }
@@ -225,6 +228,7 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
                         if matches!(output.target, OutputTarget::VirtualMicrophone { .. }) => {}
                     NodeConfig::Output(_) => {
                         return Err(unsupported(
+                            UnsupportedKind::InvalidRequest,
                             "native IO changes require a stopped professional transport",
                         ));
                     }
@@ -247,9 +251,15 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             .checked_mul(
                 capacity * NATIVE_IO_BUDGET_BYTES_PER_FRAME + NATIVE_IO_BUDGET_FIXED_MARGIN_BYTES,
             )
-            .ok_or_else(|| unsupported("native queue budget overflow"))?;
+            .ok_or_else(|| {
+                unsupported(
+                    UnsupportedKind::InvalidRequest,
+                    "native queue budget overflow",
+                )
+            })?;
         if prepared_bytes > request.project.processing.audio_byte_budget {
             return Err(unsupported(
+                UnsupportedKind::InvalidRequest,
                 "professional native queues/SRC exceed the audio preparation budget",
             ));
         }
@@ -263,57 +273,62 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             if cancel.is_cancelled() {
                 return Err(BackendError::Cancelled);
             }
-            let (selector, input, device) = match config {
-                NodeConfig::Input(input) => match &input.source {
-                    InputSource::Software { name } => {
-                        bindings
-                            .bind_source(node, Tone::new(name, rate)?)
-                            .map_err(unsupported)?;
-                        continue;
-                    }
-                    InputSource::Application { executable, .. } => {
-                        validation::validate_device(input.device)?;
-                        if input.device.mode != DeviceMode::Shared
-                            || input
-                                .device
-                                .hardware_sample_rate
-                                .is_some_and(|r| r != 48000 && r != rate)
-                            || !matches!(
-                                input.device.sample_format,
-                                SampleFormat::Native | SampleFormat::Float32
-                            )
-                        {
-                            return Err(unsupported(
-                                "process loopback requires a Shared 48 kHz f32 stream",
-                            ));
+            let (selector, input, device) =
+                match config {
+                    NodeConfig::Input(input) => match &input.source {
+                        InputSource::Software { name } => {
+                            bindings.bind_source(node, Tone::new(name, rate)?).map_err(
+                                |error| unsupported(UnsupportedKind::InvalidSelector, error),
+                            )?;
+                            continue;
                         }
-                        let identity = process_selector(executable)?;
-                        if processes.contains(&identity) {
-                            return Err(unsupported("duplicate process capture ownership"));
+                        InputSource::Application { executable, .. } => {
+                            validation::validate_device(input.device)?;
+                            if input.device.mode != DeviceMode::Shared
+                                || input
+                                    .device
+                                    .hardware_sample_rate
+                                    .is_some_and(|r| r != 48000 && r != rate)
+                                || !matches!(
+                                    input.device.sample_format,
+                                    SampleFormat::Native | SampleFormat::Float32
+                                )
+                            {
+                                return Err(unsupported(
+                                    UnsupportedKind::InvalidRequest,
+                                    "process loopback requires a Shared 48 kHz f32 stream",
+                                ));
+                            }
+                            let identity = process_selector(executable)?;
+                            if processes.contains(&identity) {
+                                return Err(unsupported(
+                                    UnsupportedKind::InvalidRequest,
+                                    "duplicate process capture ownership",
+                                ));
+                            }
+                            processes.push(identity);
+                            prepare_process(
+                                node,
+                                input.device,
+                                identity,
+                                rate,
+                                capacity,
+                                &mut bindings,
+                                &mut transport,
+                                cancel,
+                            )?;
+                            continue;
                         }
-                        processes.push(identity);
-                        prepare_process(
-                            node,
-                            input.device,
-                            identity,
-                            rate,
-                            capacity,
-                            &mut bindings,
-                            &mut transport,
-                            cancel,
-                        )?;
-                        continue;
-                    }
-                    InputSource::Physical(selector) => (selector, true, input.device),
-                    InputSource::VirtualPlayback { .. } => continue,
-                },
-                NodeConfig::Output(output) => match &output.target {
-                    OutputTarget::Physical(selector) => (selector, false, output.device),
-                    OutputTarget::VirtualMicrophone { .. } => continue,
-                    _ => unreachable!("validated output target"),
-                },
-                _ => continue,
-            };
+                        InputSource::Physical(selector) => (selector, true, input.device),
+                        InputSource::VirtualPlayback { .. } => continue,
+                    },
+                    NodeConfig::Output(output) => match &output.target {
+                        OutputTarget::Physical(selector) => (selector, false, output.device),
+                        OutputTarget::VirtualMicrophone { .. } => continue,
+                        _ => unreachable!("validated output target"),
+                    },
+                    _ => continue,
+                };
             physical.resolve(self, native, node, selector, input, device)?;
         }
         let clock = physical.prepare(
@@ -338,8 +353,10 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
             let sinks = std::mem::take(&mut transport.sinks);
             let mut sessions = crate::virtual_owner::VirtualSessions::default();
             sessions.push(transport.into_follower(cancel.clone())?);
-            let stop = crate::StopSignal::new().map_err(unsupported)?;
-            let gate = crate::ActivationGate::new(stop.clone()).map_err(unsupported)?;
+            let stop = crate::StopSignal::new()
+                .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
+            let gate = crate::ActivationGate::new(stop.clone())
+                .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
             let clock = self.virtual_clock.prepare(stop.clone())?;
             if cancel.is_cancelled() {
                 return Err(BackendError::Cancelled);
@@ -362,12 +379,17 @@ fn process_selector(executable: &str) -> Result<(u32, u64), BackendError> {
     let (pid, creation) = executable
         .strip_prefix("moiren:process:")
         .and_then(|s| s.split_once(':'))
-        .ok_or_else(|| unsupported("process input requires a PID and creation time"))?;
+        .ok_or_else(|| {
+            unsupported(
+                UnsupportedKind::InvalidSelector,
+                "process input requires a PID and creation time",
+            )
+        })?;
     pid.parse::<u32>()
         .ok()
         .filter(|&p| p > 0)
         .zip(creation.parse::<u64>().ok().filter(|&c| c > 0))
-        .ok_or_else(|| unsupported("invalid process identity"))
+        .ok_or_else(|| unsupported(UnsupportedKind::InvalidSelector, "invalid process identity"))
 }
 struct ProcessOwner {
     capture: Option<crate::capture::CaptureSession>,
@@ -376,7 +398,9 @@ struct ProcessOwner {
 }
 impl AuxiliaryOwner for ProcessOwner {
     fn activate(&self) -> Result<(), BackendError> {
-        self.gate.activate().map_err(unsupported)
+        self.gate
+            .activate()
+            .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))
     }
     fn cancel(&self) {
         let _ = self.stop.request_stop();
@@ -434,7 +458,10 @@ fn process_failure(error: crate::capture::CaptureError) -> BackendError {
     match error {
         CaptureError::WorkerPanicked => BackendError::WorkerPanicked,
         CaptureError::Cancelled => BackendError::Cancelled,
-        CaptureError::TeardownTimeout => BackendError::ResourceUnavailable(error.to_string()),
+        CaptureError::TeardownTimeout => BackendError::ResourceUnavailable {
+            kind: UnavailableKind::Timeout,
+            detail: error.to_string(),
+        },
         _ => BackendError::Failed(error.to_string()),
     }
 }
@@ -464,8 +491,10 @@ fn prepare_process<S: ProcessingSample>(
         }
         Err(error) => return Err(process_failure(error)),
     };
-    let stop = crate::StopSignal::new().map_err(unsupported)?;
-    let gate = crate::ActivationGate::new(stop.clone()).map_err(unsupported)?;
+    let stop = crate::StopSignal::new()
+        .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
+    let gate = crate::ActivationGate::new(stop.clone())
+        .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
     let cancel_stop = stop.clone();
     cancel.on_cancel(move || {
         let _ = cancel_stop.request_stop();
@@ -498,11 +527,14 @@ fn prepare_process<S: ProcessingSample>(
     let source = ProcessSource::<S> {
         source: prepared.source,
         unavailable: unavailable.clone(),
-        src: StereoResampler::new(48000, engine_rate, capacity).map_err(unsupported)?,
+        src: StereoResampler::new(48000, engine_rate, capacity)
+            .map_err(|error| unsupported(UnsupportedKind::BoundaryLayout, error))?,
         scratch: vec![0.0; 512].into_boxed_slice(),
         marker: PhantomData,
     };
-    bindings.bind_source(node, source).map_err(unsupported)?;
+    bindings
+        .bind_source(node, source)
+        .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
     transport.streams.push((
         process_observation(
             node,
@@ -540,7 +572,7 @@ fn bind_absent_process<S: ProcessingSample>(
                 value: 0.0,
             },
         )
-        .map_err(unsupported)?;
+        .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
     transport.streams.push((
         process_observation(
             node,

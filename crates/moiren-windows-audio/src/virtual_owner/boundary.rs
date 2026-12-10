@@ -2,7 +2,7 @@ use crate::{resample::StereoResampler, servo::FollowerServo};
 use moiren_engine::{
     boundary::{AudioReader, AudioWriter, BoundaryReport, RtAudioSink, RtAudioSource},
     buffer::{AudioBlock, AudioBlockMut},
-    host::BackendError,
+    host::{BackendError, UnsupportedKind},
     processor::ProcessContext,
     sample::ProcessingSample,
 };
@@ -204,9 +204,10 @@ fn staging(
 }
 
 fn invalid_layout() -> BackendError {
-    BackendError::Unsupported(
-        "virtual boundary requires mono/stereo and bounded carrier staging".into(),
-    )
+    BackendError::Unsupported {
+        kind: UnsupportedKind::BoundaryLayout,
+        detail: "virtual boundary requires mono/stereo and bounded carrier staging".into(),
+    }
 }
 
 fn validate_carrier(capacity: usize, frames: usize) -> Result<usize, BackendError> {

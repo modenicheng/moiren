@@ -79,9 +79,10 @@ impl EngineBackend<f64> for SoftwareBackend {
                         .map_err(|error| BackendError::Failed(error.to_string()))?;
                 }
                 NodeConfig::Input(_) | NodeConfig::Output(_) => {
-                    return Err(BackendError::Unsupported(
-                        "demo supports one-channel constant/probe IO".into(),
-                    ));
+                    return Err(BackendError::Unsupported {
+                        kind: UnsupportedKind::InvalidRequest,
+                        detail: "demo supports one-channel constant/probe IO".into(),
+                    });
                 }
                 _ => {}
             }

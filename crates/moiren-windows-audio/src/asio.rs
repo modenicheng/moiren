@@ -9,6 +9,8 @@
 //! One process-wide lease covers driver activation through final COM Release.
 
 use moiren_engine::host::BackendError;
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+use moiren_engine::host::UnsupportedKind;
 
 mod capabilities;
 
@@ -72,7 +74,10 @@ pub fn list_drivers() -> Result<Vec<AsioDriver>, BackendError> {
 
 #[cfg(not(all(windows, target_pointer_width = "64")))]
 fn unsupported_platform() -> BackendError {
-    BackendError::Unsupported("direct ASIO requires a 64-bit Windows process and driver".into())
+    BackendError::Unsupported {
+        kind: UnsupportedKind::PlatformLimit,
+        detail: "direct ASIO requires a 64-bit Windows process and driver".into(),
+    }
 }
 
 #[cfg(not(all(windows, target_pointer_width = "64")))]

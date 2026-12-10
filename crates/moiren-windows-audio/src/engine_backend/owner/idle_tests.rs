@@ -122,9 +122,10 @@ impl NativeStream for IdleNative {
 
     fn wait(&mut self, _: Duration) -> Result<bool, BackendError> {
         if matches!(self.transfer, Transfer::WaitError) {
-            return Err(BackendError::ResourceUnavailable(
-                "explicit native wait failure".into(),
-            ));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::PlatformFailure,
+                detail: "explicit native wait failure".into(),
+            });
         }
         let waits = self.probe.waits.fetch_add(1, Ordering::Release) + 1;
         if waits == 1 && self.probe.cross_stall_deadline.load(Ordering::Acquire) {

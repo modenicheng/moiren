@@ -4,7 +4,7 @@ use crate::{
     virtual_owner::{ClockSchedule, ClockWake, VirtualClockFactory, VirtualRealtimeClock},
 };
 use moiren_engine::{
-    host::BackendError,
+    host::{BackendError, UnsupportedKind},
     runtime::Engine,
     sample::ProcessingSample,
     threads::{ThreadClass, register_thread},
@@ -25,7 +25,9 @@ pub(super) struct Fallback {
 
 impl Fallback {
     pub(super) fn activate(&self) -> Result<(), BackendError> {
-        self.gate.activate().map_err(unsupported)
+        self.gate
+            .activate()
+            .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))
     }
 
     pub(super) fn stop(&self) {
@@ -37,8 +39,10 @@ pub(in super::super) fn prepare<S: ProcessingSample>(
     transport: &mut Transport<S>,
     factory: &dyn VirtualClockFactory,
 ) -> Result<(), BackendError> {
-    let stop = StopSignal::new().map_err(unsupported)?;
-    let gate = ActivationGate::new(stop.clone()).map_err(unsupported)?;
+    let stop =
+        StopSignal::new().map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
+    let gate = ActivationGate::new(stop.clone())
+        .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
     let mut clock = factory.prepare(stop.clone())?;
     let state = transport.state.clone();
     let slot = transport.slot.clone();
@@ -60,7 +64,11 @@ pub(in super::super) fn prepare<S: ProcessingSample>(
             registration.enter();
             let _mmcss = crate::win32_raii::Mmcss::audio();
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                if gate.wait().map_err(unsupported)? == Activation::Start {
+                if gate
+                    .wait()
+                    .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?
+                    == Activation::Start
+                {
                     drive(&state, &slot, &timeline, &mut *clock)?;
                 }
                 Ok(())

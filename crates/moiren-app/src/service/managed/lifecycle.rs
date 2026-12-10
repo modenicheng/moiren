@@ -291,11 +291,13 @@ impl ManagedDriver {
                 EngineHost::open(self.host_config.clone(), project, backend).map(AudioHost::F32)
             }
             ProcessingPrecision::F64 => {
-                let factory = self.f64_factory.as_ref().ok_or_else(|| {
-                    host::BackendError::Unsupported(
-                        "this driver has no f64 processing backend".into(),
-                    )
-                })?;
+                let factory =
+                    self.f64_factory
+                        .as_ref()
+                        .ok_or_else(|| host::BackendError::Unsupported {
+                            kind: host::UnsupportedKind::CapabilityMissing,
+                            detail: "this driver has no f64 processing backend".into(),
+                        })?;
                 let backend = factory(profile, settings)?;
                 EngineHost::open(self.host_config.clone(), project, backend).map(AudioHost::F64)
             }

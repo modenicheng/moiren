@@ -8,6 +8,7 @@ use crate::{
     native::{StereoFrame, canonical_asio_driver_id},
     wasapi::{WasapiOptions, WasapiStream, resolve_endpoint},
 };
+use moiren_engine::host::UnsupportedKind;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 #[derive(Clone)]
@@ -88,11 +89,13 @@ impl Group {
             if options.sample_format != SampleFormat::Native && options.sample_format != info.format
             {
                 return Err(unsupported(
+                    UnsupportedKind::SampleFormat,
                     "native driver encoding does not match requested sample format",
                 ));
             }
             if options.hardware_sample_rate.unwrap_or(rate) != info.sample_rate {
                 return Err(unsupported(
+                    UnsupportedKind::SampleRate,
                     "native driver rate does not match requested sample rate",
                 ));
             }
@@ -102,6 +105,7 @@ impl Group {
                     .is_some_and(|frames| frames != info.buffer_frames as usize)
             {
                 return Err(unsupported(
+                    UnsupportedKind::BufferShape,
                     "native driver buffer does not match the exact requested frame count",
                 ));
             }
@@ -162,12 +166,14 @@ pub(super) fn asio_session_options(
     for device in input.into_iter().chain(output) {
         if device.hardware_sample_rate.unwrap_or(processing_rate) != rate {
             return Err(unsupported(
+                UnsupportedKind::SampleRate,
                 "one ASIO duplex session requires one sample rate",
             ));
         }
         if let Some(frames) = device.period_frames {
             if buffer.is_some_and(|b| b != frames) {
                 return Err(unsupported(
+                    UnsupportedKind::BufferShape,
                     "one ASIO duplex session requires one buffer size",
                 ));
             }
@@ -245,6 +251,7 @@ impl NativeDevices for SystemNativeDevices {
                     }
                 }
                 _ => Err(unsupported(
+                    UnsupportedKind::InvalidSelector,
                     "ASIO requires an explicitly selected driver CLSID",
                 )),
             },
@@ -314,7 +321,7 @@ impl PhysicalDevices {
         }
         let id = match native.resolve(selector, device, input) {
             Ok(Resolved::Native(id)) => id,
-            Ok(Resolved::Absent) | Err(BackendError::ResourceAbsent(_)) => {
+            Ok(Resolved::Absent) | Err(BackendError::ResourceAbsent { .. }) => {
                 let native_id = backend.runtime_absent.take(device.backend, selector);
                 self.nulls.push(NullStream {
                     direction,
@@ -367,7 +374,10 @@ impl PhysicalDevices {
                 &mut group.output
             };
             if slot.is_some() {
-                return Err(unsupported("duplicate native endpoint ownership"));
+                return Err(unsupported(
+                    UnsupportedKind::InvalidRequest,
+                    "duplicate native endpoint ownership",
+                ));
             }
             *slot = Some(direction);
         } else {
@@ -407,6 +417,7 @@ impl PhysicalDevices {
             > 1
         {
             return Err(unsupported(
+                UnsupportedKind::InvalidRequest,
                 "direct ASIO hosts one driver session at a time",
             ));
         }
@@ -550,7 +561,7 @@ fn degrade_group<S: ProcessingSample>(
     for (direction, input) in group.directions() {
         let reason = match &failure {
             OpenFailure::Timeout => NullReason::Stuck(group.id.clone()),
-            OpenFailure::Error(BackendError::ResourceAbsent(_)) => {
+            OpenFailure::Error(BackendError::ResourceAbsent { .. }) => {
                 backend.runtime_absent.mark(RuntimeAbsentMark {
                     backend: group.backend,
                     selector: direction.selector.clone(),
@@ -592,11 +603,11 @@ impl NullStream {
                         value: 0.0,
                     },
                 )
-                .map_err(unsupported)?;
+                .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
         } else {
             bindings
                 .bind_sink(node, DiscardSink { channels: 2 })
-                .map_err(unsupported)?;
+                .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
             transport.sinks.push(node);
         }
         let mut stream = observation(
@@ -618,9 +629,10 @@ impl NullStream {
             }
             NullReason::Stuck(id) => {
                 watch.push(direction.watch(request, input, Some(id), None));
-                Some(BackendError::ResourceUnavailable(
-                    "native device open timed out".into(),
-                ))
+                Some(BackendError::ResourceUnavailable {
+                    kind: UnavailableKind::Timeout,
+                    detail: "native device open timed out".into(),
+                })
             }
             NullReason::Rejected(error) => Some(error),
         };
@@ -733,7 +745,7 @@ impl PendingOpen {
             };
             bindings
                 .bind_source(direction.node, source)
-                .map_err(unsupported)?;
+                .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
         }
         if let (Some(direction), Some(tx)) = (&group.output, render) {
             bindings
@@ -745,7 +757,7 @@ impl PendingOpen {
                         marker: PhantomData,
                     },
                 )
-                .map_err(unsupported)?;
+                .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
             transport.sinks.push(direction.node);
         }
         log::info!(target: "moiren::audio::professional", "opened {} device {:?}: {info:?}", group.backend.title(), group.id);

@@ -22,7 +22,7 @@
 //! `UiFailure::ExportInvalid` precedent for producer free text).
 
 use moiren_core::graph::GraphError;
-use moiren_engine::host::{BackendError, Diagnostic};
+use moiren_engine::host::{AbsentKind, BackendError, Diagnostic, UnavailableKind, UnsupportedKind};
 use moiren_signal::{RegisterError, UnregisterError};
 
 pub(super) const PLUGIN_UNASSIGNED: &str = "No plugin is assigned to this channel";
@@ -238,14 +238,50 @@ pub(super) fn spectrum_unregistration(error: &UnregisterError) -> &'static str {
 
 /// One cause key per engine [`Diagnostic`] kind — the blocked-update reason
 /// and the session fault of a waiting engine. The payloads stay in the
-/// service log; the user sees the localized kind.
+/// service log; the user sees the localized kind. The closed kind enums
+/// behind the three former String variants (audit remediation) are matched
+/// exhaustively, so a new kind without a key decision is a compile error.
+/// Every kind of a variant shares the variant's key: all of them describe a
+/// resource the session waits on, and the per-kind detail never leaves the
+/// service log.
 pub(super) fn diagnostic_cause(diagnostic: &Diagnostic) -> &'static str {
     match diagnostic {
         Diagnostic::Backend(error) => match error {
-            BackendError::ResourceUnavailable(_) => "An audio resource is temporarily unavailable",
-            BackendError::ResourceAbsent(_) => "An audio device is absent or was removed",
-            BackendError::Unsupported(_)
-            | BackendError::ExclusiveFormatUnsupported { .. }
+            BackendError::ResourceUnavailable { kind, .. } => match kind {
+                UnavailableKind::Busy
+                | UnavailableKind::DriverUnavailable
+                | UnavailableKind::DriverStateChanged
+                | UnavailableKind::DirectionMissing
+                | UnavailableKind::NotPresent
+                | UnavailableKind::Pending
+                | UnavailableKind::Timeout
+                | UnavailableKind::OwnerStopped
+                | UnavailableKind::PlatformFailure
+                | UnavailableKind::Capacity
+                | UnavailableKind::InvalidSequence => {
+                    "An audio resource is temporarily unavailable"
+                }
+            },
+            BackendError::ResourceAbsent { kind, .. } => match kind {
+                AbsentKind::DeviceInvalidated
+                | AbsentKind::EndpointInactive
+                | AbsentKind::RemovedOrInactive => "An audio device is absent or was removed",
+            },
+            BackendError::Unsupported { kind, .. } => match kind {
+                UnsupportedKind::SampleFormat
+                | UnsupportedKind::SampleRate
+                | UnsupportedKind::BufferShape
+                | UnsupportedKind::DriverContract
+                | UnsupportedKind::InvalidSelector
+                | UnsupportedKind::InvalidRequest
+                | UnsupportedKind::DeviceRejected
+                | UnsupportedKind::PlatformLimit
+                | UnsupportedKind::BoundaryLayout
+                | UnsupportedKind::CapabilityMissing => {
+                    "The audio backend does not support this configuration"
+                }
+            },
+            BackendError::ExclusiveFormatUnsupported { .. }
             | BackendError::ExclusiveBufferBelowMinimum { .. } => {
                 "The audio backend does not support this configuration"
             }
@@ -304,16 +340,62 @@ mod tests {
 
     #[test]
     fn diagnostic_kinds_map_to_catalog_keys_without_payload_leakage() {
-        let diagnostics = [
-            Diagnostic::Backend(BackendError::ResourceUnavailable("probe detail".into())),
-            Diagnostic::Backend(BackendError::ResourceAbsent("probe detail".into())),
-            Diagnostic::Backend(BackendError::Unsupported("probe detail".into())),
+        let unavailable_kinds = [
+            UnavailableKind::Busy,
+            UnavailableKind::DriverUnavailable,
+            UnavailableKind::DriverStateChanged,
+            UnavailableKind::DirectionMissing,
+            UnavailableKind::NotPresent,
+            UnavailableKind::Pending,
+            UnavailableKind::Timeout,
+            UnavailableKind::OwnerStopped,
+            UnavailableKind::PlatformFailure,
+            UnavailableKind::Capacity,
+            UnavailableKind::InvalidSequence,
+        ];
+        let absent_kinds = [
+            AbsentKind::DeviceInvalidated,
+            AbsentKind::EndpointInactive,
+            AbsentKind::RemovedOrInactive,
+        ];
+        let unsupported_kinds = [
+            UnsupportedKind::SampleFormat,
+            UnsupportedKind::SampleRate,
+            UnsupportedKind::BufferShape,
+            UnsupportedKind::DriverContract,
+            UnsupportedKind::InvalidSelector,
+            UnsupportedKind::InvalidRequest,
+            UnsupportedKind::DeviceRejected,
+            UnsupportedKind::PlatformLimit,
+            UnsupportedKind::BoundaryLayout,
+            UnsupportedKind::CapabilityMissing,
+        ];
+        let mut diagnostics = Vec::new();
+        for kind in unavailable_kinds {
+            diagnostics.push(Diagnostic::Backend(BackendError::ResourceUnavailable {
+                kind,
+                detail: "probe detail".into(),
+            }));
+        }
+        for kind in absent_kinds {
+            diagnostics.push(Diagnostic::Backend(BackendError::ResourceAbsent {
+                kind,
+                detail: "probe detail".into(),
+            }));
+        }
+        for kind in unsupported_kinds {
+            diagnostics.push(Diagnostic::Backend(BackendError::Unsupported {
+                kind,
+                detail: "probe detail".into(),
+            }));
+        }
+        diagnostics.extend([
             Diagnostic::Backend(BackendError::Failed("probe detail".into())),
             Diagnostic::Backend(BackendError::Cancelled),
             Diagnostic::Backend(BackendError::WorkerPanicked),
             Diagnostic::Compile("probe detail".into()),
             Diagnostic::Fault("probe detail".into()),
-        ];
+        ]);
         for diagnostic in &diagnostics {
             let key = diagnostic_cause(diagnostic);
             hits_catalog(key);

@@ -144,7 +144,7 @@ impl EndpointControl for Fake {
             return Ok(None);
         }
         if self.fail_create {
-            return Err(unavailable("CREATE timeout"));
+            return Err(unavailable(UnavailableKind::Timeout, "CREATE timeout"));
         }
         self.current = snapshot_generation(
             if self.creating {
@@ -161,7 +161,7 @@ impl EndpointControl for Fake {
     }
     fn query(&mut self, _: EndpointSnapshot) -> Result<EndpointSnapshot, BackendError> {
         if self.fail_query {
-            return Err(unavailable("QUERY timeout"));
+            return Err(unavailable(UnavailableKind::Timeout, "QUERY timeout"));
         }
         Ok(self.current)
     }
@@ -173,7 +173,10 @@ impl EndpointControl for Fake {
         assert_eq!(stamp(previous), stamp(self.current));
         self.gates.push(open);
         if open && (!previous.policy_prepared() || !previous.audio_ready()) {
-            return Err(unavailable("SET_GATE requires prepared policy and audio"));
+            return Err(unavailable(
+                UnavailableKind::InvalidSequence,
+                "SET_GATE requires prepared policy and audio",
+            ));
         }
         self.current = snapshot_native(
             PdoState::Present,
@@ -206,7 +209,7 @@ impl EndpointControl for Fake {
                     previous.endpoint_generation(),
                 );
             }
-            return Err(unavailable("REMOVE timeout"));
+            return Err(unavailable(UnavailableKind::Timeout, "REMOVE timeout"));
         }
         self.current = snapshot_generation(
             PdoState::Removing,
@@ -795,7 +798,7 @@ fn pcm_cancellation_rebuilds_on_epoch_change_but_same_epoch_fault_is_fatal() {
             &mut control,
             previous,
             &session,
-            unavailable("native PCM fault"),
+            unavailable(UnavailableKind::PlatformFailure, "native PCM fault"),
         )
         .is_err()
     );
@@ -804,7 +807,7 @@ fn pcm_cancellation_rebuilds_on_epoch_change_but_same_epoch_fault_is_fatal() {
         &mut control,
         previous,
         &session,
-        unavailable("epoch cancellation"),
+        unavailable(UnavailableKind::PlatformFailure, "epoch cancellation"),
     )
     .unwrap();
     assert_eq!(current.stream_generation(), 4);

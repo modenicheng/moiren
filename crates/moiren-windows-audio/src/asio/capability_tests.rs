@@ -407,7 +407,7 @@ fn every_rejected_required_query_releases_driver_and_lease() {
         &events,
     )
     .unwrap_err();
-    assert!(matches!(error, BackendError::ResourceUnavailable(_)));
+    assert!(matches!(error, BackendError::ResourceUnavailable { .. }));
     assert_released(&events);
 }
 
@@ -590,15 +590,18 @@ fn query_shares_the_stream_lease_before_attempting_activation() {
         .unwrap_or_else(|e| e.into_inner());
     let lease = callback::Exclusive::acquire().unwrap();
     let result = query_with_driver(|| panic!("busy query must not activate a driver"));
-    assert!(matches!(result, Err(BackendError::ResourceUnavailable(_))));
+    assert!(matches!(
+        result,
+        Err(BackendError::ResourceUnavailable { .. })
+    ));
     assert!(matches!(
         query_capabilities("not-a-clsid"),
-        Err(BackendError::ResourceUnavailable(_))
+        Err(BackendError::ResourceUnavailable { .. })
     ));
     drop(lease);
     assert!(matches!(
         query_capabilities("not-a-clsid"),
-        Err(BackendError::Unsupported(_))
+        Err(BackendError::Unsupported { .. })
     ));
     assert!(callback::Exclusive::acquire().is_ok());
 }
@@ -609,11 +612,15 @@ fn activation_failure_returns_the_lease_without_native_cleanup_calls() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let result = query_with_driver(|| {
-        Err(BackendError::ResourceUnavailable(
-            "fake activation rejected".into(),
-        ))
+        Err(BackendError::ResourceUnavailable {
+            kind: UnavailableKind::DriverUnavailable,
+            detail: "fake activation rejected".into(),
+        })
     });
-    assert!(matches!(result, Err(BackendError::ResourceUnavailable(_))));
+    assert!(matches!(
+        result,
+        Err(BackendError::ResourceUnavailable { .. })
+    ));
     assert!(callback::Exclusive::acquire().is_ok());
 }
 

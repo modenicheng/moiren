@@ -1,5 +1,5 @@
 use crate::StopSignal;
-use moiren_engine::host::BackendError;
+use moiren_engine::host::{BackendError, UnavailableKind};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::Win32::{
     Foundation::{HANDLE, WAIT_OBJECT_0},
@@ -52,10 +52,9 @@ impl VirtualClockFactory for QpcClockFactory {
                 (TIMER_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE).0,
             )
         }
-        .map_err(|error| {
-            BackendError::ResourceUnavailable(format!(
-                "virtual owner clock CreateWaitableTimerExW(high resolution): {error}"
-            ))
+        .map_err(|error| BackendError::ResourceUnavailable {
+            kind: UnavailableKind::PlatformFailure,
+            detail: format!("virtual owner clock CreateWaitableTimerExW(high resolution): {error}"),
         })?;
         Ok(Box::new(QpcClock {
             // SAFETY: ownership is transferred exactly once after a successful open.
@@ -73,7 +72,10 @@ struct QpcClock {
 }
 
 fn api(error: windows::core::Error) -> BackendError {
-    BackendError::ResourceUnavailable(format!("virtual owner clock: {error}"))
+    BackendError::ResourceUnavailable {
+        kind: UnavailableKind::PlatformFailure,
+        detail: format!("virtual owner clock: {error}"),
+    }
 }
 
 impl VirtualRealtimeClock for QpcClock {

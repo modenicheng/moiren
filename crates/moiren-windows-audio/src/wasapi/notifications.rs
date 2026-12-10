@@ -2,7 +2,7 @@
 //! object that latches invalidation of the selected endpoint, and the
 //! registration that a `WasapiStream` holds for its lifetime.
 use super::api;
-use moiren_engine::host::BackendError;
+use moiren_engine::host::{AbsentKind, BackendError};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -126,9 +126,10 @@ impl EndpointNotificationRegistration {
             // from ACTIVE latched while the stream was running. Absence-class,
             // so the owner degrades the endpoint to a null stream and the
             // absence watch revives the real device on its return.
-            Err(BackendError::ResourceAbsent(
-                "selected WASAPI endpoint was removed or became inactive".into(),
-            ))
+            Err(BackendError::ResourceAbsent {
+                kind: AbsentKind::RemovedOrInactive,
+                detail: "selected WASAPI endpoint was removed or became inactive".into(),
+            })
         } else {
             Ok(())
         }

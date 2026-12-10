@@ -5,7 +5,7 @@ use moiren_engine::{
     compiler::CompiledBindings,
     host::{
         AttachFailure, BackendError, BackendOwner, CancellationToken, OwnerReturn, OwnerStatus,
-        OwnerTimeline, PreparedTransport,
+        OwnerTimeline, PreparedTransport, UnavailableKind, UnsupportedKind,
     },
     runtime::Engine,
     sample::ProcessingSample,
@@ -154,16 +154,20 @@ impl<S: ProcessingSample> PreparedTransport<S> for VirtualPreparedTransport {
                 || !(8_000.0..=384_000.0).contains(&processing_rate)
                 || engine.config().max_block_frames == 0
             {
-                return Err(BackendError::Unsupported(
-                    "virtual owner requires an integral Engine rate in 8..384kHz".into(),
-                ));
+                return Err(BackendError::Unsupported {
+                    kind: UnsupportedKind::InvalidRequest,
+                    detail: "virtual owner requires an integral Engine rate in 8..384kHz".into(),
+                });
             }
             let protected = self
                 .sinks
                 .iter()
                 .map(|&node| bindings.node(node))
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| BackendError::Unsupported("virtual sink bindings changed".into()))?;
+                .ok_or_else(|| BackendError::Unsupported {
+                    kind: UnsupportedKind::InvalidRequest,
+                    detail: "virtual sink bindings changed".into(),
+                })?;
             if protected
                 .iter()
                 .enumerate()
@@ -174,14 +178,18 @@ impl<S: ProcessingSample> PreparedTransport<S> for VirtualPreparedTransport {
                         .sink_processors()
                         .any(|sink| !protected.contains(&sink)))
             {
-                return Err(BackendError::Unsupported(
-                    "virtual owner must protect every graph sink".into(),
-                ));
+                return Err(BackendError::Unsupported {
+                    kind: UnsupportedKind::InvalidRequest,
+                    detail: "virtual owner must protect every graph sink".into(),
+                });
             }
             for sink in protected {
                 engine
                     .require_sink_reuse(sink)
-                    .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+                    .map_err(|error| BackendError::Unsupported {
+                        kind: UnsupportedKind::InvalidRequest,
+                        detail: error.to_string(),
+                    })?;
             }
             let stop = self.stop.clone();
             cancel.on_cancel(move || {
@@ -383,10 +391,13 @@ fn stop_requested(stop: &StopSignal) -> Result<bool, BackendError> {
     match unsafe { WaitForSingleObject(HANDLE(stop.event.as_raw_handle()), 0) } {
         value if value == WAIT_OBJECT_0 => Ok(true),
         value if value == WAIT_TIMEOUT => Ok(false),
-        _ => Err(BackendError::ResourceUnavailable(format!(
-            "virtual owner stop query: {}",
-            windows::core::Error::from_thread()
-        ))),
+        _ => Err(BackendError::ResourceUnavailable {
+            kind: UnavailableKind::PlatformFailure,
+            detail: format!(
+                "virtual owner stop query: {}",
+                windows::core::Error::from_thread()
+            ),
+        }),
     }
 }
 
@@ -436,9 +447,10 @@ impl<S: ProcessingSample> BackendOwner<S> for VirtualOwner<S> {
         }
         if self.captures.iter().any(CaptureSession::is_finished) {
             self.cancel();
-            return OwnerStatus::Failed(BackendError::ResourceUnavailable(
-                "virtual owner capture stopped".into(),
-            ));
+            return OwnerStatus::Failed(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::OwnerStopped,
+                detail: "virtual owner capture stopped".into(),
+            });
         }
         match self.published.state.load(Ordering::Acquire) {
             0 => OwnerStatus::Starting,
@@ -448,9 +460,10 @@ impl<S: ProcessingSample> BackendOwner<S> for VirtualOwner<S> {
                 OwnerStatus::Running
             }
             1 => OwnerStatus::Starting,
-            _ => OwnerStatus::Failed(BackendError::ResourceUnavailable(
-                "virtual realtime owner stopped; no fallback clock".into(),
-            )),
+            _ => OwnerStatus::Failed(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::OwnerStopped,
+                detail: "virtual realtime owner stopped; no fallback clock".into(),
+            }),
         }
     }
     fn timeline(&self) -> Option<OwnerTimeline> {

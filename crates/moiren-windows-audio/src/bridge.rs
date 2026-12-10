@@ -7,7 +7,7 @@ use crate::{native::StereoFrame, resample::StereoResampler};
 use moiren_engine::{
     boundary::{BoundaryReport, RtAudioSink, RtAudioSource},
     buffer::{AudioBlock, AudioBlockMut},
-    host::BackendError,
+    host::{BackendError, UnsupportedKind},
     processor::ProcessContext,
     sample::ProcessingSample,
 };
@@ -118,7 +118,8 @@ impl<S: ProcessingSample> RingSource<S> {
         let target = FollowerServo::start_target(period, capacity);
         Ok(Self {
             rx,
-            src: StereoResampler::new(native_rate, engine_rate, capacity).map_err(unsupported)?,
+            src: StereoResampler::new(native_rate, engine_rate, capacity)
+                .map_err(|error| unsupported(UnsupportedKind::BoundaryLayout, error))?,
             servo: FollowerServo::new(target),
             primed: false,
             fade: 0,
@@ -316,8 +317,11 @@ pub(super) fn report(transferred_frames: usize, requested: usize) -> BoundaryRep
 /// diagnostic value of the message outweighs the allocation. Reviews must
 /// not cite fault paths as allocation-free. Do not call this on any path
 /// that can execute while the stream is healthy.
-pub(super) fn unsupported(error: impl std::fmt::Display) -> BackendError {
-    BackendError::Unsupported(error.to_string())
+pub(super) fn unsupported(kind: UnsupportedKind, error: impl std::fmt::Display) -> BackendError {
+    BackendError::Unsupported {
+        kind,
+        detail: error.to_string(),
+    }
 }
 
 pub(super) struct Tone {
@@ -330,7 +334,12 @@ impl Tone {
             .strip_prefix("moiren:tone:")
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0 && *v < f64::from(processing_rate) * 0.5)
-            .ok_or_else(|| unsupported("invalid software tone selector"))?;
+            .ok_or_else(|| {
+                unsupported(
+                    UnsupportedKind::InvalidSelector,
+                    "invalid software tone selector",
+                )
+            })?;
         Ok(Self {
             frequency,
             phase: 0.0,

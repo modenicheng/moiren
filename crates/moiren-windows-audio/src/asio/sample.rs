@@ -1,6 +1,9 @@
 //! Sample conversion runs on the owner thread, outside the ASIO callback.
 
-use moiren_engine::{audio_config::SampleFormat, host::BackendError};
+use moiren_engine::{
+    audio_config::SampleFormat,
+    host::{BackendError, UnsupportedKind},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -36,10 +39,13 @@ impl Encoding {
             8 | 24 => (Kind::Integer(16), 4),
             11 | 27 => (Kind::Integer(24), 4),
             _ => {
-                return Err(BackendError::Unsupported(format!(
-                    "ASIO sample type {sample_type} cannot be represented by the supported \
-                     PCM16/24/32 or float32/64 formats (DSD and 18/20-bit PCM are unsupported)"
-                )));
+                return Err(BackendError::Unsupported {
+                    kind: UnsupportedKind::SampleFormat,
+                    detail: format!(
+                        "ASIO sample type {sample_type} cannot be represented by the supported \
+                         PCM16/24/32 or float32/64 formats (DSD and 18/20-bit PCM are unsupported)"
+                    ),
+                });
             }
         };
         Ok(Self {

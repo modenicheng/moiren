@@ -2,7 +2,10 @@
 //! Implementations are created, used, stopped and destroyed on one native owner.
 use std::time::Duration;
 
-use moiren_engine::{audio_config::SampleFormat, host::BackendError};
+use moiren_engine::{
+    audio_config::SampleFormat,
+    host::{BackendError, UnsupportedKind},
+};
 
 pub type StereoFrame = [f64; 2];
 
@@ -75,11 +78,12 @@ pub trait NativeStream {
 
 #[cfg(any(windows, test))]
 pub(super) fn canonical_asio_driver_id(selector: &str) -> Result<String, BackendError> {
-    let id = selector.strip_prefix("asio:").ok_or_else(|| {
-        BackendError::Unsupported(
-            "ASIO selector must use the asio:{CLSID} service identity form".into(),
-        )
-    })?;
+    let id = selector
+        .strip_prefix("asio:")
+        .ok_or_else(|| BackendError::Unsupported {
+            kind: UnsupportedKind::InvalidSelector,
+            detail: "ASIO selector must use the asio:{CLSID} service identity form".into(),
+        })?;
     let id = id
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
@@ -93,9 +97,10 @@ pub(super) fn canonical_asio_driver_id(selector: &str) -> Result<String, Backend
             }
         })
     {
-        return Err(BackendError::Unsupported(
-            "ASIO selector must contain a driver CLSID, optionally prefixed asio:".into(),
-        ));
+        return Err(BackendError::Unsupported {
+            kind: UnsupportedKind::InvalidSelector,
+            detail: "ASIO selector must contain a driver CLSID, optionally prefixed asio:".into(),
+        });
     }
     Ok(format!("{{{}}}", id.to_ascii_uppercase()))
 }

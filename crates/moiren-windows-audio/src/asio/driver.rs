@@ -7,6 +7,7 @@ use windows::{
 };
 
 use super::{BackendError, abi};
+use moiren_engine::host::{UnavailableKind, UnsupportedKind};
 
 // Unlike the generic windows wrapper, IASIO uses its driver CLSID as its IID.
 // The raw declaration avoids inventing one global Interface::IID for all
@@ -55,11 +56,12 @@ impl Driver {
         // specified by Steinberg's host/pc/asiolist.cpp. CLSCTX_INPROC_SERVER=1.
         unsafe { CoCreateInstance(clsid, ptr::null_mut(), 1, clsid, &mut raw) }
             .ok()
-            .map_err(|error| {
-                BackendError::ResourceUnavailable(format!(
+            .map_err(|error| BackendError::ResourceUnavailable {
+                kind: UnavailableKind::DriverUnavailable,
+                detail: format!(
                     "cannot activate ASIO driver {{{clsid:?}}}: {error}; \
-                     install a matching 64-bit driver and check that its device is connected"
-                ))
+                         install a matching 64-bit driver and check that its device is connected"
+                ),
             })?;
         let raw = NonNull::new(raw.cast()).ok_or_else(|| {
             BackendError::Failed("ASIO CoCreateInstance returned a null interface".into())
@@ -102,10 +104,10 @@ impl Driver {
         // fail explicitly; this headless backend does not invent an HWND.
         let initialized = unsafe { (self.vtable().init)(self.raw(), ptr::null_mut()) };
         if initialized == 0 {
-            Err(BackendError::ResourceUnavailable(format!(
-                "ASIO driver init failed: {}",
-                self.message()
-            )))
+            Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::DriverUnavailable,
+                detail: format!("ASIO driver init failed: {}", self.message()),
+            })
         } else {
             Ok(())
         }
@@ -124,8 +126,14 @@ impl Driver {
         }
         let message = format!("ASIO {operation} failed ({code}): {}", self.message());
         Err(match code {
-            -1000 => BackendError::ResourceUnavailable(message),
-            -998 | -997 | -995 => BackendError::Unsupported(message),
+            -1000 => BackendError::ResourceUnavailable {
+                kind: UnavailableKind::DriverUnavailable,
+                detail: message,
+            },
+            -998 | -997 | -995 => BackendError::Unsupported {
+                kind: UnsupportedKind::DeviceRejected,
+                detail: message,
+            },
             _ => BackendError::Failed(message),
         })
     }

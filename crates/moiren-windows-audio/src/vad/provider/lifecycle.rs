@@ -113,8 +113,11 @@ pub(super) fn stamp(snapshot: super::super::EndpointSnapshot) -> [u64; 5] {
     ]
 }
 
-fn unavailable(message: &str) -> BackendError {
-    BackendError::ResourceUnavailable(message.into())
+fn unavailable(kind: UnavailableKind, message: &str) -> BackendError {
+    BackendError::ResourceUnavailable {
+        kind,
+        detail: message.into(),
+    }
 }
 
 impl<C: EndpointControl> Lifecycle<C> {
@@ -145,6 +148,7 @@ impl<C: EndpointControl> Lifecycle<C> {
                 Ok(())
             } else {
                 Err(unavailable(
+                    UnavailableKind::Pending,
                     "export recreation requires confirmed retirement",
                 ))
             };
@@ -158,7 +162,10 @@ impl<C: EndpointControl> Lifecycle<C> {
                     .is_none_or(|s| s.state() != PdoState::Removed)
             });
             if self.endpoints.len() >= super::super::MAX_ENDPOINTS as usize {
-                return Err(unavailable("VAD endpoint tracking capacity reached"));
+                return Err(unavailable(
+                    UnavailableKind::Capacity,
+                    "VAD endpoint tracking capacity reached",
+                ));
             }
         }
         // Publish ownership intent before CREATE. Even a timed out CREATE may
@@ -185,7 +192,10 @@ impl<C: EndpointControl> Lifecycle<C> {
                 // The driver explicitly did no work. Keep the desired export
                 // absent so normal reconciliation can retry or disable it.
                 self.endpoints.remove(&spec.id);
-                Err(unavailable("prior endpoint destruction is still pending"))
+                Err(unavailable(
+                    UnavailableKind::Pending,
+                    "prior endpoint destruction is still pending",
+                ))
             }
             Err(error) => {
                 record.error = Some(error.to_string());
@@ -286,10 +296,10 @@ impl<C: EndpointControl> Lifecycle<C> {
         let record = self
             .endpoints
             .get_mut(&id)
-            .ok_or_else(|| unavailable("unknown export"))?;
+            .ok_or_else(|| unavailable(UnavailableKind::NotPresent, "unknown export"))?;
         let previous = record
             .snapshot
-            .ok_or_else(|| unavailable("uncertain CREATE"))?;
+            .ok_or_else(|| unavailable(UnavailableKind::Pending, "uncertain CREATE"))?;
         if stamp(previous) != expected {
             log::debug!(
                 target: "moiren::audio::vad",
@@ -389,10 +399,13 @@ impl<C: EndpointControl> Lifecycle<C> {
         let record = self
             .endpoints
             .get_mut(&id)
-            .ok_or_else(|| unavailable("unknown export"))?;
-        let previous = record
-            .snapshot
-            .ok_or_else(|| unavailable("uncertain CREATE cannot be retired by key"))?;
+            .ok_or_else(|| unavailable(UnavailableKind::NotPresent, "unknown export"))?;
+        let previous = record.snapshot.ok_or_else(|| {
+            unavailable(
+                UnavailableKind::Pending,
+                "uncertain CREATE cannot be retired by key",
+            )
+        })?;
         if stamp(previous) != expected {
             return Err(BackendError::Cancelled);
         }
@@ -414,7 +427,10 @@ impl<C: EndpointControl> Lifecycle<C> {
             return Err(BackendError::Cancelled);
         }
         if current.gate_open() {
-            return Err(unavailable("close export gate before retirement"));
+            return Err(unavailable(
+                UnavailableKind::InvalidSequence,
+                "close export gate before retirement",
+            ));
         }
         record.removing = true;
         // Once closed and fenced, retire just this endpoint's PCM. Do not

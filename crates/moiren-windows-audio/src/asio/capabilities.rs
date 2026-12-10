@@ -1,6 +1,7 @@
 //! Owned, query-only metadata. No native interfaces escape the query owner.
 
 use super::{AsioDriver, BackendError};
+use moiren_engine::host::{UnavailableKind, UnsupportedKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -299,10 +300,11 @@ impl QueryDriver {
         let identity = super::registry::list()?
             .into_iter()
             .find(|entry| entry.id == id)
-            .ok_or_else(|| {
-                BackendError::ResourceUnavailable(format!(
+            .ok_or_else(|| BackendError::ResourceUnavailable {
+                kind: UnavailableKind::DriverUnavailable,
+                detail: format!(
                     "ASIO driver {id} is not registered in the 64-bit SOFTWARE\\ASIO registry"
-                ))
+                ),
             })?;
         let apartment = Apartment::new()?;
         let driver = Driver::open(clsid)?;
@@ -326,9 +328,12 @@ impl QueryDriver {
                 (vt.get_sample_rate)(raw, &mut current_rate),
             )?;
             if current_rate != f64::from(sample_rate) {
-                return Err(BackendError::Unsupported(format!(
-                    "ASIO buffer capabilities at {sample_rate} Hz are unknown; driver is at {current_rate} Hz"
-                )));
+                return Err(BackendError::Unsupported {
+                    kind: UnsupportedKind::SampleRate,
+                    detail: format!(
+                        "ASIO buffer capabilities at {sample_rate} Hz are unknown; driver is at {current_rate} Hz"
+                    ),
+                });
             }
             driver.check("canSampleRate", (vt.can_sample_rate)(raw, current_rate))?;
             driver.check(
@@ -337,9 +342,10 @@ impl QueryDriver {
             )?;
         }
         if (if input { inputs } else { outputs }) <= 0 {
-            return Err(BackendError::ResourceUnavailable(
-                "ASIO driver does not provide the requested direction".into(),
-            ));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::DirectionMissing,
+                detail: "ASIO driver does not provide the requested direction".into(),
+            });
         }
         let support = driver.buffer_sizes()?.support()?;
         // Reject snapshots spanning a clock change rather than attributing
@@ -349,9 +355,10 @@ impl QueryDriver {
             (vt.get_sample_rate)(raw, &mut current_rate)
         })?;
         if current_rate != f64::from(sample_rate) {
-            return Err(BackendError::Unsupported(
-                "ASIO sample rate changed during the buffer query".into(),
-            ));
+            return Err(BackendError::Unsupported {
+                kind: UnsupportedKind::SampleRate,
+                detail: "ASIO sample rate changed during the buffer query".into(),
+            });
         }
         Ok(support)
     }
