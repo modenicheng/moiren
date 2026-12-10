@@ -671,6 +671,7 @@ mod tests {
 
     #[test]
     fn probe_merges_only_live_capability_fields() {
+        use crate::PluginProcessAudio;
         use crate::spec::{
             PluginAudioBus, PluginBusLayout, PluginBusRole, PluginParamEvent, PluginProcessError,
         };
@@ -691,8 +692,7 @@ mod tests {
             }
             fn process(
                 &mut self,
-                _: &[&[f32]],
-                _: &mut [&mut [f32]],
+                _: PluginProcessAudio<'_, '_>,
                 _: &[PluginParamEvent],
             ) -> Result<(), PluginProcessError> {
                 unreachable!("probe must never run the audio callback")

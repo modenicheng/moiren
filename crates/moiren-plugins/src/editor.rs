@@ -12,7 +12,7 @@ use std::{ffi::c_void, sync::Arc};
 
 use crate::{
     PluginDescriptor, PluginError, PluginInstance, PluginParamEvent, PluginParameterSpec,
-    PluginProcessError,
+    PluginProcessAudio, PluginProcessError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -142,14 +142,13 @@ impl<A: PluginInstance + 'static, C: PluginController> PluginInstance
 
     fn process(
         &mut self,
-        inputs: &[&[f32]],
-        outputs: &mut [&mut [f32]],
+        audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError> {
         self.audio
             .as_mut()
             .expect("audio half stays present until Drop")
-            .process(inputs, outputs, events)
+            .process(audio, events)
     }
 
     fn save_state(&self) -> Result<Option<Vec<u8>>, PluginError> {

@@ -33,7 +33,7 @@ mod message;
 use crate::{
     // `PluginController` stays in scope for the `Drop` impl's `close_editor`.
     editor::{PluginController, SplitPluginInstance, SplitPluginPair},
-    instance::PluginInstance,
+    instance::{PluginInstance, PluginProcessAudio},
     module::{SharedModule, acquire_module},
     spec::{
         PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
@@ -811,10 +811,20 @@ impl PluginInstance for Vst3Audio {
 
     fn process(
         &mut self,
-        inputs: &[&[f32]],
-        outputs: &mut [&mut [f32]],
+        audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError> {
+        // Aux input buses are wired by the VST3 multi-bus task; nothing may
+        // route into them until that task reads them here.
+        debug_assert!(
+            audio.aux_inputs.is_empty(),
+            "aux inputs are wired by the VST3 multi-bus task"
+        );
+        let PluginProcessAudio {
+            main_inputs: inputs,
+            main_outputs: outputs,
+            ..
+        } = audio;
         debug_assert_eq!(self.input_ptrs.len(), inputs.len());
         debug_assert_eq!(self.output_ptrs.len(), outputs.len());
         for (slot, channel) in self.input_ptrs.iter_mut().zip(inputs) {

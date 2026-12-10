@@ -14,6 +14,7 @@ use moiren_engine::{
     compiler::{NodeBindings, compile_with_signals},
     processor::{PluginProcessor, PluginSettings},
 };
+use moiren_plugins::PluginProcessAudio;
 use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec};
 use moiren_signal::Bus;
 
@@ -120,8 +121,11 @@ fn plugin_preset_is_restored_into_the_instance() {
     let mut borrowed_out: Vec<&mut [f32]> = outputs.iter_mut().map(|c| c.as_mut_slice()).collect();
     capture
         .process(
-            &borrowed,
-            &mut borrowed_out,
+            PluginProcessAudio {
+                main_inputs: &borrowed,
+                main_outputs: &mut borrowed_out,
+                aux_inputs: &[],
+            },
             &[moiren_plugins::spec::PluginParamEvent {
                 parameter: 0,
                 value: 2.0,
