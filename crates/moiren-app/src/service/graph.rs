@@ -1,7 +1,7 @@
 //! The service owns the editable topology. Pages receive immutable projections;
 //! only validated transactions replace the candidate and native startup confirms it.
 use super::{
-    ExportIntent, InputSelection, PluginAssignment, PluginLibrary, RecordingCard,
+    ExportIntent, InputSelection, MediaState, PluginAssignment, PluginLibrary, RecordingCard,
     SessionGeneration, SessionSpec, validate_exports,
 };
 use moiren_core::graph::{EdgeId, LogicalGraph, NodeId, NodeKind, PortId, SendParams};
@@ -42,6 +42,8 @@ pub struct GraphNodeState {
     /// User-chosen card tint as an index into the fixed theme palette
     /// (see [`NODE_TINT_COUNT`]); `None` keeps the category tint.
     pub tint: Option<u8>,
+    /// The Media playlist node's playlists; `None` on every other kind.
+    pub media: Option<MediaState>,
 }
 
 /// How many entries the node tint palette has. The palette itself is a
@@ -88,6 +90,8 @@ pub struct GraphSnapshot {
     /// Generation advanced only by non-structural live plugin GUI state
     /// checkpoints so autosave and dirty checks track plugin knob changes
     /// without bumping `candidate_revision` or triggering graph rebuilds.
+    /// Media playback cursor checkpoints (`checkpoint_media_current`)
+    /// advance it the same way.
     pub plugin_state_generation: u64,
     /// Per-node structural plugin instance revisions (bumped on bind/preset
     /// reset/replace, left unchanged on live GUI state checkpoints).
@@ -364,6 +368,12 @@ pub enum GraphEdit {
         endpoint_id: moiren_engine::node::VirtualEndpointId,
         node: Option<NodeId>,
     },
+    /// Edit a Media Playlist node's content. Content never changes the prepared
+    /// plan: no rebuild, no `preparing_nodes` entry.
+    EditMedia {
+        node: NodeId,
+        edit: crate::service::media::MediaEdit,
+    },
 }
 
 impl GraphEdit {
@@ -390,6 +400,12 @@ impl GraphEdit {
             Self::SetLabel { node, .. } => Some(format!("label:{node:?}")),
             Self::SetNodeTint { node, .. } => Some(format!("tint:{node:?}")),
             Self::BindPlugin { node, .. } => Some(format!("plugin:{node:?}")),
+            // Tapping through the play modes merges into one step; every
+            // other playlist edit stays its own undo entry (`_ => None`).
+            Self::EditMedia {
+                node,
+                edit: crate::service::media::MediaEdit::SetMode(_),
+            } => Some(format!("media-mode:{node:?}")),
             _ => None,
         }
     }
@@ -474,6 +490,7 @@ impl Default for ServiceGraph {
                 output_endpoint_id: None,
                 plugin: None,
                 tint: None,
+                media: (node.kind() == NodeKind::MediaPlaylist).then_some(MediaState::empty()),
             })
             .collect();
         Self {
@@ -520,6 +537,7 @@ pub fn default_label(kind: NodeKind) -> &'static str {
         NodeKind::Delay => "Delay",
         NodeKind::ChannelMapper => "Channel Mapper",
         NodeKind::Recorder => "Recorder",
+        NodeKind::MediaPlaylist => "Media playlist",
         NodeKind::Meter => "Meter",
         NodeKind::SpectrumAnalyzer => "Spectrum Analyzer",
         NodeKind::ChannelSplitter => "Channel Splitter",
@@ -599,6 +617,39 @@ impl ServiceGraph {
         }
         plugin.preset = Some(bytes);
         plugin.preset_program = None;
+        self.snapshot.plugin_state_generation =
+            self.snapshot.plugin_state_generation.wrapping_add(1);
+        self.bump();
+        true
+    }
+
+    /// Record which track the player is on without bumping
+    /// `candidate_revision`, adding an undo entry, or marking the node as
+    /// preparing. `current` is an index into the active playlist; `None`
+    /// means nothing selected. Returns `true` when state changed.
+    pub fn checkpoint_media_current(&mut self, node: NodeId, current: Option<usize>) -> bool {
+        let Some(entry) = self
+            .snapshot
+            .nodes
+            .iter_mut()
+            .find(|entry| entry.id == node)
+        else {
+            return false;
+        };
+        let Some(media) = entry.media.as_mut() else {
+            return false;
+        };
+        // A cursor past the end of the active list would fail validation, so
+        // a stale checkpoint from a shrinking playlist is dropped instead.
+        if let Some(index) = current
+            && index >= media.active().map_or(0, |list| list.tracks.len())
+        {
+            return false;
+        }
+        if media.current == current {
+            return false;
+        }
+        media.current = current;
         self.snapshot.plugin_state_generation =
             self.snapshot.plugin_state_generation.wrapping_add(1);
         self.bump();

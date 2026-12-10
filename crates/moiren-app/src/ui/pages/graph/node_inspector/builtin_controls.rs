@@ -68,7 +68,9 @@ pub(super) fn builtin_controls(
         crate::service::BuiltinState::SpectrumAnalyzer(settings) => {
             view = spectrum_controls(view, id, settings, cx);
         }
-        crate::service::BuiltinState::None | crate::service::BuiltinState::Eq(_) => {}
+        crate::service::BuiltinState::None
+        | crate::service::BuiltinState::Eq(_)
+        | crate::service::BuiltinState::MediaPlaylist(_) => {}
     }
     // The recorder's observation is the session itself, shown above; meters
     // and analyzers still become available only with a live graph.

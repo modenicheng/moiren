@@ -794,6 +794,9 @@ _version: 2
 "Tone generator":
   en: Tone generator
   zh-CN: 测试音发生器
+"Media playlist":
+  en: Media playlist
+  zh-CN: 媒体播放列表
 "Mix bus":
   en: Mix bus
   zh-CN: 混音总线
@@ -827,6 +830,9 @@ _version: 2
 "Prepared sine-wave source":
   en: Prepared sine-wave source
   zh-CN: 预置正弦波音源
+"Play audio files from a playlist":
+  en: Play audio files from a playlist
+  zh-CN: 按播放列表播放音频文件
 "Adjust linear amplitude":
   en: Adjust linear amplitude
   zh-CN: 调整线性振幅
@@ -1567,6 +1573,22 @@ _version: 2
 "Plugin scanning requires the managed audio service":
   en: "Plugin scanning requires the managed audio service"
   zh-CN: "插件扫描需要受管音频服务"
+
+"The media file could not be opened":
+  en: "The media file could not be opened"
+  zh-CN: "媒体文件无法打开"
+"The media format is not supported":
+  en: "The media format is not supported"
+  zh-CN: "不支持该媒体格式"
+"Start audio before playback":
+  en: "Start audio before playback"
+  zh-CN: "请先启动音频"
+"The media player is not available":
+  en: "The media player is not available"
+  zh-CN: "媒体播放器不可用"
+"One or more selected paths could not be read":
+  en: "One or more selected paths could not be read"
+  zh-CN: "一个或多个所选路径无法读取"
 
 "Interface":
   en: Interface

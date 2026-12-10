@@ -456,3 +456,41 @@ fn dynamics_sidechain_ports_reject_cycles_and_accept_cross_node_routes() {
     );
     graph.validate().unwrap();
 }
+
+#[test]
+fn media_playlist_prepares_one_output_without_inputs() {
+    let mut graph = LogicalGraph::new();
+    let node = graph.create_node(NodeKind::MediaPlaylist, 2).unwrap();
+    let media = graph.get_node(node).unwrap();
+    assert_eq!(media.kind(), NodeKind::MediaPlaylist);
+    assert!(media.inputs().is_empty());
+    assert_eq!(media.outputs().len(), 1);
+    assert_eq!(media.outputs()[0].channels(), 2);
+    assert_eq!(media.strip_channels(), 2);
+    graph.validate().unwrap();
+}
+
+#[test]
+fn media_playlist_output_routes_into_sinks_and_added_bus_inputs() {
+    let mut graph = LogicalGraph::new();
+    let media = graph.create_node(NodeKind::MediaPlaylist, 2).unwrap();
+    let sink = graph.create_node(NodeKind::Sink, 2).unwrap();
+    let bus = graph.create_node(NodeKind::Bus, 2).unwrap();
+    let media_output = graph.get_node(media).unwrap().outputs()[0].id();
+    let sink_input = graph.get_node(sink).unwrap().inputs()[0].id();
+    graph
+        .connect(media_output, sink_input, SendParams::default())
+        .unwrap();
+    let bus_input = graph.add_input_port(bus, 2).unwrap();
+    graph
+        .connect(media_output, bus_input, SendParams::default())
+        .unwrap();
+    graph.validate().unwrap();
+    // Only Bus inputs can be added or removed independently; a playlist node
+    // owns a fixed 0-input layout exactly like a Source.
+    assert_eq!(
+        graph.add_input_port(media, 2),
+        Err(GraphError::FixedPortLayout)
+    );
+    graph.validate().unwrap();
+}

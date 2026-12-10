@@ -344,6 +344,7 @@ pub(super) fn edit_candidate(
                 output_endpoint_id: None,
                 plugin: None,
                 tint: None,
+                media: (kind == NodeKind::MediaPlaylist).then_some(MediaState::empty()),
             });
         }
         GraphEdit::AddPluginNode {
@@ -374,6 +375,7 @@ pub(super) fn edit_candidate(
                 output_endpoint_id: None,
                 plugin: Some(assignment.clone()),
                 tint: None,
+                media: None,
             });
             next.plugin_revisions.insert(id, 1);
             // A node born with an assignment takes its port facts from the
@@ -507,6 +509,22 @@ pub(super) fn edit_candidate(
                 .find(|s| s.id == node)
                 .ok_or("The node does not exist")?
                 .tint = tint;
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::EditMedia { node, edit } => {
+            let entry = next
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?;
+            // Only a Media Playlist node carries playlist state, so the
+            // `None` case doubles as the kind check.
+            let Some(media) = entry.media.as_mut() else {
+                return Err("Only Media Playlist nodes carry a playlist".into());
+            };
+            // `apply` leaves the state untouched on failure; the caller
+            // discards the whole candidate on any error anyway.
+            media.apply(edit)?;
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetGain { node, gain } => {

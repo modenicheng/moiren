@@ -1,0 +1,723 @@
+//! Behavior tests for the playback session: real worker threads, a
+//! control-side stand-in for the audio callback (deadline + polling, no
+//! filesystem access — fixtures are embedded, the second frequency is
+//! synthesized in memory).
+
+use std::{
+    io::Cursor,
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use super::*;
+use crate::{
+    boundary::RtAudioSource,
+    buffer::{BufferArena, BufferSlotLayout, PortAccess, PreparedIo, ProcessIo},
+    media::{MediaError, MediaGate, MediaSettings, media_source},
+    processor::ProcessContext,
+    sample::ProcessingSample,
+};
+
+const WAV: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.wav");
+const TRUNCATED_MP3: &[u8] = include_bytes!("../../tests/fixtures/media/truncated-440-8k.mp3");
+
+/// The fixture's native rate. Most tests run the pipeline at this rate so
+/// the resampler is a passthrough and every frame count is exact.
+const RATE: u32 = 8_000;
+/// Consumer read granularity, comfortably below the high watermark of the
+/// transport used here.
+const BLOCK: usize = 256;
+const RING_FRAMES: usize = 4_096;
+const TOTAL_FRAMES: u64 = 16_000;
+
+fn test_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(if cfg!(miri) { 300 } else { 20 })
+}
+
+fn tiny_pause() -> Duration {
+    if cfg!(miri) {
+        Duration::from_millis(2)
+    } else {
+        Duration::from_micros(200)
+    }
+}
+
+/// Wraps fixture bytes in an in-memory seekable source.
+fn box_cursor(bytes: &[u8]) -> Box<dyn symphonia::core::io::MediaSource> {
+    Box::new(Cursor::new(bytes.to_vec()))
+}
+
+/// Renders a standard PCM s16 mono WAV in memory, so the track-switch test
+/// gets a second frequency without adding a fixture file. Same amplitude
+/// scale as the rendered fixtures (0.0625).
+fn sine_wav_bytes(freq_hz: f64, seconds: f64) -> Vec<u8> {
+    let frames = (f64::from(RATE) * seconds) as usize;
+    let data_len = frames * 2;
+    let mut out = Vec::with_capacity(44 + data_len);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&RATE.to_le_bytes());
+    out.extend_from_slice(&(RATE * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for frame in 0..frames {
+        let t = frame as f64 / f64::from(RATE);
+        let sample = (2.0 * std::f64::consts::PI * freq_hz * t).sin() * 0.0625;
+        out.extend_from_slice(&((sample * 32767.0).round() as i16).to_le_bytes());
+    }
+    out
+}
+
+/// Single-bin DFT (Goertzel) amplitude of `freq_hz`.
+fn goertzel_amplitude(samples: &[f64], rate: u32, freq_hz: f64) -> f64 {
+    let n = samples.len() as f64;
+    let omega = 2.0 * std::f64::consts::PI * freq_hz / f64::from(rate);
+    let coeff = 2.0 * omega.cos();
+    let (mut s1, mut s2) = (0.0, 0.0);
+    for &sample in samples {
+        let s0 = sample + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    let power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    2.0 * power.sqrt() / n
+}
+
+fn rms(samples: &[f64]) -> f64 {
+    (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt()
+}
+
+/// A control-side stand-in for the audio callback: one prepared output slot
+/// and paced reads. A read is only issued when the ring can serve it whole,
+/// so a consumer this fast can never cause an underrun.
+struct Rig {
+    session: PlaybackSession,
+    source: crate::media::MediaSource,
+    arena: BufferArena<f32>,
+    io: PreparedIo,
+    ctx: ProcessContext,
+    /// Everything ever served, for spectral checks.
+    collected: Vec<f64>,
+    /// Per-read slices, so silence gaps are observable as chunk boundaries.
+    chunks: Vec<Vec<f64>>,
+    served_frames: u64,
+    trace: Vec<u64>,
+    /// Optional per-block pacing. A switch test must consume at roughly real
+    /// time so the load command genuinely interrupts the old track mid-play
+    /// instead of overtaking it; everything else runs unpaced for speed.
+    pace: Option<Duration>,
+}
+
+impl Rig {
+    fn new(processing_rate: u32) -> Self {
+        let (source, feed) = media_source(
+            1,
+            MediaSettings {
+                buffer_frames: RING_FRAMES,
+            },
+        )
+        .expect("valid transport");
+        let session = PlaybackSession::spawn(feed, processing_rate).expect("worker spawns");
+        let arena = BufferArena::<f32>::new(
+            &[BufferSlotLayout {
+                channels: 1,
+                capacity_frames: BLOCK,
+            }],
+            BLOCK * 4,
+        )
+        .expect("arena");
+        let io = arena
+            .prepare_io(&[PortAccess::Write {
+                port: 0,
+                slot: arena.slot(0).expect("one slot"),
+            }])
+            .expect("prepared io");
+        let ctx = ProcessContext {
+            timeline_epoch: 1,
+            timeline_start: 0,
+            frames: BLOCK,
+            processing_sr: f64::from(processing_rate),
+        };
+        Self {
+            session,
+            source,
+            arena,
+            io,
+            ctx,
+            collected: Vec::new(),
+            chunks: Vec::new(),
+            served_frames: 0,
+            trace: Vec::new(),
+            pace: None,
+        }
+    }
+
+    /// One RT-style read of at most `block` frames, sized to whatever the
+    /// ring can serve whole right now. The output is zeroed first, mirroring
+    /// an adapter that prepares silence before the source runs.
+    fn pump(&mut self, block: usize) -> Vec<f64> {
+        // `rx` is `pub(super)`, visible to `media`'s subtree; peeking at the
+        // queued sample count sizes the read without consuming anything.
+        // Every transport here is single-channel, so slots == frames.
+        let available = self.source.rx.slots();
+        let frames = available.min(block);
+        if frames == 0 {
+            return Vec::new();
+        }
+        let (served, plane) = self
+            .arena
+            .with_io(&self.io, 0..frames, |io| {
+                let ProcessIo::Separate { mut outputs, .. } = io else {
+                    panic!("expected a separate prepared output");
+                };
+                let mut block = outputs.get_mut(0).expect("one prepared output");
+                for channel in block.channels_mut() {
+                    channel.fill(f32::ZERO);
+                }
+                let report = self.source.read(&self.ctx, block);
+                assert_eq!(
+                    report.transferred_frames, frames,
+                    "a consumer sized by the queue is always served whole"
+                );
+                let block = outputs.get_mut(0).expect("one prepared output");
+                let plane: Vec<f64> = block.channel(0)[..frames]
+                    .iter()
+                    .map(|sample| sample.to_f64())
+                    .collect();
+                (report.transferred_frames as u64, plane)
+            })
+            .expect("prepared io");
+        self.served_frames += served;
+        plane
+    }
+
+    /// Polls `status()` until `pred` holds or the deadline passes.
+    fn wait_for(
+        &self,
+        deadline: Instant,
+        mut pred: impl FnMut(&PlaybackStatus) -> bool,
+    ) -> PlaybackStatus {
+        loop {
+            let status = self.session.status();
+            if pred(&status) {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "deadline exceeded waiting: {status:?}"
+            );
+            std::thread::sleep(tiny_pause());
+        }
+    }
+
+    /// Pumps blocks until `done(status, served)` holds or the deadline
+    /// passes; returns everything read during this call.
+    fn pump_while(
+        &mut self,
+        block: usize,
+        deadline: Instant,
+        mut done: impl FnMut(&PlaybackStatus, u64) -> bool,
+    ) -> Vec<f64> {
+        let mut out = Vec::new();
+        loop {
+            let status = self.session.status();
+            self.trace.push(status.position_frames);
+            if done(&status, self.served_frames) {
+                return out;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "deadline exceeded: {status:?} served {} frames",
+                self.served_frames
+            );
+            let plane = self.pump(block);
+            if plane.is_empty() {
+                std::thread::sleep(tiny_pause());
+            } else {
+                self.chunks.push(plane.clone());
+                self.collected.extend_from_slice(&plane);
+                out.extend_from_slice(&plane);
+                if let Some(pace) = self.pace {
+                    std::thread::sleep(pace);
+                }
+            }
+        }
+    }
+
+    fn assert_position_monotonic(&self) {
+        for window in self.trace.windows(2) {
+            assert!(
+                window[1] >= window[0],
+                "position must never move backwards: {} -> {}",
+                window[0],
+                window[1]
+            );
+        }
+    }
+}
+
+#[test]
+fn autoplayed_track_reaches_finished_with_monotonic_position_and_no_underruns() {
+    // 2x upsampling exercises the resampler path; the other tests run at the
+    // fixture rate (passthrough) to keep the frame math exact.
+    let mut rig = Rig::new(16_000);
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    let read = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert_eq!(status.error, None);
+    let total = status.total_frames.expect("wav advertises a length");
+    assert_eq!(total, 32_000, "16000 source frames at 2x");
+    // The flush of the resampler tail is bounded by the kernel length, so
+    // the produced total lands within a few dozen frames of the ideal 2x.
+    assert!(
+        status.position_frames.abs_diff(total) <= 64,
+        "final position {} must land on the total {total}",
+        status.position_frames
+    );
+    assert_eq!(status.underruns, 0, "a queue-paced consumer never starves");
+    assert_eq!(read.len() as u64, status.position_frames);
+    rig.assert_position_monotonic();
+    let interior = &read[2_048..read.len() - 2_048];
+    assert!(rms(interior) > 0.02, "the tone must be audible");
+    let amplitude = goertzel_amplitude(interior, 16_000, 440.0);
+    assert!(
+        (0.03..=0.09).contains(&amplitude),
+        "440 Hz survives the resample: {amplitude}"
+    );
+}
+
+#[test]
+fn paused_output_is_silent_and_frozen_then_play_resumes_and_finishes() {
+    let mut rig = Rig::new(RATE);
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 4_000);
+
+    rig.session.pause();
+    let paused = rig.wait_for(deadline, |status| status.state == PlaybackState::Paused);
+    let frozen_at = paused.position_frames;
+    assert!(frozen_at >= 4_000);
+    // Paused reads stay silent, consume nothing and never move the position.
+    for _ in 0..4 {
+        let plane = rig.pump(BLOCK);
+        assert!(
+            plane.iter().all(|sample| *sample == 0.0),
+            "paused output is silent"
+        );
+        assert_eq!(rig.session.status().position_frames, frozen_at);
+    }
+
+    rig.session.play();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    let read = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert_eq!(status.underruns, 0);
+    assert!(read.iter().any(|sample| sample.abs() > 0.01));
+    // Resuming continued the same track: exactly the unheard remainder was
+    // served, not a restarted track, and the listener-heard position
+    // survives the pause — it ends at the track's full length.
+    let expected_remainder = TOTAL_FRAMES - frozen_at;
+    assert!(
+        (read.len() as u64).abs_diff(expected_remainder) <= BLOCK as u64,
+        "served {} after resume, expected ~{expected_remainder}",
+        read.len()
+    );
+    assert!(
+        status.position_frames.abs_diff(TOTAL_FRAMES) <= 64,
+        "final position {} must equal the total {TOTAL_FRAMES}",
+        status.position_frames
+    );
+    rig.assert_position_monotonic();
+}
+
+#[test]
+fn loop_current_replays_the_track_until_disabled_then_finishes() {
+    let mut rig = Rig::new(RATE);
+    rig.session.set_loop_current(true);
+    assert!(rig.session.status().loop_current, "the flag echoes on");
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    // Well past two laps of the 2 s track.
+    rig.pump_while(BLOCK, deadline, |_, served| served >= 40_000);
+
+    let mid = rig.session.status();
+    assert_eq!(mid.state, PlaybackState::Playing, "looping never finishes");
+    assert_eq!(mid.error, None);
+    assert_eq!(mid.underruns, 0);
+    // Every rewind is a track boundary: the listener-heard position returns
+    // to ~0 and climbs again. Two and a half laps of the 2 s track must show
+    // at least two such wraps in the position trace.
+    let wraps = rig
+        .trace
+        .windows(2)
+        .filter(|window| window[0] > 12_000 && window[1] < 4_000)
+        .count();
+    assert!(
+        wraps >= 2,
+        "expected at least two lap wraps, trace tail: {:?}",
+        &rig.trace[rig.trace.len().saturating_sub(32)..]
+    );
+    let recent = &rig.collected[rig.collected.len() - 8_000..];
+    assert!(rms(recent) > 0.02, "the loop keeps producing sound");
+
+    rig.session.set_loop_current(false);
+    assert!(!rig.session.status().loop_current, "the flag echoes off");
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    assert_eq!(rig.session.status().state, PlaybackState::Finished);
+}
+
+#[test]
+fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transition_block() {
+    let mut rig = Rig::new(RATE);
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("440.wav"), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
+    assert_eq!(rig.session.status().state, PlaybackState::Playing);
+
+    rig.session.load_source(
+        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
+        PathBuf::from("1000.wav"),
+        true,
+    );
+    // Pace the consumer at roughly half real time so the load command
+    // genuinely interrupts the old track mid-play: the worker flips the gate
+    // to Draining while the old audio is still queued, and the queued audio
+    // leaves as silence. Pump through the whole switch (drain gap and
+    // prefill are silent spans under a Paused state) until the new track
+    // reaches a terminal verdict.
+    rig.pace = Some(Duration::from_millis(16));
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state == PlaybackState::Finished || status.state == PlaybackState::Failed
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+
+    let silent = |chunk: &Vec<f64>| chunk.iter().all(|sample| *sample == 0.0);
+    // The switch must pass through a silent drain gap.
+    let first_silent = rig
+        .chunks
+        .iter()
+        .position(silent)
+        .expect("the switch shows a silent drain gap");
+    let last_silent = rig
+        .chunks
+        .iter()
+        .rposition(silent)
+        .expect("the switch shows a silent drain gap");
+    assert!(
+        last_silent + 1 < rig.chunks.len(),
+        "audible audio resumes after the gap"
+    );
+
+    // Everything audible before the gap is the old tone only.
+    let audible_before: Vec<f64> = rig.chunks[..first_silent]
+        .iter()
+        .flat_map(|chunk| chunk.iter().copied())
+        .collect();
+    assert!(
+        audible_before.len() > 2_048,
+        "the old track actually played"
+    );
+    let old = goertzel_amplitude(&audible_before, RATE, 440.0);
+    let new_before = goertzel_amplitude(&audible_before, RATE, 1_000.0);
+    assert!(old > 0.03, "440 Hz dominates before the switch: {old}");
+    assert!(
+        new_before < 0.01,
+        "no 1000 Hz before the switch: {new_before}"
+    );
+
+    // After the gap (plus one tolerated transition block) only the new tone.
+    let skip = (last_silent + 2).min(rig.chunks.len());
+    let after: Vec<f64> = rig.chunks[skip..]
+        .iter()
+        .flat_map(|chunk| chunk.iter().copied())
+        .collect();
+    assert!(after.len() > 2_048, "the new track actually played");
+    let old_after = goertzel_amplitude(&after, RATE, 440.0);
+    let new_after = goertzel_amplitude(&after, RATE, 1_000.0);
+    assert!(
+        old_after < 0.01,
+        "no old-frequency content after the switch: {old_after}"
+    );
+    assert!(new_after > 0.03, "1000 Hz dominates after: {new_after}");
+}
+
+#[test]
+fn reattach_continues_from_the_heard_position_on_the_new_feed() {
+    let mut rig = Rig::new(RATE);
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
+
+    // Stop consuming and snapshot the listener state right before the swap.
+    let heard = rig.session.status().position_frames;
+    let backlog = rig.source.rx.slots() as u64;
+    assert!(heard >= 8_000);
+
+    let (source2, feed2) = media_source(
+        1,
+        MediaSettings {
+            buffer_frames: RING_FRAMES,
+        },
+    )
+    .expect("valid transport");
+    assert_eq!(rig.session.reattach(feed2, RATE), Ok(()));
+    // The retired feed's RT half goes away with it, just like a swapped plan.
+    rig.source = source2;
+
+    // The swap is complete only when the worker opens the new transport's
+    // gate, which happens after the seek and the prefill. Reading earlier
+    // would see idle-gate silence (reported as full frames, nothing
+    // consumed) and pollute the served count below, so wait for the gate
+    // itself. `control.gate` is visible inside the `media` subtree, the same
+    // as `rx`.
+    loop {
+        let gate = rig
+            .source
+            .control
+            .gate
+            .load(std::sync::atomic::Ordering::Acquire);
+        if gate == MediaGate::Playing as u8 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "deadline exceeded waiting for the swapped gate"
+        );
+        std::thread::sleep(tiny_pause());
+    }
+    // Position continuity: the new span starts at the heard mark instead of
+    // rewinding to zero — the boundary re-anchored `(origin, baseline)` with
+    // the first seeked frame queued on the new ring.
+    let resumed = rig.session.status();
+    assert!(
+        resumed.position_frames.abs_diff(heard) <= BLOCK as u64 + 64,
+        "position after swap {} must continue from the heard {heard}",
+        resumed.position_frames
+    );
+    let read = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert!(
+        status.position_frames.abs_diff(TOTAL_FRAMES) <= 64,
+        "final position {} must equal the total {TOTAL_FRAMES}",
+        status.position_frames
+    );
+    let served_after = read.len() as u64;
+    let expected = TOTAL_FRAMES - heard;
+    // No skipping ahead…
+    assert!(
+        served_after + 64 >= expected,
+        "served {served_after} after reattach, expected at least {expected}"
+    );
+    // …and at most the unheard ring backlog plus one block is replayed.
+    assert!(
+        served_after <= expected + backlog + BLOCK as u64 + 64,
+        "served {served_after} after reattach, replay bound was {}",
+        expected + backlog + BLOCK as u64
+    );
+}
+
+#[test]
+fn reattach_refuses_a_channel_count_change() {
+    let rig = Rig::new(RATE);
+    let (_source, feed2) = media_source(
+        2,
+        MediaSettings {
+            buffer_frames: RING_FRAMES,
+        },
+    )
+    .expect("valid transport");
+    assert_eq!(
+        rig.session.reattach(feed2, RATE),
+        Err(ReattachError::ChannelMismatch {
+            expected: 1,
+            got: 2,
+        })
+    );
+}
+
+#[test]
+fn missing_path_reports_failed_with_not_found() {
+    let rig = Rig::new(RATE);
+    rig.session.load(
+        PathBuf::from("no-such-directory-please/absent-tone.wav"),
+        true,
+    );
+    let status = rig.wait_for(test_deadline(), |status| {
+        status.state == PlaybackState::Failed
+    });
+    assert_eq!(status.error, Some(MediaError::NotFound));
+    assert_eq!(status.state, PlaybackState::Failed);
+}
+
+#[test]
+fn truncated_mp3_ends_without_panicking_as_finished_or_failed() {
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(
+        box_cursor(TRUNCATED_MP3),
+        PathBuf::from("truncated.mp3"),
+        true,
+    );
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| {
+        status.state == PlaybackState::Playing || status.state == PlaybackState::Failed
+    });
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    // Reaching here already proves neither the worker nor the test panicked.
+    let status = rig.session.status();
+    assert!(
+        matches!(
+            status.state,
+            PlaybackState::Finished | PlaybackState::Failed
+        ),
+        "truncated stream must end in Finished or Failed: {status:?}"
+    );
+    if status.state == PlaybackState::Failed {
+        assert!(status.error.is_some(), "a failure must carry its cause");
+    }
+}
+
+#[test]
+fn loop_current_echoes_in_status_snapshots() {
+    let rig = Rig::new(RATE);
+    assert!(!rig.session.status().loop_current);
+    rig.session.set_loop_current(true);
+    assert!(rig.session.status().loop_current);
+    rig.session.set_loop_current(false);
+    assert!(!rig.session.status().loop_current);
+}
+
+#[test]
+fn drop_after_stop_joins_within_a_deadline() {
+    let (done, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rig = Rig::new(RATE);
+        rig.session
+            .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+        let deadline = test_deadline();
+        rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+        rig.pump(BLOCK);
+        rig.session.stop();
+        // `stop` first, then the joining Drop; nothing consumes the ring, so
+        // the join must not wait out the drain.
+        drop(rig.session);
+        done.send(())
+            .expect("receiver lives longer than this thread");
+    });
+    let budget = Duration::from_secs(if cfg!(miri) { 240 } else { 10 });
+    rx.recv_timeout(budget)
+        .expect("drop after stop must join promptly");
+}
+
+#[test]
+fn idle_states_wait_for_a_signal_and_only_active_work_polls() {
+    // Nothing loaded / not playing: the worker must wait for a signal, not
+    // poll — every session that ever played something would otherwise leave
+    // a ~100 Hz timed wakeup behind for the whole process lifetime.
+    for state in [
+        PlaybackState::Idle,
+        PlaybackState::Paused,
+        PlaybackState::Finished,
+        PlaybackState::Failed,
+    ] {
+        assert_eq!(
+            sleep_plan(false, state, false, PLAY_SLEEP_MAX),
+            SleepPlan::UntilSignal,
+            "{state:?} without a track must sleep until a signal"
+        );
+        assert_eq!(
+            sleep_plan(false, state, true, PLAY_SLEEP_MAX),
+            SleepPlan::UntilSignal,
+            "{state:?} with a queued track must sleep until a signal"
+        );
+    }
+    // A pending drain wait can progress on its own (the RT consumer empties
+    // the ring without notifying): bounded poll.
+    assert_eq!(
+        sleep_plan(true, PlaybackState::Idle, false, PLAY_SLEEP_MAX),
+        SleepPlan::Poll(WAIT_POLL)
+    );
+    // A playing track can progress on its own: the caller-computed budget
+    // passes through unchanged.
+    assert_eq!(
+        sleep_plan(false, PlaybackState::Playing, true, PLAY_SLEEP_MIN),
+        SleepPlan::Poll(PLAY_SLEEP_MIN)
+    );
+    // Playing but without a track (transient mid-swap): nothing to push yet.
+    assert_eq!(
+        sleep_plan(false, PlaybackState::Playing, false, PLAY_SLEEP_MAX),
+        SleepPlan::UntilSignal
+    );
+}
+
+#[test]
+fn an_idle_session_still_wakes_for_play_and_load_commands() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    // Paused idle: the worker parks in an untimed wait; a later play() must
+    // still reach it and resume the same track.
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), false);
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Paused);
+    std::thread::sleep(Duration::from_millis(if cfg!(miri) { 600 } else { 150 }));
+    rig.session.play();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    assert_eq!(rig.session.status().state, PlaybackState::Finished);
+
+    // Finished idle: the worker parks again; a later load must still be
+    // processed, and it must be the new track — its total is 8000 frames,
+    // not the 16000 of the finished one.
+    std::thread::sleep(Duration::from_millis(if cfg!(miri) { 600 } else { 150 }));
+    rig.session.load_source(
+        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
+        PathBuf::from("1000.wav"),
+        true,
+    );
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert_eq!(
+        status.total_frames,
+        Some(8_000),
+        "the freshly loaded track must be the one that played"
+    );
+}

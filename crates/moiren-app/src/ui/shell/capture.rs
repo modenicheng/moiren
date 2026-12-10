@@ -1399,6 +1399,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         output_endpoint_id: None,
                         plugin: None,
                         tint: None,
+                        media: None,
                     });
                     shell.graph_view.node_positions.insert(id, (420., 230.));
                     let curve = demo_spectrum_curve();

@@ -70,6 +70,8 @@ pub enum NodeKind {
     ChannelSplitter,
     /// Pass-through node whose prepared backend may consume recorded blocks.
     Recorder,
+    /// File-backed media playlist source with one output and no inputs.
+    MediaPlaylist,
     /// Pass-through node with a level measurement tap.
     Meter,
     /// Pass-through node with a spectrum measurement tap.
@@ -101,7 +103,7 @@ impl NodeKind {
     /// from it.
     pub(super) fn port_layout(self, channels: usize) -> PortLayout {
         match self {
-            Self::Source => PortLayout {
+            Self::Source | Self::MediaPlaylist => PortLayout {
                 inputs: Vec::new(),
                 outputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
                 appendable_input: None,

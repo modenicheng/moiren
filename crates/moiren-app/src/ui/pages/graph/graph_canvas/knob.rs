@@ -574,6 +574,7 @@ mod tests {
             output_endpoint_id: None,
             plugin: None,
             tint: None,
+            media: None,
         }
     }
 

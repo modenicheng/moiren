@@ -182,7 +182,11 @@ impl<S: ProcessingSample> NodeBindings<S> {
             let valid = match (kind, binding) {
                 (NodeKind::Source, Binding::Io(p)) => p.role() == ProcessorRole::Source,
                 (NodeKind::Sink, Binding::Io(p)) => p.role() == ProcessorRole::Sink,
+                (NodeKind::MediaPlaylist, Binding::Io(p)) => p.role() == ProcessorRole::Source,
                 (NodeKind::Source, Binding::ReusedIo(basis, processor)) => {
+                    basis.processor_role(*processor) == Some(ProcessorRole::Source)
+                }
+                (NodeKind::MediaPlaylist, Binding::ReusedIo(basis, processor)) => {
                     basis.processor_role(*processor) == Some(ProcessorRole::Source)
                 }
                 (NodeKind::Sink, Binding::ReusedIo(basis, processor)) => {
@@ -252,6 +256,21 @@ impl<S: ProcessingSample> NodeBindings<S> {
         sink: impl RtAudioSink<S> + 'static,
     ) -> Result<(), CompileError> {
         self.bind_io(node, SinkAdapter(sink))
+    }
+    /// Prepare the realtime media source for a playlist node and return the
+    /// control-side feed that playback sessions push into. The source binds
+    /// as a plain IO source, so compatible updates transfer it like any
+    /// other prepared endpoint.
+    pub fn bind_media_source(
+        &mut self,
+        node: NodeId,
+        channels: usize,
+        settings: crate::media::MediaSettings,
+    ) -> Result<crate::media::MediaFeed, CompileError> {
+        let (source, feed) = crate::media::media_source(channels, settings)
+            .map_err(|_| CompileError::BindingKind { node })?;
+        self.bind_source(node, source)?;
+        Ok(feed)
     }
     /// Also accepts already prepared InputNode/OutputNode with their telemetry.
     pub fn bind_io(

@@ -13,6 +13,7 @@ mod jobs_tests;
 mod latency;
 mod mailbox;
 mod managed;
+mod media;
 mod model;
 mod plugin_cache;
 mod plugins;
@@ -44,6 +45,7 @@ pub use graph::{
 pub use latency::AudioLatencyProfile;
 use managed::LevelRegistry;
 pub use managed::{LevelLease, LevelSource, ManagedDriver};
+pub use media::*;
 pub use moiren_engine::audio_config::*;
 #[cfg(test)]
 pub(crate) use plugins::test_support;

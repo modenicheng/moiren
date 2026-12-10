@@ -31,6 +31,7 @@ pub enum NodeConfig {
     Delay(DelaySettings),
     ChannelMapper(ChannelMapperSettings),
     Recorder(crate::recorder::RecorderSettings),
+    MediaPlaylist(crate::media::MediaSettings),
     Meter(crate::meter::MeterSettings),
     SpectrumAnalyzer(crate::spectrum::SpectrumSettings),
     ChannelSplitter,
@@ -235,6 +236,7 @@ impl EngineProject {
                 NodeConfig::Delay(_) => NodeKind::Delay,
                 NodeConfig::ChannelMapper(_) => NodeKind::ChannelMapper,
                 NodeConfig::Recorder(_) => NodeKind::Recorder,
+                NodeConfig::MediaPlaylist(_) => NodeKind::MediaPlaylist,
                 NodeConfig::Meter(_) => NodeKind::Meter,
                 NodeConfig::SpectrumAnalyzer(_) => NodeKind::SpectrumAnalyzer,
                 NodeConfig::ChannelSplitter => NodeKind::ChannelSplitter,
@@ -273,6 +275,12 @@ impl EngineProject {
                 NodeConfig::ChannelSplitter => node.channels() <= MAX_CHANNELS,
                 NodeConfig::ChannelMapper(settings) => {
                     settings.valid_layout(node.inputs()[0].channels(), node.outputs()[0].channels())
+                }
+                // A playlist source outputs the node's width: the control-side
+                // worker maps every file onto it, so only the buffer must be
+                // valid.
+                NodeConfig::MediaPlaylist(settings) => {
+                    settings.valid() && node.channels() <= MAX_CHANNELS
                 }
                 NodeConfig::Recorder(settings) => {
                     settings.valid() && node.channels() <= MAX_CHANNELS

@@ -327,6 +327,27 @@ fn bind_host_processors<S: ProcessingSample>(
                 .map(|reader| {
                     readers.recorders.insert(node, Some(reader));
                 }),
+            NodeConfig::MediaPlaylist(settings) => {
+                if job.reuse.iter().any(|&(reused, _)| reused == node) {
+                    // A compatible update rebinds this node to the active
+                    // plan's media source, so a fresh ring here would orphan
+                    // the queued audio and the hub endpoint. Keep both.
+                    readers.media.insert(node, None);
+                    Ok(())
+                } else {
+                    let channels = job
+                        .project
+                        .graph
+                        .get_node(node)
+                        .map_err(|e| Diagnostic::Compile(e.to_string()))?
+                        .channels();
+                    bindings
+                        .bind_media_source(node, channels, *settings)
+                        .map(|feed| {
+                            readers.media.insert(node, Some(feed));
+                        })
+                }
+            }
             // Meter nodes pass audio through unmodified; their level signal is
             // published by `prepare_levels` at the configured window cadence.
             NodeConfig::Meter(_) => bindings.bind_unmanaged(node, NodeKind::Meter),

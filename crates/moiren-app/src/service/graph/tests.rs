@@ -3586,3 +3586,803 @@ fn preparation_allows_nodes_with_no_more_sidechain_inputs_than_declared() {
         .unwrap();
     prepare_without_faults(&preparation);
 }
+
+/// A freshly added Media Playlist node is a first-class citizen: it carries
+/// an empty playlist state and the default engine settings, and the
+/// unconnected node still prepares (a media node is 0 inputs / 1 output).
+#[test]
+fn a_media_playlist_node_is_born_with_empty_playlist_state_and_default_engine_settings() {
+    use moiren_engine::{host::NodeConfig, media::MediaSettings};
+
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .unwrap();
+    let sink = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "output".into(),
+        })
+        .unwrap();
+
+    let snapshot = service.snapshot();
+    let node = snapshot
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::MediaPlaylist)
+        .unwrap();
+    let state = snapshot.node(node.id()).unwrap();
+    assert_eq!(state.media, Some(MediaState::empty()));
+    assert_eq!(
+        state.builtin,
+        BuiltinState::MediaPlaylist(MediaSettings::default())
+    );
+    let project = service.preparation().engine_project(256).unwrap();
+    assert_eq!(
+        project.nodes[&node.id()],
+        NodeConfig::MediaPlaylist(MediaSettings::default())
+    );
+}
+
+#[test]
+fn non_media_nodes_carry_no_playlist_state() {
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Recorder,
+            channels: 2,
+        })
+        .unwrap();
+    assert!(
+        service
+            .snapshot()
+            .nodes
+            .iter()
+            .all(|state| state.media.is_none())
+    );
+}
+
+/// Playlist state is kind-matched: only a Media Playlist node carries one,
+/// a Media Playlist node without one is corrupt, and domain errors surface
+/// verbatim from the media validator.
+#[test]
+fn media_state_validation_is_kind_matched_and_domain_checked() {
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    let media_id = snapshot
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::MediaPlaylist)
+        .unwrap()
+        .id();
+    let topology = snapshot.graph.get_node(media_id).unwrap();
+    let input_channels = topology.inputs().first().map_or(0, |port| port.channels());
+    let state = snapshot.node(media_id).unwrap().clone();
+    validate_node_state(&state, topology.kind(), input_channels, topology.channels()).unwrap();
+
+    let gain_id = snapshot
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Gain)
+        .unwrap()
+        .id();
+    let gain_topology = snapshot.graph.get_node(gain_id).unwrap();
+    let mut misplaced = snapshot.node(gain_id).unwrap().clone();
+    misplaced.media = Some(MediaState::empty());
+    assert_eq!(
+        validate_node_state(
+            &misplaced,
+            gain_topology.kind(),
+            gain_topology
+                .inputs()
+                .first()
+                .map_or(0, |port| port.channels()),
+            gain_topology.channels(),
+        )
+        .unwrap_err(),
+        "Only Media Playlist nodes can carry a playlist"
+    );
+
+    let mut stripped = state.clone();
+    stripped.media = None;
+    assert_eq!(
+        validate_node_state(
+            &stripped,
+            topology.kind(),
+            input_channels,
+            topology.channels()
+        )
+        .unwrap_err(),
+        "The Media Playlist node is missing its playlist state"
+    );
+
+    let mut invalid = state.media.clone().unwrap();
+    invalid.active = 1;
+    let mut holder = state;
+    holder.media = Some(invalid);
+    assert_eq!(
+        validate_node_state(
+            &holder,
+            topology.kind(),
+            input_channels,
+            topology.channels()
+        )
+        .unwrap_err(),
+        "active playlist index is out of range"
+    );
+}
+
+/// The builtin settings resolve to the engine's media node config, and
+/// carrying them to any other kind stays an error. The buffer range itself
+/// remains the engine's call through the isolated validation graph.
+#[test]
+fn media_playlist_builtin_state_resolves_its_engine_config_and_rejects_other_kinds() {
+    use moiren_engine::{host::NodeConfig, media::MediaSettings};
+
+    assert_eq!(
+        BuiltinState::for_kind(NodeKind::MediaPlaylist),
+        BuiltinState::MediaPlaylist(MediaSettings::default())
+    );
+    let settings = MediaSettings {
+        buffer_frames: 2_048,
+    };
+    let state = BuiltinState::MediaPlaylist(settings);
+    assert_eq!(state.media_playlist(), Some(&settings));
+    assert_eq!(BuiltinState::None.media_playlist(), None);
+    assert_eq!(
+        state.node_config(NodeKind::MediaPlaylist).unwrap(),
+        Some(NodeConfig::MediaPlaylist(settings))
+    );
+    assert!(
+        state
+            .node_config(NodeKind::Gain)
+            .unwrap_err()
+            .contains("cannot configure")
+    );
+    assert!(
+        BuiltinState::MediaPlaylist(MediaSettings { buffer_frames: 0 })
+            .validate(NodeKind::MediaPlaylist, 0, 2)
+            .is_err()
+    );
+}
+
+// --- `GraphEdit::EditMedia` and the playback cursor checkpoint ---
+
+/// A default service with one extra Media Playlist node appended; the node
+/// id is the graph's last topology entry.
+fn media_service_with_node() -> (ServiceGraph, NodeId) {
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .unwrap();
+    let node = service.snapshot().graph.nodes().last().unwrap().id();
+    (service, node)
+}
+
+fn media_track(index: usize) -> crate::service::Track {
+    crate::service::Track::from_path(
+        &std::path::PathBuf::from(format!("C:\\music\\{index}.mp3")),
+        Some(index as u64),
+    )
+}
+
+/// Borrowed playlist state of `node`, for content assertions. A free
+/// function because a closure cannot tie the returned reference to the
+/// snapshot borrow the way elided lifetimes do here.
+fn media_of(snapshot: &GraphSnapshot, node: NodeId) -> &crate::service::MediaState {
+    snapshot.node(node).unwrap().media.as_ref().unwrap()
+}
+
+#[test]
+fn edit_media_add_tracks_appends_inserts_and_bumps_the_candidate_revision() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    let titles = |snapshot: &GraphSnapshot| -> Vec<String> {
+        snapshot
+            .node(node)
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .playlists[0]
+            .tracks
+            .iter()
+            .map(|track| track.title.clone())
+            .collect()
+    };
+
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0), media_track(1)],
+                at: None,
+            },
+        })
+        .unwrap();
+    assert_eq!(titles(&service.snapshot()), ["0", "1"]);
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(2)],
+                at: Some(0),
+            },
+        })
+        .unwrap();
+    assert_eq!(titles(&service.snapshot()), ["2", "0", "1"]);
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+}
+
+#[test]
+fn edit_media_remove_track_drops_a_track_and_bumps_the_candidate_revision() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0), media_track(1)],
+                at: None,
+            },
+        })
+        .unwrap();
+    service.checkpoint_media_current(node, Some(1));
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::RemoveTrack {
+                playlist: 0,
+                index: 0,
+            },
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    let media = snapshot.node(node).unwrap().media.as_ref().unwrap();
+    let titles: Vec<String> = media.playlists[0]
+        .tracks
+        .iter()
+        .map(|track| track.title.clone())
+        .collect();
+    assert_eq!(titles, ["1"]);
+    assert_eq!(
+        media.current,
+        Some(0),
+        "the cursor backfills to the same track"
+    );
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+}
+
+#[test]
+fn edit_media_clear_empties_the_active_list_and_bumps_the_candidate_revision() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0), media_track(1)],
+                at: None,
+            },
+        })
+        .unwrap();
+    service.checkpoint_media_current(node, Some(1));
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::Clear { playlist: 0 },
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    let media = snapshot.node(node).unwrap().media.as_ref().unwrap();
+    assert!(media.playlists[0].tracks.is_empty());
+    assert_eq!(media.current, None, "clearing forgets the cursor");
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+}
+
+#[test]
+fn edit_media_move_track_reorders_tracks_and_bumps_the_candidate_revision() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0), media_track(1), media_track(2)],
+                at: None,
+            },
+        })
+        .unwrap();
+    service.checkpoint_media_current(node, Some(0));
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::MoveTrack {
+                playlist: 0,
+                from: 0,
+                to: 2,
+            },
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    let media = snapshot.node(node).unwrap().media.as_ref().unwrap();
+    let titles: Vec<String> = media.playlists[0]
+        .tracks
+        .iter()
+        .map(|track| track.title.clone())
+        .collect();
+    assert_eq!(titles, ["1", "2", "0"]);
+    assert_eq!(media.current, Some(2), "the cursor follows the moved track");
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+}
+
+#[test]
+fn edit_media_set_mode_changes_the_play_mode_and_bumps_the_candidate_revision() {
+    use crate::service::{MediaEdit, PlayMode};
+
+    let (mut service, node) = media_service_with_node();
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::SetMode(PlayMode::Shuffle),
+        })
+        .unwrap();
+    assert_eq!(
+        service
+            .snapshot()
+            .node(node)
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .mode,
+        PlayMode::Shuffle
+    );
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+}
+
+#[test]
+fn edit_media_playlist_list_edits_add_rename_activate_remove_and_bump_the_candidate_revision() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddPlaylist {
+                name: "second".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(media_of(&service.snapshot(), node).playlists.len(), 2);
+    assert_eq!(
+        media_of(&service.snapshot(), node).active,
+        0,
+        "appending a list keeps the active one"
+    );
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::RenamePlaylist {
+                playlist: 1,
+                name: "renamed".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        media_of(&service.snapshot(), node).playlists[1].name,
+        "renamed"
+    );
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::SetActivePlaylist { playlist: 1 },
+        })
+        .unwrap();
+    assert_eq!(media_of(&service.snapshot(), node).active, 1);
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+
+    let revision = service.snapshot().candidate_revision;
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::RemovePlaylist { playlist: 0 },
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    let media = media_of(&snapshot, node);
+    assert_eq!(media.playlists.len(), 1);
+    assert_eq!(media.playlists[0].name, "renamed");
+    assert_eq!(
+        media.active, 0,
+        "removing a list before the active one shifts the active index left"
+    );
+    assert_eq!(service.snapshot().candidate_revision, revision + 1);
+}
+
+/// Playlist content never rebuilds the prepared plan: `edit` reports
+/// non-structural exactly like `SetLabel`, in contrast to `AddNode`, and no
+/// node enters the preparing set.
+#[test]
+fn edit_media_is_non_structural_like_set_label_and_leaves_no_preparing_nodes() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    // The fixture's structural add leaves the node pending; simulate the
+    // engine's plan confirmation so the set starts empty.
+    let revision = service.snapshot().candidate_revision;
+    service.preparing(SessionGeneration(1), revision);
+    service.running(SessionGeneration(1), revision);
+    assert!(
+        !service
+            .edit(GraphEdit::EditMedia {
+                node,
+                edit: MediaEdit::AddTracks {
+                    playlist: 0,
+                    tracks: vec![media_track(0)],
+                    at: None,
+                },
+            })
+            .unwrap()
+    );
+    assert!(service.snapshot().preparing_nodes.is_empty());
+    assert!(
+        !service
+            .edit(GraphEdit::SetLabel {
+                node,
+                label: "Jukebox".into(),
+            })
+            .unwrap()
+    );
+    assert!(service.snapshot().preparing_nodes.is_empty());
+    assert!(
+        service
+            .edit(GraphEdit::AddNode {
+                kind: NodeKind::Eq,
+                channels: 2,
+            })
+            .unwrap()
+    );
+    let snapshot = service.snapshot();
+    assert_eq!(snapshot.candidate_revision, revision + 3);
+    assert_eq!(
+        snapshot.preparing_nodes,
+        vec![snapshot.graph.nodes().last().unwrap().id()],
+        "only the structural AddNode marks a node as preparing"
+    );
+}
+
+#[test]
+fn edit_media_rejects_an_out_of_range_track_and_keeps_the_fault_on_the_node() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0)],
+                at: None,
+            },
+        })
+        .unwrap();
+    let before = service.snapshot();
+    assert!(
+        service
+            .edit(GraphEdit::EditMedia {
+                node,
+                edit: MediaEdit::RemoveTrack {
+                    playlist: 0,
+                    index: 999
+                },
+            })
+            .is_err()
+    );
+    let after = service.snapshot();
+    assert_eq!(after.nodes, before.nodes, "a failed edit changes no state");
+    assert_eq!(after.candidate_revision, before.candidate_revision);
+    assert!(
+        after
+            .faults
+            .iter()
+            .any(|fault| fault.subject == GraphSubject::Node(node)),
+        "the rejection lands on the media node"
+    );
+    assert_eq!(
+        after.last_error.as_deref(),
+        Some("track index is out of range")
+    );
+}
+
+#[test]
+fn edit_media_rejects_a_non_media_node_without_changing_state() {
+    use crate::service::{MediaEdit, PlayMode};
+
+    let (mut service, media_node) = media_service_with_node();
+    let gain = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|entry| entry.kind() == NodeKind::Gain)
+        .unwrap()
+        .id();
+    let before = service.snapshot();
+    assert!(
+        service
+            .edit(GraphEdit::EditMedia {
+                node: gain,
+                edit: MediaEdit::SetMode(PlayMode::Shuffle),
+            })
+            .is_err()
+    );
+    let after = service.snapshot();
+    assert_eq!(after.nodes, before.nodes);
+    assert_eq!(after.candidate_revision, before.candidate_revision);
+    assert!(after.node_faulted(gain));
+    assert_eq!(
+        after.node(media_node).unwrap().media,
+        before.node(media_node).unwrap().media
+    );
+}
+
+#[test]
+fn edit_media_add_tracks_round_trips_through_undo_and_redo() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0), media_track(1)],
+                at: None,
+            },
+        })
+        .unwrap();
+    let track_count = |snapshot: &GraphSnapshot| -> usize {
+        snapshot
+            .node(node)
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .playlists[0]
+            .tracks
+            .len()
+    };
+    assert_eq!(track_count(&service.snapshot()), 2);
+    assert!(service.undo());
+    assert_eq!(
+        track_count(&service.snapshot()),
+        0,
+        "undo restores the empty playlist"
+    );
+    assert!(service.redo());
+    assert_eq!(
+        track_count(&service.snapshot()),
+        2,
+        "redo replays the added tracks"
+    );
+}
+
+#[test]
+fn move_track_edits_undo_as_two_separate_steps() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    let titles = |snapshot: &GraphSnapshot| -> Vec<String> {
+        snapshot
+            .node(node)
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .playlists[0]
+            .tracks
+            .iter()
+            .map(|track| track.title.clone())
+            .collect()
+    };
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0), media_track(1), media_track(2)],
+                at: None,
+            },
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::MoveTrack {
+                playlist: 0,
+                from: 0,
+                to: 2,
+            },
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::MoveTrack {
+                playlist: 0,
+                from: 0,
+                to: 1,
+            },
+        })
+        .unwrap();
+    assert_eq!(titles(&service.snapshot()), ["2", "1", "0"]);
+    assert!(service.undo());
+    assert_eq!(
+        titles(&service.snapshot()),
+        ["1", "2", "0"],
+        "each move undoes on its own step"
+    );
+    assert!(service.undo());
+    assert_eq!(titles(&service.snapshot()), ["0", "1", "2"]);
+}
+
+#[test]
+fn set_mode_edits_coalesce_into_one_undo_step() {
+    use crate::service::{MediaEdit, PlayMode};
+
+    let (mut service, node) = media_service_with_node();
+    let mode = |snapshot: &GraphSnapshot| -> PlayMode {
+        snapshot.node(node).unwrap().media.as_ref().unwrap().mode
+    };
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::SetMode(PlayMode::Shuffle),
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::SetMode(PlayMode::ListLoop),
+        })
+        .unwrap();
+    assert_eq!(mode(&service.snapshot()), PlayMode::ListLoop);
+    assert!(service.undo());
+    assert_eq!(
+        mode(&service.snapshot()),
+        PlayMode::Sequential,
+        "one undo lands before both taps: they collapsed into one step \
+         (two entries would stop at Shuffle first)"
+    );
+}
+
+#[test]
+fn checkpoint_media_current_moves_the_cursor_without_revision_undo_or_rebuild_changes() {
+    use crate::service::MediaEdit;
+
+    let (mut service, node) = media_service_with_node();
+    service
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![media_track(0), media_track(1)],
+                at: None,
+            },
+        })
+        .unwrap();
+    // The fixture's structural add leaves the node pending; simulate the
+    // engine's plan confirmation so the set starts empty.
+    let revision = service.snapshot().candidate_revision;
+    service.preparing(SessionGeneration(1), revision);
+    service.running(SessionGeneration(1), revision);
+    let generation = service.snapshot().plugin_state_generation;
+    let can_undo = service.snapshot().can_undo;
+
+    assert!(service.checkpoint_media_current(node, Some(1)));
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.node(node).unwrap().media.as_ref().unwrap().current,
+        Some(1)
+    );
+    assert_eq!(snapshot.candidate_revision, revision);
+    assert_eq!(
+        snapshot.plugin_state_generation,
+        generation + 1,
+        "the autosave generation tracks the cursor"
+    );
+    assert_eq!(snapshot.can_undo, can_undo);
+    assert!(snapshot.preparing_nodes.is_empty());
+
+    // The same value again is not a change and does not bump the generation.
+    assert!(!service.checkpoint_media_current(node, Some(1)));
+    assert_eq!(service.snapshot().plugin_state_generation, generation + 1);
+
+    // Indexes past the active list are dropped without change.
+    assert!(!service.checkpoint_media_current(node, Some(2)));
+    assert!(!service.checkpoint_media_current(node, Some(usize::MAX)));
+
+    // Non-media and vanished nodes are not checkpoint targets.
+    let gain = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|entry| entry.kind() == NodeKind::Gain)
+        .unwrap()
+        .id();
+    assert!(!service.checkpoint_media_current(gain, Some(0)));
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .unwrap();
+    let gone = service.snapshot().graph.nodes().last().unwrap().id();
+    service.edit(GraphEdit::RemoveNode(gone)).unwrap();
+    assert!(!service.checkpoint_media_current(gone, Some(0)));
+
+    // Deselecting is a real change, and repeating it is not.
+    assert!(service.checkpoint_media_current(node, None));
+    assert_eq!(
+        service
+            .snapshot()
+            .node(node)
+            .unwrap()
+            .media
+            .as_ref()
+            .unwrap()
+            .current,
+        None
+    );
+    assert!(!service.checkpoint_media_current(node, None));
+}

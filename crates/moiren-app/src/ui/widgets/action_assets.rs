@@ -240,6 +240,29 @@ impl AssetSource for ActionAssets {
             "icons/player-pause.svg" => {
                 Some(include_bytes!("../../../assets/icons/player-pause.svg"))
             }
+            "icons/playlist.svg" => Some(include_bytes!("../../../assets/icons/playlist.svg")),
+            "icons/player-skip-back.svg" => {
+                Some(include_bytes!("../../../assets/icons/player-skip-back.svg"))
+            }
+            "icons/player-skip-forward.svg" => Some(include_bytes!(
+                "../../../assets/icons/player-skip-forward.svg"
+            )),
+            "icons/repeat-once.svg" => {
+                Some(include_bytes!("../../../assets/icons/repeat-once.svg"))
+            }
+            "icons/arrows-shuffle.svg" => {
+                Some(include_bytes!("../../../assets/icons/arrows-shuffle.svg"))
+            }
+            "icons/arrow-bar-to-right.svg" => Some(include_bytes!(
+                "../../../assets/icons/arrow-bar-to-right.svg"
+            )),
+            "icons/playlist-add.svg" => {
+                Some(include_bytes!("../../../assets/icons/playlist-add.svg"))
+            }
+            "icons/folder-plus.svg" => {
+                Some(include_bytes!("../../../assets/icons/folder-plus.svg"))
+            }
+            "icons/clear-all.svg" => Some(include_bytes!("../../../assets/icons/clear-all.svg")),
             "icons/settings.svg" => Some(include_bytes!("../../../assets/icons/settings.svg")),
             "icons/pencil.svg" => Some(include_bytes!("../../../assets/icons/pencil.svg")),
             "icons/trash.svg" => Some(include_bytes!("../../../assets/icons/trash.svg")),
@@ -362,6 +385,7 @@ mod tests {
             "list-details",
             "devices",
             "speaker",
+            "playlist",
         ];
         // Assets the node painter requests straight from figma-nodes/ without
         // the name routing above: port anchors and the overflow marker.
@@ -381,6 +405,16 @@ mod tests {
             "icons/bolt-off.svg",      // status bar: XRUN item
             "icons/cpu.svg",           // status bar: performance item
             "icons/gauge.svg",         // status bar: buffer/latency item
+            // Media playlist card chips, painted by the card body (not via
+            // ActionIcon): transport, play modes and list import/clear actions.
+            "icons/player-skip-back.svg", // playlist card: previous-track chip
+            "icons/player-skip-forward.svg", // playlist card: next-track chip
+            "icons/repeat-once.svg",      // playlist card: repeat-one mode chip
+            "icons/arrows-shuffle.svg",   // playlist card: shuffle mode chip
+            "icons/arrow-bar-to-right.svg", // playlist card: sequential-play mode chip
+            "icons/playlist-add.svg",     // playlist card: import files chip
+            "icons/folder-plus.svg",      // playlist card: import folder chip
+            "icons/clear-all.svg",        // playlist card: clear list chip
         ];
         // Design 18 node-card glyphs: the per-kind icons, the chip dropdown,
         // the recorder strip's transport affordances and

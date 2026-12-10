@@ -261,6 +261,18 @@ impl GraphPreparation {
                 }
                 NodeKind::Gain => NodeConfig::Gain { initial: 1.0 },
                 NodeKind::Pan => NodeConfig::Pan { initial: 0.0 },
+                // The playlist node carries no live parameters; the ring size
+                // comes from the node's builtin settings like the recorder's.
+                NodeKind::MediaPlaylist => state
+                    .builtin
+                    .node_config(node.kind())
+                    .map_err(|error| PreparationFailure::at(node.id(), error))?
+                    .ok_or_else(|| {
+                        PreparationFailure::at(
+                            node.id(),
+                            format!("missing settings for {:?} node", node.kind()),
+                        )
+                    })?,
                 // Compressor values are live parameters. Keep the prepared
                 // processor's static shape at its default so editing a
                 // compressor field does not force a topology rebuild.

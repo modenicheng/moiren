@@ -1,0 +1,1244 @@
+//! Control-side playback worker: decodes, resamples and feeds the media ring.
+//!
+//! One [`PlaybackSession`] owns one `moiren-media` worker thread (registered
+//! as [`ThreadClass::Control`]). The worker chains
+//! [`Decoder`](super::decode::Decoder) → [`Resampler`](super::resample::Resampler)
+//! → `map_channels` and pushes interleaved frames into the [`MediaFeed`],
+//! while the public methods only enqueue commands, flip the shared gate and
+//! snapshot status: they never block on the worker and never touch the
+//! filesystem (the worker performs all IO, including `load`'s file open).
+//!
+//! Ordering rules the implementation keeps:
+//!
+//! - `position_frames` counts the frames the listener has actually heard
+//!   from the current track's start. An `(origin, baseline)` pair is
+//!   recorded at the moment the first frame after a track boundary (new
+//!   load, loop rewind, reattach re-prefill) is queued into the ring:
+//!   `origin` is that frame's track position in processed-rate frames and
+//!   `baseline` the `played_frames()` value captured with it, so
+//!   `origin + played_frames - baseline` survives pauses, resumes and owner
+//!   swaps and only restarts at a track restart.
+//! - Track switches and stops drain the ring first ([`MediaGate::Draining`],
+//!   bounded wait of `capacity / processing_rate + 250 ms`), then push new
+//!   content. If the drain times out the RT side is gone (owner swapped
+//!   away): the worker parks without pushing and without reporting an error,
+//!   waiting for [`PlaybackSession::reattach`] to deliver a replacement feed.
+//!
+//! Every allocation, decode and file access happens on the worker or the
+//! caller's control thread; nothing here ever runs on the audio thread.
+use std::{
+    io,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{Builder, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use super::{
+    MediaError, MediaFeed, MediaGate,
+    decode::{Decoded, Decoder},
+    mix::map_channels,
+    resample::Resampler,
+};
+use crate::{
+    processor::builtin::MAX_CHANNELS,
+    threads::{ThreadClass, register_thread},
+};
+
+/// Frames the worker asks the decoder for per fill step. The decoder may
+/// return more (one packet overshoot); the resampler input is chunked at its
+/// own [`Resampler::MAX_INPUT_FRAMES`] regardless.
+const DECODE_FRAMES: usize = 4096;
+
+/// The ring fill target, as a fraction of capacity. Keeping ~30 % headroom
+/// absorbs scheduling jitter of the RT consumer without letting the worker
+/// busy-cycle against a nearly full ring.
+const HIGH_WATER_NUM: usize = 7;
+const HIGH_WATER_DEN: usize = 10;
+
+/// Worker sleep budgets. While playing, the budget is derived from the
+/// headroom above the watermark (clamped so command latency stays at a few
+/// tens of ms); Miri runs whole suites slowly, so the poll budget widens
+/// there.
+const PLAY_SLEEP_MIN: Duration = Duration::from_millis(2);
+const PLAY_SLEEP_MAX: Duration = Duration::from_millis(40);
+const WAIT_POLL: Duration = if cfg!(miri) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_millis(5)
+};
+
+fn high_water(capacity_frames: usize) -> usize {
+    capacity_frames * HIGH_WATER_NUM / HIGH_WATER_DEN
+}
+
+/// How the worker sleeps between iterations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SleepPlan {
+    /// Nothing can progress on its own: no drain wait to advance and no
+    /// playing track to top up. Wait until a command, a replacement feed or
+    /// a shutdown wakes the condvar — zero timed wakeups while a session
+    /// sits idle, paused, finished or failed.
+    UntilSignal,
+    /// Something can progress on its own; re-check after this budget.
+    Poll(Duration),
+}
+
+/// Pure decision, unit-tested: only a pending drain wait or a playing track
+/// earns a finite poll budget; every other state waits for a signal. All
+/// three wake sources notify — `enqueue` and `reattach` via `notify_one`,
+/// `Drop` via shutdown + `notify_all` — and each holds the condvar's own
+/// lock across its state write, so the sleeping worker cannot miss one.
+fn sleep_plan(
+    waiting: bool,
+    state: PlaybackState,
+    track_loaded: bool,
+    playing_budget: Duration,
+) -> SleepPlan {
+    if waiting {
+        return SleepPlan::Poll(WAIT_POLL);
+    }
+    if state == PlaybackState::Playing && track_loaded {
+        return SleepPlan::Poll(playing_budget);
+    }
+    SleepPlan::UntilSignal
+}
+
+/// Converts a frame count between rates through `u128` so hours of 384 kHz
+/// audio cannot overflow.
+fn rescale_frames(frames: u64, from_rate: u32, to_rate: u32) -> u64 {
+    if from_rate == to_rate || from_rate == 0 || to_rate == 0 {
+        return frames;
+    }
+    u64::try_from(u128::from(frames) * u128::from(to_rate) / u128::from(from_rate))
+        .unwrap_or(u64::MAX)
+}
+
+/// Where a pending load opens its bytes from. The worker owns the open: no
+/// public method performs disk IO, so `load(path)` carries only the path and
+/// the worker does `File::open` on its own thread.
+enum OpenSource {
+    Path(PathBuf),
+    Memory(Box<dyn symphonia::core::io::MediaSource>),
+}
+
+struct LoadRequest {
+    open: OpenSource,
+    /// Informational only (the session never reads it back); kept in the
+    /// signature so callers can identify the request they enqueued.
+    #[allow(dead_code)]
+    label: PathBuf,
+    autoplay: bool,
+}
+
+/// Worker mailbox. A not-yet-taken user command is superseded by intent
+/// rather than dropped: play/pause arriving before a pending load become that
+/// load's autoplay choice, stop cancels the load outright.
+enum Command {
+    Load(LoadRequest),
+    Play,
+    Pause,
+    Stop,
+}
+
+/// What to do once a drain finishes (or times out).
+enum DrainNext {
+    /// Open the requested track on the drained ring.
+    Track(LoadRequest),
+    /// The track reached EOF and the listener consumed the tail: finish.
+    Finish,
+    /// A stop abandoned the track: only settle the gate back to Idle.
+    Idle,
+}
+
+/// State the worker alone writes (except the immediate pause/stop gate
+/// flips, which reconcile through the mailbox).
+struct Core {
+    feed: Option<MediaFeed>,
+    /// Position anchor for the current track: `origin` is the track position
+    /// (processed-rate frames) of the first frame queued after the last
+    /// track boundary, and `baseline` is the `played_frames()` value
+    /// captured together with it. The listener-heard position is
+    /// `origin + played_frames - baseline`; pauses freeze it because the
+    /// paused gate never dequeues.
+    origin: u64,
+    baseline: u64,
+    state: PlaybackState,
+    total_frames: Option<u64>,
+    error: Option<MediaError>,
+    loop_current: bool,
+}
+
+impl Core {
+    /// Frames the listener has actually heard from the current track's
+    /// start, in processed-rate frames.
+    fn position_frames(&self) -> u64 {
+        self.feed.as_ref().map_or(self.origin, |feed| {
+            self.origin
+                .saturating_add(feed.played_frames().saturating_sub(self.baseline))
+        })
+    }
+}
+
+struct Shared {
+    /// User-intent mailbox (`load`/`play`/`pause`/`stop`). Only control
+    /// threads touch it.
+    cmd: Mutex<Option<Command>>,
+    /// Replacement feed for `reattach`, kept apart from the mailbox so an
+    /// infrastructure swap can never be overwritten by a user command.
+    pending_feed: Mutex<Option<(MediaFeed, u32)>>,
+    signal: Condvar,
+    core: Mutex<Core>,
+    shutdown: AtomicBool,
+    /// Set right before the worker returns; `reattach` refuses afterwards.
+    closed: AtomicBool,
+}
+
+impl Shared {
+    fn core(&self) -> MutexGuard<'_, Core> {
+        // Poisoning only happens if the worker panicked; the panic handler
+        // still publishes Failed, so recovering the guard keeps the session
+        // observable instead of deadlocking callers.
+        self.core
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn enqueue(&self, cmd: Command) {
+        let mut slot = self.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        *slot = Some(match slot.take() {
+            None => cmd,
+            Some(Command::Load(mut request)) => match cmd {
+                Command::Play => {
+                    request.autoplay = true;
+                    Command::Load(request)
+                }
+                Command::Pause => {
+                    request.autoplay = false;
+                    Command::Load(request)
+                }
+                // A stop cancels a not-yet-opened load outright.
+                Command::Stop | Command::Load(_) => cmd,
+            },
+            // Play/pause/stop pending: the newest user intent wins.
+            Some(_) => cmd,
+        });
+        drop(slot);
+        self.signal.notify_one();
+    }
+
+    fn take_command(&self) -> Option<Command> {
+        self.cmd.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn take_feed(&self) -> Option<(MediaFeed, u32)> {
+        self.pending_feed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackState {
+    Idle,
+    Playing,
+    Paused,
+    Finished,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackStatus {
+    pub state: PlaybackState,
+    /// Frames the listener has actually heard from the current track's
+    /// start, in processed-rate frames. Continuous across pauses, resumes
+    /// and owner swaps; restarts at zero when single-track looping rewinds
+    /// to the track start.
+    pub position_frames: u64,
+    /// Current track's total length in processed-rate frames; `None` when
+    /// neither container nor codec advertised a trustworthy length.
+    pub total_frames: Option<u64>,
+    pub underruns: u64,
+    pub error: Option<MediaError>,
+    /// Whether single-track looping is enabled (an echo of the request).
+    pub loop_current: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReattachError {
+    /// The replacement feed carries a different channel count than the
+    /// transport the session currently serves.
+    ChannelMismatch { expected: usize, got: usize },
+    /// The worker has exited (session dropped, or it panicked and published
+    /// `Failed`); no replacement feed can be served anymore.
+    Closed,
+}
+
+/// Owns a control-side worker thread that fills one [`MediaFeed`] from a
+/// media file. Commands are non-blocking; the worker does all decoding,
+/// resampling, channel mapping, and file IO.
+///
+/// `Drop` requests a stop and joins the worker: release the session on a
+/// control-side reclamation path, never inside an audio callback. `stop`
+/// first makes the subsequent join bounded even while the worker would
+/// otherwise wait for a drain.
+pub struct PlaybackSession {
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl PlaybackSession {
+    /// Spawns the `moiren-media` worker for `feed`. `processing_rate` is the
+    /// engine's processing sample rate; decoded audio is resampled to it
+    /// before the channel mapping into the feed's channel count.
+    pub fn spawn(feed: MediaFeed, processing_rate: u32) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            cmd: Mutex::new(None),
+            pending_feed: Mutex::new(None),
+            signal: Condvar::new(),
+            core: Mutex::new(Core {
+                feed: Some(feed),
+                origin: 0,
+                baseline: 0,
+                state: PlaybackState::Idle,
+                total_frames: None,
+                error: None,
+                loop_current: false,
+            }),
+            shutdown: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+        });
+        // Registration is parent-side by contract; the guard travels into the
+        // closure and retires the row whenever the thread ends.
+        let thread_guard = register_thread("moiren-media", ThreadClass::Control);
+        let worker_shared = Arc::clone(&shared);
+        let exit_shared = Arc::clone(&shared);
+        let worker = Builder::new().name("moiren-media".into()).spawn(move || {
+            thread_guard.enter();
+            let mut worker = Worker::new(worker_shared, processing_rate);
+            // Diagnostic fallback: a panic inside the pipeline is
+            // surfaced as a data verdict (Corrupt) rather than crashing
+            // the process; the thread still exits so `reattach` reports
+            // `Closed` afterwards.
+            let result = catch_unwind(AssertUnwindSafe(|| worker.run()));
+            if result.is_err() {
+                let mut core = exit_shared.core();
+                core.state = PlaybackState::Failed;
+                core.error = Some(MediaError::Corrupt);
+            }
+            exit_shared.closed.store(true, Ordering::Release);
+        })?;
+        Ok(Self {
+            shared,
+            worker: Some(worker),
+        })
+    }
+
+    /// Enqueues opening the file at `path`. Non-blocking; the worker opens,
+    /// probes and decodes, so a missing or unreadable path surfaces
+    /// asynchronously as `Failed` with `MediaError::NotFound`/`Io` in
+    /// `status()`.
+    pub fn load(&self, path: PathBuf, autoplay: bool) {
+        self.shared.enqueue(Command::Load(LoadRequest {
+            open: OpenSource::Path(path),
+            label: PathBuf::new(),
+            autoplay,
+        }));
+    }
+
+    /// Like [`Self::load`], but takes an already-open byte source (file or
+    /// in-memory cursor) so tests can run without filesystem access.
+    /// `label` is informational; the session never reads it back.
+    pub fn load_source(
+        &self,
+        source: Box<dyn symphonia::core::io::MediaSource>,
+        label: PathBuf,
+        autoplay: bool,
+    ) {
+        self.shared.enqueue(Command::Load(LoadRequest {
+            open: OpenSource::Memory(source),
+            label,
+            autoplay,
+        }));
+    }
+
+    /// Enqueues resuming from [`PlaybackState::Paused`] with the queued audio
+    /// preserved. Non-blocking; the worker reopens the gate and the position
+    /// continues from where the pause froze it.
+    pub fn play(&self) {
+        self.shared.enqueue(Command::Play);
+    }
+
+    /// Pauses immediately: the gate flips to [`MediaGate::Paused`] on the
+    /// caller's thread (queued audio is preserved, so a later `play` resumes
+    /// seamlessly) and the state turns `Paused`. The reconciling command
+    /// keeps the ordering against a load that is still in flight.
+    pub fn pause(&self) {
+        {
+            let mut core = self.shared.core();
+            if core.state == PlaybackState::Playing
+                && let Some(feed) = core.feed.as_ref()
+            {
+                feed.set_gate(MediaGate::Paused);
+                core.state = PlaybackState::Paused;
+            }
+        }
+        self.shared.enqueue(Command::Pause);
+    }
+
+    /// Stops immediately: the gate flips to [`MediaGate::Draining`] so the RT
+    /// side discards the queued audio, the position zeroes (the position
+    /// anchor resets at the current `played_frames`), and the state turns
+    /// `Idle`. The worker drops the track and settles the gate back to `Idle`
+    /// once the ring is empty.
+    pub fn stop(&self) {
+        {
+            let mut core = self.shared.core();
+            if core.state != PlaybackState::Idle
+                && let Some(feed) = core.feed.as_ref()
+            {
+                let played = feed.played_frames();
+                feed.set_gate(MediaGate::Draining);
+                core.origin = 0;
+                core.baseline = played;
+                core.state = PlaybackState::Idle;
+                core.total_frames = None;
+                core.error = None;
+            }
+        }
+        self.shared.enqueue(Command::Stop);
+    }
+
+    /// Toggles single-track looping: at EOF the worker rewinds the decoder to
+    /// the stream start instead of finishing, so the loop seam stays inside
+    /// the ring. Echoed in [`PlaybackStatus::loop_current`].
+    pub fn set_loop_current(&self, enabled: bool) {
+        self.shared.core().loop_current = enabled;
+    }
+
+    /// Snapshots the current playback status. Never blocks on the worker.
+    pub fn status(&self) -> PlaybackStatus {
+        let core = self.shared.core();
+        PlaybackStatus {
+            state: core.state,
+            position_frames: core.position_frames(),
+            total_frames: core.total_frames,
+            underruns: core.feed.as_ref().map_or(0, MediaFeed::underruns),
+            error: core.error,
+            loop_current: core.loop_current,
+        }
+    }
+
+    /// Hands the session a replacement (empty) feed after an engine owner
+    /// swap and continues from the position the listener actually heard: the
+    /// decoder seeks to that position, the new ring is prefilled, and a
+    /// playing session keeps playing while a paused one stays paused.
+    ///
+    /// The channel-count check runs on the caller's thread; the swap itself
+    /// is performed by the worker on its next iteration. A second call before
+    /// the worker reacts replaces the pending one. The retired feed is
+    /// dropped off the RT path (its RT half vanished with the old plan).
+    pub fn reattach(&self, feed: MediaFeed, processing_rate: u32) -> Result<(), ReattachError> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(ReattachError::Closed);
+        }
+        let expected = {
+            let core = self.shared.core();
+            let Some(current) = core.feed.as_ref() else {
+                return Err(ReattachError::Closed);
+            };
+            current.channels()
+        };
+        if expected != feed.channels() {
+            return Err(ReattachError::ChannelMismatch {
+                expected,
+                got: feed.channels(),
+            });
+        }
+        {
+            // Hold the mailbox lock (the condvar's own) across the
+            // pending-feed write so the sleeping worker cannot miss the
+            // swap between its own checks: either its under-lock check sees
+            // the feed, or it released the lock inside `wait` and the
+            // notify below wakes it.
+            let guard = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
+            *self
+                .shared
+                .pending_feed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some((feed, processing_rate));
+            drop(guard);
+        }
+        self.shared.signal.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for PlaybackSession {
+    fn drop(&mut self) {
+        {
+            // Hold the mailbox lock (the condvar's own) across the store so
+            // the sleeping worker cannot re-check shutdown between this
+            // store and the notify below: either its under-lock check sees
+            // `true`, or it released the lock inside `wait` and the notify
+            // wakes it. Makes the join immediate even for a zero-wakeup
+            // idle session.
+            let guard = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
+            self.shared.shutdown.store(true, Ordering::Release);
+            drop(guard);
+        }
+        self.shared.signal.notify_all();
+        if let Some(worker) = self.worker.take() {
+            // Bounded in practice: an idle worker waits untimed but is
+            // woken by the notify above, and drains are abandoned, not
+            // waited out, once shutdown is requested.
+            let _ = worker.join();
+        }
+    }
+}
+
+/// One opened track plus the per-track pipeline state.
+struct Track {
+    decoder: Decoder,
+    resampler: Resampler,
+    src_channels: usize,
+    src_rate: u32,
+    duration_src: Option<u64>,
+    /// The decoder reported end-of-stream (sticky until a loop rewind).
+    eof: bool,
+}
+
+impl Track {
+    /// Restarts the stream from its beginning without reopening the source:
+    /// an accurate seek to frame 0 resets the decoder, and the resampler is
+    /// reset with it. This keeps the loop seam inside the ring (the track
+    /// tail stays queued ahead of the restarted head) and works for in-memory
+    /// sources, where there is no file to reopen.
+    fn rewind(&mut self) -> Result<(), MediaError> {
+        self.decoder.seek_frames(0)?;
+        self.resampler.reset();
+        self.eof = false;
+        Ok(())
+    }
+}
+
+/// What the worker waits on between fills.
+struct WaitState {
+    next: DrainNext,
+    deadline: Instant,
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    processing_rate: u32,
+    track: Option<Track>,
+    /// A load whose drain timed out (RT gone); completes once a reattach
+    /// brings a fresh feed.
+    parked: Option<LoadRequest>,
+    wait: Option<WaitState>,
+    /// Track position of the first frame to queue after the pending track
+    /// boundary (0 for a new load or a loop rewind, the heard position for a
+    /// reattach). Consumed when that frame is actually pushed, so the
+    /// `(origin, baseline)` pair anchors to a frame the ring really holds.
+    boundary: Option<u64>,
+    // Pipeline scratch, reused across iterations; only growth beyond the
+    // first track's layout reallocates (control side, so legal).
+    decoded: Vec<f32>,
+    resampled: Vec<f32>,
+    /// Channel-mapped audio awaiting ring space; persists across iterations
+    /// so a full ring never loses or re-decodes audio.
+    mapped: Vec<f32>,
+    mapped_pos: usize,
+}
+
+impl Worker {
+    fn new(shared: Arc<Shared>, processing_rate: u32) -> Self {
+        Self {
+            shared,
+            processing_rate,
+            track: None,
+            parked: None,
+            wait: None,
+            boundary: None,
+            decoded: Vec::with_capacity(DECODE_FRAMES * MAX_CHANNELS),
+            resampled: Vec::new(),
+            mapped: Vec::new(),
+            mapped_pos: 0,
+        }
+    }
+
+    fn run(&mut self) {
+        loop {
+            if self.shared.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            // Infrastructure first: a replacement feed outranks user commands
+            // because parked switches and resumes both depend on it.
+            if let Some((feed, rate)) = self.shared.take_feed() {
+                self.swap_feed(feed, rate);
+            }
+            if let Some(cmd) = self.shared.take_command() {
+                self.handle_command(cmd);
+            }
+            if self.shared.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            self.progress_wait();
+            if self.wait.is_none() {
+                self.fill(false);
+            }
+            let plan = self.sleep_plan();
+            let guard = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
+            if self.shared.shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            match plan {
+                SleepPlan::Poll(budget) => {
+                    let _ = self.shared.signal.wait_timeout(guard, budget);
+                }
+                SleepPlan::UntilSignal => {
+                    // Zero-wakeup idle. Re-check every wake source under
+                    // this lock (the condvar's own) so a signal that raced
+                    // ahead of the wait cannot be lost: `enqueue` writes the
+                    // very slot behind this guard, `reattach` holds this
+                    // lock across the pending-feed write, and `Drop` holds
+                    // it across the shutdown store. Any of them present
+                    // here is handled at the top of the next iteration.
+                    if guard.is_some()
+                        || self
+                            .shared
+                            .pending_feed
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .is_some()
+                    {
+                        continue;
+                    }
+                    // `wait` returns the poison-guarded lock; dropping it
+                    // releases the mailbox for the next wakeup.
+                    drop(self.shared.signal.wait(guard));
+                }
+            }
+        }
+    }
+
+    fn handle_command(&mut self, cmd: Command) {
+        match cmd {
+            Command::Load(request) => self.begin_load(request),
+            Command::Play => {
+                let mut core = self.shared.core();
+                // Only a paused track resumes; a switch or drain in flight,
+                // or a parked owner swap, keeps its own schedule. The gate
+                // reopens without touching the position anchor: the paused
+                // gate never dequeues, so the position resumes exactly where
+                // it froze.
+                if core.state == PlaybackState::Paused
+                    && self.wait.is_none()
+                    && self.parked.is_none()
+                    && let Some(feed) = core.feed.as_ref()
+                {
+                    feed.set_gate(MediaGate::Playing);
+                    core.state = PlaybackState::Playing;
+                }
+            }
+            Command::Pause => {
+                let mut core = self.shared.core();
+                if core.state == PlaybackState::Playing
+                    && let Some(feed) = core.feed.as_ref()
+                {
+                    feed.set_gate(MediaGate::Paused);
+                    core.state = PlaybackState::Paused;
+                }
+            }
+            Command::Stop => self.abandon(),
+        }
+    }
+
+    /// Track switch protocol: gate to `Draining` so the RT side discards the
+    /// old audio, wait (bounded) for the ring to empty, only then open and
+    /// push the new track. The state reads `Paused` throughout the switch —
+    /// nothing is playing, truthfully.
+    fn begin_load(&mut self, request: LoadRequest) {
+        {
+            let mut core = self.shared.core();
+            if let Some(feed) = core.feed.as_ref() {
+                feed.set_gate(MediaGate::Draining);
+            }
+            core.state = PlaybackState::Paused;
+            core.total_frames = None;
+            core.error = None;
+        }
+        self.track = None;
+        self.mapped.clear();
+        self.mapped_pos = 0;
+        if self.ring_drained() {
+            self.open_track(request);
+        } else {
+            let deadline = self.drain_deadline();
+            self.wait = Some(WaitState {
+                next: DrainNext::Track(request),
+                deadline,
+            });
+        }
+    }
+
+    /// Drops the current track and waits out the ring drain so the gate can
+    /// settle to `Idle`. The caller already published `Idle` and zeroed the
+    /// position.
+    fn abandon(&mut self) {
+        self.wait = None;
+        self.parked = None;
+        self.track = None;
+        self.mapped.clear();
+        self.mapped_pos = 0;
+        if self.ring_drained() {
+            let core = self.shared.core();
+            if let Some(feed) = core.feed.as_ref() {
+                feed.set_gate(MediaGate::Idle);
+            }
+        } else {
+            // Make sure the discard happens even if the caller's stop raced
+            // an already-draining switch.
+            if let Some(feed) = self.shared.core().feed.as_ref() {
+                feed.set_gate(MediaGate::Draining);
+            }
+            let deadline = self.drain_deadline();
+            self.wait = Some(WaitState {
+                next: DrainNext::Idle,
+                deadline,
+            });
+        }
+    }
+
+    /// Opens the requested source, builds the pipeline and prefills the ring.
+    /// Preconditions: the ring is drained and the gate reads `Paused`/`Idle`.
+    fn open_track(&mut self, request: LoadRequest) {
+        // A fresh attempt clears an older verdict before it can stick.
+        self.shared.core().error = None;
+        let opened = match request.open {
+            OpenSource::Path(path) => std::fs::File::open(&path)
+                .map_err(|err| match err.kind() {
+                    io::ErrorKind::NotFound => MediaError::NotFound,
+                    _ => MediaError::Io,
+                })
+                .and_then(|file| Decoder::new(Box::new(file))),
+            OpenSource::Memory(source) => Decoder::new(source),
+        };
+        let decoder = match opened {
+            Ok(decoder) => decoder,
+            Err(error) => {
+                self.fail_with(error);
+                return;
+            }
+        };
+        let info = decoder.info();
+        let resampler = match Resampler::new(info.sample_rate, self.processing_rate, info.channels)
+        {
+            Ok(resampler) => resampler,
+            // The decoder's output rate passed the probe, so this only fires
+            // for the pipeline's own gate; it maps onto the same verdict the
+            // probe would have produced.
+            Err(_) => {
+                self.fail_with(MediaError::Rate);
+                return;
+            }
+        };
+        let total = info
+            .duration_frames
+            .map(|frames| rescale_frames(frames, info.sample_rate, self.processing_rate));
+        self.track = Some(Track {
+            decoder,
+            resampler,
+            src_channels: info.channels,
+            src_rate: info.sample_rate,
+            duration_src: info.duration_frames,
+            eof: false,
+        });
+        {
+            let mut core = self.shared.core();
+            core.total_frames = total;
+            core.state = PlaybackState::Paused;
+            if let Some(feed) = core.feed.as_ref() {
+                feed.set_gate(MediaGate::Paused);
+            }
+        }
+        // A fresh track restarts the position at zero: the anchor lands when
+        // the first frame of the prefill reaches the ring.
+        self.boundary = Some(0);
+        self.fill(true);
+        if request.autoplay {
+            let mut core = self.shared.core();
+            if let Some(feed) = core.feed.as_ref() {
+                // The position anchor already landed at the first queued
+                // prefill frame (origin 0), so the gate can open plainly.
+                feed.set_gate(MediaGate::Playing);
+            }
+            core.state = PlaybackState::Playing;
+        }
+    }
+
+    /// Publishes a track-level failure and stops the current span. The gate
+    /// goes to `Paused` so the RT side reports silence without counting
+    /// underruns against a track that is already gone.
+    fn fail_with(&mut self, error: MediaError) {
+        self.track = None;
+        self.wait = None;
+        self.mapped.clear();
+        self.mapped_pos = 0;
+        let mut core = self.shared.core();
+        core.state = PlaybackState::Failed;
+        core.error = Some(error);
+        core.total_frames = None;
+        if let Some(feed) = core.feed.as_ref() {
+            feed.set_gate(MediaGate::Paused);
+        }
+    }
+
+    /// Installs a replacement feed and continues at the heard position.
+    fn swap_feed(&mut self, feed: MediaFeed, processing_rate: u32) {
+        let retired;
+        let (heard, state) = {
+            let mut core = self.shared.core();
+            retired = core.feed.replace(feed);
+            let heard = retired
+                .as_ref()
+                .map_or(0, |old| old.played_frames().saturating_sub(core.baseline));
+            // The anchor pair deliberately stays until the swap completes:
+            // the published position keeps reading the heard value while the
+            // new ring is being seeked and prefilled, instead of briefly
+            // claiming a rewind that has not happened yet. The resume path
+            // below marks the boundary so the pair re-anchors at the first
+            // frame queued on the new ring.
+            (heard, core.state)
+        };
+        // Off the lock: the retired ring is reclaimed together with the plan
+        // whose RT half is already gone.
+        drop(retired);
+        self.processing_rate = processing_rate;
+        self.mapped.clear();
+        self.mapped_pos = 0;
+        // A parked switch outranks resuming: it is the user's newest track
+        // request and the fresh ring is empty, so it completes immediately.
+        if let Some(request) = self.parked.take() {
+            self.open_track(request);
+            return;
+        }
+        if self.track.is_none() {
+            // Idle, Finished or Failed: the new feed simply waits.
+            let core = self.shared.core();
+            if let Some(feed) = core.feed.as_ref() {
+                feed.set_gate(MediaGate::Idle);
+            }
+            return;
+        }
+        // Seek the live track to the heard position on the new rate grid; the
+        // failure is collected and applied after the `track` borrow ends.
+        let mut failure = None;
+        let mut resume_playing = false;
+        {
+            let Some(track) = self.track.as_mut() else {
+                return;
+            };
+            match Resampler::new(track.src_rate, processing_rate, track.src_channels) {
+                Err(_) => failure = Some(MediaError::Rate),
+                Ok(rebuilt) => {
+                    // The heard position is in processed-rate frames; back
+                    // into the source's own frame grid before seeking.
+                    let target = rescale_frames(heard, processing_rate, track.src_rate);
+                    match track.decoder.seek_frames(target) {
+                        Err(error) => failure = Some(error),
+                        Ok(()) => {
+                            // Fresh filter history for the new position; a
+                            // stale resampler would smear the seek boundary.
+                            track.resampler = rebuilt;
+                            track.eof = false;
+                            self.shared.core().total_frames = track.duration_src.map(|frames| {
+                                rescale_frames(frames, track.src_rate, processing_rate)
+                            });
+                            resume_playing = state == PlaybackState::Playing;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(error) = failure {
+            self.fail_with(error);
+            return;
+        }
+        // A live track here can only be inside a finish drain (a switch in
+        // flight has no track), and the resumed span must not inherit it:
+        // otherwise the fresh ring would be declared `Finished` the moment
+        // the listener drains it.
+        self.wait = None;
+        // The resumed track continues at the heard position: the boundary
+        // re-anchors `(origin, baseline)` when the first seeked frame is
+        // queued, keeping the position continuous across the swap.
+        self.boundary = Some(heard);
+        if resume_playing {
+            // Prefill first (gate still Idle: silence out, nothing lost),
+            // then baseline before gate, per the position contract.
+            self.fill(true);
+            let mut core = self.shared.core();
+            if let Some(feed) = core.feed.as_ref() {
+                let baseline = feed.played_frames();
+                feed.set_gate(MediaGate::Playing);
+                core.baseline = baseline;
+            }
+        } else {
+            let mut core = self.shared.core();
+            if let Some(feed) = core.feed.as_ref() {
+                feed.set_gate(MediaGate::Paused);
+                core.state = PlaybackState::Paused;
+            }
+            drop(core);
+            self.fill(true);
+        }
+    }
+
+    /// Advances drain waits: completes them when the ring empties, parks
+    /// them (without error) when the RT side failed to consume in time.
+    fn progress_wait(&mut self) {
+        let Some(wait) = self.wait.take() else {
+            return;
+        };
+        if self.ring_drained() {
+            match wait.next {
+                DrainNext::Track(request) => self.open_track(request),
+                DrainNext::Finish => {
+                    let mut core = self.shared.core();
+                    core.state = PlaybackState::Finished;
+                    if let Some(feed) = core.feed.as_ref() {
+                        // Settle the gate so an idle RT read stops counting
+                        // against a track that is over.
+                        feed.set_gate(MediaGate::Idle);
+                    }
+                    drop(core);
+                    self.track = None;
+                }
+                DrainNext::Idle => {
+                    let core = self.shared.core();
+                    if let Some(feed) = core.feed.as_ref() {
+                        feed.set_gate(MediaGate::Idle);
+                    }
+                }
+            }
+            return;
+        }
+        if Instant::now() < wait.deadline {
+            self.wait = Some(wait);
+            return;
+        }
+        // Timed out: the RT side is not consuming (owner swapped away).
+        // Hold without pushing and without an error; reattach brings the
+        // replacement feed.
+        match wait.next {
+            DrainNext::Track(request) => self.parked = Some(request),
+            DrainNext::Finish => {
+                // Keep the undrained tail queued for a later reattach:
+                // Paused preserves it and ends the drain.
+                let mut core = self.shared.core();
+                core.state = PlaybackState::Paused;
+                if let Some(feed) = core.feed.as_ref() {
+                    feed.set_gate(MediaGate::Paused);
+                }
+            }
+            // Nothing to preserve for a stop; the retired ring keeps the
+            // draining gate, which is moot without an RT consumer.
+            DrainNext::Idle => {}
+        }
+    }
+
+    /// Decodes, resamples, maps and pushes toward the high watermark. With
+    /// `prefill` the loop keeps running in `Paused` (autoplay=false and
+    /// reattach); otherwise it only runs while `Playing`.
+    fn fill(&mut self, prefill: bool) {
+        loop {
+            if self.track.is_none() {
+                return;
+            }
+            let out_channels = {
+                let core = self.shared.core();
+                if !prefill && core.state != PlaybackState::Playing {
+                    return;
+                }
+                let Some(feed) = core.feed.as_ref() else {
+                    return;
+                };
+                let capacity = feed.capacity_frames();
+                if capacity - feed.free_frames() >= high_water(capacity) {
+                    return;
+                }
+                feed.channels()
+            };
+            // Leftover mapped audio first: the ring may have been full when
+            // it was converted.
+            if self.mapped_pos < self.mapped.len() && !self.push_mapped() {
+                return;
+            }
+            match self.step_track(out_channels, prefill) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    self.fail_with(error);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// One decode step. Returns `true` when `fill` should stop (watermark is
+    /// handled by the caller; this returns true on EOF transitions).
+    fn step_track(&mut self, out_channels: usize, prefill: bool) -> Result<bool, MediaError> {
+        let Some(track) = self.track.as_mut() else {
+            return Ok(true);
+        };
+        if track.eof {
+            let looping = self.shared.core().loop_current;
+            if looping {
+                track.rewind()?;
+                // The restart is a track boundary: the next queued frame
+                // re-anchors the position at the track start.
+                self.boundary = Some(0);
+                return Ok(false);
+            }
+            if prefill {
+                // A paused short track keeps its tail queued; the drain to
+                // `Finished` happens after play().
+                return Ok(true);
+            }
+            // Flush the resampler tail so the track's final frames reach the
+            // ring before the finish drain starts.
+            flush_resampler(track, &mut self.resampled, &mut self.mapped, out_channels);
+            // Hand the flushed tail to the ring right away: once the finish
+            // wait is armed, `fill` no longer runs, so the tail would
+            // otherwise never be pushed. If the ring is exactly full the
+            // few-frame tail is dropped — bounded by the kernel length.
+            {
+                let mut core = self.shared.core();
+                if let Some(feed) = core.feed.as_mut() {
+                    let played_before = feed.played_frames();
+                    let pending_boundary = self.boundary;
+                    let channels = feed.channels();
+                    let mut pushed = 0usize;
+                    while self.mapped_pos < self.mapped.len() {
+                        let have = (self.mapped.len() - self.mapped_pos) / channels;
+                        let take = feed.free_frames().min(have);
+                        if take == 0 {
+                            break;
+                        }
+                        let samples = take * channels;
+                        let written = feed.push_interleaved(
+                            &self.mapped[self.mapped_pos..self.mapped_pos + samples],
+                        );
+                        debug_assert_eq!(
+                            written, samples,
+                            "reserved free space must accept the chunk"
+                        );
+                        self.mapped_pos += written;
+                        pushed += written;
+                    }
+                    // The boundary anchors with the first flushed frame
+                    // actually queued; a dropped tail (ring exactly full)
+                    // leaves the position untouched rather than claiming a
+                    // restart that never reached the listener.
+                    if pushed > 0
+                        && let Some(origin) = pending_boundary
+                    {
+                        core.origin = origin;
+                        core.baseline = played_before;
+                        self.boundary = None;
+                    }
+                    if self.mapped_pos == self.mapped.len() {
+                        self.mapped.clear();
+                        self.mapped_pos = 0;
+                    }
+                }
+            }
+            // Inline deadline computation: `drain_deadline(&self)` would
+            // conflict with the live `track` borrow.
+            let seconds = {
+                let core = self.shared.core();
+                core.feed.as_ref().map_or(0.0, |feed| {
+                    feed.capacity_frames() as f64 / f64::from(self.processing_rate.max(1))
+                })
+            };
+            let deadline =
+                Instant::now() + Duration::from_secs_f64(seconds) + Duration::from_millis(250);
+            self.wait = Some(WaitState {
+                next: DrainNext::Finish,
+                deadline,
+            });
+            return Ok(true);
+        }
+        self.decoded.clear();
+        match track.decoder.next_chunk(&mut self.decoded, DECODE_FRAMES) {
+            Err(error) => Err(error),
+            Ok(Decoded::Eof) => {
+                track.eof = true;
+                Ok(false)
+            }
+            Ok(Decoded::Frames {
+                channels,
+                sample_rate,
+                ..
+            }) => {
+                if channels != track.src_channels || sample_rate != track.src_rate {
+                    // A batch never mixes layouts (the decoder stops at
+                    // layout boundaries), so this runs between batches: hand
+                    // the old filter history to the ring, then rebuild.
+                    flush_resampler(track, &mut self.resampled, &mut self.mapped, out_channels);
+                    let rebuilt = Resampler::new(sample_rate, self.processing_rate, channels)
+                        .map_err(|_| MediaError::Rate)?;
+                    track.src_channels = channels;
+                    track.src_rate = sample_rate;
+                    track.resampler = rebuilt;
+                }
+                convert_batch(
+                    track,
+                    &self.decoded,
+                    &mut self.resampled,
+                    &mut self.mapped,
+                    out_channels,
+                );
+                Ok(false)
+            }
+        }
+    }
+
+    /// Pushes channel-mapped audio into the ring while it has room. Returns
+    /// `true` when `mapped` drained completely.
+    fn push_mapped(&mut self) -> bool {
+        let mut core = self.shared.core();
+        let pending_boundary = self.boundary;
+        let Some(feed) = core.feed.as_mut() else {
+            // Mid-reattach window: nothing is consumable anyway; the decoder
+            // refills from scratch on the new ring.
+            self.mapped.clear();
+            self.mapped_pos = 0;
+            self.boundary = None;
+            return true;
+        };
+        let played_before = feed.played_frames();
+        let channels = feed.channels();
+        let have = (self.mapped.len() - self.mapped_pos) / channels;
+        if have == 0 {
+            self.mapped.clear();
+            self.mapped_pos = 0;
+            return true;
+        }
+        // One chunk at most: `take` is bounded by the ring's free space, so
+        // the push always accepts it whole; anything left over waits for the
+        // next fill iteration (the caller re-checks the watermark first).
+        let take = feed.free_frames().min(have);
+        if take == 0 {
+            return false;
+        }
+        let samples = take * channels;
+        let written =
+            feed.push_interleaved(&self.mapped[self.mapped_pos..self.mapped_pos + samples]);
+        debug_assert_eq!(
+            written, samples,
+            "reserved free space must accept the chunk"
+        );
+        self.mapped_pos += written;
+        let drained = self.mapped_pos == self.mapped.len();
+        if drained {
+            self.mapped.clear();
+            self.mapped_pos = 0;
+        }
+        // The pending boundary anchors with the first frame actually queued,
+        // using the played counter captured before the push (a push never
+        // moves it: only the RT side does).
+        if written > 0
+            && let Some(origin) = pending_boundary
+        {
+            core.origin = origin;
+            core.baseline = played_before;
+            self.boundary = None;
+        }
+        drained
+    }
+
+    fn ring_drained(&self) -> bool {
+        let core = self.shared.core();
+        core.feed
+            .as_ref()
+            .is_none_or(|feed| feed.free_frames() == feed.capacity_frames())
+    }
+
+    /// The bounded drain wait: at most the ring's worth of audio time plus
+    /// 250 ms. Beyond it the RT side is provably gone (owner swapped away).
+    fn drain_deadline(&self) -> Instant {
+        let seconds = self.shared.core().feed.as_ref().map_or(0.0, |feed| {
+            feed.capacity_frames() as f64 / f64::from(self.processing_rate.max(1))
+        });
+        Instant::now() + Duration::from_secs_f64(seconds) + Duration::from_millis(250)
+    }
+
+    /// Decides how the worker sleeps between iterations. The wake/no-wake
+    /// verdict itself lives in the pure [`sleep_plan`] function.
+    fn sleep_plan(&self) -> SleepPlan {
+        let core = self.shared.core();
+        let playing_budget = core.feed.as_ref().map_or(PLAY_SLEEP_MIN, |feed| {
+            let capacity = feed.capacity_frames();
+            let used = capacity - feed.free_frames();
+            // Sleep until the listener drains the headroom above the
+            // watermark, clamped so command latency stays at a few tens of
+            // ms.
+            let seconds = used.saturating_sub(high_water(capacity)) as f64
+                / f64::from(self.processing_rate.max(1));
+            Duration::from_secs_f64(
+                seconds.clamp(PLAY_SLEEP_MIN.as_secs_f64(), PLAY_SLEEP_MAX.as_secs_f64()),
+            )
+        });
+        sleep_plan(
+            self.wait.is_some(),
+            core.state,
+            self.track.is_some(),
+            playing_budget,
+        )
+    }
+}
+
+/// Resamples one decoded batch in resampler-sized input chunks and appends
+/// the channel-mapped result to `mapped`. Free function so `track` and the
+/// worker's scratch vectors can borrow disjointly.
+fn convert_batch(
+    track: &mut Track,
+    decoded: &[f32],
+    resampled: &mut Vec<f32>,
+    mapped: &mut Vec<f32>,
+    out_channels: usize,
+) {
+    let stride = Resampler::MAX_INPUT_FRAMES * track.src_channels;
+    for chunk in decoded.chunks(stride.max(1)) {
+        resampled.clear();
+        track.resampler.process(chunk, resampled);
+        if !resampled.is_empty() {
+            map_channels(resampled, track.src_channels, out_channels, mapped);
+        }
+    }
+}
+
+/// Hands the resampler's retained history (its kernel tail) to the ring.
+fn flush_resampler(
+    track: &mut Track,
+    resampled: &mut Vec<f32>,
+    mapped: &mut Vec<f32>,
+    out_channels: usize,
+) {
+    resampled.clear();
+    let flushed = track.resampler.flush(resampled);
+    if flushed > 0 {
+        map_channels(resampled, track.src_channels, out_channels, mapped);
+    }
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;
