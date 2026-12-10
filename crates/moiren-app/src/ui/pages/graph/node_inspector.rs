@@ -1,16 +1,18 @@
 //! The node inspector sidebar: the selected node's full column. This root
 //! module assembles the panel — inline rename, headline visualization,
-//! channel strip, ports, and the delete action — and owns the runtime
-//! observation readout whose sampled snapshot (issue #118) keys the cached
-//! panel. The per-`NodeKind` sections live in [`sections`]; the builtin
-//! processor's controls live in [`builtin_controls`].
+//! channel strip, ports, and the delete action — and mounts the runtime
+//! observation readout whose sampled snapshot (issue #118, modeled in
+//! `crate::ui::monitoring`) keys the cached panel. The per-`NodeKind`
+//! sections live in [`sections`]; the builtin processor's controls live in
+//! [`builtin_controls`].
 
 use rust_i18n::t;
 
 use super::*;
 use crate::service::GraphEdit;
 use crate::ui::editors::{
-    EditableValueFamily, fader_readout_gain, gain_db_text, reset_clip_on_click, start_value_edit,
+    EditableValueFamily, fader_readout_gain, gain_db_text, node_controls, reset_clip_on_click,
+    start_value_edit,
 };
 use crate::ui::pages::inspector_dials::{Dial, dial_control};
 use crate::ui::presentation::{db_text, dbfs_text};
@@ -275,44 +277,6 @@ fn node_ports(node: &moiren_core::graph::Node) -> Div {
     ports
 }
 
-/// The inspector's runtime-observation readout, sampled for the cache key
-/// (issue #118). The status transitions are discrete and re-key immediately;
-/// the Peak/RMS texts move with the ballistics at the meter frame rate, so
-/// they re-key on the sampling cadence instead — keying the raw display
-/// levels would rebuild the whole cached inspector panel per display frame.
-/// The snapshot stores the formatted texts because those are exactly what a
-/// viewer can see: two readings that spell the same text never wake.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ObservationSnapshot {
-    pub(crate) status: crate::ui::monitoring::MeterStatus,
-    pub(crate) texts: Vec<String>,
-}
-
-pub(crate) fn observation_snapshot(
-    meters: &crate::ui::monitoring::NodeMeters,
-    node: moiren_core::graph::NodeId,
-) -> ObservationSnapshot {
-    let texts = meters
-        .channel_levels(node)
-        .map(|levels| {
-            levels
-                .iter()
-                .flat_map(|level| [dbfs_text(level.marker), dbfs_text(level.rms)])
-                .collect()
-        })
-        .unwrap_or_default();
-    ObservationSnapshot {
-        status: meters.status(node),
-        texts,
-    }
-}
-
-/// How often the observation texts are re-sampled into the inspector key.
-/// Text readouts need no more than a few refreshes a second, and every
-/// re-key rebuilds the cached inspector panel.
-pub(crate) const OBSERVATION_SAMPLE_CADENCE: std::time::Duration =
-    std::time::Duration::from_millis(200);
-
 fn node_observation(
     shell: &StudioShell,
     node: &moiren_core::graph::Node,
@@ -506,9 +470,7 @@ fn channel_strip(
                 .when(channels == 2, |col| {
                     col.child(dial_control(Dial::Balance(id), shell, cx).flex_none())
                 })
-                .child(crate::ui::shell::mixer::node_controls(
-                    shell, entry, channels, cx,
-                )),
+                .child(node_controls(shell, entry, channels, cx)),
         )
 }
 

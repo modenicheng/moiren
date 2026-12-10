@@ -26,9 +26,6 @@ pub(crate) mod page;
 pub(crate) use library::PendingNodeSpawn;
 pub(crate) use library::{library, library_rail};
 pub(crate) use node_inspector::inspector;
-pub(crate) use node_inspector::{
-    OBSERVATION_SAMPLE_CADENCE, ObservationSnapshot, observation_snapshot,
-};
 
 #[derive(Clone, Copy)]
 pub(crate) struct KnobDrag {
