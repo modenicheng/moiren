@@ -105,6 +105,81 @@ use owner::{Pump, Timeline, Transport, WorkerRequest};
 #[path = "../../../crates/moiren-windows-audio/tests/common/alloc_guard.rs"]
 mod alloc_guard;
 
+// The mirrors above have no compiler link to the constants they copy, so this
+// reconciliation test `include_str!`s the truth sources and fails the build
+// the moment a mirror stops matching the literal it claims to mirror — the
+// same text-assertion pattern as `src/vad/protocol/abi_conformance.rs`.
+// On Windows `negotiation` is the shadow-compiled truth module itself; the
+// non-Windows mirror re-exports the same names, so the expectations below are
+// derived from whichever definition is active.
+fn with_digit_separators(value: u64) -> String {
+    let digits = value.to_string();
+    let mut separated = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            separated.push('_');
+        }
+        separated.push(ch);
+    }
+    separated
+}
+
+#[test]
+fn mirrored_constants_reconcile_with_their_truth_sources() {
+    let lib = include_str!("../../../crates/moiren-windows-audio/src/lib.rs");
+    let negotiation = include_str!("../../../crates/moiren-windows-audio/src/negotiation.rs");
+    let expectations = [
+        (
+            lib,
+            format!(
+                "pub(crate) const NATIVE_TEARDOWN_DEADLINE: std::time::Duration = \
+                 std::time::Duration::from_secs({});",
+                NATIVE_TEARDOWN_DEADLINE.as_secs()
+            ),
+            "lib.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MIN_SAMPLE_RATE_HZ: u32 = {};",
+                with_digit_separators(u64::from(negotiation::MIN_SAMPLE_RATE_HZ))
+            ),
+            "negotiation.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MAX_SAMPLE_RATE_HZ: u32 = {};",
+                with_digit_separators(u64::from(negotiation::MAX_SAMPLE_RATE_HZ))
+            ),
+            "negotiation.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MAX_BUFFER_FRAMES: u32 = {};",
+                with_digit_separators(u64::from(negotiation::MAX_BUFFER_FRAMES))
+            ),
+            "negotiation.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MAX_CHANNELS: usize = {};",
+                with_digit_separators(negotiation::MAX_CHANNELS as u64)
+            ),
+            "negotiation.rs",
+        ),
+    ];
+    for (truth, expected, source) in expectations {
+        assert!(
+            truth.contains(&expected),
+            "mirrored constant drifted from its truth source {source}: \
+             the harness expects `{expected}` but that declaration is absent"
+        );
+    }
+}
+
 fn measured<T>(f: impl FnOnce() -> T) -> T {
     alloc_guard::assert_allocates_nothing(f)
 }
