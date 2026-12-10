@@ -3784,7 +3784,7 @@ fn media_service_with_node() -> (ServiceGraph, NodeId) {
 
 fn media_track(index: usize) -> crate::service::Track {
     crate::service::Track::from_path(
-        &std::path::PathBuf::from(format!("C:\\music\\{index}.mp3")),
+        &std::path::PathBuf::from(format!("C:/music/{index}.mp3")),
         Some(index as u64),
     )
 }

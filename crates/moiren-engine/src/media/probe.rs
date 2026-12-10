@@ -269,6 +269,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "opening a file needs host filesystem access outside Miri isolation"
+    )]
     fn probe_path_reports_a_missing_file_as_not_found() {
         let missing = Path::new("tests/fixtures/media/absent-tone-440-8k-2s.wav");
         assert_eq!(probe_path(missing), Err(MediaError::NotFound));

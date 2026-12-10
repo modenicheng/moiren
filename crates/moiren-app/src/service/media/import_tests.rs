@@ -194,29 +194,29 @@ fn missing_indexes_reports_only_the_tracks_whose_file_is_gone() {
 
 #[test]
 fn dedupe_and_cap_drops_case_insensitive_duplicates_of_existing_and_batch_paths() {
-    let existing = vec![Track::from_path(Path::new("C:\\music\\a.mp3"), None)];
+    let existing = vec![Track::from_path(Path::new("C:/music/a.mp3"), None)];
     let incoming = vec![
         // Case variant of an existing path.
-        Track::from_path(Path::new("C:\\MUSIC\\A.MP3"), Some(1)),
-        Track::from_path(Path::new("C:\\music\\b.flac"), Some(2)),
+        Track::from_path(Path::new("C:/MUSIC/A.MP3"), Some(1)),
+        Track::from_path(Path::new("C:/music/b.flac"), Some(2)),
         // Case variant of a path already kept from this same batch.
-        Track::from_path(Path::new("c:\\Music\\B.FLAC"), Some(3)),
+        Track::from_path(Path::new("c:/Music/B.FLAC"), Some(3)),
     ];
     let (kept, deduped, capped) = dedupe_and_cap(&existing, incoming);
     assert_eq!(deduped, 2);
     assert_eq!(capped, 0);
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].path, PathBuf::from("C:\\music\\b.flac"));
+    assert_eq!(kept[0].path, PathBuf::from("C:/music/b.flac"));
     assert_eq!(kept[0].duration_secs, Some(2));
 }
 
 #[test]
 fn dedupe_and_cap_truncates_to_the_remaining_capacity_and_counts_the_drops() {
     let existing: Vec<Track> = (0..MAX_TRACKS - 2)
-        .map(|index| Track::from_path(Path::new(&format!("C:\\m\\{index}.mp3")), None))
+        .map(|index| Track::from_path(Path::new(&format!("C:/m/{index}.mp3")), None))
         .collect();
     let incoming: Vec<Track> = (0..5)
-        .map(|index| Track::from_path(Path::new(&format!("C:\\new\\{index}.mp3")), None))
+        .map(|index| Track::from_path(Path::new(&format!("C:/new/{index}.mp3")), None))
         .collect();
     let (kept, deduped, capped) = dedupe_and_cap(&existing, incoming);
     assert_eq!(deduped, 0);
@@ -232,7 +232,7 @@ fn dedupe_and_cap_truncates_to_the_remaining_capacity_and_counts_the_drops() {
     let mut full = existing.clone();
     full.extend(kept);
     let fresh: Vec<Track> = (0..3)
-        .map(|index| Track::from_path(Path::new(&format!("C:\\fresh\\{index}.mp3")), None))
+        .map(|index| Track::from_path(Path::new(&format!("C:/fresh/{index}.mp3")), None))
         .collect();
     let (kept, deduped, capped) = dedupe_and_cap(&full, fresh);
     assert!(kept.is_empty());

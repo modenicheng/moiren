@@ -327,7 +327,15 @@ fn passthrough_copies_interleaved_samples_exactly_and_flush_emits_nothing() {
     assert_eq!(out, input);
 }
 
+/// The accuracy verdicts from here on each filter about a second of audio
+/// through the 32-tap kernel. They are native-only: Miri emulates floating
+/// point in software, so one of them costs minutes inside a CI Miri job that
+/// already spends half of its hour on the rest of the engine suite, and the
+/// kernel is plain safe arithmetic with no memory contract for Miri to
+/// check. Miri keeps the copy path, the rational output position and the
+/// argument validation.
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn upsample_44k1_to_48k_preserves_1khz_tone_frequency_amplitude_and_frame_count() {
     let input = sine(0.5, 1000.0, 44_100, 44_100);
     let mut resampler = Resampler::new(44_100, 48_000, 1).unwrap();
@@ -351,6 +359,7 @@ fn upsample_44k1_to_48k_preserves_1khz_tone_frequency_amplitude_and_frame_count(
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn downsample_48k_to_44k1_preserves_1khz_tone_frequency_amplitude_and_frame_count() {
     let input = sine(0.5, 1000.0, 48_000, 48_000);
     let mut resampler = Resampler::new(48_000, 44_100, 1).unwrap();
@@ -373,6 +382,7 @@ fn downsample_48k_to_44k1_preserves_1khz_tone_frequency_amplitude_and_frame_coun
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn dc_input_holds_unit_gain_across_the_interior_of_the_stream() {
     for (input_rate, output_rate, input_frames) in
         [(44_100u32, 48_000u32, 44_100usize), (8_000, 384_000, 8_000)]
@@ -392,6 +402,7 @@ fn dc_input_holds_unit_gain_across_the_interior_of_the_stream() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn resampled_outputs_stay_finite_at_extreme_rate_ratios() {
     // 48x up: 8 kHz -> 384 kHz.
     let up_input = sine(0.25, 500.0, 8_000, 1_600);
@@ -434,6 +445,7 @@ fn impulse_lands_on_the_exact_rational_output_position_without_drift() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn reset_lets_the_resampler_reuse_storage_for_an_identical_stream() {
     let input = sine(0.5, 997.0, 44_100, 4_410);
     let mut resampler = Resampler::new(44_100, 48_000, 2).unwrap();
@@ -449,6 +461,7 @@ fn reset_lets_the_resampler_reuse_storage_for_an_identical_stream() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn irregular_chunks_feed_the_identical_output_as_one_single_call() {
     let input = sine(0.5, 997.0, 44_100, 5_000);
     let mut single_resampler = Resampler::new(44_100, 48_000, 1).unwrap();
@@ -470,6 +483,7 @@ fn irregular_chunks_feed_the_identical_output_as_one_single_call() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn total_frames_after_flush_match_the_input_ratio_within_kernel_length() {
     for (input_rate, output_rate, input_frames) in [
         (44_100u32, 48_000u32, 1_000usize),
@@ -515,6 +529,7 @@ fn rates_outside_8k_384k_or_zero_channels_reject_with_rate_error() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "filters a whole second of audio: minutes under Miri")]
 fn max_size_call_matches_the_ratio_contract_within_fixed_storage() {
     let input = vec![1.0f32; Resampler::MAX_INPUT_FRAMES * 2];
     let mut resampler = Resampler::new(44_100, 48_000, 2).unwrap();

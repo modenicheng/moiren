@@ -400,17 +400,33 @@ fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transitio
     rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
     assert_eq!(rig.session.status().state, PlaybackState::Playing);
 
+    // Park the worker behind a mostly full ring before switching. The switch
+    // only drains when old audio is still queued: if the ring happened to be
+    // empty when the worker took the command, it would open the new track
+    // at once and no silent read would ever be observable (a loaded machine
+    // can drain the ring between two of our reads). A queued high watermark
+    // makes the drain — and with it the silent gap — a certainty.
+    let parked_at = RING_FRAMES * 7 / 10;
+    while rig.source.rx.slots() < parked_at {
+        assert!(
+            Instant::now() < deadline,
+            "the worker never filled the ring: {} frames queued",
+            rig.source.rx.slots()
+        );
+        std::thread::sleep(tiny_pause());
+    }
+
     rig.session.load_source(
         box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
         PathBuf::from("1000.wav"),
         true,
     );
-    // Pace the consumer at roughly half real time so the load command
-    // genuinely interrupts the old track mid-play: the worker flips the gate
-    // to Draining while the old audio is still queued, and the queued audio
-    // leaves as silence. Pump through the whole switch (drain gap and
-    // prefill are silent spans under a Paused state) until the new track
-    // reaches a terminal verdict.
+    // Pace the consumer at roughly half real time so the drain of the queued
+    // old audio and the prefill of the new track are read in distinct
+    // blocks: the worker holds the gate at Draining while the old audio is
+    // still queued, and the queued audio leaves as silence. Pump through the
+    // whole switch (drain gap and prefill are silent spans under a Paused
+    // state) until the new track reaches a terminal verdict.
     rig.pace = Some(Duration::from_millis(16));
     rig.pump_while(BLOCK, deadline, |status, _| {
         status.state == PlaybackState::Finished || status.state == PlaybackState::Failed
@@ -568,6 +584,10 @@ fn reattach_refuses_a_channel_count_change() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "opening a file needs host filesystem access outside Miri isolation"
+)]
 fn missing_path_reports_failed_with_not_found() {
     let rig = Rig::new(RATE);
     rig.session.load(

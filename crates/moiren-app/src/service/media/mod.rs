@@ -394,7 +394,7 @@ mod tests {
 
     fn track(index: usize) -> Track {
         Track::from_path(
-            &PathBuf::from(format!("C:\\music\\{index}.mp3")),
+            &PathBuf::from(format!("C:/music/{index}.mp3")),
             Some(index as u64),
         )
     }
@@ -481,7 +481,7 @@ mod tests {
         for title in [String::new(), "x".repeat(257), "\0nul".into()] {
             let mut state = MediaState::empty();
             state.playlists[0].tracks = vec![Track {
-                path: PathBuf::from("C:\\music\\a.mp3"),
+                path: PathBuf::from("C:/music/a.mp3"),
                 title,
                 duration_secs: None,
             }];
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_empty_or_nul_track_paths() {
-        for path in [PathBuf::new(), PathBuf::from("C:\\bad\0.mp3")] {
+        for path in [PathBuf::new(), PathBuf::from("C:/bad\0.mp3")] {
             let mut state = MediaState::empty();
             state.playlists[0].tracks = vec![Track {
                 path,
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn apply_add_tracks_skips_paths_already_present_case_insensitively() {
         let mut state = state_with_tracks(1);
-        let upper = Track::from_path(&PathBuf::from("C:\\MUSIC\\0.MP3"), None);
+        let upper = Track::from_path(&PathBuf::from("C:/MUSIC/0.MP3"), None);
         applied(
             &mut state,
             MediaEdit::AddTracks {

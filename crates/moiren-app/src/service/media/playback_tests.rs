@@ -11,8 +11,10 @@ use moiren_core::graph::NodeKind;
 use std::path::PathBuf;
 
 fn track(index: usize) -> Track {
+    // Forward slashes keep the derived title (`"{index}"`) identical on every
+    // host: a backslash is not a path separator on Linux.
     Track::from_path(
-        &PathBuf::from(format!(r"C:\music\{index}.mp3")),
+        &PathBuf::from(format!("C:/music/{index}.mp3")),
         Some(index as u64),
     )
 }

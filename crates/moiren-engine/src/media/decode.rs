@@ -487,6 +487,30 @@ mod tests {
         Box::new(Cursor::new(bytes.to_vec()))
     }
 
+    /// A standard PCM s16 mono WAV holding `frames` of silence, built in
+    /// memory. End-of-stream behaviour does not depend on the length, so the
+    /// sticky-EOF test uses a quarter second of it instead of the 2 s fixture:
+    /// Miri decodes at about a millisecond per frame.
+    fn silent_wav_bytes(frames: usize) -> Vec<u8> {
+        let data_len = frames * 2;
+        let mut out = Vec::with_capacity(44 + data_len);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&1u16.to_le_bytes()); // mono
+        out.extend_from_slice(&RATE.to_le_bytes());
+        out.extend_from_slice(&(RATE * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data_len as u32).to_le_bytes());
+        out.resize(44 + data_len, 0);
+        out
+    }
+
     /// Decodes a whole stream in `max_frames`-frame batches. Returns the
     /// batch layout of the first batch, the total frame count and all
     /// samples.
@@ -557,7 +581,52 @@ mod tests {
         &samples[TRIM_FRAMES..samples.len() - TRIM_FRAMES]
     }
 
+    /// The whole-stream verdicts below drain every fixture to its end, which
+    /// makes them native-only: Miri interprets a third-party codec at about a
+    /// millisecond per frame, so one of them costs minutes inside a CI Miri
+    /// job that already spends half of its hour on the rest of the engine
+    /// suite. Miri keeps this smoke test instead: every format opens, survives
+    /// a zero-frame budget and hands out its leading frames.
     #[test]
+    fn every_playlist_format_hands_out_leading_frames_after_a_zero_budget_call() {
+        for (name, bytes, ..) in cases() {
+            let mut decoder =
+                Decoder::new(source(bytes)).unwrap_or_else(|err| panic!("{name} opens: {err}"));
+            // A zero-frame budget reports the batch layout and appends
+            // nothing, without consuming the stream.
+            let mut out = Vec::new();
+            assert_eq!(
+                decoder.next_chunk(&mut out, 0),
+                Ok(Decoded::Frames {
+                    frames: 0,
+                    channels: 1,
+                    sample_rate: RATE,
+                }),
+                "{name} zero-frame budget"
+            );
+            assert!(out.is_empty(), "{name} zero-frame budget appends nothing");
+            // One bounded batch is enough to prove the codec runs.
+            let mut layout = None;
+            while out.is_empty() {
+                match decoder
+                    .next_chunk(&mut out, 1_024)
+                    .unwrap_or_else(|err| panic!("{name} decodes: {err}"))
+                {
+                    Decoded::Eof => panic!("{name} produced no frames"),
+                    Decoded::Frames {
+                        channels,
+                        sample_rate,
+                        ..
+                    } => layout = Some((channels, sample_rate)),
+                }
+            }
+            assert_eq!(layout, Some((1, RATE)), "{name} batch layout");
+            assert!(out.iter().all(|s| s.is_finite()), "{name} samples finite");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "decodes whole codec streams: minutes under Miri")]
     fn decode_drains_every_playlist_format_to_its_expected_total_frame_count() {
         for (name, bytes, expected, tolerance) in cases() {
             let mut decoder =
@@ -581,6 +650,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "decodes whole codec streams: minutes under Miri")]
     fn decoded_tone_keeps_440hz_and_the_fixture_amplitude_in_every_format() {
         for (name, bytes, ..) in cases() {
             let mut decoder =
@@ -602,9 +672,9 @@ mod tests {
 
     #[test]
     fn next_chunk_keeps_reporting_eof_after_the_stream_ends() {
-        let mut decoder = Decoder::new(source(WAV)).expect("wav opens");
-        let (_, total, _) = decode_all(&mut decoder, 4_000);
-        assert!(total > 0, "the stream decoded something first");
+        let mut decoder = Decoder::new(source(&silent_wav_bytes(2_000))).expect("short wav opens");
+        let (_, total, _) = decode_all(&mut decoder, 777);
+        assert_eq!(total, 2_000, "the short stream decoded in full first");
         // The EOF verdict is sticky and appends nothing further.
         for _ in 0..3 {
             let mut out = Vec::new();
@@ -614,6 +684,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "decodes whole codec streams: minutes under Miri")]
     fn zero_frame_budget_reports_an_empty_batch_without_consuming_the_stream() {
         let mut decoder = Decoder::new(source(FLAC)).expect("flac opens");
         let mut out = Vec::new();
@@ -635,6 +706,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "decodes whole codec streams: minutes under Miri")]
     fn seeking_to_the_middle_keeps_the_tone_playing_in_every_format() {
         for (name, bytes, ..) in cases() {
             let mut decoder =
@@ -667,6 +739,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "decodes whole codec streams: minutes under Miri")]
     fn truncated_mp3_decodes_to_the_end_without_panicking_or_nan() {
         let mut decoder = Decoder::new(source(TRUNCATED_MP3)).expect("truncated mp3 opens");
         let mut out = Vec::new();
