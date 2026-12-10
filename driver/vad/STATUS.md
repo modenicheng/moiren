@@ -1,5 +1,9 @@
 # Moiren VAD driver status
 
+Product direction (2026-12-06/07): the in-house ACX driver will not ship with
+the release and is not a runtime fallback; the current virtual-device path is
+USB/IP — see docs/TODO.md. Gate history below unchanged.
+
 This file is the canonical owner of VAD run and gate status; the other
 `docs/vad-*.md` records are dated evidence logs and link here for the current
 verdict. Status updated 2026-10-27.
