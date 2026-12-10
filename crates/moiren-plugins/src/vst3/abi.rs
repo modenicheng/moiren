@@ -94,11 +94,18 @@ pub const VST_AUDIO_EFFECT_CLASS: &str = "Audio Module Class";
 /// Subcategory marker for instruments (PClassInfo2 subCategories entry).
 pub const VST_INSTRUMENT_SUBCATEGORY: &str = "Instrument";
 
-// MediaTypes / BusDirections / BusTypes.
+// MediaTypes / BusDirections / BusTypes (ivstcomponent.h).
 pub const MEDIA_TYPE_AUDIO: i32 = 0;
 pub const BUS_DIRECTION_INPUT: i32 = 0;
 pub const BUS_DIRECTION_OUTPUT: i32 = 1;
 pub const BUS_TYPE_MAIN: i32 = 0;
+/// Auxiliary bus (`BusTypes::kAux`) — the sidechain slot.
+pub const BUS_TYPE_AUX: i32 = 1;
+
+// BusInfo flags (ivstcomponent.h).
+/// `BusInfo::kDefaultActive`: the host is asked to activate the bus per
+/// default on instantiation; buses are inactive by default otherwise.
+pub const BUS_FLAG_DEFAULT_ACTIVE: u32 = 1 << 0;
 
 // SymbolicSampleSizes / ProcessModes.
 pub const SYMBOLIC_SAMPLE_SIZE_32: i32 = 0;
@@ -109,6 +116,52 @@ pub const PROCESS_MODE_REALTIME: i32 = 0;
 pub const PARAM_CAN_AUTOMATE: i32 = 1 << 0;
 pub const PARAM_IS_READ_ONLY: i32 = 1 << 1;
 pub const PARAM_IS_HIDDEN: i32 = 1 << 4;
+
+// Speaker bits and named arrangements, transcribed from the official
+// pluginterfaces headers of the steinbergmedia/vst3_pluginterfaces
+// repository: the `Speaker` definitions and the `SpeakerArr` namespace live
+// in vst/vstspeaker.h, and vst/vsttypes.h defines `SpeakerArrangement` and
+// `Speaker` as uint64 bitsets. Only constants verified against that header
+// are defined here; `IAudioProcessor::getBusArrangement` /
+// `setBusArrangements` exchange these values.
+pub const K_SPEAKER_L: u64 = 1 << 0; // Left
+pub const K_SPEAKER_R: u64 = 1 << 1; // Right
+pub const K_SPEAKER_C: u64 = 1 << 2; // Center
+pub const K_SPEAKER_LFE: u64 = 1 << 3; // Subbass
+pub const K_SPEAKER_LS: u64 = 1 << 4; // Left Surround
+pub const K_SPEAKER_RS: u64 = 1 << 5; // Right Surround
+pub const K_SPEAKER_LC: u64 = 1 << 6; // Left of Center
+pub const K_SPEAKER_RC: u64 = 1 << 7; // Right of Center
+pub const K_SPEAKER_S: u64 = 1 << 8; // Surround (Cs, back center)
+pub const K_SPEAKER_SL: u64 = 1 << 9; // Side Left
+pub const K_SPEAKER_SR: u64 = 1 << 10; // Side Right
+pub const K_SPEAKER_M: u64 = 1 << 19; // Mono
+
+pub const K_SPEAKER_EMPTY: u64 = 0;
+pub const K_SPEAKER_MONO: u64 = K_SPEAKER_M;
+pub const K_SPEAKER_STEREO: u64 = K_SPEAKER_L | K_SPEAKER_R;
+pub const K_SPEAKER_STEREO_SURROUND: u64 = K_SPEAKER_LS | K_SPEAKER_RS;
+pub const K_SPEAKER_STEREO_CENTER: u64 = K_SPEAKER_LC | K_SPEAKER_RC;
+pub const K_SPEAKER_STEREO_SIDE: u64 = K_SPEAKER_SL | K_SPEAKER_SR;
+pub const K_SPEAKER_STEREO_CLFE: u64 = K_SPEAKER_C | K_SPEAKER_LFE;
+pub const K_SPEAKER_30_CINE: u64 = K_SPEAKER_L | K_SPEAKER_R | K_SPEAKER_C;
+pub const K_SPEAKER_31_CINE: u64 = K_SPEAKER_30_CINE | K_SPEAKER_LFE;
+pub const K_SPEAKER_30_MUSIC: u64 = K_SPEAKER_L | K_SPEAKER_R | K_SPEAKER_S;
+pub const K_SPEAKER_31_MUSIC: u64 = K_SPEAKER_30_MUSIC | K_SPEAKER_LFE;
+pub const K_SPEAKER_40_CINE: u64 = K_SPEAKER_30_CINE | K_SPEAKER_S;
+pub const K_SPEAKER_41_CINE: u64 = K_SPEAKER_40_CINE | K_SPEAKER_LFE;
+pub const K_SPEAKER_40_MUSIC: u64 = K_SPEAKER_L | K_SPEAKER_R | K_SPEAKER_LS | K_SPEAKER_RS;
+pub const K_SPEAKER_41_MUSIC: u64 = K_SPEAKER_40_MUSIC | K_SPEAKER_LFE;
+pub const K_SPEAKER_50: u64 = K_SPEAKER_30_CINE | K_SPEAKER_LS | K_SPEAKER_RS;
+pub const K_SPEAKER_51: u64 = K_SPEAKER_50 | K_SPEAKER_LFE;
+pub const K_SPEAKER_60_CINE: u64 = K_SPEAKER_50 | K_SPEAKER_S;
+pub const K_SPEAKER_61_CINE: u64 = K_SPEAKER_60_CINE | K_SPEAKER_LFE;
+pub const K_SPEAKER_60_MUSIC: u64 = K_SPEAKER_40_MUSIC | K_SPEAKER_SL | K_SPEAKER_SR;
+pub const K_SPEAKER_61_MUSIC: u64 = K_SPEAKER_60_MUSIC | K_SPEAKER_LFE;
+pub const K_SPEAKER_70_CINE: u64 = K_SPEAKER_50 | K_SPEAKER_LC | K_SPEAKER_RC;
+pub const K_SPEAKER_71_CINE: u64 = K_SPEAKER_70_CINE | K_SPEAKER_LFE;
+pub const K_SPEAKER_70_MUSIC: u64 = K_SPEAKER_50 | K_SPEAKER_SL | K_SPEAKER_SR;
+pub const K_SPEAKER_71_MUSIC: u64 = K_SPEAKER_70_MUSIC | K_SPEAKER_LFE;
 
 /// `PClassInfo`: one class exposed by a plugin factory.
 #[repr(C)]
@@ -528,6 +581,41 @@ impl IAudioProcessor {
         // SAFETY: as above.
         let vtable = unsafe { *(this.cast::<*const IAudioProcessorVtable>()) };
         unsafe { ((*vtable).process)(this, data) }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live processor; `inputs`/`outputs` must hold one
+    /// arrangement per input/output audio bus (the plugin may rewrite the
+    /// arrays to the arrangements it accepted).
+    pub unsafe fn set_bus_arrangements(
+        this: *mut Self,
+        inputs: &mut [u64],
+        outputs: &mut [u64],
+    ) -> i32 {
+        // SAFETY: live object; slot order matches the C++ declaration.
+        let vtable = unsafe { *(this.cast::<*const IAudioProcessorVtable>()) };
+        unsafe {
+            ((*vtable).set_bus_arrangements)(
+                this,
+                inputs.as_mut_ptr(),
+                inputs.len() as i32,
+                outputs.as_mut_ptr(),
+                outputs.len() as i32,
+            )
+        }
+    }
+    /// # Safety
+    ///
+    /// `this` must be a live processor; `arrangement` must be writable.
+    pub unsafe fn get_bus_arrangement(
+        this: *mut Self,
+        direction: i32,
+        index: i32,
+        arrangement: &mut u64,
+    ) -> i32 {
+        // SAFETY: live object; slot order matches the C++ declaration.
+        let vtable = unsafe { *(this.cast::<*const IAudioProcessorVtable>()) };
+        unsafe { ((*vtable).get_bus_arrangement)(this, direction, index, arrangement) }
     }
 }
 
