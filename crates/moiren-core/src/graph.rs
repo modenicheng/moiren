@@ -73,13 +73,15 @@ impl LogicalGraph {
     /// Validate and reserve the entire ID range before changing graph state.
     pub fn create_node(&mut self, kind: NodeKind, channels: usize) -> Result<NodeId, GraphError> {
         kind.validate_channels(channels)?;
-        let (input_count, output_count) = kind.initial_ports(channels);
-        if output_count > MAX_OUTPUT_PORTS {
+        // The splitter is the one kind whose output count scales with the
+        // channel count (one mono output per channel); enforce the output
+        // budget before materializing its layout. Every other kind carries
+        // at most one output, and Bus grows through `add_input_port`.
+        if kind == NodeKind::ChannelSplitter && channels > MAX_OUTPUT_PORTS {
             return Err(GraphError::TooManyPorts);
         }
-        let inputs = vec![kind.port_width(channels, PortRole::Input); input_count];
-        let outputs = vec![kind.port_width(channels, PortRole::Output); output_count];
-        self.create_node_with_widths(kind, channels, &inputs, &outputs)
+        let layout = kind.port_layout(channels);
+        self.create_node_with_specs(kind, channels, &layout.inputs, &layout.outputs)
     }
 
     /// Explicit conversion boundary: `channels()` is the output width, while
@@ -93,19 +95,20 @@ impl LogicalGraph {
             return Err(GraphError::InvalidChannelCount);
         }
         let id = self.create_node(NodeKind::ChannelMapper, output_channels)?;
-        self.nodes.last_mut().expect("created mapper").inputs[0].channels = input_channels;
+        self.nodes.last_mut().expect("created mapper").inputs[0].constraint =
+            ChannelConstraint::Exact(input_channels);
         Ok(id)
     }
 
     /// Reserve the node and port ID range, then commit the node with its
     /// inputs numbered before its outputs. Any failure leaves the graph and
     /// its counters untouched.
-    fn create_node_with_widths(
+    fn create_node_with_specs(
         &mut self,
         kind: NodeKind,
         channels: usize,
-        input_widths: &[usize],
-        output_widths: &[usize],
+        input_specs: &[PortSpec],
+        output_specs: &[PortSpec],
     ) -> Result<NodeId, GraphError> {
         let next_node = self
             .counts
@@ -115,26 +118,27 @@ impl LogicalGraph {
         let next_port = self
             .counts
             .port
-            .checked_add((input_widths.len() + output_widths.len()) as u64)
+            .checked_add((input_specs.len() + output_specs.len()) as u64)
             .ok_or(GraphError::TooManyPorts)?;
         let id = NodeId(self.counts.node);
         let mut port_id = self.counts.port;
-        let mut ports = |widths: &[usize], role| {
-            widths
+        let mut ports = |specs: &[PortSpec], role| {
+            specs
                 .iter()
-                .map(|&channels| {
+                .map(|&spec| {
                     let port = Port {
                         id: PortId(port_id),
-                        channels,
                         role,
+                        kind: spec.kind,
+                        constraint: spec.constraint,
                     };
                     port_id += 1;
                     port
                 })
                 .collect()
         };
-        let inputs = ports(input_widths, PortRole::Input);
-        let outputs = ports(output_widths, PortRole::Output);
+        let inputs = ports(input_specs, PortRole::Input);
+        let outputs = ports(output_specs, PortRole::Output);
         self.nodes.push(Node {
             id,
             kind,
@@ -178,8 +182,9 @@ impl LogicalGraph {
         let id = PortId(self.counts.port);
         node.inputs.push(Port {
             id,
-            channels,
             role: PortRole::Input,
+            kind: PortKind::Main,
+            constraint: ChannelConstraint::Exact(channels),
         });
         self.counts.port = next;
         Ok(id)
@@ -270,7 +275,7 @@ impl LogicalGraph {
         let node = &mut self.nodes[index];
         node.channels = channels;
         for port in node.inputs.iter_mut().chain(&mut node.outputs) {
-            port.channels = channels;
+            port.constraint = ChannelConstraint::Exact(channels);
         }
         Ok(())
     }
@@ -345,7 +350,7 @@ impl LogicalGraph {
         if src.role != PortRole::Output || dst.role != PortRole::Input {
             return Err(GraphError::PortDirectionMismatch);
         }
-        if src.channels != dst.channels {
+        if src.channels() != dst.channels() {
             return Err(GraphError::ChannelMismatch);
         }
         params.validate()?;
@@ -423,10 +428,10 @@ impl LogicalGraph {
         let mut port_ids = BTreeSet::new();
         for node in &self.nodes {
             node.kind.validate_channels(node.channels)?;
-            let (inputs, outputs) = node.kind.initial_ports(node.channels);
+            let layout = node.kind.port_layout(node.channels);
             if !node_ids.insert(node.id)
-                || node.outputs.len() != outputs
-                || (node.kind != NodeKind::Bus && node.inputs.len() != inputs)
+                || node.outputs.len() != layout.outputs.len()
+                || (node.kind != NodeKind::Bus && node.inputs.len() != layout.inputs.len())
                 || node.inputs.len() > MAX_INPUT_PORTS
                 || node.outputs.len() > MAX_OUTPUT_PORTS
             {
@@ -436,13 +441,38 @@ impl LogicalGraph {
                 (&node.inputs, PortRole::Input),
                 (&node.outputs, PortRole::Output),
             ] {
-                for port in ports {
-                    if !port_ids.insert(port.id)
-                        || port.role != role
-                        || port.channels == 0
-                        || (port.channels != node.kind.port_width(node.channels, role)
-                            && (node.kind, role) != (NodeKind::ChannelMapper, PortRole::Input))
-                    {
+                for (index, port) in ports.iter().enumerate() {
+                    let carried = PortSpec {
+                        kind: port.kind,
+                        constraint: port.constraint,
+                    };
+                    let matches_layout = match (node.kind, role) {
+                        // Explicit conversion boundary: the mapper input
+                        // keeps its creation-time Exact width, independent
+                        // of the node's channel strip.
+                        (NodeKind::ChannelMapper, PortRole::Input) => {
+                            port.kind == PortKind::Main
+                                && matches!(
+                                    port.constraint,
+                                    ChannelConstraint::Exact(width) if width > 0
+                                )
+                        }
+                        // Bus inputs are uncounted; each must carry the
+                        // layout's appendable spec.
+                        (NodeKind::Bus, PortRole::Input) => {
+                            Some(carried) == layout.appendable_input
+                        }
+                        // Fixed positions must match the layout
+                        // spec-for-spec.
+                        _ => {
+                            let specs = match role {
+                                PortRole::Input => &layout.inputs,
+                                PortRole::Output => &layout.outputs,
+                            };
+                            Some(carried) == specs.get(index).copied()
+                        }
+                    };
+                    if !port_ids.insert(port.id) || port.role != role || !matches_layout {
                         return Err(GraphError::InvalidNodeLayout);
                     }
                 }
