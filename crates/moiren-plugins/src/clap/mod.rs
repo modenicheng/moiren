@@ -866,6 +866,7 @@ impl PluginController for ClapController {
     }
 
     fn has_editor(&self) -> bool {
+        // Advertised capability only (clap.gui present); open_editor enforces the truth.
         self.gui_ext.is_some()
     }
 

@@ -298,6 +298,7 @@ unsafe fn open_effect(
         .unwrap_or_default();
     let descriptor = PluginDescriptor {
         format: PluginFormat::Vst2,
+        // Placeholder; callers overwrite it before the descriptor escapes.
         path: Path::new("").to_path_buf(),
         id: format!("{unique_id:08X}"),
         name,
