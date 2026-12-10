@@ -9,6 +9,9 @@ pub mod edit;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod sidechain_tests;
+
 // Prepared engine IO uses u16 port numbers; 0 through u16::MAX are usable.
 const MAX_INPUT_PORTS: usize = u16::MAX as usize + 1;
 const MAX_OUTPUT_PORTS: usize = u16::MAX as usize + 1;
@@ -225,16 +228,36 @@ impl LogicalGraph {
             .map(|_| ())
     }
 
-    /// Resize a width-mirroring node: every kind whose ports all carry the
-    /// node's width. Splitter and Mapper layouts are rejected as
+    /// Width of the edge landing on an input port; `None` when the port is
+    /// unwired, not an input, or unknown. Sidechain presentation uses it to
+    /// show what actually feeds a plugin-declared reference width.
+    pub fn incoming_channels(&self, port_id: PortId) -> Option<usize> {
+        let port = self.get_port(port_id).ok()?;
+        if port.role != PortRole::Input {
+            return None;
+        }
+        let src_port = self
+            .edges
+            .iter()
+            .find(|edge| edge.dst_port == port_id)
+            .map(|edge| edge.src_port)?;
+        Some(self.get_port(src_port).ok()?.channels())
+    }
+
+    /// Resize a width-mirroring node: every `Exact` port carries the node's
+    /// width. Splitter and Mapper layouts are rejected as
     /// [`GraphError::FixedPortLayout`]. Ports resize in place, so their
     /// identities — and every compatible edge — survive untouched.
     ///
-    /// An incident edge whose far side does not carry the new width would
-    /// violate the equal-width edge contract (`connect` enforces it and
-    /// [`Self::validate`] rechecks it), so the whole resize is rejected with
-    /// [`GraphError::StrandedEdges`] and the caller disconnects those routes
-    /// first. Nothing is partially applied: a rejected resize leaves the
+    /// An incident edge on an `Exact` port whose far side does not accept
+    /// the new width would violate the edge width contract (`connect`
+    /// enforces it and [`Self::validate`] rechecks it), so the whole resize
+    /// is rejected with [`GraphError::StrandedEdges`] and the caller
+    /// disconnects those routes first. Edges on sidechain `Any` ports never
+    /// strand: they accept any nonzero width whatever the strip becomes.
+    /// For a `Plugin` node the sidechain `nominal` is plugin-declared fact
+    /// and stays put; every other kind's sidechain `nominal` follows the
+    /// strip. Nothing is partially applied: a rejected resize leaves the
     /// graph exactly as it was.
     pub fn set_node_channels(
         &mut self,
@@ -257,16 +280,31 @@ impl LogicalGraph {
             node.kind.validate_channels(channels)?;
             let stranded = self.edges.iter().any(|edge| {
                 // The node owns exactly one endpoint of an incident edge;
-                // the other endpoint's width must already match the new one.
-                let far_port = if node.inputs.iter().any(|p| p.id == edge.dst_port) {
-                    edge.src_port
-                } else if node.outputs.iter().any(|p| p.id == edge.src_port) {
-                    edge.dst_port
-                } else {
+                // only edges on an Exact port constrain the resize.
+                let (ours, far_port) =
+                    if let Some(port) = node.inputs.iter().find(|p| p.id == edge.dst_port) {
+                        (port, edge.src_port)
+                    } else if let Some(port) = node.outputs.iter().find(|p| p.id == edge.src_port) {
+                        (port, edge.dst_port)
+                    } else {
+                        return false;
+                    };
+                if !matches!(ours.constraint, ChannelConstraint::Exact(_)) {
+                    return false;
+                }
+                let Ok(far) = self.get_port(far_port) else {
                     return false;
                 };
-                self.get_port(far_port)
-                    .is_ok_and(|far| far.channels() != channels)
+                // Judge the far side with the very rule `connect` enforces,
+                // against this port at its post-resize width. Parameters are
+                // valid on stored edges; defaults keep the check width-only.
+                let mut resized = ours.clone();
+                resized.constraint = ChannelConstraint::Exact(channels);
+                if far.role == PortRole::Output {
+                    Self::check_edge(far, &resized, SendParams::default(), false).is_err()
+                } else {
+                    Self::check_edge(&resized, far, SendParams::default(), false).is_err()
+                }
             });
             if stranded {
                 return Err(GraphError::StrandedEdges);
@@ -275,8 +313,124 @@ impl LogicalGraph {
         let node = &mut self.nodes[index];
         node.channels = channels;
         for port in node.inputs.iter_mut().chain(&mut node.outputs) {
-            port.constraint = ChannelConstraint::Exact(channels);
+            match port.constraint {
+                ChannelConstraint::Exact(_) => port.constraint = ChannelConstraint::Exact(channels),
+                // A plugin declares its sidechain reference widths itself;
+                // other kinds follow the shared channel strip.
+                ChannelConstraint::Any { .. } if node.kind == NodeKind::Plugin => {}
+                ChannelConstraint::Any { .. } => {
+                    port.constraint = ChannelConstraint::Any { nominal: channels };
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// Sync a `Plugin` node's port set to one exact-width main input/output
+    /// pair followed by one sidechain input per `sidechain_nominals`
+    /// element, whose `nominal` is the plugin-declared reference width.
+    /// Main ports and surviving sidechain ports keep their [`PortId`];
+    /// surplus old sidechain ports are removed, and new ports are appended
+    /// at the end.
+    ///
+    /// The plugin — not the graph — owns its port facts, so this is the
+    /// only way a `Plugin` layout changes. Every incident edge is checked
+    /// before any mutation: a route the new layout cannot carry (a
+    /// main-width neighbor, or an edge landing on a removed sidechain
+    /// port) rejects the whole sync with [`GraphError::StrandedEdges`],
+    /// leaving the graph and its counters exactly as they were.
+    pub fn sync_plugin_ports(
+        &mut self,
+        node_id: NodeId,
+        main_channels: usize,
+        sidechain_nominals: &[usize],
+    ) -> Result<(), GraphError> {
+        let index = self
+            .nodes
+            .iter()
+            .position(|n| n.id == node_id)
+            .ok_or(GraphError::NodeNotFound)?;
+        let node = &self.nodes[index];
+        if node.kind != NodeKind::Plugin {
+            return Err(GraphError::FixedPortLayout);
+        }
+        NodeKind::Plugin.validate_channels(main_channels)?;
+        if sidechain_nominals.contains(&0) {
+            return Err(GraphError::InvalidChannelCount);
+        }
+        // One main input plus the declared sidechains must fit the engine
+        // port index space; reserve the appended port IDs up front so no
+        // failure path exists past this point.
+        if 1 + sidechain_nominals.len() > MAX_INPUT_PORTS {
+            return Err(GraphError::TooManyPorts);
+        }
+        let old_sidechains = node.inputs.len().saturating_sub(1);
+        let appended = sidechain_nominals.len().saturating_sub(old_sidechains);
+        let next_port = self
+            .counts
+            .port
+            .checked_add(appended as u64)
+            .ok_or(GraphError::TooManyPorts)?;
+        let mut port_id = self.counts.port;
+        // Dangling check first: any incident edge the new layout cannot
+        // carry rejects the whole sync before anything moves.
+        let stranded = self.edges.iter().any(|edge| {
+            if let Some(slot) = node.inputs.iter().position(|p| p.id == edge.dst_port) {
+                if slot == 0 {
+                    // The main input becomes Exact(main_channels): its
+                    // upstream must already carry that width.
+                    let mut main_in = node.inputs[0].clone();
+                    main_in.constraint = ChannelConstraint::Exact(main_channels);
+                    return self.get_port(edge.src_port).is_ok_and(|far| {
+                        Self::check_edge(far, &main_in, SendParams::default(), false).is_err()
+                    });
+                }
+                // A surviving sidechain input accepts any nonzero width;
+                // an edge landing on a removed port (slot past the new
+                // sidechain count) would dangle.
+                return slot > sidechain_nominals.len();
+            }
+            if node.outputs.iter().any(|p| p.id == edge.src_port) {
+                // A Plugin's output set is always the single main output
+                // (enforced by `validate`), so every outgoing edge leaves
+                // `outputs[0]`. Its width becomes main_channels; the far
+                // input must still accept it, by the same rule `connect`
+                // uses.
+                let mut main_out = node.outputs[0].clone();
+                main_out.constraint = ChannelConstraint::Exact(main_channels);
+                return self.get_port(edge.dst_port).is_ok_and(|far| {
+                    Self::check_edge(&main_out, far, SendParams::default(), false).is_err()
+                });
+            }
+            false
+        });
+        if stranded {
+            return Err(GraphError::StrandedEdges);
+        }
+        // All checks passed: mutate. Surviving ports keep their identities,
+        // so every compatible edge stays wired.
+        let node = &mut self.nodes[index];
+        node.channels = main_channels;
+        node.inputs[0].constraint = ChannelConstraint::Exact(main_channels);
+        node.outputs[0].constraint = ChannelConstraint::Exact(main_channels);
+        let common = old_sidechains.min(sidechain_nominals.len());
+        for (port, &nominal) in node.inputs[1..1 + common]
+            .iter_mut()
+            .zip(&sidechain_nominals[..common])
+        {
+            port.constraint = ChannelConstraint::Any { nominal };
+        }
+        node.inputs.truncate(1 + common);
+        for &nominal in &sidechain_nominals[common..] {
+            node.inputs.push(Port {
+                id: PortId(port_id),
+                role: PortRole::Input,
+                kind: PortKind::Sidechain,
+                constraint: ChannelConstraint::Any { nominal },
+            });
+            port_id += 1;
+        }
+        self.counts.port = next_port;
         Ok(())
     }
 
@@ -336,11 +490,14 @@ impl LogicalGraph {
     }
 
     /// Single-edge contract shared by prospective sends (`connection_nodes`)
-    /// and stored edges (`validate`): an edge must leave an output port, enter
-    /// an input port of the same width, carry valid send parameters, and find
-    /// its destination unoccupied. Callers derive `dst_occupied` from their own
-    /// context — a live edge scan for a prospective send, an accumulating set
-    /// when rechecking stored edges.
+    /// and stored edges (`validate`): an edge must leave an output port,
+    /// enter an input port that accepts its width, carry valid send
+    /// parameters, and find its destination unoccupied. Width is judged by
+    /// the destination port's policy: `Exact` pins the upstream width, while
+    /// a sidechain `Any` accepts any nonzero source (source ports are always
+    /// `Exact`). Callers derive `dst_occupied` from their own context — a
+    /// live edge scan for a prospective send, an accumulating set when
+    /// rechecking stored edges.
     fn check_edge(
         src: &Port,
         dst: &Port,
@@ -350,7 +507,11 @@ impl LogicalGraph {
         if src.role != PortRole::Output || dst.role != PortRole::Input {
             return Err(GraphError::PortDirectionMismatch);
         }
-        if src.channels() != dst.channels() {
+        let accepted = match dst.constraint {
+            ChannelConstraint::Exact(width) => src.channels() == width,
+            ChannelConstraint::Any { .. } => true,
+        };
+        if !accepted {
             return Err(GraphError::ChannelMismatch);
         }
         params.validate()?;
@@ -431,7 +592,12 @@ impl LogicalGraph {
             let layout = node.kind.port_layout(node.channels);
             if !node_ids.insert(node.id)
                 || node.outputs.len() != layout.outputs.len()
-                || (node.kind != NodeKind::Bus && node.inputs.len() != layout.inputs.len())
+                || (node.kind != NodeKind::Bus
+                    && node.kind != NodeKind::Plugin
+                    && node.inputs.len() != layout.inputs.len())
+                // Plugin inputs are plugin-declared, but every plugin mixes
+                // into one main input.
+                || (node.kind == NodeKind::Plugin && node.inputs.is_empty())
                 || node.inputs.len() > MAX_INPUT_PORTS
                 || node.outputs.len() > MAX_OUTPUT_PORTS
             {
@@ -462,6 +628,23 @@ impl LogicalGraph {
                         (NodeKind::Bus, PortRole::Input) => {
                             Some(carried) == layout.appendable_input
                         }
+                        // Plugin inputs are plugin-declared (design 27):
+                        // the first must be the exact-width main input,
+                        // every later one a sidechain input with a nonzero
+                        // declared reference width.
+                        (NodeKind::Plugin, PortRole::Input) => match index {
+                            0 => {
+                                port.kind == PortKind::Main
+                                    && port.constraint == ChannelConstraint::Exact(node.channels)
+                            }
+                            _ => {
+                                port.kind == PortKind::Sidechain
+                                    && matches!(
+                                        port.constraint,
+                                        ChannelConstraint::Any { nominal } if nominal > 0
+                                    )
+                            }
+                        },
                         // Fixed positions must match the layout
                         // spec-for-spec.
                         _ => {

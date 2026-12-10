@@ -24,7 +24,9 @@ pub enum GraphError {
     InputAlreadyConnected,
     #[error("the connection would create a cycle")]
     CycleDetected,
-    #[error("only Bus inputs can be added or removed independently")]
+    #[error(
+        "only Bus inputs can be added or removed independently, and only Plugin ports can be synced"
+    )]
     FixedPortLayout,
     #[error("disconnect the port before removing it")]
     PortConnected,
@@ -146,13 +148,15 @@ pub enum PortRole {
     Output,
 }
 
-/// Semantic class of a port. Every port is `Main` until the sidechain
-/// campaign introduces dedicated sidechain inputs (design 27).
+/// Semantic class of a port. Declarative layouts only contain `Main`
+/// ports; `Sidechain` appears only on `Plugin` node inputs, created by
+/// `LogicalGraph::sync_plugin_ports` (design 27).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PortKind {
     #[default]
     Main,
-    /// Dedicated sidechain input; declared by layouts but not created yet.
+    /// Dedicated sidechain input, created only by
+    /// `LogicalGraph::sync_plugin_ports`.
     Sidechain,
 }
 
@@ -185,7 +189,8 @@ pub(super) struct PortSpec {
     pub(super) constraint: ChannelConstraint,
 }
 impl PortSpec {
-    /// Every layout position is a Main port until sidechain inputs arrive.
+    /// Declared layout positions are always `Main`; sidechain inputs are
+    /// not declared by layouts — `sync_plugin_ports` creates them.
     const fn main(constraint: ChannelConstraint) -> Self {
         Self {
             kind: PortKind::Main,
@@ -221,8 +226,8 @@ impl Port {
     pub fn role(&self) -> PortRole {
         self.role
     }
-    /// Semantic class of this port; always `Main` until sidechain ports
-    /// arrive.
+    /// Semantic class of this port; `Sidechain` only on `Plugin` input
+    /// ports created by `sync_plugin_ports`.
     pub fn kind(&self) -> PortKind {
         self.kind
     }
