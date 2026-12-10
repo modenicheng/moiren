@@ -12,7 +12,9 @@ mod icons;
 pub(crate) mod meter_readings;
 #[cfg(windows)]
 mod meters;
-pub use meter_readings::ApplicationMeter;
+#[cfg(any(windows, test))]
+pub use meter_readings::ApplicationPublisher;
+pub use meter_readings::{ApplicationMeter, ApplicationWindow};
 #[cfg(windows)]
 mod policy;
 

@@ -1,13 +1,16 @@
 //! Disposable main window views over the application-owned service projection.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
+
+use moiren_engine::meter::signal::ChannelLevel;
 
 pub(crate) use gpui_kit::prelude::*;
 pub(crate) use gpui_kit::*;
 pub(crate) use rust_i18n::t;
 
 pub(crate) use super::actions;
-pub(crate) use super::monitoring::MeterSubscriptions;
+pub(crate) use super::monitoring::{ClipLatch, DisplayLevel, MeterDisplay, MeterSubscriptions};
 use super::pages::{self, Page, WorkspaceView};
 pub(crate) use super::pages::{devices, graph, matrix, mixer, settings};
 pub(crate) use super::state::UiState;
@@ -216,10 +219,41 @@ where
     }
 }
 
-pub(crate) type ApplicationReading = (
-    Option<[moiren_windows_audio::session_mixer::ApplicationLevel; 2]>,
-    [bool; 2],
-);
+/// How long an application meter goes without a published packet before
+/// the row shows `—`. Process loopback publishes one window per ~10 ms
+/// native packet, so this is ten missed packets — shorter than the
+/// engine's 500 ms because a capture owner that stops publishing has
+/// exited or lost its target, not merely gone silent.
+const APP_METER_STALE_AFTER: Duration = Duration::from_millis(100);
+
+/// One application row's shared display state: the ballistics-smoothed
+/// presentation and the clip lamp's latch, keyed by the row meter's id in
+/// [`MeteringInfra::application_displays`]. The latch's lifetime belongs
+/// here — it survives the row scrolling out of the viewport and only goes
+/// away with the row itself (the pruning rule).
+pub(crate) struct ApplicationDisplay {
+    pub(crate) display: MeterDisplay,
+    pub(crate) clips: ClipLatch,
+}
+
+impl Default for ApplicationDisplay {
+    fn default() -> Self {
+        Self {
+            display: MeterDisplay::new(APP_METER_STALE_AFTER),
+            clips: ClipLatch::default(),
+        }
+    }
+}
+
+/// What one application row paints this pump: the stereo presentation
+/// levels (`None` paints `—`) and the two clip lamps. A fixture row maps
+/// its static reading straight into this shape; a live row reads its
+/// [`MeterDisplay`]. Comparing these per pump is the row's change signal.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct AppMeterView {
+    pub(crate) levels: Option<[DisplayLevel; 2]>,
+    pub(crate) clips: [bool; 2],
+}
 
 /// The metering infrastructure (design 20 §4): the legacy I/O
 /// subscription table, the demand sets the pages' canvases register, the
@@ -229,9 +263,20 @@ pub(crate) struct MeteringInfra {
     pub(crate) node_meter_points:
         std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<moiren_core::graph::NodeId>>>,
     pub(crate) meter_points: std::rc::Rc<std::cell::Cell<(bool, bool)>>,
-    /// Last seen application meter values; sampling never publishes app snapshots.
-    pub(crate) application_readings: Vec<(usize, ApplicationReading)>,
-    application_meter_last_change: Option<Instant>,
+    /// One shared display + clip latch per live application row meter,
+    /// keyed by the meter's id and pruned to the snapshot's session rows.
+    pub(crate) application_displays: BTreeMap<usize, ApplicationDisplay>,
+    /// The application rows' last painted projection, in paint order;
+    /// capacity is reused across pumps (HC-14).
+    pub(crate) application_views: Vec<(usize, AppMeterView)>,
+    /// Whether any visible live application row still moves: the
+    /// animation-frame demand for the application rows.
+    application_motion: bool,
+    /// The meter ids this pump saw in the snapshot's session rows, for
+    /// pruning [`Self::application_displays`]; sorted and deduplicated in
+    /// place so membership is a binary search. Kept across pumps and only
+    /// cleared (capacity retained), so the pump allocates nothing (HC-14).
+    application_seen: Vec<usize>,
     frame_demand: hot::FrameDemand,
     pub(crate) observation_nodes: Option<(
         crate::service::SessionGeneration,
@@ -465,8 +510,10 @@ impl StudioShell {
                 meters,
                 node_meter_points: Default::default(),
                 meter_points: Default::default(),
-                application_readings: Vec::new(),
-                application_meter_last_change: None,
+                application_displays: BTreeMap::new(),
+                application_views: Vec::new(),
+                application_motion: false,
+                application_seen: Vec::new(),
                 frame_demand: Default::default(),
                 observation_nodes: None,
             },
@@ -788,11 +835,12 @@ impl StudioShell {
         // only meter pump the pages without hot layers have.
         (self.drag_active() && self.presentation.page() == Page::Graph)
             || (self.frames_eligible(cx) && self.metering.frame_demand.any())
-            || (self.application_meters_visible()
-                && self
-                    .metering
-                    .application_meter_last_change
-                    .is_some_and(|last| last.elapsed() < Duration::from_millis(50)))
+            // Application meters run on the process-loopback capture owner,
+            // not the engine, so they keep animating with the session
+            // stopped: this arm deliberately sits outside `frames_eligible`
+            // (which requires Running) and outside `meters_in_motion`
+            // (which is only read inside that gate).
+            || (self.application_meters_visible() && self.metering.application_motion)
     }
 
     /// Whether a graph canvas gesture is in flight (rubber band, pan, node
@@ -861,14 +909,57 @@ impl StudioShell {
         self.presentation.visible && self.presentation.workspace == WorkspaceView::Page(Page::Graph)
     }
 
-    fn update_application_meters(&mut self, cx: &App) -> bool {
+    /// Refresh the application rows' shared display projection: the visible
+    /// live rows are pumped through their [`MeterDisplay`] (fresh window,
+    /// ballistics, clip latch), fixture rows project their static reading,
+    /// and the display table is pruned to the snapshot's session rows —
+    /// visibility-independent, so a scrolled-out row keeps its clip lamp.
+    /// Returns whether the projection changed (views, latches, pruning),
+    /// the application pump's notify signal. `pub(crate)` for the graph
+    /// page tests, which drive the pump directly.
+    pub(crate) fn update_application_meters(&mut self, cx: &App) -> bool {
         let visible = self.application_meters_visible();
-        let readings = &mut self.metering.application_readings;
+        let now = Instant::now();
+        let preferences = self.preferences.values.meters;
+        let metering = &mut self.metering;
+        // The views vec persists across pumps (only truncated to this
+        // pump's row count below): the slot writes compare against last
+        // pump's view, and clearing here would turn every pump into a
+        // fresh push — a notify per tick.
+        // The seen scratch is cleared here instead: `Vec::clear` keeps its
+        // capacity, unlike a `BTreeSet`'s node drop.
+        metering.application_seen.clear();
+        let mut motion = false;
         let mut changed = false;
         let mut count = 0;
         let snapshot = &self.state.read(cx).snapshot;
         if visible && let Some(frame) = self.graph_view.canvas_frame.read() {
+            // Pass one: every meter id the snapshot's session rows carry,
+            // whatever the viewport shows. Pruning keys off row membership,
+            // never visibility, so a row scrolled out of the viewport keeps
+            // its clip lamp until the row itself is gone.
+            for node in &frame.world.nodes {
+                let Some(device) = node.vad_playback else {
+                    continue;
+                };
+                let Some((_, sessions)) =
+                    graph::virtual_apps::sessions(snapshot, device).filter(|(_, sessions)| {
+                        Some(sessions.generation) == node.application_generation
+                    })
+                else {
+                    continue;
+                };
+                for row in &sessions.rows {
+                    if let Some(meter) = row.meter.as_ref() {
+                        metering.application_seen.push(meter.id());
+                    }
+                }
+            }
+            metering.application_seen.sort_unstable();
+            metering.application_seen.dedup();
             let viewport = frame.viewport();
+            // Pass two: the rows the canvas actually paints, each pumped
+            // once.
             for (node, layout) in frame.world.nodes.iter().zip(&frame.nodes) {
                 let Some(device) = node.vad_playback else {
                     continue;
@@ -895,27 +986,105 @@ impl StudioShell {
                     else {
                         continue;
                     };
-                    let value = (meter.id(), meter.read());
-                    if let Some(existing) = readings.get_mut(count) {
-                        changed |= *existing != value;
-                        *existing = value;
+                    let id = meter.id();
+                    let view = if meter.is_live() {
+                        let entry = metering.application_displays.entry(id).or_default();
+                        entry.display.set_preferences(preferences);
+                        let present = meter.read();
+                        match present {
+                            Some(window) => {
+                                let levels = [
+                                    ChannelLevel {
+                                        peak: window.levels[0].peak,
+                                        rms: window.levels[0].rms,
+                                    },
+                                    ChannelLevel {
+                                        peak: window.levels[1].peak,
+                                        rms: window.levels[1].rms,
+                                    },
+                                ];
+                                // The sequence fence lives inside `observe`:
+                                // a republished window is refused there, not
+                                // double-counted here.
+                                entry.display.observe(
+                                    window.sequence,
+                                    true,
+                                    &levels,
+                                    window.window,
+                                    now,
+                                );
+                            }
+                            None => entry.display.drop_source(),
+                        }
+                        entry.display.poll(now, present.is_some());
+                        // Only a freshly published window may latch a clip —
+                        // the node table's rule: observing the persisted
+                        // reading between windows would re-latch a manually
+                        // reset lamp while the stream stalls.
+                        if entry.display.took_window()
+                            && let Some(raw) = entry.display.raw_levels()
+                        {
+                            changed |= entry.clips.observe(raw.len(), |index| raw[index].peak, now);
+                        }
+                        motion |= !entry.display.at_rest();
+                        AppMeterView {
+                            levels: entry
+                                .display
+                                .levels()
+                                .and_then(|levels| <&[DisplayLevel; 2]>::try_from(levels).ok())
+                                .copied(),
+                            clips: [
+                                entry.clips.clips().first().copied().unwrap_or(false),
+                                entry.clips.clips().get(1).copied().unwrap_or(false),
+                            ],
+                        }
                     } else {
-                        readings.push(value);
+                        // Fixture: paint the static reading directly and
+                        // never enter the display table. Screenshots must be
+                        // deterministic, and `from_levels` publishes exactly
+                        // one window whose first ingest would only cover a
+                        // sliver of the integrator and never rest.
+                        meter.read().map_or(
+                            AppMeterView {
+                                levels: None,
+                                clips: [false; 2],
+                            },
+                            |window| AppMeterView {
+                                levels: Some(window.levels.map(|level| DisplayLevel {
+                                    bar: level.peak,
+                                    marker: level.peak,
+                                    rms: level.rms,
+                                })),
+                                clips: [window.levels[0].clip, window.levels[1].clip],
+                            },
+                        )
+                    };
+                    // Slot `count` is this pump's row position: the vec
+                    // persists across pumps, so the write compares against
+                    // last pump's view in the same slot (HC-14: capacity
+                    // reused, no per-pump clear).
+                    if let Some(existing) = metering.application_views.get_mut(count) {
+                        changed |= existing.1 != view;
+                        *existing = (id, view);
+                    } else {
+                        metering.application_views.push((id, view));
                         changed = true;
                     }
                     count += 1;
                 }
             }
+            // Prune the displays whose meter left the snapshot's session
+            // rows (the seen set above covers hidden rows too). A changed
+            // latch set is a display-bearing change like any other.
+            let before = metering.application_displays.len();
+            metering
+                .application_displays
+                .retain(|id, _| metering.application_seen.binary_search(id).is_ok());
+            changed |= metering.application_displays.len() != before;
         }
-        changed |= readings.len() != count;
-        readings.truncate(count);
-        if count == 0 {
-            self.metering.application_meter_last_change = None;
-        } else if changed {
-            // Bridge an occasional unchanged display frame (e.g. 144 Hz
-            // display / 100 Hz measurements) without repainting an idle meter.
-            self.metering.application_meter_last_change = Some(Instant::now());
-        }
+        changed |= metering.application_views.len() != count;
+        metering.application_views.truncate(count);
+        metering.application_motion = motion;
         changed
     }
 

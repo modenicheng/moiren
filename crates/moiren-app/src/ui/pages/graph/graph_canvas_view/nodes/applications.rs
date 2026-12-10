@@ -5,11 +5,11 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use crate::service::{AppSnapshot, VadApplicationMoveFailure, VadApplicationMoveStatus};
-use crate::ui::monitoring::DisplayLevel;
 use crate::ui::pages::graph::{
     graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout},
     vad_sessions, virtual_apps,
 };
+use crate::ui::shell::AppMeterView;
 use crate::ui::theme;
 
 use super::super::NodeMeterReading;
@@ -95,7 +95,7 @@ pub(in crate::ui::pages::graph) struct ApplicationsPaint<'a> {
     pub snapshot: &'a AppSnapshot,
     pub pointer: Option<Point<Pixels>>,
     pub gesture: Option<&'a virtual_apps::Gesture>,
-    pub readings: &'a [(usize, crate::ui::shell::ApplicationReading)],
+    pub views: &'a [(usize, AppMeterView)],
 }
 
 pub(in crate::ui::pages::graph) fn paint_applications(
@@ -342,24 +342,23 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                     },
                     cx,
                 );
-                let (levels, clips) = app
+                // The paint reads only the shell's projection — never the
+                // meter itself — so a row whose shell projection is absent
+                // (the window closed mid-frame) freezes instead of jumping
+                // to whatever the capture owner last published.
+                let view = app
                     .meter
                     .as_ref()
-                    .map(|meter| {
+                    .and_then(|meter| {
                         state
-                            .readings
+                            .views
                             .iter()
-                            .find_map(|(id, reading)| (*id == meter.id()).then_some(*reading))
-                            .unwrap_or_else(|| meter.read())
+                            .find_map(|(id, view)| (*id == meter.id()).then_some(*view))
                     })
-                    .unwrap_or((None, [false; 2]));
-                let levels = levels.map(|channels| {
-                    channels.map(|level| DisplayLevel {
-                        bar: level.peak,
-                        marker: level.peak,
-                        rms: level.rms,
-                    })
-                });
+                    .unwrap_or(AppMeterView {
+                        levels: None,
+                        clips: [false; 2],
+                    });
                 paint_fader_meter_track(
                     frame.window_rect(row.fader),
                     axis,
@@ -367,8 +366,8 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                     FaderMeterReading {
                         position: app.volume,
                         unity: None,
-                        levels: levels.as_ref().map(|levels| levels.as_slice()),
-                        clips: Some(clips),
+                        levels: view.levels.as_ref().map(|levels| levels.as_slice()),
+                        clips: Some(view.clips),
                     },
                     paint.window,
                 );

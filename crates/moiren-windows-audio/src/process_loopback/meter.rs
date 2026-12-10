@@ -1,5 +1,8 @@
-//! One process-loopback owner per admitted application. Capture and measurement
-//! share one ordinary background thread and a private 8 KiB PCM staging area.
+//! One process-loopback owner per admitted application. Capture and
+//! measurement share one ordinary background thread and a private 4096-frame
+//! (32 KiB) PCM staging area. Every native packet publishes one window whose
+//! duration is its frame count over 48 kHz; there is no cross-packet state,
+//! so nothing is ever reset and no samples are dropped.
 
 use super::{ProcessIdentity, identity, stream::open_client};
 use crate::{
@@ -11,16 +14,16 @@ use crate::{
         },
     },
     session_mixer::ApplicationMeter,
-    stats::{DISCONTINUITY, SILENT},
+    stats::SILENT,
     win32_raii::{Apartment, Streaming},
 };
-use std::time::Instant;
 use windows::Win32::Media::Audio::IAudioCaptureClient;
 
-const STAGING_FRAMES: usize = 1024;
+// 4096 stereo f32 frames (32 KiB) per owner; the 16-meter cap bounds the
+// whole process to 512 KiB of staging.
+const STAGING_FRAMES: usize = 4096;
 const FRAME_BYTES: usize = 2 * size_of::<f32>();
 const STAGING_BYTES: usize = STAGING_FRAMES * FRAME_BYTES;
-const WINDOW_FRAMES: usize = crate::NATIVE_SAMPLE_RATE as usize / 100;
 
 /// Opens process loopback directly without a playback graph, clock bridge,
 /// second worker or MMCSS registration. COM lives and is released here.
@@ -31,7 +34,7 @@ pub(crate) fn run(
 ) -> Result<(), CaptureError> {
     let _apartment = api("CoInitializeEx(process meter)", Apartment::new())?;
     let process = identity::open_selected(&target)?;
-    // Windows owns its own scheduling and native buffer. Our 8 KiB staging
+    // Windows owns its own scheduling and native buffer. Our 32 KiB staging
     // limit is independent of the client's native default.
     let (client, event) = open_client(&process, &stop.event, None, |_| {})?;
     // SAFETY: The initialized client is local to this owner thread.
@@ -64,8 +67,6 @@ pub(crate) fn run(
     }
     let _retire = RetireOnExit(meter);
     let mut staging = [0; STAGING_BYTES];
-    let mut window = MeasurementWindow::default();
-    let mut previous_packet = None;
     loop {
         match wait(u32::MAX)? {
             Wake::Stop | Wake::TargetExited => return Ok(()),
@@ -84,7 +85,7 @@ pub(crate) fn run(
             {
                 break;
             }
-            let Some((packet, frames)) =
+            let Some((_, frames)) =
                 with_capture_packet(&capture, packet_limit, FRAME_BYTES, |bytes, packet| {
                     Ok(stage_packet(
                         &mut staging,
@@ -96,19 +97,15 @@ pub(crate) fn run(
             else {
                 break;
             };
-            // The native lease has ended before decoding and measuring samples.
-            let observed = Instant::now();
-            if packet.frames > frames
-                || packet.flags & DISCONTINUITY != 0
-                || previous_packet.is_some_and(|last| {
-                    observed.duration_since(last)
-                        >= crate::session_mixer::meter_readings::STALE_AFTER
-                })
-            {
-                window = MeasurementWindow::default();
+            // A zero-frame packet carries no window: skip it without
+            // publishing, so the display's staleness clock keeps running
+            // on the last real window.
+            if frames == 0 {
+                continue;
             }
-            previous_packet = Some(observed);
-            window.measure(&staging[..frames * FRAME_BYTES], meter, observed);
+            let (levels, clips) = measure(&staging[..frames * FRAME_BYTES], frames);
+            meter.latch(clips);
+            meter.publish(levels, frames);
         }
     }
 }
@@ -129,46 +126,30 @@ fn stage_packet(
     keep
 }
 
-#[derive(Default)]
-struct MeasurementWindow {
-    peaks: [f32; 2],
-    squares: [f64; 2],
-    frames: usize,
-}
-
-impl MeasurementWindow {
-    fn measure(&mut self, bytes: &[u8], meter: &ApplicationMeter, observed: Instant) {
-        let mut clips = [false; 2];
-        for frame in bytes.as_chunks::<FRAME_BYTES>().0 {
-            let channels = frame.as_chunks::<{ size_of::<f32>() }>().0;
-            for (ch, &bytes) in channels.iter().enumerate() {
-                let sample = f32::from_le_bytes(bytes);
-                if sample.is_finite() {
-                    self.peaks[ch] = self.peaks[ch].max(sample.abs());
-                    let sample = f64::from(sample);
-                    self.squares[ch] += sample * sample;
-                    clips[ch] |= sample.abs() >= 1.0;
-                }
-            }
-            self.frames += 1;
-            if self.frames == WINDOW_FRAMES {
-                meter.latch(clips);
-                clips = [false; 2];
-                meter.publish(
-                    std::array::from_fn(|ch| {
-                        (
-                            self.peaks[ch],
-                            (self.squares[ch] / WINDOW_FRAMES as f64).sqrt() as f32,
-                        )
-                    }),
-                    observed,
-                );
-                *self = Self::default();
+/// Pure arithmetic over one staged packet: exactly `frames` stereo f32 LE
+/// frames from the head of the staging area. Per channel it accumulates the
+/// peak (`max |sample|`), the sum of squares in f64 for the RMS, and the clip
+/// flag (`|sample| >= 1.0`). Non-finite samples are skipped so they cannot
+/// poison a peak or the square sum; the RMS denominator still counts every
+/// frame.
+fn measure(staging: &[u8], frames: usize) -> ([(f32, f32); 2], [bool; 2]) {
+    let mut peaks = [0.0_f32; 2];
+    let mut squares = [0.0_f64; 2];
+    let mut clips = [false; 2];
+    for frame in staging[..frames * FRAME_BYTES].as_chunks::<FRAME_BYTES>().0 {
+        let channels = frame.as_chunks::<{ size_of::<f32>() }>().0;
+        for (ch, bytes) in channels.iter().enumerate() {
+            let sample = f32::from_le_bytes(*bytes);
+            if sample.is_finite() {
+                peaks[ch] = peaks[ch].max(sample.abs());
+                let sample = f64::from(sample);
+                squares[ch] += sample * sample;
+                clips[ch] |= sample.abs() >= 1.0;
             }
         }
-        // Only new samples can set the latch, even when a window spans two packets.
-        meter.latch(clips);
     }
+    let levels = std::array::from_fn(|ch| (peaks[ch], (squares[ch] / frames as f64).sqrt() as f32));
+    (levels, clips)
 }
 
 #[cfg(test)]
@@ -185,27 +166,28 @@ mod tests {
     }
 
     #[test]
-    fn publishes_complete_windows_across_packets_and_does_not_relatch_reset_clip() {
-        let meter = ApplicationMeter::new();
-        let mut window = MeasurementWindow::default();
-        let mut pcm = [0; WINDOW_FRAMES * FRAME_BYTES];
-        let now = Instant::now();
+    fn measure_reports_peak_rms_and_clip_per_channel() {
+        let mut pcm = [0; 480 * FRAME_BYTES];
         fill(&mut pcm, [0.5, -1.25]);
-        window.measure(&pcm[..pcm.len() - FRAME_BYTES], &meter, now);
-        assert_eq!(meter.read_at(now), (None, [false, true]));
-        meter.reset_clip();
-        window.measure(&[0; FRAME_BYTES], &meter, now);
-        let (levels, clips) = meter.read_at(now);
-        let levels = levels.unwrap();
-        assert_eq!(levels.map(|level| level.peak), [0.5, 1.25]);
-        assert!((levels[0].rms - 0.5 * (479.0_f32 / 480.0).sqrt()).abs() < 1e-6);
-        assert_eq!(clips, [false; 2]);
-        pcm.fill(0);
-        window.measure(&pcm, &meter, now);
-        assert_eq!(
-            meter.read_at(now).0.unwrap().map(|level| level.peak),
-            [0.0; 2]
-        );
+        let (levels, clips) = measure(&pcm, 480);
+        assert_eq!(levels, [(0.5, 0.5), (1.25, 1.25)]);
+        assert_eq!(clips, [false, true]);
+    }
+
+    #[test]
+    fn measure_handles_odd_frame_counts_and_non_finite_samples() {
+        let mut pcm = [0; 3 * FRAME_BYTES];
+        fill(&mut pcm[..FRAME_BYTES], [0.5, 0.0]);
+        fill(&mut pcm[FRAME_BYTES..2 * FRAME_BYTES], [f32::NAN, 0.0]);
+        fill(&mut pcm[2 * FRAME_BYTES..], [0.25, -2.0]);
+        let (levels, clips) = measure(&pcm, 3);
+        // The NaN frame is skipped for peaks and square sums while the RMS
+        // denominator still counts all three frames.
+        assert_eq!(levels[0].0, 0.5);
+        let expected = ((0.25_f64 + 0.0625) / 3.0).sqrt() as f32;
+        assert!((levels[0].1 - expected).abs() < 1e-6);
+        assert_eq!(levels[1], (2.0, (4.0_f64 / 3.0).sqrt() as f32));
+        assert_eq!(clips, [false, true]);
     }
 
     #[test]
@@ -217,7 +199,7 @@ mod tests {
             stage_packet(&mut staging, &pcm, STAGING_FRAMES + 1, false),
             STAGING_FRAMES
         );
-        assert_eq!(staging, [1; 8 * 1024]);
+        assert_eq!(staging, [1; 32 * 1024]);
         assert_eq!(stage_packet(&mut staging, &[], 1, true), 1);
         assert_eq!(staging[..FRAME_BYTES], [0; FRAME_BYTES]);
     }

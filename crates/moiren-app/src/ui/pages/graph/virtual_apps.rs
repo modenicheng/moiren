@@ -8,10 +8,11 @@ use gpui_kit::InteractiveElement;
 use gpui_kit::base::ScrollbarAxis;
 use gpui_kit::{Bounds, IntoElement, ParentElement, Pixels, Point, Size, point, px, size};
 use moiren_engine::node::VirtualEndpointId;
-use moiren_windows_audio::session_mixer::EndpointSessions;
+use moiren_windows_audio::session_mixer::{ApplicationMeter, EndpointSessions};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// Logical row offsets shared with each Graph-only scrollbar handle.
 #[derive(Clone, Default)]
@@ -147,6 +148,10 @@ struct SourceRow {
     instances: Vec<String>,
     key: String,
     name: String,
+    /// The row meter's display-key, copied out while the snapshot borrow
+    /// is alive: the clip click clears this row's shell-side display latch
+    /// after the dispatch has consumed the rest of the row.
+    meter_id: Option<usize>,
 }
 
 impl SourceRow {
@@ -229,6 +234,7 @@ pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<RowPress
                 instances: row.instances.clone(),
                 key: row.key.clone(),
                 name: super::vad_sessions::application_name(row).into_owned(),
+                meter_id: row.meter.as_ref().map(ApplicationMeter::id),
             };
             let writable = sessions.error.is_none() && (row.volume.is_some() || row.mixed);
             let can_move = sessions.error.is_none()
@@ -272,6 +278,12 @@ pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<RowPress
                     }
                 }
                 RowControl::Clip => {
+                    // The dispatch moves the row identity out of `source`,
+                    // so the display key is copied before it; the latch
+                    // clear runs on the shell, outside the state update,
+                    // and its hold keeps an ongoing overload from
+                    // relighting the lamp under the click.
+                    let meter_id = source.meter_id;
                     shell.state.update(cx, |state, _| {
                         state.dispatch(AppRequest::ResetVadApplicationClip {
                             device: source.device,
@@ -280,6 +292,11 @@ pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<RowPress
                             instances: source.instances,
                         })
                     });
+                    if let Some(id) = meter_id
+                        && let Some(entry) = shell.metering.application_displays.get_mut(&id)
+                    {
+                        entry.clips.reset(Instant::now());
+                    }
                     return;
                 }
                 _ => return,
