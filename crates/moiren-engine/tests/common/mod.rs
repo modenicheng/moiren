@@ -113,6 +113,11 @@ pub enum TestIo {
     /// Two slots; the processor reads input port 0 and writes output port 0
     /// (separate-mode interior processor).
     SeparateReadWrite,
+    /// Three slots; the processor reads input ports 0 and 1 and writes
+    /// output port 0 (separate mode plus an auxiliary sidechain input).
+    /// `main` sizes slot 0 (input port 0) and slot 1 (output port 0);
+    /// `side` sizes slot 2 (input port 1).
+    SeparateSidechain { main: usize, side: usize },
 }
 
 /// Hand-built single-processor engine: the one scaffolding for runtime tests
@@ -148,6 +153,20 @@ pub fn test_engine<P: RtProcessor<f64> + 'static>(
             };
             2
         ],
+        TestIo::SeparateSidechain { main, side } => vec![
+            BufferSlotLayout {
+                channels: main,
+                capacity_frames: config.max_block_frames,
+            },
+            BufferSlotLayout {
+                channels: main,
+                capacity_frames: config.max_block_frames,
+            },
+            BufferSlotLayout {
+                channels: side,
+                capacity_frames: config.max_block_frames,
+            },
+        ],
     };
     let arena = BufferArena::new(&slots, 4096).unwrap();
     let access = match io {
@@ -163,6 +182,20 @@ pub fn test_engine<P: RtProcessor<f64> + 'static>(
             PortAccess::Write {
                 port: 0,
                 slot: arena.slot(1).unwrap(),
+            },
+        ],
+        TestIo::SeparateSidechain { .. } => vec![
+            PortAccess::Read {
+                port: 0,
+                slot: arena.slot(0).unwrap(),
+            },
+            PortAccess::Write {
+                port: 0,
+                slot: arena.slot(1).unwrap(),
+            },
+            PortAccess::Read {
+                port: 1,
+                slot: arena.slot(2).unwrap(),
             },
         ],
     };

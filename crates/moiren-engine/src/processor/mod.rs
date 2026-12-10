@@ -73,6 +73,19 @@ pub trait RtProcessor<S: ProcessingSample>: Send {
     fn transport_interchangeable(&self) -> bool {
         false
     }
+    /// Whether optional auxiliary inputs beside the main IO (such as sidechain
+    /// ports) may change connectivity or channel width across a plan swap
+    /// while this processor instance and its internal state migrate
+    /// unchanged. When `true`, the host still validates the new `PreparedIo`
+    /// through `validate_io`, and the main input/output port layout and
+    /// `state_layout()` must still match exactly. Processors without an input
+    /// port 0 (a pure Source, for example) are refused by the main-port
+    /// comparison even with identical IO, so for such kernels opting in only
+    /// ever tightens reuse. Control-side query only; process never branches
+    /// on it.
+    fn supports_dynamic_sidechain_io(&self) -> bool {
+        false
+    }
     /// Non-RT prepare hook; process never queries or changes its port schema.
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError>;
     fn validate_parameters(&self, _params: ProcessParameters<'_>) -> Result<(), ProcessorError> {
