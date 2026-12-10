@@ -200,8 +200,12 @@ impl<S: ProcessingSample> Builder<S> {
                     } else {
                         (Default::default(), None)
                     };
-                let (kernel, specs) = Compressor::prepare(self.reserved_id()?, settings);
-                let kernel = publisher.map_or_else(move || kernel, Compressor::with_signal);
+                let (kernel, specs) = Compressor::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = publisher.map_or_else(
+                    move || kernel,
+                    |publisher| Compressor::with_signal(channels, publisher),
+                );
                 self.prepared(kernel, specs)?
             }
             NodeKind::Eq => {

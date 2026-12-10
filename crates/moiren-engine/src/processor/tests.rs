@@ -12,6 +12,7 @@ const SINK: ProcessorId = ProcessorId(3);
 
 mod bus;
 mod compressor;
+mod compressor_sidechain;
 mod contracts;
 mod delay;
 mod dynamics;

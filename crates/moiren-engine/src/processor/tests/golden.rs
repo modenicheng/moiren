@@ -380,7 +380,10 @@ where
 fn compressor_golden_matches_the_frozen_pre_sidechain_kernel() {
     fn check<S: ProcessingSample>() {
         run_matrix::<S, _, _, _>(
-            Compressor::new,
+            // One budget covering the widest matrix row: the width loop lives
+            // inside run_matrix, and the prepared budget only needs to admit
+            // every row (per-width budgets are the IO contract tests' job).
+            || Compressor::new(6),
             Compressor::parameters(PROCESSOR, CompressorSettings::default()).to_vec(),
             || LegacyKernel::Compressor(LegacyCompressor::default()),
         );

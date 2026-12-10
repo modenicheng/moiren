@@ -12,8 +12,9 @@ use crate::processor::builtin::sidechain::{
 /// enum) can be exercised without a JSON dependency in this crate. Values
 /// ride `MapDeserializer` (as in the `recorder`/`spectrum` settings tests);
 /// mixed field types need this one enum adapter, unit-variant enums decode
-/// from their name via `StrDeserializer`'s own `EnumAccess`.
-mod wire {
+/// from their name via `StrDeserializer`'s own `EnumAccess`. Visible to the
+/// sibling test modules so the compressor settings serde tests reuse it.
+pub(super) mod wire {
     use serde::de::value::{Error, MapDeserializer};
     use serde::de::{self, Deserialize, IntoDeserializer, Visitor};
     use serde::forward_to_deserialize_any;
