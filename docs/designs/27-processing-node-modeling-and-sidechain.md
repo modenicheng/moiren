@@ -1,6 +1,6 @@
 # 处理节点重新建模与侧链（Sidechain）架构计划
 
-> 状态：草案 v2（2026-12-10 审计修订，基线 `main @ 05f6d6cd`）  
+> 状态：草案 v2（2026-12-10 审计修订，基线 `main @ 05f6d6cd`），S0 已完成（2026-12-10）\
 > 范围：`moiren-core`、`moiren-plugins`、`moiren-engine`、`moiren-app`（含内置动力学处理器、第三方 VST3 / CLAP / VST2 插件与全视图 UI）
 
 **v2 修订记录（2026-12-10，依审计反馈）**
@@ -82,7 +82,7 @@
 | R-5 | Compressor 侧链滤波首版只做 HPF + LPF，Mid Bell 后置 | 原 §7 问题 2 |
 | R-6 | 声道适配只有一个实现，规则收敛为四条 | 原 §4.3.3 |
 | R-7 | Gate / Limiter 改走 Compressor 的“静态默认配置 + DesiredParameter”模式；Compressor 收编进 `BuiltinState` 不在本期 | 原 §4.5.1 |
-| R-8 | VST2 多出的输入按中性标签 `Aux` 暴露：可以连线，但不宣称是侧链；“不伪造端口”的承诺对 VST2 明确例外 | 原 §4.2.5 |
+| R-8 | VST2 额外输入默认 `Aux`；引脚标签命中侧链字样的记为 `Sidechain`、显示 `SC`（R-q，依据 S0 实测）。额外输入仍可连线，不宣称是侧链；“不伪造端口”的承诺对 VST2 明确例外 | 原 §4.2.5 |
 | R-9 | CLAP 以 index 0 为主端口；全部已声明的输出端口都提供缓冲 | 原 §4.2.4 |
 | R-10 | 描述符是逻辑端口的事实源，实例不符走类型化故障；加载工程时对账 | 新增 |
 
@@ -222,11 +222,11 @@ pub struct Port {
 
 这是本次重构的**核心重点**。`moiren-plugins` 保持叶子 crate 定位（不依赖 `moiren-core` / `moiren-engine`）。
 
-> 本节有三项依赖真实插件的假设，由 S0 探测确认后再进入实现：
+> 本节原有三项依赖真实插件的假设，已由 S0 探测实测确认（2026-12-10，记录见[插件总线探测](../experiments/windows/2026-12-10-plugin-bus-probe.md)）：
 >
-> - **A-1**：目标 VST3 插件的 Aux 输入总线默认排列非空，或可经 `setBusArrangements` 协商为主总线排列。
-> - **A-2**：目标 VST2 插件的引脚属性（`effGetInputProperties`）可读，且能据 `VST_PIN_IS_STEREO` 分组。
-> - **A-3**：目标 CLAP 插件的端口 0 即主端口（官方 `audio-ports.h` 规定 main port 必须在 index 0）。
+> - **A-1（已确认，第一析取支）**：目标 VST3 插件的 Aux 输入总线默认排列非空，或可经 `setBusArrangements` 协商为主总线排列。实测 10/10 带 Aux 输入总线的样本默认排列非空（stereo 2 声道）且 `default_active=true`；协商支零实测，只作兜底保留，不得作为前提。
+> - **A-2（已确认）**：目标 VST2 插件的引脚属性（`effGetInputProperties`）可读，且能据 `VST_PIN_IS_STEREO` 分组。实测 12/12 可读、按立体声对分组干净；FabFilter 额外输入引脚 label 原文为 `Stereo Side Chain`。
+> - **A-3（规范 + 夹具确认）**：目标 CLAP 插件的端口 0 即主端口（官方 `audio-ports.h` 规定 main port 必须在 index 0）。证据限于官方规范与自有夹具，第三方 CLAP 待用户真机验收（§6.2）。
 
 #### 4.2.1 统一总线描述符（`crates/moiren-plugins/src/spec.rs`）
 
@@ -298,7 +298,7 @@ pub struct PluginProcessAudio<'a> {
 2. **总线发现与分类**（新模块 `vst3/buses.rs`，不增加 `vst3/mod.rs` 体量）：
    - 遍历 `IComponent::getBusCount(MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT/OUTPUT)`：
      - 首个 `BUS_TYPE_MAIN` 为主输入/输出总线；
-     - 所有 `BUS_TYPE_AUX` 输入总线收集进 `aux_inputs`（保留原始 `bus_index`、`name`、`channel_count`、`default_active`）。默认排列为空（0 声道）的总线先尝试 `setBusArrangements` 协商为主总线排列，协商后仍为 0 的不暴露（A-1）；
+     - 所有 `BUS_TYPE_AUX` 输入总线收集进 `aux_inputs`（保留原始 `bus_index`、`name`、`channel_count`、`default_active`）。S0 实测目标插件默认排列非空且默认激活，协商仅为兜底，不作为主路径；默认排列为空（0 声道）的总线先尝试 `setBusArrangements` 协商为主总线排列，协商后仍为 0 的不暴露（A-1）；
      - `BUS_TYPE_AUX` 输出总线仅记录元数据进 `aux_outputs` 并显式保持未激活（`activateBus(..., 0)`）。
 3. **总线激活与 `ProcessData` 构造**：
    - **已暴露的 Aux 输入总线一律常开**：在 `setActive(true)` 前对每条已暴露的 Aux 输入总线调用 `IComponent::activateBus(MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT, raw_idx, 1)`，必要时先完成 `setBusArrangements` 协商。
@@ -322,7 +322,7 @@ pub struct PluginProcessAudio<'a> {
 2. **缓冲与 `ClapProcess` 构造**：
    - 官方 `process.h` 要求传入的音频缓冲数量等于 `clap_plugin_audio_ports->count()`。`ClapAudio` 预分配 `input_buffers` 与 `output_buffers`（长度分别等于插件声明的输入、输出端口数）及平铺的指针表；
    - `ClapProcess.audio_inputs_count` / `audio_outputs_count` 取各自缓冲长度（修正原先写死 `1` 的问题）；
-   - 额外的输出端口每块清零后传入，输出丢弃；未实现 `CLAP_EXT_AUDIO_PORTS_ACTIVATION` 的插件不能停用端口，宿主必须为全部已声明端口提供缓冲；
+   - 额外的输出端口每块清零后传入，输出丢弃；未实现 `CLAP_EXT_AUDIO_PORTS_ACTIVATION`（`clap.audio-ports-activation/2`，官方 1.2.10 正式 id）的插件不能停用端口，宿主必须为全部已声明端口提供缓冲；
    - 未连接的侧链端口填零并设置 `constant_mask = silence_mask(channel_count)`；已连接时 `constant_mask = 0`。
 3. **副作用**：此前因无端口带 main 标记而被判 `NoAudioPorts` 的 CLAP 插件将变为可用，验收矩阵需覆盖（§6.2）。
 
@@ -336,7 +336,7 @@ pub struct PluginProcessAudio<'a> {
      - 若 `num_inputs > num_outputs`：剩余输入 `num_outputs..num_inputs` 记为 `Aux` 总线（R-8）。能读到 `VstPinProperties` 时按 `VST_PIN_IS_STEREO` 分组，名称取自组内首个引脚的 `label`；读不到或标签为空时整体作为一条总线，名称回退为 `Aux`；
      - `Vst2Audio.input_ptrs` 长度等于 `effect.num_inputs`，未映射到任何总线的多余通道永远绑定到预分配的静态只读零缓冲，保证 `processReplacing` 收到的指针数组长度严格等于 `effect.num_inputs`。
 3. **RT 零分配 `processReplacing`**：每次 `process` 按总线映射写入主输入与 Aux 输入指针（未连接的 Aux 指向预分配静音平面）。
-4. **标签问题（R-8）**：VST2 插件只报告“几入、几出”两个数字，没有总线信息。宿主按惯例把 `0..num_outputs` 当主输入，其余当额外输入，但无法知道额外输入是不是侧链：FabFilter Pro-C 2 的 VST2 版多出的两路确实是侧链，而一个 6 入 2 出的环绕下混插件多出的四路与侧链无关。因此 VST2 的额外输入一律标为 `AUX`：可以连线，音频行为与侧链端口完全相同，只是不叫 `SC`。唯一的线索是引脚标签（`VstPinProperties.label`，由插件作者自愿填写，可能为空或只是 `Input 3`）。是否增加一条“标签含 sidechain、key 等字样时显示为 `SC`”的规则，由 S0 探测到的 FabFilter 引脚标签决定（§7）；该选择只影响标签文字，不影响音频。
+4. **标签问题（R-8）**：VST2 插件只报告“几入、几出”两个数字，没有总线信息。宿主按惯例把 `0..num_outputs` 当主输入，其余当额外输入，但无法知道额外输入是不是侧链：FabFilter Pro-C 2 的 VST2 版多出的两路确实是侧链，而一个 6 入 2 出的环绕下混插件多出的四路与侧链无关。因此 VST2 的额外输入一律标为 `AUX`：可以连线，音频行为与侧链端口完全相同，只是不叫 `SC`。唯一的线索是引脚标签（`VstPinProperties.label`，由插件作者自愿填写，可能为空或只是 `Input 3`）。是否增加一条“标签含 sidechain、key 等字样时显示为 `SC`”的规则，由 S0 探测到的 FabFilter 引脚标签决定（§7）；该选择只影响标签文字，不影响音频。S0 已实测（2026-12-10，见[插件总线探测](../experiments/windows/2026-12-10-plugin-bus-probe.md)）：FabFilter 额外输入引脚 label 原文为 `Stereo Side Chain`，据此落地 R-q 规则——额外输入按 `VST_PIN_IS_STEREO` 分组后，取组内首个引脚的 `label`，去掉空格并转小写，包含 `sidechain` 则该总线角色记为 `Sidechain`、UI 标 `SC`，否则记为 `Aux`、UI 标 `AUX`；标签读不到或为空一律 `Aux`。只收录有实测证据的关键词（`side chain` / `sidechain`），`key` 等字样无样本支撑、不收录；该规则只影响标签与角色，不影响音频。
 
 #### 4.2.6 扫描器、缓存与交叉 FFI 测试
 
@@ -614,7 +614,7 @@ cargo test -j 2 --locked -p moiren-app --features gpui-test -- --test-threads=2
 
 ### 6.2 真机第三方插件验收矩阵（用户侧运行）
 
-商业插件无法进入 CI。S3 与 S4 完成后在本机用真实插件逐项验收：
+商业插件无法进入 CI。S3 与 S4 完成后在本机用真实插件逐项验收。S0 探测时本机无第三方 CLAP，凡涉及 CLAP 的条目（含第 1、2 项的 CLAP 版）需安装后验收：
 
 1. **FabFilter Pro-C 2（VST3 + CLAP + VST2）**：
    - 扫描均识别为可用，总线摘要显示主总线 2ch + 侧链总线 2ch（VST2 的 4in / 2out 不再被判不可用）；
@@ -626,8 +626,8 @@ cargo test -j 2 --locked -p moiren-app --features gpui-test -- --test-threads=2
    - 无侧链插件不显示三角端口；
    - 在 Pro-C 2 与 Pro-G 之间替换插件时，已有侧链连线保留；替换为无侧链插件时侧链边断开且 `Ctrl+Z` 可恢复连线。
 4. **描述符与实例不一致**：插件升级后未重扫时，节点给出类型化故障与重扫提示，不出现静默降级或崩溃。
-5. **CLAP 多输出端口插件**（本机有则验）：加载与处理不崩溃，额外输出端口被安全丢弃。
-6. **无 main 标记的 CLAP 插件**：此前被判不可用的，现按 index 0 为主端口正常加载。
+5. **CLAP 多输出端口插件**（本机无第三方 CLAP，需安装后验收）：加载与处理不崩溃，额外输出端口被安全丢弃。
+6. **无 main 标记的 CLAP 插件**：此前被判不可用的，现按 index 0 为主端口正常加载（本机无第三方 CLAP，需安装后验收）。
 7. **B 类观察**：记录“Aux 常开且未连线时行为异常”的插件清单；有则按 §4.2.3 的处置立项。
 8. **内置 `Compressor` / `Gate` / `Limiter`**：验证 `Auto` / `Internal` / `External` 与只读有效来源、`Audition` 试听（含卡片徽标）、HPF / LPF 滤波对触发频率的过滤、`Stereo Link` 0% 与 100% 行为、Gate `Duck` 模式闪避、调参期间零图重编译、连线期间包络状态不重置。
 9. **旧工程与 autosave**：用改造前版本保存的工程和 autosave 在新版本正常打开，三类节点与连线完整。
@@ -648,11 +648,7 @@ cargo test -j 2 --locked -p moiren-app --features gpui-test -- --test-threads=2
 | Limiter Output Ceiling | 不新增，`Threshold` 即上限 | D-5 |
 | 侧链语义色 | 采用新的专用颜色，建议黄绿色相带，S3c-2 截图确认 | D-6、§4.5.4 |
 | 并行线 | `node-card-redesign` 按弃用处理，暂不清理；`media-playlist` 与本计划并行 | §1 |
-
-**待 S0 探测后决定**
-
-- **VST2 额外输入的标签是否引入引脚标签规则**（R-8，说明见 §4.2.5）。S0 若探测到 FabFilter 的 VST2 引脚带有可识别的侧链字样，则增加“标签匹配时显示为 `SC`”的规则，让同一插件的 VST2 版与 VST3 版标签一致；若标签为空或无用，VST2 一律显示 `AUX`。只影响标签文字，不影响音频。
-- S0 对 A-1 / A-2 / A-3 的确认结果（§4.2）。
+| VST2 标签规则 | R-q | 2026-12-10 S0 实测 |
 
 ---
 

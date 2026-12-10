@@ -16,7 +16,7 @@ Deliberately leaf crate: CLAP/VST2/VST3 binary loading, scanning, and realtime p
 - `src/editor.rs`: split audio/GUI ownership contracts (`PluginController` `!Send`, `EditorHostCallbacks`, `instantiate_split`, `SplitPluginInstance`) with lockless `rtrb` UI↔RT parameter ring buffers for CLAP (`clap.gui`/`clap.timer-support`/`clap.thread-check`), VST2 (`EFF_EDIT_*`/`audioMasterAutomate`/`MVS2` fallback), and VST3 (`IPlugView`/`IPlugFrame`/`IPlugViewContentScaleSupport`).
 - `src/guard.rs`: control-side panic guard. Every non-RT host call into plugin code goes through `guarded`, which turns a Rust panic unwinding out of the plugin into `PluginError::PluginPanic` (plugin path + call site).
 - `src/scanner.rs`: shared scanner subprocess entry for the installed desktop executable and the standalone `moiren-plugin-scanner` binary. The desktop dispatches its internal scanner mode before app startup, so `cargo run -p moiren-app` and the Windows installer each need only the desktop executable.
-- `tests/plugin_ffi.rs` builds a self-contained gain fixture cdylib and exercises all three entry points; `tests/sandbox.rs` covers the scanner process; `examples/probe.rs` is a manual probe.
+- `tests/plugin_ffi.rs` builds a self-contained gain fixture cdylib and exercises all three entry points; `tests/sandbox.rs` covers the scanner process; `examples/probe.rs` is a manual probe. Pass `--buses` as the first argument for a read-only bus/port/pin diagnostic (VST3 buses, CLAP ports, VST2 pins); it skips rendering and state round-trips.
 
 ## Contracts
 
