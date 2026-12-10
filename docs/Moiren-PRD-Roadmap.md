@@ -1,7 +1,7 @@
 # Moiren 需求文档与功能规划
 
 > 状态：Draft / 当前讨论基线  
-> 更新日期：2026-12-06（Channel Splitter 与处理器机架移除；§11.2 保留 VAD 修订注记）
+> 更新日期：2026-12-11（§11.2 追加 2026-12-06/12-07 USB/IP 决议修订注记；决议 owner 见 `docs/TODO.md`）
 > 文档目标：统一产品需求、功能边界、架构约束与开发顺序。本文优先采用最近一次已收敛设计；尚未验证或仍有争议内容统一标为“待定”。
 
 ---
@@ -652,6 +652,8 @@ Discord / OBS / Game
 首版不开发 VAD。
 
 > 2026-11-11 修订：ACX VAD 内核驱动已作为独立工作线交付（`driver/vad/`，gate 状态见 `driver/vad/STATUS.md`）；本节其余 Virtual Endpoint 能力（Dynamic Endpoint、Virtual Capture / Playback Endpoint、Bus 导出）仍按下列顺序后置。
+>
+> 2026-12-06/12-07 修订：正式版虚拟设备统一走 USB/IP；自研 ACX 驱动不随正式版分发、不作为运行时后备（决议 owner 见 `docs/TODO.md` 2026-12-07 条目）；§11.3 的 VAD ASIO 规划前提相应变化，ACX 相关条目转入研究线。
 
 核心稳定后再进入：
 

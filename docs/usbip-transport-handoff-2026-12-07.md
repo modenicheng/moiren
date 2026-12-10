@@ -3,6 +3,10 @@
 状态：交接快照（2026-12-07，基线 `main @ 1f9b5e83`，PR #233 已合并）。
 真机高负载验收尚未执行；S3（去分配、写线程、晚到计数）与 96 kHz 参数化未开始。
 
+> **Update（2026-12-11）**：S3.1–S3.3 已随依赖 rev `5528736` 落地，见
+> [26-usbip-transport-scheduling.md](designs/26-usbip-transport-scheduling.md)（design 26）；
+> §7 的 96 kHz 参数化仍未开始，已迁入 design 26 S 表作为 owner。
+
 本文是交接下来的人/会话用的完整上下文：做完了什么、现在卡在哪、下一步按什么顺序做、
 哪些结论是代码事实、哪些只是假设。设计与事实的 owner 是
 [26-usbip-transport-scheduling.md](designs/26-usbip-transport-scheduling.md)；

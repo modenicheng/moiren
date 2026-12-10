@@ -1,5 +1,11 @@
 # Design 22: Fader feel — local-first values and a revision-fenced write-back
 
+状态：已实施（`feat/fader-feel` 已随 #165=de926079 于 2026-11-10 并入 main，详见下方 Status 段）
+
+注（2026-12-11 补）：mixer I/O 原型实验（2026-11-09/10，未入库）结论已随
+#163（b2f9f7e9）落地；mixer-io-prototype 图标出处见
+`crates/moiren-app/assets/icons/manifest.json`；原型目录不入库。
+
 Status: implemented on `feat/fader-feel` (2026-11-10). The investigation
 ran read-only on `main` @ `27aa57d7`; the implementation is based on `main`
 @ `6fd8268c`, which includes the strip I/O block (#163) and the send-bar

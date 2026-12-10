@@ -1,5 +1,9 @@
 # Render architecture: full-rate on demand
 
+状态：已实施（部分）（2026-10-31：P1=#46（4cca5a8c）、P2=#42/#48/#50（a7eb513e /
+6898b8a2 / c47035c0）落地；P3/P4 并入 design 17，随 #53（dc9b38af）落地。见文末
+Status update 段）
+
 Assessment and roadmap for two rendering goals that the current UI only
 partially meets:
 

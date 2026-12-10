@@ -94,6 +94,9 @@ fixture 侧的接口指针偏移错误(VST3 多接口对象的 this 调整),证�
 
 ## 5. MVP 排除项(后续工作)
 
+> 限定(2026-12-11 注):以下为 engine/crate MVP 时点(2026-11-02)的排除项;
+> 应用层(浏览器/编辑器)已由 §7 演进记录落地并随 #248(85663db9)并入 main(2026-12-10)。
+
 - GUI 编辑器、sidechain、MIDI、bypass 参数特判、sample-accurate 参数曲线
 - 宿主扩展:CLAP thread-check/logging、VST3 IPlugView/IHostApplication 派生
   接口、重启请求(restartComponent/request_restart 目前为确认即忽略)

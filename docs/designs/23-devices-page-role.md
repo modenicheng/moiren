@@ -487,3 +487,11 @@ B 之后 UI 不再产出 `SessionSpec`，service 里它只剩内部用途。范�
 并去掉"候选""意图"措辞；`session.limit` 丢弃（B 不兑现、C 删类型）；**Start 按钮不再
 因图无效而置灰**（§4.2，按推荐方案：可点、service 校验、错误落在节点上就近显示）。
 设计定稿。
+
+## 11. 截图（2026-12-11 补挂）
+
+重建设备页截图（2026-11-10，随 `0084e0ae` "docs: capture the rebuilt devices page" 提交）：
+
+- [screenshots/2026-11-10-devices-role/comfortable-devices.png](screenshots/2026-11-10-devices-role/comfortable-devices.png)（comfortable 密度）
+- [screenshots/2026-11-10-devices-role/compact-devices.png](screenshots/2026-11-10-devices-role/compact-devices.png)（compact 密度）
+- [screenshots/2026-11-10-devices-role/comfortable-device-override.png](screenshots/2026-11-10-devices-role/comfortable-device-override.png)（设备覆写 inspector）

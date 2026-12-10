@@ -1,5 +1,7 @@
 # Design 17: Two-tier UI components — hot surfaces and cached panels
 
+状态：已实施（2026-10-31；#53=dc9b38af 并入 main，证据提交 6c38f30..dc9b38a，详见下方 Status 段）
+
 Status: implemented (2026-10-31, commits 6c38f30..dc9b38a). User decisions
 D1–D3 confirmed 2026-10-31. Validation: the full gpui-test suite, the
 workspace gates, and an `ui_capture` run — meter motion on the Mixer page

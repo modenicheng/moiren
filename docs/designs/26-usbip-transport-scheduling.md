@@ -136,6 +136,7 @@ USB/IP 计数器通过 carrier probe 上屏，不新增音频线程读取：
 | S3 | fork 内去掉每 URB 分配、把 socket 写移出完成线程 | H1 真机结果 |
 | S4 | USB/IP server 独立进程，优先级类独立 | S3 |
 | S5 | 自研 UAC2 server，替换线程/缓冲模型 | 产品决策 |
+| 96 kHz 参数化 | **未开始**：USB/IP 端点采样率参数化（`Uac2Config.sample_rate` 改每端点值、`prepare_streams` transfer 计算、SRC 方向），2026-12-07 交接文档 §7 独立线迁入此处跟踪 | 独立线；需真机验证 `usbaudio2.sys` 对 96 kHz UAC2 描述符的枚举 |
 
 S3 的现状：S3.1（迟到/写耗时计数）、S3.2（零分配流式）与 S3.3（写线程解耦）都已在 fork
 实现并随 `5528736` 进入本仓库；完成线程不再写 socket（事实 5 已消解）。S3.1 的计数器现在

@@ -1,5 +1,7 @@
 # Design 18: Node cards and wiring interaction
 
+状态：提案/分批落地中（评估基线 df7d488；节点卡片部分已由后续 PR 落地）
+
 Full rewrite of the graph-canvas node card plus the connection interaction
 model, on top of the design-17 two-tier cache (cached panel + hot layer).
 The goal is fewer steps for the common operations: wiring that tolerates
