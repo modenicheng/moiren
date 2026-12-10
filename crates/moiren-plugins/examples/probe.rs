@@ -26,7 +26,7 @@
 use std::{collections::HashMap, io::Write as _, path::PathBuf, time::Instant};
 
 use moiren_plugins::{
-    PluginDescriptor, PluginFormat, PluginInstance,
+    PluginDescriptor, PluginFormat, PluginInstance, PluginProcessAudio,
     clap::ports,
     instantiate,
     scan::{default_directories, scan_directories},
@@ -400,7 +400,14 @@ fn render_sine(instance: &mut dyn PluginInstance) {
         let mut borrowed_outputs: Vec<&mut [f32]> =
             outputs.iter_mut().map(|s| s.as_mut_slice()).collect();
         let started = Instant::now();
-        if let Err(error) = instance.process(&borrowed_inputs, &mut borrowed_outputs, &[]) {
+        if let Err(error) = instance.process(
+            PluginProcessAudio {
+                main_inputs: &borrowed_inputs,
+                main_outputs: &mut borrowed_outputs,
+                aux_inputs: &[],
+            },
+            &[],
+        ) {
             println!("  audio: process FAILED at block {block}: {error}");
             return;
         }
