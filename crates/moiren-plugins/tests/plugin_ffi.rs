@@ -17,7 +17,7 @@ use libloading::Library;
 use moiren_plugins::{
     EditorHostCallbacks, EditorSize, PluginInstance, RawWindowHandle, instantiate,
     instantiate_split, scan,
-    spec::{PluginDescriptor, PluginFormat, PluginParamEvent},
+    spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParamEvent},
 };
 
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -83,6 +83,7 @@ fn descriptor(format: PluginFormat, id: &str) -> PluginDescriptor {
         is_synth: false,
         has_editor: false,
         categories: Vec::new(),
+        buses: PluginBusLayout::default(),
     }
 }
 

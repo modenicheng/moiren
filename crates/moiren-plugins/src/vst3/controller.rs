@@ -19,7 +19,7 @@ use crate::{
     editor::{EditorHostCallbacks, EditorSize, PluginController, RawWindowHandle},
     guard::guarded,
     instance::PluginInstance,
-    spec::{PluginDescriptor, PluginError, PluginFormat, PluginParameterSpec},
+    spec::{PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParameterSpec},
 };
 
 impl PluginController for Vst3Controller {
@@ -447,6 +447,7 @@ pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, Plu
             is_synth,
             has_editor: false,
             categories,
+            buses: PluginBusLayout::default(),
         });
     }
     // SAFETY: the factory2 pointer, when non-null, holds one reference.

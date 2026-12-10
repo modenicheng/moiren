@@ -6,7 +6,7 @@ use crate::service::{
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_plugins::{
     sandbox::{PluginClassIdentity, PluginClassOutcome, PluginProbeResult},
-    spec::{PluginFormat, PluginSupportError},
+    spec::{PluginBusLayout, PluginFormat, PluginSupportError},
 };
 use std::path::{Path, PathBuf};
 
@@ -251,6 +251,7 @@ fn large_plugin_catalog_renders_only_visible_rows_and_can_scroll_to_last(
                 is_synth: false,
                 has_editor: false,
                 categories: Vec::new(),
+                buses: PluginBusLayout::default(),
             },
             parameters: Vec::new(),
             latency_frames: 0,
@@ -363,7 +364,7 @@ impl ScanFixture {
         let preferences = self.0.join("preferences.json");
         crate::project::write_json(
             &self.0.join("plugin-scan-cache.json"),
-            &serde_json::json!({ "version": 4, "modules": modules }),
+            &serde_json::json!({ "version": 5, "modules": modules }),
         )
         .unwrap();
         let mut context = ServiceContext::default();

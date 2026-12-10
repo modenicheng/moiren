@@ -3931,7 +3931,7 @@ fn eq_point_edited_during_band_preparation_reaches_the_active_plan() {
 fn plugin_init_fault_is_located_and_rebinding_replaces_its_cause() {
     use moiren_plugins::{
         sandbox::{SandboxDescriptor, SandboxReport},
-        spec::{PluginDescriptor, PluginFormat},
+        spec::{PluginBusLayout, PluginDescriptor, PluginFormat},
     };
 
     let mut rig = Rig::new();
@@ -3966,6 +3966,7 @@ fn plugin_init_fault_is_located_and_rebinding_replaces_its_cause() {
         is_synth: false,
         has_editor: false,
         categories: Vec::new(),
+        buses: PluginBusLayout::default(),
     };
     let id = descriptor.stable_id();
     rig.c

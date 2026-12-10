@@ -2080,7 +2080,9 @@ fn settled_lifecycle_projections_do_not_advance_the_state_epoch() {
 /// a known stable id. `channels` overrides the bus width for the adaptation
 /// suites; the stable id stays the same shape.
 fn plugin_library_fixture_at(channels: u32) -> (PluginLibrary, String) {
-    use moiren_plugins::spec::{PluginDescriptor, PluginFormat, PluginParameterSpec};
+    use moiren_plugins::spec::{
+        PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec,
+    };
     let descriptor = PluginDescriptor {
         format: PluginFormat::Clap,
         path: "/plugins/fixture.clap".into(),
@@ -2093,6 +2095,7 @@ fn plugin_library_fixture_at(channels: u32) -> (PluginLibrary, String) {
         is_synth: false,
         has_editor: false,
         categories: Vec::new(),
+        buses: PluginBusLayout::default(),
     };
     let key = descriptor.stable_id();
     (

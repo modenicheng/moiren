@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use gpui_kit::{AppContext, SharedString, px};
 use moiren_plugins::{
     sandbox::{SandboxDescriptor, SandboxReport},
-    spec::{PluginDescriptor, PluginFormat},
+    spec::{PluginBusLayout, PluginDescriptor, PluginFormat},
 };
 
 use super::*;
@@ -42,6 +42,7 @@ fn seeded_plugin(name: &str, vendor: &str, format: PluginFormat, file: &str) -> 
             is_synth: false,
             has_editor: false,
             categories: Vec::new(),
+            buses: PluginBusLayout::default(),
         },
         parameters: Vec::new(),
         latency_frames: 0,
