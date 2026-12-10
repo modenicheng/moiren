@@ -82,22 +82,44 @@ impl NodeKind {
         }
         Ok(())
     }
-    /// Width of each stream controlled by a node's shared channel strip.
+    /// Width of each stream controlled by a node's shared channel strip:
+    /// the layout's first output, or the channel count itself when the kind
+    /// declares no output (Sink).
     pub fn strip_channels(self, channels: usize) -> usize {
-        self.port_width(channels, PortRole::Output)
+        self.port_layout(channels)
+            .outputs
+            .first()
+            .map_or(channels, |spec| spec.constraint.channels())
     }
 
-    pub(super) fn port_width(self, channels: usize, role: PortRole) -> usize {
-        match (self, role) {
-            (Self::ChannelSplitter, PortRole::Output) => 1,
-            _ => channels,
-        }
-    }
-    pub(super) fn initial_ports(self, channels: usize) -> (usize, usize) {
+    /// Declarative port layout: the single source of truth for which ports
+    /// a kind carries at `channels`, how wide they are, and which input a
+    /// Bus may append. Port creation, `validate`, and strip width all read
+    /// from it.
+    pub(super) fn port_layout(self, channels: usize) -> PortLayout {
         match self {
-            Self::Source | Self::Bus => (0, 1),
-            Self::Sink => (1, 0),
-            Self::ChannelSplitter => (1, channels),
+            Self::Source => PortLayout {
+                inputs: Vec::new(),
+                outputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
+                appendable_input: None,
+            },
+            Self::Sink => PortLayout {
+                inputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
+                outputs: Vec::new(),
+                appendable_input: None,
+            },
+            Self::Bus => PortLayout {
+                // Created without inputs; same-spec inputs are appended one
+                // by one afterwards, all matching the output width.
+                inputs: Vec::new(),
+                outputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
+                appendable_input: Some(PortSpec::main(ChannelConstraint::Exact(channels))),
+            },
+            Self::ChannelSplitter => PortLayout {
+                inputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
+                outputs: vec![PortSpec::main(ChannelConstraint::Exact(1)); channels],
+                appendable_input: None,
+            },
             Self::Gain
             | Self::Pan
             | Self::Compressor
@@ -109,7 +131,11 @@ impl NodeKind {
             | Self::Recorder
             | Self::Meter
             | Self::SpectrumAnalyzer
-            | Self::Plugin => (1, 1),
+            | Self::Plugin => PortLayout {
+                inputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
+                outputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
+                appendable_input: None,
+            },
         }
     }
 }
@@ -120,21 +146,93 @@ pub enum PortRole {
     Output,
 }
 
+/// Semantic class of a port. Every port is `Main` until the sidechain
+/// campaign introduces dedicated sidechain inputs (design 27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortKind {
+    #[default]
+    Main,
+    /// Dedicated sidechain input; declared by layouts but not created yet.
+    Sidechain,
+}
+
+/// A port's channel-count policy and the single source of truth for its
+/// width. `Exact` pins the width; `Any` is reserved for sidechain ports,
+/// which accept any nonzero upstream width (design 27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelConstraint {
+    Exact(usize),
+    /// Accepts any nonzero width; `nominal` is the declared reference width
+    /// for display and default adaptation, never a connection limit.
+    Any {
+        nominal: usize,
+    },
+}
+impl ChannelConstraint {
+    /// The width a port carrying this constraint presents.
+    pub fn channels(self) -> usize {
+        match self {
+            Self::Exact(width) => width,
+            Self::Any { nominal } => nominal,
+        }
+    }
+}
+
+/// One port position in a [`PortLayout`]: semantic kind plus width policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PortSpec {
+    pub(super) kind: PortKind,
+    pub(super) constraint: ChannelConstraint,
+}
+impl PortSpec {
+    /// Every layout position is a Main port until sidechain inputs arrive.
+    const fn main(constraint: ChannelConstraint) -> Self {
+        Self {
+            kind: PortKind::Main,
+            constraint,
+        }
+    }
+}
+
+/// The declared port set of a [`NodeKind`] at a given channel count, shared
+/// by port creation, `validate`, and strip width. Bus inputs are uncounted:
+/// the layout declares the spec appended inputs must carry instead of a
+/// fixed list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PortLayout {
+    pub(super) inputs: Vec<PortSpec>,
+    pub(super) outputs: Vec<PortSpec>,
+    /// Spec every dynamically appended input must carry; `None` when the
+    /// kind has no dynamic inputs beyond the fixed list.
+    pub(super) appendable_input: Option<PortSpec>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Port {
     pub(super) id: PortId,
-    pub(super) channels: usize,
     pub(super) role: PortRole,
+    pub(super) kind: PortKind,
+    pub(super) constraint: ChannelConstraint,
 }
 impl Port {
     pub fn id(&self) -> PortId {
         self.id
     }
-    pub fn channels(&self) -> usize {
-        self.channels
-    }
     pub fn role(&self) -> PortRole {
         self.role
+    }
+    /// Semantic class of this port; always `Main` until sidechain ports
+    /// arrive.
+    pub fn kind(&self) -> PortKind {
+        self.kind
+    }
+    /// Width of the stream this port carries, derived from its constraint.
+    pub fn channels(&self) -> usize {
+        self.constraint.channels()
+    }
+    /// The port's channel-count policy — the single width truth.
+    pub fn constraint(&self) -> ChannelConstraint {
+        self.constraint
     }
 }
 
