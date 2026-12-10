@@ -13,13 +13,19 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
+    time::Duration,
 };
 
 use libloading::Library;
 use moiren_plugins::{
     EditorHostCallbacks, EditorSize, PluginInstance, PluginProcessAudio, RawWindowHandle,
-    instantiate, instantiate_split, scan,
-    spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParamEvent, PluginSupportError},
+    instantiate, instantiate_split,
+    sandbox::{SandboxConfig, scan_root_sandboxed},
+    scan,
+    spec::{
+        PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginFormat,
+        PluginParamEvent, PluginSupportError,
+    },
 };
 use moiren_plugins::{clap::ports, vst2::pins, vst3::buses};
 
@@ -946,4 +952,99 @@ fn ducker_passes_main_through_when_only_main_bus_is_fed() {
             }
         }
     }
+}
+
+/// The bus layout the VST3 ducker must report after a real instantiation:
+/// exactly its declared sidechain input and tap output, with the
+/// VST3-native indices, names, widths, roles and default-active flags
+/// (design 27 §4.2.3).
+fn assert_ducker_vst3_buses(buses: &PluginBusLayout) {
+    assert_eq!(
+        buses.aux_inputs,
+        vec![PluginAudioBus {
+            index: 1,
+            name: "Stereo Side Chain".into(),
+            channels: 2,
+            role: PluginBusRole::Sidechain,
+            default_active: true,
+        }]
+    );
+    // The tap ships inactive (pinned by the probe test above); discovery
+    // records that fact without acting on it.
+    assert_eq!(
+        buses.aux_outputs,
+        vec![PluginAudioBus {
+            index: 1,
+            name: "Side Chain Tap".into(),
+            channels: 2,
+            role: PluginBusRole::Aux,
+            default_active: false,
+        }]
+    );
+}
+
+/// The instantiate path writes the discovered buses into the live
+/// descriptor, and the main widths stay untouched by the extra output bus.
+#[test]
+fn vst3_instantiation_writes_discovered_buses_into_the_descriptor() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Vst3).clone();
+    let instance = instantiate(&source, SAMPLE_RATE, BLOCK)
+        .unwrap_or_else(|error| panic!("vst3 instantiate: {error}"));
+    let live = instance.descriptor();
+    assert_eq!(live.input_channels, 2, "main width unchanged");
+    assert_eq!(live.output_channels, 2, "main width unchanged");
+    assert_ducker_vst3_buses(&live.buses);
+}
+
+/// The gain class declares no auxiliary buses; discovery leaves the layout
+/// at its default empty value.
+#[test]
+fn vst3_gain_descriptor_has_no_auxiliary_buses() {
+    let scanned = scan::scan_directories(&[fixture_dir().to_path_buf()]);
+    assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
+    let source = scanned
+        .descriptors
+        .iter()
+        .find(|d| d.format == PluginFormat::Vst3)
+        .expect("vst3 descriptor scanned")
+        .clone();
+    let instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("vst3 gain instantiate");
+    assert_eq!(instance.descriptor().buses, PluginBusLayout::default());
+}
+
+/// The sandboxed scanner path (enumeration → live instance probe →
+/// `merge_probe`) carries the discovered buses into the scanned descriptor:
+/// task 16 wired the pass-through with synthetic values, this exercises it
+/// through the real scanner child.
+#[test]
+fn sandboxed_scan_carries_ducker_buses_from_the_live_probe() {
+    let config = SandboxConfig::new(
+        env!("CARGO_BIN_EXE_moiren-plugin-scanner"),
+        Duration::from_secs(60),
+    );
+    let report = scan_root_sandboxed(ducker_dir(), &config).expect("sandboxed ducker scan");
+    // The VST2 product of the same fixture cannot sit on the equal-width
+    // effect bus (pinned by
+    // `vst2_ducker_declares_sidechain_pins_and_is_unhosted_today`), so the
+    // scan carries exactly that one expected failure.
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert!(
+        report.failures[0]
+            .path
+            .to_string_lossy()
+            .ends_with(&format!(
+                "moiren_test_ducker.{}",
+                std::env::consts::DLL_EXTENSION
+            )),
+        "{:?}",
+        report.failures[0]
+    );
+    let vst3 = report
+        .descriptors
+        .iter()
+        .map(|scanned| &scanned.descriptor)
+        .find(|d| d.format == PluginFormat::Vst3)
+        .expect("vst3 ducker descriptor in the sandbox report");
+    assert_ducker_vst3_buses(&vst3.buses);
 }
