@@ -6,10 +6,17 @@
 //! 440 Hz sine through it, reports per-channel output statistics, and
 //! round-trips a state save/load. Scan failures are reported per file.
 //!
+//! With `--buses` as the first argument the per-descriptor work is swapped
+//! for a read-only VST3 bus report (design 27 S0-a): bus type, name,
+//! channel count, default-active flag, and speaker arrangement before and
+//! after one `setBusArrangements` negotiation attempt — no render, no
+//! state round-trip. Non-VST3 descriptors are skipped.
+//!
 //! Usage:
 //!
 //! ```text
 //! cargo run -p moiren-plugins --example probe -- [directory...]
+//! cargo run -p moiren-plugins --example probe -- --buses <directory...>
 //! ```
 //!
 //! This crate has no crash isolation, so a misbehaving plugin can crash or
@@ -18,8 +25,9 @@
 use std::{io::Write as _, path::PathBuf, time::Instant};
 
 use moiren_plugins::{
-    PluginDescriptor, PluginInstance, instantiate,
+    PluginDescriptor, PluginFormat, PluginInstance, instantiate,
     scan::{default_directories, scan_directories},
+    vst3::{abi, buses},
 };
 
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -30,7 +38,13 @@ const TEST_AMPLITUDE: f32 = 0.25;
 const MAX_LISTED_PARAMETERS: usize = 16;
 
 fn main() {
-    let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let buses_mode = arguments
+        .first()
+        .is_some_and(|argument| argument.as_os_str() == "--buses");
+    if buses_mode {
+        arguments.remove(0);
+    }
     let directories = if arguments.is_empty() {
         default_directories()
     } else {
@@ -51,7 +65,11 @@ fn main() {
     );
     for (index, descriptor) in outcome.descriptors.iter().enumerate() {
         println!();
-        probe(index, descriptor);
+        if buses_mode {
+            probe_buses(index, descriptor);
+        } else {
+            probe(index, descriptor);
+        }
     }
 }
 
@@ -114,6 +132,107 @@ fn probe(index: usize, descriptor: &PluginDescriptor) {
 
     render_sine(&mut *instance);
     round_trip_state(&mut *instance);
+}
+
+/// Prints the read-only VST3 bus report for one scanned descriptor
+/// (design 27 S0-a): the bus tables around the one-shot
+/// `setBusArrangements` experiment. Skips instantiation for render and the
+/// state round-trip; non-VST3 descriptors have no bus probe.
+fn probe_buses(index: usize, descriptor: &PluginDescriptor) {
+    println!(
+        "=== [{index}] {} {} ===",
+        descriptor.format.label(),
+        descriptor.name
+    );
+    println!("  id: {}", descriptor.id);
+    println!(
+        "  vendor: {}, version: {}",
+        descriptor.vendor, descriptor.version
+    );
+    println!("  path: {}", descriptor.path.display());
+    if descriptor.format != PluginFormat::Vst3 {
+        println!(
+            "  buses: skipped ({}, bus probe is VST3-only)",
+            descriptor.format.label()
+        );
+        return;
+    }
+
+    // Flush before the plugin runs: if it hangs or crashes, this line is
+    // the only clue about which plugin was at fault.
+    print!("  probing component buses... ");
+    std::io::stdout().flush().expect("stdout flush");
+    let report = match buses::probe_component_buses(&descriptor.path, &descriptor.id) {
+        Ok(report) => report,
+        Err(error) => {
+            println!("FAILED: {error}");
+            return;
+        }
+    };
+    println!("ok");
+
+    println!("  buses before negotiation:");
+    for bus in &report.before {
+        println!("    {}", bus_line(bus));
+    }
+    match report.negotiation_result {
+        buses::NEGOTIATION_NOT_ATTEMPTED => println!("  negotiation: not attempted"),
+        result => println!("  negotiation: tresult 0x{result:08X}"),
+    }
+    println!("  buses after negotiation:");
+    for bus in &report.after {
+        println!("    {}", bus_line(bus));
+    }
+}
+
+/// One grep-able line per bus.
+fn bus_line(bus: &buses::BusReport) -> String {
+    format!(
+        "bus {}[{}] type={} name=\"{}\" ch={} default_active={} arrangement=0x{:x} ({})",
+        bus.direction,
+        bus.index,
+        bus.bus_type,
+        bus.name,
+        bus.channel_count,
+        bus.default_active,
+        bus.arrangement,
+        arrangement_label(bus.arrangement),
+    )
+}
+
+/// Names a speaker arrangement matching a combination the VST3 SDK defines
+/// (`abi::K_SPEAKER_*`, transcribed from vstspeaker.h); unknown masks fall
+/// back to the channel count (popcount).
+fn arrangement_label(arrangement: u64) -> String {
+    let name = match arrangement {
+        abi::K_SPEAKER_EMPTY => "empty",
+        abi::K_SPEAKER_MONO => "mono",
+        abi::K_SPEAKER_STEREO => "stereo",
+        abi::K_SPEAKER_STEREO_SURROUND => "stereo surround",
+        abi::K_SPEAKER_STEREO_CENTER => "stereo center",
+        abi::K_SPEAKER_STEREO_SIDE => "stereo side",
+        abi::K_SPEAKER_STEREO_CLFE => "stereo C+Lfe",
+        abi::K_SPEAKER_30_CINE => "3.0",
+        abi::K_SPEAKER_31_CINE => "3.1",
+        abi::K_SPEAKER_30_MUSIC => "3.0 music",
+        abi::K_SPEAKER_31_MUSIC => "3.1 music",
+        abi::K_SPEAKER_40_CINE => "4.0",
+        abi::K_SPEAKER_41_CINE => "4.1",
+        abi::K_SPEAKER_40_MUSIC => "quadro",
+        abi::K_SPEAKER_41_MUSIC => "quadro+lfe",
+        abi::K_SPEAKER_50 => "5.0",
+        abi::K_SPEAKER_51 => "5.1",
+        abi::K_SPEAKER_60_CINE => "6.0 cine",
+        abi::K_SPEAKER_61_CINE => "6.1 cine",
+        abi::K_SPEAKER_60_MUSIC => "6.0 music",
+        abi::K_SPEAKER_61_MUSIC => "6.1 music",
+        abi::K_SPEAKER_70_CINE => "7.0 cine",
+        abi::K_SPEAKER_71_CINE => "7.1 cine",
+        abi::K_SPEAKER_70_MUSIC => "7.0 music",
+        abi::K_SPEAKER_71_MUSIC => "7.1 music",
+        _ => return format!("unknown, {} ch", arrangement.count_ones()),
+    };
+    name.to_owned()
 }
 
 /// Renders sine blocks through the instance and reports output statistics.
