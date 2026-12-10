@@ -93,6 +93,33 @@ pub(crate) fn resolve_float(
     }
 }
 
+/// The Int counterpart of [`resolve_float`] for the discrete sidechain
+/// schemas (the detection source). Out-of-domain integers decode through the
+/// kernel's own mapping, so this stays total like its float sibling.
+pub(crate) fn resolve_int(
+    intent: &mut impl FnMut(ParameterId, ParamValue) -> ParamValue,
+    parameter: ParameterId,
+    fallback: i64,
+) -> i64 {
+    match intent(parameter, ParamValue::Int(fallback)) {
+        ParamValue::Int(value) => value,
+        _ => unreachable!("validated int parameter"),
+    }
+}
+
+/// The Bool counterpart of [`resolve_float`] for the sidechain switches
+/// (audition, HPF/LPF enables).
+pub(crate) fn resolve_bool(
+    intent: &mut impl FnMut(ParameterId, ParamValue) -> ParamValue,
+    parameter: ParameterId,
+    fallback: bool,
+) -> bool {
+    match intent(parameter, ParamValue::Bool(fallback)) {
+        ParamValue::Bool(value) => value,
+        _ => unreachable!("validated bool parameter"),
+    }
+}
+
 /// Positional float parameter table: parameter `i` pairs `DOMAINS[i]` with
 /// `values[i]`, which is the layout every fixed-schema kernel publishes.
 pub(crate) fn float_specs<const N: usize>(
@@ -143,6 +170,32 @@ pub(crate) fn validate_linked_io(io: &PreparedIo) -> Result<(), ProcessorError> 
         || io.output_channels(0) != Some(channels)
         || channels == 0
         || channels > MAX_CHANNELS
+    {
+        return Err(ProcessorError::InvalidIo);
+    }
+    Ok(())
+}
+
+/// IO contract of the linked kernels with an optional sidechain feed
+/// (design 27, R-ag): port 0 is the equal-width, nonzero main input/output
+/// inside the built-in channel budget, at most one extra input (the feed)
+/// may exist, and a present port 1 keeps its own width in
+/// `1..=MAX_CHANNELS`. The feed width is deliberately free relative to the
+/// main width — the conditioner adapts it. This shared helper does not know
+/// a kernel's prepared channel budget; kernels cap the main width against it
+/// themselves (see `Compressor::validate_io`).
+pub(crate) fn validate_sidechain_io(io: &PreparedIo) -> Result<(), ProcessorError> {
+    let channels = io.input_channels(0).ok_or(ProcessorError::InvalidIo)?;
+    // An absent port 1 under two input ports is a numbering gap, treated
+    // like the zero-width feed it cannot be distinguished from here.
+    let feed_ok =
+        |width: Option<usize>| width.is_some_and(|width| (1..=MAX_CHANNELS).contains(&width));
+    if io.output_count() != 1
+        || io.output_channels(0) != Some(channels)
+        || channels == 0
+        || channels > MAX_CHANNELS
+        || io.input_count() > 2
+        || (io.input_count() == 2 && !feed_ok(io.input_channels(1)))
     {
         return Err(ProcessorError::InvalidIo);
     }

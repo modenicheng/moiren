@@ -56,7 +56,11 @@ pub use gain::Gain;
 pub use gate::{Gate, GateSettings};
 pub use limiter::{Limiter, LimiterSettings};
 pub use pan::Pan;
+// Flat re-export of the sidechain settings types (R-aq): `CompressorSettings.sidechain`
+// is a public field, so its types must be reachable; the frame/conditioner types
+// stay crate-internal behind the `pub(crate)` module.
 pub(crate) use passthrough::PassThrough;
+pub use sidechain::{SidechainSettings, SidechainSource};
 pub(crate) use strip::ChannelStrip;
 pub use strip::{ChannelMode, StripConfig};
 /// The prepared mixing kernel. Dynamic logical input editing stays in core;

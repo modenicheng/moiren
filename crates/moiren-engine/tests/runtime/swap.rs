@@ -722,7 +722,7 @@ fn in_place_compressor_automation_renders_without_rt_allocations_in_both_precisi
                     value: 1.0,
                 }),
             ),
-            ProcessorInstance::new(ProcessorId(2), Compressor::new()),
+            ProcessorInstance::new(ProcessorId(2), Compressor::new(1)),
             ProcessorInstance::new(ProcessorId(4), SinkAdapter(writer)),
         ])
         .unwrap();

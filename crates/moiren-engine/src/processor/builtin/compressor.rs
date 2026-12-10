@@ -1,14 +1,16 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
+use super::MAX_CHANNELS;
 use super::dynamics::{
-    ReductionSignal, db_to_gain, float_specs, resolve_float, smooth, validate_float_domains,
-    validate_linked_io,
+    ReductionSignal, db_to_gain, float_specs, resolve_bool, resolve_float, resolve_int, smooth,
+    validate_float_domains, validate_sidechain_io,
 };
+use super::sidechain::{FREQUENCY_RANGE, SidechainSettings, SidechainSource};
 use crate::{
     buffer::{FrameIo, PreparedIo, ProcessIo},
-    control::{FloatRamp, ParamSpec, ProcessParameters},
+    control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
     sample::ProcessingSample,
 };
-use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
+use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher};
 
 /// Initial control-side values. Gains, threshold and knee are dB; times are ms.
@@ -25,6 +27,10 @@ pub struct CompressorSettings {
     pub makeup_gain_db: f64,
     pub output_gain_db: f64,
     pub mix: f64,
+    /// Sidechain detection conditioning. Defaults keep the pre-sidechain
+    /// kernel behaviour, so the frame loop reads them without changing a
+    /// single sample.
+    pub sidechain: SidechainSettings,
 }
 
 impl Default for CompressorSettings {
@@ -40,14 +46,18 @@ impl Default for CompressorSettings {
             makeup_gain_db: 0.0,
             output_gain_db: 0.0,
             mix: 1.0,
+            sidechain: SidechainSettings::default(),
         }
     }
 }
 
 /// Feedforward peak compressor with one detector shared by all channels.
-/// Persistent state occupies fixed storage independent of block/channel count.
-#[derive(Debug, Default)]
+/// Persistent state occupies fixed storage independent of block/channel count;
+/// construction fixes the main-IO channel budget that [`Compressor::validate_io`]
+/// enforces (per-channel envelopes arrive with the sidechain frame loop).
+#[derive(Debug)]
 pub struct Compressor {
+    channels: usize,
     reduction_db: f64,
     hold_elapsed_frames: u64,
     signal: Option<ReductionSignal>,
@@ -64,6 +74,15 @@ impl Compressor {
     pub const MAKEUP_GAIN: ParameterId = ParameterId(7);
     pub const OUTPUT_GAIN: ParameterId = ParameterId(8);
     pub const MIX: ParameterId = ParameterId(9);
+    // Sidechain schema (design 27): the discrete source, the audition and
+    // filter switches, the filter frequencies and the stereo-link amount.
+    pub const SC_SOURCE: ParameterId = ParameterId(10);
+    pub const SC_AUDITION: ParameterId = ParameterId(11);
+    pub const SC_HPF_ENABLED: ParameterId = ParameterId(12);
+    pub const SC_HPF_FREQ: ParameterId = ParameterId(13);
+    pub const SC_LPF_ENABLED: ParameterId = ParameterId(14);
+    pub const SC_LPF_FREQ: ParameterId = ParameterId(15);
+    pub const SC_LINK: ParameterId = ParameterId(16);
 
     const DOMAINS: [(f64, f64); 10] = [
         (-60.0, 60.0),
@@ -78,42 +97,131 @@ impl Compressor {
         (0.0, 1.0),
     ];
 
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Prepares optional publication of the detector's positive dB attenuation.
-    pub fn with_signal(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+    /// Fixes the main-IO channel budget. Panics when the budget leaves the
+    /// built-in channel range: `prepare` is the validating entry for lowering,
+    /// so direct construction with an out-of-range budget is caller misuse.
+    pub fn new(channels: usize) -> Self {
+        assert!(
+            (1..=MAX_CHANNELS).contains(&channels),
+            "compressor channel budget must be within 1..=MAX_CHANNELS"
+        );
         Self {
-            signal: Some(ReductionSignal::new(publisher)),
-            ..Self::default()
+            channels,
+            reduction_db: 0.0,
+            hold_elapsed_frames: 0,
+            signal: None,
         }
     }
 
-    /// All ten values have bounded float domains; invalid initial settings are
-    /// rejected by parameter_channel before a processor can enter render.
-    pub fn parameters(id: ProcessorId, settings: CompressorSettings) -> [ParamSpec; 10] {
-        let values = [
-            settings.input_gain_db,
-            settings.threshold_db,
-            settings.ratio,
-            settings.attack_ms,
-            settings.release_ms,
-            settings.hold_ms,
-            settings.knee_db,
-            settings.makeup_gain_db,
-            settings.output_gain_db,
-            settings.mix,
+    /// Prepares optional publication of the detector's positive dB attenuation.
+    pub fn with_signal(channels: usize, publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+        Self {
+            signal: Some(ReductionSignal::new(publisher)),
+            ..Self::new(channels)
+        }
+    }
+
+    /// The fixed schema: IDs 0–9 are the bounded floats of `DOMAINS`, 10–16
+    /// carry the sidechain settings (source, audition, filters, link), whose
+    /// Float domains reuse the conditioner's own frequency range so the
+    /// published table cannot drift from the validated settings domain.
+    /// Invalid initial settings are rejected by parameter_channel before a
+    /// processor can enter render.
+    pub fn parameters(id: ProcessorId, settings: CompressorSettings) -> [ParamSpec; 17] {
+        let floats = float_specs(
+            id,
+            &Self::DOMAINS,
+            [
+                settings.input_gain_db,
+                settings.threshold_db,
+                settings.ratio,
+                settings.attack_ms,
+                settings.release_ms,
+                settings.hold_ms,
+                settings.knee_db,
+                settings.makeup_gain_db,
+                settings.output_gain_db,
+                settings.mix,
+            ],
+        );
+        let spec = |parameter, domain, initial| ParamSpec {
+            key: ParameterKey {
+                processor: id,
+                parameter,
+            },
+            domain,
+            initial,
+        };
+        let side = settings.sidechain;
+        let (freq_min, freq_max) = FREQUENCY_RANGE;
+        let sidechain = [
+            spec(
+                Self::SC_SOURCE,
+                ParamDomain::Int { min: 0, max: 2 },
+                ParamValue::Int(side.source.to_int()),
+            ),
+            spec(
+                Self::SC_AUDITION,
+                ParamDomain::Bool,
+                ParamValue::Bool(side.audition),
+            ),
+            spec(
+                Self::SC_HPF_ENABLED,
+                ParamDomain::Bool,
+                ParamValue::Bool(side.hpf_enabled),
+            ),
+            spec(
+                Self::SC_HPF_FREQ,
+                ParamDomain::Float {
+                    min: freq_min,
+                    max: freq_max,
+                },
+                ParamValue::Float(side.hpf_freq_hz),
+            ),
+            spec(
+                Self::SC_LPF_ENABLED,
+                ParamDomain::Bool,
+                ParamValue::Bool(side.lpf_enabled),
+            ),
+            spec(
+                Self::SC_LPF_FREQ,
+                ParamDomain::Float {
+                    min: freq_min,
+                    max: freq_max,
+                },
+                ParamValue::Float(side.lpf_freq_hz),
+            ),
+            spec(
+                Self::SC_LINK,
+                ParamDomain::Float { min: 0.0, max: 1.0 },
+                ParamValue::Float(side.stereo_link),
+            ),
         ];
-        float_specs(id, &Self::DOMAINS, values)
+        std::array::from_fn(|index| {
+            if index < floats.len() {
+                floats[index]
+            } else {
+                sidechain[index - floats.len()]
+            }
+        })
     }
 
     /// Preparation entry used by node lowering:
     /// the kernel and its parameter schema come from one call, so a prepared
     /// kernel and its table cannot drift apart. The signal-publishing variant
     /// (`with_signal`) replaces only the kernel, never this schema.
-    pub fn prepare(id: ProcessorId, settings: CompressorSettings) -> (Self, Vec<ParamSpec>) {
-        (Self::new(), Self::parameters(id, settings).to_vec())
+    pub fn prepare(
+        channels: usize,
+        id: ProcessorId,
+        settings: CompressorSettings,
+    ) -> Result<(Self, Vec<ParamSpec>), ProcessorError> {
+        if !(1..=MAX_CHANNELS).contains(&channels) {
+            return Err(ProcessorError::InvalidIo);
+        }
+        if !settings.sidechain.valid() {
+            return Err(ProcessorError::InvalidParameterDomain);
+        }
+        Ok((Self::new(channels), Self::parameters(id, settings).to_vec()))
     }
 
     /// Effective settings after applying recorded parameter intent by id. Each
@@ -126,6 +234,7 @@ impl Compressor {
         settings: CompressorSettings,
         mut intent: impl FnMut(ParameterId, ParamValue) -> ParamValue,
     ) -> CompressorSettings {
+        let sidechain = settings.sidechain;
         CompressorSettings {
             input_gain_db: resolve_float(&mut intent, Self::INPUT_GAIN, settings.input_gain_db),
             threshold_db: resolve_float(&mut intent, Self::THRESHOLD, settings.threshold_db),
@@ -137,6 +246,19 @@ impl Compressor {
             makeup_gain_db: resolve_float(&mut intent, Self::MAKEUP_GAIN, settings.makeup_gain_db),
             output_gain_db: resolve_float(&mut intent, Self::OUTPUT_GAIN, settings.output_gain_db),
             mix: resolve_float(&mut intent, Self::MIX, settings.mix),
+            sidechain: SidechainSettings {
+                source: SidechainSource::from_int(resolve_int(
+                    &mut intent,
+                    Self::SC_SOURCE,
+                    sidechain.source.to_int(),
+                )),
+                audition: resolve_bool(&mut intent, Self::SC_AUDITION, sidechain.audition),
+                hpf_enabled: resolve_bool(&mut intent, Self::SC_HPF_ENABLED, sidechain.hpf_enabled),
+                hpf_freq_hz: resolve_float(&mut intent, Self::SC_HPF_FREQ, sidechain.hpf_freq_hz),
+                lpf_enabled: resolve_bool(&mut intent, Self::SC_LPF_ENABLED, sidechain.lpf_enabled),
+                lpf_freq_hz: resolve_float(&mut intent, Self::SC_LPF_FREQ, sidechain.lpf_freq_hz),
+                stereo_link: resolve_float(&mut intent, Self::SC_LINK, sidechain.stereo_link),
+            },
         }
     }
 
@@ -201,7 +323,24 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
         ReductionSignal::bindings(&self.signal)
     }
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
-        validate_linked_io(io)
+        // The sidechain contract admits the optional detection feed; the
+        // budget prepared at construction caps the main width (Eq precedent).
+        validate_sidechain_io(io)?;
+        if io
+            .input_channels(0)
+            .is_some_and(|width| width <= self.channels)
+        {
+            Ok(())
+        } else {
+            Err(ProcessorError::InvalidIo)
+        }
+    }
+
+    /// The sidechain feed may connect, disconnect or change width across a
+    /// plan swap while this kernel and its envelopes migrate unchanged
+    /// (design 27, R-ah).
+    fn supports_dynamic_sidechain_io(&self) -> bool {
+        true
     }
 
     fn validate_parameters(&self, params: ProcessParameters<'_>) -> Result<(), ProcessorError> {
@@ -211,7 +350,42 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
                 .float(ParameterId(index))
                 .ok_or(ProcessorError::MissingParameter)?;
         }
-        validate_float_domains(&params, &Self::DOMAINS)
+        validate_float_domains(&params, &Self::DOMAINS)?;
+        // Discrete shapes must match exactly: the source is an Int over the
+        // three requestable sources, the switches are Bools. The sidechain
+        // Float domains must fit the same supported ranges the parameter
+        // table publishes, mirroring `validate_float_domains`.
+        for (id, expected) in [
+            (Self::SC_SOURCE, ParamDomain::Int { min: 0, max: 2 }),
+            (Self::SC_AUDITION, ParamDomain::Bool),
+            (Self::SC_HPF_ENABLED, ParamDomain::Bool),
+            (Self::SC_LPF_ENABLED, ParamDomain::Bool),
+        ] {
+            params
+                .discrete(id)
+                .ok_or(ProcessorError::MissingParameter)?;
+            if params.domain(id) != Some(expected) {
+                return Err(ProcessorError::InvalidParameterDomain);
+            }
+        }
+        let (freq_min, freq_max) = FREQUENCY_RANGE;
+        for (id, (supported_min, supported_max)) in [
+            (Self::SC_HPF_FREQ, (freq_min, freq_max)),
+            (Self::SC_LPF_FREQ, (freq_min, freq_max)),
+            (Self::SC_LINK, (0.0, 1.0)),
+        ] {
+            params.float(id).ok_or(ProcessorError::MissingParameter)?;
+            match params.domain(id) {
+                Some(ParamDomain::Float { min, max })
+                    if min.is_finite()
+                        && max.is_finite()
+                        && min >= supported_min
+                        && max <= supported_max
+                        && min <= max => {}
+                _ => return Err(ProcessorError::InvalidParameterDomain),
+            }
+        }
+        Ok(())
     }
 
     fn process(
@@ -257,8 +431,8 @@ mod signal_tests {
             let update = control.prepare_update(&[publisher.erase()]).unwrap();
             let op = update.op_bindings(key).unwrap();
             drop(host.activate(update).unwrap());
-            let mut compressor = Compressor::with_signal(publisher);
-            let mut baseline = Compressor::new();
+            let mut compressor = Compressor::with_signal(2, publisher);
+            let mut baseline = Compressor::new(2);
             let settings = CompressorSettings {
                 threshold_db: -12.0,
                 knee_db: 0.0,
