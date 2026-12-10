@@ -106,7 +106,7 @@ fn run_app(handle: AppHandle, startup: crate::project::DesktopPreferences) -> an
             let tray = match super::tray::AppTray::new() {
                 Ok(tray) => Some(tray),
                 Err(error) => {
-                    eprintln!("Moiren tray unavailable: {error}");
+                    log::warn!(target: "moiren::ui", "Moiren tray unavailable: {error}");
                     None
                 }
             };
@@ -401,49 +401,10 @@ impl StudioShell {
             }
             registration
         };
-        let node_search = cx.new(|cx| {
-            component::input::InputState::new(window, cx).placeholder(t!("Search nodes"))
-        });
-        cx.subscribe(
-            &node_search,
-            |_, _, _: &component::input::InputEvent, cx| cx.notify(),
-        )
-        .detach();
-        let settings_plugin_search = cx.new(|cx| {
-            component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
-        });
-        let library_plugin_search = cx.new(|cx| {
-            component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
-        });
-        cx.subscribe(&library_plugin_search, |shell, _, event, cx| {
-            if matches!(event, component::input::InputEvent::Change) {
-                shell
-                    .library
-                    .plugin_scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .set_offset(point(px(0.), px(0.)));
-                cx.notify();
-            }
-        })
-        .detach();
-        let node_name = cx.new(|cx| component::input::InputState::new(window, cx));
-        cx.subscribe(
-            &node_name,
-            |shell, _, event: &component::input::InputEvent, cx| {
-                match event {
-                    component::input::InputEvent::PressEnter { .. } => {
-                        shell.confirm_node_rename(cx);
-                    }
-                    // Clicking elsewhere commits the edit, like the compressor
-                    // fields; explicit cancel is the ✗ button.
-                    component::input::InputEvent::Blur => shell.confirm_node_rename(cx),
-                    _ => {}
-                }
-            },
-        )
-        .detach();
+        // Input-state assembly: the four text inputs and their
+        // subscriptions (see `input_states` below).
+        let (node_search, settings_plugin_search, library_plugin_search, node_name) =
+            Self::input_states(window, cx);
         let meters = MeterSubscriptions::new();
         let startup = startup.unwrap_or_else(|| crate::project::DesktopPreferences {
             preferences: crate::project::load_preferences().unwrap_or_default(),
@@ -463,47 +424,22 @@ impl StudioShell {
         let mixer_geometry = mixer::page::Geometry::default();
         let graph_canvas_frame = pages::graph::graph_canvas_view::PreparedFrame::default();
         let shell_entity = cx.entity();
-        let mixer_meters = std::rc::Rc::new(std::cell::RefCell::new(
-            mixer::page::MixerMeters::new(shell_entity.downgrade(), mixer_geometry.clone()),
-        ));
-        let mixer_frame = cx.new(|_| mixer::page::MixerMeterLayer::new(mixer_meters));
-        let graph_meters = std::rc::Rc::new(std::cell::RefCell::new(
-            graph::page::GraphMeters::new(shell_entity.downgrade(), graph_canvas_frame.clone()),
-        ));
-        let graph_meter_frame = cx.new(|_| graph::page::GraphMeterLayer::new(graph_meters));
-        let inspector_meters = sidebar::InspectorMeterFrame::default();
-        let inspector_meter_layer = cx.new(|_| {
-            sidebar::InspectorMeterLayer::new(std::rc::Rc::new(std::cell::RefCell::new(
-                sidebar::InspectorMeters::new(shell_entity.downgrade(), inspector_meters.clone()),
-            )))
-        });
-        let devices_panel = cx.new(|cx| {
-            devices::DevicesPanelHost::new(devices::DevicesPanel, shell_entity.clone(), cx)
-        });
-        let settings_panel = cx.new(|cx| {
-            settings::SettingsPanelHost::new(settings::SettingsPanel, shell_entity.clone(), cx)
-        });
-        let inspector_panel = cx.new(|cx| {
-            sidebar::InspectorPanelHost::new(sidebar::InspectorPanel, shell_entity.clone(), cx)
-        });
-        let library_panel = cx.new(|cx| {
-            sidebar::LibraryPanelHost::new(sidebar::LibraryPanel, shell_entity.clone(), cx)
-        });
-        let library_rail_panel = cx.new(|cx| {
-            sidebar::LibraryRailPanelHost::new(sidebar::LibraryRailPanel, shell_entity.clone(), cx)
-        });
-        let graph_controls = cx.new(|child_cx| {
-            graph::page::GraphPanelHost::new(
-                graph::page::GraphPanel,
-                shell_entity.clone(),
-                child_cx,
-            )
-        });
-        let toolbar_chrome =
-            cx.new(|cx| chrome::ToolbarChrome::new(chrome::ToolbarPanel, shell_entity.clone(), cx));
-        let status_chrome = cx.new(|cx| {
-            chrome::StatusbarChrome::new(chrome::StatusbarPanel, shell_entity.clone(), cx)
-        });
+        // Meter infrastructure: the mixer/graph/inspector meter layers and
+        // their shared frames (see `meter_infra` below).
+        let (mixer_frame, graph_meter_frame, inspector_meters, inspector_meter_layer) =
+            Self::meter_infra(&shell_entity, &mixer_geometry, &graph_canvas_frame, cx);
+        // Panel assembly: the page panel hosts and the toolbar/status
+        // chrome (see `panel_assembly` below).
+        let (
+            devices_panel,
+            settings_panel,
+            inspector_panel,
+            library_panel,
+            library_rail_panel,
+            graph_controls,
+            toolbar_chrome,
+            status_chrome,
+        ) = Self::panel_assembly(&shell_entity, cx);
         let mut shell = Self {
             state,
             metering: MeteringInfra {
@@ -723,6 +659,160 @@ impl StudioShell {
         })
         .detach();
         shell
+    }
+
+    /// The four shell text inputs and their subscriptions, in the order the
+    /// struct literal consumes them (extraction only: same constructions,
+    /// same subscription side effects, same entity order).
+    fn input_states(
+        window: &mut Window,
+        cx: &mut Context<StudioShell>,
+    ) -> (
+        Entity<component::input::InputState>,
+        Entity<component::input::InputState>,
+        Entity<component::input::InputState>,
+        Entity<component::input::InputState>,
+    ) {
+        let node_search = cx.new(|cx| {
+            component::input::InputState::new(window, cx).placeholder(t!("Search nodes"))
+        });
+        cx.subscribe(
+            &node_search,
+            |_, _, _: &component::input::InputEvent, cx| cx.notify(),
+        )
+        .detach();
+        let settings_plugin_search = cx.new(|cx| {
+            component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
+        });
+        let library_plugin_search = cx.new(|cx| {
+            component::input::InputState::new(window, cx).placeholder(t!("Search plugins"))
+        });
+        cx.subscribe(&library_plugin_search, |shell, _, event, cx| {
+            if matches!(event, component::input::InputEvent::Change) {
+                shell
+                    .library
+                    .plugin_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+        })
+        .detach();
+        let node_name = cx.new(|cx| component::input::InputState::new(window, cx));
+        cx.subscribe(
+            &node_name,
+            |shell, _, event: &component::input::InputEvent, cx| {
+                match event {
+                    component::input::InputEvent::PressEnter { .. } => {
+                        shell.confirm_node_rename(cx);
+                    }
+                    // Clicking elsewhere commits the edit, like the compressor
+                    // fields; explicit cancel is the ✗ button.
+                    component::input::InputEvent::Blur => shell.confirm_node_rename(cx),
+                    _ => {}
+                }
+            },
+        )
+        .detach();
+        (
+            node_search,
+            settings_plugin_search,
+            library_plugin_search,
+            node_name,
+        )
+    }
+
+    /// The meter layers shared with the mixer, graph canvas, and inspector
+    /// (extraction only: same constructions, same borrow of the shell
+    /// entity and the geometry/canvas frames).
+    fn meter_infra(
+        shell_entity: &Entity<StudioShell>,
+        mixer_geometry: &mixer::page::Geometry,
+        graph_canvas_frame: &pages::graph::graph_canvas_view::PreparedFrame,
+        cx: &mut Context<StudioShell>,
+    ) -> (
+        Entity<mixer::page::MixerMeterLayer>,
+        Entity<graph::page::GraphMeterLayer>,
+        sidebar::InspectorMeterFrame,
+        Entity<sidebar::InspectorMeterLayer>,
+    ) {
+        let mixer_meters = std::rc::Rc::new(std::cell::RefCell::new(
+            mixer::page::MixerMeters::new(shell_entity.downgrade(), mixer_geometry.clone()),
+        ));
+        let mixer_frame = cx.new(|_| mixer::page::MixerMeterLayer::new(mixer_meters));
+        let graph_meters = std::rc::Rc::new(std::cell::RefCell::new(
+            graph::page::GraphMeters::new(shell_entity.downgrade(), graph_canvas_frame.clone()),
+        ));
+        let graph_meter_frame = cx.new(|_| graph::page::GraphMeterLayer::new(graph_meters));
+        let inspector_meters = sidebar::InspectorMeterFrame::default();
+        let inspector_meter_layer = cx.new(|_| {
+            sidebar::InspectorMeterLayer::new(std::rc::Rc::new(std::cell::RefCell::new(
+                sidebar::InspectorMeters::new(shell_entity.downgrade(), inspector_meters.clone()),
+            )))
+        });
+        (
+            mixer_frame,
+            graph_meter_frame,
+            inspector_meters,
+            inspector_meter_layer,
+        )
+    }
+
+    /// The page panel hosts and the toolbar/status chrome (extraction only:
+    /// same constructions, same shell-entity clones).
+    #[allow(clippy::type_complexity)]
+    fn panel_assembly(
+        shell_entity: &Entity<StudioShell>,
+        cx: &mut Context<StudioShell>,
+    ) -> (
+        Entity<devices::DevicesPanelHost>,
+        Entity<settings::SettingsPanelHost>,
+        Entity<sidebar::InspectorPanelHost>,
+        Entity<sidebar::LibraryPanelHost>,
+        Entity<sidebar::LibraryRailPanelHost>,
+        Entity<graph::page::GraphPanelHost>,
+        Entity<chrome::ToolbarChrome>,
+        Entity<chrome::StatusbarChrome>,
+    ) {
+        let devices_panel = cx.new(|cx| {
+            devices::DevicesPanelHost::new(devices::DevicesPanel, shell_entity.clone(), cx)
+        });
+        let settings_panel = cx.new(|cx| {
+            settings::SettingsPanelHost::new(settings::SettingsPanel, shell_entity.clone(), cx)
+        });
+        let inspector_panel = cx.new(|cx| {
+            sidebar::InspectorPanelHost::new(sidebar::InspectorPanel, shell_entity.clone(), cx)
+        });
+        let library_panel = cx.new(|cx| {
+            sidebar::LibraryPanelHost::new(sidebar::LibraryPanel, shell_entity.clone(), cx)
+        });
+        let library_rail_panel = cx.new(|cx| {
+            sidebar::LibraryRailPanelHost::new(sidebar::LibraryRailPanel, shell_entity.clone(), cx)
+        });
+        let graph_controls = cx.new(|child_cx| {
+            graph::page::GraphPanelHost::new(
+                graph::page::GraphPanel,
+                shell_entity.clone(),
+                child_cx,
+            )
+        });
+        let toolbar_chrome =
+            cx.new(|cx| chrome::ToolbarChrome::new(chrome::ToolbarPanel, shell_entity.clone(), cx));
+        let status_chrome = cx.new(|cx| {
+            chrome::StatusbarChrome::new(chrome::StatusbarPanel, shell_entity.clone(), cx)
+        });
+        (
+            devices_panel,
+            settings_panel,
+            inspector_panel,
+            library_panel,
+            library_rail_panel,
+            graph_controls,
+            toolbar_chrome,
+            status_chrome,
+        )
     }
 
     #[cfg(feature = "gpui-test")]
