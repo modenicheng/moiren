@@ -10,6 +10,8 @@ use thiserror::Error;
 pub mod builtin;
 pub mod plugin;
 
+mod sidechain_map;
+
 pub(crate) use builtin::PassThrough;
 pub use builtin::{
     Bus, ChannelMapper, ChannelMapperSettings, Compressor, CompressorSettings, Delay,
