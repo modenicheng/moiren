@@ -264,7 +264,19 @@ impl Rig {
     }
 }
 
+/// The playback tests from here on pace two threads against each other on
+/// real time: the worker sleeps for audio-time durations and the consumer
+/// polls against wall-clock deadlines. Miri only advances its clock while
+/// every thread is blocked, so a worker sleep outlasts a consumer that
+/// drains the ring in no time at all, and the deadlines expire long before
+/// a track ends (after minutes of wall clock per test on top). They are
+/// native-only; Miri keeps the scheduling-rule test and the three session
+/// tests that need no paced playback.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn autoplayed_track_reaches_finished_with_monotonic_position_and_no_underruns() {
     // 2x upsampling exercises the resampler path; the other tests run at the
     // fixture rate (passthrough) to keep the frame math exact.
@@ -302,6 +314,10 @@ fn autoplayed_track_reaches_finished_with_monotonic_position_and_no_underruns() 
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn paused_output_is_silent_and_frozen_then_play_resumes_and_finishes() {
     let mut rig = Rig::new(RATE);
     rig.session
@@ -351,6 +367,10 @@ fn paused_output_is_silent_and_frozen_then_play_resumes_and_finishes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn loop_current_replays_the_track_until_disabled_then_finishes() {
     let mut rig = Rig::new(RATE);
     rig.session.set_loop_current(true);
@@ -391,6 +411,10 @@ fn loop_current_replays_the_track_until_disabled_then_finishes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transition_block() {
     let mut rig = Rig::new(RATE);
     rig.session
@@ -485,6 +509,10 @@ fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transitio
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn reattach_continues_from_the_heard_position_on_the_new_feed() {
     let mut rig = Rig::new(RATE);
     rig.session
@@ -602,6 +630,10 @@ fn missing_path_reports_failed_with_not_found() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn truncated_mp3_ends_without_panicking_as_finished_or_failed() {
     let mut rig = Rig::new(RATE);
     rig.session.load_source(
@@ -704,6 +736,10 @@ fn idle_states_wait_for_a_signal_and_only_active_work_polls() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn an_idle_session_still_wakes_for_play_and_load_commands() {
     let mut rig = Rig::new(RATE);
     let deadline = test_deadline();
