@@ -104,11 +104,18 @@ pub(crate) struct SilentPlugin;
 
 impl<S: ProcessingSample> RtProcessor<S> for SilentPlugin {
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
-        if io.mode() == IoMode::Separate
-            && io.input_count() == 1
+        // Port 0 mirrors a live plugin's main bus; optional further inputs
+        // are sidechain streams of any nonzero width. `process` clears only
+        // the main output and never reads the extras.
+        let main_bus = io.mode() == IoMode::Separate
+            && io.input_count() >= 1
             && io.output_count() == 1
-            && io.input_channels(0) == io.output_channels(0)
-        {
+            && io.input_channels(0) == io.output_channels(0);
+        let sidechains = (1..io.input_count()).all(|input| {
+            io.input_channels(u16::try_from(input).unwrap_or(u16::MAX))
+                .is_some_and(|channels| channels >= 1)
+        });
+        if main_bus && sidechains {
             Ok(())
         } else {
             Err(ProcessorError::InvalidIo)

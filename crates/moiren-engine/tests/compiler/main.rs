@@ -17,6 +17,7 @@ mod plugin;
 mod reference;
 mod rendering;
 mod sends;
+mod sidechain;
 mod signal_measurement;
 mod validation;
 

@@ -345,7 +345,10 @@ impl<S: ProcessingSample> NodeBindings<S> {
         )
     }
 
-    pub(crate) fn bind_silent_plugin(
+    /// Bind the silent stand-in kernel used when a plugin instance is
+    /// unavailable: the host's prepare path and the compiler tests share it,
+    /// so it stays part of the public binding surface.
+    pub fn bind_silent_plugin(
         &mut self,
         node: NodeId,
         failure: Option<String>,
@@ -397,6 +400,8 @@ impl<S: ProcessingSample> NodeBindings<S> {
     }
     /// Observe the actual node input after edge sends, including initialized
     /// silence when disconnected. Preparation owns the observer allocation.
+    /// An unconnected `Sidechain` port observes a dedicated silence slot no
+    /// processor ever reads.
     pub fn observe_input(
         &mut self,
         port: PortId,

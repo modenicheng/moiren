@@ -1,6 +1,6 @@
 //! Lower logical topology to a schedule with explicit signal reads and writes.
 use moiren_core::{
-    graph::{GraphError, LogicalGraph, NodeId, NodeKind, SendTap},
+    graph::{GraphError, LogicalGraph, NodeId, NodeKind, PortKind, SendTap},
     protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -325,17 +325,36 @@ pub(super) fn build<S: ProcessingSample>(
                 continue;
             }
             let port_index = u16::try_from(index).map_err(|_| GraphError::TooManyPorts)?;
+            // An unconnected sidechain carries no stream: no slot for the
+            // processor and no entry in `reads`, whose presence is how a
+            // kernel detects a wired sidechain. An input observer still gets
+            // its own dedicated silence slot, never written by any op.
+            if port.kind() == PortKind::Sidechain && !incoming.contains_key(&port.id()) {
+                if let Some(observers) = bindings.take_input_observers(port.id()) {
+                    let slot = builder.slot(port.channels());
+                    for observer in observers {
+                        super::observers::push(&mut builder, observer, slot)?;
+                    }
+                }
+                continue;
+            }
             let slot = if let Some(edge) = incoming.get(&port.id()) {
                 let source = if edge.params().tap == SendTap::PreFader {
                     pre_fader[&edge.src_port()]
                 } else {
                     outputs[&edge.src_port()]
                 };
-                let send = Send {
-                    channels: port.channels(),
+                // A connected sidechain adopts the source stream's actual
+                // width — the port's own `channels()` is only the nominal.
+                // For a Main port core validation pins both to the same value.
+                let channels = if port.kind() == PortKind::Sidechain {
+                    graph.get_port(edge.src_port())?.channels()
+                } else {
+                    port.channels()
                 };
+                let send = Send { channels };
                 let processor = builder.processor(send)?;
-                let (specs, keys) = Send::parameters(processor, port.channels(), *edge.params());
+                let (specs, keys) = Send::parameters(processor, channels, *edge.params());
                 builder.params.extend(specs);
                 mapping.edges.insert(edge.id(), keys);
                 if use_mix {
@@ -345,7 +364,7 @@ pub(super) fn build<S: ProcessingSample>(
                     });
                     source
                 } else {
-                    let slot = builder.slot(port.channels());
+                    let slot = builder.slot(channels);
                     builder.ops.push(DraftOp {
                         processor,
                         reads: vec![(0, source)],
@@ -424,6 +443,9 @@ pub(super) fn build<S: ProcessingSample>(
             reads,
             outputs: writes.clone(),
             fused: if use_mix {
+                // Fusion only fires on Bus nodes, whose inputs are all Main
+                // ports, so counting every port as a mix input is safe; no
+                // sidechain input can be absent from `reads`.
                 Some(FusedOpSpec::Mix {
                     inputs: mix_inputs.into_boxed_slice(),
                     input_count: node.inputs().len(),
