@@ -287,6 +287,10 @@ pub(crate) struct GraphViewState {
     /// The canvas painters' text shaping cache, shared by the cached paint
     /// and the hot layer (audit A-1).
     pub(in crate::ui) shapes: crate::ui::pages::graph::graph_canvas_view::CanvasShapesHandle,
+    /// The media import file dialog is in flight; re-entry while its async
+    /// answer is pending would stack dialogs (the same guard as the plugin
+    /// import's `import_dialog_open`).
+    pub(crate) media_import_dialog: bool,
 }
 
 impl GraphViewState {

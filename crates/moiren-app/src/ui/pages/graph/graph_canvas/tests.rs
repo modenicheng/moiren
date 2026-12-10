@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    ApplicationRowLayout, Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget,
-    HitTarget, NodeLayout, WireCurve, node,
+    ApplicationRowLayout, Camera, CanvasFrame, CanvasWorld, ConnectionTarget, HitTarget,
+    MediaLayout, MediaRowLayout, NodeLayout, WireCurve, node,
 };
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};
@@ -2369,4 +2369,369 @@ fn plugin_drag_ghosts_advertise_the_declared_sidechain_buses() {
     };
     assert_eq!(ghost_sidechain_inputs(&declared), 2);
     assert_eq!(ghost_sidechain_inputs(&PluginBusLayout::default()), 0);
+}
+
+/// A media card reserves the whole transport/list/footer body: exactly
+/// `MEDIA_BODY_H - BODY_H` taller than a plain card, and the port band
+/// follows the body so the ports never share rows with the track window.
+#[test]
+fn media_card_extends_the_body_and_pushes_the_port_band_down() {
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+    });
+    media.body_height = theme::card::MEDIA_BODY_H;
+    let plain = node("gain", "Gain", "L/R").at(40., 60.).ports(true, true);
+    let media_layout = NodeLayout::new(&media);
+    let plain_layout = NodeLayout::new(&plain);
+    let extra = theme::card::MEDIA_BODY_H - theme::card::BODY_H;
+    assert_close(
+        media_layout.card.size.height,
+        plain_layout.card.size.height + extra,
+    );
+    assert_close(media_layout.inputs[0].1, plain_layout.inputs[0].1 + extra);
+    assert_close(media_layout.outputs[0].1, plain_layout.outputs[0].1 + extra);
+    let list = media_layout.media.as_ref().expect("media body").list;
+    assert!(
+        list.bottom() <= media_layout.inputs[0].1,
+        "the port rail starts below the track window"
+    );
+}
+
+/// The media body is a stack of regions (transport / list / footer) with
+/// disjoint action rects inside each; every rect stays inside the body and
+/// the footer children hang vertically centered on the footer row.
+#[test]
+fn media_layout_regions_stay_inside_the_body_without_overlaps() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    let body = layout.body;
+    let m: &MediaLayout = layout.media.as_ref().expect("media body");
+    // The three regions stack in order with exactly the gaps the body
+    // height formula adds up.
+    assert_close(m.transport.size.height, c::MEDIA_TRANSPORT_H);
+    assert_close(m.list.size.height, c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H);
+    assert_close(m.footer.size.height, c::MEDIA_FOOTER_H);
+    assert!(m.transport.bottom() <= m.list.top());
+    assert!(m.list.bottom() <= m.footer.top());
+    for region in [m.transport, m.list, m.footer] {
+        assert!(body.contains(&region.origin));
+        // Corners compare inclusively: the regions share the body's edges.
+        assert!(region.right() <= body.right() && region.bottom() <= body.bottom());
+    }
+    // Transport slots: one size, one row, no overlaps, mode after a double
+    // gap, clock closing the row on the right.
+    let slots = [m.prev, m.play, m.next, m.mode];
+    for slot in &slots {
+        assert_eq!(slot.size, size(c::MEDIA_BTN, c::MEDIA_BTN));
+        assert!(m.transport.contains(&slot.origin));
+        assert!(m.transport.contains(&point(slot.right(), slot.bottom())));
+    }
+    for (a, b) in slots.iter().zip(slots.iter().skip(1)) {
+        assert!(!a.intersects(b), "{a:?} overlaps {b:?}");
+    }
+    assert_close(
+        m.mode.origin.x - (m.next.origin.x + m.next.size.width),
+        2. * c::MEDIA_BTN_GAP,
+    );
+    assert!(m.clock.bounds.left() > m.mode.right());
+    assert!(m.transport.contains(&m.clock.bounds.origin));
+    assert_close(m.clock.bounds.right(), body.right());
+    assert!(m.notice.bounds.top() > m.list.top());
+    assert!(m.notice.bounds.bottom() < m.list.bottom());
+    // Footer children: fixed sizes, no overlaps, clear hugging the body's
+    // inner right edge, everything vertically centered on the footer row.
+    assert_eq!(
+        m.playlist_chip.size,
+        size(c::MEDIA_PLAYLIST_CHIP_W, c::MEDIA_CHIP_H)
+    );
+    assert_eq!(m.import_files.size, size(c::MEDIA_BTN, c::MEDIA_BTN));
+    assert_eq!(m.import_folder.size, size(c::MEDIA_BTN, c::MEDIA_BTN));
+    assert_eq!(m.clear.size, size(c::MEDIA_CLEAR_W, c::MEDIA_CHIP_H));
+    let footer = [m.playlist_chip, m.import_files, m.import_folder, m.clear];
+    for (a, b) in footer.iter().zip(footer.iter().skip(1)) {
+        assert!(!a.intersects(b), "{a:?} overlaps {b:?}");
+    }
+    for rect in &footer {
+        assert!(m.footer.contains(&rect.origin));
+        // The clear column shares the body's right edge, so corners compare
+        // inclusively.
+        assert!(rect.right() <= m.footer.right() && rect.bottom() <= m.footer.bottom());
+        assert_close(
+            rect.origin.y,
+            m.footer.origin.y + (m.footer.size.height - rect.size.height) / 2.,
+        );
+    }
+    assert_close(m.clear.right(), body.right());
+}
+
+/// The row window is a strict grid: scroll 0 pins row 0 to the window top,
+/// out-of-range scroll clamps to the limit, rows past the window land
+/// outside it (the caller clips), and short lists cannot scroll at all.
+#[test]
+fn media_rows_scroll_clamp_and_window_layout() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let m = NodeLayout::new(&media).media.expect("media body");
+    // Unscaled limits at zoom 1: whole rows only, zero for short lists.
+    assert_close(m.scroll_limit(3), 0.);
+    assert_close(m.scroll_limit(c::MEDIA_ROWS), 0.);
+    assert_close(m.scroll_limit(c::MEDIA_ROWS + 2), 2. * c::MEDIA_ROW_H);
+    // Scroll 0 pins row 0 to the window top.
+    let first: &MediaRowLayout = &m.row(9, 0, 0.);
+    assert_close(first.bounds.top(), m.list.top());
+    assert_close(first.bounds.size.height, c::MEDIA_ROW_H);
+    assert_close(first.bounds.size.width, m.list.size.width);
+    // Out-of-range scroll clamps to the limit: the last row rests on the
+    // window bottom.
+    let clamped = m.row(9, 8, 999.);
+    assert_close(clamped.bounds.top(), m.list.bottom() - c::MEDIA_ROW_H);
+    assert_close(clamped.bounds.bottom(), m.list.bottom());
+    // A row past the window keeps its rect outside it (the caller clips).
+    let beyond = m.row(9, 9, 0.);
+    assert!(beyond.bounds.top() >= m.list.bottom());
+    // Row columns: handle, title eating the middle, right-aligned duration
+    // flush before the remove column on the right edge.
+    assert_close(first.handle.size.width, c::MEDIA_HANDLE_W);
+    assert_close(first.remove.size.width, c::MEDIA_REMOVE_W);
+    assert_close(first.remove.right(), first.bounds.right());
+    assert_close(first.duration.bounds.right(), first.remove.left());
+    assert_close(first.duration.bounds.size.width, c::MEDIA_DURATION_W);
+    assert!(first.title.bounds.left() > first.handle.right());
+    assert!(first.title.bounds.right() < first.duration.bounds.left());
+    for rect in [
+        first.handle,
+        first.remove,
+        first.title.bounds,
+        first.duration.bounds,
+    ] {
+        assert!(first.bounds.contains(&rect.origin));
+        // The remove column shares the row's right edge, so corners compare
+        // inclusively.
+        assert!(rect.right() <= first.bounds.right() && rect.bottom() <= first.bounds.bottom());
+    }
+}
+
+/// The media body projects like every other card region and keeps its row
+/// math consistent in the projected space; shifting a projected layout by a
+/// drag offset equals projecting the moved node.
+#[test]
+fn media_layout_projects_with_the_camera_and_follows_drags() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Playing,
+        mode: crate::service::PlayMode::ListLoop,
+        playlist_name: "Radio".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    for zoom in [0.25, 0.89, 2.] {
+        let camera = Camera {
+            pan_x: 31.,
+            pan_y: -17.,
+            zoom,
+            adjusted: true,
+        };
+        let projected = layout.project(camera);
+        let m = projected.media.as_ref().expect("projected media body");
+        assert_close(
+            m.list.size.height,
+            c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H * zoom,
+        );
+        assert_close(m.transport.size.height, c::MEDIA_TRANSPORT_H * zoom);
+        assert_close(m.footer.size.height, c::MEDIA_FOOTER_H * zoom);
+        assert_eq!(
+            m.import_files.size,
+            size(c::MEDIA_BTN * zoom, c::MEDIA_BTN * zoom)
+        );
+        assert_position(
+            (m.footer.origin.x, m.footer.origin.y),
+            camera.world_to_canvas((
+                layout.body.origin.x,
+                layout.body.origin.y
+                    + (c::MEDIA_TRANSPORT_H
+                        + c::MEDIA_ROW_GAP
+                        + c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H
+                        + c::MEDIA_ROW_GAP)
+                        * 1.,
+            )),
+        );
+        // Row math in the projected space: unscaled scroll in, scaled rects
+        // out.
+        let first = m.row(9, 0, 0.);
+        assert_close(first.bounds.top(), m.list.top());
+        assert_close(first.bounds.size.height, c::MEDIA_ROW_H * zoom);
+        // A drag shift equals the moved node's own projection.
+        let (dx, dy) = (23., -11.);
+        let mut moved = media.clone();
+        moved.x += dx / zoom;
+        moved.y += dy / zoom;
+        let moved_media = NodeLayout::new(&moved)
+            .project(camera)
+            .media
+            .expect("moved media body");
+        let shifted = projected
+            .media
+            .clone()
+            .expect("media body")
+            .translated(dx, dy);
+        for (a, b) in [
+            (shifted.transport, moved_media.transport),
+            (shifted.list, moved_media.list),
+            (shifted.footer, moved_media.footer),
+            (shifted.prev, moved_media.prev),
+            (shifted.mode, moved_media.mode),
+            (shifted.playlist_chip, moved_media.playlist_chip),
+            (shifted.clear, moved_media.clear),
+        ] {
+            assert_close(a.origin.x, b.origin.x);
+            assert_close(a.origin.y, b.origin.y);
+            assert_close(a.size.width, b.size.width);
+            assert_close(a.size.height, b.size.height);
+        }
+        assert_close(shifted.clock.bounds.left(), moved_media.clock.bounds.left());
+        assert_close(shifted.notice.bounds.top(), moved_media.notice.bounds.top());
+        assert_close(shifted.scale, moved_media.scale);
+    }
+}
+
+/// The world projection collects the media card: phase and highlight come
+/// from the service's `MediaCard` (the highlight falling back to the node's
+/// own selection when the card has none), the list from the node's active
+/// playlist with durations through `media_duration_text`, missing indexes
+/// merged into the rows, and imports detected per node.
+#[test]
+fn media_card_projection_carries_tracks_phase_and_mode() {
+    use crate::service::{
+        MediaCard, MediaImport, MediaPhase, MediaState, PlayMode, Playlist, Track,
+    };
+    use moiren_core::graph::NodeKind;
+
+    let mut snapshot = crate::service::snapshot(&crate::service::ServiceContext::default());
+    let media_id = {
+        let graph = Arc::make_mut(&mut snapshot.graph);
+        let id = graph
+            .graph
+            .create_node(NodeKind::MediaPlaylist, 2)
+            .expect("media node");
+        let mut state = graph.nodes[0].clone();
+        state.id = id;
+        state.media = Some(MediaState {
+            playlists: vec![Playlist {
+                id: 0,
+                name: "Radio".into(),
+                tracks: vec![
+                    Track {
+                        path: "alpha.flac".into(),
+                        title: "Alpha".into(),
+                        duration_secs: Some(125),
+                    },
+                    Track {
+                        path: "beta.mp3".into(),
+                        title: "Beta".into(),
+                        duration_secs: None,
+                    },
+                    Track {
+                        path: "gamma.wav".into(),
+                        title: "Gamma".into(),
+                        duration_secs: Some(61),
+                    },
+                ],
+            }],
+            active: 0,
+            current: Some(1),
+            mode: PlayMode::Shuffle,
+        });
+        graph.nodes.push(state);
+        graph.media = vec![MediaCard {
+            node: id,
+            phase: MediaPhase::Playing,
+            current: Some(2),
+            missing: vec![0],
+        }];
+        id
+    };
+    snapshot.media_imports = vec![MediaImport {
+        node: media_id,
+        playlist: 0,
+        scanned: 3,
+        found: 3,
+    }];
+    let project = |snapshot: &crate::service::AppSnapshot| {
+        let positions = [(media_id, (32., 80.))].into();
+        CanvasWorld::positioned(snapshot, &positions, &Default::default())
+    };
+    let world = project(&snapshot);
+    let card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .expect("media card");
+    assert!(card.body_height >= theme::card::MEDIA_BODY_H);
+    let media = card.media.as_ref().expect("media projection");
+    assert_eq!(media.phase, MediaPhase::Playing);
+    assert_eq!(media.mode, PlayMode::Shuffle);
+    assert_eq!(media.playlist_name, "Radio");
+    assert_eq!(media.current, Some(2), "the card highlight wins");
+    assert!(media.importing, "the pending import marks the card");
+    assert_eq!(media.tracks.len(), 3);
+    assert_eq!(media.tracks[0].title, "Alpha");
+    assert_eq!(
+        media.tracks[0].duration,
+        crate::ui::presentation::media_duration_text(Some(125))
+    );
+    assert_eq!(
+        media.tracks[1].duration,
+        crate::ui::presentation::media_duration_text(None)
+    );
+    assert!(media.tracks[0].missing, "the missing index marks its row");
+    assert!(!media.tracks[1].missing);
+    assert!(!media.tracks[2].missing);
+    // Nodes that are not media playlists carry no media state.
+    assert!(world.nodes.iter().any(|card| card.media.is_none()));
+
+    // Without a service card the phase rests at Stopped and the highlight
+    // falls back to the node's own selection; with no import under way the
+    // flag clears.
+    let mut idle = snapshot.clone();
+    idle.media_imports.clear();
+    Arc::make_mut(&mut idle.graph).media.clear();
+    let world = project(&idle);
+    let card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .expect("media card");
+    let media = card.media.as_ref().expect("media projection");
+    assert_eq!(media.phase, MediaPhase::Stopped);
+    assert_eq!(media.current, Some(1), "the selection is the fallback");
+    assert!(!media.importing);
 }

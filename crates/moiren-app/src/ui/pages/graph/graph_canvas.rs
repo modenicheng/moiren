@@ -23,6 +23,11 @@ pub(super) use layout::matrix_cell;
 pub use layout::{
     ApplicationRowLayout, ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout,
 };
+// The media geometry lands ahead of its painters (F1) and hit testing (F2a);
+// outside this module's tests nothing consumes these names yet, so the
+// workspace-wide deny(unused) needs this scoped carve-out until then.
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use layout::{MediaLayout, MediaRowLayout};
 pub use overlays::{OverlayRects, carve};
 pub use wire::{WireCurve, WireGeometry};
 
@@ -150,12 +155,39 @@ pub struct CanvasNode {
     pub spectrum: bool,
     /// The recorder strip's cached phase. Clock values ride the hot layer.
     pub recording: Option<CardRecording>,
+    /// The media card's discrete cached state; `None` for every other kind.
+    /// Position and ticking clocks ride the hot layer.
+    pub media: Option<CardMedia>,
 }
 
 /// A recorder card's service phase, with `None` for a recorder that has yet to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardRecording {
     pub phase: Option<crate::service::RecordingPhase>,
+}
+
+/// 离散、可缓存的曲目行显示信息。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardTrack {
+    pub title: String,
+    /// 已格式化的 "m:ss"；未知是 "—"。
+    pub duration: String,
+    /// 文件缺失或打不开（观测事实）。
+    pub missing: bool,
+}
+
+/// 缓存层需要的媒体卡离散状态；时间与进度是逐帧值，走热层。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardMedia {
+    pub phase: crate::service::MediaPhase,
+    pub mode: crate::service::PlayMode,
+    /// 活动播放列表的名字（卡内 chip 显示）。
+    pub playlist_name: String,
+    /// 活动列表的全部曲目（滚动窗口只决定画哪几行）。
+    pub tracks: Vec<CardTrack>,
+    pub current: Option<usize>,
+    /// 导入进行中（计数在热层读）。
+    pub importing: bool,
 }
 
 /// One transport affordance on a recorder card. Which a phase offers is
@@ -277,6 +309,7 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         curve: None,
         spectrum: false,
         recording: None,
+        media: None,
     }
 }
 
@@ -399,6 +432,18 @@ impl CanvasWorld {
             crate::service::RecordingCard,
         > = graph
             .recording
+            .iter()
+            .map(|card| (card.node, card.clone()))
+            .collect();
+        // Media card state is discrete by construction (phase, highlight,
+        // missing indexes and list content — no clocks); it rides the cached
+        // card so the body repaints exactly on phase or list changes, never
+        // per tick.
+        let mut media_cards: std::collections::BTreeMap<
+            moiren_core::graph::NodeId,
+            crate::service::MediaCard,
+        > = graph
+            .media
             .iter()
             .map(|card| (card.node, card.clone()))
             .collect();
@@ -529,6 +574,50 @@ impl CanvasWorld {
                     phase: state.map(|state| state.phase),
                 });
                 card.body_height = card.body_height.max(theme::card::RECORD_BODY_H);
+            }
+            if logical.kind() == NodeKind::MediaPlaylist {
+                use crate::service::{MediaPhase, PlayMode};
+                let card_state = media_cards.remove(&id);
+                // List content comes from the node's own media state (the
+                // active playlist); the card only contributes phase,
+                // highlight and the missing-file observations. A card the
+                // service has not spoken about yet is simply stopped.
+                let media_state = state.media.as_ref();
+                let active = media_state.and_then(|media| media.active());
+                let tracks = active
+                    .map(|list| {
+                        list.tracks
+                            .iter()
+                            .enumerate()
+                            .map(|(index, track)| CardTrack {
+                                title: track.title.clone(),
+                                duration: crate::ui::presentation::media_duration_text(
+                                    track.duration_secs,
+                                ),
+                                missing: card_state
+                                    .as_ref()
+                                    .is_some_and(|card| card.missing.contains(&index)),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                card.media = Some(CardMedia {
+                    phase: card_state
+                        .as_ref()
+                        .map_or(MediaPhase::Stopped, |card| card.phase),
+                    mode: media_state.map_or(PlayMode::Sequential, |media| media.mode),
+                    playlist_name: active.map_or(String::new(), |list| list.name.clone()),
+                    tracks,
+                    current: card_state
+                        .as_ref()
+                        .and_then(|card| card.current)
+                        .or_else(|| media_state.and_then(|media| media.current)),
+                    importing: snapshot
+                        .media_imports
+                        .iter()
+                        .any(|import| import.node == id),
+                });
+                card.body_height = card.body_height.max(theme::card::MEDIA_BODY_H);
             }
             // IO binding chips: sources and sinks name what they are wired
             // to; tone sources show their frequency knob instead.

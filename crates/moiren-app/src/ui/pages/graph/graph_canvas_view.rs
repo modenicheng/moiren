@@ -545,6 +545,7 @@ pub(in crate::ui) fn node_drag_preview(
         curve: None,
         spectrum,
         recording: None,
+        media: None,
     };
     drag_preview_canvas(node)
 }
@@ -588,6 +589,7 @@ pub(in crate::ui) fn plugin_drag_preview(
         curve: None,
         spectrum: false,
         recording: None,
+        media: None,
     };
     drag_preview_canvas(node)
 }

@@ -534,6 +534,7 @@ impl StudioShell {
                 selected_wire: None,
                 live_readers: None,
                 shapes: Default::default(),
+                media_import_dialog: false,
             },
             matrix: matrix::MatrixPageState::default(),
             mixer: mixer::MixerPageState {

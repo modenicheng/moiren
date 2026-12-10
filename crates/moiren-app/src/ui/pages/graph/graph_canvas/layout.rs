@@ -133,6 +133,254 @@ pub struct RecordingLayout {
     pub stop: Bounds<f32>,
 }
 
+/// Geometry of the media playlist card body. The cached layer, the hot layer
+/// and hit testing all read these rects.
+#[derive(Debug, Clone)]
+pub struct MediaLayout {
+    pub transport: Bounds<f32>,
+    pub prev: Bounds<f32>,
+    pub play: Bounds<f32>,
+    pub next: Bounds<f32>,
+    pub mode: Bounds<f32>,
+    /// 右侧时间文字 "m:ss / m:ss"：逐帧值，只在热层画。
+    pub clock: TextLayout,
+    /// 曲目列表窗口（固定 MEDIA_ROWS 行高）。
+    pub list: Bounds<f32>,
+    /// 空态 / 导入中提示文字。
+    pub notice: TextLayout,
+    pub footer: Bounds<f32>,
+    /// 活动播放列表 chip（左：圆角底 + 列表名 + 下拉箭头；点开播放列表菜单）。
+    pub playlist_chip: Bounds<f32>,
+    /// 导入文件（仅图标，20×20）。
+    pub import_files: Bounds<f32>,
+    /// 导入文件夹（仅图标，20×20）。
+    pub import_folder: Bounds<f32>,
+    /// 清空列表（图标 + 文字，右对齐）。
+    pub clear: Bounds<f32>,
+    /// World layout carries 1, a projected layout the camera zoom — the same
+    /// convention as [`NodeLayout::scale`], which [`Self::row`] and
+    /// [`Self::scroll_limit`] need to turn unscaled scroll offsets and row
+    /// heights into the layout's own space.
+    // Outside tests nothing reads it back yet (the media painter does once
+    // F1 lands), so deny(unused) needs this scoped carve-out.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub scale: f32,
+}
+
+/// One track row inside the media card's list window: the six-dot drag
+/// handle, the title, the right-aligned duration and the remove column.
+///
+/// Constructed only by [`MediaLayout::row`], whose consumers (the media
+/// painter and hit testing) land after this task; tests exercise it in the
+/// meantime.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct MediaRowLayout {
+    pub bounds: Bounds<f32>,
+    pub handle: Bounds<f32>,
+    pub title: TextLayout,
+    pub duration: TextLayout,
+    pub remove: Bounds<f32>,
+}
+
+impl MediaLayout {
+    pub fn new(body: Bounds<f32>, scale: f32) -> Self {
+        let transport_h = theme::card::MEDIA_TRANSPORT_H * scale;
+        let transport = Bounds::new(body.origin, size(body.size.width, transport_h));
+        // Transport slots hang left in one stride; the mode slot joins the
+        // group after a double gap so the play/pause/next cluster reads as
+        // one control and the mode toggle as the next one.
+        let slot = |offset: f32| {
+            Bounds::new(
+                transport.origin
+                    + point(
+                        offset * scale,
+                        (transport_h - theme::card::MEDIA_BTN * scale) / 2.,
+                    ),
+                size(
+                    theme::card::MEDIA_BTN * scale,
+                    theme::card::MEDIA_BTN * scale,
+                ),
+            )
+        };
+        let stride = theme::card::MEDIA_BTN + theme::card::MEDIA_BTN_GAP;
+        let prev = slot(0.);
+        let play = slot(stride);
+        let next = slot(2. * stride);
+        let mode = slot(3. * stride + theme::card::MEDIA_BTN_GAP);
+        // The clock closes the row: right-aligned text from one gap past the
+        // mode slot to the body's inner edge.
+        let clock_font = theme::TEXT_XS * scale;
+        let clock_left = mode.origin.x + mode.size.width + theme::card::MEDIA_BTN_GAP * scale;
+        let clock = TextLayout::new(
+            clock_left,
+            transport.origin.y + (transport_h - clock_font - 2.) / 2.,
+            transport.size.width - (clock_left - transport.origin.x),
+            clock_font,
+        );
+        let row_gap = theme::card::MEDIA_ROW_GAP * scale;
+        let list_h = theme::card::MEDIA_ROWS as f32 * theme::card::MEDIA_ROW_H * scale;
+        let list = Bounds::new(
+            body.origin + point(0., transport_h + row_gap),
+            size(body.size.width, list_h),
+        );
+        let notice = TextLayout::new(
+            list.origin.x,
+            list.origin.y + (list_h - clock_font - 2.) / 2.,
+            list.size.width,
+            clock_font,
+        );
+        let footer = Bounds::new(
+            body.origin + point(0., transport_h + row_gap + list_h + row_gap),
+            size(body.size.width, theme::card::MEDIA_FOOTER_H * scale),
+        );
+        // Footer children: chip, the two import slots and the clear column,
+        // each vertically centered in the footer row.
+        let centered = |x: f32, w: f32, h: f32| {
+            Bounds::new(
+                point(x, footer.origin.y + (footer.size.height - h) / 2.),
+                size(w, h),
+            )
+        };
+        let chip_w = theme::card::MEDIA_PLAYLIST_CHIP_W * scale;
+        let chip_h = theme::card::MEDIA_CHIP_H * scale;
+        let playlist_chip = centered(body.origin.x, chip_w, chip_h);
+        let import_files = centered(
+            body.origin.x
+                + (theme::card::MEDIA_PLAYLIST_CHIP_W + theme::card::MEDIA_BTN_GAP) * scale,
+            theme::card::MEDIA_BTN * scale,
+            theme::card::MEDIA_BTN * scale,
+        );
+        let import_folder = centered(
+            import_files.origin.x + stride * scale,
+            theme::card::MEDIA_BTN * scale,
+            theme::card::MEDIA_BTN * scale,
+        );
+        let clear = centered(
+            body.origin.x + body.size.width - theme::card::MEDIA_CLEAR_W * scale,
+            theme::card::MEDIA_CLEAR_W * scale,
+            chip_h,
+        );
+        Self {
+            transport,
+            prev,
+            play,
+            next,
+            mode,
+            clock,
+            list,
+            notice,
+            footer,
+            playlist_chip,
+            import_files,
+            import_folder,
+            clear,
+            scale,
+        }
+    }
+
+    /// Scaled scroll range behind the fixed row window: whole rows only, so
+    /// the window never rests between rows.
+    // Consumed by the media wheel handling (F2a) once it lands; tests read
+    // it today.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn scroll_limit(&self, tracks: usize) -> f32 {
+        tracks.saturating_sub(theme::card::MEDIA_ROWS) as f32
+            * theme::card::MEDIA_ROW_H
+            * self.scale
+    }
+
+    /// One row of the list window. `scroll` arrives unscaled (the stored
+    /// wheel offset) and is clamped here against [`Self::scroll_limit`] in
+    /// the same units; rows past the window keep their rects — the caller
+    /// clips them.
+    // Consumed by the media painter (F1) and hit testing (F2a) once they
+    // land; tests read it today.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn row(&self, tracks: usize, index: usize, scroll: f32) -> MediaRowLayout {
+        let limit = self.scroll_limit(tracks) / self.scale;
+        let scroll = scroll.clamp(0., limit);
+        let h = theme::card::MEDIA_ROW_H * self.scale;
+        let bounds = Bounds::new(
+            self.list.origin
+                + point(
+                    0.,
+                    (index as f32 * theme::card::MEDIA_ROW_H - scroll) * self.scale,
+                ),
+            size(self.list.size.width, h),
+        );
+        let handle_w = theme::card::MEDIA_HANDLE_W * self.scale;
+        let remove_w = theme::card::MEDIA_REMOVE_W * self.scale;
+        let duration_w = theme::card::MEDIA_DURATION_W * self.scale;
+        let font = theme::TEXT_XS * self.scale;
+        // Column plan mirrors `ApplicationRowLayout::new`: the handle column,
+        // one SPACE_2 of indent, the title taking everything between, then
+        // the duration flush before the remove column at the right edge.
+        let title_left = bounds.origin.x + handle_w + theme::SPACE_2 * self.scale;
+        let duration_left = bounds.origin.x + bounds.size.width - remove_w - duration_w;
+        MediaRowLayout {
+            bounds,
+            handle: Bounds::new(bounds.origin, size(handle_w, h)),
+            title: TextLayout::new(
+                title_left,
+                bounds.origin.y + (h - font - 2.) / 2.,
+                duration_left - theme::SPACE_2 * self.scale - title_left,
+                font,
+            ),
+            duration: TextLayout::new(
+                duration_left,
+                bounds.origin.y + (h - font - 2.) / 2.,
+                duration_w,
+                font,
+            ),
+            remove: Bounds::new(
+                point(
+                    bounds.origin.x + bounds.size.width - remove_w,
+                    bounds.origin.y,
+                ),
+                size(remove_w, h),
+            ),
+        }
+    }
+
+    pub(in crate::ui) fn project(&self, camera: Camera) -> Self {
+        Self {
+            transport: camera.project_rect(self.transport),
+            prev: camera.project_rect(self.prev),
+            play: camera.project_rect(self.play),
+            next: camera.project_rect(self.next),
+            mode: camera.project_rect(self.mode),
+            clock: self.clock.project(camera),
+            list: camera.project_rect(self.list),
+            notice: self.notice.project(camera),
+            footer: camera.project_rect(self.footer),
+            playlist_chip: camera.project_rect(self.playlist_chip),
+            import_files: camera.project_rect(self.import_files),
+            import_folder: camera.project_rect(self.import_folder),
+            clear: camera.project_rect(self.clear),
+            scale: camera.zoom,
+        }
+    }
+
+    pub(in crate::ui) fn translated(mut self, dx: f32, dy: f32) -> Self {
+        let shift = |bounds: &mut Bounds<f32>| bounds.origin += point(dx, dy);
+        shift(&mut self.transport);
+        shift(&mut self.prev);
+        shift(&mut self.play);
+        shift(&mut self.next);
+        shift(&mut self.mode);
+        self.clock = self.clock.translated(dx, dy);
+        shift(&mut self.list);
+        self.notice = self.notice.translated(dx, dy);
+        shift(&mut self.footer);
+        shift(&mut self.playlist_chip);
+        shift(&mut self.import_files);
+        shift(&mut self.import_folder);
+        shift(&mut self.clear);
+        self
+    }
+}
+
 /// Card geometry shared by the cached and hot paint layers and hit testing.
 #[derive(Debug, Clone)]
 pub struct NodeLayout {
@@ -150,6 +398,7 @@ pub struct NodeLayout {
     pub knobs: Vec<KnobLayout>,
     pub chip: Option<ChipLayout>,
     pub recording: Option<RecordingLayout>,
+    pub media: Option<MediaLayout>,
     pub matrix: Option<Bounds<f32>>,
     pub curve: Option<Bounds<f32>>,
     /// The spectrum analyzer's plot, laid out like a curve thumbnail: the
@@ -492,6 +741,7 @@ impl NodeLayout {
                 stop,
             }
         });
+        let media = node.media.as_ref().map(|_| MediaLayout::new(body, 1.));
         let curve = node.curve.is_some().then_some(Bounds {
             size: size(
                 body.size.width,
@@ -560,6 +810,7 @@ impl NodeLayout {
             knobs,
             chip,
             recording,
+            media,
             matrix,
             curve,
             spectrum,
@@ -611,6 +862,7 @@ impl NodeLayout {
                 pause: camera.project_rect(strip.pause),
                 stop: camera.project_rect(strip.stop),
             }),
+            media: self.media.as_ref().map(|media| media.project(camera)),
             matrix: self.matrix.map(|bounds| camera.project_rect(bounds)),
             curve: self.curve.map(|bounds| camera.project_rect(bounds)),
             spectrum: self.spectrum.map(|bounds| camera.project_rect(bounds)),
@@ -742,6 +994,7 @@ impl NodeLayout {
                     stop
                 },
             }),
+            media: self.media.clone().map(|media| media.translated(dx, dy)),
             matrix: self.matrix.map(|mut bounds| {
                 shift(&mut bounds);
                 bounds

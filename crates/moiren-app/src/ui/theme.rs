@@ -224,6 +224,43 @@ pub mod card {
     pub const REC_TRANSPORT_W: f32 = 2. * REC_BAR_INSET + 3. * REC_BTN + 2. * REC_BTN_GAP;
     /// The transport bar's face-to-slot inset (recorder strip redesign).
     pub const REC_BAR_INSET: f32 = 1.;
+    /// Media playlist card: a transport row, a fixed-height track window, and a
+    /// footer with import/clear actions.
+    pub const MEDIA_TRANSPORT_H: f32 = 26.;
+    /// One transport/mode button slot.
+    pub const MEDIA_BTN: f32 = 20.;
+    pub const MEDIA_BTN_GAP: f32 = 4.;
+    /// Track rows visible without scrolling.
+    pub const MEDIA_ROWS: usize = 5;
+    pub const MEDIA_ROW_H: f32 = 24.;
+    /// The six-dot drag handle column of a track row. Only
+    /// `MediaLayout::row` reads it; its painter (F1) reads the row rects.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const MEDIA_HANDLE_W: f32 = 16.;
+    /// The per-row remove button column (hover affordance). Only
+    /// `MediaLayout::row` reads it; its painter (F1) reads the row rects.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const MEDIA_REMOVE_W: f32 = 20.;
+    /// Right-aligned duration column. Only `MediaLayout::row` reads it; its
+    /// painter (F1) reads the row rects.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const MEDIA_DURATION_W: f32 = 44.;
+    pub const MEDIA_FOOTER_H: f32 = 24.;
+    /// Footer chip: text button height.
+    pub const MEDIA_CHIP_H: f32 = 20.;
+    /// The footer's active-playlist chip (name + chevron; opens the playlist menu).
+    pub const MEDIA_PLAYLIST_CHIP_W: f32 = 96.;
+    /// The footer's clear button column (icon + label), right-aligned.
+    pub const MEDIA_CLEAR_W: f32 = 72.;
+    pub const MEDIA_ROW_GAP: f32 = 4.;
+    /// The media card's minimum body height: transport row, one row gap, the
+    /// fixed track window, another row gap and the footer — derived so the
+    /// regions cannot drift apart.
+    pub const MEDIA_BODY_H: f32 = MEDIA_TRANSPORT_H
+        + MEDIA_ROW_GAP
+        + MEDIA_ROWS as f32 * MEDIA_ROW_H
+        + MEDIA_ROW_GAP
+        + MEDIA_FOOTER_H;
     /// Base distance from the card top to the first port anchor; taller
     /// bodies push the port rail down instead of overlapping the meter.
     pub const PORT_GAP: f32 = 14.;

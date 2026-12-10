@@ -1592,6 +1592,27 @@ _version: 2
 "Media import requires the managed audio service":
   en: "Media import requires the managed audio service"
   zh-CN: "媒体导入需要受管音频服务"
+"Playing":
+  en: Playing
+  zh-CN: 播放中
+"Sequential":
+  en: Sequential
+  zh-CN: 顺序播放
+"Repeat one":
+  en: Repeat one
+  zh-CN: 单曲循环
+"Repeat all":
+  en: Repeat all
+  zh-CN: 列表循环
+"Shuffle":
+  en: Shuffle
+  zh-CN: 随机播放
+"Import audio files":
+  en: Import audio files
+  zh-CN: 导入音频文件
+"Import a folder of audio files":
+  en: Import a folder of audio files
+  zh-CN: 导入文件夹中的音频文件
 
 "Interface":
   en: Interface
