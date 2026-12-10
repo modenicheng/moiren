@@ -2,6 +2,8 @@
 //! exporting `clap_entry`, `VSTPluginMain` and `GetPluginFactory`. The
 //! fixture is an independent ABI transcription, so a passing suite means
 //! both sides agree byte-for-byte on every struct layout and vtable order.
+//! A second fixture (`ducker_plugin.rs`) adds the sidechain-declaring
+//! ducker class in its own directory for the design 27 smoke tests.
 
 use std::{
     ffi::c_void,
@@ -17,8 +19,9 @@ use libloading::Library;
 use moiren_plugins::{
     EditorHostCallbacks, EditorSize, PluginInstance, PluginProcessAudio, RawWindowHandle,
     instantiate, instantiate_split, scan,
-    spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParamEvent},
+    spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParamEvent, PluginSupportError},
 };
+use moiren_plugins::{clap::ports, vst2::pins, vst3::buses};
 
 const SAMPLE_RATE: f64 = 48_000.0;
 const BLOCK: u32 = 256;
@@ -67,6 +70,58 @@ fn bundle_platform() -> Option<&'static str> {
         ("macos", "x86_64") => Some("macos"),
         _ => None,
     }
+}
+
+/// Build the ducker fixture once per test binary, into a directory beside
+/// the tmpdir: directory discovery recurses into plain subdirectories, so a
+/// folder inside `CARGO_TARGET_TMPDIR` would surface the ducker in every
+/// gain-fixture scan and change the counts the existing tests pin. The
+/// sibling stays inside the same cargo-owned target tree, and only this
+/// test binary builds it (no concurrent rustc on the same outputs).
+fn ducker_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .parent()
+            .expect("tmpdir inside the cargo target tree")
+            .join("moiren_ducker_fixture");
+        std::fs::create_dir_all(&dir).expect("ducker fixture dir");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ducker_plugin.rs");
+        // One source, two products. The default build exports `clap_entry`
+        // and `GetPluginFactory`; directory discovery keys the format off
+        // the file extension, so the `.clap` binary is copied as `.vst3`.
+        // The VST2 `.dll` is the second product, built with `--cfg
+        // ducker_vst2` to select the VST2 `VSTPluginMain` (one VST2 DLL
+        // exports exactly one plugin).
+        let clap_binary = dir.join("moiren_test_ducker.clap");
+        let status = Command::new("rustc")
+            .args(["--edition", "2024", "--crate-type", "cdylib", "-O"])
+            .arg(&source)
+            .args(["-o", clap_binary.to_str().expect("utf-8 fixture dir")])
+            .status()
+            .expect("rustc must be available to build the fixture");
+        assert!(status.success(), "ducker fixture compilation failed");
+        let vst3_binary = dir.join("moiren_test_ducker.vst3");
+        std::fs::copy(&clap_binary, &vst3_binary).expect("vst3 alias copy");
+        let extension = std::env::consts::DLL_EXTENSION;
+        let vst2_binary = dir.join(format!("moiren_test_ducker.{extension}"));
+        let status = Command::new("rustc")
+            .args([
+                "--edition",
+                "2024",
+                "--crate-type",
+                "cdylib",
+                "-O",
+                "--cfg",
+                "ducker_vst2",
+            ])
+            .arg(&source)
+            .args(["-o", vst2_binary.to_str().expect("utf-8 fixture dir")])
+            .status()
+            .expect("rustc must be available to build the fixture");
+        assert!(status.success(), "ducker vst2 compilation failed");
+        dir
+    })
 }
 
 fn descriptor(format: PluginFormat, id: &str) -> PluginDescriptor {
@@ -669,4 +724,226 @@ fn vst3_split_gui_perform_edit_dedup_and_resize() {
     }
 
     controller.reclaim_audio(audio);
+}
+
+// ---------------------------------------------------------------------------
+// Ducker fixture (design 27 S4a-3): one sidechain-ducking class declared in
+// all three formats, built into its own directory by `ducker_dir`.
+// ---------------------------------------------------------------------------
+
+/// Scans only the ducker directory; every descriptor found there must be
+/// the ducker class.
+fn scan_ducker() -> Vec<PluginDescriptor> {
+    let outcome = scan::scan_directories(&[ducker_dir().to_path_buf()]);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    // The directory holds exactly one product per format; a stale or extra
+    // binary here would silently shift which descriptor `scanned_ducker`
+    // returns.
+    assert_eq!(outcome.descriptors.len(), 3, "{:?}", outcome.descriptors);
+    outcome.descriptors
+}
+
+fn scanned_ducker(descriptors: &[PluginDescriptor], format: PluginFormat) -> &PluginDescriptor {
+    descriptors
+        .iter()
+        .find(|d| d.format == format)
+        .unwrap_or_else(|| panic!("{format:?} ducker descriptor scanned"))
+}
+
+/// Runs one stereo block through `instance` with no aux inputs — exactly
+/// what today's main-bus-only host wires — and returns both output
+/// channels in full.
+fn run_ducker_block(instance: &mut Box<dyn PluginInstance>) -> (Vec<f32>, Vec<f32>) {
+    let left = [0.25f32, -0.5, 0.75, -1.0];
+    let right = [1.0f32, 0.5, -0.25, 0.125];
+    let mut out_left = vec![0f32; 4];
+    let mut out_right = vec![0f32; 4];
+    let inputs = [left.as_slice(), right.as_slice()];
+    let mut outputs = [out_left.as_mut_slice(), out_right.as_mut_slice()];
+    instance
+        .process(
+            PluginProcessAudio {
+                main_inputs: &inputs,
+                main_outputs: &mut outputs,
+                aux_inputs: &[],
+            },
+            &[],
+        )
+        .expect("process succeeds");
+    (out_left, out_right)
+}
+
+/// The ducker class is enumerable in all three formats from its own
+/// binaries, and the sibling layout keeps the two fixtures' scans isolated
+/// (existing tests pin the gain scan's shape).
+#[test]
+fn scan_discovers_ducker_in_all_three_formats() {
+    let descriptors = scan_ducker();
+    let clap = scanned_ducker(&descriptors, PluginFormat::Clap);
+    assert_eq!(clap.id, "org.moiren.test.ducker");
+    assert_eq!(clap.name, "Moiren Test Ducker");
+    assert_eq!(clap.input_channels, 2);
+    assert_eq!(clap.output_channels, 2);
+    let vst3 = scanned_ducker(&descriptors, PluginFormat::Vst3);
+    assert_eq!(vst3.name, "Moiren Test Ducker");
+    assert_eq!(vst3.input_channels, 2);
+    assert_eq!(vst3.output_channels, 2);
+    // The VST3 id is the factory CID in hex, not the CLAP string id; the
+    // exact bytes pin the fixture's DUCKER_CID against silent edits.
+    assert_eq!(vst3.id, "D5A31C6BF0512B4E8A45C7D9E3B260F2");
+    let vst2 = scanned_ducker(&descriptors, PluginFormat::Vst2);
+    assert_eq!(vst2.id, "4D746431", "unique_id 'Mtd1' as hex");
+    assert_eq!(vst2.name, "Moiren Test Ducker");
+
+    // No scan leaks into the other fixture's directory: the gain scan sees
+    // only the gain class even with the ducker binaries built.
+    let gain_scan = scan::scan_directories(&[fixture_dir().to_path_buf()]);
+    assert!(gain_scan.failures.is_empty(), "{:?}", gain_scan.failures);
+    assert!(
+        !gain_scan.descriptors.is_empty(),
+        "the gain fixture must still be discoverable"
+    );
+    assert!(
+        gain_scan
+            .descriptors
+            .iter()
+            .all(|d| d.name == "Moiren Test Gain"),
+        "{:?}",
+        gain_scan.descriptors
+    );
+}
+
+/// VST3 bus table through the S0 read-only probe: two input and two output
+/// buses with the declared types, widths, names and default-active flags.
+#[test]
+fn vst3_ducker_declares_sidechain_buses() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Vst3);
+    let report = buses::probe_component_buses(&source.path, &source.id).expect("bus probe");
+    let expected = |direction: &'static str,
+                    index: i32,
+                    bus_type: &'static str,
+                    name: &'static str,
+                    default_active: bool| {
+        buses::BusReport {
+            direction,
+            index,
+            bus_type,
+            name: name.to_string(),
+            channel_count: 2,
+            default_active,
+            // Every declared bus reports its stereo arrangement.
+            arrangement: 3,
+        }
+    };
+    assert_eq!(
+        report.before,
+        vec![
+            expected("in", 0, "main", "Stereo Input", true),
+            expected("in", 1, "aux", "Stereo Side Chain", true),
+            expected("out", 0, "main", "Stereo Output", true),
+            // The tap aux output ships inactive: hosts record its metadata
+            // but never activate it (pinned again by the passthrough test).
+            expected("out", 1, "aux", "Side Chain Tap", false),
+        ]
+    );
+    // The aux input already reports a non-empty arrangement, so the probe's
+    // A-1 negotiation experiment has nothing to offer and does not fire.
+    assert_eq!(report.negotiation_result, buses::NEGOTIATION_NOT_ATTEMPTED);
+    assert_eq!(report.after, report.before);
+}
+
+/// CLAP port table through the S0 read-only probe: two ports per direction,
+/// main flag only on index 0.
+#[test]
+fn clap_ducker_declares_sidechain_ports() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Clap);
+    // The ducker factory exposes exactly one class, so the scan-order index
+    // into the factory is 0.
+    let report = ports::probe_plugin_ports(&source.path, 0).expect("port probe");
+    assert!(report.has_audio_ports_ext);
+    assert_eq!(report.inputs.len(), 2);
+    assert_eq!(report.outputs.len(), 2);
+    let expect_port = |report: &ports::PortReport, name: &str, id: u32, is_main: bool| {
+        assert_eq!(report.id, id, "{:?} port id", report.direction);
+        assert_eq!(report.name, name);
+        assert_eq!(report.is_main, is_main);
+        assert_eq!(report.channel_count, 2);
+        assert_eq!(report.port_type, "stereo");
+        assert_eq!(report.in_place_pair, 0);
+    };
+    expect_port(&report.inputs[0], "Stereo Input", 1, true);
+    expect_port(&report.inputs[1], "Stereo Side Chain", 2, false);
+    expect_port(&report.outputs[0], "Stereo Output", 3, true);
+    expect_port(&report.outputs[1], "Side Chain Tap", 4, false);
+    assert_eq!(report.main_flag_index_in, Some(0));
+    assert_eq!(report.main_flag_index_out, Some(0));
+}
+
+/// VST2 pin table through the S0 read-only probe, plus today's
+/// classification: four inputs against two outputs cannot sit on the
+/// equal-width effect bus, so the scanned class counts as unsupported.
+#[test]
+fn vst2_ducker_declares_sidechain_pins_and_is_unhosted_today() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Vst2);
+    let report = pins::probe_effect_pins(&source.path).expect("pin probe");
+    assert_eq!(report.num_inputs, 4);
+    assert_eq!(report.num_outputs, 2);
+    let expect_pin = |report: &pins::PinReport, label: &str, is_stereo: bool| {
+        assert_eq!(report.query_result, 1, "pin {} answered", report.index);
+        assert_eq!(report.label, label);
+        assert!(report.is_active, "pin {} is active", report.index);
+        assert_eq!(report.is_stereo, is_stereo, "pin {}", report.index);
+    };
+    expect_pin(&report.inputs[0], "Stereo Input", true);
+    expect_pin(&report.inputs[1], "Stereo Input", false);
+    expect_pin(&report.inputs[2], "Stereo Side Chain", true);
+    expect_pin(&report.inputs[3], "Stereo Side Chain", false);
+    expect_pin(&report.outputs[0], "Stereo Output", true);
+    expect_pin(&report.outputs[1], "Stereo Output", false);
+
+    // This expectation is flipped by the VST2 multi-input task; until then
+    // the host has no equal-width main pair to put the effect on.
+    assert_eq!(
+        source.effect_bus_width(),
+        Err(PluginSupportError::MismatchedBusWidths {
+            input: 4,
+            output: 2
+        })
+    );
+}
+
+/// Today's host keeps non-main buses deactivated (VST3) or hands a single
+/// port buffer (CLAP), so the fixture must treat the absent sidechain as
+/// silence and render the main signal bit-exact through the real
+/// instantiate path (R-ab passthrough).
+#[test]
+fn ducker_passes_main_through_when_only_main_bus_is_fed() {
+    let descriptors = scan_ducker();
+    let left = [0.25f32, -0.5, 0.75, -1.0];
+    let right = [1.0f32, 0.5, -0.25, 0.125];
+    for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+        let source = scanned_ducker(&descriptors, format).clone();
+        let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK)
+            .unwrap_or_else(|error| panic!("{format:?} instantiate: {error}"));
+        for block in 0..3 {
+            let (out_left, out_right) = run_ducker_block(&mut instance);
+            for (channel, (actual, expected)) in out_left.iter().zip(left).enumerate() {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "{format:?} block {block} left[{channel}]"
+                );
+            }
+            for (channel, (actual, expected)) in out_right.iter().zip(right).enumerate() {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "{format:?} block {block} right[{channel}]"
+                );
+            }
+        }
+    }
 }
