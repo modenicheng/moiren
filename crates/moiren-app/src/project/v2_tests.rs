@@ -148,7 +148,7 @@ fn project_import_keeps_local_authorization_and_startup_is_desired_before_first_
     let preferences_path = directory.file("prefs.json");
     save_preferences_at(&preferences_path, &preferences).unwrap();
     let startup = StartupDocuments::load_at(&preferences_path).unwrap();
-    let mut context = startup.clone().into_context().unwrap();
+    let mut context = crate::service::context_from_startup_documents(startup.clone()).unwrap();
     assert!(
         context
             .exports
@@ -160,9 +160,11 @@ fn project_import_keeps_local_authorization_and_startup_is_desired_before_first_
             .exports
             .allow_default(document.exports[0].endpoint_id)
     );
-    let no_authorization = StartupDocuments::new(AppPreferences::default(), Some(document.clone()))
-        .into_context()
-        .unwrap();
+    let no_authorization = crate::service::context_from_startup_documents(StartupDocuments::new(
+        AppPreferences::default(),
+        Some(document.clone()),
+    ))
+    .unwrap();
     assert!(
         !no_authorization
             .exports

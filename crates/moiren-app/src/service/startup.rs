@@ -1,4 +1,10 @@
-use super::{AudioBackend, DeviceCatalog, InputSelection, SessionSpec};
+use std::path::{Path, PathBuf};
+
+use super::{AudioBackend, DeviceCatalog, InputSelection, ServiceContext, SessionSpec};
+use crate::project::{
+    AppPreferences, DesktopPreferences, PersistenceError, StartupDocuments,
+    autosave_at_preferences, load_preferences_at, load_project,
+};
 
 /// WASAPI owns system defaults; ASIO has no safe default driver binding in the
 /// preferences, so automatic startup remains idle until a stable driver row is
@@ -35,6 +41,121 @@ pub(super) fn default_session_for_backend(
     };
     spec.validate().ok()?;
     Some(spec)
+}
+
+/// Assemble the initial service context from persisted startup intent: the
+/// validated preferences seed audio settings, the latency profile and export
+/// authorizations, then the plugin cache and the candidate project restore
+/// into the context. The service owns this assembly; the project layer only
+/// carries the loaded data.
+pub(crate) fn context_from_startup_documents(
+    startup: StartupDocuments,
+) -> Result<ServiceContext, String> {
+    startup
+        .preferences
+        .validate()
+        .map_err(|error| error.to_string())?;
+    let mut context = context_with_preferences(&startup.preferences)?;
+    context.restore_plugin_scan(
+        startup.preferences.plugin_scan_config(),
+        startup.preferences_path.as_deref(),
+    );
+    if let Some(project) = startup.project {
+        context.load_project(project)?;
+    }
+    Ok(context)
+}
+
+fn context_with_preferences(preferences: &AppPreferences) -> Result<ServiceContext, String> {
+    let mut context =
+        ServiceContext::with_settings(preferences.audio.clone(), preferences.latency_profile);
+    context
+        .exports
+        .set_authorizations(&preferences.export_authorizations)?;
+    Ok(context)
+}
+
+/// Desktop launch recovery: build the service context from the preferences
+/// file, then restore the autosave and (if enabled) the last saved project
+/// into it. Read/write paths stay on the returned [`DesktopPreferences`].
+#[cfg(any(windows, test))]
+pub(crate) fn load_desktop_preferences(
+    path: Result<PathBuf, PersistenceError>,
+) -> (ServiceContext, DesktopPreferences) {
+    let path = match path {
+        Ok(path) => path,
+        Err(error) => return fallback(error),
+    };
+    let mut preferences = match load_preferences_at(&path) {
+        Ok(preferences) => preferences,
+        Err(error) => return fallback(error),
+    };
+    let mut context = match context_with_preferences(&preferences) {
+        Ok(context) => context,
+        Err(error) => return fallback(format!("{}: {error}", path.display())),
+    };
+    let mut autosave_path = Some(autosave_at_preferences(&path));
+    let mut recovery = None;
+    let slot = autosave_path.as_ref().expect("configured recovery slot");
+    match restore(&mut context, slot) {
+        Ok(()) => {}
+        Err(error) if missing(&error) => {}
+        Err(error) => {
+            recovery = Some(error.to_string());
+            autosave_path = None;
+        }
+    }
+    if context.loaded_project.is_none()
+        && preferences.restore_last_project
+        && let Some(last) = preferences.last_project_path.as_ref()
+        && let Err(error) = restore(&mut context, last)
+    {
+        recovery = Some(match recovery {
+            Some(previous) => format!(
+                "{previous}
+{error}"
+            ),
+            None => error.to_string(),
+        });
+        // A later Save from the default workspace must prompt for a path.
+        preferences.last_project_path = None;
+    }
+    context.restore_assigned_plugins(preferences.plugin_scan_config(), &path);
+    (
+        context,
+        DesktopPreferences {
+            preferences,
+            preferences_path: Some(path),
+            autosave_path,
+            recovery,
+        },
+    )
+}
+
+#[cfg(any(windows, test))]
+fn restore(context: &mut ServiceContext, path: &Path) -> Result<(), PersistenceError> {
+    let document = load_project(path)?;
+    context
+        .load_project(document)
+        .map_err(|error| PersistenceError::invalid(path.display().to_string(), error))
+}
+
+#[cfg(any(windows, test))]
+fn fallback(error: impl std::fmt::Display) -> (ServiceContext, DesktopPreferences) {
+    (
+        ServiceContext::default(),
+        DesktopPreferences {
+            preferences: AppPreferences::default(),
+            preferences_path: None,
+            autosave_path: None,
+            recovery: Some(error.to_string()),
+        },
+    )
+}
+
+#[cfg(any(windows, test))]
+fn missing(error: &PersistenceError) -> bool {
+    matches!(error, PersistenceError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]

@@ -1024,10 +1024,9 @@ fn plugin_scan_preferences_round_trip_and_default_to_standard_locations() {
         load_preferences_at(&path).unwrap().plugin_scan_config(),
         expected
     );
-    let start = StartupDocuments::load_at(&path)
-        .unwrap()
-        .into_context()
-        .unwrap();
+    let start =
+        crate::service::context_from_startup_documents(StartupDocuments::load_at(&path).unwrap())
+            .unwrap();
     assert_eq!(*start.plugin_scan_config, expected);
     assert_eq!(
         start.plugin_scan.phase,
@@ -1239,7 +1238,7 @@ fn desktop_starts_without_writing_unreadable_preferences() {
     let directory = TestDirectory::new();
     let path = directory.file("preferences.json");
     fs::write(&path, "{ not json").unwrap();
-    let (context, launch) = DesktopPreferences::load(Ok(path.clone()));
+    let (context, launch) = crate::service::load_desktop_preferences(Ok(path.clone()));
     assert!(context.loaded_project.is_none());
     assert!(launch.recovery.unwrap().contains("preferences.json"));
     assert!(launch.preferences_path.is_none());
@@ -1259,7 +1258,7 @@ fn desktop_reports_a_missing_last_project_and_keeps_the_preferences() {
     };
     save_preferences_at(&path, &preferences).unwrap();
 
-    let (context, launch) = DesktopPreferences::load(Ok(path.clone()));
+    let (context, launch) = crate::service::load_desktop_preferences(Ok(path.clone()));
     assert!(context.loaded_project.is_none());
     assert!(launch.recovery.unwrap().contains("offline.moiren.json"));
     assert!(launch.preferences.last_project_path.is_none());
@@ -1275,7 +1274,7 @@ fn desktop_reports_a_missing_last_project_and_keeps_the_preferences() {
     });
     let recovered = ProjectDocument::new("Recovered edits", &spec);
     save_autosave_at(directory.file("autosave.moiren.json"), &recovered).unwrap();
-    let (context, launch) = DesktopPreferences::load(Ok(path));
+    let (context, launch) = crate::service::load_desktop_preferences(Ok(path));
     assert_eq!(context.loaded_project.unwrap().name, "Recovered edits");
     assert!(launch.recovery.is_none());
 }
@@ -1298,7 +1297,7 @@ fn desktop_falls_back_to_the_saved_project_and_protects_a_damaged_autosave() {
     save_project(&last, &ProjectDocument::new("Saved project", &spec)).unwrap();
     fs::write(&autosave, "{ not json").unwrap();
 
-    let (context, launch) = DesktopPreferences::load(Ok(path));
+    let (context, launch) = crate::service::load_desktop_preferences(Ok(path));
     assert_eq!(context.loaded_project.unwrap().name, "Saved project");
     assert!(launch.recovery.unwrap().contains("autosave.moiren.json"));
     assert!(launch.autosave_path.is_none());
