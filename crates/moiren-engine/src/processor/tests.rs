@@ -17,6 +17,8 @@ mod delay;
 mod dynamics;
 mod eq;
 mod gain;
+mod golden;
+mod golden_legacy;
 mod pan;
 
 const CONTEXT: ProcessContext = ProcessContext {
