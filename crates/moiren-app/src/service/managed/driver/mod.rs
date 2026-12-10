@@ -20,7 +20,7 @@ impl ServiceDriver for ManagedDriver {
         let _ = thread;
     }
 
-    fn request(&mut self, c: &mut ServiceContext, _: &mut JobPool, request: AppRequest) {
+    fn request(&mut self, c: &mut ServiceContext, pool: &mut JobPool, request: AppRequest) {
         match request {
             AppRequest::CreateVirtualDevice(intent) => {
                 // Publish the device without applying the audio graph.
@@ -73,6 +73,14 @@ impl ServiceDriver for ManagedDriver {
                     self.clear_parameters(c);
                     self.edits.clear();
                     c.graph.clear_pending();
+                    // A new document owns none of the previous import story:
+                    // queued requests are dropped and a scan still in flight
+                    // is discarded on arrival (node ids may repeat across
+                    // documents).
+                    self.media_imports.active = None;
+                    self.media_imports.pending.clear();
+                    c.media_imports.clear();
+                    c.media_import_summary = None;
                     self.apply = false;
                     self.retry_failed_streams = false;
                     self.apply_configuration = None;
@@ -92,6 +100,12 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::ImportPluginPaths { kind, paths } => {
                 self.queue_plugin_scan(c, PluginScanWork::Import { kind, paths });
             }
+            AppRequest::ImportMedia { node, paths } => {
+                self.queue_media_import(c, pool, node, paths);
+            }
+            // The managed media transport wiring lands with the playback-line
+            // session task; the core driver carries the degraded arm meanwhile.
+            AppRequest::MediaTransport { .. } => {}
             AppRequest::CancelPluginScan => self.cancel_plugin_scan(c),
             AppRequest::RetryPluginModule { module } => {
                 self.queue_plugin_scan(
@@ -175,6 +189,12 @@ impl ServiceDriver for ManagedDriver {
                     self.clear_parameters(c);
                     self.edits.clear();
                     c.graph.clear_pending();
+                    // The replaced graph owns none of the previous import
+                    // story: same reasoning as a project load.
+                    self.media_imports.active = None;
+                    self.media_imports.pending.clear();
+                    c.media_imports.clear();
+                    c.media_import_summary = None;
                 }
             }
             AppRequest::EditGraph(edit) => {
@@ -302,6 +322,7 @@ impl ServiceDriver for ManagedDriver {
         self.poll_completions(c, budget);
         self.poll_catalog(pool);
         self.poll_plugin_scan(c, pool);
+        self.poll_media_imports(c, pool);
         if let Some(deadline) = self.auto_apply_deadline
             && deadline <= Instant::now()
         {

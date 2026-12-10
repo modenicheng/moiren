@@ -30,6 +30,16 @@ pub struct ServiceContext {
     /// Runtime recording state per node; see [`recording`] for why it stays
     /// out of the editable graph domain.
     pub recordings: RecordingService,
+    /// Playback line state machine of every media playlist node (see
+    /// [`media::playback`]); the wiring feeds it and the snapshot assembler
+    /// projects it.
+    pub media_playback: PlaybackLines,
+    /// Import scans currently in flight (at most one); mirrored into
+    /// `AppSnapshot.media_imports` until the job completes.
+    pub(crate) media_imports: Vec<MediaImport>,
+    /// One-shot result of the last completed import; cleared by the next
+    /// import or a project load.
+    pub(crate) media_import_summary: Option<MediaImportSummary>,
     pub catalog: Arc<DeviceCatalog>,
     pub catalog_error: Option<String>,
     /// Content token for the snapshot publisher: bumped whenever the catalog
@@ -129,6 +139,9 @@ impl Default for ServiceContext {
             graph: ServiceGraph::default(),
             core: ServiceCore::default(),
             recordings: RecordingService::default(),
+            media_playback: PlaybackLines::default(),
+            media_imports: Vec::new(),
+            media_import_summary: None,
             catalog: Arc::new(DeviceCatalog::default()),
             catalog_error: None,
             catalog_epoch: 0,

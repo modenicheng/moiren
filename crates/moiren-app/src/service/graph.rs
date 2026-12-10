@@ -1,8 +1,8 @@
 //! The service owns the editable topology. Pages receive immutable projections;
 //! only validated transactions replace the candidate and native startup confirms it.
 use super::{
-    ExportIntent, InputSelection, MediaState, PluginAssignment, PluginLibrary, RecordingCard,
-    SessionGeneration, SessionSpec, validate_exports,
+    ExportIntent, InputSelection, MediaCard, MediaState, PluginAssignment, PluginLibrary,
+    RecordingCard, SessionGeneration, SessionSpec, validate_exports,
 };
 use moiren_core::graph::{EdgeId, LogicalGraph, NodeId, NodeKind, PortId, SendParams};
 mod builtin;
@@ -100,6 +100,10 @@ pub struct GraphSnapshot {
     /// phase and file name only. The ticking duration is deliberately absent
     /// so graph-page keys stay free of per-second values.
     pub recording: Vec<RecordingCard>,
+    /// Discrete media playback card state attached by the snapshot
+    /// assembler: phase, highlight and missing-file indexes only (no
+    /// clocks), so graph-page keys stay free of per-tick values.
+    pub media: Vec<MediaCard>,
 }
 impl GraphSnapshot {
     pub fn node(&self, id: NodeId) -> Option<&GraphNodeState> {
@@ -509,6 +513,7 @@ impl Default for ServiceGraph {
                 plugin_state_generation: 0,
                 plugin_revisions: std::collections::BTreeMap::new(),
                 recording: Vec::new(),
+                media: Vec::new(),
             },
             journal: UndoJournal::default(),
             pending_generation: None,

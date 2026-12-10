@@ -283,6 +283,20 @@ pub enum AppRequest {
     ClosePluginEditor(moiren_core::graph::NodeId),
     CloseAllPluginEditors,
     FlushPluginStates,
+    /// Import audio files and directories into `node`'s active playlist.
+    /// Files and folders may be mixed; the scan runs off the service thread
+    /// (managed driver) and lands as one reversible `AddTracks` edit.
+    ImportMedia {
+        node: moiren_core::graph::NodeId,
+        paths: Vec<PathBuf>,
+    },
+    /// One transport gesture on a media node. The driver's media wiring
+    /// executes the command the playback state machine returns; without a
+    /// live engine the request degrades to a recorded failure instead.
+    MediaTransport {
+        node: moiren_core::graph::NodeId,
+        action: crate::service::MediaAction,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceRow {
@@ -372,6 +386,14 @@ pub struct AppSnapshot {
     /// Per-recorder worker state and disk estimate. Clocks use whole seconds.
     pub recordings: Vec<super::RecordingSnapshot>,
     pub(crate) recording_preview: Option<super::recording::RecordingPreview>,
+    /// Slow media playback readings (quantized to 250 ms), one entry per
+    /// media node with a playback line. Hot-layer data, out of the cache key.
+    pub media: Vec<super::MediaSnapshot>,
+    /// Import scans in progress; each entry is removed on completion.
+    pub media_imports: Vec<super::MediaImport>,
+    /// One-shot result of the last completed import; cleared by the next
+    /// import or a project load.
+    pub media_import_summary: Option<super::MediaImportSummary>,
     pub catalog: Arc<DeviceCatalog>,
     /// Refresh failure retains the last successful rows without changing the
     /// session phase/error. A successful refresh clears this owned diagnostic.
@@ -439,6 +461,9 @@ impl PartialEq for AppSnapshot {
             && self.starting_progress == other.starting_progress
             && self.recordings == other.recordings
             && self.recording_preview == other.recording_preview
+            && self.media == other.media
+            && self.media_imports == other.media_imports
+            && self.media_import_summary == other.media_import_summary
             && self.catalog_error == other.catalog_error
             && self.control == other.control
             && self.signal_topics == other.signal_topics

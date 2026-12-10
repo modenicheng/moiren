@@ -240,14 +240,15 @@ pub(super) fn spectrum_unregistration(error: &UnregisterError) -> &'static str {
 
 /// Media playlist playback and import causes. `MEDIA_PLAYER_UNAVAILABLE` is
 /// raised by the engine wiring when the node has no live player (node gone
-/// from the active graph, endpoint generation replaced) and
-/// `MEDIA_IMPORT_UNREADABLE` by the import summary; their consumers land with
-/// those wiring tasks, so the lib target may legitimately have no reference
-/// yet — the catalog tests below keep both catalogued meanwhile.
+/// from the active graph, endpoint generation replaced); its consumer lands
+/// with the wiring task, so the lib target may legitimately have no reference
+/// yet — the catalog tests below keep it catalogued meanwhile.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MEDIA_PLAYER_UNAVAILABLE: &str = "The media player is not available";
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MEDIA_IMPORT_UNREADABLE: &str = "One or more selected paths could not be read";
+/// Raised when an import request reaches a service that owns no worker pool
+/// (the core driver) or cannot reserve a completion slot / scan-lane slot.
+pub(crate) const MEDIA_IMPORT_UNAVAILABLE: &str = "Media import requires the managed audio service";
 pub(crate) const MEDIA_FILE_UNREADABLE: &str = "The media file could not be opened";
 /// Consumed by `media_error` below, whose production caller (the engine
 /// wiring) arrives with the session task.
@@ -504,6 +505,7 @@ mod tests {
             MEDIA_AUDIO_NOT_RUNNING,
             MEDIA_PLAYER_UNAVAILABLE,
             MEDIA_IMPORT_UNREADABLE,
+            MEDIA_IMPORT_UNAVAILABLE,
         ] {
             hits_catalog(key);
         }

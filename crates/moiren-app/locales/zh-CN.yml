@@ -1589,6 +1589,9 @@ _version: 2
 "One or more selected paths could not be read":
   en: "One or more selected paths could not be read"
   zh-CN: "一个或多个所选路径无法读取"
+"Media import requires the managed audio service":
+  en: "Media import requires the managed audio service"
+  zh-CN: "媒体导入需要受管音频服务"
 
 "Interface":
   en: Interface

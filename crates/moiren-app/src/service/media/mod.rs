@@ -17,7 +17,9 @@ mod playback;
 mod scan;
 mod sequencer;
 
-pub use card::{MediaAction, MediaCard, MediaPhase, MediaSnapshot};
+pub use card::{
+    MediaAction, MediaCard, MediaImport, MediaImportSummary, MediaPhase, MediaSnapshot,
+};
 pub use import::{classify, dedupe_and_cap, missing_indexes, scan_import};
 pub use playback::{PlaybackLines, PlayerCommand, quantized_ms};
 pub use scan::{ProbeResult, ScanLimits, ScanOutcome, is_supported_extension, scan_paths};

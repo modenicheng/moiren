@@ -279,6 +279,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Start audio before playback",
     "The media player is not available",
     "One or more selected paths could not be read",
+    "Media import requires the managed audio service",
     // Plugin preparation, initialization, and scan failure causes.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",

@@ -49,6 +49,10 @@ impl ServiceDriver for CoreDriver {
             AppRequest::LoadProject(document) => {
                 if let Err(error) = c.load_project(document) {
                     c.graph.record_error(error);
+                } else {
+                    // A new document invalidates any previous import story.
+                    c.media_imports.clear();
+                    c.media_import_summary = None;
                 }
             }
             AppRequest::SetExportAuthorizations(values) => {
@@ -79,6 +83,33 @@ impl ServiceDriver for CoreDriver {
                 });
             }
             AppRequest::CancelPluginScan => {}
+            // The core driver owns no worker lanes, so an import can never
+            // run here; the one-shot summary carries that fact to the UI.
+            AppRequest::ImportMedia { node, paths: _ } => {
+                c.media_import_summary = Some(MediaImportSummary {
+                    node,
+                    added: 0,
+                    duplicates: 0,
+                    overflow: 0,
+                    skipped_unsupported: 0,
+                    skipped_unreadable: 0,
+                    cause: Some(fault_causes::MEDIA_IMPORT_UNAVAILABLE),
+                });
+                log::warn!(
+                    target: "moiren::media",
+                    "media import rejected: the core service owns no worker lanes"
+                );
+            }
+            // Degraded transport: without a native backend there is no engine
+            // session, so every engine-requiring action fails the line. The
+            // returned command has nowhere to go here and is dropped.
+            AppRequest::MediaTransport { node, action } => {
+                let _ = c
+                    .media_playback
+                    .action(node, action, c.graph.snapshot_ref(), false);
+                c.graph
+                    .checkpoint_media_current(node, c.media_playback.selection(node));
+            }
             AppRequest::SetAudioConfiguration { settings, profile } => {
                 if c.set_audio_settings(settings) {
                     c.latency_profile = profile;
@@ -112,6 +143,11 @@ impl ServiceDriver for CoreDriver {
             AppRequest::ReplaceGraph { graph, nodes } => {
                 if let Err(error) = c.graph.replace(graph, nodes) {
                     c.graph.record_error(error);
+                } else {
+                    // The replaced graph owns none of the previous import
+                    // story; same reasoning as a project load.
+                    c.media_imports.clear();
+                    c.media_import_summary = None;
                 }
             }
             AppRequest::ApplyGraph => {

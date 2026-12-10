@@ -51,6 +51,39 @@ pub struct MediaCard {
     pub missing: Vec<usize>,
 }
 
+/// An import scan in progress: rides `AppSnapshot.media_imports` and is
+/// removed the moment its job completes (or is superseded). `scanned`
+/// counts every adjudicated file (accepted plus skipped); `found` is the
+/// part of it heading for the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaImport {
+    pub node: NodeId,
+    /// Index of the list the import lands in (the node's active list at
+    /// queue time; re-resolved at completion in case it moved or vanished).
+    pub playlist: usize,
+    pub scanned: usize,
+    pub found: usize,
+}
+
+/// One-shot result of the last completed import: rides
+/// `AppSnapshot.media_import_summary` and is cleared by the next import or
+/// a project load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaImportSummary {
+    pub node: NodeId,
+    pub added: usize,
+    pub duplicates: usize,
+    /// Dropped because the target list was over `MAX_TRACKS`.
+    pub overflow: usize,
+    pub skipped_unsupported: usize,
+    pub skipped_unreadable: usize,
+    /// Why this import is incomplete, as a `fault_causes` catalog key: the
+    /// whole import never ran → `MEDIA_IMPORT_UNAVAILABLE`; some selected
+    /// paths could not be read (`skipped_unreadable > 0`) →
+    /// `MEDIA_IMPORT_UNREADABLE`. `None` when everything went normally.
+    pub cause: Option<&'static str>,
+}
+
 /// Slow-varying runtime reading of one media node: rides `AppSnapshot.media`
 /// and stays out of the cache key (the hot layer reads it directly). The
 /// position is quantized to 250 ms so a running playback does not publish a

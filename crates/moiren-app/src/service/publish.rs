@@ -11,6 +11,7 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
     // domain: cards repaint on phase transitions only, and the ticking
     // duration stays out of it entirely (graph-page keys must stay 1 Hz-free).
     graph.recording = c.recordings.cards();
+    graph.media = c.media_playback.cards(&graph);
     AppSnapshot {
         #[cfg(windows)]
         vad_sessions: c.vad_sessions.clone(),
@@ -42,6 +43,9 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
         starting_progress: c.starting_progress.clone(),
         recordings: c.recordings.snapshots(),
         recording_preview: c.recordings.preview.clone(),
+        media: c.media_playback.runtime(),
+        media_imports: c.media_imports.clone(),
+        media_import_summary: c.media_import_summary.clone(),
         catalog: c.catalog.clone(),
         catalog_error: c.catalog_error.clone(),
         plugins: c.plugins.clone(),
@@ -146,6 +150,9 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         && last.plugin_live == c.plugin_live
         && last.control == c.control
         && last.stream_open_failures == c.stream_open_failures
+        && last.media == c.media_playback.runtime()
+        && last.media_imports == c.media_imports
+        && last.media_import_summary == c.media_import_summary
         && last.starting_progress == c.starting_progress
         && last.waiting
             == (c.active_execution

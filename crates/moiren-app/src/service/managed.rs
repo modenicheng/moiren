@@ -10,10 +10,14 @@ use moiren_engine::host::{
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Mutex, atomic::AtomicBool},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize},
+    },
     time::{Duration, Instant},
 };
 mod driver;
+mod imports;
 mod lifecycle;
 mod meters;
 mod parameters;
@@ -98,6 +102,12 @@ enum Completion {
         token: PluginScanToken,
         result: Result<PluginScanConfig, BackendError>,
     },
+    MediaImport {
+        token: u64,
+        node: NodeId,
+        playlist: usize,
+        outcome: ScanOutcome<Track>,
+    },
     Exports(Result<super::exports::runtime::Batch, String>),
 }
 
@@ -148,6 +158,29 @@ struct PluginScanState {
     active: Option<ActivePluginScan>,
     cache_to_save: Option<Arc<plugin_cache::ScanCache>>,
 }
+
+/// Media import bookkeeping: at most one in-flight scan at a time; requests
+/// that arrive while the single-slot scan lane is busy queue in arrival
+/// order, and a completion whose token no longer matches the active entry
+/// is dropped without touching context or graph (`imports`).
+#[derive(Default)]
+struct MediaImportState {
+    next_token: u64,
+    active: Option<ActiveMediaImport>,
+    /// Requests waiting for the scan lane, oldest first. Plain data only —
+    /// no job, permit, or completion credit is held, so draining and exit
+    /// never wait on these.
+    pending: VecDeque<(NodeId, Vec<PathBuf>)>,
+}
+
+struct ActiveMediaImport {
+    token: u64,
+    node: NodeId,
+    playlist: usize,
+    /// `(scanned, found)` progress written by the scan worker and read once
+    /// per service tick (`imports::poll_media_imports`).
+    progress: Arc<(AtomicUsize, AtomicUsize)>,
+}
 /// Delay before a structure edit automatically applies; consecutive edits
 /// within the window coalesce into one rebuild.
 const AUTO_APPLY_DELAY: Duration = Duration::from_millis(200);
@@ -175,6 +208,7 @@ pub struct ManagedDriver {
     cleaning: usize,
     catalog: CatalogRefresher,
     plugin_scan: PluginScanState,
+    media_imports: MediaImportState,
     automatic_startup: bool,
     /// Startup with a restored project: once the first catalog arrives the
     /// restored graph starts as saved. IO nodes whose devices are absent
@@ -251,6 +285,7 @@ impl ManagedDriver {
             cleaning: 0,
             catalog: CatalogRefresher::new(false),
             plugin_scan: PluginScanState::default(),
+            media_imports: MediaImportState::default(),
             automatic_startup: false,
             automatic_resume: false,
             exiting: false,
