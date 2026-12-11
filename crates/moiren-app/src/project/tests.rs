@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use moiren_core::graph::{NodeKind, SendParams, SendTap};
+use moiren_core::graph::{ChannelConstraint, NodeKind, PortKind, SendParams, SendTap};
 use moiren_engine::{
     host::NodeConfig,
     meter::MeterSettings,
@@ -1771,5 +1771,198 @@ fn legacy_dynamics_input_counts_still_reject_with_the_unchanged_field_paths() {
                     && reason == "input count does not match the node kind"
         ),
         "a gain count of 2 must stay rejected: {error}"
+    );
+}
+
+/// The legacy fixture with one extra route documented onto the Gate's
+/// sidechain input (slot 1) — the shape only writable after the flip.
+fn legacy_document_with_sidechain_route() -> serde_json::Value {
+    let mut json: serde_json::Value = serde_json::from_str(LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    json["graph"]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "source_node": 1,
+            "source_output": 0,
+            "destination_node": 5,
+            "destination_input": 1,
+            "gain": 1.0,
+            "pan": 0.0,
+            "mute": false,
+            "tap": "post_fader"
+        }));
+    json
+}
+
+/// The 29a compat rule now shows its purpose: the legacy document's declared
+/// single input still restores, but the nodes come back with their new
+/// declared shape — main input first, sidechain input second, and no route
+/// on the sidechain port.
+#[test]
+fn legacy_dynamics_restore_with_their_new_sidechain_input_layout() {
+    let directory = TestDirectory::new();
+    let path = directory.file("legacy-dynamics.moiren");
+    fs::write(&path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    let document = load_project(&path).expect("the legacy document must still load");
+    document.validate().unwrap();
+    let restored = document.graph.as_ref().unwrap().to_graph().unwrap();
+    for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
+        let node = restored
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap();
+        let inputs = node.inputs();
+        assert_eq!(inputs.len(), 2, "{kind:?}");
+        assert_eq!(inputs[0].kind(), PortKind::Main);
+        assert_eq!(inputs[0].constraint(), ChannelConstraint::Exact(2));
+        assert_eq!(inputs[1].kind(), PortKind::Sidechain);
+        assert_eq!(
+            inputs[1].constraint(),
+            ChannelConstraint::Any { nominal: 2 }
+        );
+    }
+    let mut dynamics_edges = 0usize;
+    for edge in restored.graph.edges() {
+        let destination = restored.graph.get_node(edge.dst()).unwrap();
+        let slot = destination
+            .inputs()
+            .iter()
+            .position(|port| port.id() == edge.dst_port())
+            .unwrap();
+        if matches!(
+            destination.kind(),
+            NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter
+        ) {
+            dynamics_edges += 1;
+        }
+        assert_eq!(slot, 0, "no route lands on the sidechain input");
+    }
+    assert_eq!(
+        dynamics_edges, 3,
+        "the fixture routes once onto each dynamics node"
+    );
+}
+
+/// The flipped shape round-trips: a resave records `input_count: 2` for the
+/// dynamics nodes (and no `sidechain_inputs`, R-bb), and reloading the
+/// resaved document reproduces the first restored graph.
+#[test]
+fn flipped_dynamics_round_trip_through_the_project_document() {
+    let directory = TestDirectory::new();
+    let path = directory.file("legacy-dynamics.moiren");
+    fs::write(&path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    let document = load_project(&path).unwrap();
+    let (graph, nodes) = document.graph.as_ref().unwrap().restore().unwrap();
+    let mut service = ServiceGraph::default();
+    service.replace(graph, nodes).unwrap();
+    let resaved = ProjectDocument::from_graph("Legacy dynamics", &service.snapshot()).unwrap();
+    for kind in [
+        GraphNodeKind::Compressor,
+        GraphNodeKind::Gate,
+        GraphNodeKind::Limiter,
+    ] {
+        let node = resaved
+            .graph
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|node| node.kind == kind)
+            .unwrap();
+        assert_eq!(node.input_count, 2, "{kind:?}");
+        assert!(node.sidechain_inputs.is_empty(), "{kind:?}");
+    }
+    let path = directory.file("resaved.moiren");
+    save_project(&path, &resaved).unwrap();
+    let reloaded = load_project(&path).unwrap();
+    let restored_again = reloaded.graph.as_ref().unwrap().to_graph().unwrap();
+    let first = document.graph.as_ref().unwrap().to_graph().unwrap();
+    assert_eq!(
+        restored_again.graph, first.graph,
+        "the same content must restore to the same graph"
+    );
+}
+
+/// A route documented onto the sidechain input restores onto the sidechain
+/// port itself — the extra input never shifts or steals the main input.
+#[test]
+fn legacy_document_sidechain_route_lands_on_the_sidechain_port() {
+    let directory = TestDirectory::new();
+    let path = directory.file("legacy-dynamics.moiren");
+    let json = legacy_document_with_sidechain_route();
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let document = load_project(&path).unwrap();
+    let restored = document.graph.as_ref().unwrap().to_graph().unwrap();
+    let gate = restored.node_ids[&5];
+    let sidechain = restored.graph.get_node(gate).unwrap().inputs()[1].id();
+    let edge = restored.graph.edges().last().unwrap();
+    assert_eq!(edge.dst(), gate);
+    assert_eq!(
+        edge.dst_port(),
+        sidechain,
+        "the route lands on the sidechain port, not the main input"
+    );
+}
+
+/// The sidechain route also survives the autosave path, whose loader drops
+/// a rejected document wholesale — losing it would lose the session.
+#[test]
+fn sidechain_route_document_survives_the_autosave_path() {
+    let directory = TestDirectory::new();
+    let autosave = directory.file("autosave.moiren.json");
+    fs::write(
+        &autosave,
+        serde_json::to_vec(&legacy_document_with_sidechain_route()).unwrap(),
+    )
+    .unwrap();
+    let restored = load_autosave_at(&autosave).expect("the autosave restores");
+    let graph = restored.graph.as_ref().unwrap().to_graph().unwrap();
+    let gate = graph.node_ids[&5];
+    let sidechain = graph.graph.get_node(gate).unwrap().inputs()[1].id();
+    let edge = graph.graph.edges().last().unwrap();
+    assert_eq!(
+        edge.dst_port(),
+        sidechain,
+        "the autosaved route lands on the sidechain port"
+    );
+}
+
+/// R-bb regression: builtin dynamics sidechain ports are never documented.
+/// `from_snapshot` records no `sidechain_inputs` for them — without that
+/// filter a flipped document would save but fail to reload (`to_graph`
+/// rejects a non-plugin node declaring sidechain inputs). The document it
+/// produces restores to the very graph it came from.
+#[test]
+fn builtin_dynamics_sidechain_ports_are_not_documented() {
+    let directory = TestDirectory::new();
+    let path = directory.file("legacy-dynamics.moiren");
+    fs::write(&path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    let document = load_project(&path).unwrap();
+    let (graph, nodes) = document.graph.as_ref().unwrap().restore().unwrap();
+    let mut service = ServiceGraph::default();
+    service.replace(graph.clone(), nodes).unwrap();
+    let resaved = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    for kind in [
+        GraphNodeKind::Compressor,
+        GraphNodeKind::Gate,
+        GraphNodeKind::Limiter,
+    ] {
+        let node = resaved.nodes.iter().find(|node| node.kind == kind).unwrap();
+        assert!(node.sidechain_inputs.is_empty(), "{kind:?}");
+        assert_eq!(node.input_count, 2, "{kind:?}");
+    }
+    let json = serde_json::to_value(&resaved).unwrap();
+    for node in json["nodes"].as_array().unwrap() {
+        assert!(
+            node.get("sidechain_inputs").is_none(),
+            "builtin dynamics nodes never serialize sidechain_inputs"
+        );
+    }
+    let restored_again = resaved.to_graph().unwrap();
+    assert_eq!(
+        restored_again.graph, graph,
+        "the documented shape restores to the graph it came from"
     );
 }

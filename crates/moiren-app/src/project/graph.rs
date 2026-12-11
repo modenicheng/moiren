@@ -193,13 +193,18 @@ impl GraphDocument {
                     input_channels: (node.kind() == NodeKind::ChannelMapper)
                         .then(|| node.inputs()[0].channels()),
                     input_count: node.inputs().len(),
-                    // Sidechain ports carry their plugin-declared nominal in
-                    // the `Any` constraint, which `channels()` reports; the
-                    // filter stays empty for every other node kind.
+                    // `sidechain_inputs` records only plugin-declared ports:
+                    // their nominal lives in the `Any` constraint, which
+                    // `channels()` reports. The builtin dynamics nodes'
+                    // sidechain input comes from the declarative layout and
+                    // restores with the node, so it stays out of the
+                    // document; the filter stays empty for them.
                     sidechain_inputs: node
                         .inputs()
                         .iter()
-                        .filter(|port| port.kind() == PortKind::Sidechain)
+                        .filter(|port| {
+                            node.kind() == NodeKind::Plugin && port.kind() == PortKind::Sidechain
+                        })
                         .map(|port| port.channels())
                         .collect(),
                     label: state.label.clone(),
