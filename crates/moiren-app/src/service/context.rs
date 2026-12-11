@@ -279,6 +279,9 @@ impl ServiceContext {
     pub fn replace_plugins(&mut self, library: PluginLibrary) {
         if *self.plugins != library {
             self.plugins = Arc::new(library);
+            // Bind edits resolve descriptors against the same library the
+            // preparation path will see.
+            self.graph.set_plugin_library(self.plugins.clone());
             self.plugins_epoch = self.plugins_epoch.wrapping_add(1);
         }
     }

@@ -68,7 +68,72 @@ fn reconnect(graph: &mut LogicalGraph, edge: EdgeId, destination: PortId) -> Res
     Ok(())
 }
 
-pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Result<(), String> {
+/// Bind-time port sync (design 27 §4.5.2): align the plugin node's port set
+/// to the resolved descriptor's bus layout inside the bind's own edit. The
+/// main width stays whatever the node carries after the caller's adaptation
+/// — a width that still differs from the descriptor faults at preparation
+/// exactly as before this sync existed. Sidechain nominals come from the
+/// descriptor's `aux_inputs` in declaration order, and surviving ports keep
+/// their [`PortId`], so existing sidechain wires persist across rebinds.
+/// Ports the new layout drops would strand their wires, so those edges are
+/// disconnected first within the same edit: undo restores them together
+/// with the old assignment. A plugin the library cannot resolve has no port
+/// facts to sync against — the assignment stays as recorded and the
+/// existing `PLUGIN_*` preparation faults present the problem.
+fn sync_plugin_ports_on_bind(
+    next: &mut GraphSnapshot,
+    node: NodeId,
+    library: &PluginLibrary,
+    assignment: &PluginAssignment,
+) -> Result<(), String> {
+    let Some(entry) = library.get(&assignment.id) else {
+        return Ok(());
+    };
+    let nominals: Vec<usize> = entry
+        .descriptor
+        .buses
+        .aux_inputs
+        .iter()
+        .map(|bus| bus.channels as usize)
+        .collect();
+    let main_channels = next
+        .graph
+        .get_node(node)
+        .map_err(|e| e.to_string())?
+        .channels();
+    // Wires landing on ports the new layout removes would strand the whole
+    // sync; drop exactly those edges first. Everything landing on a
+    // surviving port — main or sidechain, whatever its width — stays.
+    let doomed: Vec<PortId> = next
+        .graph
+        .get_node(node)
+        .map_err(|e| e.to_string())?
+        .inputs()
+        .iter()
+        .enumerate()
+        .skip(nominals.len() + 1)
+        .map(|(_, port)| port.id())
+        .collect();
+    for edge in next
+        .graph
+        .edges()
+        .iter()
+        .filter(|edge| doomed.contains(&edge.dst_port()))
+        .map(|edge| edge.id())
+        .collect::<Vec<_>>()
+    {
+        next.graph.disconnect(edge).map_err(|e| e.to_string())?;
+    }
+    next.graph
+        .sync_plugin_ports(node, main_channels, &nominals)
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn edit_candidate(
+    next: &mut GraphSnapshot,
+    edit: GraphEdit,
+    library: &PluginLibrary,
+) -> Result<(), String> {
     match edit {
         GraphEdit::SetExports(exports) => {
             validate_exports(&exports, &next.graph)?;
@@ -99,6 +164,7 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                     endpoint_id,
                     node: Some(node),
                 },
+                library,
             )?;
         }
         GraphEdit::SetBuiltin { node, state } => {
@@ -560,6 +626,13 @@ pub(super) fn edit_candidate(next: &mut GraphSnapshot, edit: GraphEdit) -> Resul
                     .saturating_add(1)
                     .max(1);
                 next.plugin_revisions.insert(node, rev);
+            }
+            // The resolved descriptor — not the caller — owns the node's
+            // port facts: sync the port set in this same edit so width
+            // adaptation, sidechain rewiring and the bind stay one revision
+            // and one undo step.
+            if let Some(assignment) = &assignment {
+                sync_plugin_ports_on_bind(next, node, library, assignment)?;
             }
             validate_edited_node(next, node)?;
         }
