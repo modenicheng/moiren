@@ -1623,10 +1623,8 @@ fn sidechain_fixture() -> (crate::service::AppSnapshot, SidechainIds) {
         pan,
         pan_out: logical.get_node(pan).unwrap().outputs()[0].id(),
     };
-    let context = ServiceContext {
-        graph: service,
-        ..ServiceContext::default()
-    };
+    let mut context = ServiceContext::default();
+    context.graph = service;
     (crate::service::snapshot(&context), ids)
 }
 
