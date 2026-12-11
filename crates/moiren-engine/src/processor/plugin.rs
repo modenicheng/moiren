@@ -6,16 +6,19 @@
 //! is block-granular: each block, every parameter's effective value is
 //! compared against the last pushed one and only changes are forwarded.
 
-use moiren_plugins::{PluginInstance, PluginParamEvent, PluginProcessAudio};
+use moiren_plugins::{PluginAuxInput, PluginInstance, PluginParamEvent, PluginProcessAudio};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 
 use crate::{
-    buffer::{AudioBlockMut, IoMode, PreparedIo, ProcessIo},
+    buffer::{AudioBlockMut, IoMode, PreparedIo, ProcessIo, ReadPorts},
     control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
-    processor::{ProcessContext, ProcessorError, ProcessorRole, RtProcessor},
+    processor::{
+        ProcessContext, ProcessorError, ProcessorRole, RtProcessor, builtin::MAX_CHANNELS,
+        sidechain_map::adapt_frame,
+    },
     sample::ProcessingSample,
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
@@ -147,14 +150,14 @@ pub struct PreparedPluginInstance {
     pub channels: usize,
 }
 
-/// One live plugin behind the engine's processor contract. Construction
-/// (control side) instantiates and activates; `Drop` deactivates and
-/// destroys. `process` is the realtime path and allocates nothing.
-pub struct PluginProcessor<S> {
-    instance: Box<dyn PluginInstance>,
-    parameters: Vec<moiren_plugins::spec::PluginParameterSpec>,
-    channels: usize,
-    /// f32 staging planes for the plugin's buses, [channel][frame]; the
+/// Everything the plugin's buses render against — main and aux staging
+/// planes, the per-call pointer tables, the declared aux facts, and the
+/// adaptation scratch — allocated exactly once at construction and only
+/// ever overwritten on the RT path (see the safety argument in `render`).
+/// Kept behind one box so the processor itself stays small wherever it is
+/// stored inline (the compiler's binding enum).
+struct BusStaging {
+    /// f32 staging planes for the plugin's main bus, [channel][frame]; the
     /// plugin always renders stage-to-stage with distinct buffers.
     input_stage: Vec<Vec<f32>>,
     output_stage: Vec<Vec<f32>>,
@@ -163,6 +166,40 @@ pub struct PluginProcessor<S> {
     /// allocation; see the safety argument in `render`.
     input_table: Vec<&'static [f32]>,
     output_table: Vec<&'static mut [f32]>,
+    /// Declared aux input buses, cloned from the live instance descriptor
+    /// at construction (R-bg): bus k's width drives its staging planes and
+    /// the view shape, and bus k rides logical input port `1 + k` (R-bh).
+    aux_buses: Vec<moiren_plugins::spec::PluginAudioBus>,
+    /// f32 staging planes for the aux buses, [bus][channel][frame]; every
+    /// wired bus is channel-adapted into its planes before each call.
+    aux_stage: Vec<Vec<Vec<f32>>>,
+    /// Per-bus aux channel pointer tables, rebuilt by overwrite like the
+    /// main tables above; see the safety argument in `render`.
+    aux_tables: Vec<Vec<&'static [f32]>>,
+    /// Per-bus aux view elements, overwritten wholesale each call.
+    aux_views: Vec<PluginAuxInput<'static, 'static>>,
+    /// Per-bus connectivity recorded by `stage_aux`, consumed by the view
+    /// build in `render`.
+    aux_connected: Vec<bool>,
+    /// Frame-serial adaptation scratch: `gather` holds the f32-converted
+    /// source frame (source widths are validated to `MAX_CHANNELS`),
+    /// `scatter` holds the adapted frame at the widest declared width.
+    gather: Vec<f32>,
+    scatter: Vec<f32>,
+    /// Shared plane backing every unconnected aux channel. It is never
+    /// written, so the contract's all-zero slices hold without a per-call
+    /// clear while the staging planes may hold live signal (R-bj).
+    zero_plane: Vec<f32>,
+}
+
+/// One live plugin behind the engine's processor contract. Construction
+/// (control side) instantiates and activates; `Drop` deactivates and
+/// destroys. `process` is the realtime path and allocates nothing.
+pub struct PluginProcessor<S> {
+    instance: Box<dyn PluginInstance>,
+    parameters: Vec<moiren_plugins::spec::PluginParameterSpec>,
+    channels: usize,
+    staging: Box<BusStaging>,
     initial_values: Vec<f64>,
     /// Edge-triggered parameter tracking: untouched defaults remain false in
     /// `pending_engine_resend` so live native GUI edits are never overwritten
@@ -237,6 +274,34 @@ impl<S: ProcessingSample> PluginProcessor<S> {
             input_table.push(&[]);
             output_table.push(&mut []);
         }
+        // Aux facts come from the live descriptor alone (R-bg): bus k's
+        // declared width shapes its planes, table, and view slot, and the
+        // whole aux machinery is allocated exactly once here — the RT path
+        // only ever overwrites slots.
+        let aux_buses = instance.descriptor().buses.aux_inputs.clone();
+        let aux_widths: Vec<usize> = aux_buses.iter().map(|bus| bus.channels as usize).collect();
+        let aux_stage: Vec<Vec<Vec<f32>>> = aux_widths
+            .iter()
+            .map(|&width| vec![vec![0.0; capacity]; width])
+            .collect();
+        let mut aux_tables: Vec<Vec<&'static [f32]>> = Vec::with_capacity(aux_widths.len());
+        for &width in &aux_widths {
+            let mut table: Vec<&'static [f32]> = Vec::with_capacity(width);
+            for _ in 0..width {
+                table.push(&[]);
+            }
+            aux_tables.push(table);
+        }
+        let aux_count = aux_buses.len();
+        let mut aux_views = Vec::with_capacity(aux_count);
+        for _ in 0..aux_count {
+            // Empty (promoted, truly 'static) channels; every render
+            // overwrites the element before the plugin reads it.
+            aux_views.push(PluginAuxInput {
+                channels: &[],
+                connected: false,
+            });
+        }
         Self {
             last_engine_value: initial_values.clone(),
             pending_engine_resend: vec![false; parameter_count],
@@ -245,10 +310,27 @@ impl<S: ProcessingSample> PluginProcessor<S> {
             instance,
             parameters,
             channels,
-            input_stage: vec![vec![0.0; capacity]; channels],
-            output_stage: vec![vec![0.0; capacity]; channels],
-            input_table,
-            output_table,
+            staging: Box::new(BusStaging {
+                input_stage: vec![vec![0.0; capacity]; channels],
+                output_stage: vec![vec![0.0; capacity]; channels],
+                input_table,
+                output_table,
+                aux_buses,
+                aux_stage,
+                aux_tables,
+                aux_views,
+                aux_connected: vec![false; aux_count],
+                // Gather covers any validated source width (aux port widths
+                // are bounded by `MAX_CHANNELS` in `validate_io`); scatter
+                // fits the widest declared bus and is simply empty when none
+                // are declared.
+                gather: vec![0.0; MAX_CHANNELS],
+                scatter: vec![0.0; aux_widths.iter().max().copied().unwrap_or(0)],
+                // Never written: it backs every unconnected aux channel, so
+                // the contract's all-zero slices hold without a per-call
+                // clear (R-bj).
+                zero_plane: vec![0.0; capacity],
+            }),
             // One event per parameter per block is the ceiling; the RT path
             // clears and repopulates without ever growing past this.
             events: Vec::with_capacity(parameter_count),
@@ -299,12 +381,13 @@ impl<S: ProcessingSample> PluginProcessor<S> {
     }
 
     fn capacity(&self) -> usize {
-        self.output_stage.first().map_or(0, Vec::len)
+        self.staging.output_stage.first().map_or(0, Vec::len)
     }
 
     /// Copy an engine-side input block into the f32 input stage.
     fn stage_input<'a>(&mut self, channels: impl Iterator<Item = &'a [S]>, frames: usize) {
         for (stage, channel) in self
+            .staging
             .input_stage
             .iter_mut()
             .zip(channels.map(|channel| &channel[..frames]))
@@ -315,9 +398,43 @@ impl<S: ProcessingSample> PluginProcessor<S> {
         }
     }
 
+    /// Channel-adapt every wired aux bus into its f32 planes and record
+    /// per-bus connectivity for the view build in `render`. Bus k reads
+    /// logical input port `1 + k` (R-bh); a port with no prepared slot
+    /// leaves its bus unstaged, and its view will serve the shared zero
+    /// plane (R-bj). Per frame: f32-convert the source channels into the
+    /// gather scratch (the same conversion as `stage_input`), adapt in the
+    /// f32 domain through the shared kernel, then scatter into the bus's
+    /// planes — the single adaptation path, with no equal-width fast path
+    /// (R-bi).
+    fn stage_aux(&mut self, inputs: &ReadPorts<'_, S>, frames: usize) {
+        let staging = &mut *self.staging;
+        for (bus, connected) in staging.aux_connected.iter_mut().enumerate() {
+            let Some(block) = inputs.get(1 + bus as u16) else {
+                *connected = false;
+                continue;
+            };
+            *connected = true;
+            let src = block.channel_count();
+            let dst = staging.aux_buses[bus].channels as usize;
+            for frame in 0..frames {
+                for (slot, channel) in staging.gather[..src].iter_mut().zip(block.channels()) {
+                    *slot = channel[frame].to_f64() as f32;
+                }
+                adapt_frame(&staging.gather[..src], &mut staging.scatter[..dst]);
+                for (plane, sample) in staging.aux_stage[bus]
+                    .iter_mut()
+                    .zip(staging.scatter[..dst].iter())
+                {
+                    plane[frame] = *sample;
+                }
+            }
+        }
+    }
+
     /// Copy the f32 output stage back into an engine-side output block.
     fn unstage_output(&self, output: &mut AudioBlockMut<'_, S>, frames: usize) {
-        for (channel, stage) in output.channels_mut().zip(&self.output_stage) {
+        for (channel, stage) in output.channels_mut().zip(&self.staging.output_stage) {
             for (target, sample) in channel[..frames].iter_mut().zip(stage[..frames].iter()) {
                 *target = S::from_f64(f64::from(*sample));
             }
@@ -330,46 +447,79 @@ impl<S: ProcessingSample> PluginProcessor<S> {
         if frames == 0 {
             return;
         }
+        let staging = &mut *self.staging;
         // Rebuild the preallocated pointer tables by overwriting each slot,
         // never by allocating. SAFETY: the tables' 'static is fictional —
         // the slices point into the staging planes, whose buffers are
-        // allocated exactly once in `new` and never resized or moved, so
-        // the references stay valid for the processor's lifetime. Each call
-        // overwrites every slot before the plugin reads it, so no stale
-        // reference is ever used, and the plugin holds the output slices
-        // exclusively for exactly one call, during which nothing else
-        // touches the planes.
-        for (slot, stage) in self.input_table.iter_mut().zip(self.input_stage.iter()) {
+        // allocated exactly once in `from_prepared` and never resized or
+        // moved, so the references stay valid for the processor's lifetime.
+        // Each call overwrites every slot before the plugin reads it, so no
+        // stale reference is ever used, and the plugin holds the output
+        // slices exclusively for exactly one call, during which nothing
+        // else touches the planes.
+        for (slot, stage) in staging
+            .input_table
+            .iter_mut()
+            .zip(staging.input_stage.iter())
+        {
             let slice: &'static [f32] = unsafe { std::mem::transmute(&stage[..frames]) };
             *slot = slice;
         }
-        for (slot, stage) in self
+        for (slot, stage) in staging
             .output_table
             .iter_mut()
-            .zip(self.output_stage.iter_mut())
+            .zip(staging.output_stage.iter_mut())
         {
             let slice: &'static mut [f32] = unsafe { std::mem::transmute(&mut stage[..frames]) };
             *slot = slice;
         }
-        // Both tables go in as they are: the view keeps the slice lifetime
-        // separate from the borrow of the call, so the slots' fictional
-        // `'static` needs no narrowing here. `aux_inputs: &[]` is a
-        // const-promoted empty slice: no plugin node has aux buses to route
-        // yet, and building the view allocates nothing.
+        // The aux bus tables and view elements follow the same argument:
+        // their planes, per-bus channel tables, and view vector are all
+        // allocated exactly once in `from_prepared` and never resized or
+        // moved; the build below overwrites every slot and every view
+        // element (flag included) before the plugin runs, and the plugin
+        // holds them for exactly this call. Unconnected buses point into
+        // the shared zero plane, which nothing ever writes, so their
+        // slices stay all zero without a per-call clear (R-bj).
+        for bus in 0..staging.aux_views.len() {
+            let connected = staging.aux_connected[bus];
+            let planes = &staging.aux_stage[bus];
+            let table = &mut staging.aux_tables[bus];
+            for (slot, stage) in table.iter_mut().zip(planes) {
+                let slice: &'static [f32] = if connected {
+                    let staged: &'static [f32] = unsafe { std::mem::transmute(&stage[..frames]) };
+                    staged
+                } else {
+                    let silent: &'static [f32] =
+                        unsafe { std::mem::transmute(&staging.zero_plane[..frames]) };
+                    silent
+                };
+                *slot = slice;
+            }
+            let channels: &'static [&'static [f32]] = unsafe { std::mem::transmute(&table[..]) };
+            staging.aux_views[bus] = PluginAuxInput {
+                channels,
+                connected,
+            };
+        }
+        // All three tables go in as they are: the view keeps the slice
+        // lifetime separate from the borrow of the call, so the slots'
+        // fictional `'static` needs no narrowing here, and building the
+        // view allocates nothing.
         if self
             .instance
             .process(
                 PluginProcessAudio {
-                    main_inputs: &self.input_table,
-                    main_outputs: &mut self.output_table,
-                    aux_inputs: &[],
+                    main_inputs: &staging.input_table,
+                    main_outputs: &mut staging.output_table,
+                    aux_inputs: &staging.aux_views,
                 },
                 &self.events,
             )
             .is_err()
         {
             self.faults.fetch_add(1, Ordering::Relaxed);
-            for channel in &mut self.output_stage {
+            for channel in &mut staging.output_stage {
                 channel[..frames].fill(0.0);
             }
             return;
@@ -393,13 +543,35 @@ impl<S: ProcessingSample> RtProcessor<S> for PluginProcessor<S> {
         false
     }
 
+    /// The main bus pair keeps its exact-width contract. Wired aux buses
+    /// join as extra reads on ports `1..=declared bus count` (R-bh), so
+    /// the input count no longer pins to one; it still rejects the
+    /// input-less shape, and the port scan below rejects every port the
+    /// declaration does not cover. With no declared aux buses any extra
+    /// port is rejected, which is exactly the previous verdict.
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
-        if io.input_count() != 1
+        if io.input_count() < 1
             || io.output_count() != 1
             || io.input_channels(0) != Some(self.channels)
             || io.input_channels(0) != io.output_channels(0)
         {
             return Err(ProcessorError::InvalidIo);
+        }
+        for (port, channels) in io.input_ports() {
+            let accepted = match port {
+                // Port 0 is the main bus, covered by the pair checks above.
+                0 => true,
+                // Aux bus k rides port `1 + k`; its width is the wired
+                // source stream's, bounded by the engine channel budget.
+                _ if (port as usize) <= self.staging.aux_buses.len() => {
+                    (1..=MAX_CHANNELS).contains(&channels)
+                }
+                // No declared bus to land on.
+                _ => false,
+            };
+            if !accepted {
+                return Err(ProcessorError::InvalidIo);
+            }
         }
         Ok(())
     }
@@ -451,13 +623,16 @@ impl<S: ProcessingSample> RtProcessor<S> for PluginProcessor<S> {
                 };
                 let frames = output.frames().min(capacity);
                 self.stage_input(input.channels(), frames);
+                self.stage_aux(&inputs, frames);
                 self.render(frames);
                 self.unstage_output(&mut output, frames);
             }
             // Not negotiated for plugins (transport_interchangeable is
             // false), but a single in-place pair still renders correctly
             // through the staging planes.
-            ProcessIo::InPlace { mut pairs, .. } => {
+            ProcessIo::InPlace {
+                inputs, mut pairs, ..
+            } => {
                 let Some(mut block) = pairs.get_mut(0, 0) else {
                     return;
                 };
@@ -467,6 +642,7 @@ impl<S: ProcessingSample> RtProcessor<S> for PluginProcessor<S> {
                     (0..channel_count).map(|channel| block.channel(channel)),
                     frames,
                 );
+                self.stage_aux(&inputs, frames);
                 self.render(frames);
                 self.unstage_output(&mut block, frames);
             }

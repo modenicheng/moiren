@@ -24,6 +24,7 @@ Realtime execution, non-RT compilation, and managed hosts. Transports live in `m
 - Parameter application is asynchronous and reported as requested → accepted → applied; do not treat submission as applied. Revision, owner, resource, and epoch identities are separate.
 - Recorder audio crosses a bounded SPSC queue; file writing and finalization stay off RT. A slow destination can drop whole blocks.
 - Channel Splitter lowers to one prepared kernel with a multichannel read and independent mono writes; signal routing uses the actual `PortId` for each output.
+- Plugin aux buses: `PluginProcessor` clones the live descriptor's `buses.aux_inputs` at construction (design 27 R-bg); aux bus k rides logical input port `1 + k` (R-bh) and reaches the plugin already channel-adapted to the bus's declared width through the shared `sidechain_map` kernel in the f32 domain — one adaptation path, no equal-width fast path (R-bi). An unconnected bus reports `connected: false` with slices into a shared never-written zero plane, so the plugin-side all-zero contract holds without per-call clearing (R-bj). All aux staging — planes, pointer tables, view elements, gather/scatter scratch, zero plane — is allocated once in `from_prepared`; the render path only overwrites slots.
 
 ## Verification
 
