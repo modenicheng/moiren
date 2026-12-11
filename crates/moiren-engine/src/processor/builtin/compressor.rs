@@ -438,9 +438,10 @@ impl Compressor {
                 },
             );
             if link >= 1.0 {
-                // Linked fast path, numerically the pre-sidechain kernel
-                // (R-ae): one envelope serves every channel, and R-o holds by
-                // construction — the amplitude maximum converts to dB once.
+                // Linked fast path (the link >= 1.0 clause of R-o),
+                // numerically the pre-sidechain kernel: one envelope serves
+                // every channel, and the amplitude maximum converts to dB
+                // once.
                 let peak = (0..channels)
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
                 let gain = Self::envelope_gain(

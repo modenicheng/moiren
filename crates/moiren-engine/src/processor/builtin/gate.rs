@@ -575,11 +575,12 @@ impl Gate {
                 },
             );
             if link >= 1.0 {
-                // Linked fast path, numerically the pre-sidechain kernel
-                // (R-ae): the amplitude maximum drives slot 0's envelope and
-                // its gain serves every channel. On the default parameters
-                // `frame_gain` dispatches to the verbatim hard gate, so this
-                // path stays bit-identical to it (golden).
+                // Linked fast path (the link >= 1.0 clause of R-aj),
+                // numerically the pre-sidechain kernel: the amplitude maximum
+                // drives slot 0's envelope and its gain serves every channel.
+                // On the default parameters `frame_gain` dispatches to the
+                // verbatim hard gate, so this path stays bit-identical to it
+                // (golden).
                 let peak = (0..channels)
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
                 let gain = Self::frame_gain(

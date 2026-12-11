@@ -353,9 +353,10 @@ impl Limiter {
             );
             let input_gain = db_to_gain(values[2]);
             if link >= 1.0 {
-                // Linked fast path, numerically the pre-sidechain kernel
-                // (R-ae): the gained amplitude maximum drives slot 0's
-                // envelope and its gain serves every channel.
+                // Linked fast path (the link >= 1.0 clause of R-ak),
+                // numerically the pre-sidechain kernel: the gained amplitude
+                // maximum drives slot 0's envelope and its gain serves every
+                // channel.
                 let peak = (0..channels).fold(0.0_f64, |peak, channel| {
                     peak.max(sc.samples[channel].abs() * input_gain)
                 });
