@@ -573,14 +573,38 @@ async fn await_catalog(
     }
 }
 
-/// One media fixture track: a neutral title on a neutral drive, so a shot
-/// never shows the developer's own file layout. `duration_secs: None`
-/// renders the standard unknown marker.
-fn media_fixture_track(title: &str, duration_secs: Option<u64>) -> crate::service::Track {
-    crate::service::Track::from_path(
-        std::path::Path::new(&format!("C:/Music/{title}.flac")),
+/// One media fixture track: a neutral title over a file the repository
+/// really carries, so a shot never shows the developer's own file layout.
+/// The path has to exist — the service's missing-file probe re-checks one
+/// row at a time and would otherwise flag the whole list two seconds into
+/// the session — and no two may match, because adding tracks skips a path
+/// the list already holds. A shot that wants a missing row injects that
+/// reading directly. `duration_secs: None` renders the standard unknown
+/// marker.
+fn media_fixture_track(
+    index: usize,
+    title: &str,
+    duration_secs: Option<u64>,
+) -> crate::service::Track {
+    const FIXTURES: [&str; 7] = [
+        "tone-440-8k-2s.flac",
+        "tone-440-8k-2s.m4a",
+        "tone-440-8k-2s.mp3",
+        "tone-440-8k-2s.ogg",
+        "tone-440-8k-2s.wav",
+        "truncated-440-8k.mp3",
+        // Seven rows over six audio files: the first file again, under a
+        // spelling the duplicate check tells apart.
+        "./tone-440-8k-2s.flac",
+    ];
+    crate::service::Track {
+        path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("moiren-engine/tests/fixtures/media")
+            .join(FIXTURES[index]),
+        title: title.into(),
         duration_secs,
-    )
+    }
 }
 
 /// The media scenes' shared fixture: adds one media node through the real
@@ -639,7 +663,8 @@ async fn media_fixture(
                     ("Golden Hour", Some(198)),
                 ]
                 .into_iter()
-                .map(|(title, secs)| media_fixture_track(title, secs))
+                .enumerate()
+                .map(|(index, (title, secs))| media_fixture_track(index, title, secs))
                 .collect();
                 state.dispatch(AppRequest::EditGraph(
                     crate::service::GraphEdit::EditMedia {

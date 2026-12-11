@@ -31,9 +31,11 @@ record — `card.png`, `card-playing.png`, `card-importing.png`,
 `inspector.png` and `inspector-missing.png` — into the directory given as
 the first argument (the dated capture directories follow this pattern, e.g.
 `docs/designs/screenshots/2026-12-11-media-playlist`). The fixture node
-carries a neutral seven-track list on `C:/Music/...`; the playback readings
-are injected the same way the spectrum shot seeds its curve, while the
-reorder drag and the external file drag trace the real pointer paths.
+carries a neutral seven-track list whose paths name the engine's bundled
+media fixtures, so the service's missing-file probe leaves the rows alone;
+the playback readings and the missing-file rows are injected the same way
+the spectrum shot seeds its curve, while the reorder drag and the external
+file drag trace the real pointer paths.
 
 The `mixer-*.png`, `platform-*.json` and `meter-frames.json` files are the
 2026-10-28 mixer display-cadence measurements. Regenerate with:
