@@ -743,11 +743,10 @@ fn instantiate_parts(
         output_buffers.push(entry);
     }
     // R-be: one backend-owned zero plane per exposed auxiliary input,
-    // allocated here and never written. Until the engine wires the routing
-    // (S4b) it hands over `aux_inputs: &[]`, and the RT path substitutes
-    // these for every unconnected port with the constant hint set. Each
-    // extra output port gets a scratch plane with the same bounds: cleared
-    // before every call, discarded after.
+    // allocated here and never written. The RT path substitutes these for
+    // every unconnected, absent, or width-mismatched port with the constant
+    // hint set. Each extra output port gets a scratch plane with the same
+    // bounds: cleared before every call, discarded after.
     let plane_frames = max_block_frames.max(1) as usize;
     let aux_zero_planes: Box<[Box<[f32]>]> = descriptor
         .buses
@@ -990,9 +989,8 @@ impl PluginInstance for ClapAudio {
         // constant hint set; the caller's buffers are then not read at all
         // (`constant_mask` is CLAP's "read sample 0" hint, and the buffer
         // really is zero — that combination is the silence convention).
-        // That substitution is what keeps real sidechain plugins safe while
-        // the engine still passes `aux_inputs: &[]` (until S4b wires the
-        // routing).
+        // That substitution keeps real sidechain plugins safe even when a
+        // caller entry is missing or carries the wrong width.
         for (slot, bus) in self.descriptor.buses.aux_inputs.iter().enumerate() {
             let native = bus.index as usize;
             let channels = bus.channels as usize;
