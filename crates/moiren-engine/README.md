@@ -105,6 +105,30 @@ wired, fanned out or left disconnected independently. The prepared kernel
 copies planar samples without mixing, resampling or allocating on the audio
 thread. `ChannelMapper` instead maps or mixes channels within one output stream.
 
+The Compressor, Gate and Limiter processors share one sidechain detector front
+end (design 27 §4.4). The detector source is a three-state parameter: Auto
+follows a connected detection feed, Internal forces the main input, and
+External forces the feed, reading silence while it is absent. The feed enters
+through the processor's optional sidechain input, and any non-zero width is
+adapted to the detection width. Sidechain HPF and LPF ride the EQ kernel's
+12 dB/oct Butterworth cut shapes over the 20 Hz to 20 kHz domain (defaults
+80 Hz and 12 kHz); a disabled filter is a bit-exact pass-through. Audition
+crossfades the output toward the conditioned detection signal over 5 ms.
+Stereo link blends between fully linked detection (1, the default) and
+per-channel detection (0). With default parameters all three kernels render
+bit-identical to their frozen pre-sidechain references
+(`compressor_golden_matches_the_frozen_pre_sidechain_kernel` and its Gate and
+Limiter twins), and the documented render surface — default automation, wired
+feeds, link switches and the gate expander/duck paths — moves no heap
+(`tests/runtime/sidechain_alloc.rs`). Gate adds ratio, knee and duck: ratio
+100 with knee 0 is the original hard gate, lower ratios turn it into a
+downward expander, and duck attenuates while the detector is open instead of
+while it is closed. The sidechain schema appends seven parameters after each
+processor's existing ids, so Compressor now carries 17 parameters (ids 0-16),
+Gate 15 (ids 0-14) and Limiter 10 (ids 0-9). Processor-level entry tests live
+in `src/processor/tests/` (`sidechain.rs`, `compressor_sidechain.rs`,
+`gate_sidechain.rs`, `limiter_sidechain.rs`, `golden.rs`).
+
 `EngineObserver` exposes managed Meter/Recorder readers and typed level/spectrum
 subscriptions. Reader handles do not keep the host alive, and owner generations
 prevent an old handle from controlling a replacement owner's recorder. Recorder
@@ -132,8 +156,13 @@ oversampling. Meter reports Sample Peak/RMS, not LUFS or True Peak. See
 and [backend acceptance](../../docs/validation/backend-nodes.md) for the historical record.
 
 `EngineObserver::gain_reduction_sources` exposes passive topics for confirmed
-Compressor and Limiter nodes. Subscribers receive fresh, positive dB attenuation
+Compressor, Gate and Limiter nodes. Subscribers receive fresh, positive dB attenuation
 from the end of each processed block. Compressor reports its smoothed wet-path
-reduction before makeup gain and wet/dry mixing. Limiter reports its applied
-gain after input trim and release smoothing. A reading of `0.0` means unity
-dynamics gain. Publication runs only while subscribed.
+reduction before makeup gain and wet/dry mixing. Gate reports the attenuation
+of its applied gate gain. Limiter reports its applied gain after input trim and
+release smoothing. A reading of `0.0` means unity dynamics gain. Publication
+runs only while subscribed. Every confirmed dynamics node also carries a second
+passive topic, the effective detector source, exposed through
+`EngineObserver::effective_sources()`. The host prepares the pair together, so
+a signal-carrying node occupies two signal bindings; each topic publishes only
+while subscribed and subscribes independently through its own exit.
