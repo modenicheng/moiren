@@ -105,6 +105,14 @@ impl ManagedDriver {
                     owned.session.play();
                 }
             }
+            // The line already reports the target position; the engine drops
+            // the jump itself when a load, a stop or an owner swap owns the
+            // ring. A node without a live session has nothing to jump.
+            Some(PlayerCommand::Seek { position_ms }) => {
+                if let Some(owned) = self.playback_sessions.get_mut(&node) {
+                    owned.session.seek(position_ms);
+                }
+            }
             // The state machine moved the selection (or the action was a
             // no-op): nothing for the engine to do.
             None => {}

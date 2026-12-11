@@ -31,6 +31,13 @@ pub enum MediaAction {
     Next,
     /// Select a track of the active list by index.
     Select(usize),
+    /// Jump within the loaded track to this position; the phase is kept
+    /// (a playing track keeps playing from there, a paused one holds).
+    /// Seeking only applies to a loaded track: with nothing loaded it is a
+    /// no-op — it never starts playback on the user's behalf.
+    Seek {
+        position_ms: u32,
+    },
 }
 
 /// Discrete card projection of one media node: rides `GraphSnapshot.media`

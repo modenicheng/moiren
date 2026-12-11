@@ -340,6 +340,45 @@ fn pause_freezes_the_reported_position_and_play_resumes_from_it() {
 }
 
 #[test]
+fn a_seek_jumps_the_playing_track_forward_without_flashing_paused() {
+    let mut rig = Rig::new();
+    rig.start();
+    let node = rig.add_media_chain();
+    rig.set_tracks(node, &[WAV_FIXTURE]);
+    rig.play(node);
+    rig.wait_up_to(30, "past 500 ms", |r| {
+        r.reading(node).phase == MediaPhase::Playing && r.reading(node).position_ms >= 500
+    });
+
+    rig.transport(node, MediaAction::Seek { position_ms: 1_500 });
+    // One tick so the fold reads the engine *after* the jump: the reported
+    // position must hold the target (not regress to the pre-seek playback),
+    // and every reading in the window keeps the phase Playing — a seek is
+    // never reported as a pause.
+    rig.tick();
+    rig.wait_up_to(30, "position holding the seek target", |r| {
+        let reading = r.reading(node);
+        assert_eq!(reading.phase, MediaPhase::Playing, "a seek is not a pause");
+        reading.position_ms >= 1_500
+    });
+    for _ in 0..3 {
+        rig.tick();
+        let reading = rig.reading(node);
+        assert_eq!(reading.phase, MediaPhase::Playing);
+        assert!(
+            reading.position_ms >= 1_500,
+            "the seeked position regressed: {reading:?}"
+        );
+    }
+
+    // ~500 ms of track remain past the target; the line plays them out and
+    // reaches the natural end.
+    rig.wait_up_to(30, "end of track after the seek", |r| {
+        r.reading(node).phase == MediaPhase::Stopped
+    });
+}
+
+#[test]
 fn next_switches_to_the_second_track_and_the_graph_cursor_follows() {
     let mut rig = Rig::new();
     rig.start();

@@ -37,6 +37,11 @@ pub enum PlayerCommand {
     },
     Pause,
     Resume,
+    /// Jump the loaded track; the engine drops it when a load, a stop or an
+    /// owner swap owns the ring.
+    Seek {
+        position_ms: u32,
+    },
 }
 
 /// Position/length readings are quantized to this many milliseconds so a
@@ -273,6 +278,29 @@ impl PlaybackLines {
                     }
                 }
             }
+            // A seek only names a position inside the track the line holds:
+            // from Stopped or Failed nothing is loaded, so it is a silent
+            // no-op — it must not start playback for the user. While a track
+            // is held the target is clamped to the known length, the reported
+            // position moves to it right away (the engine reads the target
+            // from the call on and later observations confirm it), and the
+            // phase is kept.
+            MediaAction::Seek { position_ms } => match line.phase {
+                MediaPhase::Stopped | MediaPhase::Failed => None,
+                MediaPhase::Playing | MediaPhase::Paused => {
+                    if !audio_running {
+                        fail_line(line, MEDIA_AUDIO_NOT_RUNNING);
+                        return None;
+                    }
+                    let target = line
+                        .duration_ms
+                        .map_or(position_ms, |duration| position_ms.min(duration));
+                    line.position_ms = target;
+                    Some(PlayerCommand::Seek {
+                        position_ms: target,
+                    })
+                }
+            },
         }
     }
 

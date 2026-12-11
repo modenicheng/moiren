@@ -461,6 +461,150 @@ fn toggle_pauses_playing_and_plays_everything_else() {
 }
 
 #[test]
+fn a_seek_while_playing_moves_the_reported_position_and_keeps_playing() {
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    lines.observe(node, MediaPhase::Playing, 500, Some(2_000), 0);
+    assert_eq!(
+        lines.action(
+            node,
+            MediaAction::Seek { position_ms: 1_000 },
+            &snapshot,
+            true
+        ),
+        Some(PlayerCommand::Seek { position_ms: 1_000 })
+    );
+    // The phase is kept: a seek never masquerades as a pause or a restart.
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Playing);
+    assert_eq!(card.current, Some(0));
+    // The reported position reads the target from the call on; the engine's
+    // later observations confirm it.
+    let reading = reading_of(&lines, node);
+    assert_eq!(reading.phase, MediaPhase::Playing);
+    assert_eq!(reading.position_ms, 1_000);
+    assert_eq!(reading.duration_ms, Some(2_000));
+}
+
+#[test]
+fn a_seek_while_paused_holds_the_phase_and_moves_the_reported_position() {
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    lines.action(node, MediaAction::Pause, &snapshot, true);
+    lines.observe(node, MediaPhase::Paused, 250, Some(2_000), 0);
+    assert_eq!(
+        lines.action(
+            node,
+            MediaAction::Seek { position_ms: 1_500 },
+            &snapshot,
+            true
+        ),
+        Some(PlayerCommand::Seek { position_ms: 1_500 })
+    );
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Paused);
+    assert_eq!(reading_of(&lines, node).position_ms, 1_500);
+}
+
+#[test]
+fn a_seek_while_stopped_or_failed_is_a_no_op_that_keeps_the_position() {
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    assert_eq!(
+        lines.action(
+            node,
+            MediaAction::Seek { position_ms: 1_000 },
+            &snapshot,
+            true
+        ),
+        None,
+        "nothing is loaded while stopped"
+    );
+    assert_eq!(card_of(&lines, &snapshot, node).phase, MediaPhase::Stopped);
+    assert_eq!(reading_of(&lines, node).position_ms, 0);
+    assert_eq!(reading_of(&lines, node).error, None, "no failure either");
+
+    // A failed line keeps its story: the seek neither adds to it nor clears
+    // it, and it never starts playback on the user's behalf.
+    lines.fail(node, MEDIA_FILE_UNREADABLE);
+    assert_eq!(
+        lines.action(
+            node,
+            MediaAction::Seek { position_ms: 1_000 },
+            &snapshot,
+            true
+        ),
+        None
+    );
+    assert_eq!(card_of(&lines, &snapshot, node).phase, MediaPhase::Failed);
+    assert_eq!(reading_of(&lines, node).error, Some(MEDIA_FILE_UNREADABLE));
+    assert_eq!(reading_of(&lines, node).position_ms, 0);
+}
+
+#[test]
+fn a_seek_without_running_audio_fails_with_the_audio_cause() {
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    lines.observe(node, MediaPhase::Playing, 250, Some(2_000), 0);
+    assert_eq!(
+        lines.action(
+            node,
+            MediaAction::Seek { position_ms: 1_000 },
+            &snapshot,
+            false
+        ),
+        None
+    );
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Failed);
+    assert_eq!(
+        reading_of(&lines, node).error,
+        Some(MEDIA_AUDIO_NOT_RUNNING)
+    );
+    // The reported position did not move to the refused target.
+    assert_eq!(reading_of(&lines, node).position_ms, 250);
+}
+
+#[test]
+fn a_seek_clamps_to_a_known_length_and_stays_put_while_the_length_is_unknown() {
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    // Unknown length: the requested position passes through unchanged.
+    lines.observe(node, MediaPhase::Playing, 0, None, 0);
+    assert_eq!(
+        lines.action(
+            node,
+            MediaAction::Seek { position_ms: 5_000 },
+            &snapshot,
+            true
+        ),
+        Some(PlayerCommand::Seek { position_ms: 5_000 })
+    );
+    assert_eq!(reading_of(&lines, node).position_ms, 5_000);
+    // Known length: the target is clamped to it.
+    lines.observe(node, MediaPhase::Playing, 0, Some(1_000), 0);
+    assert_eq!(
+        lines.action(
+            node,
+            MediaAction::Seek { position_ms: 5_000 },
+            &snapshot,
+            true
+        ),
+        Some(PlayerCommand::Seek { position_ms: 1_000 })
+    );
+    assert_eq!(reading_of(&lines, node).position_ms, 1_000);
+}
+
+#[test]
 fn prev_and_next_while_stopped_or_failed_only_move_the_selection() {
     let (snapshot, node) = snapshot_with_tracks(3);
     let mut lines = PlaybackLines::default();
