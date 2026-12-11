@@ -1432,8 +1432,9 @@ fn sandboxed_rescan_reports_buses_for_every_format() {
 /// `PluginProcessAudio` view). `side: Some(slices)` feeds auxiliary bus 0
 /// with `connected` as given (the unconnected mode deliberately passes
 /// nonzero slices — the backend must not read them); `side: None` passes no
-/// entry at all (`aux_inputs: &[]`), the shape the engine keeps using until
-/// S4b wires the routing.
+/// entry at all (`aux_inputs: &[]`) — the backend-level missing-entry case,
+/// distinct from the engine's unconnected entries, which arrive as zero
+/// slices with `connected: false`.
 fn render_ducker(
     instance: &mut dyn PluginInstance,
     main: f32,
@@ -1521,8 +1522,7 @@ fn vst3_aux_inputs_stay_active_and_unconnected_buses_render_silent() {
     }
 
     // R-be, missing entry (`aux_inputs: &[]`): same silence substitution,
-    // same bit-exact passthrough — this is the path real plugins ride from
-    // the S4a merge until S4b lands.
+    // same bit-exact passthrough.
     let (out_left, out_right) = render_ducker(&mut *instance, 0.8, None, false);
     for sample in out_left.iter().chain(&out_right) {
         assert_eq!(
@@ -1697,8 +1697,7 @@ fn clap_sidechain_routes_and_unconnected_renders_silent() {
     }
 
     // R-be, missing entry (`aux_inputs: &[]`): same silence substitution,
-    // same bit-exact passthrough — this is the path real plugins ride from
-    // the S4a merge until S4b lands.
+    // same bit-exact passthrough.
     let (out_left, out_right) = render_ducker(&mut *instance, 0.8, None, false);
     for sample in out_left.iter().chain(&out_right) {
         assert_eq!(
@@ -1859,8 +1858,7 @@ fn vst2_sidechain_routes_and_unconnected_renders_silent() {
     }
 
     // R-be, missing entry (`aux_inputs: &[]`): same zero-plane substitution,
-    // same bit-exact passthrough — the path real plugins ride from the S4a
-    // merge until S4b lands. The fixture renders null sidechain pins as
+    // same bit-exact passthrough. The fixture renders null sidechain pins as
     // bit-exact zeros (a real plugin would crash on them), so this
     // assertion also fails an implementation that leaves pointer-table
     // entries null instead of pointing at the zero plane.
