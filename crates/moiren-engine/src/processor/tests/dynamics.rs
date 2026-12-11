@@ -131,18 +131,19 @@ fn gate_threshold_hold_and_range_are_block_continuous_in_both_precisions() {
             release_ms: 0.0,
             hold_ms: 1.0,
             range_db: -40.0,
+            ..GateSettings::default()
         };
         let samples = vec![vec![0.0, 0.5, 0.0, 0.05, 0.0, 0.5, 0.0]];
         for in_place in [false, true] {
             let whole = render::<S, _>(
-                Gate::new(),
+                Gate::new(1),
                 Gate::parameters(PROCESSOR, settings).to_vec(),
                 &samples,
                 &[7],
                 in_place,
             );
             let split = render::<S, _>(
-                Gate::new(),
+                Gate::new(1),
                 Gate::parameters(PROCESSOR, settings).to_vec(),
                 &samples,
                 &[1, 2, 1, 3],
@@ -172,11 +173,12 @@ fn gate_slow_release_ramp_advances_every_frame_toward_the_range_floor() {
             release_ms: 5_000.0,
             hold_ms: 0.0,
             range_db: -40.0,
+            ..GateSettings::default()
         };
         let mut samples = vec![vec![1.0]];
         samples[0].extend(std::iter::repeat_n(1.0e-3, 600));
         let output = render::<S, _>(
-            Gate::new(),
+            Gate::new(1),
             Gate::parameters(PROCESSOR, settings).to_vec(),
             &samples,
             &[601],

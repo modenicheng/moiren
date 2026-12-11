@@ -191,6 +191,7 @@ fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
                 release_ms: 250.0,
                 hold_ms: 30.0,
                 range_db: -60.0,
+                ..GateSettings::default()
             }),
         ),
         (
