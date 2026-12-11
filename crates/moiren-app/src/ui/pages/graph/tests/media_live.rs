@@ -6,6 +6,7 @@ use super::*;
 
 use crate::service::{MediaCard, MediaImport, MediaPhase, MediaSnapshot, Track};
 use crate::ui::pages::graph::graph_canvas::MediaControl;
+use crate::ui::pages::graph::media_hover::HandleFade;
 use moiren_core::graph::NodeKind;
 use std::path::Path;
 
@@ -184,4 +185,64 @@ fn a_failed_play_slot_hover_names_the_failure_reason_without_panicking(
     );
     hover(&view, cx, node, MediaControl::PlayPause);
     render(cx);
+}
+
+/// While playing, the hovered playing row hands its handle slot to the
+/// grip (the bars stand down) and hovering any other row keeps the playing
+/// row's bars: both dresses render without panicking.
+#[gpui_kit::test]
+fn hovering_the_playing_row_and_any_other_row_while_playing_renders_without_panicking(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, node) = media_card(cx);
+    craft_playback(&view, cx, node, MediaPhase::Playing, None);
+    hover(&view, cx, node, MediaControl::Row { index: 2 });
+    render(cx);
+    hover(&view, cx, node, MediaControl::Row { index: 0 });
+    render(cx);
+}
+
+/// A half-scrolled list: the row cut by the window's bottom edge dresses
+/// only inside the list window — wash, re-drawn content, grip and remove —
+/// never spilling into the transport row or the footer.
+#[gpui_kit::test]
+fn a_row_cut_by_the_list_window_dresses_only_inside_it(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, node) = media_card(cx);
+    view.update(cx, |shell, cx| {
+        // Half a row up: row 5 sticks half past the window's bottom edge.
+        shell
+            .graph_view
+            .media_scroll
+            .set(node, crate::ui::theme::card::MEDIA_ROW_H / 2.);
+        shell.graph_view.hovered_media = Some((node, MediaControl::Row { index: 5 }));
+        cx.notify();
+    });
+    render(cx);
+}
+
+/// The handle crossfade arms the frame loop until it settles, whatever the
+/// meters and the session do, and stands down once it has: a running fade
+/// keeps `frames_wanted` true, and `expire_handle_fade` drops a settled one.
+#[gpui_kit::test]
+fn a_running_handle_crossfade_keeps_frames_wanted_and_a_settled_one_expires(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, _) = media_card(cx);
+    view.update(cx, |shell, cx| {
+        shell.graph_view.media_handle_fade = Some(HandleFade::begin(None, true, Instant::now()));
+        assert!(
+            shell.frames_wanted(cx),
+            "a running crossfade keeps the frame loop armed"
+        );
+        shell.graph_view.media_handle_fade = Some(HandleFade::begin(
+            None,
+            true,
+            Instant::now() - Duration::from_secs(1),
+        ));
+        shell.expire_handle_fade();
+        assert!(
+            shell.graph_view.media_handle_fade.is_none(),
+            "a settled crossfade stands the frame loop down"
+        );
+    });
 }

@@ -20,7 +20,8 @@ use crate::ui::theme;
 use super::virtual_apps::{self, RowPress};
 mod nodes;
 pub(in crate::ui::pages::graph) use nodes::{
-    ApplicationsPaint, paint_app_drag, paint_application_status, paint_applications,
+    ApplicationsPaint, MediaRowContext, paint_app_drag, paint_application_status,
+    paint_applications, paint_media_row_content,
 };
 pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, media_mode_icon};
 

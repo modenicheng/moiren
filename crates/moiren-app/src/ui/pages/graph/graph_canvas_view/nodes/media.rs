@@ -176,10 +176,10 @@ fn paint_transport(
 
 /// The list window's rows, clipped to the window and the viewport. The
 /// cache layer draws every row's resting look — the current track's tint
-/// wash and accent bar, the missing-file warning, title and duration — but
-/// not the hover dress nor the handle and remove icons: those appear only
-/// under the pointer, which the cache closure cannot see, so the hot layer
-/// owns them. Drag ghosts and drop-line indicators are per-frame too.
+/// wash under the row's shared content painter — but not the hover dress
+/// nor the handle and remove icons: those appear only under the pointer,
+/// which the cache closure cannot see, so the hot layer owns them. Drag
+/// ghosts and drop-line indicators are per-frame too.
 fn paint_track_rows(
     frame: &CanvasFrame,
     media: &CardMedia,
@@ -199,6 +199,12 @@ fn paint_track_rows(
     let first = (scroll / theme::card::MEDIA_ROW_H) as usize;
     let last = (first + theme::card::MEDIA_ROWS + 1).min(rows);
     let list = frame.window_rect(layout.list);
+    let context = MediaRowContext {
+        frame,
+        media,
+        layout,
+        scroll,
+    };
     window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
         for index in first..last {
             // The dragged row paints through the hot layer as a ghost; the
@@ -210,84 +216,18 @@ fn paint_track_rows(
             if !row.bounds.intersects(&layout.list) || !row.bounds.intersects(&frame.viewport()) {
                 continue;
             }
-            let track = &media.tracks[index];
-            let current = media.current == Some(index);
-            if current {
+            if media.current == Some(index) {
                 rounded(
                     frame.window_rect(row.bounds),
                     tint.opacity(theme::ALPHA_SELECTION),
                     radius,
                     window,
                 );
-                // The category bar marks the playing track the way an
-                // accent bar marks an active tab elsewhere.
-                window.paint_quad(gpui_kit::fill(
-                    frame.window_rect(Bounds {
-                        origin: row.bounds.origin,
-                        size: size(theme::ACCENT_BAR_W * scale, row.bounds.size.height),
-                    }),
-                    tint,
-                ));
             }
-            let mut title = row.title;
-            // While playing, the title yields a 12px slot at its left where
-            // the hot layer draws the beat bars; reserving it here keeps the
-            // text still when playback starts.
-            if current && media.phase == MediaPhase::Playing {
-                title.bounds.origin.x += theme::SPACE_3 * scale;
-                title.bounds.size.width =
-                    (title.bounds.size.width - theme::SPACE_3 * scale).max(0.);
-            }
-            if track.missing {
-                let icon = theme::ICON_SM * scale;
-                let _ = window.paint_svg(
-                    frame.window_rect(Bounds {
-                        origin: point(
-                            title.bounds.origin.x,
-                            row.bounds.origin.y + (row.bounds.size.height - icon) / 2.,
-                        ),
-                        size: size(icon, icon),
-                    }),
-                    "icons/alert-triangle.svg".into(),
-                    None,
-                    TransformationMatrix::unit(),
-                    theme::WARNING,
-                    cx,
-                );
-                let shift = icon + theme::SPACE_1 * scale;
-                title.bounds.origin.x += shift;
-                title.bounds.size.width = (title.bounds.size.width - shift).max(0.);
-            }
-            paint_label(
-                frame,
-                &title,
-                Label {
-                    text: &track.title,
-                    family: theme::FONT_UI,
-                    color: if track.missing {
-                        theme::controls::DISABLED
-                    } else {
-                        theme::TEXT
-                    },
-                    right_aligned: false,
-                    weight: FontWeight::NORMAL,
-                },
-                Paint {
-                    shapes: &mut *shapes,
-                    window: &mut *window,
-                },
-                cx,
-            );
-            paint_label(
-                frame,
-                &row.duration,
-                Label {
-                    text: &track.duration,
-                    family: theme::FONT_MONO,
-                    color: theme::TEXT_MUTED,
-                    right_aligned: true,
-                    weight: FontWeight::NORMAL,
-                },
+            paint_media_row_content(
+                context,
+                index,
+                tint,
                 Paint {
                     shapes: &mut *shapes,
                     window: &mut *window,
@@ -296,6 +236,127 @@ fn paint_track_rows(
             );
         }
     });
+}
+
+/// The media card paint's shared context: the projected frame, the card's
+/// media state, its layout and the list's current offset. The row-level
+/// painters take it as one bundle — the argument set otherwise outgrows the
+/// lint budget — the same rule the canvas [`Paint`] bundle follows.
+#[derive(Clone, Copy)]
+pub(in crate::ui::pages::graph) struct MediaRowContext<'a> {
+    pub(in crate::ui::pages::graph) frame: &'a CanvasFrame,
+    pub(in crate::ui::pages::graph) media: &'a CardMedia,
+    pub(in crate::ui::pages::graph) layout: &'a MediaLayout,
+    /// The unscaled list offset, the same unit the stored wheel offset uses.
+    pub(in crate::ui::pages::graph) scroll: f32,
+}
+
+/// One track row's content above its background — the current track's
+/// accent bar, the missing-file warning, the title and the duration — in
+/// that order. The cached painter calls it right after the row's tint wash;
+/// the hot layer calls it right after its translucent hover wash, so the
+/// hover dress always sits under everything the row shows. Both share the
+/// same shaping cache, so the re-drawn text lands pixel-identical on the
+/// cached one and no ghost bleeds through the wash. The playing row's beat
+/// bars live in the row's handle slot (`MediaRowLayout::handle`), so every
+/// title starts at one left edge and playback never shifts the text.
+pub(in crate::ui::pages::graph) fn paint_media_row_content(
+    context: MediaRowContext<'_>,
+    index: usize,
+    tint: Hsla,
+    paint: Paint<'_>,
+    cx: &mut App,
+) {
+    let MediaRowContext {
+        frame,
+        media,
+        layout,
+        scroll,
+    } = context;
+    let Paint { shapes, window } = paint;
+    let row = layout.row(media.tracks.len(), index, scroll);
+    let scale = layout.scale;
+    // The category bar marks the playing track the way an accent bar marks
+    // an active tab elsewhere.
+    if media.current == Some(index) {
+        window.paint_quad(gpui_kit::fill(
+            frame.window_rect(Bounds {
+                origin: row.bounds.origin,
+                size: size(theme::ACCENT_BAR_W * scale, row.bounds.size.height),
+            }),
+            tint,
+        ));
+    }
+    let track = &media.tracks[index];
+    let mut title = row.title;
+    if track.missing {
+        let (icon, leaded) = warning_lead(row.bounds, title, scale);
+        let _ = window.paint_svg(
+            frame.window_rect(icon),
+            "icons/alert-triangle.svg".into(),
+            None,
+            TransformationMatrix::unit(),
+            theme::WARNING,
+            cx,
+        );
+        title = leaded;
+    }
+    paint_label(
+        frame,
+        &title,
+        Label {
+            text: &track.title,
+            family: theme::FONT_UI,
+            color: if track.missing {
+                theme::controls::DISABLED
+            } else {
+                theme::TEXT
+            },
+            right_aligned: false,
+            weight: FontWeight::NORMAL,
+        },
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
+    paint_label(
+        frame,
+        &row.duration,
+        Label {
+            text: &track.duration,
+            family: theme::FONT_MONO,
+            color: theme::TEXT_MUTED,
+            right_aligned: true,
+            weight: FontWeight::NORMAL,
+        },
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
+}
+
+/// The missing-file warning's lead: the icon's slot at the title column's
+/// left edge — vertically centered in the row — and the title column shifted
+/// behind it, so the text never starts under the icon. Pure so the paint
+/// and the layout pin share one arithmetic.
+fn warning_lead(row: Bounds<f32>, title: TextLayout, scale: f32) -> (Bounds<f32>, TextLayout) {
+    let icon = theme::ICON_SM * scale;
+    let icon_bounds = Bounds::new(
+        point(
+            title.bounds.origin.x,
+            row.origin.y + (row.size.height - icon) / 2.,
+        ),
+        size(icon, icon),
+    );
+    let mut leaded = title;
+    let shift = icon + theme::SPACE_1 * scale;
+    leaded.bounds.origin.x += shift;
+    leaded.bounds.size.width = (leaded.bounds.size.width - shift).max(0.);
+    (icon_bounds, leaded)
 }
 
 /// The footer row: the active playlist chip, the two import buttons and the

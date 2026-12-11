@@ -290,6 +290,10 @@ pub(crate) struct GraphViewState {
     /// `interactions::background_move` (a change costs one notify, never a
     /// rebuild) and consumed by the media paint bundle.
     pub(in crate::ui) hovered_media: Option<(moiren_core::graph::NodeId, MediaControl)>,
+    /// The media row handle slot's in-flight crossfade between the drag
+    /// grip and the playing bars; `None` means at rest (it is dropped once
+    /// the fade settles, by `StudioShell::expire_handle_fade`).
+    pub(in crate::ui) media_handle_fade: Option<super::media_hover::HandleFade>,
     /// The external file drag's hover target: the media card an OS drag
     /// currently points at, driving the hot layer's drop highlight.
     pub(in crate::ui) media_drop: Option<super::media_drop::MediaDrop>,
@@ -404,6 +408,7 @@ impl HotSurface for GraphMeters {
             let began = std::time::Instant::now();
             shell.pump_meters(cx);
             super::media_drag::pump(shell, cx);
+            shell.expire_handle_fade();
             #[cfg(feature = "gpui-test")]
             {
                 let mut trace = shell.trace.borrow_mut();

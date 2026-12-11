@@ -6,13 +6,17 @@
 //! line, list outline, ghost row) lives in `media_drag`; nothing here reads
 //! a drag gesture beyond the shared "a gesture owns the pointer" gate.
 
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
+use super::media_hover::handle_mix;
 use super::*;
 use crate::service::MediaPhase;
 use crate::ui::pages::graph::graph_canvas::{
     CanvasFrame, CardMedia, MediaControl, MediaLayout, TextLayout, carve,
 };
+use crate::ui::pages::graph::graph_canvas_view::MediaRowContext;
+use crate::ui::pages::graph::graph_canvas_view::Paint;
+use crate::ui::pages::graph::graph_canvas_view::paint_media_row_content;
 
 /// The unknown marker the duration column and the clocks share.
 const DASH: &str = "\u{2014}";
@@ -94,18 +98,38 @@ pub(in crate::ui::pages::graph) fn paint_readouts(
                     .iter()
                     .find(|entry| entry.node == id)
                     .map_or(0, |entry| entry.scanned);
+                // The playing row's handle slot swaps between the beat bars
+                // and the grip: while the pointer hovers that row the bars
+                // fade out under the grip's arrival crossfade and stay
+                // hidden once the hover rests there. The fade cannot name
+                // its row, so the bars only answer it while this row is
+                // hovered — a fade for another row's slot must not dim them.
+                let hovered_row = shell
+                    .graph_view
+                    .hovered_media
+                    .filter(|(hovered, _)| *hovered == id)
+                    .and_then(|(_, control)| control.row());
+                let hovered_playing = hovered_row.is_some() && hovered_row == media.current;
+                let bars_tint = if hovered_playing {
+                    let mix = handle_mix(shell.graph_view.media_handle_fade, true, Instant::now());
+                    (mix < 1.).then(|| node.tint().opacity(1. - mix))
+                } else {
+                    Some(node.tint())
+                };
                 let pieces = carve(frame.window_rect(layout.card), &overlays);
                 for piece in pieces {
                     window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
                         paint_readout(frame, media, media_layout, reading, scanned, window, cx);
-                        paint_playing_bars(
-                            frame,
-                            media,
-                            media_layout,
-                            frame.media_scroll(id),
-                            node.tint(),
-                            window,
-                        );
+                        if let Some(tint) = bars_tint {
+                            paint_playing_bars(
+                                frame,
+                                media,
+                                media_layout,
+                                frame.media_scroll(id),
+                                tint,
+                                window,
+                            );
+                        }
                     });
                 }
             }
@@ -148,17 +172,47 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
     if !layout.card.intersects(&frame.viewport()) {
         return;
     }
+    let tint = node.tint();
+    // The grip's alpha rides the handle crossfade: this painter only runs
+    // on a hovered row, so its share always reads as hovered — a fresh
+    // pointer landing fades the grip in from where the fade stands, and a
+    // hover set without a fade (the resting state) shows it at full strength.
+    let grip = theme::TEXT.opacity(handle_mix(
+        shell.graph_view.media_handle_fade,
+        true,
+        Instant::now(),
+    ));
     let overlays = shell.graph_view.overlays.rects();
     let pieces = carve(frame.window_rect(layout.card), &overlays);
-    let scroll = frame.media_scroll(id);
+    let context = MediaRowContext {
+        frame,
+        media,
+        layout: media_layout,
+        scroll: frame.media_scroll(id),
+    };
     window.with_content_mask(
         Some(ContentMask {
             bounds: frame.bounds,
         }),
         |window| {
+            // The dress re-draws the hovered row's content above its wash
+            // through the cached paint's shaping cache, so the re-drawn
+            // glyphs land exactly on the cached ones. The borrow ends with
+            // this closure; the hint below shapes through the window alone.
+            let mut shapes = shell.graph_view.shapes.borrow_mut();
             for piece in pieces {
                 window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
-                    paint_hover_dress(frame, media, media_layout, scroll, control, window, cx);
+                    paint_hover_dress(
+                        context,
+                        control,
+                        tint,
+                        grip,
+                        Paint {
+                            shapes: &mut shapes,
+                            window,
+                        },
+                        cx,
+                    );
                 });
             }
         },
@@ -178,8 +232,14 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
     } else {
         None
     };
-    if let Some((text, border)) = hover_hint(failure, media, media_layout, scroll, control, window)
-    {
+    if let Some((text, border)) = hover_hint(
+        failure,
+        media,
+        media_layout,
+        frame.media_scroll(id),
+        control,
+        window,
+    ) {
         paint_hint(
             frame,
             frame.window_rect(layout.card),
@@ -341,8 +401,9 @@ fn fallback_clock(media: &CardMedia) -> String {
         .unwrap_or_else(|| DASH.into())
 }
 
-/// The playing row's beat bars, in the slot at the title's left that the
-/// cached painter vacates while `Playing`. They ride this overlay's frame
+/// The playing row's beat bars, in the row's handle slot — the grip and the
+/// bars share one icon position, so every title keeps its left edge and the
+/// slot's content swaps under the pointer. They ride this overlay's frame
 /// demand — none of their own — and read the wall clock like the
 /// recording blink, so the phase never depends on paint timing.
 fn paint_playing_bars(
@@ -366,30 +427,34 @@ fn paint_playing_bars(
     let scale = media_layout.scale;
     let width = theme::ACCENT_BAR_W * scale;
     let gap = theme::SPACE_0_5 * scale;
-    // The slot is exactly the shift the cached painter gave the title; the
-    // three-bar group centers inside it.
-    let slot = theme::SPACE_3 * scale;
+    // The three-bar group centers inside the row's handle column.
     let group = 3. * width + 2. * gap;
-    let start = row.title.bounds.origin.x + (slot - group) / 2.;
+    let start = row.handle.origin.x + (row.handle.size.width - group) / 2.;
     let seconds = wall_seconds();
-    for (position, fraction) in beat_bar_fractions(seconds).into_iter().enumerate() {
-        let height = row.bounds.size.height * (0.25 + 0.5 * fraction);
-        let bounds = Bounds::new(
-            point(
-                start + position as f32 * (width + gap),
-                row.bounds.origin.y + (row.bounds.size.height - height) / 2.,
-            ),
-            size(width, height),
-        );
-        window.paint_quad(PaintQuad {
-            bounds: frame.window_rect(bounds),
-            corner_radii: (width / 2.).into(),
-            background: tint.into(),
-            border_widths: 0f32.into(),
-            border_color: theme::controls::TRANSPARENT,
-            border_style: BorderStyle::default(),
-        });
-    }
+    // Strictly inside the list window (the mask intersects the caller's
+    // card piece): a half-scrolled row's bars must not spill into the
+    // transport row or the footer.
+    let list = frame.window_rect(media_layout.list);
+    window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
+        for (position, fraction) in beat_bar_fractions(seconds).into_iter().enumerate() {
+            let height = row.bounds.size.height * (0.25 + 0.5 * fraction);
+            let bounds = Bounds::new(
+                point(
+                    start + position as f32 * (width + gap),
+                    row.bounds.origin.y + (row.bounds.size.height - height) / 2.,
+                ),
+                size(width, height),
+            );
+            window.paint_quad(PaintQuad {
+                bounds: frame.window_rect(bounds),
+                corner_radii: (width / 2.).into(),
+                background: tint.into(),
+                border_widths: 0f32.into(),
+                border_color: theme::controls::TRANSPARENT,
+                border_style: BorderStyle::default(),
+            });
+        }
+    });
 }
 
 /// Wall-clock seconds within the minute: the bars' wave is periodic and
@@ -503,61 +568,87 @@ fn paint_import_clock_line(
     );
 }
 
-/// The hovered card's dress: the row wash with its grip and remove icons,
-/// or the hovered control's lift with its brightened glyphs. The cache
-/// layer never draws the grip or the remove affordance — they exist only
-/// under the pointer, which its closures cannot see.
+/// The hovered card's dress: the row wash with its re-drawn content, grip
+/// and remove icons, or the hovered control's lift with its brightened
+/// glyphs. The wash sits under everything the row shows — the row's own
+/// painter re-draws its content above it through the shared shaping cache —
+/// and the whole row dress clips to the list window, so a half-scrolled row
+/// never spills into the transport row or the footer. The cache layer never
+/// draws the grip or the remove affordance — they exist only under the
+/// pointer, which its closures cannot see.
 fn paint_hover_dress(
-    frame: &CanvasFrame,
-    media: &CardMedia,
-    media_layout: &MediaLayout,
-    scroll: f32,
+    context: MediaRowContext<'_>,
     control: MediaControl,
-    window: &mut Window,
+    tint: Hsla,
+    grip: Hsla,
+    paint: Paint<'_>,
     cx: &mut App,
 ) {
-    let scale = media_layout.scale;
+    let MediaRowContext {
+        frame,
+        media,
+        layout,
+        scroll,
+    } = context;
+    let Paint { shapes, window } = paint;
+    let scale = layout.scale;
     let radius = theme::RADIUS_SM * scale;
     if let Some(index) = control.row() {
         if index >= media.tracks.len() {
             return;
         }
-        let row = media_layout.row(media.tracks.len(), index, scroll);
+        let row = layout.row(media.tracks.len(), index, scroll);
         // Only a row the pointer could actually have hit: scrolled-out rows
         // keep their rects, but they are not on screen to dress.
-        if !row.bounds.intersects(&media_layout.list) || !row.bounds.intersects(&frame.viewport()) {
+        if !row.bounds.intersects(&layout.list) || !row.bounds.intersects(&frame.viewport()) {
             return;
         }
         let bounds = frame.window_rect(row.bounds);
-        window.paint_quad(PaintQuad {
-            bounds,
-            corner_radii: radius.into(),
-            background: ROW_HOVER.into(),
-            border_widths: 0f32.into(),
-            border_color: theme::controls::TRANSPARENT,
-            border_style: BorderStyle::default(),
+        let list = frame.window_rect(layout.list);
+        window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: radius.into(),
+                background: ROW_HOVER.into(),
+                border_widths: 0f32.into(),
+                border_color: theme::controls::TRANSPARENT,
+                border_style: BorderStyle::default(),
+            });
+            // The translucent wash went over the cached row; the row's own
+            // painter re-draws its content above it, so the accent bar, the
+            // warning, the title and the duration all read at full strength.
+            paint_media_row_content(
+                context,
+                index,
+                tint,
+                Paint {
+                    shapes: &mut *shapes,
+                    window: &mut *window,
+                },
+                cx,
+            );
+            paint_icon(
+                frame,
+                row.handle,
+                "icons/grip-vertical.svg",
+                grip,
+                scale,
+                window,
+                cx,
+            );
+            paint_icon(
+                frame,
+                row.remove,
+                "icons/x.svg",
+                theme::TEXT_MUTED,
+                scale,
+                window,
+                cx,
+            );
         });
-        paint_icon(
-            frame,
-            row.handle,
-            "icons/grip-vertical.svg",
-            theme::TEXT,
-            scale,
-            window,
-            cx,
-        );
-        paint_icon(
-            frame,
-            row.remove,
-            "icons/x.svg",
-            theme::TEXT_MUTED,
-            scale,
-            window,
-            cx,
-        );
         return;
     }
-    let Some(slot) = control_slot(media_layout, control) else {
+    let Some(slot) = control_slot(layout, control) else {
         return;
     };
     window.paint_quad(PaintQuad {
@@ -574,7 +665,7 @@ fn paint_hover_dress(
         MediaControl::ImportFiles => {
             paint_icon(
                 frame,
-                media_layout.import_files,
+                layout.import_files,
                 "icons/playlist-add.svg",
                 theme::TEXT,
                 scale,
@@ -585,7 +676,7 @@ fn paint_hover_dress(
         MediaControl::ImportFolder => {
             paint_icon(
                 frame,
-                media_layout.import_folder,
+                layout.import_folder,
                 "icons/folder-plus.svg",
                 theme::TEXT,
                 scale,
@@ -593,7 +684,7 @@ fn paint_hover_dress(
                 cx,
             );
         }
-        MediaControl::Clear => paint_clear_hover(frame, media_layout, window, cx),
+        MediaControl::Clear => paint_clear_hover(frame, layout, window, cx),
         _ => {}
     }
 }

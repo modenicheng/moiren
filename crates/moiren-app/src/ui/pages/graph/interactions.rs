@@ -286,6 +286,21 @@ fn release_hover_tracking(
         Some((frame.world.node_id(node)?, control))
     });
     if !shell.drag_active() && shell.graph_view.hovered_media != media {
+        // The handle slot crossfades when the hover enters or leaves a row;
+        // moving between rows keeps a grip showing, so it records no fade.
+        // A fade interrupted mid-way reverses from where it stands.
+        let was_on_row = shell
+            .graph_view
+            .hovered_media
+            .is_some_and(|(_, control)| control.row().is_some());
+        let on_row = media.is_some_and(|(_, control)| control.row().is_some());
+        if was_on_row != on_row {
+            shell.graph_view.media_handle_fade = Some(super::media_hover::HandleFade::begin(
+                shell.graph_view.media_handle_fade,
+                on_row,
+                Instant::now(),
+            ));
+        }
         shell.graph_view.hovered_media = media;
         cx.notify();
     }

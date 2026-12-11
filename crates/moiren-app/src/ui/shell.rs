@@ -539,6 +539,7 @@ impl StudioShell {
                 hovered_application: None,
                 media_scroll: Default::default(),
                 hovered_media: None,
+                media_handle_fade: None,
                 media_drop: None,
                 spectrum_scratch: Vec::new(),
                 world_cache: None,
@@ -960,6 +961,34 @@ impl StudioShell {
             // (which requires Running) and outside `meters_in_motion`
             // (which is only read inside that gate).
             || (self.application_meters_visible() && self.metering.application_motion)
+            // The media row handle's crossfade owns a few frames of its own:
+            // the swap between the grip and the playing bars must finish
+            // even while the session is stopped and every meter rests, so
+            // this arm deliberately sits outside `frames_eligible` too.
+            || self.handle_fading()
+    }
+
+    /// Whether a media row's handle crossfade is still running: the frame
+    /// loop must keep running until it settles, whatever the meters and the
+    /// session do. The page check stands in for the hot layer mounting, the
+    /// same way the gesture arm above speaks for the canvas.
+    fn handle_fading(&self) -> bool {
+        self.presentation.page() == Page::Graph
+            && self
+                .graph_view
+                .media_handle_fade
+                .is_some_and(|fade| !fade.settled(Instant::now()))
+    }
+
+    /// Drops a settled handle crossfade so the frame loop stands down.
+    pub(crate) fn expire_handle_fade(&mut self) {
+        if self
+            .graph_view
+            .media_handle_fade
+            .is_some_and(|fade| fade.settled(Instant::now()))
+        {
+            self.graph_view.media_handle_fade = None;
+        }
     }
 
     /// Whether a graph canvas gesture is in flight (rubber band, pan, node

@@ -4,9 +4,36 @@
 // Via the nodes-level re-export, mirroring the transport-look tests, so the
 // re-export has a consumer while no hot-layer painter reads these yet.
 use super::super::{media_mode_glyph, media_mode_icon, media_play_glyph};
+use super::warning_lead;
 use crate::service::{MediaPhase, PlayMode};
+use crate::ui::pages::graph::graph_canvas::MediaLayout;
 use crate::ui::widgets::action_assets::ActionAssets;
-use gpui_kit::AssetSource;
+use gpui_kit::{AssetSource, Bounds, point, size};
+
+/// Every row's title starts at one left edge — the playing row no longer
+/// yields a slot at its left, since the beat bars moved into the handle
+/// slot — and the missing-file warning's icon sits at that edge, ahead of
+/// the text it displaces.
+#[test]
+fn every_rows_title_starts_at_one_edge_and_the_warning_icon_leads_it() {
+    let layout = MediaLayout::new(Bounds::new(point(0., 0.), size(220., 150.)), 1.);
+    let first = layout.row(7, 0, 0.);
+    let current = layout.row(7, 2, 0.);
+    assert_eq!(
+        first.title.bounds.origin.x, current.title.bounds.origin.x,
+        "the current track's title must not shift for an animation slot"
+    );
+    let title_left = first.title.bounds.origin.x;
+    let (icon, title) = warning_lead(first.bounds, first.title, 1.);
+    assert_eq!(
+        icon.origin.x, title_left,
+        "the warning icon sits at the title column's left edge"
+    );
+    assert!(
+        title.bounds.origin.x > icon.origin.x + icon.size.width,
+        "the warning icon sits ahead of the title text"
+    );
+}
 
 #[test]
 fn media_play_glyph_rests_on_play_and_flips_to_pause_only_while_playing() {
