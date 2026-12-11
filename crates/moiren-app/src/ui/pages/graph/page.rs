@@ -389,6 +389,7 @@ impl HotSurface for GraphMeters {
             #[cfg(feature = "gpui-test")]
             let began = std::time::Instant::now();
             shell.pump_meters(cx);
+            super::media_drag::pump(shell, cx);
             #[cfg(feature = "gpui-test")]
             {
                 let mut trace = shell.trace.borrow_mut();
@@ -424,6 +425,7 @@ impl HotSurface for GraphMeters {
             paint_fault_tooltip(frame, shell, window, cx);
             paint_app_interaction(frame, shell, window, cx);
             super::media_live::paint_interaction(frame, shell, window, cx);
+            super::media_drag::paint(frame, shell, window, cx);
         });
     }
 }

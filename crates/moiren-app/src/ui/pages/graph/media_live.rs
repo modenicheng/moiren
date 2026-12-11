@@ -841,8 +841,14 @@ fn covers_hud(bounds: Bounds<Pixels>, overlays: &[Bounds<Pixels>]) -> bool {
 
 /// The widest prefix of `text` — through the ellipsis — that fits
 /// `available`, the same binary search over character boundaries the
-/// cached painter's shaping cache runs.
-fn fitted_line(window: &Window, text: &str, style: Style, available: f32) -> ShapedLine {
+/// cached painter's shaping cache runs. Shared with the drag-sort
+/// overlay, which shapes its ghost row's two labels the same way.
+pub(in crate::ui::pages::graph) fn fitted_line(
+    window: &Window,
+    text: &str,
+    style: Style,
+    available: f32,
+) -> ShapedLine {
     let line = shape(window, text, style);
     if f32::from(line.width()) <= available {
         return line;
@@ -933,13 +939,14 @@ fn shape(window: &Window, text: &str, style: Style) -> ShapedLine {
 }
 
 /// The type style of one line this layer shapes: an exact pixel size, a
-/// theme font family, a weight and a color.
+/// theme font family, a weight and a color. Shared with the drag-sort
+/// overlay, which shapes its ghost row's two labels with it.
 #[derive(Clone, Copy)]
-struct Style {
-    size: f32,
-    family: &'static str,
-    weight: FontWeight,
-    color: Hsla,
+pub(in crate::ui::pages::graph) struct Style {
+    pub(in crate::ui::pages::graph) size: f32,
+    pub(in crate::ui::pages::graph) family: &'static str,
+    pub(in crate::ui::pages::graph) weight: FontWeight,
+    pub(in crate::ui::pages::graph) color: Hsla,
 }
 
 #[cfg(test)]

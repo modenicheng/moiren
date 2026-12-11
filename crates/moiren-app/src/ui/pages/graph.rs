@@ -15,6 +15,7 @@ mod headline;
 mod interactions;
 mod library;
 mod media_card;
+mod media_drag;
 mod media_live;
 mod media_scrollbar;
 pub mod node_catalog;

@@ -16,6 +16,7 @@ use crate::ui::shell::test_harness::{
 use crate::ui::shell::{Camera, StudioShell};
 
 mod media_card;
+mod media_drag;
 mod media_inspector;
 mod media_live;
 mod media_playlist_menu;

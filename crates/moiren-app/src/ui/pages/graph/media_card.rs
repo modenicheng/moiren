@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::*;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasWorld, MediaControl};
@@ -37,6 +38,10 @@ pub(in crate::ui) struct Gesture {
     /// The latest move event's pointer position (the hot layer's edge
     /// auto-scroll and the drag ghost read it).
     pub(in crate::ui) pointer: Point<Pixels>,
+    /// When the edge auto-scroll last advanced the list, while the pointer
+    /// rests in an edge band; the next step is the speed times the time
+    /// since (see `media_drag::pump`). `None` while nothing scrolls.
+    pub(in crate::ui::pages::graph) tick: Option<Instant>,
 }
 
 /// The drag has to travel this far from its anchor before it counts as a
@@ -162,6 +167,7 @@ pub(super) fn handle_press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<H
                 moved: false,
                 insert_at: press.index,
                 pointer: window.mouse_position(),
+                tick: None,
             });
             shell.sync_drag_demand();
             cx.notify();
