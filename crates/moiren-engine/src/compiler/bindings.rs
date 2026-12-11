@@ -16,11 +16,40 @@ use crate::{
     buffer::{PreparedIo, ProcessIo},
     control::ProcessParameters,
     processor::{
-        ChannelMapperSettings, CompressorSettings, DelaySettings, EqSettings, GateSettings,
-        LimiterSettings, ProcessContext, ProcessorError, ProcessorRole, RtProcessor,
+        ChannelMapperSettings, CompressorSettings, DelaySettings, DynamicsPublishers,
+        EffectiveSource, EqSettings, GateSettings, LimiterSettings, ProcessContext, ProcessorError,
+        ProcessorRole, RtProcessor,
     },
     sample::ProcessingSample,
 };
+
+/// The crate-internal binding payload of a signal-publishing dynamics node
+/// (design 27, S3a-7a, R-cx): the old single-publisher entries wrap their
+/// reduction publisher with the effective source absent, the paired entries
+/// carry both topics, so the lowering sees one shape. `None` under the
+/// binding's own `Option` keeps meaning "no signals at all".
+pub(crate) struct DynamicsBinding {
+    pub(crate) reduction: PreparedPublisher<LatestValue<f32>>,
+    pub(crate) effective_source: Option<PreparedPublisher<LatestValue<EffectiveSource>>>,
+}
+
+impl From<DynamicsPublishers> for DynamicsBinding {
+    fn from(publishers: DynamicsPublishers) -> Self {
+        Self {
+            reduction: publishers.reduction,
+            effective_source: Some(publishers.effective_source),
+        }
+    }
+}
+
+impl From<PreparedPublisher<LatestValue<f32>>> for DynamicsBinding {
+    fn from(reduction: PreparedPublisher<LatestValue<f32>>) -> Self {
+        Self {
+            reduction,
+            effective_source: None,
+        }
+    }
+}
 
 pub(super) enum Binding<S: ProcessingSample> {
     Io(Box<dyn RtProcessor<S>>),
@@ -34,13 +63,10 @@ pub(super) enum Binding<S: ProcessingSample> {
         mono: bool,
         swap: bool,
     },
-    Compressor(
-        CompressorSettings,
-        Option<PreparedPublisher<LatestValue<f32>>>,
-    ),
+    Compressor(CompressorSettings, Option<DynamicsBinding>),
     Eq(EqSettings),
-    Gate(GateSettings, Option<PreparedPublisher<LatestValue<f32>>>),
-    Limiter(LimiterSettings, Option<PreparedPublisher<LatestValue<f32>>>),
+    Gate(GateSettings, Option<DynamicsBinding>),
+    Limiter(LimiterSettings, Option<DynamicsBinding>),
     Delay(DelaySettings),
     ChannelMapper(ChannelMapperSettings),
     /// A live plugin instance with the parameter schema it serves; the
@@ -265,13 +291,27 @@ impl<S: ProcessingSample> NodeBindings<S> {
         self.insert(node, Binding::Compressor(settings, None))
     }
 
+    /// Reduction-only signal binding: the semantics of the pre-existing entry
+    /// are frozen (design 27, S3a-7a, R-cx) — no effective-source topic.
     pub fn bind_compressor_with_signal(
         &mut self,
         node: NodeId,
         settings: CompressorSettings,
         publisher: moiren_signal::PreparedPublisher<moiren_signal::LatestValue<f32>>,
     ) -> Result<(), CompileError> {
-        self.insert(node, Binding::Compressor(settings, Some(publisher)))
+        self.insert(node, Binding::Compressor(settings, Some(publisher.into())))
+    }
+
+    /// Paired signal binding (design 27, S3a-7a): both dynamics topics are
+    /// prepared together, so the node publishes the reduction and the
+    /// effective source or neither.
+    pub fn bind_compressor_with_signals(
+        &mut self,
+        node: NodeId,
+        settings: CompressorSettings,
+        publishers: DynamicsPublishers,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Compressor(settings, Some(publishers.into())))
     }
 
     pub fn bind_eq(&mut self, node: NodeId, settings: EqSettings) -> Result<(), CompileError> {
@@ -281,13 +321,27 @@ impl<S: ProcessingSample> NodeBindings<S> {
         self.insert(node, Binding::Gate(settings, None))
     }
 
+    /// Reduction-only signal binding; see [`NodeBindings::bind_compressor_with_signal`].
     pub(crate) fn bind_gate_with_signal(
         &mut self,
         node: NodeId,
         settings: GateSettings,
         publisher: PreparedPublisher<LatestValue<f32>>,
     ) -> Result<(), CompileError> {
-        self.insert(node, Binding::Gate(settings, Some(publisher)))
+        self.insert(node, Binding::Gate(settings, Some(publisher.into())))
+    }
+
+    /// Paired signal binding; see [`NodeBindings::bind_compressor_with_signals`].
+    /// Dead until the host's preparation adopts the paired entries (design 27
+    /// task 14b); the reduction-only entry stays its path until then.
+    #[allow(dead_code)]
+    pub(crate) fn bind_gate_with_signals(
+        &mut self,
+        node: NodeId,
+        settings: GateSettings,
+        publishers: DynamicsPublishers,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Gate(settings, Some(publishers.into())))
     }
     pub fn bind_limiter(
         &mut self,
@@ -297,13 +351,27 @@ impl<S: ProcessingSample> NodeBindings<S> {
         self.insert(node, Binding::Limiter(settings, None))
     }
 
+    /// Reduction-only signal binding; see [`NodeBindings::bind_compressor_with_signal`].
     pub(crate) fn bind_limiter_with_signal(
         &mut self,
         node: NodeId,
         settings: LimiterSettings,
         publisher: PreparedPublisher<LatestValue<f32>>,
     ) -> Result<(), CompileError> {
-        self.insert(node, Binding::Limiter(settings, Some(publisher)))
+        self.insert(node, Binding::Limiter(settings, Some(publisher.into())))
+    }
+
+    /// Paired signal binding; see [`NodeBindings::bind_compressor_with_signals`].
+    /// Dead until the host's preparation adopts the paired entries (design 27
+    /// task 14b); the reduction-only entry stays its path until then.
+    #[allow(dead_code)]
+    pub(crate) fn bind_limiter_with_signals(
+        &mut self,
+        node: NodeId,
+        settings: LimiterSettings,
+        publishers: DynamicsPublishers,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Limiter(settings, Some(publishers.into())))
     }
     pub fn bind_delay(
         &mut self,

@@ -47,8 +47,13 @@ impl SidechainSource {
     }
 }
 
-/// The detection source the engine actually observed, for read-only UI
-/// display (requested → accepted → applied; never show this as the request).
+/// The detection source the engine actually observed for a frame, for
+/// read-only UI display (requested → accepted → applied; never show this as
+/// the request). The user's setting is [`SidechainSource`]; the two are
+/// different facts — one is the request, this is the observation — and must
+/// not be conflated. Published as typed payload on the dynamics kernels'
+/// effective-source signal (design 27, S3a-7a), so it stays plain `Copy`
+/// data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectiveSource {
     Internal,
@@ -222,6 +227,12 @@ pub(crate) struct SidechainConditioner {
     buffer: Vec<f64>,
     audition_mix: f64,
     audition_step: f64,
+    /// The source the most recent `frame` observed (design 27, S3a-7a, R-cy).
+    /// This field is the single memory of the selection rule — the kernels'
+    /// per-block publication reads it back instead of re-deriving the match.
+    /// Source selection is constant within a block, so one value per frame is
+    /// one value per block.
+    effective_source: EffectiveSource,
 }
 
 impl SidechainConditioner {
@@ -239,11 +250,19 @@ impl SidechainConditioner {
             buffer: vec![0.0; channels],
             audition_mix: 0.0,
             audition_step: 1.0 / (AUDITION_TIME_S * sample_rate),
+            effective_source: EffectiveSource::Internal,
         }
     }
 
     pub(crate) fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// The source the most recent [`SidechainConditioner::frame`] call
+    /// observed. Before the first frame this is `Internal`, the conditioner's
+    /// constructed state.
+    pub(crate) fn effective_source(&self) -> EffectiveSource {
+        self.effective_source
     }
 
     /// Control-side rate change. Filter state is deliberately not cleared:
@@ -334,6 +353,9 @@ impl SidechainConditioner {
                 None => (EffectiveSource::ExternalSilent, None),
             },
         };
+        // R-cy: remember the observation before the detection path borrows the
+        // conditioner, so the kernel's block-end publish reads it for free.
+        self.effective_source = source;
         // The audition ramp runs before the detection path so the shared
         // `samples` borrow can live for the rest of the call.
         let target = if params.audition { 1.0 } else { 0.0 };
