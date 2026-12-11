@@ -46,6 +46,10 @@ impl RtObserver<f64> for CaptureObserver {
 /// The three builtin kinds that carry a declared sidechain port.
 const DYNAMICS_KINDS: [NodeKind; 3] = [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter];
 
+/// Every pipeline here is stereo, so one rendered block of `frames` frames
+/// lands on the sink bridge as `frames * CHANNELS` interleaved samples.
+const CHANNELS: usize = 2;
+
 /// Kind dispatch for the dynamics binding entries; every arm keeps the
 /// settings at their defaults, whose requested detection source is `Auto`.
 fn bind_dynamics(bindings: &mut NodeBindings<f64>, kind: NodeKind, node: NodeId) {
@@ -131,9 +135,9 @@ fn unwired_sidechain_compiles_and_renders_exact_silence_allocation_free() {
             let (report, counts) = allocation::track_heap(|| compiled.engine.render(frames));
             report.unwrap();
             assert_eq!(counts, (0, 0, 0));
-            let mut samples = vec![f64::NAN; frames];
+            let mut samples = vec![f64::NAN; frames * CHANNELS];
             reader.read_interleaved(&mut samples).unwrap();
-            assert_eq!(samples, vec![0.0; frames]);
+            assert_eq!(samples, vec![0.0; frames * CHANNELS]);
         }
     }
 }
@@ -151,9 +155,9 @@ fn wired_sidechain_never_bleeds_into_the_main_audio() {
             report.unwrap();
             assert_eq!(counts, (0, 0, 0));
             assert_eq!(f64::from_bits(observed.load(Ordering::Relaxed)), 1.0);
-            let mut samples = vec![f64::NAN; frames];
+            let mut samples = vec![f64::NAN; frames * CHANNELS];
             reader.read_interleaved(&mut samples).unwrap();
-            assert_eq!(samples, vec![0.0; frames]);
+            assert_eq!(samples, vec![0.0; frames * CHANNELS]);
         }
     }
 }
@@ -218,7 +222,7 @@ fn dynamics_sidechain_lowering_matches_the_reference_path_bit_for_bit() {
         let mut bits = Vec::new();
         for frames in [8, 1, 3] {
             compiled.engine.render(frames).unwrap();
-            let mut samples = vec![f64::NAN; frames];
+            let mut samples = vec![f64::NAN; frames * CHANNELS];
             reader.read_interleaved(&mut samples).unwrap();
             bits.extend(samples.iter().map(|sample| sample.to_f64().to_bits()));
         }
