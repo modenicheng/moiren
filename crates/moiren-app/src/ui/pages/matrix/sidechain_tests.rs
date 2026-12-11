@@ -3,8 +3,11 @@
 //! inspector's route names against a plugin node that carries sidechain
 //! inputs.
 
-use super::*;
-use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
+// Deliberately no `use super::*`: the pages prelude re-exports gpui's `test`
+// attribute macro, so under that glob the plain `#[test]` below would expand
+// into itself until the recursion limit. Import the unit under test by name.
+use super::{find_route, input_columns};
+use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, SendParams};
 
 /// A Source upstream of a plugin whose layout carries two sidechain
 /// inputs (design 27): the fixture the column and route-name guards are

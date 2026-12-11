@@ -1166,7 +1166,9 @@ fn toggle_connect(this: &Entity<StudioShell>, node: NodeId, candidate: NodeId, c
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // No `use super::*` here: it would bring gpui's `test` attribute macro
+    // into scope, and the plain `#[test]` below would expand into itself.
+    use super::lowest_free_input;
     use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, SendParams};
 
     /// A Source upstream of a plugin whose layout carries one sidechain
