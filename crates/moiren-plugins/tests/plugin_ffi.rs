@@ -24,7 +24,7 @@ use moiren_plugins::{
     scan,
     spec::{
         PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginError,
-        PluginFormat, PluginParamEvent, PluginSupportError,
+        PluginFormat, PluginParamEvent,
     },
 };
 use moiren_plugins::{
@@ -960,11 +960,12 @@ fn clap_ducker_declares_sidechain_ports() {
     assert_eq!(report.main_flag_index_out, Some(0));
 }
 
-/// VST2 pin table through the S0 read-only probe, plus today's
-/// classification: four inputs against two outputs cannot sit on the
-/// equal-width effect bus, so the scanned class counts as unsupported.
+/// VST2 pin table through the S0 read-only probe, plus the hostable
+/// classification since the multi-input task (design 27 §4.2.5): the main
+/// pair is the first `numOutputs` inputs, the scanned descriptor carries
+/// the sidechain bus, and the class sits on the equal-width effect bus.
 #[test]
-fn vst2_ducker_declares_sidechain_pins_and_is_unhosted_today() {
+fn vst2_ducker_declares_sidechain_pins_and_is_hostable() {
     let descriptors = scan_ducker();
     let source = scanned_ducker(&descriptors, PluginFormat::Vst2);
     let report = pins::probe_effect_pins(&source.path).expect("pin probe");
@@ -983,15 +984,14 @@ fn vst2_ducker_declares_sidechain_pins_and_is_unhosted_today() {
     expect_pin(&report.outputs[0], "Stereo Output", true);
     expect_pin(&report.outputs[1], "Stereo Output", false);
 
-    // This expectation is flipped by the VST2 multi-input task; until then
-    // the host has no equal-width main pair to put the effect on.
-    assert_eq!(
-        source.effect_bus_width(),
-        Err(PluginSupportError::MismatchedBusWidths {
-            input: 4,
-            output: 2
-        })
-    );
+    // Flipped by the VST2 multi-input task (was: MismatchedBusWidths 4/2):
+    // the first two inputs are the main pair and the surplus groups into
+    // buses, so the scanned descriptor is hostable with the sidechain
+    // declared.
+    assert_eq!(source.input_channels, 2, "main width = numOutputs");
+    assert_eq!(source.output_channels, 2);
+    assert_eq!(source.effect_bus_width().map(|width| width.get()), Ok(2));
+    assert_ducker_vst2_buses(&source.buses);
 }
 
 /// With nothing routed into the sidechain (VST3: the exposed aux input is
@@ -1113,6 +1113,24 @@ fn assert_ducker_clap_buses(buses: &PluginBusLayout) {
     );
 }
 
+/// The bus layout the VST2 ducker must report: the two pins beyond the
+/// stereo main pair group into one sidechain bus named after their first
+/// pin label, at channel offset 2 (design 27 §4.2.5). VST2 declares no
+/// extra outputs, and `default_active` has no VST2 equivalent.
+fn assert_ducker_vst2_buses(buses: &PluginBusLayout) {
+    assert_eq!(
+        buses.aux_inputs,
+        vec![PluginAudioBus {
+            index: 2,
+            name: "Stereo Side Chain".into(),
+            channels: 2,
+            role: PluginBusRole::Sidechain,
+            default_active: false,
+        }]
+    );
+    assert!(buses.aux_outputs.is_empty(), "{:?}", buses.aux_outputs);
+}
+
 /// The CLAP instantiate path writes the discovered ports into the live
 /// descriptor (design 27 §4.2.4): index 0 stays the main pair (widths
 /// unchanged) and the port at index 1 becomes a sidechain input / aux
@@ -1158,22 +1176,11 @@ fn sandboxed_scan_carries_ducker_buses_from_the_live_probe() {
         Duration::from_secs(60),
     );
     let report = scan_root_sandboxed(ducker_dir(), &config).expect("sandboxed ducker scan");
-    // The VST2 product of the same fixture cannot sit on the equal-width
-    // effect bus (pinned by
-    // `vst2_ducker_declares_sidechain_pins_and_is_unhosted_today`), so the
-    // scan carries exactly that one expected failure.
-    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
-    assert!(
-        report.failures[0]
-            .path
-            .to_string_lossy()
-            .ends_with(&format!(
-                "moiren_test_ducker.{}",
-                std::env::consts::DLL_EXTENSION
-            )),
-        "{:?}",
-        report.failures[0]
-    );
+    // Every product of the fixture sits on the equal-width effect bus since
+    // the VST2 multi-input task (its 4-pin surplus groups into a declared
+    // sidechain bus instead of failing the main-pair check), so the scan
+    // carries no failures.
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
     let vst3 = report
         .descriptors
         .iter()
@@ -1188,6 +1195,15 @@ fn sandboxed_scan_carries_ducker_buses_from_the_live_probe() {
         .find(|d| d.format == PluginFormat::Clap)
         .expect("clap ducker descriptor in the sandbox report");
     assert_ducker_clap_buses(&clap.buses);
+    // The VST2 descriptor rides `merge_probe` like the other formats: the
+    // live instance's buses land in the scanned descriptor wholesale.
+    let vst2 = report
+        .descriptors
+        .iter()
+        .map(|scanned| &scanned.descriptor)
+        .find(|d| d.format == PluginFormat::Vst2)
+        .expect("vst2 ducker descriptor in the sandbox report");
+    assert_ducker_vst2_buses(&vst2.buses);
 }
 
 /// Runs one constant-level block through a ducker instance and returns both
@@ -1566,4 +1582,83 @@ fn clap_aux_output_port_is_fed_a_cleared_scratch_plane() {
         .filter(|sample| sample.to_bits() != 0.0f32.to_bits())
         .count();
     assert_eq!(nonzero, 0, "scratch plane must be cleared before the call");
+}
+
+// ---------------------------------------------------------------------------
+// VST2 multi-input processing (design 27 §4.2.5, S4a-8): the pointer table
+// spans the effect's full `numInputs`; the main width feeds the first
+// `numOutputs` pins and every extra bus rides the same R-be rules, with a
+// never-written zero plane standing in for silence (VST2 has no silence
+// flags).
+// ---------------------------------------------------------------------------
+
+/// The live descriptor carries the main widths and the grouped sidechain
+/// bus, and the VST2 ducker routes the sidechain end-to-end: connected
+/// slices duck by the R-ab law (0.8 main / 1.0 side → 0.4, 0.8 / 0.6 →
+/// 0.56), an unconnected entry with deliberately nonzero slices passes the
+/// main signal through bit-exact (the backend substituted its own zero
+/// plane — real zeros are the only silence VST2 can express), and a missing
+/// entry — the engine's pre-S4b shape — does the same without panicking.
+#[test]
+fn vst2_sidechain_routes_and_unconnected_renders_silent() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Vst2).clone();
+    let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("vst2 instantiate");
+
+    let live = instance.descriptor();
+    assert_eq!(live.input_channels, 2, "main width unchanged");
+    assert_eq!(live.output_channels, 2);
+    assert_ducker_vst2_buses(&live.buses);
+
+    let full = [1.0f32; 4];
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, Some(&[&full, &full]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.4, "connected full-scale sidechain");
+    }
+    let quiet = [0.6f32; 4];
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, Some(&[&quiet, &quiet]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.56, "connected partial sidechain");
+    }
+
+    // R-be, unconnected with nonzero slices: the caller's buffers must not
+    // reach the plugin — the output is the main signal, bit-exact.
+    let garbage = [9.0f32; 4];
+    let (out_left, out_right) =
+        render_ducker(&mut *instance, 0.8, Some(&[&garbage, &garbage]), false);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_eq!(sample.to_bits(), 0.8f32.to_bits(), "unconnected sidechain");
+    }
+
+    // R-be, missing entry (`aux_inputs: &[]`): same zero-plane substitution,
+    // same bit-exact passthrough — the path real plugins ride from the S4a
+    // merge until S4b lands.
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, None, false);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_eq!(
+            sample.to_bits(),
+            0.8f32.to_bits(),
+            "missing sidechain entry"
+        );
+    }
+}
+
+/// The gain class declares two inputs against two outputs: the main-pair
+/// ruling changes nothing (its main width was already the output width), so
+/// discovery leaves the layout at its default empty value and every
+/// declared input pin is a main pin.
+#[test]
+fn vst2_gain_descriptor_has_no_auxiliary_buses() {
+    let scanned = scan::scan_directories(&[fixture_dir().to_path_buf()]);
+    assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
+    let source = scanned
+        .descriptors
+        .iter()
+        .find(|d| d.format == PluginFormat::Vst2)
+        .expect("vst2 descriptor scanned")
+        .clone();
+    let instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("vst2 gain instantiate");
+    assert_eq!(instance.descriptor().input_channels, 2);
+    assert_eq!(instance.descriptor().output_channels, 2);
+    assert_eq!(instance.descriptor().buses, PluginBusLayout::default());
 }
