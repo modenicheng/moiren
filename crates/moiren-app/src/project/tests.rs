@@ -20,6 +20,13 @@ use crate::service::{BuiltinState, GraphEdit, InputSelection, ServiceGraph, Sess
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
+/// The byte-exact project document the application wrote before the builtin
+/// dynamics nodes gained their sidechain input (design 27): the three
+/// dynamics kinds declare `input_count: 1` and every route onto them lands
+/// on input 0, the main input.
+const LEGACY_DYNAMICS_SINGLE_INPUT: &str =
+    include_str!("../../tests/fixtures/legacy-dynamics-single-input.json");
+
 #[test]
 fn audio_defaults_and_directional_overrides_round_trip_without_active_state() {
     use moiren_engine::{
@@ -1655,5 +1662,114 @@ fn sidechain_ports_survive_the_autosave_path() {
             ],
             vec![1, 2],
         )
+    );
+}
+
+#[test]
+fn input_count_compat_accepts_the_legacy_dynamics_counts_and_keeps_the_exact_match() {
+    use super::graph::input_count_matches;
+    // The dynamics kinds accept both the pre-sidechain single-input
+    // documents and their own exact count; nothing else passes.
+    for kind in [
+        GraphNodeKind::Compressor,
+        GraphNodeKind::Gate,
+        GraphNodeKind::Limiter,
+    ] {
+        assert!(input_count_matches(kind, 1, 1));
+        assert!(input_count_matches(kind, 1, 2));
+        assert!(input_count_matches(kind, 2, 2));
+        assert!(!input_count_matches(kind, 0, 2));
+        assert!(!input_count_matches(kind, 3, 2));
+    }
+    for kind in [
+        GraphNodeKind::Gain,
+        GraphNodeKind::Eq,
+        GraphNodeKind::Plugin,
+        GraphNodeKind::Bus,
+    ] {
+        assert!(input_count_matches(kind, 2, 2));
+        assert!(!input_count_matches(kind, 1, 2));
+    }
+}
+
+/// The byte-exact pre-sidechain document still loads: the three dynamics
+/// nodes come back and every documented route lands on the main input.
+#[test]
+fn legacy_dynamics_documents_load_and_route_through_the_main_input() {
+    let directory = TestDirectory::new();
+    let path = directory.file("legacy-dynamics.moiren");
+    fs::write(&path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    let document = load_project(&path).expect("the legacy document must still load");
+    document.validate().unwrap();
+    let restored = document.graph.as_ref().unwrap().to_graph().unwrap();
+    for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
+        assert!(
+            restored
+                .graph
+                .nodes()
+                .iter()
+                .any(|node| node.kind() == kind)
+        );
+    }
+    // Every route the legacy document recorded targets input 0 — the main
+    // input, where all of them were when it was written.
+    for edge in restored.graph.edges() {
+        let destination = restored.graph.get_node(edge.dst()).unwrap();
+        let slot = destination
+            .inputs()
+            .iter()
+            .position(|port| port.id() == edge.dst_port())
+            .unwrap();
+        assert_eq!(slot, 0, "documented routes land on the main input");
+    }
+}
+
+/// The legacy document must survive the autosave path too, which drops a
+/// rejected document wholesale — losing it would lose the whole session.
+#[test]
+fn legacy_dynamics_documents_survive_the_autosave_path() {
+    let directory = TestDirectory::new();
+    let project_path = directory.file("legacy-dynamics.moiren");
+    let autosave_path = directory.file("autosave.moiren.json");
+    fs::write(&project_path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    fs::write(&autosave_path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    let restored = load_autosave_at(&autosave_path).expect("the legacy autosave restores");
+    assert_eq!(restored, load_project(&project_path).unwrap());
+}
+
+/// The relaxation covers only the three dynamics kinds: any other declared
+/// count and any other kind is still rejected with the unchanged field path.
+#[test]
+fn legacy_dynamics_input_counts_still_reject_with_the_unchanged_field_paths() {
+    let directory = TestDirectory::new();
+    let path = directory.file("legacy-dynamics.moiren");
+    let mut json: serde_json::Value = serde_json::from_str(LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
+    for count in [0, 3] {
+        json["graph"]["nodes"][4]["input_count"] = count.into();
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let error = load_project(&path).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                PersistenceError::Invalid { field, reason }
+                    if field == "graph.nodes[4]"
+                        && reason == "input count does not match the node kind"
+            ),
+            "a compressor count of {count} must stay rejected: {error}"
+        );
+    }
+    // Other kinds keep the exact match even at a dynamics-style count.
+    json["graph"]["nodes"][4]["input_count"] = 1.into();
+    json["graph"]["nodes"][1]["input_count"] = 2.into();
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let error = load_project(&path).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            PersistenceError::Invalid { field, reason }
+                if field == "graph.nodes[1]"
+                    && reason == "input count does not match the node kind"
+        ),
+        "a gain count of 2 must stay rejected: {error}"
     );
 }
