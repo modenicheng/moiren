@@ -24,6 +24,7 @@ use crate::{
     compiler::{self, CompileConfig, CompiledBindings, CompiledUpdate, NodeBindings},
     processor::{
         Compressor, Delay, Eq, Gain, Gate, Limiter, Pan, PluginProcessor, builtin::ChannelStrip,
+        plugin::reconcile_plugin_buses,
     },
     runtime::{PlanControlPort, PlanSnapshot},
     sample::ProcessingSample,
@@ -405,8 +406,25 @@ fn bind_host_processors<S: ProcessingSample>(
                     };
                     match constructed {
                         Ok(mut processor) => {
-                            processor.resolve_initials(initial);
-                            bindings.bind_plugin(node, processor)
+                            // R-10: the scanned settings carry the logical
+                            // port truth; a live instance reporting a
+                            // different bus layout would stage against ports
+                            // the graph does not have. Fail through the
+                            // existing silent-plugin presentation, dropping
+                            // the freshly built processor to its `Drop`.
+                            match reconcile_plugin_buses(
+                                &settings.descriptor,
+                                processor.instance_descriptor(),
+                            ) {
+                                Ok(()) => {
+                                    processor.resolve_initials(initial);
+                                    bindings.bind_plugin(node, processor)
+                                }
+                                Err(message) => {
+                                    drop(processor);
+                                    bindings.bind_silent_plugin(node, Some(message))
+                                }
+                            }
                         }
                         Err(error) => bindings.bind_silent_plugin(node, Some(error.to_string())),
                     }

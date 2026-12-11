@@ -10,6 +10,7 @@ mod io;
 #[cfg(not(miri))]
 mod plugin;
 // In-process fake instance only; belongs in CI's Miri matrix.
+mod plugin_reuse;
 mod plugin_sidechain;
 mod sidechain_reuse;
 mod signals;
