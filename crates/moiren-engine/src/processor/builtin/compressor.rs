@@ -4,9 +4,12 @@ use super::dynamics::{
     ReductionSignal, db_to_gain, float_specs, resolve_bool, resolve_float, resolve_int, smooth,
     validate_float_domains, validate_sidechain_io,
 };
-use super::sidechain::{FREQUENCY_RANGE, SidechainSettings, SidechainSource};
+use super::sidechain::{
+    FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainSettings, SidechainSource,
+    linked_level_db,
+};
 use crate::{
-    buffer::{FrameIo, PreparedIo, ProcessIo},
+    buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
     control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
     sample::ProcessingSample,
 };
@@ -51,16 +54,61 @@ impl Default for CompressorSettings {
     }
 }
 
-/// Feedforward peak compressor with one detector shared by all channels.
-/// Persistent state occupies fixed storage independent of block/channel count;
-/// construction fixes the main-IO channel budget that [`Compressor::validate_io`]
-/// enforces (per-channel envelopes arrive with the sidechain frame loop).
-#[derive(Debug)]
-pub struct Compressor {
-    channels: usize,
+/// One detection channel's envelope state (design 27, R-ae). Linked frames
+/// advance only slot 0 and write its gain to every channel; unlinked frames
+/// advance one envelope per detection channel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CompressorEnvelope {
     reduction_db: f64,
     hold_elapsed_frames: u64,
+}
+
+impl CompressorEnvelope {
+    /// Every channel starts idle, so the slots start identical and the first
+    /// unlinked frame needs no seed copy.
+    const IDLE: Self = Self {
+        reduction_db: 0.0,
+        hold_elapsed_frames: 0,
+    };
+}
+
+/// The block-constant conditioning request: the discrete schema only changes
+/// at block boundaries, while the two filter frequencies and the stereo link
+/// ride per-frame ramp samples beside it.
+#[derive(Debug, Clone, Copy)]
+struct SidechainControls {
+    source: SidechainSource,
+    audition: bool,
+    hpf_enabled: bool,
+    lpf_enabled: bool,
+}
+
+/// Feedforward peak compressor whose detector runs through the shared
+/// sidechain conditioner (design 27, S3a-4b). Persistent state occupies fixed
+/// storage allocated at construction — one envelope, gain and main-frame slot
+/// per budget channel, plus the `MAX_CHANNELS` sidechain scratch (2 KB) since
+/// a feed's width is free until a plan binds port 1. Construction fixes the
+/// main-IO channel budget that [`Compressor::validate_io`] enforces.
+pub struct Compressor {
+    envelopes: Box<[CompressorEnvelope]>,
+    conditioner: SidechainConditioner,
+    main_frame: Box<[f64]>,
+    side_frame: Box<[f64]>,
+    gains: Box<[f64]>,
+    was_linked: bool,
     signal: Option<ReductionSignal>,
+}
+
+impl std::fmt::Debug for Compressor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The conditioner's internals stay module-private; its detection
+        // width is the observable part. The scratch buffers are omitted.
+        f.debug_struct("Compressor")
+            .field("envelopes", &self.envelopes)
+            .field("conditioner_channels", &self.conditioner.channels())
+            .field("was_linked", &self.was_linked)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Compressor {
@@ -106,9 +154,19 @@ impl Compressor {
             "compressor channel budget must be within 1..=MAX_CHANNELS"
         );
         Self {
-            channels,
-            reduction_db: 0.0,
-            hold_elapsed_frames: 0,
+            envelopes: vec![CompressorEnvelope::IDLE; channels].into_boxed_slice(),
+            // No rate is known at construction; the conditioner sanitizes and
+            // the first block delivers the real one before it conditions a
+            // frame. Every heap region below is allocated exactly here, so
+            // `process` never allocates.
+            conditioner: SidechainConditioner::new(channels, 0.0),
+            main_frame: vec![0.0; channels].into_boxed_slice(),
+            // The feed width is unknown until a plan binds port 1, so the
+            // detection scratch is reserved at the built-in channel ceiling.
+            side_frame: vec![0.0; MAX_CHANNELS].into_boxed_slice(),
+            gains: vec![0.0; channels].into_boxed_slice(),
+            // The slots start identical, which is the linked state.
+            was_linked: true,
             signal: None,
         }
     }
@@ -276,43 +334,153 @@ impl Compressor {
         }
     }
 
-    fn coefficient(&mut self, peak: f64, values: [f64; 10], sr: f64) -> f64 {
+    /// The detector level of one peak (R-t): dB conversion with the input
+    /// gain folded in, `−inf` at exact silence. Both detection sources take it
+    /// identically; the expression is unchanged from the pre-sidechain
+    /// `coefficient`.
+    fn detector_level_db(peak: f64, values: [f64; 10]) -> f64 {
         // Adding input gain in dB avoids overflowing the detector's amplitude.
-        let level_db = if peak == 0.0 {
+        if peak == 0.0 {
             f64::NEG_INFINITY
         } else {
             20.0 * peak.log10() + values[0]
-        };
-        let target = Self::target_reduction(level_db, values[1], values[2], values[6]);
-        if target >= self.reduction_db {
-            self.reduction_db = smooth(self.reduction_db, target, values[3], sr);
-            self.hold_elapsed_frames = 0;
-        } else if self.hold_elapsed_frames < (values[5] * (sr / 1000.0)).ceil() as u64 {
-            self.hold_elapsed_frames = self.hold_elapsed_frames.saturating_add(1);
-        } else {
-            self.reduction_db = smooth(self.reduction_db, target, values[4], sr);
         }
-        let wet_gain = db_to_gain(values[0] - self.reduction_db + values[7]);
+    }
+
+    /// Advances one channel's envelope toward the target `level_db` implies
+    /// and returns the frame's gain. Body moved verbatim from the pre-sidechain
+    /// `coefficient`; only the state moved from `self` into the passed
+    /// envelope, whose per-channel slots the unlinked path advances (R-ae).
+    fn envelope_gain(
+        envelope: &mut CompressorEnvelope,
+        level_db: f64,
+        values: [f64; 10],
+        sr: f64,
+    ) -> f64 {
+        let target = Self::target_reduction(level_db, values[1], values[2], values[6]);
+        if target >= envelope.reduction_db {
+            envelope.reduction_db = smooth(envelope.reduction_db, target, values[3], sr);
+            envelope.hold_elapsed_frames = 0;
+        } else if envelope.hold_elapsed_frames < (values[5] * (sr / 1000.0)).ceil() as u64 {
+            envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
+        } else {
+            envelope.reduction_db = smooth(envelope.reduction_db, target, values[4], sr);
+        }
+        let wet_gain = db_to_gain(values[0] - envelope.reduction_db + values[7]);
         ((1.0 - values[9]) + values[9] * wet_gain) * db_to_gain(values[8])
     }
+
+    /// The published detector reading (R-p): the largest per-channel
+    /// attenuation. Linked frames keep every slot equal, so this is slot 0's
+    /// value there — exactly what the pre-sidechain kernel published.
+    fn published_reduction_db(&self) -> f64 {
+        self.envelopes
+            .iter()
+            .map(|envelope| envelope.reduction_db)
+            .reduce(f64::max)
+            .unwrap_or(0.0)
+    }
+
     /// One kernel for both transports. In-place storage reads the value it is
     /// about to replace, so detection must complete before any linked channel
     /// of the frame is overwritten — the read fold precedes the write loop.
+    ///
+    /// `feed` carries port 1's read-only block when the sidechain port is
+    /// connected and `None` when it is not; `Some` of an empty block would
+    /// mean a connected empty feed, a different contract the conditioner
+    /// distinguishes deliberately. `controls` is the block-constant discrete
+    /// schema; the filter frequencies and the stereo link ride per-frame ramp
+    /// samples in `side_ramps` (HPF, LPF, link).
     fn process_linked<S: ProcessingSample, Io: FrameIo<S>>(
         &mut self,
         io: &mut Io,
+        feed: Option<AudioBlock<'_, S>>,
         ramps: [FloatRamp; 10],
+        side_ramps: [FloatRamp; 3],
+        controls: SidechainControls,
         sample_rate: f64,
     ) {
+        // The kernel learns its rate from the context every block (as before);
+        // stationary rates hit the conditioner's coefficient caches.
+        self.conditioner.set_sample_rate(sample_rate);
+        let channels = io.channel_count();
         for frame in 0..io.frames() {
             // Complete detection before overwriting any linked channel.
-            let peak = (0..io.channel_count()).fold(0.0_f64, |peak, channel| {
-                peak.max(io.read(channel, frame).abs())
-            });
+            for channel in 0..channels {
+                self.main_frame[channel] = io.read(channel, frame);
+            }
+            let feed_width = feed.as_ref().map_or(0, |feed| feed.channel_count());
+            if let Some(feed) = feed.as_ref() {
+                for channel in 0..feed_width {
+                    self.side_frame[channel] = feed.channel(channel)[frame].to_f64();
+                }
+            }
             let values = ramps.map(|ramp| ramp.sample(frame));
-            let gain = self.coefficient(peak, values, sample_rate);
-            for channel in 0..io.channel_count() {
-                io.write(channel, frame, S::from_f64(io.read(channel, frame) * gain));
+            let [hpf_hz, lpf_hz, link] = side_ramps.map(|ramp| ramp.sample(frame));
+            // Disjoint-field borrows: `sc` keeps the conditioner and its
+            // (possibly borrowed-back) detection slice alive, while the
+            // envelope, gain and flag updates below go through other fields.
+            let sc = self.conditioner.frame(
+                &self.main_frame[..channels],
+                (feed_width > 0).then(|| &self.side_frame[..feed_width]),
+                SidechainFrame {
+                    source: controls.source,
+                    audition: controls.audition,
+                    hpf_enabled: controls.hpf_enabled,
+                    hpf_freq_hz: hpf_hz,
+                    lpf_enabled: controls.lpf_enabled,
+                    lpf_freq_hz: lpf_hz,
+                },
+            );
+            if link >= 1.0 {
+                // Linked fast path, numerically the pre-sidechain kernel
+                // (R-ae): one envelope serves every channel, and R-o holds by
+                // construction — the amplitude maximum converts to dB once.
+                let peak = (0..channels)
+                    .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
+                let gain = Self::envelope_gain(
+                    &mut self.envelopes[0],
+                    Self::detector_level_db(peak, values),
+                    values,
+                    sample_rate,
+                );
+                self.gains[..channels].fill(gain);
+                self.was_linked = true;
+            } else {
+                // Leaving the linked path seeds every slot with slot 0's
+                // running state so the per-channel envelopes continue from it
+                // instead of restarting from silence (R-ae).
+                if self.was_linked {
+                    let seed = self.envelopes[0];
+                    self.envelopes.fill(seed);
+                }
+                self.was_linked = false;
+                // R-o: the loudest channel's level converts from the amplitude
+                // maximum once; each channel blends its own level against it.
+                let peak_max = (0..channels)
+                    .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
+                let level_max = Self::detector_level_db(peak_max, values);
+                for channel in 0..channels {
+                    let level = Self::detector_level_db(sc.samples[channel].abs(), values);
+                    let blended = linked_level_db(level, level_max, link);
+                    self.gains[channel] = Self::envelope_gain(
+                        &mut self.envelopes[channel],
+                        blended,
+                        values,
+                        sample_rate,
+                    );
+                }
+            }
+            for channel in 0..channels {
+                let out = io.read(channel, frame) * self.gains[channel];
+                // Audition blends the conditioned detection signal in; the
+                // plain path must not add a single multiplication (R-af).
+                let out = if sc.audition_mix > 0.0 {
+                    (1.0 - sc.audition_mix) * out + sc.audition_mix * sc.samples[channel]
+                } else {
+                    out
+                };
+                io.write(channel, frame, S::from_f64(out));
             }
         }
     }
@@ -328,7 +496,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
         validate_sidechain_io(io)?;
         if io
             .input_channels(0)
-            .is_some_and(|width| width <= self.channels)
+            .is_some_and(|width| width <= self.envelopes.len())
         {
             Ok(())
         } else {
@@ -400,11 +568,49 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
                 .float(ParameterId(index as u32))
                 .expect("validated compressor parameter")
         });
-        linked_io!(io, self, "compressor", ramps, ctx.processing_sr);
+        let side_ramps: [_; 3] = [Self::SC_HPF_FREQ, Self::SC_LPF_FREQ, Self::SC_LINK]
+            .map(|id| params.float(id).expect("validated compressor parameter"));
+        // The discrete schema rides the block-constant parameter state (a
+        // discrete change applies at a block boundary), decoded exactly like
+        // `resolve_settings` decodes it.
+        let source = match params
+            .discrete(Self::SC_SOURCE)
+            .expect("validated compressor parameter")
+        {
+            ParamValue::Int(value) => SidechainSource::from_int(value),
+            _ => unreachable!("validated int parameter"),
+        };
+        let [audition, hpf_enabled, lpf_enabled] = [
+            Self::SC_AUDITION,
+            Self::SC_HPF_ENABLED,
+            Self::SC_LPF_ENABLED,
+        ]
+        .map(
+            |id| match params.discrete(id).expect("validated compressor parameter") {
+                ParamValue::Bool(value) => value,
+                _ => unreachable!("validated bool parameter"),
+            },
+        );
+        let controls = SidechainControls {
+            source,
+            audition,
+            hpf_enabled,
+            lpf_enabled,
+        };
+        linked_io!(
+            io,
+            self,
+            "compressor",
+            with_side,
+            ramps,
+            side_ramps,
+            controls,
+            ctx.processing_sr
+        );
         if ctx.frames != 0
             && let Some(signal) = &self.signal
         {
-            signal.publish(signals, || self.reduction_db as f32);
+            signal.publish(signals, || self.published_reduction_db() as f32);
         }
     }
 }
@@ -538,16 +744,17 @@ mod signal_tests {
                         })
                         .unwrap();
                 }
-                assert!((compressor.reduction_db - baseline.reduction_db).abs() <= 1e-12);
-                assert_eq!(compressor.hold_elapsed_frames, baseline.hold_elapsed_frames);
-                assert!(compressor.reduction_db > last_reduction);
-                last_reduction = compressor.reduction_db;
+                let reduction = compressor.published_reduction_db();
+                assert!((reduction - baseline.published_reduction_db()).abs() <= 1e-12);
+                assert_eq!(
+                    compressor.envelopes[0].hold_elapsed_frames,
+                    baseline.envelopes[0].hold_elapsed_frames
+                );
+                assert!(reduction > last_reduction);
+                last_reduction = reduction;
                 crate::test_support::pump(&mut bus);
                 if let Some(reader) = &mut subscriber {
-                    assert_eq!(
-                        reader.read_latest().unwrap().value,
-                        compressor.reduction_db as f32
-                    );
+                    assert_eq!(reader.read_latest().unwrap().value, reduction as f32);
                 }
                 assert_eq!(
                     topic.stats().attempts,

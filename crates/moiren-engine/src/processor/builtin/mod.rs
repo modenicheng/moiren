@@ -6,7 +6,40 @@
 /// is unreachable for a kernel with an output. Monomorphized like any
 /// [`crate::buffer::FrameIo`] use — zero dynamic dispatch on the render path.
 /// `$name` only labels the validated-input panics.
+///
+/// Kernels with an optional sidechain feed insert the `with_side` marker
+/// after `$name`: both transport branches then take port 1's read-only block
+/// (`None` when the feed is unconnected) and pass it to `process_linked` as
+/// the first argument after the frames view. The plain form is unchanged.
 macro_rules! linked_io {
+    ($io:expr, $kernel:expr, $name:literal, with_side $(, $arg:expr)* $(,)?) => {
+        match $io {
+            crate::buffer::ProcessIo::Separate { inputs, mut outputs } => {
+                let side = inputs.get(1);
+                $kernel.process_linked(
+                    &mut crate::buffer::SeparateFrames::new(
+                        inputs.get(0).expect(concat!("validated ", $name, " input")),
+                        outputs.get_mut(0).expect(concat!("validated ", $name, " output")),
+                    ),
+                    side,
+                    $($arg,)*
+                )
+            }
+            crate::buffer::ProcessIo::InPlace { inputs, mut pairs, .. } => {
+                let side = inputs.get(1);
+                $kernel.process_linked(
+                    &mut crate::buffer::InPlaceFrames::new(
+                        pairs.get_mut(0, 0).expect(concat!("validated ", $name, " pair")),
+                    ),
+                    side,
+                    $($arg,)*
+                )
+            }
+            crate::buffer::ProcessIo::ReadOnly { .. } => {
+                unreachable!(concat!($name, " requires an output"))
+            }
+        }
+    };
     ($io:expr, $kernel:expr, $name:literal $(, $arg:expr)* $(,)?) => {
         match $io {
             crate::buffer::ProcessIo::Separate { inputs, mut outputs } => {
