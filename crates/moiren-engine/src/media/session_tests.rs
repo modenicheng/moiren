@@ -6,7 +6,7 @@
 use std::{
     io::{Cursor, Read, Seek, SeekFrom},
     path::PathBuf,
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ use super::*;
 use crate::{
     boundary::RtAudioSource,
     buffer::{BufferArena, BufferSlotLayout, PortAccess, PreparedIo, ProcessIo},
-    media::{MediaError, MediaGate, MediaSettings, decode::Decoder, media_source},
+    media::{MediaError, MediaGate, MediaSettings, decode::Decoder, gate_from_u8, media_source},
     processor::ProcessContext,
     sample::ProcessingSample,
 };
@@ -96,6 +96,19 @@ fn goertzel_amplitude(samples: &[f64], rate: u32, freq_hz: f64) -> f64 {
 fn rms(samples: &[f64]) -> f64 {
     (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt()
 }
+
+/// The last block read: the one whose frames moved the position past a
+/// predicate. Silence pumped while the worker had not taken a command yet is
+/// not part of the verdict: under load the test thread can outrun the
+/// worker by any number of those blocks.
+fn last_block(heard: &[f64]) -> &[f64] {
+    &heard[heard.len().saturating_sub(BLOCK)..]
+}
+
+/// How long a staged test lets the worker finish an open it is not blocked
+/// on, before checking that the switch is still held. Generous against a
+/// loaded machine; the checks behind it hold for as long as the hold lasts.
+const VERDICT_WINDOW: Duration = Duration::from_millis(300);
 
 /// A control-side stand-in for the audio callback: one prepared output slot
 /// and paced reads. A read is only issued when the ring can serve it whole,
@@ -262,6 +275,31 @@ impl Rig {
                 window[0],
                 window[1]
             );
+        }
+    }
+
+    /// The gate the RT side is reading right now.
+    fn gate(&self) -> MediaGate {
+        gate_from_u8(
+            self.source
+                .control
+                .gate
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
+    /// Pumps until the gate reads `gate`: a ring that has to be discarded
+    /// only empties through reads, and the worker only settles the gate once
+    /// it is empty.
+    fn pump_until_gate(&mut self, gate: MediaGate, deadline: Instant) {
+        while self.gate() != gate {
+            let status = self.session.status();
+            assert!(
+                Instant::now() < deadline,
+                "deadline exceeded waiting for the gate: {status:?}"
+            );
+            self.pump(BLOCK);
+            std::thread::sleep(tiny_pause());
         }
     }
 }
@@ -829,7 +867,10 @@ fn pause_during_a_switch_opens_the_new_track_paused() {
     let heard = rig.pump_while(BLOCK, deadline, |status, _| {
         status.position_frames >= BLOCK as u64
     });
-    assert!(rms(&heard) > 0.01, "the track sounds after play");
+    assert!(
+        rms(last_block(&heard)) > 0.01,
+        "the track sounds after play"
+    );
 }
 
 #[test]
@@ -860,7 +901,253 @@ fn play_during_a_paused_switch_opens_the_new_track_playing() {
     let heard = rig.pump_while(BLOCK, deadline, |status, _| {
         status.position_frames >= BLOCK as u64
     });
-    assert!(rms(&heard) > 0.01, "the track sounds");
+    assert!(rms(last_block(&heard)) > 0.01, "the track sounds");
+}
+
+/// A source whose first access parks until the test lets it go, so a
+/// command can be placed while the worker is provably inside `open_track`,
+/// past its last look at the mailbox. Dropping the sender releases the
+/// worker too: a failing assertion must never leave the session's join
+/// hanging.
+struct GatedSource {
+    inner: Cursor<Vec<u8>>,
+    entered: mpsc::Sender<()>,
+    /// Behind a mutex only to satisfy `MediaSource: Sync`; nothing but the
+    /// worker ever touches it.
+    release: Mutex<mpsc::Receiver<()>>,
+    passed: bool,
+}
+
+impl GatedSource {
+    /// The boxed source, the receiver that reports the worker's first
+    /// access, and the sender that lets it pass.
+    fn stage(bytes: &[u8]) -> (Box<dyn MediaSource>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, reached) = mpsc::channel();
+        let (release, go) = mpsc::channel();
+        let source = Self {
+            inner: Cursor::new(bytes.to_vec()),
+            entered,
+            release: Mutex::new(go),
+            passed: false,
+        };
+        (Box::new(source), reached, release)
+    }
+
+    /// Reports the first access and parks on it until released.
+    fn gate(&mut self) {
+        if self.passed {
+            return;
+        }
+        self.passed = true;
+        let _ = self.entered.send(());
+        // An error here only means the test side is gone: fall through.
+        if let Ok(release) = self.release.lock() {
+            let _ = release.recv();
+        }
+    }
+}
+
+impl Read for GatedSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.gate();
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for GatedSource {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.gate();
+        self.inner.seek(position)
+    }
+}
+
+impl MediaSource for GatedSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.inner.get_ref().len() as u64)
+    }
+}
+
+/// A load whose open is parked: the worker is inside `open_track` and will
+/// not look at the mailbox again before the track is open.
+struct ParkedOpen {
+    load: u64,
+    release: mpsc::Sender<()>,
+}
+
+fn park_inside_open(rig: &mut Rig, autoplay: bool) -> ParkedOpen {
+    let (source, reached, release) = GatedSource::stage(WAV);
+    let load = rig.session.load_source(source, autoplay);
+    reached
+        .recv_timeout(test_deadline().saturating_duration_since(Instant::now()))
+        .expect("the worker starts opening the source");
+    ParkedOpen { load, release }
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_pause_landing_while_the_file_opens_still_opens_the_track_paused() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    let parked = park_inside_open(&mut rig, true);
+
+    // The caller-side flip has nothing to flip (the state already reads
+    // `Paused`), so the pause can only reach the worker through the mailbox,
+    // after its last look: the open's verdict has to settle it.
+    rig.session.pause();
+    // The verdict reads the mailbox under this lock, so the switch cannot
+    // complete behind the guard.
+    let mailbox = rig
+        .session
+        .shared
+        .cmd
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    parked
+        .release
+        .send(())
+        .expect("the worker is parked on the source");
+    drop(parked.release);
+    std::thread::sleep(VERDICT_WINDOW);
+    let held = rig.session.status();
+    assert!(
+        held.switching,
+        "the verdict waits for the mailbox: {held:?}"
+    );
+    drop(mailbox);
+
+    rig.wait_for(deadline, |status| {
+        status.load_id == parked.load && !status.switching
+    });
+    let opened = rig.session.status();
+    assert_eq!(opened.state, PlaybackState::Paused, "{opened:?}");
+    assert_eq!(opened.position_frames, 0);
+    // Held paused and silent: the queued prefill is not served until play.
+    let held = rig.pump(BLOCK);
+    assert_eq!(held.len(), BLOCK);
+    assert!(held.iter().all(|sample| *sample == 0.0));
+    assert_eq!(rig.session.status().position_frames, 0);
+    rig.session.play();
+    let heard = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.position_frames >= BLOCK as u64
+    });
+    assert!(
+        rms(last_block(&heard)) > 0.01,
+        "the track sounds after play"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_play_landing_while_the_file_opens_still_opens_the_track_playing() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    let parked = park_inside_open(&mut rig, false);
+
+    // Asked to open paused; the play that follows arrives after the worker's
+    // last look at the mailbox, so only the open's verdict can honor it.
+    rig.session.play();
+    let mailbox = rig
+        .session
+        .shared
+        .cmd
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    parked
+        .release
+        .send(())
+        .expect("the worker is parked on the source");
+    drop(parked.release);
+    std::thread::sleep(VERDICT_WINDOW);
+    let held = rig.session.status();
+    assert!(
+        held.switching,
+        "the verdict waits for the mailbox: {held:?}"
+    );
+    drop(mailbox);
+
+    rig.wait_for(deadline, |status| {
+        status.load_id == parked.load && !status.switching
+    });
+    let opened = rig.session.status();
+    assert_eq!(opened.state, PlaybackState::Playing, "{opened:?}");
+    assert_eq!(opened.position_frames, 0);
+    let heard = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.position_frames >= BLOCK as u64
+    });
+    assert!(rms(last_block(&heard)) > 0.01, "the track sounds");
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_stop_landing_while_the_file_opens_voids_the_open() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    let parked = park_inside_open(&mut rig, true);
+
+    // The flip publishes `Idle` at once; the open still in progress must not
+    // put a track back over it when its prefill lands.
+    rig.session.stop();
+    let stopped = rig.session.status();
+    assert_eq!(stopped.state, PlaybackState::Idle, "{stopped:?}");
+    parked
+        .release
+        .send(())
+        .expect("the worker is parked on the source");
+    drop(parked.release);
+
+    // The queued prefill is discarded, and the gate only settles to `Idle`
+    // once the stop has been fully served — with the status it published.
+    rig.pump_until_gate(MediaGate::Idle, deadline);
+    let settled = rig.session.status();
+    assert_eq!(settled.state, PlaybackState::Idle, "{settled:?}");
+    assert_eq!(settled.total_frames, None);
+    assert_eq!(settled.position_frames, 0);
+    assert_eq!(settled.error, None);
+    assert_eq!(rig.source.rx.slots(), 0, "the prefill left the ring");
+    // Play on a stopped session has nothing to resume.
+    rig.session.play();
+    std::thread::sleep(VERDICT_WINDOW);
+    assert_eq!(rig.session.status().state, PlaybackState::Idle);
+
+    // The session still takes loads afterwards.
+    rig.session.load_source(box_cursor(WAV), true);
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    let heard = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.position_frames >= BLOCK as u64
+    });
+    assert!(rms(last_block(&heard)) > 0.01, "the next track sounds");
+}
+
+#[test]
+fn a_command_waiting_in_the_mailbox_carries_the_newest_play_pause_intent() {
+    let load = |autoplay| {
+        Some(Command::Load(LoadRequest {
+            id: 7,
+            open: OpenSource::Memory(Box::new(Cursor::new(Vec::new()))),
+            autoplay,
+        }))
+    };
+    assert_eq!(waiting_autoplay(None), None);
+    assert_eq!(waiting_autoplay(Some(&Command::Play)), Some(true));
+    assert_eq!(waiting_autoplay(Some(&Command::Pause)), Some(false));
+    // Play/pause folded into a pending load by the mailbox rule.
+    assert_eq!(waiting_autoplay(load(true).as_ref()), Some(true));
+    assert_eq!(waiting_autoplay(load(false).as_ref()), Some(false));
+    // A stop carries no autoplay: it voids the open instead.
+    assert_eq!(waiting_autoplay(Some(&Command::Stop)), None);
 }
 
 /// Serves the first `available` bytes like a file, then fails every read

@@ -30,6 +30,12 @@
 //!   track can tell the two apart. From `begin_load` to the first queued
 //!   frame the status reads `switching`: position and length already belong
 //!   to the incoming track (zero/`None`), whatever the old one was doing.
+//! - Play, pause and stop are ordered against a switch's completion, not
+//!   against the worker's next iteration. Whatever is waiting in the mailbox
+//!   when the new track finishes opening settles it right there: a pause
+//!   opens the track paused, a stop voids the open. A track never starts
+//!   sounding after the caller paused or stopped it mid-switch, and nothing
+//!   is applied a second time as a stale command.
 //!
 //! Every allocation, decode and file access happens on the worker or the
 //! caller's control thread; nothing here ever runs on the audio thread.
@@ -115,6 +121,20 @@ fn sleep_plan(
     SleepPlan::UntilSignal
 }
 
+/// The play/pause intent a command still waiting in the mailbox carries for
+/// a track that is opening right now. Pure, unit-tested; a waiting stop
+/// carries none because it voids the open instead.
+fn waiting_autoplay(waiting: Option<&Command>) -> Option<bool> {
+    match waiting {
+        Some(Command::Play) => Some(true),
+        Some(Command::Pause) => Some(false),
+        // Play/pause that arrived after that load was enqueued folded into
+        // its autoplay, so the pending load carries the newest intent.
+        Some(Command::Load(pending)) => Some(pending.autoplay),
+        Some(Command::Stop) | None => None,
+    }
+}
+
 /// Converts a frame count between rates through `u128` so hours of 384 kHz
 /// audio cannot overflow.
 fn rescale_frames(frames: u64, from_rate: u32, to_rate: u32) -> u64 {
@@ -198,7 +218,9 @@ impl Core {
 
 struct Shared {
     /// User-intent mailbox (`load`/`play`/`pause`/`stop`). Only control
-    /// threads touch it. Guards `next_load_id` with it.
+    /// threads touch it. Its lock also orders `pause`/`stop`'s immediate
+    /// flip against the worker's switch verdict, which reads the mailbox
+    /// under the same lock. Guards `next_load_id` with it.
     cmd: Mutex<Option<Command>>,
     /// Id of the last enqueued load; rises under the mailbox lock so ids
     /// follow enqueue order even when two threads load at once.
@@ -228,6 +250,28 @@ impl Shared {
     /// lock and returned as `Some(id)`.
     fn enqueue(&self, cmd: Command) -> Option<u64> {
         let mut slot = self.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        let id = self.place(&mut slot, cmd);
+        drop(slot);
+        self.signal.notify_one();
+        id
+    }
+
+    /// [`Self::enqueue`] as one section with the caller's immediate gate
+    /// flip: `flip` runs under the core lock while the mailbox lock is held,
+    /// so the worker's switch verdict (which reads the mailbox under that
+    /// same lock) meets either both or neither.
+    fn enqueue_flipping(&self, cmd: Command, flip: impl FnOnce(&mut Core)) {
+        let mut slot = self.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        flip(&mut self.core());
+        self.place(&mut slot, cmd);
+        drop(slot);
+        self.signal.notify_one();
+    }
+
+    /// The mailbox rule: a not-yet-taken command is superseded by intent
+    /// rather than dropped. A load is given the next id under the caller's
+    /// lock and returned as `Some(id)`.
+    fn place(&self, slot: &mut Option<Command>, cmd: Command) -> Option<u64> {
         let (cmd, id) = match cmd {
             Command::Load(mut request) => {
                 let id = self.next_load_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -253,8 +297,6 @@ impl Shared {
             // Play/pause/stop pending: the newest user intent wins.
             Some(_) => cmd,
         });
-        drop(slot);
-        self.signal.notify_one();
         id
     }
 
@@ -427,29 +469,29 @@ impl PlaybackSession {
     /// Pauses immediately: the gate flips to [`MediaGate::Paused`] on the
     /// caller's thread (queued audio is preserved, so a later `play` resumes
     /// seamlessly) and the state turns `Paused`. The reconciling command
-    /// keeps the ordering against a load that is still in flight.
+    /// keeps the ordering against a load that is still in flight: a pause
+    /// that lands mid-switch opens the new track paused, whenever the worker
+    /// gets to it.
     pub fn pause(&self) {
-        {
-            let mut core = self.shared.core();
+        self.shared.enqueue_flipping(Command::Pause, |core| {
             if core.state == PlaybackState::Playing
                 && let Some(feed) = core.feed.as_ref()
             {
                 feed.set_gate(MediaGate::Paused);
                 core.state = PlaybackState::Paused;
             }
-        }
-        self.shared.enqueue(Command::Pause);
+        });
     }
 
     /// Stops immediately: the gate flips to [`MediaGate::Draining`] so the RT
     /// side discards the queued audio, the position zeroes (the position
     /// anchor resets at the current `played_frames`), and the state turns
     /// `Idle`. A load the worker is still switching to is abandoned with the
-    /// track. The worker drops the track and settles the gate back to `Idle`
-    /// once the ring is empty.
+    /// track, down to one that is still opening when the stop lands. The
+    /// worker drops the track and settles the gate back to `Idle` once the
+    /// ring is empty.
     pub fn stop(&self) {
-        {
-            let mut core = self.shared.core();
+        self.shared.enqueue_flipping(Command::Stop, |core| {
             if core.state != PlaybackState::Idle
                 && let Some(feed) = core.feed.as_ref()
             {
@@ -462,8 +504,7 @@ impl PlaybackSession {
                 core.error = None;
                 core.switching = false;
             }
-        }
-        self.shared.enqueue(Command::Stop);
+        });
     }
 
     /// Toggles single-track looping: at EOF the worker rewinds the decoder to
@@ -600,9 +641,11 @@ struct Worker {
     /// reattach). Consumed when that frame is actually pushed, so the
     /// `(origin, baseline)` pair anchors to a frame the ring really holds.
     boundary: Option<u64>,
-    /// Play/pause that arrived while a load is in flight: the newest intent
-    /// decides that load's autoplay when it opens, the same rule the mailbox
-    /// applies before the worker takes the load.
+    /// Play/pause the worker took while a load is in flight: the newest
+    /// intent decides that load's autoplay when it opens, the same rule the
+    /// mailbox applies before the worker takes the load. Whatever arrives
+    /// after the worker's last look is read from the mailbox by the open's
+    /// verdict instead and outranks this.
     autoplay_intent: Option<bool>,
     // Pipeline scratch, reused across iterations; only growth beyond the
     // first track's layout reallocates (control side, so legal).
@@ -764,28 +807,38 @@ impl Worker {
     }
 
     /// Drops the current track and waits out the ring drain so the gate can
-    /// settle to `Idle`. The caller already published `Idle` and zeroed the
-    /// position.
+    /// settle to `Idle`. Publishes `Idle` with a zeroed position itself, so
+    /// both callers — `stop`'s command and a stop that voided an open —
+    /// leave the same status behind; `stop`'s own immediate flip has
+    /// normally written it already.
     fn abandon(&mut self) {
         self.wait = None;
         self.parked = None;
         // A load the stop cancelled will never open: nothing is switching.
         self.autoplay_intent = None;
-        self.shared.core().switching = false;
         self.track = None;
         self.mapped.clear();
         self.mapped_pos = 0;
-        if self.ring_drained() {
-            let core = self.shared.core();
-            if let Some(feed) = core.feed.as_ref() {
-                feed.set_gate(MediaGate::Idle);
-            }
-        } else {
-            // Make sure the discard happens even if the caller's stop raced
-            // an already-draining switch.
-            if let Some(feed) = self.shared.core().feed.as_ref() {
-                feed.set_gate(MediaGate::Draining);
-            }
+        let drained = self.ring_drained();
+        let mut core = self.shared.core();
+        if let Some(feed) = core.feed.as_ref() {
+            let played = feed.played_frames();
+            // The discard is re-asserted even if the caller's stop raced an
+            // already-draining switch or a prefill queued after it.
+            feed.set_gate(if drained {
+                MediaGate::Idle
+            } else {
+                MediaGate::Draining
+            });
+            core.origin = 0;
+            core.baseline = played;
+        }
+        core.state = PlaybackState::Idle;
+        core.total_frames = None;
+        core.error = None;
+        core.switching = false;
+        drop(core);
+        if !drained {
             let deadline = self.drain_deadline();
             self.wait = Some(WaitState {
                 next: DrainNext::Idle,
@@ -839,9 +892,9 @@ impl Worker {
             eof: false,
         });
         {
-            let mut core = self.shared.core();
-            core.total_frames = total;
-            core.state = PlaybackState::Paused;
+            // Nothing is published for the new track until the prefill is
+            // queued: a stop that lands meanwhile leaves `Idle` standing.
+            let core = self.shared.core();
             if let Some(feed) = core.feed.as_ref() {
                 feed.set_gate(MediaGate::Paused);
             }
@@ -850,25 +903,46 @@ impl Worker {
         // the first frame of the prefill reaches the ring.
         self.boundary = Some(0);
         self.fill(true);
-        {
-            let mut core = self.shared.core();
-            if core.state == PlaybackState::Failed {
-                // The first prefill already failed; `fail_with` told the
-                // story and the verdict must not be overwritten.
-                return;
-            }
-            // Play/pause that arrived during the switch decides the autoplay.
-            let autoplay = self.autoplay_intent.take().unwrap_or(request.autoplay);
-            if let Some(feed) = core.feed.as_ref()
-                && autoplay
-            {
-                // The position anchor already landed at the first queued
-                // prefill frame (origin 0), so the gate can open plainly.
-                feed.set_gate(MediaGate::Playing);
-                core.state = PlaybackState::Playing;
-            }
-            core.switching = false;
+        // The verdict holds the mailbox lock throughout, so a command
+        // enqueued since the worker last looked — anything that arrived
+        // while this source was opening — settles here, in order, instead of
+        // being applied one iteration later to a track that already opened:
+        // a waiting stop voids the open, and a waiting play/pause (or the
+        // autoplay a waiting load already folded one into) decides this
+        // track exactly like an intent taken during the switch. `pause` and
+        // `stop` hold the same lock across their own immediate flip, so each
+        // of them meets this verdict whole: either its command is in the
+        // mailbox for it, or its flip finds the track already open.
+        let mut slot = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(slot.as_ref(), Some(Command::Stop)) {
+            slot.take();
+            drop(slot);
+            self.abandon();
+            return;
         }
+        // `unwrap_or` is eager on purpose: an intent taken earlier in this
+        // switch never outlives the open.
+        let autoplay = waiting_autoplay(slot.as_ref())
+            .unwrap_or(self.autoplay_intent.take().unwrap_or(request.autoplay));
+        if matches!(slot.as_ref(), Some(Command::Play | Command::Pause)) {
+            // Settled here; the worker must not apply it again as a fresh command.
+            slot.take();
+        }
+        let mut core = self.shared.core();
+        if core.state == PlaybackState::Failed {
+            // The first prefill already failed; `fail_with` told the story
+            // and the verdict must not be overwritten.
+            return;
+        }
+        core.total_frames = total;
+        core.state = PlaybackState::Paused;
+        // The position anchor already landed at the first queued prefill
+        // frame (origin 0), so the gate can open plainly.
+        if autoplay && let Some(feed) = core.feed.as_ref() {
+            feed.set_gate(MediaGate::Playing);
+            core.state = PlaybackState::Playing;
+        }
+        core.switching = false;
     }
 
     /// Publishes a track-level failure and stops the current span. The gate
