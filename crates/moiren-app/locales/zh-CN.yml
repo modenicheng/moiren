@@ -2508,3 +2508,87 @@ _version: 2
 "Unsupported plugins":
   en: Unsupported plugins
   zh-CN: 不受支持的插件
+"Previous":
+  en: Previous
+  zh-CN: 上一曲
+"Play":
+  en: Play
+  zh-CN: 播放
+"Next":
+  en: Next
+  zh-CN: 下一曲
+"Position":
+  en: Position
+  zh-CN: 位置
+"Length":
+  en: Length
+  zh-CN: 时长
+"Play mode":
+  en: Play mode
+  zh-CN: 播放模式
+"Playlist":
+  en: Playlist
+  zh-CN: 播放列表
+"Files":
+  en: Files
+  zh-CN: 文件
+"Missing files":
+  en: Missing files
+  zh-CN: 缺失文件
+"And %{count} more":
+  en: "And %{count} more"
+  zh-CN: "还有 %{count} 首"
+"Import files":
+  en: Import files
+  zh-CN: 导入文件
+"Import folder":
+  en: Import folder
+  zh-CN: 导入文件夹
+"Clear list":
+  en: Clear list
+  zh-CN: 清空列表
+"New playlist":
+  en: New playlist
+  zh-CN: 新建播放列表
+"Delete playlist":
+  en: Delete playlist
+  zh-CN: 删除播放列表
+"Playback buffer":
+  en: Playback buffer
+  zh-CN: 播放缓冲
+"Current":
+  en: Current
+  zh-CN: 当前
+"Added %{added} tracks":
+  en: "Added %{added} tracks"
+  zh-CN: "已添加 %{added} 首"
+"%{duplicates} duplicates":
+  en: "%{duplicates} duplicates"
+  zh-CN: "%{duplicates} 个重复"
+"%{overflow} overflow":
+  en: "%{overflow} overflow"
+  zh-CN: "%{overflow} 个超出上限"
+"%{unreadable} unreadable":
+  en: "%{unreadable} unreadable"
+  zh-CN: "%{unreadable} 个无法读取"
+"%{unsupported} unsupported":
+  en: "%{unsupported} unsupported"
+  zh-CN: "%{unsupported} 个格式不支持"
+"100 ms":
+  en: 100 ms
+  zh-CN: 100 ms
+"250 ms":
+  en: 250 ms
+  zh-CN: 250 ms
+"500 ms":
+  en: 500 ms
+  zh-CN: 500 ms
+"1 s":
+  en: 1 s
+  zh-CN: 1 s
+"2 s":
+  en: 2 s
+  zh-CN: 2 s
+"%{ms} ms":
+  en: "%{ms} ms"
+  zh-CN: "%{ms} ms"
