@@ -2592,3 +2592,6 @@ _version: 2
 "%{ms} ms":
   en: "%{ms} ms"
   zh-CN: "%{ms} ms"
+"No tracks yet. Drop audio files or folders here":
+  en: No tracks yet. Drop audio files or folders here
+  zh-CN: 还没有曲目，把音频文件或文件夹拖到这里

@@ -417,13 +417,11 @@ pub(in crate::ui) fn paint_node(
                 },
                 cx,
             );
-        } else if let (Some(_media), Some(media_layout)) = (&node.media, &layout.media) {
-            // F1 replaces the stub with the real transport/list/footer
-            // paint; the scroll/hover/drag bundle rides `live.media`.
+        } else if let (Some(media), Some(media_layout)) = (&node.media, &layout.media) {
             paint_media(
                 frame,
+                media,
                 media_layout,
-                layout,
                 live.media,
                 tint,
                 Paint {

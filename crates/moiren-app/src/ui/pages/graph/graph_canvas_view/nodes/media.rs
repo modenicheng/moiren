@@ -1,21 +1,410 @@
-//! The media playlist card's painter. F2a lands only the pipeline — the
-//! paint_node branch, the hit test and the paint-state bundle around this
-//! stub. F1 replaces this file with the real transport, list, footer and
-//! notice painting; the signature below is the seam it inherits.
+//! The media playlist card's cached paint: transport buttons, track rows,
+//! the empty-list notice and the footer row, all projected from
+//! [`MediaLayout`]'s rects. Everything drawn here lives in the card cache
+//! key (`CardMedia`) plus the scroll offset; clocks, progress, hover
+//! reveals and drag ghosts change every frame, so the hot layer paints them
+//! and this layer never reads the pointer.
 
-use gpui_kit::{App, Hsla};
+use gpui_kit::{
+    App, BorderStyle, Bounds, ContentMask, FontWeight, Hsla, PaintQuad, TransformationMatrix,
+    Window, point, px, size,
+};
+use rust_i18n::t;
 
-use crate::ui::pages::graph::graph_canvas::{CanvasFrame, MediaLayout, MediaPaint, NodeLayout};
+use crate::service::{MediaPhase, PlayMode};
+use crate::ui::pages::graph::graph_canvas::{
+    CanvasFrame, CardMedia, MediaLayout, MediaPaint, TextLayout,
+};
+use crate::ui::theme;
 
-use super::super::Paint;
+use super::shared::{Label, Paint, paint_label, rounded};
 
 pub(in crate::ui) fn paint_media(
-    _frame: &CanvasFrame,
-    _media: &MediaLayout,
-    _layout: &NodeLayout,
-    _state: MediaPaint<'_>,
-    _tint: Hsla,
-    _paint: Paint<'_>,
-    _cx: &mut App,
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    layout: &MediaLayout,
+    state: MediaPaint<'_>,
+    tint: Hsla,
+    paint: Paint<'_>,
+    cx: &mut App,
 ) {
+    let Paint { shapes, window } = paint;
+    paint_transport(frame, media, layout, tint, &mut *window, cx);
+    if !media.tracks.is_empty() {
+        paint_track_rows(
+            frame,
+            media,
+            layout,
+            state.scroll,
+            tint,
+            Paint {
+                shapes: &mut *shapes,
+                window: &mut *window,
+            },
+            cx,
+        );
+    } else if !media.importing {
+        // While an import runs, its per-frame notice belongs to the hot
+        // layer; the empty prompt is a cache-key fact and stays here.
+        paint_label(
+            frame,
+            &layout.notice,
+            Label {
+                text: &t!("No tracks yet. Drop audio files or folders here"),
+                family: theme::FONT_UI,
+                color: theme::TEXT_MUTED,
+                right_aligned: false,
+                weight: FontWeight::NORMAL,
+            },
+            Paint {
+                shapes: &mut *shapes,
+                window: &mut *window,
+            },
+            cx,
+        );
+    }
+    paint_footer(
+        frame,
+        media,
+        layout,
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
 }
+
+/// The play slot's glyph per phase: ▶ everywhere except while a track is
+/// actually sounding, so a stopped, paused or failed slot rests on the same
+/// affordance the recorder's resume slot wears. Pure so tests can pin the
+/// mapping without a window.
+pub(in crate::ui) fn media_play_glyph(phase: MediaPhase) -> &'static str {
+    match phase {
+        MediaPhase::Stopped | MediaPhase::Paused | MediaPhase::Failed => "player-play",
+        MediaPhase::Playing => "player-pause",
+    }
+}
+
+/// The mode button's glyph per play mode. Pure so tests can pin the four
+/// names — and that they stay distinct — without a window.
+pub(in crate::ui) fn media_mode_glyph(mode: PlayMode) -> &'static str {
+    match mode {
+        PlayMode::Sequential => "arrow-bar-to-right",
+        PlayMode::SingleLoop => "repeat-once",
+        PlayMode::ListLoop => "repeat",
+        PlayMode::Shuffle => "arrows-shuffle",
+    }
+}
+
+/// The transport row: prev / play-pause / next / mode, four real buttons in
+/// every phase — the hit test answers them the same way, so paint and
+/// pointer never drift. An empty list dims the glyphs but keeps the faces;
+/// `Playing` lights the play face with the card tint and `Failed` rings it
+/// in danger. The clock at the row's right is a per-frame value — the hot
+/// layer paints it.
+fn paint_transport(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    layout: &MediaLayout,
+    tint: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = layout.scale;
+    let radius = theme::RADIUS_SM * scale;
+    let glyph_px = px(theme::ICON_MD * scale);
+    let empty = media.tracks.is_empty();
+    let slots = [
+        (false, &layout.prev, "player-skip-back"),
+        (true, &layout.play, media_play_glyph(media.phase)),
+        (false, &layout.next, "player-skip-forward"),
+        (false, &layout.mode, media_mode_glyph(media.mode)),
+    ];
+    for (play, bounds, glyph) in slots {
+        let bounds = frame.window_rect(*bounds);
+        let face = if play && media.phase == MediaPhase::Playing {
+            tint.opacity(theme::ALPHA_SELECTION)
+        } else {
+            theme::SURFACE_4
+        };
+        let stroke = if play && media.phase == MediaPhase::Failed {
+            theme::DANGER
+        } else {
+            theme::GRIP
+        };
+        window.paint_quad(PaintQuad {
+            bounds,
+            corner_radii: radius.into(),
+            background: face.into(),
+            border_widths: theme::HAIRLINE_W.into(),
+            border_color: stroke,
+            border_style: BorderStyle::default(),
+        });
+        let inset = (bounds.size.width - glyph_px) / 2.;
+        let _ = window.paint_svg(
+            Bounds {
+                origin: bounds.origin + point(inset, inset),
+                size: size(glyph_px, glyph_px),
+            },
+            format!("icons/{glyph}.svg").into(),
+            None,
+            TransformationMatrix::unit(),
+            if empty {
+                theme::controls::DISABLED
+            } else {
+                theme::TEXT
+            },
+            cx,
+        );
+    }
+}
+
+/// The list window's rows, clipped to the window and the viewport. The
+/// cache layer draws every row's resting look — the current track's tint
+/// wash and accent bar, the missing-file warning, title and duration — but
+/// not the hover dress nor the handle and remove icons: those appear only
+/// under the pointer, which the cache closure cannot see, so the hot layer
+/// owns them. Drag ghosts and drop-line indicators are per-frame too.
+fn paint_track_rows(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    layout: &MediaLayout,
+    scroll: f32,
+    tint: Hsla,
+    paint: Paint<'_>,
+    cx: &mut App,
+) {
+    let Paint { shapes, window } = paint;
+    let scale = layout.scale;
+    let radius = theme::RADIUS_SM * scale;
+    let rows = media.tracks.len();
+    // The window's bottom edge can straddle one more row; `row` clamps the
+    // scroll, the mask clips the rest.
+    let first = (scroll / theme::card::MEDIA_ROW_H) as usize;
+    let last = (first + theme::card::MEDIA_ROWS + 1).min(rows);
+    let list = frame.window_rect(layout.list);
+    window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
+        for index in first..last {
+            let row = layout.row(rows, index, scroll);
+            if !row.bounds.intersects(&layout.list) || !row.bounds.intersects(&frame.viewport()) {
+                continue;
+            }
+            let track = &media.tracks[index];
+            let current = media.current == Some(index);
+            if current {
+                rounded(
+                    frame.window_rect(row.bounds),
+                    tint.opacity(theme::ALPHA_SELECTION),
+                    radius,
+                    window,
+                );
+                // The category bar marks the playing track the way an
+                // accent bar marks an active tab elsewhere.
+                window.paint_quad(gpui_kit::fill(
+                    frame.window_rect(Bounds {
+                        origin: row.bounds.origin,
+                        size: size(theme::ACCENT_BAR_W * scale, row.bounds.size.height),
+                    }),
+                    tint,
+                ));
+            }
+            let mut title = row.title;
+            // While playing, the title yields a 12px slot at its left where
+            // the hot layer draws the beat bars; reserving it here keeps the
+            // text still when playback starts.
+            if current && media.phase == MediaPhase::Playing {
+                title.bounds.origin.x += theme::SPACE_3 * scale;
+                title.bounds.size.width =
+                    (title.bounds.size.width - theme::SPACE_3 * scale).max(0.);
+            }
+            if track.missing {
+                let icon = theme::ICON_SM * scale;
+                let _ = window.paint_svg(
+                    frame.window_rect(Bounds {
+                        origin: point(
+                            title.bounds.origin.x,
+                            row.bounds.origin.y + (row.bounds.size.height - icon) / 2.,
+                        ),
+                        size: size(icon, icon),
+                    }),
+                    "icons/alert-triangle.svg".into(),
+                    None,
+                    TransformationMatrix::unit(),
+                    theme::WARNING,
+                    cx,
+                );
+                let shift = icon + theme::SPACE_1 * scale;
+                title.bounds.origin.x += shift;
+                title.bounds.size.width = (title.bounds.size.width - shift).max(0.);
+            }
+            paint_label(
+                frame,
+                &title,
+                Label {
+                    text: &track.title,
+                    family: theme::FONT_UI,
+                    color: if track.missing {
+                        theme::controls::DISABLED
+                    } else {
+                        theme::TEXT
+                    },
+                    right_aligned: false,
+                    weight: FontWeight::NORMAL,
+                },
+                Paint {
+                    shapes: &mut *shapes,
+                    window: &mut *window,
+                },
+                cx,
+            );
+            paint_label(
+                frame,
+                &row.duration,
+                Label {
+                    text: &track.duration,
+                    family: theme::FONT_MONO,
+                    color: theme::TEXT_MUTED,
+                    right_aligned: true,
+                    weight: FontWeight::NORMAL,
+                },
+                Paint {
+                    shapes: &mut *shapes,
+                    window: &mut *window,
+                },
+                cx,
+            );
+        }
+    });
+}
+
+/// The footer row: the active playlist chip, the two import buttons and the
+/// clear action. Hover lifts are the hot layer's; here only the resting
+/// look, with an empty list dimming just the clear action.
+fn paint_footer(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    layout: &MediaLayout,
+    paint: Paint<'_>,
+    cx: &mut App,
+) {
+    let Paint { shapes, window } = paint;
+    let scale = layout.scale;
+    let radius = theme::RADIUS_SM * scale;
+    let chip = layout.playlist_chip;
+    window.paint_quad(PaintQuad {
+        bounds: frame.window_rect(chip),
+        corner_radii: radius.into(),
+        background: theme::SURFACE_4.into(),
+        border_widths: theme::HAIRLINE_W.into(),
+        border_color: theme::GRIP,
+        border_style: BorderStyle::default(),
+    });
+    let chevron = theme::ICON_SM * scale;
+    let _ = window.paint_svg(
+        frame.window_rect(Bounds {
+            origin: point(
+                chip.origin.x + chip.size.width - theme::SPACE_1 * scale - chevron,
+                chip.origin.y + (chip.size.height - chevron) / 2.,
+            ),
+            size: size(chevron, chevron),
+        }),
+        "icons/chevron-down.svg".into(),
+        None,
+        TransformationMatrix::unit(),
+        theme::TEXT_FAINT,
+        cx,
+    );
+    let label_left = chip.origin.x + theme::SPACE_2 * scale;
+    let label_right = chip.origin.x + chip.size.width - chevron - theme::SPACE_1 * scale * 2.;
+    paint_label(
+        frame,
+        &TextLayout::new(
+            label_left,
+            chip.origin.y + (chip.size.height - theme::TEXT_CAPTION * scale - 2.) / 2.,
+            (label_right - label_left).max(0.),
+            theme::TEXT_CAPTION * scale,
+        ),
+        Label {
+            text: &media.playlist_name,
+            family: theme::FONT_UI,
+            color: theme::TEXT,
+            right_aligned: false,
+            weight: FontWeight::NORMAL,
+        },
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
+    for (bounds, icon) in [
+        (&layout.import_files, "playlist-add"),
+        (&layout.import_folder, "folder-plus"),
+    ] {
+        let bounds = frame.window_rect(*bounds);
+        let icon_px = px(theme::ICON_SM * scale);
+        let inset = (bounds.size.width - icon_px) / 2.;
+        let _ = window.paint_svg(
+            Bounds {
+                origin: bounds.origin + point(inset, inset),
+                size: size(icon_px, icon_px),
+            },
+            format!("icons/{icon}.svg").into(),
+            None,
+            TransformationMatrix::unit(),
+            theme::TEXT_MUTED,
+            cx,
+        );
+    }
+    // Clear keeps its hot zone in every state — an empty list only dims it,
+    // so the button never teleports under the pointer.
+    let color = if media.tracks.is_empty() {
+        theme::controls::DISABLED
+    } else {
+        theme::TEXT_MUTED
+    };
+    let icon = theme::ICON_SM * scale;
+    let _ = window.paint_svg(
+        frame.window_rect(Bounds {
+            origin: point(
+                layout.clear.origin.x,
+                layout.clear.origin.y + (layout.clear.size.height - icon) / 2.,
+            ),
+            size: size(icon, icon),
+        }),
+        "icons/clear-all.svg".into(),
+        None,
+        TransformationMatrix::unit(),
+        color,
+        cx,
+    );
+    let clear_text = t!("Clear list");
+    let text_left = layout.clear.origin.x + icon + theme::SPACE_1 * scale;
+    paint_label(
+        frame,
+        &TextLayout::new(
+            text_left,
+            layout.clear.origin.y
+                + (layout.clear.size.height - theme::TEXT_CAPTION * scale - 2.) / 2.,
+            (layout.clear.origin.x + layout.clear.size.width - text_left).max(0.),
+            theme::TEXT_CAPTION * scale,
+        ),
+        Label {
+            text: &clear_text,
+            family: theme::FONT_UI,
+            color,
+            right_aligned: false,
+            weight: FontWeight::NORMAL,
+        },
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
+}
+
+#[cfg(test)]
+#[path = "media_tests.rs"]
+mod tests;

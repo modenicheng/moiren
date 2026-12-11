@@ -27,3 +27,7 @@ pub(in crate::ui) use spectrum::paint_spectrum_body;
 // layout tests (see the parent module's cfg(test) re-export).
 #[cfg(test)]
 pub(in crate::ui) use recording::transport_look;
+// The media card's glyph decisions, re-exported for its paint tests the
+// same way; ungated once a hot-layer painter consumes them.
+#[cfg(test)]
+pub(in crate::ui) use media::{media_mode_glyph, media_play_glyph};
