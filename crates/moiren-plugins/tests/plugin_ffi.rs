@@ -6,6 +6,8 @@
 //! ducker class in its own directory for the design 27 smoke tests.
 
 use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     ffi::c_void,
     path::{Path, PathBuf},
     process::Command,
@@ -20,7 +22,10 @@ use libloading::Library;
 use moiren_plugins::{
     EditorHostCallbacks, EditorSize, PluginAuxInput, PluginInstance, PluginProcessAudio,
     RawWindowHandle, instantiate, instantiate_split,
-    sandbox::{SandboxConfig, scan_root_sandboxed},
+    sandbox::{
+        DEFAULT_BATCH_SIZE, ModuleProbeOutcome, PluginClassOutcome, SandboxConfig,
+        ScannerInvocation,
+    },
     scan,
     spec::{
         PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginError,
@@ -35,6 +40,117 @@ use moiren_plugins::{
 
 const SAMPLE_RATE: f64 = 48_000.0;
 const BLOCK: u32 = 256;
+
+// ---------------------------------------------------------------------------
+// Host-side allocation counting. Mirrored from
+// `crates/moiren-engine/tests/runtime/allocation.rs` — the two copies must be
+// kept in sync: moiren-plugins is a leaf crate (it cannot depend on the
+// engine) and the engine must not re-export its test facilities.
+// ---------------------------------------------------------------------------
+
+/// Counts only this test thread while a tracked region is active, so
+/// unrelated parallel-test allocations cannot contaminate a reading; the
+/// rustc fixture builds and scanner children this binary spawns run outside
+/// every tracked region. TLS uses constant initialization, so the hooks
+/// never allocate and cannot re-enter the allocator.
+struct CountingAllocator;
+thread_local! {
+    static TRACK: Cell<bool> = const { Cell::new(false) };
+    static COUNTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static REALLOCS: Cell<usize> = const { Cell::new(0) };
+}
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = TRACK.try_with(|track| {
+            if track.get() {
+                let _ = COUNTS.try_with(|n| {
+                    let (a, d) = n.get();
+                    n.set((a + 1, d));
+                });
+            }
+        });
+        // SAFETY: forwarding the caller's allocation contract unchanged.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = TRACK.try_with(|track| {
+            if track.get() {
+                let _ = COUNTS.try_with(|n| {
+                    let (a, d) = n.get();
+                    n.set((a, d + 1));
+                });
+            }
+        });
+        // SAFETY: ptr/layout originated from this allocator's System call.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = TRACK.try_with(|track| {
+            if track.get() {
+                let _ = REALLOCS.try_with(|counts| counts.set(counts.get() + 1));
+            }
+        });
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+/// `(allocations, reallocations, deallocations)` around one region: the
+/// counters are zeroed and tracking enabled on entry, read and disabled on
+/// exit, and a panic cannot leave tracking enabled on a reused test thread.
+fn track_heap<R>(f: impl FnOnce() -> R) -> (R, (usize, usize, usize)) {
+    struct Tracking;
+    impl Drop for Tracking {
+        fn drop(&mut self) {
+            TRACK.with(|track| track.set(false));
+        }
+    }
+
+    COUNTS.with(|counts| counts.set((0, 0)));
+    REALLOCS.with(|counts| counts.set(0));
+    TRACK.with(|track| track.set(true));
+    let tracking = Tracking;
+    let result = f();
+    drop(tracking);
+    let (allocations, deallocations) = COUNTS.with(Cell::get);
+    (
+        result,
+        (allocations, REALLOCS.with(Cell::get), deallocations),
+    )
+}
+
+/// The engine facility's folded variant, kept in lockstep: a reallocation is
+/// booked as one allocation and one deallocation.
+fn track_allocations<R>(f: impl FnOnce() -> R) -> (R, (usize, usize)) {
+    let (result, (allocations, reallocations, deallocations)) = track_heap(f);
+    (
+        result,
+        (allocations + reallocations, deallocations + reallocations),
+    )
+}
+
+/// The counter's liveness proof: one heap allocation created and freed
+/// inside the region reads exactly `(1 alloc, 0 realloc, 1 dealloc)` — the
+/// facility's ordering for "one allocation, one deallocation" — so an
+/// all-zero render readout cannot come from a silently disabled counter.
+#[test]
+fn allocator_counts_a_deliberate_box_alloc_and_free() {
+    let (_, counts) = track_heap(|| drop(Box::new(1u64)));
+    assert_eq!(counts, (1, 0, 1));
+}
+
+/// Mirrors the engine facility's self-check: a growth in place is a
+/// reallocation, and the folded variant books it on both sides of the pair.
+#[test]
+fn allocator_distinguishes_reallocation_and_keeps_pair_detection() {
+    let mut buffer = Vec::<u64>::with_capacity(1);
+    buffer.push(1);
+    let (_, counts) = track_heap(|| buffer.reserve_exact(16));
+    assert_eq!(counts, (0, 1, 0));
+    let (_, counts) = track_allocations(|| buffer.reserve_exact(64));
+    assert_eq!(counts, (1, 1));
+}
 
 /// Build the fixture once per test binary and expose it under three
 /// format-specific names so directory scanning can discover each one.
@@ -178,6 +294,38 @@ fn ducker_variant_dir() -> &'static Path {
                 .status()
                 .expect("rustc must be available to build the fixture");
             assert!(status.success(), "ducker variant {cfg} compilation failed");
+        }
+        dir
+    })
+}
+
+/// One directory holding every product of both fixtures (three ducker
+/// formats and three gain formats), so a single sandboxed scan sees all six
+/// classes through the real scanner path. Built beside the tmpdir for the
+/// same reason as `ducker_dir`: a folder inside `CARGO_TARGET_TMPDIR` would
+/// surface in every gain-fixture scan and shift the counts the existing
+/// tests pin. The copies refresh on every test-binary run, so stale
+/// products cannot survive a fixture edit.
+fn rescan_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .parent()
+            .expect("tmpdir inside the cargo target tree")
+            .join("moiren_rescan_fixture");
+        std::fs::create_dir_all(&dir).expect("rescan fixture dir");
+        let extension = std::env::consts::DLL_EXTENSION;
+        let products = [
+            ducker_dir().join("moiren_test_ducker.clap"),
+            ducker_dir().join("moiren_test_ducker.vst3"),
+            ducker_dir().join(format!("moiren_test_ducker.{extension}")),
+            fixture_dir().join(format!("moiren_test_gain.{extension}")),
+            fixture_dir().join("moiren_test_gain.clap"),
+            fixture_dir().join("moiren_test_gain.vst3"),
+        ];
+        for source in &products {
+            let target = dir.join(source.file_name().expect("product file name"));
+            std::fs::copy(source, target).expect("product copy");
         }
         dir
     })
@@ -1165,45 +1313,118 @@ fn clap_gain_descriptor_has_no_auxiliary_ports() {
     assert_eq!(instance.descriptor().buses, PluginBusLayout::default());
 }
 
+/// Probe every candidate under `root` through the real scanner child and
+/// return the usable descriptors. Enumeration is filesystem-only and runs in
+/// the parent; the child instantiates each module and merges the live buses
+/// into the enumerated descriptor (`merge_probe`). Every fixture product
+/// scans clean, so any other outcome fails the test.
+fn sandboxed_descriptors(root: &Path) -> Vec<PluginDescriptor> {
+    let config = SandboxConfig::new(
+        env!("CARGO_BIN_EXE_moiren-plugin-scanner"),
+        Duration::from_secs(60),
+    );
+    let candidates = scan::discover_candidates(&[root.to_path_buf()], true);
+    assert!(
+        !candidates.is_empty(),
+        "no plugin candidates under {}",
+        root.display()
+    );
+    let outcomes = ScannerInvocation::from(config).probe_candidates(
+        &candidates,
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
+    let mut descriptors = Vec::new();
+    for outcome in &outcomes {
+        match outcome {
+            ModuleProbeOutcome::Probed(result) => {
+                for class in &result.classes {
+                    match class {
+                        PluginClassOutcome::Usable(probed) => {
+                            descriptors.push(probed.descriptor.clone())
+                        }
+                        other => panic!(
+                            "class of {} did not probe clean: {other:?}",
+                            result.module.display()
+                        ),
+                    }
+                }
+            }
+            ModuleProbeOutcome::ProcessFailed { module, error } => {
+                panic!("scanner failed on {}: {error}", module.display())
+            }
+        }
+    }
+    descriptors
+}
+
 /// The sandboxed scanner path (enumeration → live instance probe →
 /// `merge_probe`) carries the discovered buses into the scanned descriptor:
 /// task 16 wired the pass-through with synthetic values, this exercises it
 /// through the real scanner child.
 #[test]
 fn sandboxed_scan_carries_ducker_buses_from_the_live_probe() {
-    let config = SandboxConfig::new(
-        env!("CARGO_BIN_EXE_moiren-plugin-scanner"),
-        Duration::from_secs(60),
-    );
-    let report = scan_root_sandboxed(ducker_dir(), &config).expect("sandboxed ducker scan");
+    let descriptors = sandboxed_descriptors(ducker_dir());
     // Every product of the fixture sits on the equal-width effect bus since
     // the VST2 multi-input task (its 4-pin surplus groups into a declared
     // sidechain bus instead of failing the main-pair check), so the scan
     // carries no failures.
-    assert!(report.failures.is_empty(), "{:?}", report.failures);
-    let vst3 = report
-        .descriptors
+    let vst3 = descriptors
         .iter()
-        .map(|scanned| &scanned.descriptor)
         .find(|d| d.format == PluginFormat::Vst3)
         .expect("vst3 ducker descriptor in the sandbox report");
     assert_ducker_vst3_buses(&vst3.buses);
-    let clap = report
-        .descriptors
+    let clap = descriptors
         .iter()
-        .map(|scanned| &scanned.descriptor)
         .find(|d| d.format == PluginFormat::Clap)
         .expect("clap ducker descriptor in the sandbox report");
     assert_ducker_clap_buses(&clap.buses);
     // The VST2 descriptor rides `merge_probe` like the other formats: the
     // live instance's buses land in the scanned descriptor wholesale.
-    let vst2 = report
-        .descriptors
+    let vst2 = descriptors
         .iter()
-        .map(|scanned| &scanned.descriptor)
         .find(|d| d.format == PluginFormat::Vst2)
         .expect("vst2 ducker descriptor in the sandbox report");
     assert_ducker_vst2_buses(&vst2.buses);
+}
+
+/// The rescan contract behind the descriptor-cache version bump (S4a-9): a
+/// sandboxed probe over one directory holding every fixture product rides the
+/// real scanner path — candidate enumeration, child-process live instance
+/// probe, `merge_probe` — and reports descriptors whose main widths and bus
+/// lists carry the discovered layouts. Every format's ducker keeps the
+/// equal-width main pair plus exactly one stereo sidechain input, and every
+/// format's gain class declares no buses beyond the main pair.
+#[test]
+fn sandboxed_rescan_reports_buses_for_every_format() {
+    let descriptors = sandboxed_descriptors(rescan_dir());
+    // Three ducker products plus three gain products, nothing else.
+    assert_eq!(descriptors.len(), 6, "{descriptors:?}");
+    for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
+        let ducker = descriptors
+            .iter()
+            .find(|d| d.format == format && d.name == "Moiren Test Ducker")
+            .unwrap_or_else(|| panic!("{format:?} ducker descriptor in the rescan report"));
+        assert_eq!(ducker.input_channels, 2, "{format:?} ducker main width");
+        assert_eq!(ducker.output_channels, 2, "{format:?} ducker main width");
+        match format {
+            PluginFormat::Vst3 => assert_ducker_vst3_buses(&ducker.buses),
+            PluginFormat::Clap => assert_ducker_clap_buses(&ducker.buses),
+            PluginFormat::Vst2 => assert_ducker_vst2_buses(&ducker.buses),
+        }
+        let gain = descriptors
+            .iter()
+            .find(|d| d.format == format && d.name == "Moiren Test Gain")
+            .unwrap_or_else(|| panic!("{format:?} gain descriptor in the rescan report"));
+        assert_eq!(gain.input_channels, 2, "{format:?} gain main width");
+        assert_eq!(gain.output_channels, 2, "{format:?} gain main width");
+        assert_eq!(
+            gain.buses,
+            PluginBusLayout::default(),
+            "{format:?} gain declares no buses beyond the main pair"
+        );
+    }
 }
 
 /// Runs one constant-level block through a ducker instance and returns both
@@ -1661,4 +1882,178 @@ fn vst2_gain_descriptor_has_no_auxiliary_buses() {
     assert_eq!(instance.descriptor().input_channels, 2);
     assert_eq!(instance.descriptor().output_channels, 2);
     assert_eq!(instance.descriptor().buses, PluginBusLayout::default());
+}
+
+// ---------------------------------------------------------------------------
+// Host-side zero-allocation evidence for the RT contract (S4a-9): the
+// counting facility at the top of this file is clamped around the `process`
+// call itself, so any heap traffic on the render path — one `Vec` push, one
+// format string, one map insert — turns a `(0, 0, 0)` readout nonzero and
+// reds the per-block assertion. The counter cannot read falsely zero:
+// `allocator_counts_a_deliberate_box_alloc_and_free` proves a tracked region
+// can count.
+// ---------------------------------------------------------------------------
+
+/// Block lengths varied so a path that dodges allocation only at one
+/// particular size cannot pass; 256 is the instantiated max block length,
+/// so the largest blocks carve the zero planes at their full row width.
+const TRACKED_BLOCKS: [usize; 4] = [1, 7, 64, 256];
+
+/// Renders one `frames`-frame block through `instance` with the counting
+/// region clamped around the `process` call itself (the ruled scope: the
+/// call plus the host code it synchronously runs on this thread). The
+/// caller-side buffers and event slices are built before the region opens —
+/// they are test scaffolding, not part of the counted call — and the fixture
+/// is a separately compiled cdylib with its own allocator, so plugin-internal
+/// allocations are neither visible here nor the host's responsibility.
+/// Returns the raw `(allocations, reallocations, deallocations)` triple.
+fn render_tracked_block(
+    instance: &mut dyn PluginInstance,
+    frames: usize,
+    main: f32,
+    side: Option<(&[&[f32]], bool)>,
+    events: &[PluginParamEvent],
+) -> (usize, usize, usize) {
+    let left = vec![main; frames];
+    let right = vec![main; frames];
+    let mut out_left = vec![0f32; frames];
+    let mut out_right = vec![0f32; frames];
+    let inputs = [left.as_slice(), right.as_slice()];
+    let mut outputs = [out_left.as_mut_slice(), out_right.as_mut_slice()];
+    let aux_storage: Option<[PluginAuxInput; 1]> = side.map(|(channels, connected)| {
+        [PluginAuxInput {
+            channels,
+            connected,
+        }]
+    });
+    let aux_inputs: &[PluginAuxInput] = match &aux_storage {
+        Some(storage) => storage.as_slice(),
+        None => &[],
+    };
+    let (result, counts) = track_heap(|| {
+        instance.process(
+            PluginProcessAudio {
+                main_inputs: &inputs,
+                main_outputs: &mut outputs,
+                aux_inputs,
+            },
+            events,
+        )
+    });
+    result.expect("tracked process succeeds");
+    counts
+}
+
+/// The multi-bus render path allocates nothing host-side (design 27 S4a-9):
+/// for every backend, a connected sidechain, an unconnected one (zero-plane
+/// substitution), and the engine's missing-entry shape (`aux_inputs: &[]`)
+/// all read `(0, 0, 0)` per block, at every block length, and parameter
+/// events riding the preallocated per-backend queues allocate nothing too.
+#[test]
+fn process_allocates_nothing_for_the_ducker_in_all_formats() {
+    let descriptors = scan_ducker();
+    let side_signal = [1.0f32; 256];
+    let garbage = [9.0f32; 256];
+    for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
+        let source = scanned_ducker(&descriptors, format).clone();
+        let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK)
+            .unwrap_or_else(|error| panic!("{format:?} instantiate: {error}"));
+
+        // Connected sidechain: two full-width channels ride the caller's
+        // slices.
+        for &frames in TRACKED_BLOCKS.iter() {
+            let side = [&side_signal[..frames], &side_signal[..frames]];
+            let counts =
+                render_tracked_block(&mut *instance, frames, 0.8, Some((&side, true)), &[]);
+            assert_eq!(
+                counts,
+                (0, 0, 0),
+                "{format:?} connected sidechain, {frames}-frame block"
+            );
+        }
+
+        // Unconnected (`connected: false`) with deliberately nonzero slices:
+        // the zero-plane substitution must not allocate either.
+        for &frames in TRACKED_BLOCKS.iter() {
+            let side = [&garbage[..frames], &garbage[..frames]];
+            let counts =
+                render_tracked_block(&mut *instance, frames, 0.8, Some((&side, false)), &[]);
+            assert_eq!(
+                counts,
+                (0, 0, 0),
+                "{format:?} unconnected sidechain, {frames}-frame block"
+            );
+        }
+
+        // Missing entries (`aux_inputs: &[]`, the engine's pre-S4b shape):
+        // the backend-owned zero planes serve every aux bus.
+        for &frames in TRACKED_BLOCKS.iter() {
+            let counts = render_tracked_block(&mut *instance, frames, 0.8, None, &[]);
+            assert_eq!(
+                counts,
+                (0, 0, 0),
+                "{format:?} missing sidechain entries, {frames}-frame block"
+            );
+        }
+
+        // Parameter events flow through the preallocated per-backend queues
+        // (arbitrary ids: the fixture exposes no parameters).
+        let events = [
+            PluginParamEvent {
+                parameter: 0,
+                value: 0.5,
+            },
+            PluginParamEvent {
+                parameter: 1,
+                value: 0.25,
+            },
+            PluginParamEvent {
+                parameter: 2,
+                value: 0.75,
+            },
+        ];
+        let counts = render_tracked_block(&mut *instance, 64, 0.8, None, &events);
+        assert_eq!(counts, (0, 0, 0), "{format:?} block with parameter events");
+    }
+}
+
+/// The gain fixture (main bus only, one real parameter) is the "already true
+/// today" regression half of the evidence: its renders read `(0, 0, 0)` for
+/// every block length and with parameter events flowing.
+#[test]
+fn process_allocates_nothing_for_the_gain_fixture_in_all_formats() {
+    let scanned = scan::scan_directories(&[fixture_dir().to_path_buf()]);
+    assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
+    for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
+        let source = scanned
+            .descriptors
+            .iter()
+            .find(|d| d.format == format)
+            .unwrap_or_else(|| panic!("{format:?} gain descriptor scanned"))
+            .clone();
+        let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK)
+            .unwrap_or_else(|error| panic!("{format:?} gain instantiate: {error}"));
+        for &frames in TRACKED_BLOCKS.iter() {
+            let counts = render_tracked_block(&mut *instance, frames, 0.25, None, &[]);
+            assert_eq!(counts, (0, 0, 0), "{format:?} gain, {frames}-frame block");
+        }
+        // Both events carry the gain parameter's id: the second upsert
+        // overwrites the first queue slot instead of claiming a fresh one.
+        let events = [
+            PluginParamEvent {
+                parameter: 0,
+                value: 0.5,
+            },
+            PluginParamEvent {
+                parameter: 0,
+                value: 0.25,
+            },
+        ];
+        let counts = render_tracked_block(&mut *instance, 64, 0.25, None, &events);
+        assert_eq!(
+            counts,
+            (0, 0, 0),
+            "{format:?} gain block with parameter events"
+        );
+    }
 }
