@@ -493,6 +493,23 @@ fn sidechain_edits_reject_owner_and_value_mismatches_transactionally() {
             before.candidate_revision
         );
     }
+    // Each rejection cause has its own message.
+    let kind = service
+        .edit(edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::HpfFreq,
+            BuiltinValue::Bool(true),
+        ))
+        .unwrap_err();
+    assert!(kind.contains("kind"), "{kind}");
+    let source = service
+        .edit(edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::Source,
+            BuiltinValue::Int(3),
+        ))
+        .unwrap_err();
+    assert!(source.contains("source"), "{source}");
     // The settings keep every default value after the rejected storm.
     assert_eq!(
         sidechain_state(&service, node, DynamicsProcessor::Compressor),
