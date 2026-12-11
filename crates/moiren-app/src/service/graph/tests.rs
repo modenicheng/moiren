@@ -415,7 +415,7 @@ fn sidechain_edits_round_trip_for_every_dynamics_processor() {
 fn sidechain_edits_reject_owner_and_value_mismatches_transactionally() {
     let mut service = ServiceGraph::default();
     let node = dynamics_node(&mut service, NodeKind::Compressor);
-    let (gain, _, _, _) = ids(&service);
+    let (source, _, _, _) = ids(&service);
     let edit = |processor, parameter, value| GraphEdit::SetSidechainParameter {
         node,
         processor,
@@ -423,8 +423,8 @@ fn sidechain_edits_reject_owner_and_value_mismatches_transactionally() {
         value,
     };
     let before = service.snapshot();
-    let gain_edit = GraphEdit::SetSidechainParameter {
-        node: gain,
+    let source_edit = GraphEdit::SetSidechainParameter {
+        node: source,
         processor: DynamicsProcessor::Compressor,
         parameter: SidechainParameter::Link,
         value: BuiltinValue::Float(0.5),
@@ -437,7 +437,7 @@ fn sidechain_edits_reject_owner_and_value_mismatches_transactionally() {
             SidechainParameter::Link,
             BuiltinValue::Float(0.5),
         ),
-        gain_edit,
+        source_edit,
         // Float parameters take floats; switches and the source take their
         // own kinds; the source domain is exactly 0..=2 with no fallback.
         edit(
