@@ -42,7 +42,20 @@ perf = { level = "warn", priority = -1 }
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-windows = { git = "https://github.com/modenicheng/gpui-pre-windows" }
 
-# Optimize third-party dependencies in dev/test builds (e.g. flacenc, claxon,
-# image, gpui-pre) without stripping debuggability of workspace crates.
-[profile.dev.package."*"]
+# Optimize only CPU-heavy audio codec and clock-simulation crates in dev/test
+# so slow DSP/FLAC loops run 15-40x faster without paying LLVM -O2 compile
+# time on build-deps (resvg), proc-macros, windows, or gpui-pre.
+[profile.dev.package.flacenc]
+opt-level = 2
+
+[profile.dev.package.claxon]
+opt-level = 2
+
+[profile.dev.package.mp3lame-sys]
+opt-level = 2
+
+[profile.dev.package.moiren-windows-audio]
+opt-level = 2
+
+[profile.dev.package.moiren-engine]
 opt-level = 2

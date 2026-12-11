@@ -1,0 +1,8 @@
+# Serialize tests that compile and overwrite the shared gain_plugin fixture
+# under CARGO_TARGET_TMPDIR so process-per-test execution never races.
+[test-groups.plugin-fixture]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = '(package(moiren-plugins) & (binary(=plugin_ffi) | binary(=sandbox))) | (package(moiren-engine) & test(plugin::))'
+test-group = 'plugin-fixture'
