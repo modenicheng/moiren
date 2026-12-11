@@ -155,6 +155,20 @@ pub struct RestoredGraph {
     pub node_ids: BTreeMap<u64, NodeId>,
 }
 
+/// Whether a document's `input_count` can still describe `kind`'s ports.
+/// The builtin dynamics nodes gained a sidechain input (design 27): a
+/// document written before that declares a single input for them, and that
+/// older value still restores — every edge it records lands on the main
+/// input, which is where all of them were. Every other kind keeps the
+/// exact match.
+pub(super) fn input_count_matches(kind: GraphNodeKind, declared: usize, actual: usize) -> bool {
+    declared == actual
+        || (matches!(
+            kind,
+            GraphNodeKind::Compressor | GraphNodeKind::Gate | GraphNodeKind::Limiter
+        ) && declared == 1)
+}
+
 impl GraphDocument {
     pub fn from_snapshot(snapshot: &GraphSnapshot) -> Result<Self, PersistenceError> {
         let ids: BTreeMap<_, _> = snapshot
@@ -345,7 +359,11 @@ impl GraphDocument {
                         .add_input_port(id, node.channels)
                         .map_err(|error| PersistenceError::invalid(&field, error.to_string()))?;
                 }
-            } else if graph.get_node(id).expect("just created").inputs().len() != node.input_count {
+            } else if !input_count_matches(
+                node.kind,
+                node.input_count,
+                graph.get_node(id).expect("just created").inputs().len(),
+            ) {
                 return Err(PersistenceError::invalid(
                     &field,
                     "input count does not match the node kind",
