@@ -14,7 +14,7 @@
 | `docs/designs/NN-*.md` | 编号设计：意图、行为、约束、验收 | 设计变更 |
 | `docs/audit/YYYY-MM-DD/` | 只读审计：发现、证据、优先级、整改建议 | 审计轮次 |
 | `docs/validation/` | 验收契约/能力边界 | 验收范围变化 |
-| `docs/experiments/` | 按日期的实验记录与原始数据 | 实验完成 |
+| `docs/experiments/` | 按日期的实验记录与原始数据；目录内容按 `*` 忽略，新增需入库的记录用 `git add -f` 补交，临时产物留本地不强加 | 实验完成 |
 | `docs/*.md`（根散件） | 带日期快照、证据日志与历史基线；快照性质，冲突以现行文档与 TODO 决议为准 | 对应主题 owner |
 | `docs/designs/screenshots/`、`evidence/` | UI 截图与测量证据 | 对应 UI/性能改动 |
 | `docs/superpowers/specs/` | 历史设计快照（冻结） | 不再修改，仅保留 |
