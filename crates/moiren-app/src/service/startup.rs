@@ -1,9 +1,14 @@
+// The desktop launch recovery below is Windows-only (plus tests); its path and
+// project imports follow the same condition so other targets stay warning-free.
+#[cfg(any(windows, test))]
 use std::path::{Path, PathBuf};
 
 use super::{AudioBackend, DeviceCatalog, InputSelection, ServiceContext, SessionSpec};
+use crate::project::{AppPreferences, StartupDocuments};
+#[cfg(any(windows, test))]
 use crate::project::{
-    AppPreferences, DesktopPreferences, PersistenceError, StartupDocuments,
-    autosave_at_preferences, load_preferences_at, load_project,
+    DesktopPreferences, PersistenceError, autosave_at_preferences, load_preferences_at,
+    load_project,
 };
 
 /// WASAPI owns system defaults; ASIO has no safe default driver binding in the
