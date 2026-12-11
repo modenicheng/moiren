@@ -2,11 +2,13 @@
 
 > 状态：现行行为记录（已实现）。
 
+> 修订注记（2026-12，设计 27 S3a）：Compressor 已接入共享的侧链检测前端，参数表追加 ID 10–16（见下表）。下文「不提供外部 sidechain、lookahead 或独立声道压缩」中，lookahead 仍成立；外部 sidechain 与独立声道压缩两条已被取代——外部检测信号经处理器的可选侧链输入接入（内置节点的端口布局尚未暴露该输入，由设计 27 S3c-1 翻转），`stereo_link < 1` 时逐声道检测。现行行为说明见[设计 27 §4.4](27-processing-node-modeling-and-sidechain.md)与 engine README 的 Builtin nodes。
+
 日期：2026-10-09。两项能力均位于 engine；编译、准备、失败清理和资源最终析构由控制侧完成，RT 在音频块边界移动拥有权。
 
 ## Compressor
 
-`NodeKind::Compressor` 接受正数声道数，固定 input 0 / output 0，支持 f32 / f64、Separate / InPlace IO。`NodeBindings::bind_compressor(node, settings)` 可指定初始值；不绑定时使用以下默认值。底层 `Compressor::parameters(processor, settings)` 返回全部 10 个 ParamSpec，原草稿 ParameterId 保持不变。
+`NodeKind::Compressor` 接受正数声道数，固定 input 0 / output 0，支持 f32 / f64、Separate / InPlace IO。`NodeBindings::bind_compressor(node, settings)` 可指定初始值；不绑定时使用以下默认值。底层 `Compressor::parameters(processor, settings)` 返回全部 17 个 ParamSpec，原草稿 ParameterId（0–9）保持不变。
 
 | ID / 参数 | 单位 | 默认值 | 允许范围 |
 | --- | --- | --- | --- |
@@ -20,8 +22,15 @@
 | 7 MAKEUP_GAIN | dB | 0 | [-60, 60] |
 | 8 OUTPUTGAIN / OUTPUT_GAIN | dB | 0 | [-60, 60] |
 | 9 MIX | 湿声比例 | 1 | [0, 1] |
+| 10 SC_SOURCE | 检测源（Int） | 0（Auto） | [0, 2] |
+| 11 SC_AUDITION | 开关（Bool） | false | false / true |
+| 12 SC_HPF_ENABLED | 开关（Bool） | false | false / true |
+| 13 SC_HPF_FREQ | Hz | 80 | [20, 20000] |
+| 14 SC_LPF_ENABLED | 开关（Bool） | false | false / true |
+| 15 SC_LPF_FREQ | Hz | 12000 | [20, 20000] |
+| 16 SC_LINK | 链接比例 | 1 | [0, 1] |
 
-全部参数为有限 Float，支持现有逐样本 ramp。prepare 检查整个 domain，防止后续自动化跨出 DSP 支持范围。
+ID 0–9 为有限 Float，支持现有逐样本 ramp；ID 13 / 15 / 16 三个 Float 同样逐样本 ramp，ID 10 与三个开关（11 / 12 / 14）为离散项（检测源 Int，其余 Bool）。prepare 检查整个 domain，防止后续自动化跨出 DSP 支持范围。
 
 输入 gain 同时影响 detector 与湿声；全部声道的最大绝对值驱动一个联动 peak detector，统一施加 gain reduction。静态 knee 采用 [Giannoulis / Massberg / Reiss, JAES 2012，式 (4)](https://joshreiss.github.io/documents/2012/GiannoulisMassbergReiss-dynamicrangecompression-JAES2012.pdf) 的二次过渡，knee 为零时使用 hard knee。不提供外部 sidechain、lookahead 或独立声道压缩。
 
