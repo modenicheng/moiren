@@ -1622,7 +1622,9 @@ fn sidechain_effective_bindings(
 /// the Auto detector follows the feed and the topic reads `External`; with
 /// the feed node removed the same graph recompiles to `Internal`. Each
 /// segment compiles and attaches its own host from the shared bus, so the
-/// two plans publish through independent bindings.
+/// two plans publish through independent bindings. A topic belongs to its
+/// live publisher host (`prepare` answers `PublisherConflict` to another
+/// one), so the second segment registers its own pair of topics.
 #[test]
 fn a_wired_builtin_sidechain_publishes_the_external_effective_source() {
     use moiren_core::graph::SendParams;
@@ -1674,8 +1676,18 @@ fn a_wired_builtin_sidechain_publishes_the_external_effective_source() {
     );
 
     // Dropping the feed node takes its edge with it, so the same graph
-    // recompiles with an unwired sidechain port.
+    // recompiles with an unwired sidechain port. The first engine is still
+    // attached and owns the wired topics, hence the fresh pair.
     graph.remove_node(feed).unwrap();
+    let reduction = bus
+        .register_latest_value("runtime/sidechain-effective-reduction-unwired", 0.0_f32)
+        .unwrap();
+    let source = bus
+        .register_latest_value(
+            "runtime/sidechain-effective-source-unwired",
+            EffectiveSource::Internal,
+        )
+        .unwrap();
     let (control, host) = bus.create_host(2).unwrap();
     let (bindings, _) =
         sidechain_effective_bindings(&control, &reduction, &source, None, src, compressor, sink);
