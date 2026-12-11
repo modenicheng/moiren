@@ -1,21 +1,23 @@
 # Restores the 6 user per-app device preferences wiped by the slot-7 probe.
 # Values transcribed verbatim from the registry dump taken before the wipe.
+# exe values below are generic placeholders; the original per-machine NT paths
+# are preserved untracked in docs/development/local/audio-hack-lab.md.
 $root = 'HKCU:\SOFTWARE\Microsoft\Multimedia\Audio\DefaultEndpoint'
 $suffix = '#{e6327cad-dcec-4949-ae8a-991e976a79d2}'
 $dev = { param($g) "\\?\SWD#MMDEVAPI#{0.0.0.00000000}.$g$suffix" }
 
 $entries = @(
-    @{ k = '1282f995_0'; exe = '\Device\HarddiskVolume7\Program Files\Google\Chrome\Application\chrome.exe';
+    @{ k = '1282f995_0'; exe = '\Device\HarddiskVolume<N>\<browser-install>\<exe>.exe';   # browser
        ep = '{312105b7-6579-4597-95d6-b0ac319c56b8}'; p = '{FA207889-C84D-49CB-A609-E6B316CD50FA}' },
-    @{ k = '68759d9d_0'; exe = '\Device\HarddiskVolume2\Games\Endfield Game\Endfield.exe';
+    @{ k = '68759d9d_0'; exe = '\Device\HarddiskVolume<N>\<game-install>\<exe>.exe';      # game
        ep = '{b44b46d3-a33e-40c3-a989-5e1051edf1c5}'; p = '{0F385040-E700-4A23-8565-B28192CD596B}' },
-    @{ k = 'c582767a_0'; exe = '\Device\HarddiskVolume7\Program Files (x86)\Tencent\QQMusic\QQMusic.exe';
+    @{ k = 'c582767a_0'; exe = '\Device\HarddiskVolume<N>\<music-app-install>\<exe>.exe'; # music player
        ep = '{b44b46d3-a33e-40c3-a989-5e1051edf1c5}'; p = '{0F385040-E700-4A23-8565-B28192CD596B}' },
-    @{ k = 'd1485f2b_0'; exe = '\Device\HarddiskVolume7\Users\cheng\AppData\Roaming\Tencent\xwechat\XPlugin\Plugins\RadiumWMPF\18163\extracted\runtime\WeChatAppEx.exe';
+    @{ k = 'd1485f2b_0'; exe = '\Device\HarddiskVolume<N>\<im-app-install>\<exe>.exe';    # IM web runtime
        ep = '{099ca783-3ce2-4414-bdeb-7b9435da5196}'; p = '{2B47F081-F605-47AF-B0E2-126284206B1F}' },
-    @{ k = 'ea80f80a_0'; exe = '\Device\HarddiskVolume7\Program Files\Fender\Studio Pro 8\Studio Pro.exe';
+    @{ k = 'ea80f80a_0'; exe = '\Device\HarddiskVolume<N>\<audio-app-install>\<exe>.exe'; # audio app
        ep = '{312105b7-6579-4597-95d6-b0ac319c56b8}'; p = '{FA207889-C84D-49CB-A609-E6B316CD50FA}' },
-    @{ k = 'eb43d8b2_0'; exe = '\Device\HarddiskVolume7\Program Files\Image-Line\FL Studio 2024\FL64.exe';
+    @{ k = 'eb43d8b2_0'; exe = '\Device\HarddiskVolume<N>\<daw-install>\<exe>.exe';       # DAW
        ep = '{099ca783-3ce2-4414-bdeb-7b9435da5196}'; p = '{2B47F081-F605-47AF-B0E2-126284206B1F}' }
 )
 
