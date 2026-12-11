@@ -498,8 +498,24 @@ fn instantiate_parts(
     }
     // SAFETY: plugin initialized; extensions are valid until destroy.
     let audio_ports = unsafe { extension::<ClapAudioPorts>(plugin_ref, CLAP_EXT_AUDIO_PORTS) };
-    let (input_channels, output_channels) =
-        main_bus_widths(plugin_ref, audio_ports).unwrap_or((2, 2));
+    // Design 27 §4.2.4: index 0 is the main port of each direction whatever
+    // the MAIN flag reports; later input ports are sidechains. Without the
+    // extension the spec default stays a stereo 2/2 processor with no buses.
+    let discovered = ports::discover_ports(plugin_ref, audio_ports);
+    let (input_channels, output_channels) = discovered.as_ref().map_or((2, 2), |layout| {
+        (layout.main_input_channels, layout.main_output_channels)
+    });
+    // The official header pins the main port at index 0; discovery keeps
+    // index 0 regardless, so a flag sitting elsewhere is worth one log line.
+    if discovered
+        .as_ref()
+        .is_some_and(|layout| layout.main_flag_misplaced)
+    {
+        eprintln!(
+            "clap audio ports for {}: CLAP_AUDIO_PORT_IS_MAIN sits off index 0; keeping index 0 as the main port",
+            source.path.display()
+        );
+    }
     if input_channels == 0 || input_channels != output_channels {
         unsafe {
             ClapPlugin::destroy(plugin);
@@ -547,7 +563,7 @@ fn instantiate_parts(
         is_synth,
         has_editor,
         categories: owned.features,
-        buses: PluginBusLayout::default(),
+        buses: discovered.map(|layout| layout.buses).unwrap_or_default(),
     };
     let mut input_ptrs =
         vec![std::ptr::null_mut::<f32>(); input_channels as usize].into_boxed_slice();
@@ -705,37 +721,6 @@ unsafe fn extension_bytes(plugin: &ClapPlugin, id: &[u8]) -> *const c_void {
     // SAFETY: the id slice is a compile-time nul-terminated literal; the
     // call itself is a plain ABI dispatch on an initialized plugin.
     unsafe { (plugin.get_extension)(plugin, id.as_ptr().cast()) }
-}
-
-/// Main input/output bus channel counts. A plugin without the audio-ports
-/// extension is a stereo 2/2 processor per spec default.
-fn main_bus_widths(
-    plugin: &ClapPlugin,
-    audio_ports: Option<&ClapAudioPorts>,
-) -> Option<(u32, u32)> {
-    let ext = audio_ports?;
-    let mut info = ClapAudioPortInfo {
-        id: 0,
-        name: [0; CLAP_NAME_SIZE],
-        flags: 0,
-        channel_count: 0,
-        port_type: std::ptr::null(),
-        in_place_pair: 0,
-    };
-    let mut main_width = |is_input: bool| -> Option<u32> {
-        for index in 0..unsafe { ext.count(plugin, is_input) } {
-            if unsafe { ext.get(plugin, index, is_input, &mut info) }
-                && info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0
-            {
-                return Some(info.channel_count);
-            }
-        }
-        None
-    };
-    Some((
-        main_width(true).unwrap_or(0),
-        main_width(false).unwrap_or(0),
-    ))
 }
 
 fn collect_parameters(plugin: &ClapPlugin, ext: Option<&ClapParams>) -> Vec<PluginParameterSpec> {

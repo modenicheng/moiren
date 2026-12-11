@@ -1087,6 +1087,66 @@ fn vst3_gain_descriptor_has_no_auxiliary_buses() {
     assert_eq!(instance.descriptor().buses, PluginBusLayout::default());
 }
 
+/// The port layout the CLAP ducker must report after a real instantiation:
+/// its declared sidechain input and tap output ports at port index 1, with
+/// CLAP's `default_active` false (the flag has no CLAP equivalent).
+fn assert_ducker_clap_buses(buses: &PluginBusLayout) {
+    assert_eq!(
+        buses.aux_inputs,
+        vec![PluginAudioBus {
+            index: 1,
+            name: "Stereo Side Chain".into(),
+            channels: 2,
+            role: PluginBusRole::Sidechain,
+            default_active: false,
+        }]
+    );
+    assert_eq!(
+        buses.aux_outputs,
+        vec![PluginAudioBus {
+            index: 1,
+            name: "Side Chain Tap".into(),
+            channels: 2,
+            role: PluginBusRole::Aux,
+            default_active: false,
+        }]
+    );
+}
+
+/// The CLAP instantiate path writes the discovered ports into the live
+/// descriptor (design 27 §4.2.4): index 0 stays the main pair (widths
+/// unchanged) and the port at index 1 becomes a sidechain input / aux
+/// output entry.
+#[test]
+fn clap_instantiation_writes_discovered_ports_into_the_descriptor() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Clap).clone();
+    let instance = instantiate(&source, SAMPLE_RATE, BLOCK)
+        .unwrap_or_else(|error| panic!("clap instantiate: {error}"));
+    let live = instance.descriptor();
+    assert_eq!(live.input_channels, 2, "main width unchanged");
+    assert_eq!(live.output_channels, 2, "main width unchanged");
+    assert_ducker_clap_buses(&live.buses);
+}
+
+/// The gain class declares one stereo main port per direction and nothing
+/// beyond it; discovery leaves the layout at its default empty value.
+#[test]
+fn clap_gain_descriptor_has_no_auxiliary_ports() {
+    let scanned = scan::scan_directories(&[fixture_dir().to_path_buf()]);
+    assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
+    let source = scanned
+        .descriptors
+        .iter()
+        .find(|d| d.format == PluginFormat::Clap)
+        .expect("clap descriptor scanned")
+        .clone();
+    let instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("clap gain instantiate");
+    assert_eq!(instance.descriptor().input_channels, 2);
+    assert_eq!(instance.descriptor().output_channels, 2);
+    assert_eq!(instance.descriptor().buses, PluginBusLayout::default());
+}
+
 /// The sandboxed scanner path (enumeration → live instance probe →
 /// `merge_probe`) carries the discovered buses into the scanned descriptor:
 /// task 16 wired the pass-through with synthetic values, this exercises it
@@ -1121,6 +1181,13 @@ fn sandboxed_scan_carries_ducker_buses_from_the_live_probe() {
         .find(|d| d.format == PluginFormat::Vst3)
         .expect("vst3 ducker descriptor in the sandbox report");
     assert_ducker_vst3_buses(&vst3.buses);
+    let clap = report
+        .descriptors
+        .iter()
+        .map(|scanned| &scanned.descriptor)
+        .find(|d| d.format == PluginFormat::Clap)
+        .expect("clap ducker descriptor in the sandbox report");
+    assert_ducker_clap_buses(&clap.buses);
 }
 
 /// Runs one constant-level block through the VST3 ducker and returns both

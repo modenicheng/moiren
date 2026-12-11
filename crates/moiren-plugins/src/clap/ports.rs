@@ -1,14 +1,14 @@
-//! Read-only CLAP port diagnostics for the design 27 S0 probe
+//! CLAP audio-port discovery (design 27 §4.2.4) and the design 27 S0 probe
 //! (`examples/probe.rs --buses`).
 //!
-//! Probe entry, not a host path: nothing in the scan, instantiation, or
-//! processing code touches this module. It runs the lifecycle prefix of
-//! [`instantiate_parts`](super::instantiate_parts) up to an initialized
-//! plugin (module → entry.init → factory → host object → `create_plugin` →
-//! `plugin.init`), reads the `clap.audio-ports` tables for both directions
-//! plus the main-flag positions (design 27 hypothesis A-3), and tears the
-//! plugin and host objects down again — the plugin is never activated.
-//! S4 will replace this with real port discovery.
+//! [`discover_ports`] is the single port-enumeration implementation, with
+//! two callers: the instantiate path (`super::instantiate_parts`) fills the
+//! descriptor's main widths and bus layout from it, and the read-only probe
+//! ([`probe_plugin_ports`]) runs the same lifecycle prefix (module →
+//! entry.init → factory → host object → `create_plugin` → `plugin.init`)
+//! and adds the activation-extension flag and the raw per-port tables on
+//! top of the discovery result. The probe tears the plugin and host
+//! objects down again — the plugin is never activated.
 
 use std::{
     ffi::CString,
@@ -19,7 +19,10 @@ use std::{
     },
 };
 
-use crate::{guard::guarded, spec::PluginError};
+use crate::{
+    guard::guarded,
+    spec::{PluginAudioBus, PluginBusLayout, PluginBusRole, PluginError},
+};
 
 use super::abi::{
     CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_EXT_AUDIO_PORTS_ACTIVATION, CLAP_NAME_SIZE,
@@ -67,10 +70,104 @@ pub struct PluginPortsReport {
     pub main_flag_index_out: Option<u32>,
 }
 
+/// The discovery result (design 27 §4.2.4): the raw port tables plus the
+/// descriptor fields derived from them.
+pub(crate) struct ClapPortLayout {
+    /// Every input port in `clap.audio-ports` order; ports whose `get` call
+    /// failed stay out of the table.
+    pub(crate) inputs: Vec<PortReport>,
+    /// Every output port in `clap.audio-ports` order.
+    pub(crate) outputs: Vec<PortReport>,
+    /// Width of the main input port (index 0). 0 when index 0 is missing or
+    /// unreadable — the caller's main-pair check rejects that (R-x).
+    pub(crate) main_input_channels: u32,
+    /// Width of the main output port (index 0).
+    pub(crate) main_output_channels: u32,
+    /// Ports beyond the main pair: input index >= 1 as sidechain inputs,
+    /// output index >= 1 as aux outputs.
+    pub(crate) buses: PluginBusLayout,
+    /// A port carries `CLAP_AUDIO_PORT_IS_MAIN` at an index other than 0.
+    /// The official header pins the main port at index 0; discovery keeps
+    /// index 0 (R-y) and the caller logs this once.
+    pub(crate) main_flag_misplaced: bool,
+}
+
+/// Audio ports of an initialized CLAP plugin (design 27 §4.2.4): index 0 is
+/// the main port of each direction regardless of where the MAIN flag sits;
+/// later input ports are sidechain inputs, later output ports are discarded
+/// aux outputs. `None` when the plugin has no audio-ports extension.
+///
+/// # Safety contract (call sites)
+///
+/// `plugin` must be initialized and must not be destroyed while the
+/// returned layout is used; `audio_ports` must belong to it.
+pub(crate) fn discover_ports(
+    plugin: &ClapPlugin,
+    audio_ports: Option<&ClapAudioPorts>,
+) -> Option<ClapPortLayout> {
+    let ext = audio_ports?;
+    // SAFETY: initialized plugin and its own ports extension.
+    let inputs = unsafe { enumerate_direction(plugin, ext, true) };
+    // SAFETY: as above.
+    let outputs = unsafe { enumerate_direction(plugin, ext, false) };
+    Some(build_layout(inputs, outputs))
+}
+
+/// Fold the enumerated port tables into the layout (R-y): index 0 is the
+/// main port of each direction — its width is the main width, whatever the
+/// MAIN flag reports — and every port at index >= 1 becomes a bus entry
+/// (inputs as sidechains, outputs as aux taps, `default_active` false
+/// because CLAP has no such concept). Pure so the flag-placement cases are
+/// testable without a plugin object. Ports whose `get` failed never entered
+/// the tables; a missing index 0 therefore reports a zero-width main port,
+/// which the caller's main-pair check rejects (R-x).
+fn build_layout(inputs: Vec<PortReport>, outputs: Vec<PortReport>) -> ClapPortLayout {
+    let main_input_channels = inputs
+        .iter()
+        .find(|port| port.index == 0)
+        .map_or(0, |port| port.channel_count);
+    let main_output_channels = outputs
+        .iter()
+        .find(|port| port.index == 0)
+        .map_or(0, |port| port.channel_count);
+    let mut buses = PluginBusLayout::default();
+    for port in inputs.iter().filter(|port| port.index > 0) {
+        buses.aux_inputs.push(PluginAudioBus {
+            index: port.index,
+            name: port.name.clone(),
+            channels: port.channel_count,
+            role: PluginBusRole::Sidechain,
+            default_active: false,
+        });
+    }
+    for port in outputs.iter().filter(|port| port.index > 0) {
+        buses.aux_outputs.push(PluginAudioBus {
+            index: port.index,
+            name: port.name.clone(),
+            channels: port.channel_count,
+            role: PluginBusRole::Aux,
+            default_active: false,
+        });
+    }
+    let main_flag_misplaced = inputs
+        .iter()
+        .chain(&outputs)
+        .any(|port| port.is_main && port.index > 0);
+    ClapPortLayout {
+        inputs,
+        outputs,
+        main_input_channels,
+        main_output_channels,
+        buses,
+        main_flag_misplaced,
+    }
+}
+
 /// Instantiate plugin `plugin_index` from the CLAP module at `path` and
-/// report its audio ports: per-direction `count`/`get` enumeration plus the
-/// main-flag positions (A-3). The plugin is created, initialized, read, and
-/// destroyed — never activated.
+/// report its audio ports through [`discover_ports`] (the production
+/// discovery), plus the S0 extras: the `clap.audio-ports-activation`
+/// id query and the first main-flag position per direction (A-3). The
+/// plugin is created, initialized, read, and destroyed — never activated.
 ///
 /// `plugin_index` is the scan-order index among the factory's non-null
 /// descriptors (the probe example's per-path counter reproduces exactly
@@ -118,8 +215,8 @@ fn probe_inner(path: &Path, plugin_index: usize) -> Result<PluginPortsReport, Pl
     // The scan (and the probe example's per-path counter) enumerates
     // non-null factory descriptors only; resolve the index the same way so
     // null gaps mid-list cannot desync the example's count from the
-    // descriptor this probe instantiates. S4 replaces this probe path with
-    // real port discovery.
+    // descriptor this probe instantiates. This index resolution is probe
+    // bookkeeping; the port enumeration itself is [`discover_ports`].
     let mut info_ptr = None;
     let mut remaining = plugin_index;
     for factory_index in 0..count {
@@ -175,12 +272,17 @@ fn probe_inner(path: &Path, plugin_index: usize) -> Result<PluginPortsReport, Pl
         unsafe { super::extension::<ClapAudioPorts>(plugin_ref, CLAP_EXT_AUDIO_PORTS) };
     // SAFETY: as above.
     let activation = unsafe { super::extension_bytes(plugin_ref, CLAP_EXT_AUDIO_PORTS_ACTIVATION) };
-    let (inputs, outputs, main_in, main_out) = match audio_ports {
-        Some(ext) => {
-            // SAFETY: live initialized plugin and its own ports extension.
-            unsafe { enumerate_directions(plugin_ref, ext) }
-        }
-        None => (Vec::new(), Vec::new(), None, None),
+    // The probe reports through the production discovery: same enumeration,
+    // same index-0-as-main ruling. The S0 extras — the activation-extension
+    // flag and the first MAIN-flag position per direction — derive from the
+    // discovery tables.
+    let layout = discover_ports(plugin_ref, audio_ports);
+    let (inputs, outputs) = layout.map_or((Vec::new(), Vec::new()), |l| (l.inputs, l.outputs));
+    let main_flag_index = |ports: &[PortReport]| {
+        ports
+            .iter()
+            .find(|port| port.is_main)
+            .map(|port| port.index)
     };
 
     // The plugin was never activated, so teardown follows the instantiate
@@ -193,37 +295,24 @@ fn probe_inner(path: &Path, plugin_index: usize) -> Result<PluginPortsReport, Pl
     Ok(PluginPortsReport {
         has_audio_ports_ext: audio_ports.is_some(),
         has_activation_ext: !activation.is_null(),
+        main_flag_index_in: main_flag_index(&inputs),
+        main_flag_index_out: main_flag_index(&outputs),
         inputs,
         outputs,
-        main_flag_index_in: main_in,
-        main_flag_index_out: main_out,
     })
 }
 
-/// Enumerate both directions and locate the first main-flagged port index
-/// in each. SAFETY: `plugin` must be initialized and `ext` must belong to
-/// it. Ports whose `get` fails are skipped.
-unsafe fn enumerate_directions(
-    plugin: &ClapPlugin,
-    ext: &ClapAudioPorts,
-) -> (Vec<PortReport>, Vec<PortReport>, Option<u32>, Option<u32>) {
-    // SAFETY: live initialized plugin and its own ports extension.
-    let (inputs, main_in) = unsafe { enumerate_direction(plugin, ext, true) };
-    // SAFETY: as above.
-    let (outputs, main_out) = unsafe { enumerate_direction(plugin, ext, false) };
-    (inputs, outputs, main_in, main_out)
-}
-
-/// SAFETY: `plugin` must be initialized and `ext` must belong to it.
+/// Enumerate one direction of the `clap.audio-ports` table. SAFETY:
+/// `plugin` must be initialized and `ext` must belong to it. Ports whose
+/// `get` fails are skipped.
 unsafe fn enumerate_direction(
     plugin: &ClapPlugin,
     ext: &ClapAudioPorts,
     is_input: bool,
-) -> (Vec<PortReport>, Option<u32>) {
+) -> Vec<PortReport> {
     // SAFETY: live initialized plugin and its own ports extension.
     let count = unsafe { ext.count(plugin, is_input) };
     let mut ports = Vec::new();
-    let mut main_index = None;
     for index in 0..count {
         // The info buffer resets before every call: a plugin that leaves
         // fields unfilled must not inherit the previous port's values.
@@ -239,9 +328,6 @@ unsafe fn enumerate_direction(
         if !(unsafe { ext.get(plugin, index, is_input, &mut info) }) {
             continue;
         }
-        if main_index.is_none() && info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 {
-            main_index = Some(index);
-        }
         ports.push(PortReport {
             direction: if is_input { "in" } else { "out" },
             index,
@@ -254,5 +340,105 @@ unsafe fn enumerate_direction(
             in_place_pair: info.in_place_pair,
         });
     }
-    (ports, main_index)
+    ports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal port row; only the fields the layout derivation reads
+    /// vary, the rest mirror the ducker fixture's stereo ports.
+    fn port(direction: &'static str, index: u32, is_main: bool, channels: u32) -> PortReport {
+        PortReport {
+            direction,
+            index,
+            id: index + 1,
+            name: format!("port {index}"),
+            flags: if is_main { CLAP_AUDIO_PORT_IS_MAIN } else { 0 },
+            is_main,
+            channel_count: channels,
+            port_type: "stereo".into(),
+            in_place_pair: 0,
+        }
+    }
+
+    #[test]
+    fn main_ports_are_index_zero_with_the_flag_there() {
+        // The ducker fixture's shape: MAIN at index 0, one sidechain port
+        // per direction at index 1.
+        let layout = build_layout(
+            vec![port("in", 0, true, 2), port("in", 1, false, 2)],
+            vec![port("out", 0, true, 2), port("out", 1, false, 2)],
+        );
+        assert_eq!(layout.main_input_channels, 2);
+        assert_eq!(layout.main_output_channels, 2);
+        assert!(!layout.main_flag_misplaced);
+        assert_eq!(
+            layout.buses.aux_inputs,
+            vec![PluginAudioBus {
+                index: 1,
+                name: "port 1".into(),
+                channels: 2,
+                role: PluginBusRole::Sidechain,
+                default_active: false,
+            }]
+        );
+        assert_eq!(layout.buses.aux_outputs.len(), 1);
+        assert_eq!(layout.buses.aux_outputs[0].role, PluginBusRole::Aux);
+    }
+
+    #[test]
+    fn the_main_flag_position_does_not_move_the_main_port() {
+        // MAIN on index 1: discovery keeps index 0 as the main port (R-y)
+        // and reports the flag mismatch for the caller to log.
+        let layout = build_layout(
+            vec![port("in", 0, false, 2), port("in", 1, true, 4)],
+            vec![port("out", 0, false, 2), port("out", 1, true, 4)],
+        );
+        assert_eq!(layout.main_input_channels, 2, "index 0 stays the main port");
+        assert_eq!(layout.main_output_channels, 2);
+        assert!(layout.main_flag_misplaced);
+        // The flagged port at index 1 is still a non-main bus entry.
+        assert_eq!(layout.buses.aux_inputs[0].channels, 4);
+    }
+
+    #[test]
+    fn a_plugin_without_main_flags_still_uses_index_zero() {
+        let layout = build_layout(
+            vec![port("in", 0, false, 1), port("in", 1, false, 1)],
+            vec![port("out", 0, false, 1)],
+        );
+        assert_eq!(layout.main_input_channels, 1);
+        assert_eq!(layout.main_output_channels, 1);
+        assert!(!layout.main_flag_misplaced);
+        assert_eq!(layout.buses.aux_inputs.len(), 1);
+        assert!(layout.buses.aux_outputs.is_empty());
+    }
+
+    #[test]
+    fn more_input_ports_than_output_ports_is_fine() {
+        let layout = build_layout(
+            vec![
+                port("in", 0, true, 2),
+                port("in", 1, false, 2),
+                port("in", 2, false, 2),
+            ],
+            vec![port("out", 0, true, 2)],
+        );
+        assert_eq!(layout.main_input_channels, 2);
+        assert_eq!(layout.main_output_channels, 2);
+        assert_eq!(layout.buses.aux_inputs.len(), 2);
+        assert!(layout.buses.aux_outputs.is_empty());
+    }
+
+    #[test]
+    fn a_missing_index_zero_reports_a_zero_width_main_port() {
+        // Ports whose `get` fails never enter the table; without index 0
+        // the direction has no main port and the caller's main-pair check
+        // rejects the plugin (R-x) instead of promoting a later port.
+        let layout = build_layout(vec![], vec![port("out", 0, true, 2)]);
+        assert_eq!(layout.main_input_channels, 0);
+        assert_eq!(layout.main_output_channels, 2);
+    }
 }
