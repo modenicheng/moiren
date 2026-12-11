@@ -9,6 +9,8 @@ mod io;
 // Loads a native cdylib fixture; incompatible with Miri's process model.
 #[cfg(not(miri))]
 mod plugin;
+// In-process fake instance only; belongs in CI's Miri matrix.
+mod plugin_sidechain;
 mod sidechain_alloc;
 mod sidechain_reuse;
 mod signals;
