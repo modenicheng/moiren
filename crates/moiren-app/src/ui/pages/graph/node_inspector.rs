@@ -15,6 +15,7 @@ use crate::ui::editors::{
     start_value_edit,
 };
 use crate::ui::pages::inspector_dials::{Dial, dial_control};
+use crate::ui::ports::main_inputs;
 use crate::ui::presentation::{db_text, dbfs_text};
 use crate::ui::widgets::{
     fader::{fader, ruler},
@@ -262,7 +263,9 @@ fn node_properties(
 
 fn node_ports(node: &moiren_core::graph::Node) -> Div {
     let mut ports = inspector_section_body();
-    for (index, port) in node.inputs().iter().enumerate() {
+    // Ordinary inputs only: a sidechain input gets no "Input N" row until
+    // the sidechain presentation lands (design 27).
+    for (index, port) in main_inputs(node).enumerate() {
         ports = ports.child(detail(
             &t!("Input %{index}", index = index + 1),
             t!("%{channels} ch", channels = port.channels()).into_owned(),
