@@ -356,7 +356,14 @@ pub(super) fn edit_candidate(
             };
             parameter
                 .set(settings, value)
-                .map_err(|_| "The value kind does not match the sidechain parameter".to_string())?;
+                .map_err(|error| match error {
+                    SidechainValueError::KindMismatch => {
+                        "The value kind does not match the sidechain parameter"
+                    }
+                    SidechainValueError::SourceOutOfRange => {
+                        "The detector source must be Auto, Internal or External"
+                    }
+                })?;
             validate_edited_node(next, node)?;
         }
         GraphEdit::AddNode { kind, channels } => {

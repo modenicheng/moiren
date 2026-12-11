@@ -105,11 +105,15 @@ impl SidechainParameter {
         }
     }
 
-    /// Writes the value into the settings. `Err(())` when the value kind does
-    /// not fit this parameter, or when an `Int` is outside the source domain;
-    /// the settings stay unchanged (R-as: types are the contract, no coercion
-    /// and no silent fallback to Auto).
-    pub fn set(self, settings: &mut SidechainSettings, value: BuiltinValue) -> Result<(), ()> {
+    /// Writes the value into the settings. `Err` says why the value does not
+    /// fit this parameter — its kind, or an `Int` outside the source domain
+    /// — and the settings stay unchanged (R-as: types are the contract, no
+    /// coercion and no silent fallback to Auto).
+    pub fn set(
+        self,
+        settings: &mut SidechainSettings,
+        value: BuiltinValue,
+    ) -> Result<(), SidechainValueError> {
         match (self, value) {
             (Self::Source, BuiltinValue::Int(source @ 0..=2)) => {
                 settings.source = match source {
@@ -143,9 +147,20 @@ impl SidechainParameter {
                 settings.stereo_link = link;
                 Ok(())
             }
-            _ => Err(()),
+            (Self::Source, BuiltinValue::Int(_)) => Err(SidechainValueError::SourceOutOfRange),
+            _ => Err(SidechainValueError::KindMismatch),
         }
     }
+}
+
+/// Why a sidechain edit's value does not fit its parameter (design 27,
+/// R-as). The edit reports each cause with its own message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidechainValueError {
+    /// The value's kind (Float / Bool / Int) is not the parameter's kind.
+    KindMismatch,
+    /// The detector source index is outside 0..=2.
+    SourceOutOfRange,
 }
 
 /// A value on the mixed-kind builtin edit channels (design 27, R-an: the

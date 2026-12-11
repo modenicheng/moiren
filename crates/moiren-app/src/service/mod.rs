@@ -39,7 +39,8 @@ pub use graph::{
     BuiltinParameter, BuiltinState, BuiltinValue, CompressorParameter, CompressorState,
     DynamicsProcessor, EqBandEdit, GraphEdit, GraphFault, GraphNodeState, GraphPreparation,
     GraphSnapshot, GraphSubject, MixerModeLabel, MixerState, NODE_TINT_COUNT, ServiceGraph,
-    SidechainParameter, channel_weights, clock_master, default_label, validate_node_state,
+    SidechainParameter, SidechainValueError, channel_weights, clock_master, default_label,
+    validate_node_state,
 };
 pub use latency::AudioLatencyProfile;
 use managed::LevelRegistry;

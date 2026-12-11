@@ -23,7 +23,7 @@ use journal::UndoJournal;
 pub use mixer::{MixerModeLabel, MixerState};
 pub use preparation::clock_master;
 pub(super) use preparation::plugin_entry;
-pub use sidechain::{BuiltinValue, DynamicsProcessor, SidechainParameter};
+pub use sidechain::{BuiltinValue, DynamicsProcessor, SidechainParameter, SidechainValueError};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphNodeState {
