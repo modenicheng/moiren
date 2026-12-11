@@ -43,6 +43,13 @@ pub(crate) struct InspectorKey {
     /// rebuilding at the meter frame rate.
     observation: Option<crate::ui::monitoring::ObservationSnapshot>,
     node_name_editing: Option<moiren_core::graph::NodeId>,
+    /// The media playlist row being renamed inline: the node and the
+    /// playlist's id. Without this in the key the cached splice would never
+    /// rebuild on entering or leaving the editor.
+    media_playlist_editing: Option<(moiren_core::graph::NodeId, u64)>,
+    /// The last rename attempt failed the service-side name check; the
+    /// editor stays open with the length hint under the input.
+    media_playlist_name_invalid: bool,
     editing_dial: Option<crate::ui::pages::inspector_dials::Dial>,
     editing_value: Option<moiren_core::graph::NodeId>,
     editing_balance: Option<moiren_core::graph::NodeId>,
@@ -89,6 +96,8 @@ impl CachedPanel for InspectorPanel {
             pending_request: state.pending_request,
             observation: shell.inspector.observation.clone(),
             node_name_editing: shell.inspector.node_name_editing,
+            media_playlist_editing: shell.inspector.media_playlist_editing,
+            media_playlist_name_invalid: shell.inspector.media_playlist_name_invalid,
             editing_dial: shell.inspector.dials.editing,
             editing_value: shell.mixer.presentation.editing_value,
             editing_balance: shell.mixer.presentation.editing_balance,
@@ -515,6 +524,19 @@ pub(crate) struct InspectorState {
     pub(crate) rename_focus: FocusHandle,
     /// Node whose label is being edited inline in the inspector.
     pub(crate) node_name_editing: Option<moiren_core::graph::NodeId>,
+    /// The inline rename editor for one media playlist row; the same
+    /// single input serves every row because only one row edits at a
+    /// time.
+    pub(crate) media_playlist_name: Entity<component::input::InputState>,
+    /// The playlist being renamed: the node and the playlist's id. The id
+    /// survives another list being removed mid-edit (the row indexes shift
+    /// under it); a list removed itself ends the edit at the next sync.
+    pub(crate) media_playlist_editing: Option<(moiren_core::graph::NodeId, u64)>,
+    /// The last rename attempt failed the playlist-name check (over the
+    /// `MAX_PLAYLIST_NAME` budget or containing NUL); the editor stays
+    /// open with the hint under the input until the value is fixed or
+    /// the edit is cancelled.
+    pub(crate) media_playlist_name_invalid: bool,
     pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
     pub(crate) meters: InspectorMeterFrame,
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,

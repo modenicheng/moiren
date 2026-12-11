@@ -303,29 +303,53 @@ pub(super) fn section(
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1));
-        list_row = list_row.child(
-            div().flex_1().child(
-                button(
-                    SharedString::from(format!("media-playlist-{index}")),
-                    list.name.clone(),
+        list_row = if shell.inspector.media_playlist_editing == Some((id, list.id)) {
+            // The edited row swaps its name button for the editor; the
+            // other rows keep their read-only shape.
+            list_row.child(playlist_editor(shell, index, cx))
+        } else {
+            list_row
+                .child(
+                    div().flex_1().child(
+                        button(
+                            SharedString::from(format!("media-playlist-{index}")),
+                            list.name.clone(),
+                        )
+                        .variant(if media.active == index {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .full_width()
+                        .on_click(edit(
+                            cx.entity(),
+                            GraphEdit::EditMedia {
+                                node: id,
+                                edit: MediaEdit::SetActivePlaylist { playlist: index },
+                            },
+                        )),
+                    ),
                 )
-                .variant(if media.active == index {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .full_width()
-                .on_click(edit(
-                    cx.entity(),
-                    GraphEdit::EditMedia {
-                        node: id,
-                        edit: MediaEdit::SetActivePlaylist { playlist: index },
-                    },
-                )),
-            ),
-        );
-        // The rename button (a later task) slots into this row's trailing
-        // seat, between the name and the delete control.
+                .child(
+                    button(
+                        SharedString::from(format!("media-playlist-rename-{index}")),
+                        t!("Rename playlist"),
+                    )
+                    .icon(ActionIcon::Pencil)
+                    .icon_only()
+                    .tooltip(t!("Rename playlist"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_click({
+                        let this = this.clone();
+                        move |_, window, cx| {
+                            this.update(cx, |shell, cx| {
+                                shell.begin_media_playlist_rename(id, index, window, cx);
+                                cx.notify();
+                            });
+                        }
+                    }),
+                )
+        };
         if media.playlists.len() > 1 {
             list_row = list_row.child(
                 button(
@@ -502,6 +526,86 @@ pub(super) fn section(
     root
 }
 
+/// One playlist row's inline rename editor: the input plus the confirm and
+/// cancel buttons, with the length hint under the input while the last
+/// commit attempt failed the name check. Escape lands on the row's key
+/// listener — the input itself lets the keystroke propagate — and the
+/// canvas never sees it because the row is outside the canvas's focus path.
+fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>) -> Div {
+    let cell = div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_1))
+        .child(
+            div()
+                .id(SharedString::from(format!("media-playlist-editor-{index}")))
+                .gpui_test_observe()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_1))
+                .on_key_down({
+                    let this = cx.entity();
+                    move |event, _, cx| {
+                        if event.keystroke.key.as_str() == "escape" {
+                            this.update(cx, |shell, cx| shell.cancel_media_playlist_rename(cx));
+                            cx.stop_propagation();
+                        }
+                    }
+                })
+                .child(
+                    div().flex_1().child(
+                        component::input::Input::new(&shell.inspector.media_playlist_name)
+                            .id("media-playlist-name-input")
+                            .bg(theme::controls::RAISED)
+                            .text_color(theme::TEXT)
+                            .border_color(theme::BORDER),
+                    ),
+                )
+                .child(
+                    button(
+                        SharedString::from(format!("media-playlist-rename-confirm-{index}")),
+                        t!("Confirm rename"),
+                    )
+                    .icon(ActionIcon::Check)
+                    .icon_only()
+                    .tooltip(t!("Confirm rename"))
+                    .on_click({
+                        let this = cx.entity();
+                        move |_, _, cx| {
+                            this.update(cx, |shell, cx| shell.confirm_media_playlist_rename(cx));
+                        }
+                    }),
+                )
+                .child(
+                    button(
+                        SharedString::from(format!("media-playlist-rename-cancel-{index}")),
+                        t!("Cancel rename"),
+                    )
+                    .icon(ActionIcon::Cancel)
+                    .icon_only()
+                    .tooltip(t!("Cancel rename"))
+                    .on_click({
+                        let this = cx.entity();
+                        move |_, _, cx| {
+                            this.update(cx, |shell, cx| shell.cancel_media_playlist_rename(cx));
+                        }
+                    }),
+                ),
+        );
+    if shell.inspector.media_playlist_name_invalid {
+        return cell.child(
+            div()
+                .id("media-playlist-rename-error")
+                .gpui_test_observe()
+                .text_size(px(theme::TEXT_SM))
+                .text_color(theme::DANGER)
+                .child(t!("Use 1 to 64 characters").to_owned()),
+        );
+    }
+    cell
+}
+
 /// The playback buffer group: the stored length plus the preset row. Called
 /// from the `MediaPlaylist` arm of `builtin_controls`, because the buffer is
 /// a builtin setting and keeps that section's slot in the column.
@@ -554,4 +658,141 @@ pub(super) fn buffer_row(
         );
     }
     view.child(buffer.child(row))
+}
+
+impl StudioShell {
+    /// Enters the inline rename for one playlist row, seeded with the name
+    /// it shows today and focused so typing replaces it immediately. The
+    /// same shape as the node rename's `begin_node_rename`. The edit
+    /// remembers the playlist's id, not its row: rows shift when another
+    /// list goes away mid-edit.
+    fn begin_media_playlist_rename(
+        &mut self,
+        node: moiren_core::graph::NodeId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = {
+            let state = self.state.read(cx);
+            state
+                .snapshot
+                .graph
+                .node(node)
+                .and_then(|entry| entry.media.as_ref())
+                .and_then(|media| media.playlists.get(index))
+                .map(|list| (list.id, list.name.clone()))
+        };
+        let Some((playlist, initial)) = list else {
+            return;
+        };
+        self.inspector.media_playlist_editing = Some((node, playlist));
+        self.inspector.media_playlist_name_invalid = false;
+        self.inspector
+            .media_playlist_name
+            .update(cx, |input, cx| input.set_value(initial, window, cx));
+        let input = self.inspector.media_playlist_name.clone();
+        let handle = input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Commits the inline playlist rename: Enter, ✓ and focus loss land
+    /// here. An empty value cancels; the unchanged value closes without a
+    /// request; a value failing the service-side check keeps the editor
+    /// open with the hint; everything else dispatches `RenamePlaylist` and
+    /// closes the editor.
+    pub(crate) fn confirm_media_playlist_rename(&mut self, cx: &mut Context<Self>) {
+        let Some((node, playlist)) = self.inspector.media_playlist_editing else {
+            return;
+        };
+        let name = self
+            .inspector
+            .media_playlist_name
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        // The edited list's row today: found by id, because another list
+        // may have come or gone since the edit began.
+        let stored = {
+            let state = self.state.read(cx);
+            state
+                .snapshot
+                .graph
+                .node(node)
+                .and_then(|entry| entry.media.as_ref())
+                .and_then(|media| {
+                    media
+                        .playlists
+                        .iter()
+                        .position(|list| list.id == playlist)
+                        .map(|index| (index, media.playlists[index].name.clone()))
+                })
+        };
+        let Some((index, stored)) = stored else {
+            // The list itself vanished mid-edit (removed, node deleted,
+            // selection moved): close instead of committing into a row
+            // that is no longer this one; the per-render sync would do the
+            // same next frame.
+            self.cancel_media_playlist_rename(cx);
+            return;
+        };
+        if name.is_empty() || name == stored {
+            self.cancel_media_playlist_rename(cx);
+            return;
+        }
+        let valid =
+            !name.contains('\0') && name.chars().count() <= crate::service::MAX_PLAYLIST_NAME;
+        if !valid {
+            // Keep the editor (and the typed value) so the user can trim
+            // the name instead of retyping it from scratch.
+            self.inspector.media_playlist_name_invalid = true;
+            cx.notify();
+            return;
+        }
+        self.inspector.media_playlist_editing = None;
+        self.inspector.media_playlist_name_invalid = false;
+        self.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::EditMedia {
+                node,
+                edit: MediaEdit::RenamePlaylist {
+                    playlist: index,
+                    name,
+                },
+            }))
+        });
+        cx.notify();
+    }
+
+    /// Discards the inline playlist rename without touching the stored
+    /// names. Explicit cancel is the ✗ button and the row's Escape.
+    fn cancel_media_playlist_rename(&mut self, cx: &mut Context<Self>) {
+        if self.inspector.media_playlist_editing.take().is_some() {
+            self.inspector.media_playlist_name_invalid = false;
+            cx.notify();
+        }
+    }
+
+    /// Per-render housekeeping for the playlist rename, mirroring
+    /// `sync_node_name`: the edit names its list by id, so the list itself
+    /// going away — or the selection moving off the node — must end the
+    /// edit before the next commit.
+    pub(crate) fn sync_media_playlist_edit(&mut self, cx: &mut Context<Self>) {
+        let Some((node, playlist)) = self.inspector.media_playlist_editing else {
+            return;
+        };
+        let still_editable = self.selection.node == Some(node)
+            && self
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(node)
+                .and_then(|entry| entry.media.as_ref())
+                .is_some_and(|media| media.playlists.iter().any(|list| list.id == playlist));
+        if !still_editable {
+            self.inspector.media_playlist_editing = None;
+            self.inspector.media_playlist_name_invalid = false;
+        }
+    }
 }

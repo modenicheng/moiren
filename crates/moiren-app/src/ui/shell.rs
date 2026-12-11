@@ -403,8 +403,13 @@ impl StudioShell {
         };
         // Input-state assembly: the four text inputs and their
         // subscriptions (see `input_states` below).
-        let (node_search, settings_plugin_search, library_plugin_search, node_name) =
-            Self::input_states(window, cx);
+        let (
+            node_search,
+            settings_plugin_search,
+            library_plugin_search,
+            node_name,
+            media_playlist_name,
+        ) = Self::input_states(window, cx);
         let meters = MeterSubscriptions::new();
         let startup = startup.unwrap_or_else(|| crate::project::DesktopPreferences {
             preferences: crate::project::load_preferences().unwrap_or_default(),
@@ -554,6 +559,9 @@ impl StudioShell {
                 node_name,
                 rename_focus: cx.focus_handle(),
                 node_name_editing: None,
+                media_playlist_name,
+                media_playlist_editing: None,
+                media_playlist_name_invalid: false,
                 dials: pages::inspector_dials::InspectorDials::new(window, cx),
                 meters: inspector_meters,
                 meter_layer: inspector_meter_layer,
@@ -664,13 +672,14 @@ impl StudioShell {
         shell
     }
 
-    /// The four shell text inputs and their subscriptions, in the order the
+    /// The five shell text inputs and their subscriptions, in the order the
     /// struct literal consumes them (extraction only: same constructions,
     /// same subscription side effects, same entity order).
     fn input_states(
         window: &mut Window,
         cx: &mut Context<StudioShell>,
     ) -> (
+        Entity<component::input::InputState>,
         Entity<component::input::InputState>,
         Entity<component::input::InputState>,
         Entity<component::input::InputState>,
@@ -719,11 +728,30 @@ impl StudioShell {
             },
         )
         .detach();
+        let media_playlist_name = cx.new(|cx| component::input::InputState::new(window, cx));
+        cx.subscribe(
+            &media_playlist_name,
+            |shell, _, event: &component::input::InputEvent, cx| {
+                match event {
+                    component::input::InputEvent::PressEnter { .. } => {
+                        shell.confirm_media_playlist_rename(cx);
+                    }
+                    // Clicking elsewhere commits the edit like the node
+                    // rename; explicit cancel is the ✗ button or Escape.
+                    component::input::InputEvent::Blur => {
+                        shell.confirm_media_playlist_rename(cx);
+                    }
+                    _ => {}
+                }
+            },
+        )
+        .detach();
         (
             node_search,
             settings_plugin_search,
             library_plugin_search,
             node_name,
+            media_playlist_name,
         )
     }
 
@@ -1333,6 +1361,7 @@ impl StudioShell {
         fault_popover::sync(self, cx);
         status::sync(self, window);
         self.sync_node_name(window, cx);
+        self.sync_media_playlist_edit(cx);
         self.keep_graph_focus(window, cx);
         self.sync_export_controls(window, cx);
         self.sync_mixer_controls(window, cx);
@@ -1543,6 +1572,7 @@ impl StudioShell {
     pub(crate) fn text_input_entities(&self) -> Vec<Entity<component::input::InputState>> {
         let mut inputs = vec![
             self.inspector.node_name.clone(),
+            self.inspector.media_playlist_name.clone(),
             self.library.plugin_search.clone(),
             self.settings.plugins.search.clone(),
         ];
