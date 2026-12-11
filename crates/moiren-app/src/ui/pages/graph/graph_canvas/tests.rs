@@ -2968,3 +2968,122 @@ fn the_media_list_scrolls_only_past_its_fixed_rows() {
     assert_close(limit, 2. * theme::card::MEDIA_ROW_H);
     assert_close(scale, 1.);
 }
+
+/// The media card carries the virtual input's right strip: exactly one
+/// `VirtualInputGain` knob, with the fader track and the meter tracks side
+/// by side right of the body, the readout owning the line above, each zone
+/// answering its own hit — and no other card kind grows the flag.
+#[test]
+fn media_card_projects_the_strip_fader_with_disjoint_meter_and_knob_hits() {
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+    });
+    media.body_height = theme::card::MEDIA_BODY_H;
+    media.knobs.push(super::CardKnob {
+        control: super::KnobControl::VirtualInputGain,
+        label: "Gain".into(),
+        value_text: "+0.0".into(),
+        position: 0.5,
+        origin: 0.75,
+    });
+    // A gain card keeps its horizontal fader and the bare meter gutter:
+    // only the strip-fader kinds carry the output fader.
+    let mut gain = node("gain", "Gain", "L/R").at(420., 60.).ports(true, true);
+    gain.knobs.push(super::CardKnob {
+        control: super::KnobControl::GainLevel,
+        label: "Gain".into(),
+        value_text: "0.0 dB".into(),
+        position: 0.5,
+        origin: 0.,
+    });
+    gain.body_height = theme::card::KNOB_BODY_H;
+    let frame = CanvasFrame::new(
+        Arc::new(CanvasWorld::new(vec![media, gain], Vec::new())),
+        Camera {
+            adjusted: true,
+            ..Camera::default()
+        },
+        viewport(),
+    );
+    let layout = &frame.nodes[0];
+    assert_eq!(frame.world.nodes[0].knobs.len(), 1, "one strip knob");
+    assert_eq!(
+        frame.world.nodes[0].knobs[0].control,
+        super::KnobControl::VirtualInputGain
+    );
+    assert!(layout.output_fader);
+    assert!(
+        !layout.virtual_fader,
+        "the media card must not grow the application-list flag"
+    );
+    assert!(!frame.nodes[1].output_fader, "the gain card stays bare");
+    // The wider card pays for the strip: with the base width the body would
+    // lose 20 px to the fader gutter and the footer's ends would overlap.
+    assert_close(frame.world.nodes[0].width(), theme::card::MEDIA_CARD_W);
+    let media_layout = MediaLayout::new(layout.body, 1.);
+    assert!(
+        media_layout.clear.left() >= media_layout.import_folder.right(),
+        "the footer's clear column must not run into the import buttons"
+    );
+
+    // The strip reserves the virtual input's gutter: one SPACE_2 between
+    // the body and the meter tracks.
+    let knob = &layout.knobs[0];
+    assert_close(
+        layout.body.right(),
+        layout.card.right()
+            - theme::card::PADDING
+            - (theme::card::VIRTUAL_INPUT_STRIP_W + theme::SPACE_2),
+    );
+    assert_close(layout.meter.left() - layout.body.right(), theme::SPACE_2);
+    let inside = |bounds: &Bounds<f32>| {
+        let corner = point(bounds.right(), bounds.bottom());
+        layout.card.contains(&bounds.origin) && layout.card.contains(&corner)
+    };
+    assert!(inside(&layout.meter), "the meter tracks stay in the card");
+    assert!(inside(&knob.dial), "the fader track stays in the card");
+    assert!(
+        layout.body.right() < layout.meter.left() && layout.body.right() < knob.dial.left(),
+        "strip and track sit right of the body"
+    );
+    assert!(
+        !knob.dial.intersects(&layout.meter),
+        "the fader track and the meter tracks never share pixels"
+    );
+    // The meter columns run to the body's bottom edge; the readout owns
+    // the line above the strip and aligns with the tracks' left edge.
+    assert_close(layout.meter.bottom(), layout.body.bottom());
+    // Clear of the meter's lamp reach too, so a click on the readout never
+    // lands on the meter.
+    assert!(
+        knob.value.bounds.bottom() <= layout.meter.top() - theme::card::METER_LAMP_REACH,
+        "the readout must stay out of the meter's lamp reach"
+    );
+    assert_close(knob.value.bounds.left(), layout.meter.left());
+    // The cap's travel spans exactly the meter's vertical extent, like the
+    // virtual input's fader.
+    let axis = layout.fader_axis(&frame, knob.dial);
+    let meter = frame.window_rect(layout.meter);
+    assert_close(axis.center(1.), f32::from(meter.top()));
+    assert_close(axis.center(0.), f32::from(meter.bottom()));
+
+    // The fader track answers as the knob, the meter tracks as the meter.
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    assert_eq!(
+        hit(&knob.dial),
+        Some(HitTarget::Knob {
+            node: "media",
+            control: super::KnobControl::VirtualInputGain
+        })
+    );
+    assert_eq!(hit(&layout.meter), Some(HitTarget::Meter { node: "media" }));
+}

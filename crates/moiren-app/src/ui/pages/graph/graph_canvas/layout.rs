@@ -383,6 +383,11 @@ pub struct NodeLayout {
     pub detail: TextLayout,
     pub meter: Bounds<f32>,
     pub virtual_fader: bool,
+    /// The card carries the vertical strip fader at its right edge, next to
+    /// the meter tracks: the virtual input (application rows above) and the
+    /// media playlist (console above). Orthogonal to `virtual_fader`, which
+    /// also means "this card lists applications".
+    pub output_fader: bool,
     pub reduction: Option<Bounds<f32>>,
     pub knobs: Vec<KnobLayout>,
     pub chip: Option<ChipLayout>,
@@ -437,7 +442,9 @@ impl NodeLayout {
         dial: Bounds<f32>,
     ) -> super::FaderAxis {
         let dial = frame.window_rect(dial);
-        if self.virtual_fader {
+        // Both strip-fader cards sweep vertically beside their meter
+        // tracks; every other fader runs horizontally along the body.
+        if self.virtual_fader || self.output_fader {
             super::FaderAxis::vertical(
                 f32::from(dial.top()),
                 f32::from(dial.size.height),
@@ -460,7 +467,15 @@ impl NodeLayout {
         let left = node.x + padding;
         let right = node.x + width - padding;
         let virtual_fader = node.vad_playback.is_some();
-        let meter_gutter = if virtual_fader {
+        // Both strip-fader cards reserve the virtual input's right strip
+        // (meter tracks plus the fader rail); every other card keeps the
+        // bare meter gutter.
+        let output_fader = node
+            .knobs
+            .first()
+            .is_some_and(|knob| knob.control == super::KnobControl::VirtualInputGain);
+        let media_fader = output_fader && !virtual_fader;
+        let meter_gutter = if output_fader {
             theme::card::VIRTUAL_INPUT_STRIP_W + theme::SPACE_2
         } else {
             theme::card::METER_GUTTER
@@ -514,7 +529,14 @@ impl NodeLayout {
             .collect();
         let chip_top = body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.;
         let fader_inset = theme::card::VIRTUAL_INPUT_FADER_GRAB / 2.;
-        let meter_top = body_top + theme::card::CHIP_BODY_H - theme::SPACE_1;
+        // The strip's tracks start below the card's top row: the virtual
+        // input keeps its binding-chip line clear, the media card leaves
+        // that line to the fader's value readout.
+        let meter_top = if media_fader {
+            body_top + theme::card::MEDIA_STRIP_TOP
+        } else {
+            body_top + theme::card::CHIP_BODY_H - theme::SPACE_1
+        };
         let vertical_dial = Bounds::new(
             point(
                 right - theme::card::VIRTUAL_INPUT_FADER_W,
@@ -525,7 +547,7 @@ impl NodeLayout {
                 body.bottom() - meter_top + 2. * fader_inset,
             ),
         );
-        let meter = if virtual_fader {
+        let meter = if output_fader {
             Bounds::new(
                 point(right - theme::card::VIRTUAL_INPUT_STRIP_W, meter_top),
                 size(theme::card::METER_SPAN, body.bottom() - meter_top),
@@ -565,9 +587,12 @@ impl NodeLayout {
                     return KnobLayout {
                         dial: vertical_dial,
                         label: TextLayout::new(0., 0., 0., 0.),
+                        // The virtual input's readout shares the binding
+                        // chip's line; the media card has no chip, so its
+                        // readout hugs the body top above the strip.
                         value: TextLayout::new(
                             right - theme::card::VIRTUAL_INPUT_STRIP_W,
-                            chip_top,
+                            if media_fader { body_top } else { chip_top },
                             theme::card::VIRTUAL_INPUT_STRIP_W,
                             theme::TEXT_XS,
                         ),
@@ -795,6 +820,7 @@ impl NodeLayout {
             ),
             meter,
             virtual_fader,
+            output_fader,
             reduction,
             knobs,
             chip,
@@ -823,6 +849,7 @@ impl NodeLayout {
             detail: self.detail.project(camera),
             meter: camera.project_rect(self.meter),
             virtual_fader: self.virtual_fader,
+            output_fader: self.output_fader,
             reduction: self.reduction.map(|bounds| camera.project_rect(bounds)),
             knobs: self
                 .knobs
@@ -919,6 +946,7 @@ impl NodeLayout {
             detail: text(&self.detail),
             meter: self.meter + point(dx, dy),
             virtual_fader: self.virtual_fader,
+            output_fader: self.output_fader,
             reduction: self.reduction.map(|bounds| bounds + point(dx, dy)),
             knobs: self
                 .knobs

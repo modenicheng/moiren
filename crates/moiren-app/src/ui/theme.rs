@@ -258,6 +258,15 @@ pub mod card {
         + MEDIA_ROWS as f32 * MEDIA_ROW_H
         + MEDIA_ROW_GAP
         + MEDIA_FOOTER_H;
+    /// The media card is wider than the base card: its console (cover, title,
+    /// transport, waveform) and the right strip (meters + fader) share one
+    /// row without squeezing the footer.
+    pub const MEDIA_CARD_W: f32 = 320.;
+    /// The media card's right strip (fader + meters) starts this far below
+    /// the body top: the fader's value readout owns the line above it, clear
+    /// of the meter's lamp reach so a click on the readout never lands on
+    /// the meter.
+    pub const MEDIA_STRIP_TOP: f32 = 18.;
     /// Base distance from the card top to the first port anchor; taller
     /// bodies push the port rail down instead of overlapping the meter.
     pub const PORT_GAP: f32 = 14.;

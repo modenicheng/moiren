@@ -248,12 +248,15 @@ pub struct CardFault {
 
 impl CanvasNode {
     /// Every card is a strip of one width except the spectrum analyzer,
-    /// whose plot earns a wider, 4:3 card.
+    /// whose plot earns a wider, 4:3 card, and the media playlist, whose
+    /// console and right strip share one row.
     pub fn width(&self) -> f32 {
         if self.vad_playback.is_some() {
             theme::NODE_WIDTH + theme::SPACE_6
         } else if self.spectrum {
             theme::card::SPECTRUM_W
+        } else if self.media.is_some() {
+            theme::card::MEDIA_CARD_W
         } else {
             theme::NODE_WIDTH
         }
@@ -630,6 +633,12 @@ impl CanvasWorld {
                         .any(|import| import.node == id),
                 });
                 card.body_height = card.body_height.max(theme::card::MEDIA_BODY_H);
+                // The output fader rides the generic knob pipeline: it reads
+                // and writes the node's strip gain like the virtual input's
+                // does. Pushed after the body-height settle above, so the
+                // "knobs own the body height" rule never applies here.
+                card.knobs
+                    .push(knob(KnobControl::VirtualInputGain, t!("Gain").to_string()));
             }
             // IO binding chips: sources and sinks name what they are wired
             // to; tone sources show their frequency knob instead.
