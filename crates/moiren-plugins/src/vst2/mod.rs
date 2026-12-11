@@ -172,6 +172,9 @@ fn load_module(path: &Path) -> Result<Vst2Module, PluginError> {
 /// Everything learned from one opened effect, before activation.
 struct OpenedEffect {
     descriptor: PluginDescriptor,
+    /// Raw declared input count; `descriptor.input_channels` is the main
+    /// width (the first `num_outputs` inputs), not this.
+    num_inputs: u32,
     parameters: Vec<PluginParameterSpec>,
     effect: *mut AEffect,
     context: *mut HostContext,
@@ -297,6 +300,25 @@ unsafe fn open_effect(
     let categories = vst2_category_tag(category)
         .map(|tag| vec![tag.to_owned()])
         .unwrap_or_default();
+    // Main-pair ruling (design 27 §4.2.5): the main input is the first
+    // `num_outputs` inputs so the main pair stays equal-width. A plugin
+    // with fewer inputs keeps its raw count — the instantiate gate still
+    // rejects it, and a synth's scanned descriptor must not grow fake main
+    // inputs. The inputs beyond the main width group into descriptor buses;
+    // VST2 declares no extra outputs, so that list stays empty.
+    let main_width = num_inputs.min(num_outputs);
+    let buses = if num_inputs > num_outputs {
+        // SAFETY: the effect is open; the pin-properties opcodes are
+        // documented pre-activation control calls.
+        let pins =
+            unsafe { pins::query_pins(effect, num_inputs as i32, EFF_GET_INPUT_PROPERTIES, "in") };
+        PluginBusLayout {
+            aux_inputs: pins::split_extra_inputs(&pins[num_outputs as usize..], num_outputs),
+            aux_outputs: Vec::new(),
+        }
+    } else {
+        PluginBusLayout::default()
+    };
     let descriptor = PluginDescriptor {
         format: PluginFormat::Vst2,
         // Placeholder; callers overwrite it before the descriptor escapes.
@@ -311,16 +333,17 @@ unsafe fn open_effect(
             (version >> 8) & 0xf,
             version & 0xff
         ),
-        input_channels: num_inputs,
+        input_channels: main_width,
         output_channels: num_outputs,
         is_synth: flags & EFF_FLAGS_IS_SYNTH != 0,
         has_editor: flags & EFF_FLAGS_HAS_EDITOR != 0,
         categories,
-        buses: PluginBusLayout::default(),
+        buses,
     };
 
     Ok(OpenedEffect {
         descriptor,
+        num_inputs,
         parameters,
         effect,
         context,
@@ -388,8 +411,15 @@ pub(crate) struct Vst2Audio {
     descriptor: PluginDescriptor,
     core: Arc<Vst2Core>,
     latency: u32,
+    /// One slot per declared input pin: the main width first, then every
+    /// extra channel. Extra slots point at `zero_plane` rows unless the
+    /// per-call aux routing overwrites them.
     input_ptrs: Box<[*const f32]>,
     output_ptrs: Box<[*mut f32]>,
+    /// Read-only zero plane covering every extra input channel, one
+    /// `plane_frames`-sample row per channel; allocated at instantiation
+    /// and never written (design 27 §4.2.5).
+    zero_plane: Box<[f32]>,
     ui_to_rt: Consumer<PluginParamEvent>,
 }
 
@@ -432,18 +462,21 @@ fn instantiate_parts(
     // SAFETY: the returned effect is fully owned by this function's scope;
     // every failure path below closes it via close_effect.
     let mut opened = unsafe { open_effect(module, sample_rate, max_block_frames)? };
-    if opened.descriptor.input_channels == 0
-        || opened.descriptor.input_channels != opened.descriptor.output_channels
-    {
-        let (input, output) = (
-            opened.descriptor.input_channels,
-            opened.descriptor.output_channels,
-        );
+    // Main-pair gate (design 27 §4.2.5): the main pair is the first
+    // `num_outputs` inputs against `num_outputs`, so a wider declared input
+    // count hosts with its surplus as extra input buses. Fewer inputs than
+    // outputs — synths included — and output-free plugins keep today's
+    // rejection, reported with the raw declared counts.
+    let (num_inputs, num_outputs) = (opened.num_inputs, opened.descriptor.output_channels);
+    if num_outputs == 0 || num_inputs < num_outputs {
         // SAFETY: opened effect with an attached context.
         unsafe { close_effect(opened.effect, opened.context) };
-        return Err(PluginError::NoAudioPorts { input, output });
+        return Err(PluginError::NoAudioPorts {
+            input: num_inputs,
+            output: num_outputs,
+        });
     }
-    let channels = opened.descriptor.output_channels as usize;
+    let channels = num_outputs as usize;
     let dispatcher = |opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32| -> isize {
         // SAFETY: the open effect only receives documented control
         // opcodes on the control side here.
@@ -466,6 +499,29 @@ fn instantiate_parts(
             .unwrap_or_else(|p| p.into_inner()) = Some(ui_to_rt_tx);
     }
 
+    // RT plumbing, all allocated here and never on the audio path. The
+    // input pointer table spans the effect's full declared `numInputs` —
+    // the VST2 process contract carries one pointer per pin — with the main
+    // width first. Every extra slot is born pointing at its row of a
+    // never-written zero plane, so channels no declared bus covers, and
+    // every bus before its first per-call refresh, feed the plugin real
+    // zeros; VST2 has no silence flags, which makes those zeros the only
+    // silence guarantee an unconnected sidechain gets.
+    let total_inputs = num_inputs as usize;
+    let plane_frames = max_block_frames.max(1) as usize;
+    let extra_channels = total_inputs - channels;
+    let mut input_ptrs = vec![std::ptr::null(); total_inputs].into_boxed_slice();
+    let output_ptrs = vec![std::ptr::null_mut(); channels].into_boxed_slice();
+    let zero_plane = vec![0.0f32; extra_channels * plane_frames].into_boxed_slice();
+    {
+        // SAFETY: the plane holds exactly `extra_channels` rows of
+        // `plane_frames` samples and the slots index those rows in order.
+        let plane = zero_plane.as_ptr();
+        for (row, slot) in input_ptrs[channels..].iter_mut().enumerate() {
+            *slot = unsafe { plane.add(row * plane_frames) };
+        }
+    }
+
     let core = Arc::new(Vst2Core {
         effect: opened.effect,
         context: opened.context,
@@ -477,8 +533,9 @@ fn instantiate_parts(
             descriptor: opened.descriptor.clone(),
             core: Arc::clone(&core),
             latency,
-            input_ptrs: vec![std::ptr::null(); channels].into_boxed_slice(),
-            output_ptrs: vec![std::ptr::null_mut(); channels].into_boxed_slice(),
+            input_ptrs,
+            output_ptrs,
+            zero_plane,
             ui_to_rt: ui_to_rt_rx,
         },
         Vst2Controller {
@@ -591,19 +648,14 @@ impl PluginInstance for Vst2Audio {
         audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError> {
-        // Aux input buses are wired by the VST2 multi-bus task; nothing may
-        // route into them until that task reads them here.
-        debug_assert!(
-            audio.aux_inputs.is_empty(),
-            "aux inputs are wired by the VST2 multi-bus task"
-        );
         let PluginProcessAudio {
             main_inputs: inputs,
             main_outputs: outputs,
-            ..
+            aux_inputs,
         } = audio;
-        debug_assert_eq!(self.input_ptrs.len(), inputs.len());
-        debug_assert_eq!(self.output_ptrs.len(), outputs.len());
+        let main_channels = self.descriptor.input_channels as usize;
+        debug_assert_eq!(inputs.len(), main_channels);
+        debug_assert_eq!(outputs.len(), self.descriptor.output_channels as usize);
         let frames = outputs.first().map_or(0, |c| c.len());
         while let Ok(event) = self.ui_to_rt.pop() {
             unsafe {
@@ -623,11 +675,63 @@ impl PluginInstance for Vst2Audio {
                 )
             };
         }
-        for (slot, channel) in self.input_ptrs.iter_mut().zip(inputs) {
+        // Main bus: the first `input_channels` pins, exactly as before the
+        // extra-input split.
+        for (slot, channel) in self.input_ptrs.iter_mut().take(main_channels).zip(inputs) {
             *slot = channel.as_ptr();
         }
         for (slot, channel) in self.output_ptrs.iter_mut().zip(outputs.iter_mut()) {
             *slot = channel.as_mut_ptr();
+        }
+        // Extra input buses (design 27 §4.2.5): the table spans the effect's
+        // full `numInputs`, so every extra pin needs a live pointer. A
+        // connected, width-matching `aux_inputs` entry feeds the caller's
+        // slices; any other bus — unconnected, missing (the engine passes
+        // `aux_inputs: &[]` until S4b wires the routing), or mismatched —
+        // is served from the zero plane allocated at instantiation, because
+        // the caller's slices cannot be trusted to be zero.
+        let extra_channels = self.input_ptrs.len().saturating_sub(main_channels);
+        let plane_frames = self.zero_plane.len().checked_div(extra_channels).unwrap_or(0);
+        for (slot_number, bus) in self.descriptor.buses.aux_inputs.iter().enumerate() {
+            let first = bus.index as usize;
+            let channels = bus.channels as usize;
+            // Discovery derived these buses over the same open effect the
+            // table was sized from, but a misreporting plugin must not
+            // panic the audio thread: skip a bus whose channel range does
+            // not sit inside the table beyond the main width — its slots
+            // keep the zero-plane pointers stamped at instantiation.
+            let slots = if first >= main_channels {
+                first
+                    .checked_add(channels)
+                    .and_then(|last| self.input_ptrs.get_mut(first..last))
+            } else {
+                None
+            };
+            let Some(slots) = slots else {
+                continue;
+            };
+            match aux_inputs
+                .get(slot_number)
+                .filter(|aux| aux.connected && aux.channels.len() == channels)
+            {
+                Some(aux) => {
+                    for (slot, source) in slots.iter_mut().zip(aux.channels) {
+                        *slot = source.as_ptr();
+                    }
+                }
+                None => {
+                    debug_assert!(
+                        frames <= plane_frames,
+                        "block length must not exceed the zero plane's per-row capacity"
+                    );
+                    for (offset, slot) in slots.iter_mut().enumerate() {
+                        let row = first + offset - main_channels;
+                        // SAFETY: the plane holds one row of `plane_frames`
+                        // samples per extra channel and is never written.
+                        *slot = unsafe { self.zero_plane.as_ptr().add(row * plane_frames) };
+                    }
+                }
+            }
         }
         let Some(process) = (unsafe { (*self.core.effect).process_replacing }) else {
             return Err(PluginProcessError::Vst2MissingProcess);
@@ -920,7 +1024,8 @@ impl PluginController for Vst2Controller {
 }
 
 /// Probe a VST2 module: open, read properties, close. The descriptor's
-/// channel counts are the effect's declared pin counts.
+/// channel counts are the main pair's widths (the first `numOutputs`
+/// inputs, design 27 §4.2.5), with any extra inputs listed in `buses`.
 pub(crate) fn scan_descriptor(path: &Path) -> Result<PluginDescriptor, PluginError> {
     let module = load_module(path)?;
     // SAFETY: the effect is closed below on both success and failure paths

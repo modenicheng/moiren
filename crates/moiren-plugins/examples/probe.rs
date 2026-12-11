@@ -13,8 +13,10 @@
 //! retained for log comparison), CLAP audio port tables from the production
 //! discovery (`clap::ports::discover_ports`, design 27 §4.2.4) with the S0-b
 //! main-flag positions derived on top, and VST2 pin properties read from
-//! `effGetInputProperties` / `effGetOutputProperties` (S0-b) — no render,
-//! no state round-trip.
+//! `effGetInputProperties` / `effGetOutputProperties` (S0-b) plus the
+//! extra-input grouping the host's open path uses
+//! (`vst2::pins::split_extra_inputs`, design 27 §4.2.5) — no render, no
+//! state round-trip.
 //!
 //! Usage:
 //!
@@ -33,6 +35,7 @@ use moiren_plugins::{
     clap::ports,
     instantiate,
     scan::{default_directories, scan_directories},
+    spec::{PluginAudioBus, PluginBusLayout},
     vst2::pins,
     vst3::{abi, buses},
 };
@@ -124,6 +127,7 @@ fn probe(index: usize, descriptor: &PluginDescriptor) {
         live.output_channels,
         instance.latency_frames()
     );
+    print_buses_beyond_main(&live.buses);
 
     let parameters = instance.parameters();
     println!("  parameters: {}", parameters.len());
@@ -282,10 +286,33 @@ fn port_line(port: &ports::PortReport) -> String {
     )
 }
 
+/// Prints the descriptor's buses beyond the main pair, if any: the extra
+/// inputs (and, where a format declares them, outputs) a live instance
+/// accepted (design 27 §4.2).
+fn print_buses_beyond_main(buses: &PluginBusLayout) {
+    if buses.aux_inputs.is_empty() && buses.aux_outputs.is_empty() {
+        return;
+    }
+    println!("  buses beyond the main pair:");
+    for bus in buses.aux_inputs.iter().chain(&buses.aux_outputs) {
+        println!("    {}", extra_bus_line(bus));
+    }
+}
+
+/// One grep-able line per extra bus.
+fn extra_bus_line(bus: &PluginAudioBus) -> String {
+    format!(
+        "bus [{}] name=\"{}\" ch={} role={:?} default_active={}",
+        bus.index, bus.name, bus.channels, bus.role, bus.default_active
+    )
+}
+
 /// Prints the read-only VST2 pin report for one scanned descriptor
 /// (design 27 S0-b): header pin counts plus per-pin properties from
-/// `effGetInputProperties` / `effGetOutputProperties` (hypothesis A-2).
-/// No activation, no rendering.
+/// `effGetInputProperties` / `effGetOutputProperties` (hypothesis A-2),
+/// then the extra-input grouping the host's open path fills the
+/// descriptor's `buses` with (design 27 §4.2.5). No activation, no
+/// rendering.
 fn probe_vst2_pins(descriptor: &PluginDescriptor) {
     // Flush before the plugin runs: if it hangs or crashes, this line is
     // the only clue about which plugin was at fault.
@@ -306,6 +333,14 @@ fn probe_vst2_pins(descriptor: &PluginDescriptor) {
     );
     for pin in report.inputs.iter().chain(&report.outputs) {
         println!("    {}", pin_line(pin));
+    }
+    let num_outputs = report.num_outputs.max(0) as u32;
+    let num_inputs = report.num_inputs.max(0) as u32;
+    if num_inputs > num_outputs {
+        println!("  extra input buses:");
+        for bus in pins::split_extra_inputs(&report.inputs[num_outputs as usize..], num_outputs) {
+            println!("    {}", extra_bus_line(&bus));
+        }
     }
 }
 
