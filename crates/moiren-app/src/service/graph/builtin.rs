@@ -128,6 +128,14 @@ impl BuiltinState {
         }
     }
 
+    /// The settings as one engine `NodeConfig`. Since design 27's S3b-2 this
+    /// only serves validation: preparation keeps Gate and Limiter (like
+    /// Compressor) prepared from their default static shape and ships the
+    /// real values as parameters, so it no longer calls this for them.
+    /// `BuiltinState::validate` still lowers the real settings into an
+    /// isolated project for the engine to check domains and channel layouts,
+    /// and the other builtin kinds keep baking their settings into prepared
+    /// configs through here.
     pub(super) fn node_config(&self, kind: NodeKind) -> Result<Option<NodeConfig>, String> {
         let (expected, config) = match self.resolved(kind) {
             Self::None => return Ok(None),
