@@ -12,7 +12,7 @@ use rust_i18n::t;
 use super::inspector_dials::{Dial, dial_bank};
 use super::*;
 use crate::service::GraphEdit;
-use crate::ui::ports::{main_input_count, main_input_index, main_inputs};
+use crate::ui::ports::{main_in_edges, main_input_count, main_input_index, main_inputs};
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::overlay_scrollbar::{clamped_offset, notify_owner, scroll_region};
 use controls::*;
@@ -288,7 +288,11 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             "%{outputs} output ports · %{inputs} input ports · %{connections} direct connections",
                             outputs = outputs.len(),
                             inputs = inputs.len(),
-                            connections = graph.edges().len()
+                            connections = graph
+                                .nodes()
+                                .iter()
+                                .map(|node| main_in_edges(graph, node.id()).count())
+                                .sum::<usize>()
                         )))),
                 ),
         )
