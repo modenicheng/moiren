@@ -845,7 +845,8 @@ mod signal_tests {
     /// the effective source the real signal bus delivered plus the reduction
     /// reading of the same block, so every cell proves both topics publish.
     /// The wired feed is the hand-built two-input IO of the sidechain tests
-    /// (built-in nodes have no sidechain ports until S3c-1, R-cz).
+    /// (R-cz); the graph-level sidechain edge is covered by
+    /// `tests/compiler/dynamics_sidechain.rs`.
     fn paired_matrix_cell<S: ProcessingSample>(
         requested: SidechainSource,
         feed: bool,

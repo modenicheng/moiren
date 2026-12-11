@@ -40,8 +40,10 @@ pub struct GraphNodeDocument {
     pub input_channels: Option<usize>,
     pub input_count: usize,
     /// Nominal width of each sidechain input port in port order; only a
-    /// plugin node may declare them. Absence restores the main input only,
-    /// matching documents written before sidechain ports existed.
+    /// plugin node may declare them. An absent field restores a plugin
+    /// node's main input only, matching documents written before sidechain
+    /// ports existed; the builtin dynamics kinds declare their sidechain
+    /// port in `port_layout` and are never documented here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sidechain_inputs: Vec<usize>,
     pub label: String,
