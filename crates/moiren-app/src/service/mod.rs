@@ -142,6 +142,6 @@ use std::{
     thread,
     time::Duration,
 };
-// Test-only service modules reach these through `use super::*`.
+// Test-only service modules reach this through `use super::*`.
 #[cfg(test)]
-use std::sync::{atomic::AtomicUsize, mpsc};
+use std::sync::mpsc;

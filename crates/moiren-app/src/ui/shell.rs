@@ -370,6 +370,16 @@ pub struct StudioShell {
     pub(crate) touchpad: super::touchpad::TouchpadRegistration,
 }
 
+/// The shell's text inputs, assembled together with their subscriptions by
+/// [`StudioShell::input_states`].
+struct ShellInputs {
+    node_search: Entity<component::input::InputState>,
+    settings_plugin_search: Entity<component::input::InputState>,
+    library_plugin_search: Entity<component::input::InputState>,
+    node_name: Entity<component::input::InputState>,
+    media_playlist_name: Entity<component::input::InputState>,
+}
+
 impl StudioShell {
     pub(crate) fn new(
         state: Entity<UiState>,
@@ -401,15 +411,9 @@ impl StudioShell {
             }
             registration
         };
-        // Input-state assembly: the four text inputs and their
+        // Input-state assembly: the five text inputs and their
         // subscriptions (see `input_states` below).
-        let (
-            node_search,
-            settings_plugin_search,
-            library_plugin_search,
-            node_name,
-            media_playlist_name,
-        ) = Self::input_states(window, cx);
+        let inputs = Self::input_states(window, cx);
         let meters = MeterSubscriptions::new();
         let startup = startup.unwrap_or_else(|| crate::project::DesktopPreferences {
             preferences: crate::project::load_preferences().unwrap_or_default(),
@@ -485,7 +489,7 @@ impl StudioShell {
                 menu: None,
                 scroll: ScrollHandle::new(),
                 panel: settings_panel,
-                plugins: settings::PluginSettingsState::new(settings_plugin_search),
+                plugins: settings::PluginSettingsState::new(inputs.settings_plugin_search),
             },
             plugin_actions: Default::default(),
             preferences,
@@ -524,7 +528,7 @@ impl StudioShell {
                 playlist_menu: None,
                 playlist_menu_scroll: ScrollHandle::new(),
                 pending_node_spawn: None,
-                node_search,
+                node_search: inputs.node_search,
                 controls: graph_controls,
                 meter_frame: graph_meter_frame,
                 canvas_frame: graph_canvas_frame,
@@ -559,10 +563,10 @@ impl StudioShell {
             #[cfg(feature = "gpui-test")]
             trace: Default::default(),
             inspector: sidebar::InspectorState {
-                node_name,
+                node_name: inputs.node_name,
                 rename_focus: cx.focus_handle(),
                 node_name_editing: None,
-                media_playlist_name,
+                media_playlist_name: inputs.media_playlist_name,
                 media_playlist_editing: None,
                 media_playlist_name_invalid: false,
                 dials: pages::inspector_dials::InspectorDials::new(window, cx),
@@ -582,7 +586,7 @@ impl StudioShell {
                 rail_panel: library_rail_panel,
                 width: theme::LIBRARY_WIDTH,
                 tab: sidebar::LibraryTab::default(),
-                plugin_search: library_plugin_search,
+                plugin_search: inputs.library_plugin_search,
                 plugin_format: None,
                 plugin_group: sidebar::PluginGroupMode::default(),
                 collapsed_groups: Default::default(),
@@ -675,19 +679,10 @@ impl StudioShell {
         shell
     }
 
-    /// The five shell text inputs and their subscriptions, in the order the
-    /// struct literal consumes them (extraction only: same constructions,
-    /// same subscription side effects, same entity order).
-    fn input_states(
-        window: &mut Window,
-        cx: &mut Context<StudioShell>,
-    ) -> (
-        Entity<component::input::InputState>,
-        Entity<component::input::InputState>,
-        Entity<component::input::InputState>,
-        Entity<component::input::InputState>,
-        Entity<component::input::InputState>,
-    ) {
+    /// The five shell text inputs and their subscriptions (see
+    /// [`ShellInputs`]; extraction only: same constructions, same
+    /// subscription side effects, same entity order).
+    fn input_states(window: &mut Window, cx: &mut Context<StudioShell>) -> ShellInputs {
         let node_search = cx.new(|cx| {
             component::input::InputState::new(window, cx).placeholder(t!("Search nodes"))
         });
@@ -749,13 +744,13 @@ impl StudioShell {
             },
         )
         .detach();
-        (
+        ShellInputs {
             node_search,
             settings_plugin_search,
             library_plugin_search,
             node_name,
             media_playlist_name,
-        )
+        }
     }
 
     /// The meter layers shared with the mixer, graph canvas, and inspector
