@@ -908,6 +908,93 @@ fn stereo_link_decides_between_per_channel_and_shared_detectors() {
 }
 
 #[test]
+fn partial_link_blends_the_quiet_channel_toward_the_loudest() {
+    fn check<S: ProcessingSample>() {
+        // Left at full scale, right at -16 dB against the -12 dB threshold:
+        // only the midpoint pins the geometric blend. Link 0 leaves the
+        // quiet channel under the threshold on its own level (unity), link
+        // 0.5 lifts its peak to the blend db(-8), over the threshold, and
+        // link 1 lifts it to the loud full scale.
+        let mixed = vec![vec![1.0; 4], vec![db(-16.0); 4]];
+        let input = seeded::<S>(&mixed);
+        let at_link = |link: f64| {
+            render::<S>(
+                LimiterSettings {
+                    sidechain: SidechainSettings {
+                        stereo_link: link,
+                        ..SidechainSettings::default()
+                    },
+                    ..immediate()
+                },
+                &mixed,
+                None,
+                &[4],
+                false,
+                &[],
+                48_000.0,
+            )
+        };
+        // The loud channel ducks to the threshold under every link: the
+        // matrix would be dead if the detector never left unity.
+        for link in [0.0, 0.5, 1.0] {
+            let output = at_link(link);
+            close(output[0][3], db(-12.0));
+        }
+        // Unlinked, the quiet channel sits below the threshold on its own
+        // level and passes untouched through the same rounding the kernel
+        // applies.
+        let output = at_link(0.0);
+        assert_equal(&output[1], &input[1]);
+        // Midpoint link blends the peaks geometrically:
+        // sqrt(1.0 * db(-16)) = db(-8), above the threshold, so the quiet
+        // channel ducks by the threshold-to-peak ratio db(-12) / db(-8) =
+        // db(-4), landing at db(-20).
+        let output = at_link(0.5);
+        close(output[1][3], db(-16.0) * db(-4.0));
+        // Fully linked, the loud peak drives the shared detector: the quiet
+        // channel takes the loud channel's db(-12) duck, landing at db(-28).
+        let output = at_link(1.0);
+        close(output[1][3], db(-16.0) * db(-12.0));
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn input_gain_folds_into_the_detection_before_the_threshold() {
+    fn check<S: ProcessingSample>() {
+        // A -18 dB level alone sits under the -12 dB threshold; with a
+        // +12 dB input gain folded into the detection it rises to -6 dB and
+        // must duck on both detector paths (link 0 feeds each slot its own
+        // gained peak, link 1 folds the maximum). The input gain also rides
+        // the output once, so the ducked level lands back at the threshold:
+        // db(-18) * db(12) * db(-6) = db(-12).
+        let quiet = vec![vec![db(-18.0); 4]];
+        for link in [0.0, 1.0] {
+            let output = render::<S>(
+                LimiterSettings {
+                    input_gain_db: 12.0,
+                    sidechain: SidechainSettings {
+                        stereo_link: link,
+                        ..SidechainSettings::default()
+                    },
+                    ..immediate()
+                },
+                &quiet,
+                None,
+                &[4],
+                false,
+                &[],
+                48_000.0,
+            );
+            close(output[0][3], db(-12.0));
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
 fn the_sidechain_hpf_removes_low_energy_before_detection() {
     fn check<S: ProcessingSample>() {
         const SR: f64 = 48_000.0;

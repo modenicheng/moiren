@@ -882,6 +882,56 @@ fn stereo_link_decides_between_per_channel_and_shared_detectors() {
 }
 
 #[test]
+fn partial_link_opens_the_quiet_channel_with_the_loud_one() {
+    fn check<S: ProcessingSample>() {
+        // Left at full scale, right at -20 dB against the -12 dB threshold:
+        // only the midpoint pins the blend. Link 0 leaves the quiet channel
+        // on its own level (gate closed on the range floor), link 0.5 lifts
+        // its peak to the blend db(-10), over the threshold, and link 1
+        // lifts it to the loud full scale.
+        let mixed = vec![vec![1.0; 4], vec![db(-20.0); 4]];
+        let input = seeded::<S>(&mixed);
+        let at_link = |link: f64| {
+            render::<S>(
+                GateSettings {
+                    sidechain: SidechainSettings {
+                        stereo_link: link,
+                        ..SidechainSettings::default()
+                    },
+                    ..immediate()
+                },
+                &mixed,
+                None,
+                &[4],
+                false,
+                &[],
+                48_000.0,
+            )
+        };
+        // The loud channel's gate is open under every link: the matrix would
+        // be dead if the detector never opened (unity gain is exact).
+        for link in [0.0, 0.5, 1.0] {
+            let output = at_link(link);
+            assert_equal(&output[0], &input[0]);
+        }
+        // Unlinked, the quiet channel closes on its own level: full range
+        // attenuation through the same rounding the kernel applies.
+        let output = at_link(0.0);
+        close(output[1][3], input[1][3] * db(-80.0));
+        // Midpoint link blends the peaks geometrically:
+        // sqrt(1.0 * db(-20)) = db(-10), over the -12 dB threshold, so the
+        // quiet channel's own gate opens and it passes untouched.
+        let output = at_link(0.5);
+        assert_equal(&output[1], &input[1]);
+        // Fully linked, the loud peak opens the quiet channel's gate too.
+        let output = at_link(1.0);
+        assert_equal(&output[1], &input[1]);
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
 fn the_sidechain_hpf_removes_low_energy_before_detection() {
     fn check<S: ProcessingSample>() {
         const SR: f64 = 48_000.0;
