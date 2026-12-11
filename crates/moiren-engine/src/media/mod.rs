@@ -4,7 +4,9 @@
 //! This module is the ring ([`MediaFeed`]) and its RT consumer
 //! ([`MediaSource`]). The pipeline that fills the ring — probe, decode,
 //! resample, channel map, and the [`session`] worker that chains them — lives
-//! in the sibling modules and never runs on the audio thread.
+//! in the sibling modules and never runs on the audio thread, and neither
+//! does [`analyze`], the one-shot per-track analysis (tags, cover bytes,
+//! waveform peaks) behind the playlist UI.
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicU64, Ordering},
@@ -15,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::processor::{ProcessorError, builtin::MAX_CHANNELS};
 
+pub mod analyze;
 pub mod decode;
 mod error;
 pub mod mix;
