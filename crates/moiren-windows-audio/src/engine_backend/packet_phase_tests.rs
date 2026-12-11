@@ -35,6 +35,8 @@ const JITTER: [usize; 8] = [0, 48, 16, 32, 0, 32, 48, 16];
 struct PacketProvider {
     playback: Mutex<Option<AudioWriter<f32>>>,
     microphone: Mutex<Option<AudioReader<f32>>>,
+    playback_status_polls: Arc<AtomicUsize>,
+    microphone_status_polls: Arc<AtomicUsize>,
 }
 
 impl PacketProvider {
@@ -60,7 +62,7 @@ impl VirtualBoundaryProvider for PacketProvider {
             producer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             consumer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             probe: Arc::new(BoundaryProbe::default()),
-            session: Box::new(TraceSession),
+            session: Box::new(TraceSession(self.playback_status_polls.clone())),
         })
     }
 
@@ -78,18 +80,19 @@ impl VirtualBoundaryProvider for PacketProvider {
             producer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             consumer_quiesced_epoch: Arc::new(AtomicU64::new(0)),
             probe: Arc::new(BoundaryProbe::default()),
-            session: Box::new(TraceSession),
+            session: Box::new(TraceSession(self.microphone_status_polls.clone())),
         })
     }
 }
 
-struct TraceSession;
+struct TraceSession(Arc<AtomicUsize>);
 impl VirtualResourceSession for TraceSession {
     fn activate(&self) -> Result<(), BackendError> {
         Ok(())
     }
     fn cancel(&self) {}
     fn status(&self) -> OwnerStatus {
+        self.0.fetch_add(1, Ordering::Release);
         OwnerStatus::Running
     }
     fn stop_and_join(self: Box<Self>) -> Result<(), BackendError> {
@@ -225,8 +228,15 @@ fn trace(phase: usize, delay: usize) -> Trace {
     engine.render(GRAPH).unwrap();
     let mut startup = [0.0; GRAPH * 2];
     output.read_interleaved(&mut startup).unwrap();
+    // Wait until each boundary worker has published its prepared boundary into
+    // the RT incoming slot (virtual_io polls status() once before publishing and
+    // again after slot.fill_from_iter), so the fast render loop never fills the
+    // carrier before the first boundary handoff.
     super::wait_until(|| {
-        provider.playback.lock().unwrap().is_some() && provider.microphone.lock().unwrap().is_some()
+        provider.playback.lock().unwrap().is_some()
+            && provider.microphone.lock().unwrap().is_some()
+            && provider.playback_status_polls.load(Ordering::Acquire) >= 2
+            && provider.microphone_status_polls.load(Ordering::Acquire) >= 2
     });
     let mut playback = provider.playback.lock().unwrap().take().unwrap();
     let mut microphone = provider.microphone.lock().unwrap().take().unwrap();
