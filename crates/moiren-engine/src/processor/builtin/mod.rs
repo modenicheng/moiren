@@ -75,9 +75,8 @@ mod gate;
 mod limiter;
 mod pan;
 mod passthrough;
-// Shared sidechain detector conditioning; every pub(crate) item inside is
-// dead until wired by the Compressor / Gate / Limiter sidechain tasks.
-#[allow(dead_code)]
+// Shared sidechain detector conditioning, now driven by all three linked
+// dynamics kernels (Compressor, Gate, Limiter).
 pub(crate) mod sidechain;
 mod strip;
 mod sum;
