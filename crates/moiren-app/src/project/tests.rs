@@ -1635,6 +1635,49 @@ fn loading_restores_sidechain_ports_without_consulting_a_plugin_library() {
 }
 
 #[test]
+/// Temporary capture for the sidechain layout flip: the bytes the pre-flip
+/// code writes for a graph with the three builtin dynamics nodes wired to
+/// their main inputs. It fails on purpose so CI prints them.
+fn capture_pre_flip_dynamics_document() {
+    let mut service = ServiceGraph::default();
+    let snapshot = service.snapshot();
+    let source = snapshot
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Source)
+        .unwrap()
+        .id();
+    let source_out = snapshot.graph.get_node(source).unwrap().outputs()[0].id();
+    for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
+        service
+            .edit(GraphEdit::AddNode { kind, channels: 2 })
+            .unwrap();
+        let snapshot = service.snapshot();
+        let node = snapshot
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap()
+            .id();
+        let input = snapshot.graph.get_node(node).unwrap().inputs()[0].id();
+        service
+            .edit(GraphEdit::Connect {
+                source: source_out,
+                destination: input,
+            })
+            .unwrap();
+    }
+    let document = ProjectDocument::from_graph("Legacy dynamics", &service.snapshot()).unwrap();
+    let directory = TestDirectory::new();
+    let path = directory.file("legacy-dynamics.moiren.json");
+    save_project(&path, &document).unwrap();
+    let bytes = fs::read_to_string(&path).unwrap();
+    panic!("\nFIXTURE_BEGIN\n{bytes}\nFIXTURE_END\n");
+}
+
+#[test]
 fn sidechain_ports_survive_the_autosave_path() {
     let directory = TestDirectory::new();
     let path = directory.file("autosave.moiren.json");
