@@ -5,7 +5,11 @@
 //! also runs under Miri) and the direct `PluginProcessor::new` path (real
 //! dylib fixture, skipped under Miri like every native fixture test).
 
-use std::{path::PathBuf, process::Command, sync::Arc};
+use std::sync::Arc;
+// Only the dylib fixture path touches the filesystem; under Miri the whole
+// native-fixture case is compiled out and the import must go with it.
+#[cfg(not(miri))]
+use std::path::PathBuf;
 
 use moiren_core::graph::{NodeId, NodeKind, SendParams};
 use moiren_engine::{
@@ -23,7 +27,7 @@ use moiren_plugins::{
     },
 };
 
-use super::support::*;
+use crate::support::*;
 
 /// A stub whose whole bus story is the descriptor it was handed: rendering
 /// writes a constant 1.0 into the main pair, so a live binding reaches the
@@ -257,6 +261,8 @@ fn mismatched_instance_takes_the_silent_plugin_with_a_rescan_message() {
 #[test]
 #[cfg(not(miri))]
 fn scanned_aux_drift_binds_the_real_instance_as_the_silent_plugin() {
+    use std::process::Command;
+
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join(format!(
         "moiren_reconcile_{}.{}",

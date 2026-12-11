@@ -2,7 +2,6 @@ mod edits;
 mod lifecycle;
 mod parameters;
 mod plugin;
-mod plugin_reconcile;
 mod project;
 mod recording;
 mod resources;
