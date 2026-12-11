@@ -108,11 +108,11 @@ impl ServiceDriver for ManagedDriver {
                 }),
             ),
             #[cfg(windows)]
-            AppRequest::SetVadApplicationVolume(request) => {
-                self.set_vad_application_volume(c, request);
+            AppRequest::WriteVadApplication(request) => {
+                self.write_vad_application(c, request);
             }
             #[cfg(not(windows))]
-            AppRequest::SetVadApplicationVolume(_) => {}
+            AppRequest::WriteVadApplication(_) => {}
             AppRequest::MoveVadApplication(request) => {
                 #[cfg(windows)]
                 self.move_vad_application(c, request);

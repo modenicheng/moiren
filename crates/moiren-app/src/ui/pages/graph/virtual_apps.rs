@@ -157,13 +157,13 @@ struct SourceRow {
 impl SourceRow {
     fn set_gain(&self, gain: f32, shell: &StudioShell, cx: &mut Context<StudioShell>) {
         shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::SetVadApplicationVolume(
-                crate::service::VadApplicationVolume {
+            state.dispatch(AppRequest::WriteVadApplication(
+                crate::service::VadApplicationWrite {
                     device: self.device,
                     endpoint: self.endpoint.clone(),
                     generation: self.generation,
                     instances: self.instances.clone(),
-                    volume: gain,
+                    value: crate::service::VadApplicationValue::Volume(gain),
                 },
             ));
         });

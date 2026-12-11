@@ -40,6 +40,15 @@ pub enum MoveStatus {
     Failed(MoveFailure),
 }
 
+/// One scalar write applied to every session of an application row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SessionWrite {
+    /// Master volume in `0..=1`.
+    Volume(f32),
+    /// Session mute.
+    Mute(bool),
+}
+
 #[cfg(windows)]
 #[derive(Debug, Clone)]
 pub struct MoveApplication {
@@ -233,24 +242,21 @@ mod native {
             (state.snapshot.clone(), updates.into_iter().collect())
         }
 
-        /// Enqueues a scalar in `0..=1` for the complete row from the given generation.
+        /// Enqueues one scalar write for the complete row from the given generation.
         /// `true` reports queue admission only; Core Audio readback reports application.
-        pub fn set_volume(
+        pub fn write(
             &self,
             endpoint: String,
             generation: u64,
             mut instances: Vec<String>,
-            volume: f32,
+            value: SessionWrite,
         ) -> bool {
-            if !valid_scalar(volume) {
-                return false;
-            }
             instances.sort_unstable();
             let enqueued = self
                 .mailbox
                 .lock()
                 .unwrap()
-                .enqueue(endpoint, generation, instances, volume);
+                .enqueue(endpoint, generation, instances, value);
             if enqueued {
                 self.worker.unpark();
             }
@@ -314,8 +320,12 @@ mod native {
             endpoint: String,
             generation: u64,
             instances: Vec<String>,
-            volume: f32,
+            value: SessionWrite,
         ) -> bool {
+            // The public entry points never queue an out-of-range scalar.
+            if matches!(value, SessionWrite::Volume(volume) if !valid_scalar(volume)) {
+                return false;
+            }
             let Some(&admission) = self.targets.admitted.get(&endpoint) else {
                 return false;
             };
@@ -340,7 +350,7 @@ mod native {
                 admission,
                 generation,
                 instances,
-                volume,
+                value,
             });
             true
         }
@@ -391,7 +401,7 @@ mod native {
         admission: Admission,
         generation: u64,
         instances: Vec<String>,
-        volume: f32,
+        value: SessionWrite,
     }
 
     #[cfg(test)]
@@ -423,11 +433,13 @@ mod native {
                 write_error: None,
             },
         )]));
-        assert!(mailbox.enqueue(id.clone(), 5, instance.clone(), 0.2));
+        assert!(mailbox.enqueue(id.clone(), 5, instance.clone(), SessionWrite::Volume(0.2)));
         let dequeued = mailbox.writes.pop_front().unwrap();
-        assert!(mailbox.enqueue(id.clone(), 5, instance.clone(), 0.3));
+        assert!(mailbox.enqueue(id.clone(), 5, instance.clone(), SessionWrite::Volume(0.3)));
         mailbox.replace_targets(vec![(id.clone(), [1, 2, 3])]);
         assert!(mailbox.is_current(&dequeued));
+        assert_eq!(mailbox.writes.len(), 1);
+        assert!(!mailbox.enqueue(id.clone(), 5, instance.clone(), SessionWrite::Volume(1.5)));
         assert_eq!(mailbox.writes.len(), 1);
         let held = mailbox.snapshot.clone();
 
@@ -436,9 +448,48 @@ mod native {
         assert!(mailbox.snapshot.is_empty());
         assert_eq!(held[&id].native_identity, [1, 2, 3]);
         assert!(!mailbox.is_current(&dequeued));
-        assert!(!mailbox.enqueue(id.clone(), 5, instance, 0.7));
+        assert!(!mailbox.enqueue(id.clone(), 5, instance, SessionWrite::Volume(0.7)));
         mailbox.replace_targets(vec![(id, [1, 2, 3])]);
         assert!(!mailbox.is_current(&dequeued));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_mute_write_replaces_the_rows_pending_write() {
+        let id = "endpoint".to_owned();
+        let instance = vec!["session".to_owned()];
+        let mut mailbox = Mailbox::default();
+        mailbox.replace_targets(vec![(id.clone(), [1, 2, 3])]);
+        mailbox.snapshot = Arc::new(BTreeMap::from([(
+            id.clone(),
+            EndpointSessions {
+                native_identity: [1, 2, 3],
+                generation: 5,
+                rows: vec![ApplicationSession {
+                    key: "instance:session".to_owned(),
+                    kind: SessionRowKind::Unknown,
+                    name: None,
+                    icon: None,
+                    instances: instance.clone(),
+                    active: true,
+                    can_move: false,
+                    meter: None,
+                    volume: Some(0.6),
+                    mixed: false,
+                    muted: false,
+                }],
+                error: None,
+                write_error: None,
+            },
+        )]));
+        assert!(mailbox.enqueue(id.clone(), 5, instance.clone(), SessionWrite::Volume(0.4)));
+        assert!(mailbox.enqueue(id.clone(), 5, instance.clone(), SessionWrite::Mute(true)));
+        assert_eq!(mailbox.writes.len(), 1);
+        assert!(matches!(mailbox.writes[0].value, SessionWrite::Mute(true)));
+        let write = &mailbox.writes[0];
+        assert_eq!(write.endpoint, id);
+        assert_eq!(write.generation, 5);
+        assert_eq!(write.instances, instance);
     }
 
     #[cfg(test)]
@@ -938,7 +989,7 @@ mod native {
                     .subscription
                     .as_ref()
                     .ok_or("session mixer write: no subscription")?;
-                subscription.set_volume(&write.instances, write.volume, || {
+                subscription.write(&write.instances, write.value, || {
                     mailbox.lock().unwrap().is_current(write)
                 })
             })();
@@ -1110,10 +1161,10 @@ mod native {
                 .collect()
         }
 
-        fn set_volume(
+        fn write(
             &self,
             ids: &[String],
-            volume: f32,
+            value: SessionWrite,
             still_current: impl Fn() -> bool,
         ) -> std::result::Result<(), String> {
             check_active(&self.device)?;
@@ -1140,10 +1191,18 @@ mod native {
                     return Err("session mixer write: endpoint admission retired".into());
                 }
                 // SAFETY: The worker retains the validated session volume interface;
-                // null requests no event context and does not modify session mute.
-                call("ISimpleAudioVolume::SetMasterVolume", unsafe {
-                    target.SetMasterVolume(volume, std::ptr::null())
-                })?;
+                // null requests no event context, so other volume listeners see a
+                // user change. A volume write leaves session mute untouched.
+                match value {
+                    SessionWrite::Volume(volume) => {
+                        call("ISimpleAudioVolume::SetMasterVolume", unsafe {
+                            target.SetMasterVolume(volume, std::ptr::null())
+                        })?
+                    }
+                    SessionWrite::Mute(muted) => call("ISimpleAudioVolume::SetMute", unsafe {
+                        target.SetMute(muted, std::ptr::null())
+                    })?,
+                }
             }
             Ok(())
         }

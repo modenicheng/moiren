@@ -52,7 +52,7 @@ pub(in crate::ui::pages) fn device_panel(
     }
     #[cfg(windows)]
     {
-        use crate::service::VadApplicationVolume;
+        use crate::service::{VadApplicationValue, VadApplicationWrite};
 
         let status = status.expect("present status");
         let Some((native, endpoint)) = status.windows_name.as_ref().and_then(|name| {
@@ -98,12 +98,12 @@ pub(in crate::ui::pages) fn device_panel(
             let set = move |volume, cx: &mut App| {
                 state.update(cx, |shell, cx| {
                     shell.state.update(cx, |state, _| {
-                        state.dispatch(AppRequest::SetVadApplicationVolume(VadApplicationVolume {
+                        state.dispatch(AppRequest::WriteVadApplication(VadApplicationWrite {
                             device,
                             endpoint: endpoint.clone(),
                             generation,
                             instances: instances.clone(),
-                            volume,
+                            value: VadApplicationValue::Volume(volume),
                         }));
                     });
                 });

@@ -86,13 +86,22 @@ pub enum DispatchError {
     GenerationExhausted,
     RequestIdExhausted,
 }
+/// One scalar write to a complete virtual-input application row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VadApplicationValue {
+    /// Master volume in `0..=1`.
+    Volume(f32),
+    /// Session mute.
+    Mute(bool),
+}
+
 #[derive(Debug, Clone, PartialEq)]
-pub struct VadApplicationVolume {
-    pub device: moiren_engine::node::VirtualEndpointId,
+pub struct VadApplicationWrite {
+    pub device: VirtualEndpointId,
     pub endpoint: String,
     pub generation: u64,
     pub instances: Vec<String>,
-    pub volume: f32,
+    pub value: VadApplicationValue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +221,7 @@ pub enum AppRequest {
     EditGraph(super::GraphEdit),
     CreateVirtualDevice(super::ExportIntent),
     RetryVirtualDevice(moiren_engine::node::VirtualEndpointId),
-    SetVadApplicationVolume(VadApplicationVolume),
+    WriteVadApplication(VadApplicationWrite),
     MoveVadApplication(VadApplicationMove),
     SetVadApplicationMonitoring(Vec<VirtualEndpointId>),
     ResetVadApplicationClip {
