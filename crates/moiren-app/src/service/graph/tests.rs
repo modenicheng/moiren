@@ -854,7 +854,7 @@ fn gate_and_limiter_configs_stay_static_across_parameter_edits() {
 #[test]
 fn builtin_state_none_prepares_default_gate_and_limiter_shapes_and_values() {
     use moiren_core::protocol::ParamValue;
-    use moiren_engine::host::ParameterTarget;
+    use moiren_engine::host::{NodeConfig, ParameterTarget};
     use moiren_engine::processor::{Gate, GateSettings, Limiter, LimiterSettings};
 
     let mut service = ServiceGraph::default();
