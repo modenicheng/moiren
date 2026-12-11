@@ -937,7 +937,7 @@ impl StudioShell {
     }
 
     /// Whether a graph canvas gesture is in flight (rubber band, pan, node
-    /// or connection drag).
+    /// or connection drag, or a track-row reorder past its threshold).
     pub(crate) fn drag_active(&self) -> bool {
         self.graph_gestures.selection_drag.is_some()
             || self.graph_gestures.pan_grab.is_some()
@@ -945,6 +945,11 @@ impl StudioShell {
             || self.graph_gestures.connection_drag.is_some()
             || self.graph_gestures.knob_drag.is_some()
             || self.graph_gestures.application.is_some()
+            || self
+                .graph_gestures
+                .media
+                .as_ref()
+                .is_some_and(|gesture| gesture.moved)
     }
 
     /// Whether any observed meter still moves: decaying ballistics, a held

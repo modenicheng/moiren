@@ -56,6 +56,9 @@ pub(crate) struct GraphInteractionState {
     pub(crate) connection_drag: Option<ConnectionDrag>,
     pub(crate) knob_drag: Option<KnobDrag>,
     pub(in crate::ui) application: Option<virtual_apps::Gesture>,
+    /// The media card's in-flight track-row reorder drag; its `moved` flag
+    /// drives the same frame demand and canvas yield as the gestures above.
+    pub(in crate::ui) media: Option<media_card::Gesture>,
     pub(crate) pan_grab: Option<(f32, f32)>,
     background_click: Option<(f32, f32)>,
     right_press: Option<(f32, f32)>,
@@ -204,6 +207,7 @@ impl StudioShell {
         self.graph_gestures.connection_drag = None;
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
+        self.graph_gestures.media = None;
         self.sync_drag_demand();
         if self.graph_gestures.hand_tool {
             let position = window.mouse_position();
@@ -235,6 +239,7 @@ impl StudioShell {
         let cancelled = self.drag_active()
             || committed
             || self.graph_gestures.background_click.is_some()
+            || self.graph_gestures.media.is_some()
             || self.cancel_active_drags();
         self.graph_gestures.connection_drag = None;
         self.graph_gestures.pan_grab = None;
@@ -242,6 +247,7 @@ impl StudioShell {
         self.graph_gestures.selection_drag = None;
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
+        self.graph_gestures.media = None;
         // Keyboard focus stays on the canvas while the page's popovers are
         // open, so Escape lands here: it dismisses them too. The session
         // popover and the context menu ride along — they can be open on
@@ -605,6 +611,8 @@ pub(crate) fn page(
             on_app_release: virtual_apps::release(&this),
             on_record: interactions::record(&this, &world),
             on_media_control: media_card::press(&this, &world),
+            on_media_handle: media_card::handle_press(&this),
+            on_media_release: media_card::release(&this),
             on_badge: interactions::badge(&this, &world),
             on_knob_wheel: interactions::knob_wheel(&this, &world),
             on_expand: interactions::expand(&this, &world),

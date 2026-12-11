@@ -35,7 +35,7 @@ pub(in crate::ui) fn paint_media(
             frame,
             media,
             layout,
-            state.scroll,
+            state,
             tint,
             Paint {
                 shapes: &mut *shapes,
@@ -170,12 +170,15 @@ fn paint_track_rows(
     frame: &CanvasFrame,
     media: &CardMedia,
     layout: &MediaLayout,
-    scroll: f32,
+    state: MediaPaint<'_>,
     tint: Hsla,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
+    let MediaPaint {
+        scroll, dragging, ..
+    } = state;
     let scale = layout.scale;
     let radius = theme::RADIUS_SM * scale;
     let rows = media.tracks.len();
@@ -186,6 +189,11 @@ fn paint_track_rows(
     let list = frame.window_rect(layout.list);
     window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
         for index in first..last {
+            // The dragged row paints through the hot layer as a ghost; the
+            // cache leaves its slot empty until the gesture ends.
+            if dragging.is_some_and(|gesture| gesture.moved && gesture.from == index) {
+                continue;
+            }
             let row = layout.row(rows, index, scroll);
             if !row.bounds.intersects(&layout.list) || !row.bounds.intersects(&frame.viewport()) {
                 continue;

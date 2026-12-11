@@ -149,6 +149,12 @@ pub struct CanvasCallbacks {
     /// A media card's inner control was pressed: canvas node id plus the
     /// control. Transport, mode, row select/remove and import dispatch here.
     pub(super) on_media_control: Rc<WindowAppCallback<(String, MediaControl)>>,
+    /// A track row's drag handle was pressed: the resolved node id plus the
+    /// row index. Starts the track reorder gesture.
+    pub(super) on_media_handle: Rc<WindowAppCallback<super::media_card::HandlePress>>,
+    /// The left button came up (or was lost outside the window): commits
+    /// or cancels the track reorder gesture.
+    pub(super) on_media_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
     /// A faulted card's "!" badge was pressed: canvas node id plus the
     /// badge's window rect, which anchors the fault detail popover.
     pub on_badge: Rc<WindowAppCallback<(String, Bounds<Pixels>)>>,
@@ -748,6 +754,8 @@ pub fn graph_canvas_view(
         on_app_release,
         on_record,
         on_media_control,
+        on_media_handle,
+        on_media_release,
         on_badge,
         on_connection_move,
         on_delete,
@@ -980,7 +988,30 @@ pub fn graph_canvas_view(
                                 on_record((node.to_string(), action), window, cx)
                             }
                             Some(HitTarget::Media { node, control }) => {
-                                on_media_control((node.to_string(), control), window, cx)
+                                // The row handle starts the reorder drag;
+                                // every other control rides the card's
+                                // click dispatch. The handle's row number
+                                // comes off the control itself.
+                                if let MediaControl::Handle { .. } = control
+                                    && let Some(node_id) = frame
+                                        .world
+                                        .nodes
+                                        .iter()
+                                        .find(|card| card.id == node)
+                                        .and_then(|card| card.node_id)
+                                    && let Some(index) = control.row()
+                                {
+                                    on_media_handle(
+                                        super::media_card::HandlePress {
+                                            node: node_id,
+                                            index,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    on_media_control((node.to_string(), control), window, cx);
+                                }
                             }
                             Some(HitTarget::Badge { node }) => {
                                 let anchor = frame
@@ -1045,6 +1076,7 @@ pub fn graph_canvas_view(
                     let prepared = prepared.clone();
                     let on_port_up = on_port_up.clone();
                     let on_app_release = on_app_release.clone();
+                    let on_media_release = on_media_release.clone();
                     let drag_port = connection.map(|(port, _)| port);
                     move |event, window, cx| {
                         let candidate = prepared.read().and_then(|frame| {
@@ -1056,14 +1088,17 @@ pub fn graph_canvas_view(
                             })
                         });
                         on_app_release(Some(event.position), window, cx);
+                        on_media_release(Some(event.position), window, cx);
                         on_port_up(candidate, window, cx);
                         input_move((event.position, None), window, cx);
                     }
                 })
                 .on_mouse_up_out(MouseButton::Left, {
                     let input_move = input_move.clone();
+                    let on_media_release = on_media_release.clone();
                     move |event, window, cx| {
                         on_app_release(None, window, cx);
+                        on_media_release(None, window, cx);
                         on_port_up(None, window, cx);
                         input_move((event.position, None), window, cx);
                     }

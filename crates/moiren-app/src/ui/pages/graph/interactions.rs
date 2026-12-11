@@ -22,7 +22,13 @@ pub(super) fn zoom(this: &Entity<StudioShell>) -> Rc<ZoomFn> {
     Rc::new(
         move |(factor, anchor, input), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
-                if shell.graph_gestures.application.is_some() {
+                if shell.graph_gestures.application.is_some()
+                    || shell
+                        .graph_gestures
+                        .media
+                        .as_ref()
+                        .is_some_and(|gesture| gesture.moved)
+                {
                     return;
                 }
                 use gpui_kit::TouchPhase;
@@ -170,6 +176,11 @@ pub(super) fn background_move(
                 {
                     return;
                 }
+                if pressed == Some(MouseButton::Left)
+                    && super::media_card::pointer_move(shell, position, cx)
+                {
+                    return;
+                }
                 press_knob_drag(shell, position, y, cx);
                 press_selection_drag(shell, x, y, cx);
                 press_node_drag(shell, window, x, y, cx);
@@ -191,6 +202,10 @@ fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<
     shell.graph_gestures.pan_grab = None;
     shell.graph_gestures.knob_drag = None;
     let application_ended = shell.graph_gestures.application.take().is_some();
+    // The reorder gesture ends here too when its release
+    // went missing: dropped without a dispatch, exactly
+    // like the application rows above.
+    let media_ended = shell.graph_gestures.media.take().is_some();
     // The card drag commits here, at release: positions
     // were frozen during the gesture, so this is the one
     // place they move (audit A-1).
@@ -202,7 +217,7 @@ fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<
     // The drag end must reach the screen: the cached canvas
     // un-hides the dragged entities and paints their
     // committed positions.
-    if drag_ended || application_ended {
+    if drag_ended || application_ended || media_ended {
         cx.notify();
     }
     shell.sync_drag_demand();
@@ -509,6 +524,7 @@ pub(super) fn background_down(
                 if event.button != MouseButton::Left {
                     shell.graph_gestures.connection_drag = None;
                     shell.graph_gestures.application = None;
+                    shell.graph_gestures.media = None;
                     shell.graph_gestures.knob_drag = None;
                 }
                 match event.button {
@@ -550,7 +566,13 @@ pub(super) fn scroll_pan(this: &Entity<StudioShell>) -> WindowAppFn<(f32, f32)> 
     Box::new(
         move |(dx, dy): (f32, f32), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
-                if shell.graph_gestures.application.is_some() {
+                if shell.graph_gestures.application.is_some()
+                    || shell
+                        .graph_gestures
+                        .media
+                        .as_ref()
+                        .is_some_and(|gesture| gesture.moved)
+                {
                     return;
                 }
                 shell.graph_view.camera.pan_by(dx, dy);

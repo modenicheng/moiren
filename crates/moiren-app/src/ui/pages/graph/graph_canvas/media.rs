@@ -37,9 +37,6 @@ pub enum MediaControl {
 impl MediaControl {
     /// The row this control sits on (handle / row body / remove button),
     /// else `None`.
-    // F2b's drag-sort gesture resolves the row number from a handle hit;
-    // the tests walk it first.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn row(&self) -> Option<usize> {
         match self {
             Self::Handle { index } | Self::Row { index } | Self::Remove { index } => Some(*index),
