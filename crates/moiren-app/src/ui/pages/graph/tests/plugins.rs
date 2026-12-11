@@ -115,7 +115,7 @@ fn plugin_browser_distinguishes_empty_scanning_and_unmatched_results(
 fn plugin_search_keeps_delete_and_undo_in_the_input(cx: &mut gpui_kit::TestAppContext) {
     let (library, _) = preset_library_fixture();
     let mut context = ServiceContext::default();
-    context.plugins = Arc::new(library);
+    context.replace_plugins(library);
     let (view, cx, runtime) = test_shell_with(cx, context);
     let node = add_node(&view, cx, NodeKind::Plugin);
     open_plugin_browser(&view, cx);
@@ -259,7 +259,7 @@ fn large_plugin_catalog_renders_only_visible_rows_and_can_scroll_to_last(
         })
         .collect();
     let mut context = ServiceContext::default();
-    context.plugins = Arc::new(crate::service::PluginLibrary::from_sandbox_report(
+    context.replace_plugins(crate::service::PluginLibrary::from_sandbox_report(
         SandboxReport {
             descriptors,
             failures: Vec::new(),
@@ -532,7 +532,7 @@ fn plugin_browser_double_click_inserts_or_replaces_and_sidebar_width_persists(
 ) {
     let (library, key) = preset_library_fixture();
     let mut context = ServiceContext::default();
-    context.plugins = Arc::new(library);
+    context.replace_plugins(library);
     let (view, cx, runtime) = test_shell_with(cx, context);
     open_plugin_browser(&view, cx);
 

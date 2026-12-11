@@ -3302,6 +3302,90 @@ fn rapid_plugin_rebinds_sync_ports_inside_one_merged_undo_step() {
     assert!(service.undo(), "the merged step ends at the connect");
 }
 
+/// A plugin node added from the library with an assignment is born with
+/// the descriptor's port set: sidechain input ports carry the aux buses'
+/// nominal widths in declaration order, and one undo removes the node.
+#[test]
+fn plugin_node_added_from_the_library_carries_sidechain_ports() {
+    let mut service = ServiceGraph::default();
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1, 2]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let structural = service
+        .edit(GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: keys[0].clone(),
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    assert!(structural);
+    let node = service.snapshot().graph.nodes().last().unwrap().id();
+    let snapshot = service.snapshot();
+    let topology = snapshot.graph.get_node(node).unwrap();
+    let inputs = topology.inputs();
+    assert_eq!(inputs.len(), 3, "the main input plus the two aux buses");
+    assert_eq!(inputs[0].channels(), 2, "the main input keeps its width");
+    assert_eq!(inputs[1].kind(), moiren_core::graph::PortKind::Sidechain);
+    assert_eq!(inputs[1].channels(), 1, "the first aux bus's nominal width");
+    assert_eq!(inputs[2].kind(), moiren_core::graph::PortKind::Sidechain);
+    assert_eq!(
+        inputs[2].channels(),
+        2,
+        "the second aux bus's nominal width"
+    );
+    assert_eq!(
+        topology.outputs()[0].channels(),
+        2,
+        "the main output keeps its width"
+    );
+    assert_eq!(snapshot.plugin_revisions.get(&node), Some(&1));
+    assert!(service.undo());
+    assert!(
+        !service
+            .snapshot()
+            .nodes
+            .iter()
+            .any(|entry| entry.id == node),
+        "one undo step removes the freshly added node"
+    );
+}
+
+/// Adding a node whose assignment the library cannot resolve keeps the
+/// R-cd shape on this birth path too: the node is created with its
+/// assignment and stays on the plain main input only.
+#[test]
+fn plugin_node_added_without_a_resolvable_descriptor_keeps_the_main_input_only() {
+    let mut service = ServiceGraph::default();
+    let (library, _) = sidechain_plugin_library_fixture(&[&[1]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    service
+        .edit(GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: "CLAP|gone|/moved.clap".into(),
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    let node = service.snapshot().graph.nodes().last().unwrap().id();
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.node(node).unwrap().plugin.as_ref().unwrap().id,
+        "CLAP|gone|/moved.clap",
+        "the assignment is recorded even without a descriptor"
+    );
+    assert_eq!(
+        snapshot.graph.get_node(node).unwrap().inputs().len(),
+        1,
+        "no descriptor means no port change"
+    );
+}
+
 #[test]
 fn eq_point_edits_address_one_band_and_undo_as_one_gesture() {
     use moiren_core::protocol::ParamValue;

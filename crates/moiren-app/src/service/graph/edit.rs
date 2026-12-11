@@ -68,19 +68,22 @@ fn reconnect(graph: &mut LogicalGraph, edge: EdgeId, destination: PortId) -> Res
     Ok(())
 }
 
-/// Bind-time port sync (design 27 §4.5.2): align the plugin node's port set
-/// to the resolved descriptor's bus layout inside the bind's own edit. The
-/// main width stays whatever the node carries after the caller's adaptation
-/// — a width that still differs from the descriptor faults at preparation
-/// exactly as before this sync existed. Sidechain nominals come from the
-/// descriptor's `aux_inputs` in declaration order, and surviving ports keep
-/// their [`PortId`], so existing sidechain wires persist across rebinds.
-/// Ports the new layout drops would strand their wires, so those edges are
-/// disconnected first within the same edit: undo restores them together
-/// with the old assignment. A plugin the library cannot resolve has no port
-/// facts to sync against — the assignment stays as recorded and the
-/// existing `PLUGIN_*` preparation faults present the problem.
-fn sync_plugin_ports_on_bind(
+/// Port sync for edits that record a plugin assignment (design 27
+/// §4.5.2) — binding a plugin onto a node, or creating a node from the
+/// library with one already assigned. The resolved descriptor owns the
+/// port facts, so the node's port set aligns to the descriptor's bus
+/// layout inside the same edit. The main width stays whatever the node
+/// carries after the caller's adaptation — a width that still differs
+/// from the descriptor faults at preparation exactly as before this sync
+/// existed. Sidechain nominals come from the descriptor's `aux_inputs`
+/// in declaration order, and surviving ports keep their [`PortId`], so
+/// existing sidechain wires persist across rebinds. Ports the new layout
+/// drops would strand their wires, so those edges are disconnected first
+/// within the same edit: undo restores them together with the old
+/// assignment. A plugin the library cannot resolve has no port facts to
+/// sync against — the assignment stays as recorded and the existing
+/// `PLUGIN_*` preparation faults present the problem.
+fn sync_plugin_ports_to_descriptor(
     next: &mut GraphSnapshot,
     node: NodeId,
     library: &PluginLibrary,
@@ -369,10 +372,14 @@ pub(super) fn edit_candidate(
                 builtin: super::BuiltinState::for_kind(NodeKind::Plugin),
                 source: None,
                 output_endpoint_id: None,
-                plugin: Some(assignment),
+                plugin: Some(assignment.clone()),
                 tint: None,
             });
             next.plugin_revisions.insert(id, 1);
+            // A node born with an assignment takes its port facts from the
+            // same descriptor in the same edit; a fresh node carries no
+            // wires, so the sync never has dangling edges to drop here.
+            sync_plugin_ports_to_descriptor(next, id, library, &assignment)?;
             validate_edited_node(next, id)?;
         }
         GraphEdit::SetMixer { node, state } => {
@@ -632,7 +639,7 @@ pub(super) fn edit_candidate(
             // adaptation, sidechain rewiring and the bind stay one revision
             // and one undo step.
             if let Some(assignment) = &assignment {
-                sync_plugin_ports_on_bind(next, node, library, assignment)?;
+                sync_plugin_ports_to_descriptor(next, node, library, assignment)?;
             }
             validate_edited_node(next, node)?;
         }

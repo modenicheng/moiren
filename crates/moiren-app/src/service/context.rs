@@ -275,7 +275,10 @@ impl ServiceContext {
     }
 
     /// Swap in a new plugin library; same token discipline as
-    /// [`Self::replace_catalog`].
+    /// [`Self::replace_catalog`]. This is the only entry production code
+    /// may use to swap the library: assigning `plugins` directly would
+    /// leave the graph domain's stamped copy stale, so tests that need a
+    /// library must go through here too.
     pub fn replace_plugins(&mut self, library: PluginLibrary) {
         if *self.plugins != library {
             self.plugins = Arc::new(library);
