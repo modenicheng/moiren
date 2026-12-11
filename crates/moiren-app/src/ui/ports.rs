@@ -12,8 +12,9 @@ pub(crate) fn main_inputs(node: &Node) -> impl Iterator<Item = &Port> {
         .filter(|port| port.kind() == PortKind::Main)
 }
 
-/// How many ordinary inputs `node` has; every input count in the UI derives
-/// from this one.
+/// How many ordinary inputs `node` has. The graph canvas, the mixer, the
+/// matrix and the node inspector all take their input counts from here; the
+/// canvas's drag ghost templates keep their fixed one-input default card.
 pub(crate) fn main_input_count(node: &Node) -> usize {
     main_inputs(node).count()
 }
@@ -21,10 +22,7 @@ pub(crate) fn main_input_count(node: &Node) -> usize {
 /// The node's incoming edges that land on ordinary inputs. An edge into a
 /// `Sidechain` input is real in the candidate graph but no page shows it or
 /// offers to change it.
-pub(crate) fn main_in_edges<'a>(
-    graph: &'a LogicalGraph,
-    node: NodeId,
-) -> impl Iterator<Item = &'a Edge> {
+pub(crate) fn main_in_edges(graph: &LogicalGraph, node: NodeId) -> impl Iterator<Item = &Edge> {
     graph.edges().iter().filter(move |edge| {
         edge.dst() == node
             && graph
