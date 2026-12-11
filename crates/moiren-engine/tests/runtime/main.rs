@@ -9,6 +9,7 @@ mod io;
 // Loads a native cdylib fixture; incompatible with Miri's process model.
 #[cfg(not(miri))]
 mod plugin;
+mod sidechain_alloc;
 mod sidechain_reuse;
 mod signals;
 mod support;
