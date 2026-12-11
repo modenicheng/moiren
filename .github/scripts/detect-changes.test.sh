@@ -20,6 +20,14 @@ surfaces() {
   rm -f "$list_file" "$out_file"
 }
 
+surfaces_all() {
+  local out_file
+  out_file=$(mktemp)
+  bash "$detect" --all --output "$out_file" 2>/dev/null
+  cat "$out_file"
+  rm -f "$out_file"
+}
+
 # value <key=value-lines> <key>
 value() { printf '%s\n' "$1" | sed -n "s/^$2=//p"; }
 
@@ -34,33 +42,44 @@ assert() {
 }
 
 ALL_PKGS='moiren-core moiren-signal moiren-plugins moiren-engine moiren-windows-audio moiren-app'
-ALL_MIRI='moiren-core moiren-signal moiren-engine moiren-windows-audio'
+ALL_LINUX_PKGS='moiren-core moiren-signal moiren-plugins moiren-engine moiren-windows-audio'
+ALL_MIRI='moiren-signal moiren-engine moiren-windows-audio'
 
-# App-only change: just the app surface, no Miri, no driver, no rt-check.
+# App-only change: Windows app surface only; Linux test/clippy, Miri, driver, rt-check all skip.
 out=$(surfaces 'crates/moiren-app/src/ui/window/graph/tests.rs')
 assert app-only pkgs 'moiren-app' "$(value "$out" pkgs)"
+assert app-only linux_pkgs '' "$(value "$out" linux_pkgs)"
 assert app-only lint_pkgs 'moiren-app' "$(value "$out" lint_pkgs)"
+assert app-only linux_lint_pkgs '' "$(value "$out" linux_lint_pkgs)"
 assert app-only miri_pkgs '' "$(value "$out" miri_pkgs)"
+assert app-only miri_matrix '[]' "$(value "$out" miri_matrix)"
 assert app-only rtcheck false "$(value "$out" rtcheck)"
 assert app-only vad false "$(value "$out" vad)"
 assert app-only any true "$(value "$out" any)"
+assert app-only linux_any false "$(value "$out" linux_any)"
 
-# Engine change: dependents re-test; Miri covers engine and windows-audio.
+# Engine change: dependents re-test; Linux skips moiren-app; Miri covers engine and windows-audio.
 out=$(surfaces 'crates/moiren-engine/tests/host/recording.rs')
 assert engine pkgs 'moiren-engine moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
+assert engine linux_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert engine lint_pkgs 'moiren-engine' "$(value "$out" lint_pkgs)"
+assert engine linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 assert engine miri_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
 assert engine rtcheck true "$(value "$out" rtcheck)"
 assert engine vad false "$(value "$out" vad)"
+assert engine linux_any true "$(value "$out" linux_any)"
 
 # Core and signal fan out to their dependents. moiren-signal does not depend
 # on moiren-core, so a core change never pulls the signal crate in.
+# moiren-core itself forbids unsafe_code, so Miri covers only its unsafe dependents.
 out=$(surfaces 'crates/moiren-core/src/graph.rs')
 assert core pkgs 'moiren-core moiren-engine moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
+assert core linux_pkgs 'moiren-core moiren-engine moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert core lint_pkgs 'moiren-core' "$(value "$out" lint_pkgs)"
-assert core miri_pkgs 'moiren-core moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
+assert core miri_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
 out=$(surfaces 'crates/moiren-signal/src/transport/stream.rs')
 assert signal pkgs 'moiren-signal moiren-engine moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
+assert signal linux_pkgs 'moiren-signal moiren-engine moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert signal lint_pkgs 'moiren-signal' "$(value "$out" lint_pkgs)"
 assert signal miri_pkgs 'moiren-signal moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
 
@@ -68,20 +87,24 @@ assert signal miri_pkgs 'moiren-signal moiren-engine moiren-windows-audio' "$(va
 # plugin suites themselves never run under Miri.
 out=$(surfaces 'crates/moiren-plugins/src/scan.rs')
 assert plugins pkgs 'moiren-plugins moiren-engine moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
+assert plugins linux_pkgs 'moiren-plugins moiren-engine moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert plugins lint_pkgs 'moiren-plugins' "$(value "$out" lint_pkgs)"
 assert plugins miri_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
 assert plugins rtcheck true "$(value "$out" rtcheck)"
 
-# windows-audio change: itself plus app and rt-check.
+# windows-audio change: itself plus app and rt-check; dynamic Miri matrix has only vad-pcm suites.
 out=$(surfaces 'crates/moiren-windows-audio/src/vad/provider.rs')
 assert audio pkgs 'moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
+assert audio linux_pkgs 'moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert audio miri_pkgs 'moiren-windows-audio' "$(value "$out" miri_pkgs)"
+assert audio miri_matrix '[{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"},{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"}]' "$(value "$out" miri_matrix)"
 assert audio rtcheck true "$(value "$out" rtcheck)"
 
 # Driver edit: C++ host suites plus the Rust-side VAD contract tests.
 out=$(surfaces 'driver/vad/src/Device.cpp')
 assert driver vad true "$(value "$out" vad)"
 assert driver pkgs 'moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
+assert driver linux_pkgs 'moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert driver lint_pkgs 'moiren-windows-audio' "$(value "$out" lint_pkgs)"
 # Driver docs still exercise the ABI contract the tests pin against.
 out=$(surfaces 'driver/vad/ABI.md')
@@ -90,9 +113,11 @@ assert driver-docs vad true "$(value "$out" vad)"
 # rt-check only: harness tests without dragging the workspace in.
 out=$(surfaces 'tools/rt-check/src/main.rs')
 assert rtcheck pkgs '' "$(value "$out" pkgs)"
+assert rtcheck linux_pkgs '' "$(value "$out" linux_pkgs)"
 assert rtcheck lint_pkgs '' "$(value "$out" lint_pkgs)"
 assert rtcheck rtcheck true "$(value "$out" rtcheck)"
 assert rtcheck any true "$(value "$out" any)"
+assert rtcheck linux_any true "$(value "$out" linux_any)"
 
 # Documentation, assets and audio-hack-lab run nothing.
 out=$(surfaces 'docs/plans/x.md
@@ -101,19 +126,35 @@ AGENTS.md
 assets/logos/moiren.svg
 tools/audio-hack-lab/src/main.rs')
 assert inert any false "$(value "$out" any)"
+assert inert linux_any false "$(value "$out" linux_any)"
 assert inert pkgs '' "$(value "$out" pkgs)"
+assert inert miri_matrix '[]' "$(value "$out" miri_matrix)"
 assert inert vad false "$(value "$out" vad)"
 assert inert rtcheck false "$(value "$out" rtcheck)"
 
-# Root manifest, lockfile, toolchain and workflow edits run everything.
-for trigger in Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/runtime-foundation.yml; do
+# Root manifest, lockfile, toolchain and workflow/script edits run everything.
+for trigger in Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/runtime-foundation.yml .github/scripts/detect-changes.sh; do
   out=$(surfaces "$trigger")
   assert "full($trigger)" pkgs "$ALL_PKGS" "$(value "$out" pkgs)"
+  assert "full($trigger)" linux_pkgs "$ALL_LINUX_PKGS" "$(value "$out" linux_pkgs)"
   assert "full($trigger)" lint_pkgs "$ALL_PKGS" "$(value "$out" lint_pkgs)"
+  assert "full($trigger)" linux_lint_pkgs "$ALL_LINUX_PKGS" "$(value "$out" linux_lint_pkgs)"
   assert "full($trigger)" miri_pkgs "$ALL_MIRI" "$(value "$out" miri_pkgs)"
   assert "full($trigger)" rtcheck true "$(value "$out" rtcheck)"
   assert "full($trigger)" vad true "$(value "$out" vad)"
 done
+
+# --all mode matches full surface selection (used on push to main).
+out=$(surfaces_all)
+assert all-mode pkgs "$ALL_PKGS" "$(value "$out" pkgs)"
+assert all-mode linux_pkgs "$ALL_LINUX_PKGS" "$(value "$out" linux_pkgs)"
+assert all-mode lint_pkgs "$ALL_PKGS" "$(value "$out" lint_pkgs)"
+assert all-mode linux_lint_pkgs "$ALL_LINUX_PKGS" "$(value "$out" linux_lint_pkgs)"
+assert all-mode miri_pkgs "$ALL_MIRI" "$(value "$out" miri_pkgs)"
+assert all-mode rtcheck true "$(value "$out" rtcheck)"
+assert all-mode vad true "$(value "$out" vad)"
+assert all-mode any true "$(value "$out" any)"
+assert all-mode linux_any true "$(value "$out" linux_any)"
 
 # An unrecognized path is conservative: full run.
 out=$(surfaces 'some/new/tool.cpp')
@@ -125,12 +166,15 @@ out=$(surfaces 'crates/moiren-app/src/service/managed.rs
 crates/moiren-engine/src/buffer.rs
 docs/notes.md')
 assert mixed pkgs 'moiren-engine moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
+assert mixed linux_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert mixed lint_pkgs 'moiren-engine moiren-app' "$(value "$out" lint_pkgs)"
+assert mixed linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 
 # A rename reports old and new paths; both areas count.
 out=$(surfaces 'crates/moiren-app/src/ui/old.rs
 crates/moiren-engine/src/new.rs')
 assert rename lint_pkgs 'moiren-engine moiren-app' "$(value "$out" lint_pkgs)"
+assert rename linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 
 # Docs inside a crate still test that crate.
 out=$(surfaces 'crates/moiren-core/README.md')
