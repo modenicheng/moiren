@@ -41,9 +41,22 @@ enum Attribute {
     Binary(Box<[u8]>),
 }
 
-trait HostInterface {
+/// Shared COM `IUnknown` backend for every host-side object in this crate's
+/// VST3 module: an object declares its interface `IID` and its refcount
+/// cell, and the generic [`query`]/[`add_ref`]/[`release`] fill the first
+/// three vtable slots.
+pub(super) trait HostInterface {
     const IID: TUID;
     fn refs(&self) -> &AtomicU32;
+    /// Heap-backed message objects drop when the count reaches zero.
+    /// Instance-owned host objects never free through `release` — the owner
+    /// reclaims them after the plugin's final release, so a plugin
+    /// over-release cannot turn into a dangling `this`.
+    const SELF_FREEING: bool = true;
+    /// Whether `query_interface` also answers `FUnknown`. The
+    /// parameter-change containers historically answer only their own IID;
+    /// keep that contract.
+    const ANSWERS_IUNKNOWN: bool = true;
 }
 
 impl HostInterface for Message {
@@ -60,7 +73,7 @@ impl HostInterface for Attributes {
     }
 }
 
-unsafe extern "system" fn query<T: HostInterface>(
+pub(super) unsafe extern "system" fn query<T: HostInterface>(
     this: *mut c_void,
     iid: *const u8,
     out: *mut *mut c_void,
@@ -71,7 +84,8 @@ unsafe extern "system" fn query<T: HostInterface>(
     // SAFETY: VST3 passes a readable TUID, a writable output and a live object.
     unsafe {
         *out = ptr::null_mut();
-        if *iid.cast::<TUID>() != F_UNKNOWN_IID && *iid.cast::<TUID>() != T::IID {
+        let requested = *iid.cast::<TUID>();
+        if requested != T::IID && (!T::ANSWERS_IUNKNOWN || requested != F_UNKNOWN_IID) {
             return K_NO_INTERFACE;
         }
         add_ref::<T>(this);
@@ -80,7 +94,7 @@ unsafe extern "system" fn query<T: HostInterface>(
     K_RESULT_OK
 }
 
-unsafe extern "system" fn add_ref<T: HostInterface>(this: *mut c_void) -> u32 {
+pub(super) unsafe extern "system" fn add_ref<T: HostInterface>(this: *mut c_void) -> u32 {
     // SAFETY: the interface is the first field of a live object of type T.
     unsafe { &*this.cast::<T>() }
         .refs()
@@ -88,16 +102,22 @@ unsafe extern "system" fn add_ref<T: HostInterface>(this: *mut c_void) -> u32 {
         + 1
 }
 
-unsafe extern "system" fn release<T: HostInterface>(this: *mut c_void) -> u32 {
-    // SAFETY: each release consumes one reference to a boxed object of type T.
-    let remaining = unsafe { &*this.cast::<T>() }
-        .refs()
-        .fetch_sub(1, Ordering::AcqRel)
-        - 1;
-    if remaining == 0 {
-        drop(unsafe { Box::from_raw(this.cast::<T>()) });
+pub(super) unsafe extern "system" fn release<T: HostInterface>(this: *mut c_void) -> u32 {
+    // SAFETY: the interface is the first field of a live object of type T.
+    let refs = unsafe { &*this.cast::<T>() }.refs();
+    if T::SELF_FREEING {
+        // SAFETY: each release consumes one reference to a boxed object of
+        // type T; the final reference owns it.
+        let remaining = refs.fetch_sub(1, Ordering::AcqRel) - 1;
+        if remaining == 0 {
+            drop(unsafe { Box::from_raw(this.cast::<T>()) });
+        }
+        remaining
+    } else {
+        // Owner-managed host object: deletion is the owner's job, never the
+        // refcount's; the reported count stays above zero.
+        refs.fetch_sub(1, Ordering::Relaxed).max(1)
     }
-    remaining
 }
 
 #[cfg(test)]

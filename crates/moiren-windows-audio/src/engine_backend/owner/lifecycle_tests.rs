@@ -102,7 +102,7 @@ fn a_render_transport_cannot_become_a_virtual_clock_follower() {
     transport.sinks.push(sink);
     assert!(matches!(
         transport.into_follower(CancellationToken::default()),
-        Err(BackendError::Unsupported(_))
+        Err(BackendError::Unsupported { .. })
     ));
     assert_eq!(probe.joined.load(Ordering::Acquire), 1);
     assert_eq!(probe.dropped.load(Ordering::Acquire), 1);

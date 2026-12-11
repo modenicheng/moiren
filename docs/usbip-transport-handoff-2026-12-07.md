@@ -3,6 +3,10 @@
 状态：交接快照（2026-12-07，基线 `main @ 1f9b5e83`，PR #233 已合并）。
 真机高负载验收尚未执行；S3（去分配、写线程、晚到计数）与 96 kHz 参数化未开始。
 
+> **Update（2026-12-11）**：S3.1–S3.3 已随依赖 rev `5528736` 落地，见
+> [26-usbip-transport-scheduling.md](designs/26-usbip-transport-scheduling.md)（design 26）；
+> §7 的 96 kHz 参数化仍未开始，已迁入 design 26 S 表作为 owner。
+
 本文是交接下来的人/会话用的完整上下文：做完了什么、现在卡在哪、下一步按什么顺序做、
 哪些结论是代码事实、哪些只是假设。设计与事实的 owner 是
 [26-usbip-transport-scheduling.md](designs/26-usbip-transport-scheduling.md)；
@@ -30,12 +34,12 @@
 | 依赖 | `usbip-audio = { git = "https://github.com/modenicheng/usbip-audio", rev = "3a24adda55676a3b4cc9faf1a547227ae6a04d05" }` |
 | fork | `modenicheng/usbip-audio`，分支 `feat/audio-thread-scheduling`，提交 `3a24add` |
 | 锁文件 | 根 `Cargo.lock` 与 `tools/rt-check/Cargo.lock` 都已指向 fork；漏掉后者会让 `--locked` 的 CI 失败 |
-| 本地 main | `D:\coding\moiren` 仍在 `7ddc04f7`，比 `origin/main` 落后一个 squash；拉取用 `git pull --ff-only` |
+| 本地 main | 主工作区根（`<repo-root>`，本机路径未入库）仍在 `7ddc04f7`，比 `origin/main` 落后一个 squash；拉取用 `git pull --ff-only` |
 | 远端分支 | `origin/fix/usbip-transport-scheduling` 可能仍在；合并时 `--delete-branch` 因本地 main 被占用而中断 |
 | 临时目录 | fork 的临时克隆已删除；没有未推送的 fork 工作 |
 
-注意：主工作区 `D:\coding\moiren` 可能同时被另一个会话使用；动它之前先看
-`git -C D:\coding\moiren status --short`，不要清理其中未跟踪的 `.wt-*.json`。
+注意：主工作区（本机路径未入库）可能同时被另一个会话使用；动它之前先看
+`git -C <repo-root> status --short`，不要清理其中未跟踪的 `.wt-*.json`。
 
 ## 3. 已落地的改动（PR #233）
 
@@ -226,7 +230,7 @@ ACX 路径的 96 kHz/24-bit 另算：要动 `Formats.cpp`、`MOIREN_VAD_SAMPLE_R
 
 ## 9. 真机验收清单（用户执行）
 
-1. `git -C D:\coding\moiren pull --ff-only`，确认到 `1f9b5e83`。
+1. `git -C <repo-root> pull --ff-only`，确认到 `1f9b5e83`。
 2. 高负载 30 分钟（例如 N-1 核忙循环），播放已知素材；记录 `Bridge counters` 的 XRUN、
    carrier 电平、`over-budget`、听感。
 3. 对照：同一条件、同一素材、同一设备，记录改动前（`7ddc04f7`）与改动后（`1f9b5e83`）。

@@ -1,4 +1,5 @@
 use super::*;
+use crate::service::fault_causes::EditFailureKind;
 
 /// Why a project could not be prepared, and the node it points at — `None`
 /// when the failure is genuinely graph-wide (settings, exports, topology
@@ -8,6 +9,9 @@ use super::*;
 pub struct PreparationFailure {
     pub node: Option<NodeId>,
     pub cause: String,
+    /// The structured kind behind the cause when the site has one; the
+    /// rejected-edit hint matches this instead of the cause text.
+    pub(crate) kind: Option<EditFailureKind>,
 }
 
 impl PreparationFailure {
@@ -15,6 +19,7 @@ impl PreparationFailure {
         Self {
             node: None,
             cause: cause.into(),
+            kind: None,
         }
     }
 
@@ -22,6 +27,16 @@ impl PreparationFailure {
         Self {
             node: Some(node),
             cause: cause.into(),
+            kind: None,
+        }
+    }
+
+    /// A node-aimed failure whose cause carries a structured kind.
+    fn at_with_kind(node: NodeId, kind: EditFailureKind, cause: impl Into<String>) -> Self {
+        Self {
+            node: Some(node),
+            cause: cause.into(),
+            kind: Some(kind),
         }
     }
 }
@@ -171,15 +186,17 @@ impl GraphPreparation {
                 NodeKind::Source => {
                     let mut device = DeviceOptions::default();
                     let source = match state.source.as_ref().ok_or_else(|| {
-                        PreparationFailure::at(
+                        PreparationFailure::at_with_kind(
                             node.id(),
+                            EditFailureKind::SourceUnbound,
                             "The Source node is not bound to an input source",
                         )
                     })? {
                         InputSelection::Physical { endpoint_id } => {
                             if !inputs.insert(endpoint_id) {
-                                return Err(PreparationFailure::at(
+                                return Err(PreparationFailure::at_with_kind(
                                     node.id(),
+                                    EditFailureKind::SharedDevice,
                                     "Multiple Source nodes are bound to the same physical device",
                                 ));
                             }
@@ -207,14 +224,16 @@ impl GraphPreparation {
                 }
                 NodeKind::Sink => {
                     let endpoint = state.output_endpoint_id.as_ref().ok_or_else(|| {
-                        PreparationFailure::at(
+                        PreparationFailure::at_with_kind(
                             node.id(),
+                            EditFailureKind::SinkUnbound,
                             "The Sink node is not bound to an output device",
                         )
                     })?;
                     if !endpoints.insert(endpoint.clone()) {
-                        return Err(PreparationFailure::at(
+                        return Err(PreparationFailure::at_with_kind(
                             node.id(),
+                            EditFailureKind::SharedDevice,
                             "Multiple Sink nodes are bound to the same device",
                         ));
                     }

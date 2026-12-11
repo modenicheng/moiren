@@ -136,7 +136,7 @@ impl AppTray {
                         });
                 match updated {
                     Ok(()) => self.theme = theme,
-                    Err(error) => eprintln!("Moiren tray theme: {error}"),
+                    Err(error) => log::warn!(target: "moiren::ui", "Moiren tray theme: {error}"),
                 }
             }
         }

@@ -112,9 +112,10 @@ mod catalog_tests {
         };
         update_asio_catalog(
             &mut catalog,
-            Err(moiren_engine::host::BackendError::Unsupported(
-                "ASIO requires a 64-bit process".into(),
-            )),
+            Err(moiren_engine::host::BackendError::Unsupported {
+                kind: moiren_engine::host::UnsupportedKind::PlatformLimit,
+                detail: "ASIO requires a 64-bit process".into(),
+            }),
         );
         assert_eq!(catalog.outputs, vec![endpoint]);
         assert_eq!(

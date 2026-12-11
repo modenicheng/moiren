@@ -71,6 +71,13 @@ impl SignalScope<'_> {
     ) -> Result<PublishOutcome, PublishError> {
         P::publish_access(self.access(handle)?, value)
     }
+    /// Shape-typed block write: returns the concrete guard for `P`'s
+    /// transport ([`crate::BlockWriteGuard`] for a Latest block,
+    /// [`crate::StreamBlockWriteGuard`] for a Stream block), so header and
+    /// element access needs no runtime mode dispatch. Use this when
+    /// Latest/Stream is known at compile time; generic code over any
+    /// `BlockShape` takes the mode-erased [`Self::try_write_uniform`]
+    /// instead.
     pub fn try_write<'borrow, P: BlockShape>(
         &'borrow mut self,
         handle: &PublisherHandle<P>,
@@ -81,6 +88,11 @@ impl SignalScope<'_> {
     > {
         P::typed_write_access(self.access(handle)?, max_len)
     }
+    /// Mode-erased block write: always returns the [`SignalBlockWriteGuard`]
+    /// enum regardless of whether `P` publishes to a Latest or Stream
+    /// transport. Prefer [`Self::try_write`] when the transport is known at
+    /// compile time; use this in generic code that works over any
+    /// `BlockShape`.
     pub fn try_write_uniform<'borrow, P: BlockShape>(
         &'borrow mut self,
         handle: &PublisherHandle<P>,
@@ -105,6 +117,13 @@ impl SignalScope<'_> {
 }
 
 /// The guard borrows the scope's actual exclusive host borrow.
+///
+/// This is the mode-erased twin of the shape-typed guards:
+/// [`Self::Latest`] wraps [`crate::BlockWriteGuard`] and [`Self::Stream`]
+/// wraps [`crate::StreamBlockWriteGuard`]. It is returned by
+/// [`crate::SignalScope::try_write_uniform`] for generic publishers; when
+/// the transport is known at compile time, prefer
+/// [`crate::SignalScope::try_write`] and its concrete guards directly.
 ///
 /// ```compile_fail
 /// use moiren_signal::*;

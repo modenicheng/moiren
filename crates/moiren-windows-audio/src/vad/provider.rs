@@ -16,7 +16,7 @@ use crate::virtual_owner::{
 };
 use moiren_engine::{
     boundary::{AudioReader, AudioWriter, audio_bridge},
-    host::{BackendError, CancellationToken, OwnerStatus},
+    host::{BackendError, CancellationToken, OwnerStatus, UnavailableKind, UnsupportedKind},
     node::VirtualEndpointId,
 };
 use std::{
@@ -59,8 +59,11 @@ pub struct WindowsVadProvider {
 
 impl WindowsVadProvider {
     pub fn discover() -> Result<Arc<Self>, BackendError> {
-        let interfaces = discover_present_interfaces()
-            .map_err(|error| BackendError::ResourceUnavailable(error.to_string()))?;
+        let interfaces =
+            discover_present_interfaces().map_err(|error| BackendError::ResourceUnavailable {
+                kind: UnavailableKind::PlatformFailure,
+                detail: error.to_string(),
+            })?;
         let mut last_error = None;
         for interface in interfaces {
             match Self::from_interface(&interface) {
@@ -68,9 +71,12 @@ impl WindowsVadProvider {
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.unwrap_or_else(|| {
-            BackendError::ResourceUnavailable("no present Moiren VAD control interface".into())
-        }))
+        Err(
+            last_error.unwrap_or_else(|| BackendError::ResourceUnavailable {
+                kind: UnavailableKind::NotPresent,
+                detail: "no present Moiren VAD control interface".into(),
+            }),
+        )
     }
 
     pub fn from_interface(interface: &DeviceInterface) -> Result<Arc<Self>, BackendError> {
@@ -78,7 +84,10 @@ impl WindowsVadProvider {
         control
             .capabilities()
             .require_pcm()
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+            .map_err(|error| BackendError::Unsupported {
+                kind: UnsupportedKind::CapabilityMissing,
+                detail: error.to_string(),
+            })?;
         Ok(Arc::new(Self {
             state: Arc::new(Mutex::new(Lifecycle::new(control))),
             admission: Arc::new(Admission::new()),
@@ -188,11 +197,12 @@ impl WindowsVadProvider {
                 return Ok(());
             }
             for view in views {
-                let snapshot = view.snapshot.ok_or_else(|| {
-                    BackendError::ResourceUnavailable(
-                        "uncertain CREATE still belongs to the control session".into(),
-                    )
-                })?;
+                let snapshot = view
+                    .snapshot
+                    .ok_or_else(|| BackendError::ResourceUnavailable {
+                        kind: UnavailableKind::Pending,
+                        detail: "uncertain CREATE still belongs to the control session".into(),
+                    })?;
                 if snapshot.state() == PdoState::Removed {
                     continue;
                 }
@@ -203,9 +213,10 @@ impl WindowsVadProvider {
                 }
             }
             if std::time::Instant::now() >= deadline {
-                return Err(BackendError::ResourceUnavailable(
-                    "VAD retirement is still pending".into(),
-                ));
+                return Err(BackendError::ResourceUnavailable {
+                    kind: UnavailableKind::Pending,
+                    detail: "VAD retirement is still pending".into(),
+                });
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -225,10 +236,9 @@ impl WindowsVadProvider {
         let record = state
             .endpoints
             .get_mut(&request.endpoint_id)
-            .ok_or_else(|| {
-                BackendError::ResourceUnavailable(
-                    "export has not been created by the lifecycle adapter".into(),
-                )
+            .ok_or_else(|| BackendError::ResourceUnavailable {
+                kind: UnavailableKind::NotPresent,
+                detail: "export has not been created by the lifecycle adapter".into(),
             })?;
         record
             .sessions
@@ -236,16 +246,20 @@ impl WindowsVadProvider {
         let snapshot = record
             .snapshot
             .filter(|s| s.state() == PdoState::Present)
-            .ok_or_else(|| BackendError::ResourceUnavailable("export is not Present".into()))?;
+            .ok_or_else(|| BackendError::ResourceUnavailable {
+                kind: UnavailableKind::NotPresent,
+                detail: "export is not Present".into(),
+            })?;
         if record.removing
             || record.error.is_some()
             || record.spec.intent != intent
             || record.spec.channels as usize != request.channels
             || !record.sessions.is_empty()
         {
-            return Err(BackendError::ResourceUnavailable(
-                "export transport is retiring, occupied or incompatible".into(),
-            ));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::Busy,
+                detail: "export transport is retiring, occupied or incompatible".into(),
+            });
         }
         let session = Arc::new(SessionState::new(self.admission.clone()));
         record.sessions.push(session.clone());
@@ -255,20 +269,26 @@ impl WindowsVadProvider {
 
 fn client_error(error: ClientError) -> BackendError {
     match error {
-        ClientError::DeadlineExceeded => {
-            BackendError::ResourceUnavailable("VAD control operation timed out".into())
-        }
-        ClientError::PreparationFailed { .. } => {
-            BackendError::ResourceUnavailable(error.to_string())
-        }
-        ClientError::Windows { .. } | ClientError::Io { .. } => {
-            BackendError::ResourceUnavailable(error.to_string())
-        }
+        ClientError::DeadlineExceeded => BackendError::ResourceUnavailable {
+            kind: UnavailableKind::Timeout,
+            detail: "VAD control operation timed out".into(),
+        },
+        ClientError::PreparationFailed { .. } => BackendError::ResourceUnavailable {
+            kind: UnavailableKind::PlatformFailure,
+            detail: error.to_string(),
+        },
+        ClientError::Windows { .. } | ClientError::Io { .. } => BackendError::ResourceUnavailable {
+            kind: UnavailableKind::PlatformFailure,
+            detail: error.to_string(),
+        },
         ClientError::SessionUncertain => BackendError::Failed(error.to_string()),
         // The pump loops consume quota rejections in-pass; one reaching here
         // means a deferral site was missed, which is a fault, not load.
         ClientError::KernelPcmQuotaFull => BackendError::Failed(error.to_string()),
-        _ => BackendError::Unsupported(error.to_string()),
+        _ => BackendError::Unsupported {
+            kind: UnsupportedKind::InvalidRequest,
+            detail: error.to_string(),
+        },
     }
 }
 
@@ -279,11 +299,20 @@ impl VirtualBoundaryProvider for WindowsVadProvider {
         cancel: &CancellationToken,
     ) -> Result<PreparedVirtualPlayback, BackendError> {
         let capacity = carrier_capacity(request)?;
-        let channels = Channels::try_from(request.channels as u32)
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        let channels = Channels::try_from(request.channels as u32).map_err(|error| {
+            BackendError::Unsupported {
+                kind: UnsupportedKind::InvalidRequest,
+                detail: error.to_string(),
+            }
+        })?;
 
-        let (writer, reader) = audio_bridge(2, capacity, request.audio_byte_budget)
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        let (writer, reader) =
+            audio_bridge(2, capacity, request.audio_byte_budget).map_err(|error| {
+                BackendError::Unsupported {
+                    kind: UnsupportedKind::BoundaryLayout,
+                    detail: error.to_string(),
+                }
+            })?;
         let (control, endpoint, state) = self.endpoint(request, Intent::Playback, cancel)?;
         let session = VadSession::spawn(
             WorkerConfig::Playback {
@@ -311,11 +340,20 @@ impl VirtualBoundaryProvider for WindowsVadProvider {
         cancel: &CancellationToken,
     ) -> Result<PreparedVirtualMicrophone, BackendError> {
         let capacity = carrier_capacity(request)?;
-        let channels = Channels::try_from(request.channels as u32)
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        let channels = Channels::try_from(request.channels as u32).map_err(|error| {
+            BackendError::Unsupported {
+                kind: UnsupportedKind::InvalidRequest,
+                detail: error.to_string(),
+            }
+        })?;
 
-        let (writer, reader) = audio_bridge(2, capacity, request.audio_byte_budget)
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        let (writer, reader) =
+            audio_bridge(2, capacity, request.audio_byte_budget).map_err(|error| {
+                BackendError::Unsupported {
+                    kind: UnsupportedKind::BoundaryLayout,
+                    detail: error.to_string(),
+                }
+            })?;
         let (control, endpoint, state) = self.endpoint(request, Intent::Microphone, cancel)?;
         let session = VadSession::spawn(
             WorkerConfig::Microphone {
@@ -344,9 +382,10 @@ fn carrier_capacity(request: VirtualBoundaryRequest) -> Result<usize, BackendErr
         || !(1..=4096).contains(&request.max_block_frames)
         || request.audio_byte_budget == 0
     {
-        return Err(BackendError::Unsupported(
-            "invalid VAD transport preparation shape".into(),
-        ));
+        return Err(BackendError::Unsupported {
+            kind: UnsupportedKind::InvalidRequest,
+            detail: "invalid VAD transport preparation shape".into(),
+        });
     }
     let native_frames = (request.max_block_frames as u64 * 48_000)
         .div_ceil(u64::from(request.engine_sample_rate)) as usize;
@@ -462,7 +501,10 @@ impl VirtualResourceSession for VadSession {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone()
-                .unwrap_or_else(|| BackendError::ResourceUnavailable("VAD worker failed".into())));
+                .unwrap_or_else(|| BackendError::ResourceUnavailable {
+                    kind: UnavailableKind::OwnerStopped,
+                    detail: "VAD worker failed".into(),
+                }));
         }
         self.state
             .active
@@ -488,8 +530,9 @@ impl VirtualResourceSession for VadSession {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clone()
-                    .unwrap_or_else(|| {
-                        BackendError::ResourceUnavailable("VAD worker failed".into())
+                    .unwrap_or_else(|| BackendError::ResourceUnavailable {
+                        kind: UnavailableKind::OwnerStopped,
+                        detail: "VAD worker failed".into(),
                     }),
             ),
             _ => OwnerStatus::Starting,

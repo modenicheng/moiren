@@ -36,6 +36,7 @@ pub(super) const REST_DB: f32 = SCALE_TICK_DB - REST_BELOW_TICK_DB;
 
 mod ballistics;
 mod display;
+pub(crate) mod observation;
 pub(crate) mod perf;
 mod reduction;
 pub(crate) mod runtime;
@@ -48,6 +49,7 @@ use ballistics::ChannelBallistics;
 use ballistics::{PEAK_HOLD, RMS_INTEGRATION};
 pub use display::CLIP_RESET_HOLD;
 pub(crate) use display::{ClipLatch, MeterDisplay};
+pub(crate) use observation::ObservationSnapshot;
 pub use reduction::NodeReductions;
 pub use spectrum::{NodeSpectra, OctaveGrid, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
 #[cfg(test)]

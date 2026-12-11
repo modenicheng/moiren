@@ -1,6 +1,6 @@
 # audio-hack-lab 实验报告：进程 loopback 抓取点与"防双声"静音方案
 
-日期：2026-10-23 · 机器：MODENC\cheng · Windows 10 Pro 26H2 (26300.9711) · 非管理员 shell
+日期：2026-10-23 · 机器：<machine>\<user> · Windows 10 Pro 26H2 (26300.9711) · 非管理员 shell
 实验代码：`tools/audio-hack-lab/lab`（独立 crate，不在 workspace 内）；脚本 `e3.sh` `e4a.sh` `e4b.sh`；日志 `*.log`
 
 ## 目标

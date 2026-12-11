@@ -6,7 +6,7 @@ use crate::virtual_owner::{
 };
 use moiren_engine::{
     boundary::{AudioReader, AudioWriter, audio_bridge},
-    host::OwnerStatus,
+    host::{AbsentKind, OwnerStatus, UnavailableKind},
 };
 use std::{
     sync::{
@@ -93,9 +93,10 @@ impl VirtualBoundaryProvider for FakeProvider {
         _: &CancellationToken,
     ) -> Result<PreparedVirtualMicrophone, BackendError> {
         if self.fail_microphone {
-            return Err(BackendError::ResourceUnavailable(
-                "injected microphone preparation".into(),
-            ));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::PlatformFailure,
+                detail: "injected microphone preparation".into(),
+            });
         }
         let (writer, reader) = self.carrier();
         self.probe.microphones.lock().unwrap().push(reader);
@@ -163,7 +164,10 @@ impl Drop for FakeSession {
     }
 }
 pub(super) fn session_error() -> BackendError {
-    BackendError::ResourceUnavailable("injected VAD session failure".into())
+    BackendError::ResourceUnavailable {
+        kind: UnavailableKind::PlatformFailure,
+        detail: "injected VAD session failure".into(),
+    }
 }
 
 pub(super) struct FakeClockFactory(pub Arc<Probe>);
@@ -294,7 +298,10 @@ impl NativeDevices for FakeNativeDevices {
                     Ok(Resolved::Native(endpoint_id.clone()))
                 }
             }
-            _ => Err(unsupported("fake requires pinned identity")),
+            _ => Err(unsupported(
+                UnsupportedKind::InvalidSelector,
+                "fake requires pinned identity",
+            )),
         }
     }
     fn factory(&self, group: &Group, rate: u32) -> Result<StreamFactory, BackendError> {
@@ -449,7 +456,10 @@ pub(super) fn native_error(phase: &str) -> BackendError {
 /// The runtime-unplug absence class a real WASAPI stream reports from its
 /// endpoint-invalidation latch.
 pub(super) fn absence_error() -> BackendError {
-    BackendError::ResourceAbsent("selected WASAPI endpoint was removed or became inactive".into())
+    BackendError::ResourceAbsent {
+        kind: AbsentKind::RemovedOrInactive,
+        detail: "selected WASAPI endpoint was removed or became inactive".into(),
+    }
 }
 pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);

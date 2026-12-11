@@ -19,10 +19,9 @@ use moiren_plugins::{
     PluginSupportError,
     sandbox::{
         DEFAULT_BATCH_SIZE, ModuleProbeOutcome, PluginClassOutcome, ProbeFailureKind,
-        SandboxConfig, SandboxError, probe_candidates_sandboxed, scan_root_sandboxed,
-        scan_sandboxed,
+        ProbeProgress, SandboxConfig, SandboxError, ScannerInvocation, probe_candidates_sandboxed,
     },
-    scan::{DiscoveryFailureKind, PluginCandidate, resolve_candidate},
+    scan::{DiscoveryFailureKind, PluginCandidate, discover_candidates, resolve_candidate},
 };
 
 /// Serializes the tests that flip the scanner's environment hooks: the hooks
@@ -82,19 +81,33 @@ fn fixture_root() -> &'static Path {
 
 #[test]
 fn empty_root_reports_an_empty_report() {
-    let report = scan_root_sandboxed(&empty_root("empty"), &scanner_config())
-        .expect("an empty root scans cleanly");
-    assert!(report.descriptors.is_empty());
-    assert!(report.failures.is_empty());
+    let candidates = discover_candidates(&[empty_root("empty")], true);
+    assert!(candidates.is_empty());
+    let outcomes = ScannerInvocation::from(scanner_config()).probe_candidates(
+        &candidates,
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
+    assert!(outcomes.is_empty());
 }
 
 #[test]
 fn fixture_root_reports_its_probed_parameter_table() {
-    let report = scan_root_sandboxed(fixture_root(), &scanner_config())
-        .expect("the fixture root scans cleanly");
-    assert_eq!(report.failures, Vec::new(), "no failures expected");
-    assert_eq!(report.descriptors.len(), 1, "one CLAP candidate");
-    let probed = &report.descriptors[0];
+    let candidates = discover_candidates(&[fixture_root().to_path_buf()], true);
+    assert_eq!(candidates.len(), 1, "one CLAP candidate");
+    let outcomes = ScannerInvocation::from(scanner_config()).probe_candidates(
+        &candidates,
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
+    let [ModuleProbeOutcome::Probed(result)] = outcomes.as_slice() else {
+        panic!("expected one probed module, got {outcomes:?}");
+    };
+    let [PluginClassOutcome::Usable(probed)] = result.classes.as_slice() else {
+        panic!("expected one usable class, got {:?}", result.classes);
+    };
     assert_eq!(probed.descriptor.format.label(), "CLAP");
     assert_eq!(probed.descriptor.id, "org.moiren.test.gain");
     // The probe ran a live instance in the child: the parameter table is
@@ -107,31 +120,53 @@ fn fixture_root_reports_its_probed_parameter_table() {
 #[test]
 fn hung_scanner_is_killed_and_mapped_to_the_timeout_error() {
     let _guard = ENV_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-    let root = empty_root("hang");
-    set_hook("MOIREN_SCANNER_TEST_HANG", Some(&root));
+    let root = CandidateRoot::new("hang");
+    let bad = fixture_candidate(&root.0, "hanging.clap");
+    set_hook("MOIREN_SCANNER_TEST_HANG", Some(&bad.path));
     let config = SandboxConfig::new(
         env!("CARGO_BIN_EXE_moiren-plugin-scanner"),
         Duration::from_millis(300),
     );
-    let error = scan_root_sandboxed(&root, &config)
-        .expect_err("the hung scanner must time out")
-        .1;
+    let outcomes = ScannerInvocation::from(config).probe_candidates(
+        std::slice::from_ref(&bad),
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
     set_hook("MOIREN_SCANNER_TEST_HANG", None);
-    assert_eq!(error, SandboxError::Timeout);
+    assert_eq!(
+        outcomes,
+        [ModuleProbeOutcome::ProcessFailed {
+            module: bad.path,
+            error: SandboxError::Timeout,
+        }],
+        "the hung scanner must time out"
+    );
 }
 
 #[test]
 fn crashed_scanner_maps_to_the_typed_crash_error() {
     let _guard = ENV_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-    let root = empty_root("crash");
-    set_hook("MOIREN_SCANNER_TEST_CRASH", Some(&root));
-    let error = scan_root_sandboxed(&root, &scanner_config())
-        .expect_err("the crashing scanner must not report")
-        .1;
+    let root = CandidateRoot::new("crash");
+    let bad = fixture_candidate(&root.0, "broken.clap");
+    set_hook("MOIREN_SCANNER_TEST_CRASH", Some(&bad.path));
+    let outcomes = ScannerInvocation::from(scanner_config()).probe_candidates(
+        std::slice::from_ref(&bad),
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
     set_hook("MOIREN_SCANNER_TEST_CRASH", None);
     // One-byte code: POSIX truncates exit statuses to the low 8 bits, so
     // the constant reads identically on every platform.
-    assert_eq!(error, SandboxError::Crashed(Some(0x5C)));
+    assert_eq!(
+        outcomes,
+        [ModuleProbeOutcome::ProcessFailed {
+            module: bad.path,
+            error: SandboxError::Crashed(Some(0x5C)),
+        }],
+        "the crashing scanner must not report"
+    );
 }
 
 /// Keep candidate artifacts out of the shared Cargo fixture scan root.
@@ -231,8 +266,7 @@ fn candidate_probe_scans_all_batches_beyond_512_modules() {
         let path = directory.join(format!("module-{index}.clap"));
         std::fs::write(path, b"not a plugin binary").unwrap();
     }
-    let candidates =
-        moiren_plugins::scan::discover_candidates(std::slice::from_ref(&root.0), false);
+    let candidates = discover_candidates(std::slice::from_ref(&root.0), false);
     assert_eq!(candidates.len(), total);
     let mut progress = Vec::new();
     let outcomes = probe_candidates_sandboxed(
@@ -294,7 +328,6 @@ fn candidate_probe_cancels_while_scanner_is_running() {
     let root = CandidateRoot::new("cancel-wait");
     let bad = fixture_candidate(&root.0, "hanging.clap");
     set_hook("MOIREN_SCANNER_TEST_HANG", Some(&bad.path));
-    use moiren_plugins::sandbox::{ProbeProgress, ScannerInvocation};
 
     let seen = Cell::new(false);
     let started = Instant::now();
@@ -419,16 +452,88 @@ fn discovery_failure_settles_without_a_scanner() {
 }
 
 #[test]
-fn aggregate_scan_continues_past_a_crashed_root() {
+fn scanner_reports_expected_failures_with_a_dedicated_exit_code() {
+    // A diagnosed failure (unreadable manifest) persists its reason in the
+    // report path and exits with the dedicated code; the parent can then
+    // tell it apart from any crash without trusting stderr, which the
+    // sandbox keeps muted so plugin output cannot corrupt the protocol.
+    let report = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sandbox-expected-failure.json");
+    let _ = std::fs::remove_file(&report);
+    let status = Command::new(env!("CARGO_BIN_EXE_moiren-plugin-scanner"))
+        .arg("--probe-files")
+        .arg("missing-manifest.json")
+        .arg(&report)
+        .status()
+        .unwrap();
+    assert_eq!(
+        status.code(),
+        Some(moiren_plugins::scanner::EXPECTED_FAILURE_EXIT_CODE),
+        "a diagnosed failure exits with the expected-failure code"
+    );
+    let failure: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    assert!(
+        failure["error"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty()),
+        "the child persists the failure reason: {failure}"
+    );
+}
+
+#[test]
+fn scanner_crashes_are_distinct_from_expected_failures() {
     let _guard = ENV_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-    let dead = empty_root("aggregate-crash");
-    let alive = empty_root("aggregate-alive");
-    set_hook("MOIREN_SCANNER_TEST_CRASH", Some(&dead));
-    let report = scan_sandboxed(&[dead.clone(), alive], &scanner_config());
+    let root = CandidateRoot::new("exit-code-distinct");
+    let bad = fixture_candidate(&root.0, "broken.clap");
+    let manifest = root.0.join("manifest.json");
+    serde_json::to_writer(
+        std::fs::File::create(&manifest).unwrap(),
+        std::slice::from_ref(&bad),
+    )
+    .unwrap();
+    let report = root.0.join("crash-report.json");
+    set_hook("MOIREN_SCANNER_TEST_CRASH", Some(&bad.path));
+    let status = Command::new(env!("CARGO_BIN_EXE_moiren-plugin-scanner"))
+        .arg("--probe-files")
+        .arg(&manifest)
+        .arg(&report)
+        .status()
+        .unwrap();
     set_hook("MOIREN_SCANNER_TEST_CRASH", None);
-    // The isolation contract: the crashed root costs exactly itself.
-    assert_eq!(report.descriptors.len(), 0);
-    assert_eq!(report.failures.len(), 1);
-    assert_eq!(report.failures[0].path, dead);
-    assert!(report.failures[0].reason.contains("crashed"));
+    // One-byte code: POSIX truncates exit statuses to the low 8 bits.
+    assert_eq!(status.code(), Some(0x5C));
+    assert_ne!(
+        status.code(),
+        Some(moiren_plugins::scanner::EXPECTED_FAILURE_EXIT_CODE),
+        "a crash is not an expected failure"
+    );
+    assert!(!report.exists(), "a crash persists no failure record");
+}
+
+#[test]
+fn candidate_probe_continues_past_a_crashed_root() {
+    let _guard = ENV_HOOK.lock().unwrap_or_else(|p| p.into_inner());
+    let dead = CandidateRoot::new("aggregate-crash");
+    let alive = CandidateRoot::new("aggregate-alive");
+    let bad = fixture_candidate(&dead.0, "broken.clap");
+    let good = fixture_candidate(&alive.0, "kept.clap");
+    set_hook("MOIREN_SCANNER_TEST_CRASH", Some(&bad.path));
+    let outcomes = ScannerInvocation::from(scanner_config()).probe_candidates(
+        &[bad.clone(), good.clone()],
+        DEFAULT_BATCH_SIZE,
+        || false,
+        |_, _| {},
+    );
+    set_hook("MOIREN_SCANNER_TEST_CRASH", None);
+    // The isolation contract: the crashed root costs exactly its own module;
+    // the healthy root's module still settles.
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(
+        outcomes[0],
+        ModuleProbeOutcome::ProcessFailed {
+            module: bad.path,
+            error: SandboxError::Crashed(Some(0x5C)),
+        }
+    );
+    assert_usable(&outcomes[1], &good.path);
 }

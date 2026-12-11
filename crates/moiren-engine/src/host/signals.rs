@@ -204,6 +204,15 @@ impl Drop for RecorderLease {
     }
 }
 
+/// How the shared record spine turns a claimed lease into a recording
+/// session: either the lease itself stays the worker's recording source, or
+/// its reader leaves the lease for a rebindable session that discards the
+/// queued preroll on its own.
+enum SessionSpawn {
+    Plain,
+    Rebindable,
+}
+
 impl ManagedRecorderReader {
     pub fn owner_generation(&self) -> u64 {
         self.owner_generation
@@ -249,21 +258,20 @@ impl ManagedRecorderReader {
     /// A busy/stale claim fails before opening or truncating the destination.
     /// WAV initialization errors return the reader without changing capture;
     /// after worker startup, completion or failure returns it stopped.
+    ///
+    /// Retained for the host recording tests and hidden from docs; production
+    /// recording goes through [`Self::record_rebindable_now`].
+    #[doc(hidden)]
     pub fn record_wav(
         &self,
         path: impl AsRef<Path>,
         sample_rate: u32,
     ) -> io::Result<RecordingSession> {
-        let mut source = self.claim()?;
-        let wav = WavRecording::create(
-            path,
-            source
-                .reader()
-                .expect("lease owns the consumer")
-                .channel_count(),
-            sample_rate,
-        )?;
-        spawn_recording(source, wav)
+        self.claim_and_record(
+            |channels| WavRecording::create(path, channels, sample_rate),
+            false,
+            SessionSpawn::Plain,
+        )
     }
 
     /// Like `record_wav`, with an empty caller-owned seekable destination.
@@ -274,97 +282,75 @@ impl ManagedRecorderReader {
         writer: W,
         sample_rate: u32,
     ) -> io::Result<RecordingSession> {
-        let mut source = self.claim()?;
-        let wav = WavRecording::from_writer(
-            writer,
-            source
-                .reader()
-                .expect("lease owns the consumer")
-                .channel_count(),
-            sample_rate,
-        )?;
-        spawn_recording(source, wav)
+        self.claim_and_record(
+            |channels| WavRecording::from_writer(writer, channels, sample_rate),
+            false,
+            SessionSpawn::Plain,
+        )
     }
 
     /// Like `record_wav`, but audio queued before this call is discarded, so
     /// the file starts with capture observed after this call. The discard
     /// waits out any in-flight observer block, which can park this thread for
     /// up to one audio block; call it from a control-side service, never RT.
+    ///
+    /// Retained for the host recording tests and hidden from docs; production
+    /// recording goes through [`Self::record_rebindable_now`].
+    #[doc(hidden)]
     pub fn record_wav_now(
         &self,
         path: impl AsRef<Path>,
         sample_rate: u32,
     ) -> io::Result<RecordingSession> {
-        let mut source = self.claim()?;
-        let wav = WavRecording::create(
-            path,
-            source
-                .reader()
-                .expect("lease owns the consumer")
-                .channel_count(),
-            sample_rate,
-        )?;
-        source
-            .reader()
-            .expect("lease owns the consumer")
-            .skip_queued();
-        spawn_recording(source, wav)
+        self.claim_and_record(
+            |channels| WavRecording::create(path, channels, sample_rate),
+            true,
+            SessionSpawn::Plain,
+        )
     }
 
     /// Like `record_wav_now`, encoded to MP3 with the caller's settings
     /// (mono or stereo, LAME-native sample rates only). The same lease and
     /// ordering rules apply: encoder creation failures return the reader
     /// unclaimed.
+    ///
+    /// Retained for the host recording tests and hidden from docs; production
+    /// recording goes through [`Self::record_rebindable_now`].
     #[cfg(feature = "mp3")]
+    #[doc(hidden)]
     pub fn record_mp3_now(
         &self,
         path: impl AsRef<Path>,
         sample_rate: u32,
         encoding: crate::recorder::Mp3Encoding,
     ) -> io::Result<RecordingSession> {
-        let mut source = self.claim()?;
-        let mp3 = Mp3Recording::create(
-            path,
-            source
-                .reader()
-                .expect("lease owns the consumer")
-                .channel_count(),
-            sample_rate,
-            encoding,
-        )?;
-        source
-            .reader()
-            .expect("lease owns the consumer")
-            .skip_queued();
-        spawn_recording(source, mp3)
+        self.claim_and_record(
+            |channels| Mp3Recording::create(path, channels, sample_rate, encoding),
+            true,
+            SessionSpawn::Plain,
+        )
     }
 
     /// Like `record_wav_now`, encoded losslessly to FLAC with the caller's
     /// compression level (up to eight channels, STREAMINFO-rate sample rates
     /// only). The same lease and ordering rules apply: encoder creation
     /// failures return the reader unclaimed.
+    ///
+    /// Retained for the host recording tests and hidden from docs; production
+    /// recording goes through [`Self::record_rebindable_now`].
     #[cfg(feature = "flac")]
+    #[doc(hidden)]
     pub fn record_flac_now(
         &self,
         path: impl AsRef<Path>,
         sample_rate: u32,
         encoding: crate::recorder::FlacEncoding,
     ) -> io::Result<RecordingSession> {
-        let mut source = self.claim()?;
-        let flac = FlacRecording::create(
-            path,
-            source
-                .reader()
-                .expect("lease owns the consumer")
-                .channel_count(),
-            sample_rate,
-            encoding,
-        )?;
-        source
-            .reader()
-            .expect("lease owns the consumer")
-            .skip_queued();
-        spawn_recording(source, flac)
+        self.claim_and_record(
+            |channels| FlacRecording::create(path, channels, sample_rate, encoding),
+            true,
+            SessionSpawn::Plain,
+        )
     }
 
     /// Claim this generation's raw reader for a rebindable session: the
@@ -387,6 +373,20 @@ impl ManagedRecorderReader {
         &self,
         sink: impl FnOnce(usize) -> io::Result<S>,
     ) -> io::Result<RecordingSession> {
+        self.claim_and_record(sink, false, SessionSpawn::Rebindable)
+    }
+
+    /// Shared spine of the whole `record_*` family, in the family's fixed
+    /// order: claim the reader, build the sink from the live channel count (a
+    /// sink failure drops the lease, returning the reader to the slot before
+    /// anything else can start), optionally discard the queued preroll, then
+    /// hand the consumer to a recording session exactly once.
+    fn claim_and_record<S: crate::recorder::RecordingSink>(
+        &self,
+        sink: impl FnOnce(usize) -> io::Result<S>,
+        skip_queued: bool,
+        spawn: SessionSpawn,
+    ) -> io::Result<RecordingSession> {
         let mut lease = self.claim()?;
         let sink = sink(
             lease
@@ -395,11 +395,23 @@ impl ManagedRecorderReader {
                 .expect("claim installs a reader")
                 .channel_count(),
         )?;
-        let reader = lease.reader.take().expect("claim installs a reader");
-        // The empty lease keeps the slot marked leased; the consumer now
-        // belongs to the session.
-        drop(lease);
-        reader.record_rebindable(sink)
+        if skip_queued {
+            lease
+                .reader
+                .as_mut()
+                .expect("claim installs a reader")
+                .skip_queued();
+        }
+        match spawn {
+            SessionSpawn::Plain => spawn_recording(lease, sink),
+            SessionSpawn::Rebindable => {
+                let reader = lease.reader.take().expect("claim installs a reader");
+                // The empty lease keeps the slot marked leased; the consumer
+                // now belongs to the session.
+                drop(lease);
+                reader.record_rebindable(sink)
+            }
+        }
     }
 
     fn claim(&self) -> io::Result<RecorderLease> {

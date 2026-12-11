@@ -1119,9 +1119,10 @@ fn f64_settings_open_the_f64_host_and_retire_on_precision_change() {
     }));
     let backend = FakeBackend(rig.state.clone());
     rig.driver = ManagedDriver::new(|_| {
-        Err(host::BackendError::Unsupported(
-            "f32 should not be selected".into(),
-        ))
+        Err(host::BackendError::Unsupported {
+            kind: host::UnsupportedKind::InvalidRequest,
+            detail: "f32 should not be selected".into(),
+        })
     })
     .with_f64_factory(move |_| Ok(Box::new(backend.clone())));
     let mut settings = AudioSettings::default();

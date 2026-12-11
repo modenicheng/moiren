@@ -1,0 +1,47 @@
+# Repo Steward configuration: documentation ownership and scan ignores.
+# Patterns follow the steward's path_matches semantics: `prefix/**` matches
+# the directory itself and everything below it; a trailing `dir/` form never
+# matches, so always end directory ignores with `/**`.
+#
+# Docs under docs/designs/, docs/audit/ and crates/*/AGENTS.md are
+# intentionally unmapped: designs/audits are dated records (not current
+# truth) and per-crate AGENTS.md files are thin forwards to
+# docs/development/crates/.
+
+[scan]
+# Generated/vendor content that stewards never need to review:
+# vendored third-party code, parallel-session worktrees, cargo build
+# outputs, and scratch directories (all also covered by .gitignore).
+ignore_paths = ["vendor/**", ".worktrees/**", "target/**", ".tmp/**"]
+
+[docs."README.md"]
+sources = ["Cargo.toml", "crates/*/Cargo.toml"]
+concerns = ["workspace 布局", "crate 清单", "当前边界"]
+
+[docs."docs/development/architecture.md"]
+sources = ["crates/moiren-core/src/graph/**", "crates/moiren-engine/src/compiler/**"]
+concerns = ["NodeKind checklist 触点位置", "分层边界"]
+
+[docs."docs/development/verification.md"]
+sources = [".github/workflows/**", ".github/scripts/**"]
+concerns = ["门禁命令", "功能门控表", "CI 机制"]
+
+[docs."docs/development/repository.md"]
+sources = ["Cargo.toml", "tools/**", "driver/**", "scripts/**"]
+concerns = ["目录职责", "新代码放哪"]
+
+[docs."FRONTEND.md"]
+sources = ["crates/moiren-app/src/ui/**"]
+concerns = ["UI/交互规则锚点"]
+
+[docs."docs/platform/windows-audio-threads.md"]
+sources = ["crates/moiren-windows-audio/src/engine_backend/**", "crates/moiren-windows-audio/src/capture/**"]
+concerns = ["线程模型", "MMCSS/优先级"]
+
+[docs."crates/moiren-app/README.md"]
+sources = ["crates/moiren-app/locales/zh-CN.yml", "crates/moiren-app/src/service/**"]
+concerns = ["服务结构", "i18n 账本规模"]
+
+[docs."docs/development/crates/moiren-plugins.md"]
+sources = ["crates/moiren-plugins/src/**"]
+concerns = ["模块图", "依赖五件套", "scanner bin"]

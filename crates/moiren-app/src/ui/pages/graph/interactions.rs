@@ -3,6 +3,10 @@
 //! so the page stays a projection plus an assembly and every gesture keeps
 //! its own reviewable unit. Builders take the shell entity and (where the
 //! gesture resolves canvas ids back to `NodeId`s) the projected world.
+//!
+//! `background_move` is the one closure that only dispatches: each of its
+//! `gestures` branches lives in a named helper directly below it, moved
+//! over branch for branch, so the per-gesture units stay reviewable.
 
 use super::*;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasWorld, HitTarget, RecordAction};
@@ -158,93 +162,7 @@ pub(super) fn background_move(
                     Some(MouseButton::Left | MouseButton::Middle | MouseButton::Right)
                 );
                 if !held {
-                    shell.graph_gestures.pan_grab = None;
-                    shell.graph_gestures.knob_drag = None;
-                    let application_ended = shell.graph_gestures.application.take().is_some();
-                    // The card drag commits here, at release: positions
-                    // were frozen during the gesture, so this is the one
-                    // place they move (audit A-1).
-                    let drag_ended = shell.commit_node_drag();
-                    // Hover for the fault tooltip: tracked here, painted by
-                    // the meter frame, so a change costs one frame and never
-                    // a page rebuild. Anything on a card counts, port dots
-                    // included.
-                    let hovered = shell.graph_view.canvas_frame.read().and_then(|frame| {
-                        use crate::ui::pages::graph::graph_canvas::HitTarget;
-                        let id = match frame.hit_test((x, y))? {
-                            HitTarget::Node(id)
-                            | HitTarget::Knob { node: id, .. }
-                            | HitTarget::Expand { node: id }
-                            | HitTarget::Chip { node: id }
-                            | HitTarget::Application { node: id, .. }
-                            | HitTarget::MatrixCell { node: id, .. }
-                            | HitTarget::CardAction { node: id, .. }
-                            | HitTarget::Meter { node: id }
-                            | HitTarget::Badge { node: id } => id.to_owned(),
-                            HitTarget::Port(port) => return frame.world.node_of_port(port),
-                            HitTarget::Wire(_) => return None,
-                        };
-                        frame
-                            .world
-                            .nodes
-                            .iter()
-                            .find(|node| node.id == id)
-                            .and_then(|node| node.node_id)
-                    });
-                    let application = shell.graph_view.canvas_frame.read().and_then(|frame| {
-                        let HitTarget::Application { node, index, .. } = frame.hit_test((x, y))?
-                        else {
-                            return None;
-                        };
-                        Some((resolve_node(&frame.world, node)?, index))
-                    });
-                    if shell.graph_view.hovered_application != application {
-                        shell.graph_view.hovered_application = application;
-                        cx.notify();
-                    }
-                    if shell.graph_view.hovered_node != hovered {
-                        shell.graph_view.hovered_node = hovered;
-                        cx.notify();
-                    }
-                    // A right press released within the drag threshold opens
-                    // the context menu over the node under the cursor, or
-                    // the background menu over the canvas or a wire; a
-                    // longer stroke was a pan.
-                    if let Some(pressed) = shell.graph_gestures.right_press.take()
-                        && (x - pressed.0).hypot(y - pressed.1) <= 3.
-                    {
-                        shell.graph_view.context_menu = Some(match hovered {
-                            Some(node) => ContextMenu::Node { node, at: (x, y) },
-                            None => ContextMenu::Background { at: (x, y) },
-                        });
-                        cx.notify();
-                    }
-                    let clicked = shell
-                        .graph_gestures
-                        .background_click
-                        .take()
-                        .is_some_and(|(bx, by)| (x - bx).hypot(y - by) <= 3.);
-                    if let Some(drag) = shell.graph_gestures.selection_drag.take() {
-                        // A plain background click clears the selection; a
-                        // rubber band already applied its live selection.
-                        if !drag.moved && clicked {
-                            shell.clear_canvas_selection();
-                        }
-                        cx.notify();
-                    } else if clicked {
-                        shell.clear_canvas_selection();
-                        cx.notify();
-                    }
-                    if shell.graph_gestures.connection_drag.take().is_some() {
-                        cx.notify();
-                    }
-                    // The drag end must reach the screen: the cached canvas
-                    // un-hides the dragged entities and paints their
-                    // committed positions.
-                    if drag_ended || application_ended {
-                        cx.notify();
-                    }
-                    shell.sync_drag_demand();
+                    background_release(shell, x, y, cx);
                     return;
                 }
                 if pressed == Some(MouseButton::Left)
@@ -252,113 +170,283 @@ pub(super) fn background_move(
                 {
                     return;
                 }
-                if let Some(super::KnobDrag {
-                    node: id,
-                    control,
-                    start_axis,
-                    start_value,
-                    fader,
-                }) = shell.graph_gestures.knob_drag
-                {
-                    // Vertical drag on the dial; up increases. The value
-                    // math is anchored to the press so mid-drag camera or
-                    // concurrent edits cannot feedback-loop the knob.
-                    let value = if let Some((travel, offset)) = fader {
-                        control.value_at(travel.fraction(travel.coordinate(position) - offset))
-                    } else {
-                        control.drag(start_value, f64::from(y - start_axis))
-                    };
-                    let edit = {
-                        let state = shell.state.read(cx);
-                        state
-                            .snapshot
-                            .graph
-                            .node(id)
-                            .and_then(|entry| control.edit(id, entry, value))
-                    };
-                    if let Some(edit) = edit {
-                        shell
-                            .state
-                            .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
-                        cx.notify();
-                    }
-                }
-                if let Some(drag) = shell.graph_gestures.selection_drag.as_mut() {
-                    drag.current = (x, y);
-                    if !drag.moved && (x - drag.anchor.0).hypot(y - drag.anchor.1) > 3. {
-                        drag.moved = true;
-                        shell.graph_gestures.background_click = None;
-                    }
-                    // Apply the live selection here, in the event phase: the
-                    // cached page rebuilds on this notify, and a notify raised
-                    // from the hot layer's paint would never reach it.
-                    let (moved, anchor, current, additive) =
-                        (drag.moved, drag.anchor, drag.current, drag.additive);
-                    let frame = shell.graph_view.canvas_frame.read();
-                    if moved && let Some(frame) = frame {
-                        let a = frame.local_position(anchor);
-                        let b = frame.local_position(current);
-                        let min = frame.camera.canvas_to_world((a.0.min(b.0), a.1.min(b.1)));
-                        let max = frame.camera.canvas_to_world((a.0.max(b.0), a.1.max(b.1)));
-                        let world_rect = Bounds {
-                            origin: point(min.0, min.1),
-                            size: size(max.0 - min.0, max.1 - min.1),
-                        };
-                        if shell.apply_box_select(world_rect, &frame.world.nodes, additive, cx) {
-                            cx.notify();
-                        }
-                    }
-                }
-                if let Some((_, gx, gy)) = shell.graph_gestures.node_drag {
-                    shell.graph_view.camera.adjusted = true;
-                    // The drag's free path, measured from the fixed press
-                    // anchor in world units. Positions stay frozen during
-                    // the gesture: the offset rides the hot layer's paint
-                    // and commits at release, so no pointer report rebuilds
-                    // the page (audit A-1).
-                    let raw = shell
-                        .graph_view
-                        .camera
-                        .canvas_delta_to_world((x - gx, y - gy));
-                    // Alignment snapping (item F): the dragged selection's
-                    // bounding box seeks the other cards' edges and the
-                    // horizontal axis within 6 screen px. Candidates are
-                    // measured on the free path — stored positions plus the
-                    // un-baked offset — so a snapped card lets go once the
-                    // cursor leaves the threshold, and nothing ever needs
-                    // undoing: the offset lives in the gesture, never in
-                    // the stored positions. Alt bypasses it.
-                    if window.modifiers().alt {
-                        shell.graph_gestures.node_drag_offset = raw;
-                        shell.graph_gestures.drag_guides = None;
-                    } else if let Some(frame) = shell.graph_view.canvas_frame.read() {
-                        let (snapped, guides) = snap_delta(
-                            &frame,
-                            &shell.selection.nodes,
-                            &shell.graph_view.node_positions,
-                            raw,
-                        );
-                        shell.graph_gestures.node_drag_offset =
-                            (raw.0 + snapped.0, raw.1 + snapped.1);
-                        shell.graph_gestures.drag_guides = Some(guides);
-                    } else {
-                        shell.graph_gestures.node_drag_offset = raw;
-                    }
-                    cx.notify();
-                }
-                if let Some((gx, gy)) = shell.graph_gestures.pan_grab {
-                    shell.graph_view.camera.pan_by(x - gx, y - gy);
-                    // A pan grab takes the pointer from a card drag (a
-                    // second button pressed mid-drag): the drag commits
-                    // where its offset left it, exactly as a release would.
-                    shell.commit_node_drag();
-                    shell.graph_gestures.pan_grab = Some((x, y));
-                    shell.sync_drag_demand();
-                    cx.notify();
-                }
+                press_knob_drag(shell, position, y, cx);
+                press_selection_drag(shell, x, y, cx);
+                press_node_drag(shell, window, x, y, cx);
+                press_pan_grab(shell, x, y, cx);
             });
         },
     )
+}
+
+/// The pointer reported with no pan button held: every press-side gesture
+/// ends here. The grabs clear, the card drag commits, hover tracking
+/// settles, then the context menu, the background click/rubber band and
+/// the connection drag each take their release turn, and the committed
+/// state reaches the screen through one final `sync_drag_demand`. The
+/// per-gesture helpers below are verbatim moves out of the former single
+/// closure, called in the original evaluation order; the `gestures`
+/// fields are the only state.
+fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<StudioShell>) {
+    shell.graph_gestures.pan_grab = None;
+    shell.graph_gestures.knob_drag = None;
+    let application_ended = shell.graph_gestures.application.take().is_some();
+    // The card drag commits here, at release: positions
+    // were frozen during the gesture, so this is the one
+    // place they move (audit A-1).
+    let drag_ended = shell.commit_node_drag();
+    let hovered = release_hover_tracking(shell, x, y, cx);
+    release_context_menu(shell, hovered, x, y, cx);
+    release_background_click(shell, x, y, cx);
+    release_connection_drag(shell, cx);
+    // The drag end must reach the screen: the cached canvas
+    // un-hides the dragged entities and paints their
+    // committed positions.
+    if drag_ended || application_ended {
+        cx.notify();
+    }
+    shell.sync_drag_demand();
+}
+
+/// Release-side hover tracking, for the fault tooltip: tracked here,
+/// painted by the meter frame, so a change costs one frame and never a
+/// page rebuild. Anything on a card counts, port dots included; an
+/// application row additionally hovers that application. Returns the
+/// hovered node for the context menu that settles right after.
+fn release_hover_tracking(
+    shell: &mut StudioShell,
+    x: f32,
+    y: f32,
+    cx: &mut Context<StudioShell>,
+) -> Option<moiren_core::graph::NodeId> {
+    let hovered = shell.graph_view.canvas_frame.read().and_then(|frame| {
+        let id = match frame.hit_test((x, y))? {
+            HitTarget::Node(id)
+            | HitTarget::Knob { node: id, .. }
+            | HitTarget::Expand { node: id }
+            | HitTarget::Chip { node: id }
+            | HitTarget::Application { node: id, .. }
+            | HitTarget::MatrixCell { node: id, .. }
+            | HitTarget::CardAction { node: id, .. }
+            | HitTarget::Meter { node: id }
+            | HitTarget::Badge { node: id } => id.to_owned(),
+            HitTarget::Port(port) => return frame.world.node_of_port(port),
+            HitTarget::Wire(_) => return None,
+        };
+        frame
+            .world
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.node_id)
+    });
+    let application = shell.graph_view.canvas_frame.read().and_then(|frame| {
+        let HitTarget::Application { node, index, .. } = frame.hit_test((x, y))? else {
+            return None;
+        };
+        Some((resolve_node(&frame.world, node)?, index))
+    });
+    if shell.graph_view.hovered_application != application {
+        shell.graph_view.hovered_application = application;
+        cx.notify();
+    }
+    if shell.graph_view.hovered_node != hovered {
+        shell.graph_view.hovered_node = hovered;
+        cx.notify();
+    }
+    hovered
+}
+
+/// Release-side context menu: a right press released within the drag
+/// threshold opens the node menu over the hovered card, or the background
+/// menu over the canvas or a wire; a longer stroke was a pan.
+fn release_context_menu(
+    shell: &mut StudioShell,
+    hovered: Option<moiren_core::graph::NodeId>,
+    x: f32,
+    y: f32,
+    cx: &mut Context<StudioShell>,
+) {
+    if let Some(pressed) = shell.graph_gestures.right_press.take()
+        && (x - pressed.0).hypot(y - pressed.1) <= 3.
+    {
+        shell.graph_view.context_menu = Some(match hovered {
+            Some(node) => ContextMenu::Node { node, at: (x, y) },
+            None => ContextMenu::Background { at: (x, y) },
+        });
+        cx.notify();
+    }
+}
+
+/// Release-side background press: a click within the drag threshold clears
+/// the selection — a rubber band that already moved applied its live
+/// selection instead, and either release notifies.
+fn release_background_click(
+    shell: &mut StudioShell,
+    x: f32,
+    y: f32,
+    cx: &mut Context<StudioShell>,
+) {
+    let clicked = shell
+        .graph_gestures
+        .background_click
+        .take()
+        .is_some_and(|(bx, by)| (x - bx).hypot(y - by) <= 3.);
+    if let Some(drag) = shell.graph_gestures.selection_drag.take() {
+        // A plain background click clears the selection; a
+        // rubber band already applied its live selection.
+        if !drag.moved && clicked {
+            shell.clear_canvas_selection();
+        }
+        cx.notify();
+    } else if clicked {
+        shell.clear_canvas_selection();
+        cx.notify();
+    }
+}
+
+/// Release-side connection drag: the gesture ends with the button, and the
+/// release reaches the screen through this notify.
+fn release_connection_drag(shell: &mut StudioShell, cx: &mut Context<StudioShell>) {
+    if shell.graph_gestures.connection_drag.take().is_some() {
+        cx.notify();
+    }
+}
+
+/// Press-side knob drag: vertical drag on the dial; up increases. The
+/// value math is anchored to the press so mid-drag camera or concurrent
+/// edits cannot feedback-loop the knob.
+fn press_knob_drag(
+    shell: &mut StudioShell,
+    position: Point<Pixels>,
+    y: f32,
+    cx: &mut Context<StudioShell>,
+) {
+    if let Some(super::KnobDrag {
+        node: id,
+        control,
+        start_axis,
+        start_value,
+        fader,
+    }) = shell.graph_gestures.knob_drag
+    {
+        let value = if let Some((travel, offset)) = fader {
+            control.value_at(travel.fraction(travel.coordinate(position) - offset))
+        } else {
+            control.drag(start_value, f64::from(y - start_axis))
+        };
+        let edit = {
+            let state = shell.state.read(cx);
+            state
+                .snapshot
+                .graph
+                .node(id)
+                .and_then(|entry| control.edit(id, entry, value))
+        };
+        if let Some(edit) = edit {
+            shell
+                .state
+                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+            cx.notify();
+        }
+    }
+}
+
+/// Press-side rubber band: the band's current end follows the pointer, and
+/// past the 3 px threshold the plain click becomes a live band that drops
+/// the pending background click.
+fn press_selection_drag(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<StudioShell>) {
+    if let Some(drag) = shell.graph_gestures.selection_drag.as_mut() {
+        drag.current = (x, y);
+        if !drag.moved && (x - drag.anchor.0).hypot(y - drag.anchor.1) > 3. {
+            drag.moved = true;
+            shell.graph_gestures.background_click = None;
+        }
+        // Apply the live selection here, in the event phase: the
+        // cached page rebuilds on this notify, and a notify raised
+        // from the hot layer's paint would never reach it.
+        let (moved, anchor, current, additive) =
+            (drag.moved, drag.anchor, drag.current, drag.additive);
+        let frame = shell.graph_view.canvas_frame.read();
+        if moved && let Some(frame) = frame {
+            let a = frame.local_position(anchor);
+            let b = frame.local_position(current);
+            let min = frame.camera.canvas_to_world((a.0.min(b.0), a.1.min(b.1)));
+            let max = frame.camera.canvas_to_world((a.0.max(b.0), a.1.max(b.1)));
+            let world_rect = Bounds {
+                origin: point(min.0, min.1),
+                size: size(max.0 - min.0, max.1 - min.1),
+            };
+            if shell.apply_box_select(world_rect, &frame.world.nodes, additive, cx) {
+                cx.notify();
+            }
+        }
+    }
+}
+
+/// Press-side card drag: the dragged selection rides a live world-space
+/// offset measured from the fixed press anchor, alignment-snapped unless
+/// Alt bypasses it. The offset lives in the gesture and commits at
+/// release, so no pointer report rebuilds the page (audit A-1).
+fn press_node_drag(
+    shell: &mut StudioShell,
+    window: &mut Window,
+    x: f32,
+    y: f32,
+    cx: &mut Context<StudioShell>,
+) {
+    if let Some((_, gx, gy)) = shell.graph_gestures.node_drag {
+        shell.graph_view.camera.adjusted = true;
+        // The drag's free path, measured from the fixed press
+        // anchor in world units. Positions stay frozen during
+        // the gesture: the offset rides the hot layer's paint
+        // and commits at release, so no pointer report rebuilds
+        // the page (audit A-1).
+        let raw = shell
+            .graph_view
+            .camera
+            .canvas_delta_to_world((x - gx, y - gy));
+        // Alignment snapping (item F): the dragged selection's
+        // bounding box seeks the other cards' edges and the
+        // horizontal axis within 6 screen px. Candidates are
+        // measured on the free path — stored positions plus the
+        // un-baked offset — so a snapped card lets go once the
+        // cursor leaves the threshold, and nothing ever needs
+        // undoing: the offset lives in the gesture, never in
+        // the stored positions. Alt bypasses it.
+        if window.modifiers().alt {
+            shell.graph_gestures.node_drag_offset = raw;
+            shell.graph_gestures.drag_guides = None;
+        } else if let Some(frame) = shell.graph_view.canvas_frame.read() {
+            let (snapped, guides) = snap_delta(
+                &frame,
+                &shell.selection.nodes,
+                &shell.graph_view.node_positions,
+                raw,
+            );
+            shell.graph_gestures.node_drag_offset = (raw.0 + snapped.0, raw.1 + snapped.1);
+            shell.graph_gestures.drag_guides = Some(guides);
+        } else {
+            shell.graph_gestures.node_drag_offset = raw;
+        }
+        cx.notify();
+    }
+}
+
+/// Press-side pan grab: the camera follows the pointer, a grab taken over
+/// a card drag commits that drag where its offset left it, and the anchor
+/// advances so the next report continues the stroke.
+fn press_pan_grab(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<StudioShell>) {
+    if let Some((gx, gy)) = shell.graph_gestures.pan_grab {
+        shell.graph_view.camera.pan_by(x - gx, y - gy);
+        // A pan grab takes the pointer from a card drag (a
+        // second button pressed mid-drag): the drag commits
+        // where its offset left it, exactly as a release would.
+        shell.commit_node_drag();
+        shell.graph_gestures.pan_grab = Some((x, y));
+        shell.sync_drag_demand();
+        cx.notify();
+    }
 }
 
 pub(super) fn background_down(

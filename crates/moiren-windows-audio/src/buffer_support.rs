@@ -1,7 +1,9 @@
 //! Control-side snapshots of the period rules for a specific native stream.
 
 use moiren_engine::{
-    audio_config::validate_stream_buffer, host::BackendError, node::DeviceOptions,
+    audio_config::validate_stream_buffer,
+    host::{BackendError, UnsupportedKind},
+    node::DeviceOptions,
 };
 
 /// Native bounds and granularity for one queried configuration, independent
@@ -122,11 +124,12 @@ pub fn query_buffer_support(
     input: bool,
     options: DeviceOptions,
 ) -> Result<BufferSupport, BackendError> {
-    let sample_rate = options.hardware_sample_rate.ok_or_else(|| {
-        BackendError::Unsupported(
-            "buffer capabilities require a resolved hardware sample rate".into(),
-        )
-    })?;
+    let sample_rate = options
+        .hardware_sample_rate
+        .ok_or_else(|| BackendError::Unsupported {
+            kind: UnsupportedKind::InvalidRequest,
+            detail: "buffer capabilities require a resolved hardware sample rate".into(),
+        })?;
 
     #[cfg(windows)]
     {
@@ -142,9 +145,10 @@ pub fn query_buffer_support(
                 }
                 #[cfg(not(target_pointer_width = "64"))]
                 {
-                    Err(BackendError::Unsupported(
-                        "direct ASIO requires a 64-bit Windows process and driver".into(),
-                    ))
+                    Err(BackendError::Unsupported {
+                        kind: UnsupportedKind::PlatformLimit,
+                        detail: "direct ASIO requires a 64-bit Windows process and driver".into(),
+                    })
                 }
             }
         }
@@ -152,9 +156,10 @@ pub fn query_buffer_support(
     #[cfg(not(windows))]
     {
         let _ = (endpoint, input, sample_rate);
-        Err(BackendError::Unsupported(
-            "native buffer capabilities require Windows".into(),
-        ))
+        Err(BackendError::Unsupported {
+            kind: UnsupportedKind::PlatformLimit,
+            detail: "native buffer capabilities require Windows".into(),
+        })
     }
 }
 

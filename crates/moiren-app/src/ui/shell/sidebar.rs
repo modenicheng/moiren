@@ -41,7 +41,7 @@ pub(crate) struct InspectorKey {
     /// changes — a status transition immediately, the Peak/RMS texts on
     /// the sample cadence — so the cached panel refreshes without
     /// rebuilding at the meter frame rate.
-    observation: Option<graph::ObservationSnapshot>,
+    observation: Option<crate::ui::monitoring::ObservationSnapshot>,
     node_name_editing: Option<moiren_core::graph::NodeId>,
     editing_dial: Option<crate::ui::pages::inspector_dials::Dial>,
     editing_value: Option<moiren_core::graph::NodeId>,
@@ -526,7 +526,7 @@ pub(crate) struct InspectorState {
     /// the metering pump (issue #118): rides `InspectorKey` so the cached
     /// panel refreshes when the metering path notifies — immediately on a
     /// status transition, on the sampling cadence for the Peak/RMS texts.
-    pub(crate) observation: Option<graph::ObservationSnapshot>,
+    pub(crate) observation: Option<crate::ui::monitoring::ObservationSnapshot>,
     /// Which node the texts were last sampled for, and when: a different
     /// node (selection change) samples immediately instead of waiting out
     /// the cadence. `None` alongside a `None` observation so the next

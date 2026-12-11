@@ -45,7 +45,10 @@ fn isolated_profile(command: &mut Command, profile: &Path) {
 fn internal_scanner_mode_dispatches_before_app_startup_and_keeps_os_paths() {
     let scratch = Scratch::new();
     let profile = scratch.path().join("profile");
-    let root = scratch.path().join("测试插件根目录");
+    // The batch protocol takes a JSON manifest; an empty one keeps the test
+    // hermetic while the OS-path shapes still flow through every argument.
+    let manifest = scratch.path().join("测试插件清单.json");
+    fs::write(&manifest, b"[]").unwrap();
     #[cfg(unix)]
     let report = {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
@@ -55,13 +58,13 @@ fn internal_scanner_mode_dispatches_before_app_startup_and_keeps_os_paths() {
     };
     #[cfg(not(unix))]
     let report = scratch.path().join("扫描结果.json");
-    fs::create_dir_all(&root).unwrap();
 
     let mut command = app_command();
     isolated_profile(&mut command, &profile);
     let output = command
         .arg(moiren_plugins::scanner::HOST_MODE_ARG)
-        .arg(&root)
+        .arg("--probe-files")
+        .arg(&manifest)
         .arg(&report)
         .output()
         .unwrap();
@@ -71,10 +74,9 @@ fn internal_scanner_mode_dispatches_before_app_startup_and_keeps_os_paths() {
         "scanner failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: moiren_plugins::sandbox::SandboxReport =
+    let report: Vec<moiren_plugins::sandbox::PluginProbeResult> =
         serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
-    assert!(report.descriptors.is_empty());
-    assert!(report.failures.is_empty());
+    assert!(report.is_empty());
     assert!(
         !profile.exists(),
         "scanner mode must not initialize app logging/preferences"

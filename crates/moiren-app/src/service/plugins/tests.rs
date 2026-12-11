@@ -227,10 +227,10 @@ fn disk_startup_restores_only_in_scope_matching_binaries_without_probing() {
     let mut preferences = crate::project::AppPreferences::default();
     preferences.set_plugin_scan_config(&config);
     crate::project::save_preferences_at(&preferences_path, &preferences).unwrap();
-    let context = crate::project::StartupDocuments::load_at(preferences_path)
-        .unwrap()
-        .into_context()
-        .unwrap();
+    let context = crate::service::context_from_startup_documents(
+        crate::project::StartupDocuments::load_at(preferences_path).unwrap(),
+    )
+    .unwrap();
     let library = context.plugins;
     assert_eq!(library.len(), 1);
     assert!(matches!(

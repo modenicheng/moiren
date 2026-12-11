@@ -9,11 +9,6 @@
 //! so that relative mount stays short and recovery changes land in the same
 //! review. Run it with
 //! `cargo test --locked --manifest-path tools/rt-check/Cargo.toml`.
-use crate::bridge::{RingSink, Tone};
-use crate::native::{
-    NativeLatency, NativeRecoveryRequest, NativeStream, NativeStreamInfo, NativeStreamStats,
-    StereoFrame,
-};
 use super::{
     observations::{
         Counters, ProfessionalObservationSnapshot, ProfessionalObservations,
@@ -21,6 +16,11 @@ use super::{
     },
     owner::{self, AuxiliaryOwner, Transport, WorkerRequest},
     recovery::{RecoveryMonitor, RecoveryTicket},
+};
+use crate::bridge::{RingSink, Tone};
+use crate::native::{
+    NativeLatency, NativeRecoveryRequest, NativeStream, NativeStreamInfo, NativeStreamStats,
+    StereoFrame,
 };
 use moiren_core::graph::{NodeId, NodeKind, SendParams};
 use moiren_engine::{
@@ -30,7 +30,8 @@ use moiren_engine::{
     host::{
         BackendError, CancellationToken, Diagnostic, EngineBackend, EngineHost, EngineObserver,
         EngineProject, ExecutionState, HostConfig, HostSnapshot, HostState, NodeConfig,
-        PrepareMode, PrepareRequest, PreparedBackend, ResourceEvent, UpdateState,
+        PrepareMode, PrepareRequest, PreparedBackend, ResourceEvent, UnavailableKind,
+        UnsupportedKind, UpdateState,
     },
     node::{
         DeviceMode, DeviceOptions, EndpointSelector, InputConfig, InputSource, OutputConfig,
@@ -433,11 +434,17 @@ fn latency(number: usize) -> NativeLatency {
 }
 
 fn wait_error() -> BackendError {
-    BackendError::ResourceUnavailable("mock native wait interrupted".into())
+    BackendError::ResourceUnavailable {
+        kind: UnavailableKind::PlatformFailure,
+        detail: "mock native wait interrupted".into(),
+    }
 }
 
 fn start_error() -> BackendError {
-    BackendError::ResourceUnavailable("mock native start rejected".into())
+    BackendError::ResourceUnavailable {
+        kind: UnavailableKind::Busy,
+        detail: "mock native start rejected".into(),
+    }
 }
 
 fn release_error() -> BackendError {
@@ -449,7 +456,10 @@ fn stop_error() -> BackendError {
 }
 
 fn unsupported_error() -> BackendError {
-    BackendError::Unsupported("mock native exact configuration unsupported".into())
+    BackendError::Unsupported {
+        kind: UnsupportedKind::DeviceRejected,
+        detail: "mock native exact configuration unsupported".into(),
+    }
 }
 
 struct MockBackend {

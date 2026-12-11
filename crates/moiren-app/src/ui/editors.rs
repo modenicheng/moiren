@@ -29,9 +29,15 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use crate::service::{AppRequest, GraphEdit, GraphSnapshot, MixerState, RequestId};
+use rust_i18n::t;
+
+use crate::service::{
+    AppRequest, GraphEdit, GraphNodeState, GraphSnapshot, MixerModeLabel, MixerState, RequestId,
+};
 use crate::ui::shell::StudioShell;
 use crate::ui::state::UiState;
+use crate::ui::theme;
+use crate::ui::widgets::actions::{ControlSize, Density};
 use crate::ui::widgets::fader::{Commit, FaderScale, SliderBehavior, send_gain, send_value};
 use moiren_core::graph::{EdgeId, NodeId, SendParams};
 
@@ -526,6 +532,189 @@ pub(crate) fn mixer_edit<O: 'static>(
         state.update(cx, |state, _| state.edit_mixer(id, &change));
         owner.update(cx, |_, cx| cx.notify());
     }
+}
+
+fn control(button: impl IntoElement) -> Div {
+    div().flex_1().min_w_0().child(button)
+}
+
+/// Translate the service-side stable mode key at paint (APP-9): the keys
+/// ("ST", "MONO", "L", "R", "SWAP", "%{channels} CH", "CH %{n} ONLY") stay
+/// zh-CN catalog keys that only this UI layer looks up.
+fn mode_label_text(label: MixerModeLabel) -> String {
+    match label {
+        MixerModeLabel::Stereo => t!("ST").into_owned(),
+        MixerModeLabel::Channels(channels) => {
+            t!("%{channels} CH", channels = channels).into_owned()
+        }
+        MixerModeLabel::Mono => t!("MONO").into_owned(),
+        MixerModeLabel::Swap => t!("SWAP").into_owned(),
+        MixerModeLabel::Left => t!("L").into_owned(),
+        MixerModeLabel::Right => t!("R").into_owned(),
+        MixerModeLabel::SoloChannel(channel) => t!("CH %{n} ONLY", n = channel).into_owned(),
+    }
+}
+
+/// One flat cell of the strip's M/S group: the same unstyled
+/// [`base::Button`] the routing matrix builds on, painted with the
+/// [`ActionButton`] Primary/Secondary contract (toggled fills, hover,
+/// pressed, focus ring) but without a per-button box. The group container
+/// owns the single rounded outline, so the cell stays square and border-free
+/// apart from the interior separators its slot draws.
+fn group_cell(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    toggled: bool,
+    tooltip: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> base::Button {
+    let label = label.into();
+    let tooltip = tooltip.into();
+    let (bg, fg, hover_bg, pressed_bg) = if toggled {
+        (
+            theme::controls::PRIMARY,
+            theme::controls::ON_ACCENT,
+            theme::controls::PRIMARY_HOVER,
+            theme::controls::PRIMARY_PRESSED,
+        )
+    } else {
+        (
+            theme::controls::RAISED,
+            theme::TEXT,
+            theme::controls::RAISED,
+            theme::WINDOW_BG,
+        )
+    };
+    // Keep the ActionButton sizing contract by resolving the same metrics.
+    let metrics = ControlSize::Small.metrics(Density::default());
+    base::Button::new(id)
+        .accessibility_label(label.clone())
+        .flex_none()
+        .w_full()
+        .h_full()
+        .rounded_none()
+        .px(px(metrics.padding))
+        .font_family(theme::controls::FONT)
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(metrics.font))
+        .line_height(px(metrics.line_height))
+        .bg(bg)
+        .text_color(fg)
+        .hover(move |s| s.bg(hover_bg).text_color(fg))
+        .active(move |s| s.bg(pressed_bg).text_color(fg))
+        .focus_visible(move |s| {
+            s.bg(bg)
+                .text_color(fg)
+                .border_2()
+                .border_color(theme::controls::FOCUS)
+        })
+        .child(label)
+        .tooltip(move |window, cx| {
+            component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
+        .on_click(on_click)
+}
+
+/// The channel actions group (mute, solo, channel mode, dim) shared by the
+/// Mixer page's strips and the graph inspector's channel strip: both
+/// surfaces mount this exact control stack and every cell dispatches through
+/// [`mixer_edit`], so the two surfaces cannot drift apart.
+pub(crate) fn node_controls(
+    shell: &StudioShell,
+    entry: &GraphNodeState,
+    channels: usize,
+    cx: &Context<StudioShell>,
+) -> impl IntoElement {
+    let id = entry.id;
+    let requested = entry.mixer;
+    let metrics = ControlSize::Small.metrics(Density::default());
+    // The shared edit handler carries both entities it touches: the strip's
+    // state edits land on `UiState`, the invalidation on the hosting shell.
+    let this = cx.entity();
+    let state = shell.state.clone();
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .px(px(theme::SPACE_2))
+        // 3 px: dense strip inset hugging the M/S/DIM group, tighter than
+        // the spacing grid's steps.
+        .py(px(3.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .rounded(px(theme::RADIUS_SM))
+                .border_1()
+                .border_color(theme::BORDER)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .h(px(metrics.height))
+                        .child(control(group_cell(
+                            SharedString::from(format!("strip-mute-{id:?}")),
+                            t!("M"),
+                            requested.muted,
+                            t!("Mute this channel"),
+                            mixer_edit(
+                                state.clone(),
+                                this.clone(),
+                                id,
+                                |state| state.muted = !state.muted,
+                            ),
+                        )))
+                        .child(control(group_cell(
+                            SharedString::from(format!("strip-solo-{id:?}")),
+                            t!("S"),
+                            requested.solo,
+                            t!("Solo this channel and its connected signal path"),
+                            mixer_edit(
+                                state.clone(),
+                                this.clone(),
+                                id,
+                                |state| state.solo = !state.solo,
+                            ),
+                        ))
+                        .border_l_1()
+                        .border_color(theme::BORDER)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .h(px(metrics.height))
+                        .child(control(group_cell(
+                            SharedString::from(format!("strip-mode-{id:?}")),
+                            mode_label_text(requested.mode_label(channels)),
+                            requested.channel_mode != 0,
+                            if channels == 2 {
+                                t!("Stereo -> Mono average -> Left to both -> Right to both -> Swap")
+                            } else {
+                                t!("Cycle normal, mono average, individual channels, and reverse channel order")
+                            },
+                            mixer_edit(state.clone(), this.clone(), id, move |state| {
+                                *state = state.next_mode(channels)
+                            }),
+                        ))
+                        .border_t_1()
+                        .border_color(theme::BORDER))
+                        .child(control(group_cell(
+                            SharedString::from(format!("strip-dim-{id:?}")),
+                            t!("DIM"),
+                            requested.dimmed,
+                            t!("Dim attenuates the post-fader signal by 12 dB"),
+                            mixer_edit(state.clone(), this.clone(), id, |state| {
+                                state.dimmed = !state.dimmed
+                            }),
+                        ))
+                        .border_l_1()
+                        .border_t_1()
+                        .border_color(theme::BORDER)),
+                ),
+        )
 }
 
 /// Clip-latch reset on a meter-surface press, shared by every meter surface

@@ -7,7 +7,7 @@ use crate::virtual_owner::{
 use moiren_engine::{
     boundary::{BoundaryReport, RtAudioSink, RtAudioSource},
     buffer::{AudioBlock, AudioBlockMut},
-    host::OwnerStatus,
+    host::{OwnerStatus, UnsupportedKind},
     node::VirtualEndpointId,
     processor::ProcessContext,
 };
@@ -268,7 +268,7 @@ pub(super) fn prepare<S: ProcessingSample>(
                             },
                         ),
                     )
-                    .map_err(unsupported)?;
+                    .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
             } else {
                 bindings
                     .bind_source(
@@ -278,7 +278,7 @@ pub(super) fn prepare<S: ProcessingSample>(
                             channels,
                         },
                     )
-                    .map_err(unsupported)?;
+                    .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
             }
         } else if let Some(provider) = provider {
             bindings
@@ -293,7 +293,7 @@ pub(super) fn prepare<S: ProcessingSample>(
                         },
                     ),
                 )
-                .map_err(unsupported)?;
+                .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
         } else {
             bindings
                 .bind_sink(
@@ -303,7 +303,7 @@ pub(super) fn prepare<S: ProcessingSample>(
                         channels,
                     },
                 )
-                .map_err(unsupported)?;
+                .map_err(|error| unsupported(UnsupportedKind::InvalidRequest, error))?;
         }
         backend.observations.register_virtual(
             request.owner_generation,

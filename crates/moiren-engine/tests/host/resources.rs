@@ -77,7 +77,7 @@ fn owner_absence_failure_reprepares_immediately_and_keeps_running() {
     // never as a blocked update or a fault.
     assert!(matches!(
         &recovered.cleanup_error,
-        Some(BackendError::ResourceAbsent(_))
+        Some(BackendError::ResourceAbsent { .. })
     ));
     assert!(state.events.lock().unwrap().is_empty());
 }

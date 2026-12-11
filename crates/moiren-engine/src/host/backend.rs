@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex,
@@ -84,20 +85,169 @@ impl CancellationToken {
     }
 }
 
+/// The closed category set behind [`BackendError::ResourceUnavailable`] (audit
+/// remediation): why a needed resource is not usable right now. Each category
+/// names a cluster of production sites; the free-form `detail` string stays
+/// log-only and never reaches a user-visible cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnavailableKind {
+    /// The device, endpoint or transport lease is held by another exclusive
+    /// owner (WASAPI device-in-use, the ASIO callback lease, USB/IP or VAD
+    /// session leases, an export transport still retiring or occupied).
+    Busy,
+    /// The ASIO driver is not registered, refused activation or
+    /// initialization, or reports itself not present.
+    DriverUnavailable,
+    /// The ASIO driver reported a runtime condition that requires reopening
+    /// the stream (rate change, clock loss, reset/resync or buffer-change
+    /// request, invalid callback delivery).
+    DriverStateChanged,
+    /// The driver exposes no channels in the requested direction.
+    DirectionMissing,
+    /// The referenced device, control interface or export is not present
+    /// (USB/IP device, VAD control interface, export snapshots).
+    NotPresent,
+    /// A lifecycle transition is still in flight or unconfirmed (pending
+    /// retirement or destruction, an uncertain CREATE, recreation before a
+    /// confirmed removal).
+    Pending,
+    /// A bounded wait expired (native open/teardown deadlines, a control
+    /// deadline).
+    Timeout,
+    /// The owning worker (process capture, virtual realtime owner, VAD
+    /// worker) stopped.
+    OwnerStopped,
+    /// A platform or control-plane call failed while managing the resource
+    /// (clock timer or stop query, VAD discovery/control I/O, driver
+    /// preparation reports).
+    PlatformFailure,
+    /// An internal tracking capacity was reached.
+    Capacity,
+    /// A lifecycle precondition was not met (for example the export gate is
+    /// still open).
+    InvalidSequence,
+}
+
+impl fmt::Display for UnavailableKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::Busy => "busy",
+            Self::DriverUnavailable => "driver unavailable",
+            Self::DriverStateChanged => "driver state changed",
+            Self::DirectionMissing => "direction missing",
+            Self::NotPresent => "not present",
+            Self::Pending => "pending",
+            Self::Timeout => "timeout",
+            Self::OwnerStopped => "owner stopped",
+            Self::PlatformFailure => "platform failure",
+            Self::Capacity => "capacity",
+            Self::InvalidSequence => "invalid sequence",
+        };
+        f.write_str(text)
+    }
+}
+
+/// The closed category set behind [`BackendError::ResourceAbsent`] (audit
+/// remediation): how the endpoint's device was lost. The free-form `detail`
+/// string stays log-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbsentKind {
+    /// The device was invalidated by the driver, or the audio service driving
+    /// it stopped, or the endpoint no longer resolved (WASAPI
+    /// DEVICE_INVALIDATED / SERVICE_NOT_RUNNING / not-found).
+    DeviceInvalidated,
+    /// The endpoint exists but its device state is not ACTIVE.
+    EndpointInactive,
+    /// A latched endpoint notification that no longer distinguishes device
+    /// removal from a transition away from ACTIVE.
+    RemovedOrInactive,
+}
+
+impl fmt::Display for AbsentKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::DeviceInvalidated => "device invalidated",
+            Self::EndpointInactive => "endpoint inactive",
+            Self::RemovedOrInactive => "removed or inactive",
+        };
+        f.write_str(text)
+    }
+}
+
+/// The closed category set behind [`BackendError::Unsupported`] (audit
+/// remediation): which part of the requested configuration the backend cannot
+/// honor. The free-form `detail` string stays log-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedKind {
+    /// The sample encoding cannot be represented or decoded, or enabled
+    /// channels carry mixed effective encodings.
+    SampleFormat,
+    /// The sample rate is outside the supported set, disagrees with the
+    /// driver's current rate, or changed during a query.
+    SampleRate,
+    /// The buffer shape (frame count) is outside bounds, unsupported by the
+    /// driver, or broke the prepared packet contract.
+    BufferShape,
+    /// The device or driver reported invalid, inconsistent or missing
+    /// metadata (mix formats, periods, buffer ranges, null packets).
+    DriverContract,
+    /// The device selector string is malformed (not a CLSID/service identity).
+    InvalidSelector,
+    /// The request or prepared state violates the documented envelope
+    /// (endpoint/rate/channel/budget shapes, binding drift, demo limits).
+    InvalidRequest,
+    /// The device or driver rejected the requested configuration through an
+    /// error code or a negotiation mismatch.
+    DeviceRejected,
+    /// The platform or process architecture cannot host this backend path, or
+    /// a platform primitive failed while preparing it.
+    PlatformLimit,
+    /// The virtual PCM bridge or boundary staging limits (mono/stereo,
+    /// bounded carrier) are violated.
+    BoundaryLayout,
+    /// The device, mode or driver lacks a required capability (PCM transport,
+    /// exact-period guarantee, f64 processing, mono/stereo capture).
+    CapabilityMissing,
+}
+
+impl fmt::Display for UnsupportedKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::SampleFormat => "sample format",
+            Self::SampleRate => "sample rate",
+            Self::BufferShape => "buffer shape",
+            Self::DriverContract => "driver contract",
+            Self::InvalidSelector => "invalid selector",
+            Self::InvalidRequest => "invalid request",
+            Self::DeviceRejected => "device rejected",
+            Self::PlatformLimit => "platform limit",
+            Self::BoundaryLayout => "boundary layout",
+            Self::CapabilityMissing => "capability missing",
+        };
+        f.write_str(text)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BackendError {
-    #[error("resource unavailable: {0}")]
-    ResourceUnavailable(String),
+    #[error("resource unavailable: {kind}: {detail}")]
+    ResourceUnavailable {
+        kind: UnavailableKind,
+        detail: String,
+    },
     /// The endpoint's device is gone: it was removed, disabled, or its audio
     /// infrastructure stopped while the owner was running. Absence-class
     /// (issue #105 runtime unplug): unlike [`BackendError::ResourceUnavailable`]
     /// this is not a blocked preparation — the owning backend re-prepares at
     /// once and degrades the missing endpoint to a null stream, and a
     /// prepare/open that fails this way still reports waiting-for-resources.
-    #[error("resource absent: {0}")]
-    ResourceAbsent(String),
-    #[error("unsupported backend configuration: {0}")]
-    Unsupported(String),
+    #[error("resource absent: {kind}: {detail}")]
+    ResourceAbsent { kind: AbsentKind, detail: String },
+    #[error("unsupported backend configuration: {kind}: {detail}")]
+    Unsupported {
+        kind: UnsupportedKind,
+        detail: String,
+    },
     #[error("no supported exclusive sample format at {sample_rate} Hz")]
     ExclusiveFormatUnsupported { sample_rate: u32 },
     #[error(
@@ -129,7 +279,10 @@ pub struct StreamOpenFailure {
 
 impl BackendError {
     pub(super) fn is_resource_wait(&self) -> bool {
-        matches!(self, Self::ResourceUnavailable(_) | Self::ResourceAbsent(_))
+        matches!(
+            self,
+            Self::ResourceUnavailable { .. } | Self::ResourceAbsent { .. }
+        )
     }
 }
 

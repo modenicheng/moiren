@@ -19,8 +19,9 @@ closure leaves Running, and Remove accepts Removing for runtime PDO 25. Final
 Removed is observed after 25 ms while the client remains held. After release,
 the same stable endpoint recreates as runtime PDO/endpoint generation 26 with
 the same MMDevice ID. Six defaults are unchanged. Evidence is
-`D:/tmp/moiren-vad-20261020/active-lifecycle-stage1.*` (result JSON, stdout and
-stderr logs). This stage1 PASS does not qualify PCM, silence, crash cleanup or
+`<local-evidence-dir>/moiren-vad-20261020/active-lifecycle-stage1.*` (result
+JSON, stdout and stderr logs; local path, evidence not committed). This stage1
+PASS does not qualify PCM, silence, crash cleanup or
 default policy, and does not replace broader active-client qualification.
 
 App `app-integration-stage1` exits 0 at 01:11:25 on 2026-10-21
@@ -31,11 +32,12 @@ active revision 2 and open gates; Stop reaches Idle with endpoints Present and
 closed gates; Exit reaches Exited, service joined and owning control file
 released. The report explicitly retains `pcm_verified=false` and
 `endpoint_absence_confirmed=false`; it does not prove final PDO removal.
-Evidence is `D:/tmp/moiren-vad-20261020/app-integration-stage1.*` (result/report
-JSON and stdout/stderr logs). Root reports the actual `SessionSpec` gate
-regression reproduced RED then fixed GREEN and the final 229 App library tests
-passing, including the explicit run-limit regression. Final host evidence:
-`D:/tmp/moiren-vad-20261020/app-virtual-intent-final-tests.log`.
+Evidence is `<local-evidence-dir>/moiren-vad-20261020/app-integration-stage1.*`
+(result/report JSON and stdout/stderr logs). Root reports the actual
+`SessionSpec` gate regression reproduced RED then fixed GREEN and the final 229
+App library tests passing, including the explicit run-limit regression. Final
+host evidence:
+`<local-evidence-dir>/moiren-vad-20261020/app-virtual-intent-final-tests.log`.
 This is partial App/service integration, not native-stream or end-to-end PCM
 qualification. App Stage2 PCM and final endpoint absence remain unverified;
 the separate native-probe results do not qualify them.

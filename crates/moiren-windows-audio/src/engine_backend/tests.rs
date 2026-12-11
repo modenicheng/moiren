@@ -3,7 +3,7 @@ use moiren_core::graph::NodeKind;
 use moiren_engine::{
     boundary::CaptureIntent,
     compiler::{compile, compile_update},
-    host::{BackendOwner, EngineProject, OwnerStatus},
+    host::{BackendOwner, EngineProject, OwnerStatus, UnavailableKind},
     node::{InputConfig, OutputConfig, VirtualEndpointId},
 };
 #[path = "tests/fakes.rs"]
@@ -370,7 +370,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
         assert!(validate(&request(&project, &host)).is_ok());
         assert!(matches!(
             validation::validate_device(device),
-            Err(BackendError::Unsupported(_))
+            Err(BackendError::Unsupported { .. })
         ));
     }
     {
@@ -386,7 +386,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
         assert!(validate(&request).is_ok());
         assert!(matches!(
             requested_clock(&request),
-            Err(BackendError::Unsupported(_))
+            Err(BackendError::Unsupported { .. })
         ));
     }
     let mut mono = virtual_project(2, 48_000);
@@ -400,7 +400,7 @@ fn virtual_contract_and_native_constraints_are_validated_independently() {
         endpoint_id: VirtualEndpointId::from_bytes([1; 16]),
     };
     assert!(matches!(validate(&request(&duplicate, &host)),
-        Err(BackendError::Unsupported(message)) if message.contains("duplicate virtual")));
+        Err(BackendError::Unsupported { detail, .. }) if detail.contains("duplicate virtual")));
 }
 
 #[test]
@@ -1035,9 +1035,10 @@ fn virtual_clock_preparation_failure_retires_native_capture_and_virtual_resource
             &self,
             _: crate::StopSignal,
         ) -> Result<Box<dyn crate::virtual_owner::VirtualRealtimeClock>, BackendError> {
-            Err(BackendError::ResourceUnavailable(
-                "injected QPC preparation".into(),
-            ))
+            Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::PlatformFailure,
+                detail: "injected QPC preparation".into(),
+            })
         }
     }
     let mut project = virtual_project(2, 88_200);
@@ -1052,9 +1053,10 @@ fn virtual_clock_preparation_failure_retires_native_capture_and_virtual_resource
         &CancellationToken::default(),
         &native,
     );
-    assert!(
-        matches!(result, Err(BackendError::ResourceUnavailable(message)) if message.contains("QPC"))
-    );
+    assert!(matches!(
+        result,
+        Err(BackendError::ResourceUnavailable { detail, .. }) if detail.contains("QPC")
+    ));
     assert_eq!(native.probe.started.load(Ordering::Acquire), 0);
     assert_eq!(native.probe.dropped.load(Ordering::Acquire), 1);
     assert_sessions_joined(&probe, 0);
@@ -2140,8 +2142,8 @@ fn a_wedged_stream_stop_is_abandoned_and_the_engine_still_returns() {
         .expect("the runtime handoff precedes stop, so the Engine returns");
     assert!(engine.timeline() >= 128);
     assert!(
-        matches!(&returned.error, Some(BackendError::ResourceUnavailable(message))
-            if message.contains("teardown")),
+        matches!(&returned.error, Some(BackendError::ResourceUnavailable { detail, .. })
+            if detail.contains("teardown")),
         "the abandonment is reported as a teardown fault: {:?}",
         returned.error
     );

@@ -1,6 +1,6 @@
 # 设计 24:设备页整体重设计(间距、尺寸、信息架构)
 
-状态:实现中 · 2026-11-19 · 分支 `feat/devices-page-redesign`(工作树 `.worktrees/devices-redesign`)
+状态:已实施（#208=d8610e05,2026-11-19 并入 main）;遗留分支 `feat/devices-page-redesign` 的 3ea6fc39(audit minors)待并入或明弃——处置登记见 `docs/TODO.md`
 
 ## 1. 背景与问题清单
 

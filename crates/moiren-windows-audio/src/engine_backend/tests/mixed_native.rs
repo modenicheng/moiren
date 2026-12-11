@@ -352,7 +352,9 @@ fn mixed_asio_wasapi_rejects_two_resolved_asio_drivers_before_open() {
         &CancellationToken::default(),
         &native,
     );
-    assert!(matches!(result, Err(BackendError::Unsupported(message))
-        if message.contains("one driver session at a time")));
+    assert!(
+        matches!(result, Err(BackendError::Unsupported { detail, .. })
+            if detail.contains("one driver session at a time"))
+    );
     assert_eq!(native.probe.opened.load(Ordering::Acquire), 0);
 }

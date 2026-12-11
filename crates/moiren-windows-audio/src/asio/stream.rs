@@ -22,6 +22,7 @@ use super::{
 use crate::native::{
     NativeLatency, NativeRecoveryRequest, NativeStream, NativeStreamInfo, NativeStreamStats,
 };
+use moiren_engine::host::{UnavailableKind, UnsupportedKind};
 
 struct Event(HANDLE);
 
@@ -101,10 +102,13 @@ impl AsioStream {
         let clsid = registry::parse_id(&options.driver_id)?;
         let id = registry::canonical_id(&clsid);
         if !registry::list()?.iter().any(|driver| driver.id == id) {
-            return Err(BackendError::ResourceUnavailable(format!(
-                "ASIO driver {id} is not registered in the 64-bit SOFTWARE\\ASIO registry; \
-                 install the device manufacturer's matching driver"
-            )));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::DriverUnavailable,
+                detail: format!(
+                    "ASIO driver {id} is not registered in the 64-bit SOFTWARE\\ASIO registry; \
+                     install the device manufacturer's matching driver"
+                ),
+            });
         }
         let apartment = Apartment::new()?;
         log::debug!(target: "moiren::audio::asio", "stream stage=CoCreateInstance enter");
@@ -178,9 +182,12 @@ impl AsioStream {
         }
         self.info.buffer_frames = sizes.resolve(options.buffer_frames)?;
         if (options.input && inputs <= 0) || (options.output && outputs <= 0) {
-            return Err(BackendError::ResourceUnavailable(format!(
-                "ASIO requested direction is unavailable (driver inputs={inputs}, outputs={outputs})"
-            )));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::DirectionMissing,
+                detail: format!(
+                    "ASIO requested direction is unavailable (driver inputs={inputs}, outputs={outputs})"
+                ),
+            });
         }
         let input_count = if options.input { inputs.min(2) } else { 0 };
         let output_count = if options.output { outputs.min(2) } else { 0 };
@@ -296,10 +303,13 @@ impl AsioStream {
         let code = unsafe { (driver.vtable().get_sample_rate)(driver.raw(), &mut actual) };
         driver.check("getSampleRate", code)?;
         if actual != f64::from(self.info.sample_rate) {
-            return Err(BackendError::Unsupported(format!(
-                "ASIO driver negotiated {actual} Hz instead of requested {} Hz",
-                self.info.sample_rate
-            )));
+            return Err(BackendError::Unsupported {
+                kind: UnsupportedKind::SampleRate,
+                detail: format!(
+                    "ASIO driver negotiated {actual} Hz instead of requested {} Hz",
+                    self.info.sample_rate
+                ),
+            });
         }
         Ok(())
     }
@@ -320,11 +330,12 @@ impl AsioStream {
             let encoding = Encoding::from_asio(info.sample_type)?;
             let actual = encoding.format();
             if format.is_some_and(|previous| previous != actual) {
-                return Err(BackendError::Unsupported(
-                    "ASIO enabled channels have mixed effective sample formats; \
+                return Err(BackendError::Unsupported {
+                    kind: UnsupportedKind::SampleFormat,
+                    detail: "ASIO enabled channels have mixed effective sample formats; \
                      select matching input/output types in the driver control panel"
                         .into(),
-                ));
+                });
             }
             format = Some(actual);
             if buffer.is_input != 0 {

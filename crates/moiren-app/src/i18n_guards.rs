@@ -691,162 +691,226 @@ fn every_t_literal_key_exists_in_the_zh_cn_catalog() {
 }
 
 /// Catalog keys translated at paint from dynamically produced strings, so
-/// they legitimately have no literal `t!` call site. This list is generated
-/// from the actual ledger diff (not hand-waved); it falls into these
-/// families:
-/// - fault cause/hint strings raised by the service, graph preparation and
-///   driver layers and translated at paint via `t!(fault.cause.as_str())` /
-///   `t!(hint)` (shell/fault_popover.rs, graph_canvas_view/nodes.rs),
-///   including the closed-enum cause keys produced by
-///   `src/service/fault_causes.rs` (issue #86: signal-bus registration
-///   failures and engine diagnostic kinds);
-/// - display-name registries translated at paint from `&'static str`
-///   accessors: page titles, node catalog titles/descriptions/groups,
-///   window-control labels, latency-profile titles/descriptions, backend /
-///   precision / sample-format / meter-status labels, compressor parameter
-///   names.
+/// they legitimately have no literal `t!` call site. Every entry is clustered
+/// under a comment naming its production site (file + producer), so the list
+/// stays auditable as it grows — tests/i18n_ledger.rs rejects any entry whose
+/// run is not preceded by such a site comment. Mirrored in
+/// tests/i18n_ledger.rs ALLOWED_RUNTIME_KEYS.
 ///
 /// When one of these keys gains a literal call site, remove it here — the
 /// guard fails on stale entries on purpose.
 const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
-    // Node identities come from the graph node-kind catalog.
+    // Node catalog card titles: src/ui/pages/graph/node_catalog.rs
+    // `NodeTemplate::title`, also the runtime `kind_title` keys translated at
+    // render time in the node inspector and the mixer/tray strip subtitle.
     "Channel Splitter",
     "Parametric EQ",
     "Recorder",
-    // AudioConfigError Display strings looked up at paint from the enum payload
-    // (UiFailure::InvalidAudioSettings); mirrored in tests/i18n_ledger.rs
-    // ALLOWED_RUNTIME_KEYS.
+    "Physical input",
+    "Tone generator",
+    "Mix bus",
+    "VST3/CLAP plug-in",
+    "Device output",
+    // Node catalog card bodies: src/ui/pages/graph/node_catalog.rs
+    // `NodeTemplate::description`.
+    "WASAPI capture endpoint",
+    "Moiren virtual playback input",
+    "Prepared sine-wave source",
+    "Adjust linear amplitude",
+    "Stereo balance, mono and swap",
+    "Linked peak dynamics",
+    "Up to 24 parametric bands",
+    "Linked noise gate",
+    "Zero-latency peak limiter",
+    "Bounded feedback delay",
+    "Third-party effect from the plugin library",
+    "Static channel routing matrix",
+    "Managed recording tap",
+    "Peak and RMS observation",
+    "Managed FFT observation",
+    "One mono output per input channel",
+    "Bus dynamic input ports",
+    "WASAPI render endpoint",
+    // Node catalog section headers: src/ui/pages/graph/node_catalog.rs
+    // `NodeTemplate::group`.
+    "SOURCES",
+    "PROCESSING",
+    "OBSERVATION",
+    "ROUTING",
+    "DESTINATIONS",
+    // Toolbar page tabs: src/ui/pages/mod.rs `Page::title`.
+    "Graph",
+    "Matrix",
+    // Window controls: src/ui/widgets/navigation.rs `WindowAction::label`.
+    "Minimize window",
+    "Maximize window",
+    "Close window",
+    // Mixer routing section titles: src/ui/pages/mixer/routing.rs title
+    // tables.
+    "INPUTS",
+    // Latency profile picker: src/service/latency.rs
+    // `AudioLatencyProfile::title` and `::description`.
+    "Compatible",
+    "Balanced",
+    "Low",
+    "Use each device's default period.",
+    "Request ~10 ms device buffers (512 frames at 48 kHz).",
+    "Request ~5 ms device buffers (256 frames at 48 kHz).",
+    // Compressor inspector rows: src/service/graph/compressor.rs
+    // `CompressorParameter::label`.
+    "Dry / wet",
+    "Knee",
+    "Makeup gain",
+    "Output gain",
+    // Settings/backend titles: `AudioBackend`, `ProcessingPrecision`,
+    // `SampleFormat`, and the sample-rate source `title()` accessors in
+    // crates/moiren-engine/src/audio_config.rs.
+    "WASAPI",
+    "ASIO",
+    "32-bit float",
+    "64-bit float",
+    "Device native",
+    "16-bit PCM",
+    "24-bit PCM",
+    "32-bit PCM",
+    // AudioConfigError Display strings looked up at paint from the enum
+    // payload (UiFailure::InvalidAudioSettings in src/ui/presentation.rs;
+    // raised by crates/moiren-engine/src/audio_config.rs validation).
     "sample rate must be 44.1, 48, 88.2 or 96 kHz",
     "buffer must be 64, 128, 256, 512, 1024, 2048 or 4096 frames",
     "stream buffer must be a multiple of 4 in 4..=4096 frames",
     "device identity must contain 1 to 32768 bytes without NUL",
     "at most 256 device overrides can be saved per direction",
-    "16-bit PCM",
-    "24-bit PCM",
-    "32-bit PCM",
-    "32-bit float",
-    "64-bit float",
+    // Candidate edit validation causes: src/service/graph/candidate.rs
+    // `validate_node_state` (the single node-state source) and
+    // src/service/graph/edit.rs, translated via t!(fault.cause.as_str()).
+    "Mono and Swap only apply to Balance nodes",
+    "Compressor parameters are outside their valid range",
+    "Mixer gain or channel mode is invalid",
+    "Node names cannot be empty and are limited to 256 bytes",
+    "The Gain node's gain must be a finite value in 0..16",
+    "The Balance node's position must be a finite value in -1..1",
+    "Only Source nodes can bind an input source",
+    "The input source configuration is invalid",
+    "Only Sink nodes can bind a valid output device",
+    "Only Plugin nodes can carry a plugin assignment",
+    "The plugin assignment id is invalid",
+    "The plugin preset is too large",
+    "Compressor parameters only apply to Compressor nodes",
+    "Only Gain nodes have an adjustable gain",
+    "Only Balance nodes have an adjustable position",
+    "The node does not exist",
+    "The graph is limited to 4096 nodes with at most 256 channels each",
+    "The graph revision space is exhausted",
+    // Candidate export-binding causes: src/service/graph/edit.rs
+    // `GraphEdit::BindExport` / `CreateVirtualPlayback` and
+    // src/service/exports.rs `validate_exports`.
     "A Microphone export can only bind an output node",
     "A Playback export can only bind an input node",
-    "ASIO",
-    "Adjust linear amplitude",
-    "Adjust the channel count, or reconnect the route",
-    "An audio device is absent or was removed",
-    "An audio resource is temporarily unavailable",
-    "Audio preparation was cancelled",
-    "Balanced",
-    "Bus dynamic input ports",
-    "Channel parameters are outside their valid range",
-    "Check the channel's parameter settings, or delete and re-add it",
-    "Choose an input resource",
+    "The virtual export does not exist",
+    "This virtual playback device is already bound to another input",
+    "The virtual export and graph node have different channel counts",
+    "Channel routes only apply to a Channel Mapper node",
+    "Channel route is outside the node layout",
+    "Parameter does not belong to this processor",
+    "The EQ node does not exist",
+    "The EQ band does not exist",
+    // Edit hints: src/service/fault_causes.rs `edit_hint`, attached by
+    // ServiceGraph::record_error_with_subject and translated at paint via
+    // t!(hint) (src/ui/shell/fault_popover.rs).
     "Choose an input source at the top of the channel, or delete the channel",
-    "Choose an output device",
     "Choose an output device at the top of the channel, or delete the channel",
-    "Choose another device, or check the sample rate/precision settings",
-    "Close window",
-    "Compatible",
-    "Compressor parameters are outside their valid range",
-    "Compressor parameters only apply to Compressor nodes",
-    "DESTINATIONS",
-    "Delete this channel and re-add one of the same type",
-    "Device native",
-    "Device output",
-    "Dry / wet",
-    "Each device can feed one channel; unbind the other one first",
     "Faders cover −∞ to +24 dB; cycle the channel-mode button back to a valid setting",
-    "Graph",
-    "INPUTS",
-    "Knee",
-    "Linked peak dynamics",
-    "Low",
-    "Makeup gain",
-    "Managed FFT observation",
-    "Managed recording tap",
-    "Matrix",
-    "Maximize window",
-    "Minimize window",
-    "Mix bus",
-    "Mixer gain or channel mode is invalid",
-    "Mono and Swap only apply to Balance nodes",
-    "Multiple Sink nodes are bound to the same device",
+    "These two switches only apply to Balance channels",
+    "Each device can feed one channel; unbind the other one first",
+    // Managed-session spec errors: src/service/graph.rs
+    // `managed_session_spec` endpoint requirements.
+    "Choose an input resource",
+    "Choose an output device",
+    "The graph needs a Source node",
+    "The graph needs a Sink node",
+    "The graph needs a Source node and a Sink node",
+    // Graph preparation failures: src/service/graph/preparation.rs
+    // `configured_engine_project` / `validate_state`, recorded via
+    // ServiceGraph::record_error_with_subject in
+    // src/service/managed/lifecycle.rs.
+    "The Source node is not bound to an input source",
     "Multiple Source nodes are bound to the same physical device",
-    "No native audio backend is configured",
-    "Node names cannot be empty and are limited to 256 bytes",
-    "Node state count does not match the graph, or the graph exceeds 4096 nodes",
-    "OBSERVATION",
-    "Up to 24 parametric bands",
-    "Only Balance nodes have an adjustable position",
+    "The Sink node is not bound to an output device",
+    "Multiple Sink nodes are bound to the same device",
     "Only one ASIO driver can be used in a graph",
-    "Only Gain nodes have an adjustable gain",
-    "Only Sink nodes can bind a valid output device",
-    "Only Source nodes can bind an input source",
-    "One mono output per input channel",
-    "Output gain",
-    "PROCESSING",
-    "Parameters are outside their valid range",
-    "Peak and RMS observation",
-    "Physical input",
-    "Prepared sine-wave source",
+    "Node state count does not match the graph, or the graph exceeds 4096 nodes",
     "Project node states do not match the topology identity",
-    "ROUTING",
-    "Request ~10 ms device buffers (512 frames at 48 kHz).",
-    "Request ~5 ms device buffers (256 frames at 48 kHz).",
-    "SOURCES",
-    "Spectrum analyzer streams could not be re-registered: the previous topic belongs to another bus",
-    "Spectrum analyzer streams could not be re-registered: the previous topic is closed",
-    "Spectrum analyzer streams could not be re-registered: the previous topic still has a publisher binding or outstanding leases",
+    // Managed driver apply-rejection causes: src/service/managed/driver/ack.rs
+    // `project_fault`, one key per `ProjectError` variant, translated at
+    // paint via t!(fault.cause.as_str()).
+    "This channel is missing a usable processor configuration",
+    "Delete this channel and re-add one of the same type",
+    "The channel's configuration does not match its kind",
+    "Check the channel's parameter settings, or delete and re-add it",
+    "The configuration points at a channel that no longer exists",
+    "The channel's channel count disagrees with its wiring",
+    "Adjust the channel count, or reconnect the route",
+    "The input/output device configuration is invalid",
+    "Choose another device, or check the sample rate/precision settings",
+    "Channel parameters are outside their valid range",
+    "Parameters are outside their valid range",
+    // Graph-rejection categories and the two payload-free project rejections:
+    // produced by src/service/fault_causes.rs `graph_rejection` and consumed
+    // by src/service/managed/driver/ack.rs `project_fault`, translated at
+    // paint via t!(fault.cause.as_str()).
+    "The audio processing configuration is invalid",
+    "The audio project exceeds the host's capacity",
+    "The edit names a node, port or route that is not in the graph",
+    "The graph has reached its node, port or route limit",
+    "A channel count is zero or unsupported, or the route's ends differ",
+    "The route conflicts with the existing wiring",
+    "Disconnect the affected routes before this change",
+    "Only Bus inputs can be added or removed independently",
+    "The route's send gain or position is outside its valid range",
+    "The graph layout violates the model contract",
+    // Signal-bus topic registration failures: src/service/fault_causes.rs
+    // `spectrum_registration` / `spectrum_unregistration` (one key per
+    // RegisterError/UnregisterError variant), raised by
+    // src/service/signals.rs `prepare_node_spectra` and recorded by
+    // src/service/managed/meters.rs via record_error.
+    "Spectrum analyzer streams could not be registered: invalid topic name",
+    "Spectrum analyzer streams could not be registered: invalid capacity or bus configuration",
+    "Spectrum analyzer streams could not be registered: storage layout overflow",
     "Spectrum analyzer streams could not be registered: bus byte budget exceeded",
+    "Spectrum analyzer streams could not be registered: topic limit reached",
     "Spectrum analyzer streams could not be registered: duplicate topic name",
     "Spectrum analyzer streams could not be registered: identity generation exhausted",
-    "Spectrum analyzer streams could not be registered: invalid capacity or bus configuration",
-    "Spectrum analyzer streams could not be registered: invalid topic name",
     "Spectrum analyzer streams could not be registered: publication payload too large",
-    "Spectrum analyzer streams could not be registered: storage layout overflow",
-    "Spectrum analyzer streams could not be registered: topic limit reached",
-    "Linked noise gate",
-    "Zero-latency peak limiter",
-    "Bounded feedback delay",
-    "Third-party effect from the plugin library",
-    "VST3/CLAP plug-in",
-    "Static channel routing matrix",
-    "Stereo balance, mono and swap",
-    "The Balance node's position must be a finite value in -1..1",
-    "The Gain node's gain must be a finite value in 0..16",
-    "The Sink node is not bound to an output device",
-    "The Source node is not bound to an input source",
-    "The apply request identity space is exhausted",
+    "Spectrum analyzer streams could not be re-registered: the previous topic still has a publisher binding or outstanding leases",
+    "Spectrum analyzer streams could not be re-registered: the previous topic is closed",
+    "Spectrum analyzer streams could not be re-registered: the previous topic belongs to another bus",
+    // Engine Diagnostic kinds and the undiagnosed resource wait:
+    // src/service/fault_causes.rs `diagnostic_cause` / `RESOURCE_WAIT_CAUSE`,
+    // surfacing through src/service/managed/driver/observations.rs as the
+    // session error and preparation faults.
+    "An audio resource is temporarily unavailable",
+    "An audio device is absent or was removed",
     "The audio backend does not support this configuration",
     "The audio backend failed",
+    "Audio preparation was cancelled",
     "The audio backend worker crashed",
     "The audio engine rejected the routing plan",
     "The audio engine reported an internal fault",
     "The audio session is waiting for an audio device or resource",
-    // Plugin preparation, initialization, and scan failure causes.
+    // Plugin preparation, initialization, and scan failure causes:
+    // src/service/fault_causes.rs PLUGIN_* keys, raised by
+    // src/service/graph/preparation.rs `plugin_entry` and the plugin scan in
+    // src/service/plugins.rs.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",
     "The assigned plugin could not be opened for playback",
-    "The channel's channel count disagrees with its wiring",
-    "The channel's configuration does not match its kind",
-    "The configuration points at a channel that no longer exists",
-    "The graph is limited to 4096 nodes with at most 256 channels each",
-    "The graph needs a Sink node",
-    "The graph needs a Source node",
-    "The graph revision space is exhausted",
-    "The input source configuration is invalid",
-    "The input/output device configuration is invalid",
+    // Remaining service errors recorded via ServiceGraph::record_error:
+    // src/service/mod.rs (backend selection), src/service/managed/parameters.rs
+    // (live queue), src/service/managed/lifecycle.rs (apply identity).
+    "No native audio backend is configured",
     "The live parameter queue is busy; the candidate value is kept",
-    "The node does not exist",
-    "The virtual export and graph node have different channel counts",
-    "The virtual export does not exist",
-    "This virtual playback device is already bound to another input",
-    "These two switches only apply to Balance channels",
-    "This channel is missing a usable processor configuration",
-    "Tone generator",
-    "Use each device's default period.",
-    "Moiren virtual playback input",
-    "WASAPI",
-    "WASAPI capture endpoint",
-    "WASAPI render endpoint",
+    "The apply request identity space is exhausted",
 ];
 
 #[test]

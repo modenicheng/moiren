@@ -12,6 +12,8 @@ pub use display_name::display_name_matches;
 pub use reconcile::*;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod windows;
 
 pub const MAX_EXPORTS: usize = 64;
 

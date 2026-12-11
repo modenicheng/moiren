@@ -68,9 +68,10 @@ pub(super) fn poll<C: EndpointControl>(
     }
     let current = result?;
     if current.state() != PdoState::Present {
-        return Err(BackendError::ResourceUnavailable(
-            "VAD transport endpoint is no longer Present".into(),
-        ));
+        return Err(BackendError::ResourceUnavailable {
+            kind: UnavailableKind::NotPresent,
+            detail: "VAD transport endpoint is no longer Present".into(),
+        });
     }
     Ok((current, changed))
 }

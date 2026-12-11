@@ -9,7 +9,7 @@ use crate::native::NativeStream;
 use anyhow::{Context, Result, ensure};
 use moiren_engine::{
     audio_config::{MAX_STREAM_BUFFER_FRAMES, MIN_STREAM_BUFFER_FRAMES},
-    host::BackendError,
+    host::{BackendError, UnsupportedKind},
 };
 use serde::Serialize;
 use std::time::Duration;
@@ -231,9 +231,12 @@ pub fn run_stream(
         let frames = stream.info().buffer_frames;
         // Do not trust a native buffer preference to size an unbounded probe.
         if !native_buffer_in_bounds(frames) {
-            return Err(BackendError::Unsupported(format!(
-                "ASIO probe period {frames} is outside the host's native buffer bounds"
-            )));
+            return Err(BackendError::Unsupported {
+                kind: UnsupportedKind::BufferShape,
+                detail: format!(
+                    "ASIO probe period {frames} is outside the host's native buffer bounds"
+                ),
+            });
         }
         let frames = frames as usize;
         let silence = vec![[0.0; 2]; frames];

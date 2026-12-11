@@ -387,6 +387,122 @@ enum BrowserRow {
     },
 }
 
+/// Emits one collapsible group header per map entry — the map's key order is
+/// the browser's group order — followed by the group's plugin rows unless
+/// the group is collapsed. `key_prefix` namespaces the collapse key so the
+/// Category and Vendor groupings never share collapse state.
+fn push_group_rows<S: std::fmt::Display, T>(
+    rows: &mut Vec<BrowserRow>,
+    groups: BTreeMap<S, (T, Vec<String>)>,
+    key_prefix: &str,
+    searching: bool,
+    collapsed_groups: &std::collections::BTreeSet<String>,
+    title: impl Fn(&T) -> SharedString,
+) {
+    for (sort_key, (group_title, ids)) in groups {
+        let key = format!("{key_prefix}{sort_key}");
+        let collapsed = !searching && collapsed_groups.contains(&key);
+        let count = ids.len();
+        rows.push(BrowserRow::GroupHeader {
+            key: key.clone(),
+            title: title(&group_title),
+            count,
+            collapsed,
+        });
+        if !collapsed {
+            for id in ids {
+                rows.push(BrowserRow::Usable { id, grouped: true });
+            }
+        }
+    }
+}
+
+/// The plugin browser's row model: one group header plus its plugin rows per
+/// Category (catalog sort key) or Vendor (name) group, the flat list without
+/// headers, then the trailing unsupported group when it is shown. A collapsed
+/// group emits its header alone — except while searching, which always
+/// expands every group so matches stay visible.
+fn plugin_browser_rows(
+    shell: &StudioShell,
+    usable: &[(&str, &crate::service::PluginEntry)],
+    unsupported: &[usize],
+    group_mode: PluginGroupMode,
+    searching: bool,
+) -> Vec<BrowserRow> {
+    let mut rows: Vec<BrowserRow> = Vec::new();
+    match group_mode {
+        PluginGroupMode::Category => {
+            let mut groups: BTreeMap<usize, (PluginCategory, Vec<String>)> = BTreeMap::new();
+            for (id, plugin) in usable {
+                let category = normalize_category(&plugin.descriptor);
+                groups
+                    .entry(category.sort_key())
+                    .or_insert_with(|| (category, Vec::new()))
+                    .1
+                    .push((*id).to_owned());
+            }
+            push_group_rows(
+                &mut rows,
+                groups,
+                "cat:",
+                searching,
+                &shell.library.collapsed_groups,
+                |category| category.label().into_owned().into(),
+            );
+        }
+        PluginGroupMode::Vendor => {
+            let unknown = t!("Unknown vendor").into_owned();
+            let mut groups: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+            for (id, plugin) in usable {
+                let vendor = plugin.descriptor.vendor.trim();
+                let label_text = if vendor.is_empty() {
+                    unknown.clone()
+                } else {
+                    vendor.to_owned()
+                };
+                let sort_key = label_text.to_lowercase();
+                groups
+                    .entry(sort_key)
+                    .or_insert_with(|| (label_text, Vec::new()))
+                    .1
+                    .push((*id).to_owned());
+            }
+            push_group_rows(
+                &mut rows,
+                groups,
+                "vnd:",
+                searching,
+                &shell.library.collapsed_groups,
+                |vendor| vendor.as_str().into(),
+            );
+        }
+        PluginGroupMode::Flat => {
+            for (id, _) in usable {
+                rows.push(BrowserRow::Usable {
+                    id: (*id).to_owned(),
+                    grouped: false,
+                });
+            }
+        }
+    }
+    if shell.library.show_unsupported && !unsupported.is_empty() {
+        let key = "unsupported".to_owned();
+        let collapsed = !searching && shell.library.collapsed_groups.contains(&key);
+        rows.push(BrowserRow::GroupHeader {
+            key,
+            title: t!("Unsupported plugins").into_owned().into(),
+            count: unsupported.len(),
+            collapsed,
+        });
+        if !collapsed {
+            for index in unsupported {
+                rows.push(BrowserRow::Unsupported { index: *index });
+            }
+        }
+    }
+    rows
+}
+
 fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     use controls::*;
     let state = shell.state.read(cx);
@@ -439,93 +555,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         })
         .collect();
 
-    let mut rows: Vec<BrowserRow> = Vec::new();
-    match group_mode {
-        PluginGroupMode::Category => {
-            let mut groups: BTreeMap<usize, (PluginCategory, Vec<String>)> = BTreeMap::new();
-            for (id, plugin) in &usable {
-                let category = normalize_category(&plugin.descriptor);
-                groups
-                    .entry(category.sort_key())
-                    .or_insert_with(|| (category, Vec::new()))
-                    .1
-                    .push((*id).to_owned());
-            }
-            for (sort_key, (category, ids)) in groups {
-                let key = format!("cat:{sort_key}");
-                let collapsed = !searching && shell.library.collapsed_groups.contains(&key);
-                let count = ids.len();
-                rows.push(BrowserRow::GroupHeader {
-                    key: key.clone(),
-                    title: category.label().into_owned().into(),
-                    count,
-                    collapsed,
-                });
-                if !collapsed {
-                    for id in ids {
-                        rows.push(BrowserRow::Usable { id, grouped: true });
-                    }
-                }
-            }
-        }
-        PluginGroupMode::Vendor => {
-            let unknown = t!("Unknown vendor").into_owned();
-            let mut groups: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-            for (id, plugin) in &usable {
-                let vendor = plugin.descriptor.vendor.trim();
-                let label_text = if vendor.is_empty() {
-                    unknown.clone()
-                } else {
-                    vendor.to_owned()
-                };
-                let sort_key = label_text.to_lowercase();
-                groups
-                    .entry(sort_key)
-                    .or_insert_with(|| (label_text, Vec::new()))
-                    .1
-                    .push((*id).to_owned());
-            }
-            for (sort_key, (vendor_name, ids)) in groups {
-                let key = format!("vnd:{sort_key}");
-                let collapsed = !searching && shell.library.collapsed_groups.contains(&key);
-                let count = ids.len();
-                rows.push(BrowserRow::GroupHeader {
-                    key: key.clone(),
-                    title: vendor_name.into(),
-                    count,
-                    collapsed,
-                });
-                if !collapsed {
-                    for id in ids {
-                        rows.push(BrowserRow::Usable { id, grouped: true });
-                    }
-                }
-            }
-        }
-        PluginGroupMode::Flat => {
-            for (id, _) in &usable {
-                rows.push(BrowserRow::Usable {
-                    id: (*id).to_owned(),
-                    grouped: false,
-                });
-            }
-        }
-    }
-    if shell.library.show_unsupported && !unsupported.is_empty() {
-        let key = "unsupported".to_owned();
-        let collapsed = !searching && shell.library.collapsed_groups.contains(&key);
-        rows.push(BrowserRow::GroupHeader {
-            key,
-            title: t!("Unsupported plugins").into_owned().into(),
-            count: unsupported.len(),
-            collapsed,
-        });
-        if !collapsed {
-            for index in &unsupported {
-                rows.push(BrowserRow::Unsupported { index: *index });
-            }
-        }
-    }
+    let rows = plugin_browser_rows(shell, &usable, &unsupported, group_mode, searching);
 
     let mut header = div()
         .px(px(theme::SPACE_2))

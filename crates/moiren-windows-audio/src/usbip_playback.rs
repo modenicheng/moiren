@@ -17,7 +17,7 @@ use crate::{
     },
 };
 use moiren_engine::{
-    host::{BackendError, CancellationToken},
+    host::{BackendError, CancellationToken, UnavailableKind, UnsupportedKind},
     node::VirtualEndpointId,
 };
 use std::{
@@ -516,15 +516,17 @@ impl PlaybackProvider {
                     && usize::from(r.definition.channels) == request.channels
             })
             .map(|r| r.streams.clone())
-            .ok_or_else(|| {
-                BackendError::ResourceUnavailable("USB/IP audio device is not present".into())
+            .ok_or_else(|| BackendError::ResourceUnavailable {
+                kind: UnavailableKind::NotPresent,
+                detail: "USB/IP audio device is not present".into(),
             })?;
         if !(8_000..=384_000).contains(&request.engine_sample_rate)
             || !(1..=4096).contains(&request.max_block_frames)
         {
-            return Err(BackendError::Unsupported(
-                "invalid USB/IP graph boundary format".into(),
-            ));
+            return Err(BackendError::Unsupported {
+                kind: UnsupportedKind::InvalidRequest,
+                detail: "invalid USB/IP graph boundary format".into(),
+            });
         }
         let transfer = (request.max_block_frames as u64 * u64::from(NATIVE_SAMPLE_RATE) * 1000)
             .div_ceil(u64::from(request.engine_sample_rate) * 998) as usize

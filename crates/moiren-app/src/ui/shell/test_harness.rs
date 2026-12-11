@@ -25,6 +25,16 @@ use gpui_kit::test::TestWindowExt;
 /// Sleep between polls; the deadline, not the interval, is the budget.
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
 
+/// Wall-clock quiesce budget for [`settle_panels`]: how long the panel width
+/// springs need to land within a pixel of their target when animations run in
+/// real time. Linked assumption, not a free parameter: it is sized against
+/// `PANEL_SPRING` (`ui::shell::sidebar`, stiffness 320 / damping 30 / mass 1)
+/// sweeping the inspector's 280pt width. If the spring constants or the
+/// animated widths change, re-estimate this budget — all settle_panels call
+/// sites (~87 across the page and shell test suites) inherit the new value.
+#[cfg(feature = "gpui-test")]
+const SETTLE_QUIESCE: Duration = Duration::from_millis(900);
+
 /// Spawns the headless core-driver service used by UI-level tests.
 pub fn spawn_service() -> ServiceRuntime {
     ServiceRuntime::spawn().unwrap()
@@ -43,10 +53,11 @@ pub fn finish_service(runtime: ServiceRuntime) {
 }
 
 /// Panel springs animate in real time; tests that toggle panels must let the
-/// widths settle before clicking handles or measuring canvas geometry.
+/// widths settle before clicking handles or measuring canvas geometry. Sleeps
+/// [`SETTLE_QUIESCE`] first — see that constant for the spring linkage.
 #[cfg(feature = "gpui-test")]
 pub fn settle_panels(cx: &mut gpui_kit::VisualTestContext) {
-    std::thread::sleep(Duration::from_millis(900));
+    std::thread::sleep(SETTLE_QUIESCE);
     cx.update(|window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);

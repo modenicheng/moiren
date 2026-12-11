@@ -534,7 +534,8 @@ exit code 0 and no timeout. Both ran executable SHA256
 `FEEDC9F47333FD5C7E5016BFD8C050CA72D96025E1A56278180D4D5F75199E3C`, built from
 source commit `6c4e3c285a704fd67f49993488f89527dec2d9c1` (the Stage2
 gate-correlation implementation). The guest power receipt at
-`D:/tmp/moiren-vad-20261020/power-verified.json` records AC/DC automatic sleep
+`<local-evidence-dir>/moiren-vad-20261020/power-verified.json` (a local
+machine path; evidence not committed) records AC/DC automatic sleep
 disabled and hibernation disabled on VMware Windows 11 build 26200.
 
 Each run restores a persisted v2 typed VirtualPlayback -> Gain(0.5) ->
@@ -570,7 +571,8 @@ snapshot is separate evidence from the probe's exit checkpoint, which reported
 `endpoint_absence_confirmed=false` and is not evidence of default-device policy
 or default arrival.
 
-Exact evidence is under `D:/tmp/moiren-vad-20261020/`:
+Exact evidence is under `<local-evidence-dir>/moiren-vad-20261020/` on the
+recording machine (local path; evidence not committed):
 
 - `app-integration-stage2-readmission2.result.json`,
   `.report.json`, `.stderr.log` and `.ssh.log`.

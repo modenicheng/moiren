@@ -29,6 +29,28 @@ impl Default for MixerState {
     }
 }
 
+/// The channel-mode button's label as a typed stable key (APP-9): the
+/// service layer returns this instead of translating, and the paint site
+/// (`ui/pages/mixer/strip_controls.rs`) looks the zh-CN catalog up, so a
+/// locale switch re-renders instead of freezing service-side text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MixerModeLabel {
+    /// Normal mode on a stereo channel.
+    Stereo,
+    /// Normal mode on any other width.
+    Channels(usize),
+    /// Mono average.
+    Mono,
+    /// Reverse channel order.
+    Swap,
+    /// Left channel to both outputs.
+    Left,
+    /// Right channel to both outputs.
+    Right,
+    /// One channel isolated (`1..=channels`).
+    SoloChannel(usize),
+}
+
 impl MixerState {
     pub fn valid(self, channels: usize) -> bool {
         self.gain.is_finite()
@@ -38,20 +60,19 @@ impl MixerState {
             && self.channel_mode <= channels + 2
     }
 
-    /// The channel-mode button's compact label, translated at render time.
-    /// Only the UI thread calls this (strip render), and the stored state is
-    /// the `channel_mode` index, never this string, so switching languages
-    /// re-renders rather than freezing text. Tests read it under the default
-    /// `en` locale, whose values mirror the English source strings.
-    pub fn mode_label(self, channels: usize) -> String {
+    /// The channel-mode button's label as a stable key, translated at the
+    /// paint site — never here (APP-9). The stored state is the
+    /// `channel_mode` index, never this value, so switching languages
+    /// re-renders rather than freezing text.
+    pub fn mode_label(self, channels: usize) -> MixerModeLabel {
         match self.channel_mode {
-            0 if channels == 2 => rust_i18n::t!("ST").into_owned(),
-            0 => rust_i18n::t!("%{channels} CH", channels = channels).into_owned(),
-            1 => rust_i18n::t!("MONO").into_owned(),
-            mode if mode == channels + 2 => rust_i18n::t!("SWAP").into_owned(),
-            2 if channels == 2 => rust_i18n::t!("L").into_owned(),
-            3 if channels == 2 => rust_i18n::t!("R").into_owned(),
-            mode => rust_i18n::t!("CH %{n} ONLY", n = mode - 1).into_owned(),
+            0 if channels == 2 => MixerModeLabel::Stereo,
+            0 => MixerModeLabel::Channels(channels),
+            1 => MixerModeLabel::Mono,
+            mode if mode == channels + 2 => MixerModeLabel::Swap,
+            2 if channels == 2 => MixerModeLabel::Left,
+            3 if channels == 2 => MixerModeLabel::Right,
+            mode => MixerModeLabel::SoloChannel(mode - 1),
         }
     }
 
@@ -185,7 +206,13 @@ mod tests {
     #[test]
     fn stereo_channel_modes_use_compact_labels_without_changing_indices() {
         let mut state = MixerState::default();
-        for label in ["ST", "MONO", "L", "R", "SWAP"] {
+        for label in [
+            MixerModeLabel::Stereo,
+            MixerModeLabel::Mono,
+            MixerModeLabel::Left,
+            MixerModeLabel::Right,
+            MixerModeLabel::Swap,
+        ] {
             assert_eq!(state.mode_label(2), label);
             state = state.next_mode(2);
         }

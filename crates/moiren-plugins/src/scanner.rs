@@ -5,14 +5,14 @@ use std::{
     ffi::OsString,
     fs::{File, OpenOptions},
     io::{self, BufReader, BufWriter, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::Serialize;
 
 use crate::{
-    sandbox::{PluginClassOutcome, SandboxFailure, SandboxReport, probe_candidate},
-    scan::{PluginCandidate, discover_candidates},
+    sandbox::{ScannerFailure, probe_candidate},
+    scan::PluginCandidate,
 };
 
 /// The desktop executable dispatches this first argument before app startup.
@@ -68,42 +68,75 @@ mod apartment {
 // Kept inside one byte so POSIX and Windows expose the same exit code.
 const TEST_CRASH_EXIT_CODE: i32 = 0x5C;
 
+/// The exit code of a diagnosed scanner failure. The child persists a
+/// [`ScannerFailure`] record in the report path before exiting, and the
+/// parent maps this code to [`crate::sandbox::SandboxError::Failed`] instead
+/// of a crash. Exit 3 keeps its reserved crash-mapping meaning and is no
+/// longer emitted by this protocol.
+pub const EXPECTED_FAILURE_EXIT_CODE: i32 = 4;
+
+/// The parsed `--probe-files` arguments of one scanner invocation.
+struct ProbeRequest {
+    manifest: PathBuf,
+    report: PathBuf,
+    heartbeat: Option<PathBuf>,
+}
+
+impl ProbeRequest {
+    /// `None` is a usage error: the mode argument, the manifest and the
+    /// report path are required; the heartbeat path is optional.
+    fn parse(mut arguments: impl Iterator<Item = OsString>) -> Option<Self> {
+        let mode = arguments.next()?;
+        if mode != "--probe-files" {
+            return None;
+        }
+        let manifest = arguments.next()?.into();
+        let report = arguments.next()?.into();
+        Some(Self {
+            manifest,
+            report,
+            heartbeat: arguments.next().map(Into::into),
+        })
+    }
+
+    /// Persist the failure reason where the parent reads it, then exit with
+    /// the dedicated expected-failure code. Writing the record is
+    /// best-effort: a lost diagnostic still exits non-zero.
+    fn fail(&self, reason: String) -> i32 {
+        let _ = write_report(&self.report, &ScannerFailure { error: reason });
+        EXPECTED_FAILURE_EXIT_CODE
+    }
+}
+
 /// Runs the scanner CLI after the executable name and any host mode argument.
-/// Call only in a scanner subprocess because probing executes plugin code.
-/// `ROOT REPORT_PATH` writes the legacy report. `--probe-files MANIFEST
-/// REPORT_PATH [HEARTBEAT_PATH]` probes the candidates from the JSON manifest.
+/// Call only in a scanner subprocess because probing executes plugin code;
+/// hosts launch it through [`crate::sandbox::ScannerInvocation`]. The only
+/// mode is `--probe-files MANIFEST REPORT_PATH [HEARTBEAT_PATH]`, which
+/// probes the candidates from the JSON manifest. A diagnosed failure writes
+/// a [`ScannerFailure`] record to `REPORT_PATH` and exits with
+/// [`EXPECTED_FAILURE_EXIT_CODE`]; 0 means the report was written, 2 a usage
+/// error, and any other exit a crash the child did not report on.
 pub fn run(arguments: impl Iterator<Item = OsString>) -> i32 {
+    // Parse before COM initialization so a startup failure can still persist
+    // its diagnostic in the report path.
+    let Some(request) = ProbeRequest::parse(arguments) else {
+        return 2;
+    };
     #[cfg(windows)]
     let _sta = match apartment::StaGuard::initialize() {
         Ok(guard) => guard,
         Err(error) => {
             eprintln!("scanner COM initialization failed: {error}");
-            return 3;
+            return request.fail(error.to_string());
         }
     };
-    run_initialized(arguments)
-}
-
-fn run_initialized(mut arguments: impl Iterator<Item = OsString>) -> i32 {
-    let (Some(first), Some(second)) = (arguments.next(), arguments.next()) else {
-        return 2;
-    };
-    let result = if first == "--probe-files" {
-        let Some(report) = arguments.next() else {
-            return 2;
-        };
-        let heartbeat = arguments.next();
-        probe_files(
-            Path::new(&second),
-            Path::new(&report),
-            heartbeat.as_deref().map(Path::new),
-        )
-    } else {
-        scan_root(Path::new(&first), Path::new(&second))
-    };
-    if let Err(error) = result {
+    if let Err(error) = probe_files(
+        &request.manifest,
+        &request.report,
+        request.heartbeat.as_deref().map(Path::new),
+    ) {
         eprintln!("scanner failed: {error}");
-        return 3;
+        return request.fail(error.to_string());
     }
     0
 }
@@ -129,45 +162,6 @@ fn probe_files(manifest: &Path, report: &Path, heartbeat: Option<&Path>) -> io::
     write_report(report, &results)
 }
 
-fn scan_root(root: &Path, report_path: &Path) -> io::Result<()> {
-    test_fault(root);
-    let mut report = SandboxReport::default();
-    for candidate in discover_candidates(&[root.to_path_buf()], true) {
-        let result = probe_candidate(&candidate);
-        for outcome in result.classes {
-            match outcome {
-                PluginClassOutcome::Usable(descriptor) => report.descriptors.push(descriptor),
-                PluginClassOutcome::Unsupported { identity, reason } => {
-                    report.failures.push(SandboxFailure {
-                        path: identity.module,
-                        reason: format!(
-                            "{} {} could not be instantiated: {reason}",
-                            identity.format.label(),
-                            identity.name
-                        ),
-                    })
-                }
-                PluginClassOutcome::ProbeFailed { identity, kind } => {
-                    let reason = if identity.class_id.is_some() {
-                        format!(
-                            "{} {} could not be instantiated: {kind}",
-                            identity.format.label(),
-                            identity.name
-                        )
-                    } else {
-                        kind.to_string()
-                    };
-                    report.failures.push(SandboxFailure {
-                        path: identity.module,
-                        reason,
-                    });
-                }
-            }
-        }
-    }
-    write_report(report_path, &report)
-}
-
 fn write_report(path: &Path, report: &impl Serialize) -> io::Result<()> {
     let file = File::create(path)?;
     let mut writer = BufWriter::new(file);
@@ -175,6 +169,11 @@ fn write_report(path: &Path, report: &impl Serialize) -> io::Result<()> {
     writer.flush()
 }
 
+/// Test-only injection point for the sandbox crash/hang isolation tests in
+/// `tests/sandbox.rs`. A hook fires only when its env value equals the
+/// scanned path exactly, so any other value stays inert.
+/// `MOIREN_SCANNER_TEST_HANG` parks the thread forever (parent kills on
+/// timeout); `MOIREN_SCANNER_TEST_CRASH` exits with [`TEST_CRASH_EXIT_CODE`].
 fn test_fault(path: &Path) {
     if env::var_os("MOIREN_SCANNER_TEST_HANG").is_some_and(|hook| hook == path) {
         loop {

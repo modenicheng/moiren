@@ -201,7 +201,7 @@ fn synthesize_extensible(base: WAVEFORMATEX, sub_format: GUID) -> WAVEFORMATEXTE
 ///
 /// `pointer` must be valid for reads of `size_of::<WAVEFORMATEX>()` and,
 /// when the tag is EXTENSIBLE with sufficient `cbSize`, of the extension
-/// bytes. Both stacks only pass GetMixFormat-owned or test-owned complete
+/// bytes. Callers only pass GetMixFormat-owned or test-owned complete
 /// allocations; fields are read packed by value so no reference to an
 /// unaligned native field escapes.
 pub(crate) unsafe fn parse_descriptor(
@@ -223,13 +223,12 @@ pub(crate) unsafe fn parse_descriptor(
 }
 
 /// HRESULTs that abandon the IAudioClient3 path in favor of the legacy
-/// shared initialization after a capability query (and, in the professional
-/// stack, after the interface query as well): the endpoint does not
-/// implement, or rejects the format for, the Client3 negotiation.
+/// shared initialization at either the interface query or the capability
+/// query: the endpoint does not implement, or rejects the format for, the
+/// Client3 negotiation.
 ///
-/// The legacy stack additionally treats a plain `E_NOINTERFACE` from the
-/// interface query alone as the narrower `Client3Unavailable` fallback; that
-/// stage strictness stays at its call site.
+/// The open path maps both rejections to the same legacy-compatibility
+/// fallback; stage strictness stays at its call site.
 pub(crate) fn client3_rejects_format(code: windows::core::HRESULT) -> bool {
     matches!(
         code,

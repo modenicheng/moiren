@@ -635,7 +635,9 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                 if !meter_capture && !live_cards { s.restore_preferences(&preferences); }
             });
             let displays = cx.displays();
-            for display in &displays { eprintln!("Capture display {:?}: {:?}", display.id(), display.bounds()); }
+            for display in &displays {
+                eprintln!("Capture display {:?}: {:?}", display.id(), display.bounds());
+            }
             let primary = std::env::var_os("MOIREN_CAPTURE_PRIMARY").is_some();
             let display = meter_capture.then(|| displays.iter().find(|display| {
                 (display.bounds().origin.x >= px(0.)) == primary

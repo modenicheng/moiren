@@ -3,7 +3,7 @@
 use crate::buffer_support::BufferSupport;
 use moiren_engine::{
     audio_config::{MAX_STREAM_BUFFER_FRAMES, MIN_STREAM_BUFFER_FRAMES, validate_stream_buffer},
-    host::BackendError,
+    host::{BackendError, UnsupportedKind},
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -21,14 +21,19 @@ impl BufferSizes {
         let frames = if requested == 0 {
             let frames = u32::try_from(self.preferred).unwrap_or(0);
             if !(MIN_STREAM_BUFFER_FRAMES..=MAX_STREAM_BUFFER_FRAMES).contains(&frames) {
-                return Err(BackendError::Unsupported(format!(
-                    "ASIO driver-preferred buffer {frames} is outside {MIN_STREAM_BUFFER_FRAMES}..={MAX_STREAM_BUFFER_FRAMES} frames"
-                )));
+                return Err(BackendError::Unsupported {
+                    kind: UnsupportedKind::BufferShape,
+                    detail: format!(
+                        "ASIO driver-preferred buffer {frames} is outside {MIN_STREAM_BUFFER_FRAMES}..={MAX_STREAM_BUFFER_FRAMES} frames"
+                    ),
+                });
             }
             frames
         } else {
-            validate_stream_buffer(requested)
-                .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+            validate_stream_buffer(requested).map_err(|error| BackendError::Unsupported {
+                kind: UnsupportedKind::BufferShape,
+                detail: error.to_string(),
+            })?;
             requested
         };
         self.validate(frames)?;
@@ -42,21 +47,27 @@ impl BufferSizes {
             u32::try_from(self.preferred).unwrap_or(0),
             self.granularity,
         )
-        .ok_or_else(|| BackendError::Unsupported(format!(
-            "ASIO reported invalid buffer metadata: min={}, max={}, preferred={}, granularity={}",
-            self.min, self.max, self.preferred, self.granularity
-        )))
+        .ok_or_else(|| BackendError::Unsupported {
+            kind: UnsupportedKind::DriverContract,
+            detail: format!(
+                "ASIO reported invalid buffer metadata: min={}, max={}, preferred={}, granularity={}",
+                self.min, self.max, self.preferred, self.granularity
+            ),
+        })
     }
 
     pub fn validate(self, frames: u32) -> Result<(), BackendError> {
         if self.support()?.supports_native(frames) {
             Ok(())
         } else {
-            Err(BackendError::Unsupported(format!(
-                "ASIO buffer {frames} frames is unsupported: min={}, max={}, preferred={}, \
-                 granularity={}; select an exact driver-supported size",
-                self.min, self.max, self.preferred, self.granularity
-            )))
+            Err(BackendError::Unsupported {
+                kind: UnsupportedKind::BufferShape,
+                detail: format!(
+                    "ASIO buffer {frames} frames is unsupported: min={}, max={}, preferred={}, \
+                     granularity={}; select an exact driver-supported size",
+                    self.min, self.max, self.preferred, self.granularity
+                ),
+            })
         }
     }
 }
@@ -68,18 +79,22 @@ pub(super) fn validate_options(
     output: bool,
 ) -> Result<(), BackendError> {
     if !input && !output {
-        return Err(BackendError::Unsupported(
-            "ASIO needs at least one enabled input or output".into(),
-        ));
+        return Err(BackendError::Unsupported {
+            kind: UnsupportedKind::InvalidRequest,
+            detail: "ASIO needs at least one enabled input or output".into(),
+        });
     }
     if !matches!(sample_rate, 44100 | 48000 | 88200 | 96000) {
-        return Err(BackendError::Unsupported(format!(
-            "ASIO sample rate {sample_rate} Hz is outside 44100/48000/88200/96000"
-        )));
+        return Err(BackendError::Unsupported {
+            kind: UnsupportedKind::SampleRate,
+            detail: format!("ASIO sample rate {sample_rate} Hz is outside 44100/48000/88200/96000"),
+        });
     }
     if buffer_frames != 0 {
-        validate_stream_buffer(buffer_frames)
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        validate_stream_buffer(buffer_frames).map_err(|error| BackendError::Unsupported {
+            kind: UnsupportedKind::BufferShape,
+            detail: error.to_string(),
+        })?;
     }
     Ok(())
 }

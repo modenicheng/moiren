@@ -30,9 +30,9 @@ impl FollowerServo {
     pub(crate) fn target(&self) -> usize {
         self.target
     }
-    /// Current smoothed correction in ppm. Diagnostics and probes only; the
-    /// control-side water-level probe lands with the soak-evidence change.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Current smoothed correction in ppm. Consumed in production by the
+    /// virtual-owner boundary probes (`virtual_owner/boundary.rs`), which
+    /// report the applied correction alongside occupancy for soak evidence.
     pub(crate) fn correction(&self) -> f64 {
         self.correction
     }

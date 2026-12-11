@@ -65,6 +65,7 @@ docs: add per-crate AGENTS.md guides
 - 标题沿用 conventional 风格；描述用中文，常用结构：背景/问题 → 行为变化（必要时表格） → 测试与验证 → 风险与已知边界；UI 改动附截图。
 - 长期未收口的线可以开 draft（例如历史上的 #23/#26），但不要让 draft 无声腐烂：定期说明状态或关闭。
 - 关联 issue：正文写 `Closes #N` / `Refs #N`，合并后确认 issue 已关闭。
+- CI 需要重新触发时，优先 close/reopen PR；禁止推空提交来刷 CI。
 
 ### 堆叠 PR
 

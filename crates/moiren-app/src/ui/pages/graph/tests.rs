@@ -1725,8 +1725,7 @@ fn inspector_observation_readout_follows_meter_status_changes(cx: &mut gpui_kit:
         AppRequest, InputSelection, ManagedDriver, ServiceRuntime, SessionPhase, SessionSpec,
         test_backend::FakeBackend,
     };
-    use crate::ui::monitoring::MeterStatus;
-    use crate::ui::pages::graph::observation_snapshot;
+    use crate::ui::monitoring::{MeterStatus, observation::observation_snapshot};
 
     // A real running session publishes real level windows; the constant
     // source converges on stable texts, so the readout's wake path is the

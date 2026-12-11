@@ -186,13 +186,13 @@ fn carrier_layout_and_staging_limits_are_rejected_before_allocation() {
     let (writer, _reader) = audio_bridge(1, 8, 4096).unwrap();
     assert!(matches!(
         VirtualMicrophoneSink::new(writer, 1, 8, 48_000, 4096),
-        Err(BackendError::Unsupported(_))
+        Err(BackendError::Unsupported { .. })
     ));
 
     let (writer, _reader) = audio_bridge(2, 8, 4096).unwrap();
     assert!(matches!(
         VirtualMicrophoneSink::new(writer, 1, 8, 48_000, 127),
-        Err(BackendError::Unsupported(_))
+        Err(BackendError::Unsupported { .. })
     ));
 
     for rate in [0, 7_999, 384_001] {

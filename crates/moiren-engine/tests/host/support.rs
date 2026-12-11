@@ -67,9 +67,10 @@ impl<S: ProcessingSample> EngineBackend<S> for FakeBackend {
             panic!("injected prepare panic");
         }
         if self.0.unavailable.load(Ordering::SeqCst) {
-            return Err(BackendError::ResourceUnavailable(
-                "selected endpoint".into(),
-            ));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::Busy,
+                detail: "selected endpoint".into(),
+            });
         }
         if request.mode == PrepareMode::Update {
             while self.0.block_update.load(Ordering::SeqCst) {
@@ -80,7 +81,10 @@ impl<S: ProcessingSample> EngineBackend<S> for FakeBackend {
                 }
             }
             if self.0.fail_update.load(Ordering::SeqCst) {
-                return Err(BackendError::Unsupported("injected update failure".into()));
+                return Err(BackendError::Unsupported {
+                    kind: UnsupportedKind::InvalidRequest,
+                    detail: "injected update failure".into(),
+                });
             }
         }
         let mut bindings = NodeBindings::new();
@@ -179,15 +183,17 @@ impl<S: ProcessingSample> PreparedTransport<S> for Transport {
                 let mut error = None;
                 while !driver_cancel.is_cancelled() {
                     if state.fail_owner.load(Ordering::SeqCst) {
-                        error = Some(BackendError::ResourceUnavailable(
-                            "owner disconnected".into(),
-                        ));
+                        error = Some(BackendError::ResourceUnavailable {
+                            kind: UnavailableKind::OwnerStopped,
+                            detail: "owner disconnected".into(),
+                        });
                         break;
                     }
                     if state.absent_owner_once.swap(false, Ordering::SeqCst) {
-                        error = Some(BackendError::ResourceAbsent(
-                            "selected endpoint was removed or became inactive".into(),
-                        ));
+                        error = Some(BackendError::ResourceAbsent {
+                            kind: AbsentKind::RemovedOrInactive,
+                            detail: "selected endpoint was removed or became inactive".into(),
+                        });
                         break;
                     }
                     if state.pause_audio.load(Ordering::SeqCst) {

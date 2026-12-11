@@ -65,6 +65,11 @@ fn recovery_launch_shows_project_actions_and_can_continue_stopped(
     let desktop = cx.new(|cx| {
         let mut desktop = desktop::Desktop::new(state.clone(), None, cx);
         desktop.state_path = None;
+        // Desktop::new already loaded the developer's real window state by
+        // the time state_path is cleared; drop the placement too so the test
+        // stays hermetic (a maximized host window would hit the test
+        // platform's unimplemented zoom() stub while opening the window).
+        desktop.saved = crate::project::WindowState::default();
         desktop.startup = Some(crate::project::DesktopPreferences {
             preferences: Default::default(),
             preferences_path: None,

@@ -183,8 +183,8 @@ jobs:
             feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
           fi
           cargo +stable clippy --locked --all-targets "${feature_flags[@]}" "${pkgs[@]}" -- -D warnings
-      # Probe tools are feature-gated out of the default build (see
-      # docs/superpowers/plans/2026-10-19-repo-steward-remediation.md W8).
+      # Probe tools are feature-gated out of the default build, so without this
+      # dedicated step they would never compile in CI at all.
       - name: Lint probe tools
         if: contains(needs.changes.outputs.lint_pkgs, 'moiren-windows-audio')
         run: cargo +stable clippy --locked -p moiren-windows-audio --all-targets --features probe-tools -- -D warnings
@@ -193,6 +193,12 @@ jobs:
       - name: Lint ui profiler
         if: contains(needs.changes.outputs.lint_pkgs, 'moiren-app')
         run: cargo +stable clippy --locked -p moiren-app --all-targets --features ui-profiler -- -D warnings
+      # The component gallery is design-review-only (only the
+      # component_preview example consumes it) and is likewise feature-gated;
+      # lint it so its module cannot rot silently between design reviews.
+      - name: Lint component gallery
+        if: contains(needs.changes.outputs.lint_pkgs, 'moiren-app')
+        run: cargo +stable clippy --locked -p moiren-app --all-targets --features component-gallery -- -D warnings
   vad_driver_host:
     needs: changes
     if: needs.changes.outputs.vad == 'true'

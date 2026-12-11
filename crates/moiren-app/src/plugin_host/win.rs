@@ -1555,3 +1555,43 @@ unsafe extern "system" fn wrapper_wndproc(
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
+
+/// Guards the hand-mirrored theme colors. The plugin strip renders through
+/// GDI, so it cannot consume `ui::theme`'s `Hsla` tokens directly; the
+/// `COLORREF` constants above are manual copies. If the theme changes, these
+/// assertions go red and force the mirrors to be re-synced.
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::ui::theme::{BORDER, SURFACE, TEXT};
+    use gpui_kit::Hsla;
+
+    /// `0xRRGGBB` form of a theme token, rounding channels the same way
+    /// gpui's own hex serialization does (`(v * 255.0).round()`).
+    fn theme_rgb8(color: Hsla) -> u32 {
+        let rgba = color.to_rgb();
+        let r = (rgba.r * 255.0).round() as u32;
+        let g = (rgba.g * 255.0).round() as u32;
+        let b = (rgba.b * 255.0).round() as u32;
+        (r << 16) | (g << 8) | b
+    }
+
+    #[test]
+    fn strip_colors_mirror_theme_tokens() {
+        assert_eq!(
+            theme_rgb8(SURFACE),
+            colorref_to_rgb(BG_COLOR),
+            "BG_COLOR must mirror theme::SURFACE (#11151b)"
+        );
+        assert_eq!(
+            theme_rgb8(BORDER),
+            colorref_to_rgb(DIVIDER_COLOR),
+            "DIVIDER_COLOR must mirror theme::BORDER (#2a303a)"
+        );
+        assert_eq!(
+            theme_rgb8(TEXT),
+            colorref_to_rgb(ICON_HOVER_COLOR),
+            "ICON_HOVER_COLOR must mirror theme::TEXT (#f6f8fa)"
+        );
+    }
+}

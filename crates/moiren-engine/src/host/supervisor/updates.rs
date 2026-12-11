@@ -199,7 +199,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                 // session keeps running instead of waiting for the re-plug
                 // (issue #105 runtime unplug). Every other failure keeps the
                 // stop-and-wait semantics.
-                if !matches!(error, BackendError::ResourceAbsent(_)) {
+                if !matches!(error, BackendError::ResourceAbsent { .. }) {
                     self.blocked = Some((self.basis(), Diagnostic::Backend(error)));
                 }
             }

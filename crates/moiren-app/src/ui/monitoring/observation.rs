@@ -1,0 +1,180 @@
+//! The inspector's runtime-observation sampling (issue #118) and the metering
+//! demand pump that feeds it: which nodes' meters, spectra and reductions are
+//! demanded by the visible surfaces, and how the inspector's cached readout
+//! re-keys on the samples. Sunk here from the mixer page (pump) and the graph
+//! page's node inspector (snapshot model) so pages consume them like any
+//! other monitoring surface instead of reaching across each other.
+
+use gpui_kit::Context;
+use moiren_core::graph::NodeId;
+
+use super::MeterStatus;
+use crate::ui::pages::Page;
+use crate::ui::presentation::dbfs_text;
+use crate::ui::shell::StudioShell;
+use crate::ui::shell::sidebar::InspectorSection;
+
+/// The inspector's runtime-observation readout, sampled for the cache key
+/// (issue #118). The status transitions are discrete and re-key immediately;
+/// the Peak/RMS texts move with the ballistics at the meter frame rate, so
+/// they re-key on the sampling cadence instead — keying the raw display
+/// levels would rebuild the whole cached inspector panel per display frame.
+/// The snapshot stores the formatted texts because those are exactly what a
+/// viewer can see: two readings that spell the same text never wake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObservationSnapshot {
+    pub(crate) status: MeterStatus,
+    pub(crate) texts: Vec<String>,
+}
+
+pub(crate) fn observation_snapshot(
+    meters: &super::NodeMeters,
+    node: moiren_core::graph::NodeId,
+) -> ObservationSnapshot {
+    let texts = meters
+        .channel_levels(node)
+        .map(|levels| {
+            levels
+                .iter()
+                .flat_map(|level| [dbfs_text(level.marker), dbfs_text(level.rms)])
+                .collect()
+        })
+        .unwrap_or_default();
+    ObservationSnapshot {
+        status: meters.status(node),
+        texts,
+    }
+}
+
+/// How often the observation texts are re-sampled into the inspector key.
+/// Text readouts need no more than a few refreshes a second, and every
+/// re-key rebuilds the cached inspector panel.
+pub(crate) const OBSERVATION_SAMPLE_CADENCE: std::time::Duration =
+    std::time::Duration::from_millis(200);
+
+impl StudioShell {
+    pub(crate) fn update_node_meters(&mut self, visible: bool, cx: &mut Context<Self>) -> bool {
+        // The node inspector is the only inspector that renders meter
+        // tracks, and it shows the selected node's own meters (sidebar's
+        // `page_inspector`). The Matrix route view and the Devices page
+        // mount no meter surface at all, so a selection carried across a
+        // page switch must not keep the node's level topic demanded.
+        // `visible` alone proves a Graph/Mixer frame gate or a graph
+        // gesture, not that the current page's inspector paints the node.
+        let strip_open = self.inspector.section_open(InspectorSection::ChannelStrip);
+        let observation_open = self
+            .inspector
+            .section_open(InspectorSection::RuntimeObservation);
+        let inspector_selected = if visible
+            && self.chrome.inspector_open
+            && (strip_open || observation_open)
+            && matches!(self.presentation.page(), Page::Graph | Page::Mixer)
+            && let Some(selected) = self.selection.node
+            && self
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .nodes
+                .iter()
+                .any(|node| node.id == selected)
+        {
+            Some(selected)
+        } else {
+            None
+        };
+        let preferences = self.preferences.values.meters;
+        // Only the graph card paints a spectrum body: a Mixer strip or an
+        // inspector selection must not keep an analyzer's FFT demanded.
+        let spectra_visible = visible && self.presentation.page() == Page::Graph;
+        // The observation readout re-keys on status transitions immediately:
+        // capture the pre-poll status so a transition inside the update
+        // below can be told apart from an unchanged one (issue #118).
+        let observed_node = inspector_selected.filter(|_| observation_open);
+        let observation_status_before =
+            observed_node.map(|node| self.state.read(cx).node_meters.status(node));
+        let changed = self.state.update(cx, |state, _| {
+            state.node_meters.set_preferences(preferences);
+            // Borrow the registered set straight through: the pump runs at
+            // display and poll cadence, and cloning it here would allocate
+            // on every one of those ticks (HC-14). The selected node rides
+            // the same iterator instead of being inserted into the
+            // registration set, which belongs to the canvases alone.
+            if visible {
+                let points = self.metering.node_meter_points.borrow();
+                let meters = state.node_meters.update(
+                    &state.snapshot,
+                    points.iter().copied().chain(inspector_selected),
+                );
+                let spectra = if spectra_visible {
+                    state
+                        .node_spectra
+                        .update(&state.snapshot, points.iter().copied())
+                } else {
+                    state.node_spectra.update(&state.snapshot, [])
+                };
+                let reduction = if spectra_visible {
+                    state
+                        .node_reductions
+                        .update(&state.snapshot, points.iter().copied())
+                } else {
+                    state.node_reductions.update(&state.snapshot, [])
+                };
+                meters || spectra || reduction
+            } else {
+                // Nothing is registered and the inspector demand (above)
+                // cannot exist without visibility: release everything.
+                let meters = state.node_meters.update(&state.snapshot, []);
+                let spectra = state.node_spectra.update(&state.snapshot, []);
+                let reduction = state.node_reductions.update(&state.snapshot, []);
+                meters || spectra || reduction
+            }
+        });
+        self.sample_inspector_observation(observed_node, observation_status_before, cx);
+        changed
+    }
+
+    /// Re-sample the inspector's runtime-observation readout (issue #118):
+    /// the metering path updates `node_meters` without notifying the shell,
+    /// so the cached inspector panel would freeze the texts it was built
+    /// with. A status transition re-keys immediately (discrete, rare); the
+    /// Peak/RMS texts re-key on [`OBSERVATION_SAMPLE_CADENCE`] because they
+    /// move at the meter frame rate and every re-key rebuilds the panel.
+    fn sample_inspector_observation(
+        &mut self,
+        node: Option<NodeId>,
+        status_before: Option<MeterStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = node else {
+            // The demand is gone (inspector closed, page switch, selection
+            // dropped, node deleted): drop the snapshot so the next demand
+            // samples immediately instead of inheriting another node's
+            // texts. No notify — nothing displays the snapshot, and the key
+            // fields that ended the demand already rebuilt the panel.
+            self.inspector.observation = None;
+            self.inspector.observation_sampled = None;
+            return;
+        };
+        let status_now = self.state.read(cx).node_meters.status(node);
+        let status_changed = status_before.is_some_and(|before| before != status_now);
+        let now = std::time::Instant::now();
+        // A first sample for this node (fresh selection) is due at once;
+        // otherwise the texts follow the cadence.
+        let due = match self.inspector.observation_sampled {
+            None => true,
+            Some((sampled_node, sampled_at)) => {
+                sampled_node != node || now.duration_since(sampled_at) >= OBSERVATION_SAMPLE_CADENCE
+            }
+        };
+        if !status_changed && !due {
+            return;
+        }
+        let snapshot = observation_snapshot(&self.state.read(cx).node_meters, node);
+        self.inspector.observation_sampled = Some((node, now));
+        if self.inspector.observation.as_ref() != Some(&snapshot) {
+            self.inspector.observation = Some(snapshot);
+            cx.notify();
+        }
+    }
+}

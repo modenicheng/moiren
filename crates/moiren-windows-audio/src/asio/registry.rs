@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, ffi::c_void, ptr};
 use windows::core::GUID;
 
 use super::{AsioDriver, BackendError};
+use moiren_engine::host::UnsupportedKind;
 
 type HKey = *mut c_void;
 const KEY_READ_64: u32 = 0x20019 | 0x0100;
@@ -122,8 +123,9 @@ pub(super) fn parse_id(id: &str) -> Result<GUID, BackendError> {
         .strip_prefix('{')
         .and_then(|text| text.strip_suffix('}'))
         .unwrap_or(id);
-    GUID::try_from(text).map_err(|_| {
-        BackendError::Unsupported(format!("ASIO driver ID {id:?} is not a valid CLSID"))
+    GUID::try_from(text).map_err(|_| BackendError::Unsupported {
+        kind: UnsupportedKind::InvalidSelector,
+        detail: format!("ASIO driver ID {id:?} is not a valid CLSID"),
     })
 }
 

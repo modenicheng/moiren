@@ -112,7 +112,8 @@ address using the existing dedicated key; no host-key verification was bypassed.
   An installed, healthy bus does not mean an audio route is currently running.
 - `C:\MoirenVadTest` is empty. `C:\DriverTest` is about 0.295 GiB and contains
   WDK target/debugging infrastructure; preserve it.
-- The historical `D:\tmp\moiren-vad-20261020` location is absent on this guest.
+- The historical `<local-evidence-dir>/moiren-vad-20261020` location (local
+  path; evidence not committed) is absent on this guest.
   Historical paths in documentation are not proof that evidence is still here.
 - An earlier cleanup in this work session removed one confirmed redundant
   134,649,192-byte OneDrive installer. No additional deletion was justified by

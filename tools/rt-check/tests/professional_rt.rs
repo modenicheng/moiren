@@ -4,23 +4,22 @@
 use moiren_core::graph::{LogicalGraph, NodeKind, SendParams};
 // Mirrors `NATIVE_TEARDOWN_DEADLINE` from the library root so the
 // shadow-compiled owner resolves the same teardown bound.
-pub(crate) const NATIVE_TEARDOWN_DEADLINE: std::time::Duration =
-    std::time::Duration::from_secs(2);
+pub(crate) const NATIVE_TEARDOWN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 use moiren_engine::{
     audio_config::SampleFormat,
     boundary::{BoundaryReport, RtAudioSource},
     buffer::{AudioBlockMut, BufferArena, BufferSlotLayout, PortAccess, ProcessIo},
     compiler::{CompileConfig, CompiledGraph, NodeBindings, compile},
-    host::{BackendError, CancellationToken, OwnerStatus, PreparedTransport},
+    host::{BackendError, CancellationToken, OwnerStatus, PreparedTransport, UnavailableKind},
     processor::ProcessContext,
     runtime::EngineConfig,
     sample::ProcessingSample,
 };
 use moiren_windows_audio::clock_bridge;
 use moiren_windows_audio::latency;
+use moiren_windows_audio::native;
 #[cfg(windows)]
 use moiren_windows_audio::process_loopback;
-use moiren_windows_audio::native;
 use moiren_windows_audio::virtual_owner;
 #[cfg(windows)]
 use moiren_windows_audio::{Activation, ActivationGate, StopSignal};
@@ -41,11 +40,11 @@ mod asio_rt;
 mod bridge;
 #[path = "../../../crates/moiren-windows-audio/src/codec.rs"]
 mod codec;
-#[path = "../../../crates/moiren-windows-audio/src/engine_backend/observations.rs"]
-mod observations;
 #[cfg(windows)]
 #[path = "../../../crates/moiren-windows-audio/src/negotiation.rs"]
 mod negotiation;
+#[path = "../../../crates/moiren-windows-audio/src/engine_backend/observations.rs"]
+mod observations;
 #[cfg(not(windows))]
 mod negotiation {
     // The professional owner imports the WASAPI negotiation limits; the
@@ -104,6 +103,81 @@ use owner::{Pump, Timeline, Transport, WorkerRequest};
 // `#[path]` just like the shadow-compiled modules above.
 #[path = "../../../crates/moiren-windows-audio/tests/common/alloc_guard.rs"]
 mod alloc_guard;
+
+// The mirrors above have no compiler link to the constants they copy, so this
+// reconciliation test `include_str!`s the truth sources and fails the build
+// the moment a mirror stops matching the literal it claims to mirror — the
+// same text-assertion pattern as `src/vad/protocol/abi_conformance.rs`.
+// On Windows `negotiation` is the shadow-compiled truth module itself; the
+// non-Windows mirror re-exports the same names, so the expectations below are
+// derived from whichever definition is active.
+fn with_digit_separators(value: u64) -> String {
+    let digits = value.to_string();
+    let mut separated = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            separated.push('_');
+        }
+        separated.push(ch);
+    }
+    separated
+}
+
+#[test]
+fn mirrored_constants_reconcile_with_their_truth_sources() {
+    let lib = include_str!("../../../crates/moiren-windows-audio/src/lib.rs");
+    let negotiation = include_str!("../../../crates/moiren-windows-audio/src/negotiation.rs");
+    let expectations = [
+        (
+            lib,
+            format!(
+                "pub(crate) const NATIVE_TEARDOWN_DEADLINE: std::time::Duration = \
+                 std::time::Duration::from_secs({});",
+                NATIVE_TEARDOWN_DEADLINE.as_secs()
+            ),
+            "lib.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MIN_SAMPLE_RATE_HZ: u32 = {};",
+                with_digit_separators(u64::from(negotiation::MIN_SAMPLE_RATE_HZ))
+            ),
+            "negotiation.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MAX_SAMPLE_RATE_HZ: u32 = {};",
+                with_digit_separators(u64::from(negotiation::MAX_SAMPLE_RATE_HZ))
+            ),
+            "negotiation.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MAX_BUFFER_FRAMES: u32 = {};",
+                with_digit_separators(u64::from(negotiation::MAX_BUFFER_FRAMES))
+            ),
+            "negotiation.rs",
+        ),
+        (
+            negotiation,
+            format!(
+                "pub(crate) const MAX_CHANNELS: usize = {};",
+                with_digit_separators(negotiation::MAX_CHANNELS as u64)
+            ),
+            "negotiation.rs",
+        ),
+    ];
+    for (truth, expected, source) in expectations {
+        assert!(
+            truth.contains(&expected),
+            "mirrored constant drifted from its truth source {source}: \
+             the harness expects `{expected}` but that declaration is absent"
+        );
+    }
+}
 
 fn measured<T>(f: impl FnOnce() -> T) -> T {
     alloc_guard::assert_allocates_nothing(f)
@@ -286,7 +360,10 @@ impl Drop for FakeNative {
     }
 }
 fn injected() -> BackendError {
-    BackendError::ResourceUnavailable("injected native failure".into())
+    BackendError::ResourceUnavailable {
+        kind: UnavailableKind::OwnerStopped,
+        detail: "injected native failure".into(),
+    }
 }
 fn info() -> NativeStreamInfo {
     NativeStreamInfo {
@@ -627,20 +704,18 @@ fn transport_with_recovery<S: ProcessingSample>(
 fn recoverable_notifications_are_published_only_after_owner_cleanup() {
     let mut graph = LogicalGraph::new();
     let node = graph.create_node(NodeKind::Sink, 2).unwrap();
-    let config = moiren_engine::host::NodeConfig::Output(
-        moiren_engine::node::OutputConfig {
-                target: moiren_engine::node::OutputTarget::Physical(
-                    moiren_engine::node::EndpointSelector::FollowDefault(
-                        moiren_engine::node::DefaultDeviceRole::Multimedia,
-                    ),
-                ),
-                channels: 2,
-                device: moiren_engine::node::DeviceOptions {
-                    clock_role: moiren_engine::boundary::ClockRole::Master,
-                    ..Default::default()
-                },
+    let config = moiren_engine::host::NodeConfig::Output(moiren_engine::node::OutputConfig {
+        target: moiren_engine::node::OutputTarget::Physical(
+            moiren_engine::node::EndpointSelector::FollowDefault(
+                moiren_engine::node::DefaultDeviceRole::Multimedia,
+            ),
+        ),
+        channels: 2,
+        device: moiren_engine::node::DeviceOptions {
+            clock_role: moiren_engine::boundary::ClockRole::Master,
+            ..Default::default()
         },
-    );
+    });
     for failure in [
         Failure::Recover,
         Failure::RecoverStop,
@@ -704,20 +779,19 @@ fn deferred_recovery_respects_explicit_cancellation_and_rejected_tickets() {
         for exhaust_ticket in [false, true] {
             let mut graph = LogicalGraph::new();
             let node = graph.create_node(NodeKind::Sink, 2).unwrap();
-            let config = moiren_engine::host::NodeConfig::Output(
-                moiren_engine::node::OutputConfig {
-                        target: moiren_engine::node::OutputTarget::Physical(
-                            moiren_engine::node::EndpointSelector::FollowDefault(
-                                moiren_engine::node::DefaultDeviceRole::Multimedia,
-                            ),
+            let config =
+                moiren_engine::host::NodeConfig::Output(moiren_engine::node::OutputConfig {
+                    target: moiren_engine::node::OutputTarget::Physical(
+                        moiren_engine::node::EndpointSelector::FollowDefault(
+                            moiren_engine::node::DefaultDeviceRole::Multimedia,
                         ),
-                        channels: 2,
-                        device: moiren_engine::node::DeviceOptions {
-                            clock_role: moiren_engine::boundary::ClockRole::Master,
-                            ..Default::default()
-                        },
-                },
-            );
+                    ),
+                    channels: 2,
+                    device: moiren_engine::node::DeviceOptions {
+                        clock_role: moiren_engine::boundary::ClockRole::Master,
+                        ..Default::default()
+                    },
+                });
             let monitor = recovery::RecoveryMonitor::default();
             let ticket = monitor.register(3, vec![(node, config)], 96000);
             if exhaust_ticket {
@@ -900,20 +974,18 @@ fn combined_native_and_dsp_faults_keep_panic_dominance_and_control_side_engine_d
 fn assert_combined_faults(faults: Faults, dsp_panic: bool) {
     let mut graph = LogicalGraph::new();
     let node = graph.create_node(NodeKind::Sink, 2).unwrap();
-    let config = moiren_engine::host::NodeConfig::Output(
-        moiren_engine::node::OutputConfig {
-                target: moiren_engine::node::OutputTarget::Physical(
-                    moiren_engine::node::EndpointSelector::FollowDefault(
-                        moiren_engine::node::DefaultDeviceRole::Multimedia,
-                    ),
-                ),
-                channels: 2,
-                device: moiren_engine::node::DeviceOptions {
-                    clock_role: moiren_engine::boundary::ClockRole::Master,
-                    ..Default::default()
-                },
+    let config = moiren_engine::host::NodeConfig::Output(moiren_engine::node::OutputConfig {
+        target: moiren_engine::node::OutputTarget::Physical(
+            moiren_engine::node::EndpointSelector::FollowDefault(
+                moiren_engine::node::DefaultDeviceRole::Multimedia,
+            ),
+        ),
+        channels: 2,
+        device: moiren_engine::node::DeviceOptions {
+            clock_role: moiren_engine::boundary::ClockRole::Master,
+            ..Default::default()
         },
-    );
+    });
     let monitor = recovery::RecoveryMonitor::default();
     let ticket = monitor.register(3, vec![(node, config)], 96000);
     let (transport, compiled, released, probe) =

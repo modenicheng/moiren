@@ -24,7 +24,7 @@
 
 ## 2. 仓库和必须保留的工作
 
-- 工作目录：`D:\coding\moiren`，PowerShell，Rust 2024 workspace。
+- 工作目录：`<repo-root>`（本机路径未入库），PowerShell，Rust 2024 workspace。
 - 分支：`feat/vad-foundation`。
 - 本交接文档创建前 HEAD：`c1d4ea5277614abdd7aea27a1ce50b620a1778cb`。
 - 已完成的提交均未 push；未建立或合并 PR。

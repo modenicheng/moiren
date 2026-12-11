@@ -5,7 +5,7 @@ use crate::virtual_owner::{
 };
 use moiren_engine::{
     boundary::{AudioReader, AudioWriter, audio_bridge},
-    host::{BackendError, OwnerStatus},
+    host::{BackendError, OwnerStatus, UnavailableKind, UnsupportedKind},
 };
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -140,12 +140,16 @@ impl Streams {
                 .as_ref()
                 .is_some_and(|p| !p.lease.stopped.load(Ordering::Acquire))
         {
-            return Err(BackendError::ResourceUnavailable(
-                "USB/IP playback lease unavailable".into(),
-            ));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::Busy,
+                detail: "USB/IP playback lease unavailable".into(),
+            });
         }
-        let (writer, carrier) = audio_bridge(2, frames, budget)
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        let (writer, carrier) =
+            audio_bridge(2, frames, budget).map_err(|error| BackendError::Unsupported {
+                kind: UnsupportedKind::BoundaryLayout,
+                detail: error.to_string(),
+            })?;
         let lease = Arc::new(self.new_lease());
         state.producer = Some(Producer {
             lease: lease.clone(),
@@ -171,9 +175,10 @@ impl Streams {
         budget: usize,
     ) -> Result<PreparedVirtualMicrophone, BackendError> {
         if !(1..=2).contains(&self.channels) {
-            return Err(BackendError::Unsupported(
-                "USB/IP microphone requires mono or stereo".into(),
-            ));
+            return Err(BackendError::Unsupported {
+                kind: UnsupportedKind::CapabilityMissing,
+                detail: "USB/IP microphone requires mono or stereo".into(),
+            });
         }
         let mut state = self.state();
         if self.is_retired()
@@ -182,12 +187,16 @@ impl Streams {
                 .as_ref()
                 .is_some_and(|c| !c.lease.stopped.load(Ordering::Acquire))
         {
-            return Err(BackendError::ResourceUnavailable(
-                "USB/IP microphone lease unavailable".into(),
-            ));
+            return Err(BackendError::ResourceUnavailable {
+                kind: UnavailableKind::Busy,
+                detail: "USB/IP microphone lease unavailable".into(),
+            });
         }
-        let (carrier, reader) = audio_bridge(2, frames, budget)
-            .map_err(|error| BackendError::Unsupported(error.to_string()))?;
+        let (carrier, reader) =
+            audio_bridge(2, frames, budget).map_err(|error| BackendError::Unsupported {
+                kind: UnsupportedKind::BoundaryLayout,
+                detail: error.to_string(),
+            })?;
         let lease = Arc::new(self.new_lease());
         // Do not queue audio before the first Windows capture callback, even
         // if this replacement lease was prepared with an open ticket.

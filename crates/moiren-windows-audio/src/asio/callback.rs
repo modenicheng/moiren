@@ -15,6 +15,7 @@ use windows::Win32::Foundation::HANDLE;
 
 use super::{BackendError, abi, sample::Frame};
 use crate::native::{NativeRecoveryRequest, NativeStreamStats};
+use moiren_engine::host::UnavailableKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeaseKind {
@@ -164,8 +165,9 @@ impl Drop for Exclusive {
 }
 
 fn lease_busy(held: Option<LeaseKind>) -> BackendError {
-    BackendError::ResourceUnavailable(
-        match held {
+    BackendError::ResourceUnavailable {
+        kind: UnavailableKind::Busy,
+        detail: match held {
             Some(LeaseKind::Stream) => {
                 "another ASIO stream owns this process's exclusive callback context"
             }
@@ -175,7 +177,7 @@ fn lease_busy(held: Option<LeaseKind>) -> BackendError {
             None => "an ASIO stream is waiting for this process's exclusive driver lease",
         }
         .into(),
-    )
+    }
 }
 
 pub(super) fn buffer_support_valid() -> bool {
@@ -275,9 +277,10 @@ impl Context {
             BAD_INDEX => "driver supplied an invalid double-buffer index",
             _ => "callback wake event failed",
         };
-        Err(BackendError::ResourceUnavailable(format!(
-            "ASIO {reason}; stop and reopen the stream"
-        )))
+        Err(BackendError::ResourceUnavailable {
+            kind: UnavailableKind::DriverStateChanged,
+            detail: format!("ASIO {reason}; stop and reopen the stream"),
+        })
     }
 
     pub fn recovery_request(&self) -> Option<NativeRecoveryRequest> {
