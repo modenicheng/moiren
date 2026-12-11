@@ -93,6 +93,52 @@ fn the_inspector_switches_the_play_mode(cx: &mut gpui_kit::TestAppContext) {
     finish_service(runtime);
 }
 
+/// Every play-mode option leads with its icon, and the four options sit two
+/// to a line: a glyph in front of each label is more than the column can
+/// take three across, and a lone option on its own line would leave the
+/// selector ragged.
+#[gpui_kit::test]
+fn the_play_mode_options_sit_two_to_a_line_behind_their_icons(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
+    open_inspector(&view, cx, node);
+    let [row, sequential, repeat_one, repeat_all, shuffle] = cx.update(|window, _| {
+        [
+            window.find("media-mode").bounds(),
+            window.find("media-mode-sequential").bounds(),
+            window.find("media-mode-single_loop").bounds(),
+            window.find("media-mode-list_loop").bounds(),
+            window.find("media-mode-shuffle").bounds(),
+        ]
+    });
+    for (name, option) in [
+        ("sequential", sequential),
+        ("repeat one", repeat_one),
+        ("repeat all", repeat_all),
+        ("shuffle", shuffle),
+    ] {
+        assert!(
+            option.left() >= row.left()
+                && option.right() <= row.right()
+                && option.top() >= row.top()
+                && option.bottom() <= row.bottom(),
+            "{name} leaves the play-mode row: {option:?} outside {row:?}"
+        );
+    }
+    // The first line, then the second.
+    assert_eq!(sequential.top(), repeat_one.top());
+    assert_eq!(repeat_all.top(), shuffle.top());
+    assert!(
+        repeat_all.top() > sequential.top(),
+        "the options no longer fit one line: {sequential:?} {shuffle:?}"
+    );
+    // Two equal cells per line: the columns line up down the selector.
+    assert_eq!(sequential.left(), repeat_all.left());
+    assert_eq!(repeat_one.left(), shuffle.left());
+    assert!(sequential.right() <= repeat_one.left());
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn the_inspector_sets_a_buffer_preset_in_frames(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);

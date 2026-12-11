@@ -31,3 +31,5 @@ pub(in crate::ui) use recording::transport_look;
 // same way; ungated once a hot-layer painter consumes them.
 #[cfg(test)]
 pub(in crate::ui) use media::{media_mode_glyph, media_play_glyph};
+// The play mode's icon leads the inspector's play-mode options as well.
+pub(in crate::ui) use media::media_mode_icon;

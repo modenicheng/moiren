@@ -1,11 +1,12 @@
 //! Window-free pins for the media card's glyph decisions; the paint itself
 //! is exercised by the canvas suites through `paint_node`.
 
-// Via the nodes-level cfg(test) re-export, mirroring the transport-look
-// tests, so the re-export has a consumer while no hot-layer painter reads
-// these yet.
-use super::super::{media_mode_glyph, media_play_glyph};
+// Via the nodes-level re-export, mirroring the transport-look tests, so the
+// re-export has a consumer while no hot-layer painter reads these yet.
+use super::super::{media_mode_glyph, media_mode_icon, media_play_glyph};
 use crate::service::{MediaPhase, PlayMode};
+use crate::ui::widgets::action_assets::ActionAssets;
+use gpui_kit::AssetSource;
 
 #[test]
 fn media_play_glyph_rests_on_play_and_flips_to_pause_only_while_playing() {
@@ -31,5 +32,29 @@ fn media_mode_glyph_gives_each_play_mode_its_own_icon() {
         for other in &glyphs[index + 1..] {
             assert_ne!(glyph, other, "two play modes share one glyph");
         }
+    }
+}
+
+/// The inspector's play-mode options lead with the card's own mode icons:
+/// one embedded Tabler glyph per mode, so the two surfaces never spell a
+/// mode two ways.
+#[test]
+fn every_play_mode_option_leads_with_the_cards_mode_glyph() {
+    for mode in [
+        PlayMode::Sequential,
+        PlayMode::SingleLoop,
+        PlayMode::ListLoop,
+        PlayMode::Shuffle,
+    ] {
+        let path: &'static str = media_mode_icon(mode).path();
+        assert_eq!(
+            path,
+            format!("icons/{}.svg", media_mode_glyph(mode)),
+            "{mode:?}"
+        );
+        assert!(
+            ActionAssets.load(path).ok().flatten().is_some(),
+            "unregistered play-mode icon: {path}"
+        );
     }
 }

@@ -43,6 +43,10 @@ pub enum ActionIcon {
     Activity,
     ArrowRight,
     ZoomScan,
+    ArrowBarToRight,
+    RepeatOnce,
+    Repeat,
+    ArrowsShuffle,
 }
 
 impl ActionIcon {
@@ -86,6 +90,10 @@ impl ActionIcon {
         Self::Activity,
         Self::ArrowRight,
         Self::ZoomScan,
+        Self::ArrowBarToRight,
+        Self::RepeatOnce,
+        Self::Repeat,
+        Self::ArrowsShuffle,
     ];
 
     /// The asset path is a literal: every toolbar rebuild used to pay a
@@ -128,6 +136,10 @@ impl ActionIcon {
             Self::Activity => "icons/activity.svg",
             Self::ArrowRight => "icons/arrow-right.svg",
             Self::ZoomScan => "icons/zoom-scan.svg",
+            Self::ArrowBarToRight => "icons/arrow-bar-to-right.svg",
+            Self::RepeatOnce => "icons/repeat-once.svg",
+            Self::Repeat => "icons/repeat.svg",
+            Self::ArrowsShuffle => "icons/arrows-shuffle.svg",
         }
     }
 

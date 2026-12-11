@@ -8,6 +8,7 @@ use rust_i18n::t;
 
 use super::*;
 use crate::service::{MediaAction, MediaEdit, MediaPhase, PlayMode};
+use crate::ui::pages::graph::graph_canvas_view::media_mode_icon;
 use crate::ui::pages::graph::media_card::prompt_import;
 use crate::ui::presentation::{media_duration_text, media_mode_label, media_phase_text};
 use moiren_engine::media::MediaSettings;
@@ -255,9 +256,9 @@ pub(super) fn section(
     root = root.child(playback.child(row).child(clocks));
 
     // --- Play mode: one segmented selector; the active mode carries the
-    // primary skin. The four spelled-out labels overflow the 280px column
-    // on one line, so the row wraps (the spectrum FFT row's precedent)
-    // instead of clipping its tail buttons.
+    // primary skin and every option leads with its mode's icon — the card's
+    // mode button wears the same four. The labels still wrap two to a line
+    // rather than clipping: the 280px column cannot take all four at once.
     let mut mode_row = div()
         .id("media-mode")
         .gpui_test_observe()
@@ -281,6 +282,7 @@ pub(super) fn section(
                 } else {
                     ButtonVariant::Ghost
                 })
+                .icon(media_mode_icon(mode))
                 .full_width()
                 .on_click(edit(
                     cx.entity(),

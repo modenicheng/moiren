@@ -22,7 +22,7 @@ mod nodes;
 pub(in crate::ui::pages::graph) use nodes::{
     ApplicationsPaint, paint_app_drag, paint_application_status, paint_applications,
 };
-pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds};
+pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, media_mode_icon};
 
 /// The transport-look decision, re-exported for the canvas
 /// layout tests.

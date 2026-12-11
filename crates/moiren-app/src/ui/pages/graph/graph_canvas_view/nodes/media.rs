@@ -17,6 +17,7 @@ use crate::ui::pages::graph::graph_canvas::{
     CanvasFrame, CardMedia, MediaLayout, MediaPaint, TextLayout,
 };
 use crate::ui::theme;
+use crate::ui::widgets::action_assets::ActionIcon;
 
 use super::shared::{Label, Paint, paint_label, rounded};
 
@@ -87,15 +88,27 @@ pub(in crate::ui) fn media_play_glyph(phase: MediaPhase) -> &'static str {
     }
 }
 
-/// The mode button's glyph per play mode. Pure so tests can pin the four
+/// A play mode's icon: the card's mode button and every play-mode option in
+/// the inspector wear the same Tabler glyph, so one mode never reads two
+/// ways across the two surfaces.
+pub(in crate::ui) fn media_mode_icon(mode: PlayMode) -> ActionIcon {
+    match mode {
+        PlayMode::Sequential => ActionIcon::ArrowBarToRight,
+        PlayMode::SingleLoop => ActionIcon::RepeatOnce,
+        PlayMode::ListLoop => ActionIcon::Repeat,
+        PlayMode::Shuffle => ActionIcon::ArrowsShuffle,
+    }
+}
+
+/// The mode button's glyph per play mode, spelled like the transport's
+/// other chips: the icon's name without `icons/` and `.svg`. It is
+/// [`media_mode_icon`] in that spelling. Pure so tests can pin the four
 /// names — and that they stay distinct — without a window.
 pub(in crate::ui) fn media_mode_glyph(mode: PlayMode) -> &'static str {
-    match mode {
-        PlayMode::Sequential => "arrow-bar-to-right",
-        PlayMode::SingleLoop => "repeat-once",
-        PlayMode::ListLoop => "repeat",
-        PlayMode::Shuffle => "arrows-shuffle",
-    }
+    media_mode_icon(mode)
+        .path()
+        .trim_start_matches("icons/")
+        .trim_end_matches(".svg")
 }
 
 /// The transport row: prev / play-pause / next / mode, four real buttons in
