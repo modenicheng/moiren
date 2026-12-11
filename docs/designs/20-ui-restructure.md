@@ -127,9 +127,9 @@ ui_capture` → `target/debug/examples/ui_capture.exe <outdir>`，默认模式�
 缩放 + 故障提示 + 绑定菜单 + 频谱、4 种检查器、节点家族）。
 
 已在本机验证**同 commit 连跑两次 29/29 逐像素一致**（2026-11-08，
-commit 3218cb8，见 `D:\coding\moiren-shots\BASELINE-MANIFEST.txt`）。因此：
+commit 3218cb8，见 `<local-shots-dir>\BASELINE-MANIFEST.txt`，本机路径、证据未随仓）。因此：
 
-- 基线：`D:\coding\moiren-shots\baseline-a\`（29 张，仓库外存放防误提交）。
+- 基线：`<local-shots-dir>\baseline-a\`（29 张，仓库外存放防误提交）。
 - 每个重构 PR 在本地跑一遍采集到 `moiren-shots\<pr-label>\`，与基线做
   逐像素 diff（`python diff_shots.py baseline-a <candidate>`，零容差）。
   29/29 一致 = 该 PR 零 UI 变化，可交付合并；任何不一致必须解释或返工。

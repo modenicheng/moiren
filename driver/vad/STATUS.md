@@ -166,9 +166,10 @@ or real audio APIs.
   runtime PDO 25, then final Removed is observed after 25 ms while the native
   client is still held. After client release, the same stable endpoint recreates
   as runtime PDO/endpoint generation 26 with the same MMDevice ID. All six
-  defaults are unchanged. Evidence: `D:/tmp/moiren-vad-20261020/active-lifecycle-stage1.result.json`,
+  defaults are unchanged. Evidence: `<local-evidence-dir>/moiren-vad-20261020/active-lifecycle-stage1.result.json`,
   `active-lifecycle-stage1.stdout.log` and `active-lifecycle-stage1.stderr.log`
-  in that directory. This is stage1 active-removal evidence only, not PCM,
+  in that directory (local path; evidence not committed). This is stage1
+  active-removal evidence only, not PCM,
   silence, crash-cleanup or default-policy qualification.
 - App `app-integration-stage1` exits 0 at 01:11:25 on 2026-10-21
   (Asia/Shanghai), reporting PASS in 270 ms. It verifies the persisted pure
@@ -178,11 +179,11 @@ or real audio APIs.
   with endpoints Present and gates closed; Exit reaches Exited with the service
   joined and owning control file released. `pcm_verified=false` and
   `endpoint_absence_confirmed=false`: Exited/join is not final PDO absence.
-  Evidence: `D:/tmp/moiren-vad-20261020/app-integration-stage1.*` (result/report
+  Evidence: `<local-evidence-dir>/moiren-vad-20261020/app-integration-stage1.*` (result/report
   JSON and stdout/stderr logs). Root reports the actual `SessionSpec` gate
   regression reproduced RED then fixed GREEN, with the final 229 App library
   tests passing, including the explicit run-limit regression. Final host evidence:
-  `D:/tmp/moiren-vad-20261020/app-virtual-intent-final-tests.log`.
+  `<local-evidence-dir>/moiren-vad-20261020/app-virtual-intent-final-tests.log`.
   This was Stage1 only; its native-client PCM gate was still open at that point.
 - App `app-integration-stage2-readmission2` and `app-integration-stage2-readmission3`
   both exit 0 without timeout on the Windows 11 VMware guest `DRIVER-TEST`.
@@ -207,8 +208,8 @@ or real audio APIs.
   pending, and later PCM checkpoints confirm both gates open. On service exit,
   both endpoints are only `Removing`; `endpoint_absence_confirmed=false`.
   Evidence (per tag: `.result.json`, `.report.json`, `.stderr.log`):
-  `D:/tmp/moiren-vad-20261020/app-integration-stage2-readmission2` and
-  `D:/tmp/moiren-vad-20261020/app-integration-stage2-readmission3`. This is two
+  `<local-evidence-dir>/moiren-vad-20261020/app-integration-stage2-readmission2` and
+  `<local-evidence-dir>/moiren-vad-20261020/app-integration-stage2-readmission3`. This is two
   bounded passes, not long stress or release qualification. A subsequent
   read-only PnP snapshot found no present `MOIREN\VAD_RAW` children after the
   asynchronous service-exit removal had time to complete. That later snapshot

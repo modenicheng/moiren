@@ -430,7 +430,7 @@ cargo build --release -p moiren-app \
 ~/.cargo/bin/samply.exe record -r 1000 -d 150 --save-only \
   -o profile.json -- target/release/moiren-app.exe
 # 3) if the profile still has raw offsets, symbolize offline:
-_NT_SYMBOL_PATH='D:\coding\moiren\target\release' \
+_NT_SYMBOL_PATH='<repo-root>\target\release' \
   "c:/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe" \
   -z target/release/moiren-app.exe -c "ln 140000000+<rva>; q"
 ```
