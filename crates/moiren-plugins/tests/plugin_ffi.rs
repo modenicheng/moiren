@@ -1752,7 +1752,12 @@ fn constant_mask_hint_covers_exactly_the_declared_channels() {
 /// following unconnected call finds the plane cleared beforehand. The clear
 /// is proven by the frames past the written block: the fixture only ever
 /// rewrites the first `frames_count` frames, so only the host's
-/// unconditional clear can zero the rest. Evidence runs through the
+/// unconditional clear can zero the rest. The poison phase alone can only
+/// separate "cleared somewhere" from "never cleared"; what rules out a
+/// clear *after* the call is the connected phase's readback of the
+/// fixture's tap writes — a clear-after-call implementation would wipe the
+/// 1.0 it leaves behind — so that first-phase readback is load-bearing
+/// evidence, not a redundant assertion. Evidence runs through the
 /// test-only audio-half harness — the public instantiate path returns a
 /// trait object and the trait deliberately has no downcast hook.
 #[test]
@@ -1789,7 +1794,9 @@ fn clap_aux_output_port_is_fed_a_cleared_scratch_plane() {
     // Clear-before-call: poison the whole plane, then run an unconnected
     // block (nonzero slices the backend must not read). Every frame comes
     // back zero — frames 0..4 through the fixture's own tap write of its
-    // zeroed sidechain view, the rest only through the host's clear.
+    // zeroed sidechain view, the rest only through the host's clear. This
+    // phase alone would also pass a clear-after-the-call implementation;
+    // the connected phase's readback above is what excludes that variant.
     instance.poison_aux_output_plane(0, 7.0);
     let garbage = [9.0f32; 4];
     let (out_left, out_right) =
@@ -1853,7 +1860,10 @@ fn vst2_sidechain_routes_and_unconnected_renders_silent() {
 
     // R-be, missing entry (`aux_inputs: &[]`): same zero-plane substitution,
     // same bit-exact passthrough — the path real plugins ride from the S4a
-    // merge until S4b lands.
+    // merge until S4b lands. The fixture renders null sidechain pins as
+    // bit-exact zeros (a real plugin would crash on them), so this
+    // assertion also fails an implementation that leaves pointer-table
+    // entries null instead of pointing at the zero plane.
     let (out_left, out_right) = render_ducker(&mut *instance, 0.8, None, false);
     for sample in out_left.iter().chain(&out_right) {
         assert_eq!(

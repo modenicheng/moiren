@@ -10,10 +10,13 @@
 //! without smoothing: `out = main * (1 - 0.5 * max|side|)`. Example: main
 //! 0.8 / side 1.0 -> 0.4; main 0.8 / side 0.6 -> 0.56; a silent sidechain
 //! passes the main signal through unchanged. An absent sidechain —
-//! deactivated (VST3), not wired by the host (CLAP), null pins (VST2) —
-//! always counts as silence, so the fixture loads and passes audio through
-//! on today's main-bus-only host; later tasks flip the per-backend
-//! switches one at a time.
+//! deactivated (VST3) or not wired by the host (CLAP) — always counts as
+//! silence. The VST2 entry is the deliberate exception: a correct host
+//! fills every declared pin (unconnected extra inputs ride its zero-plane
+//! pointers), so a null sidechain pin pair can only mean a host bug, and
+//! the fixture renders it as bit-exact zeros instead of silence — failing
+//! the host-side passthrough assertions the way a real plugin
+//! dereferencing null would fail loudly.
 //!
 //! Compiled directly with rustc into a cdylib by the integration tests; it
 //! is deliberately an independent ABI transcription (no moiren-plugins
@@ -648,12 +651,25 @@ mod vst2_entry {
         if in_left.is_null() || in_right.is_null() || out_left.is_null() || out_right.is_null() {
             return;
         }
-        // Sidechain on pins 2/3. The pointer table carries numInputs
-        // entries by contract, so null sidechain pins are the only
-        // observable "no sidechain" case and count as silence (R-ab).
+        // Sidechain on pins 2/3. A correct host fills every declared pin —
+        // unconnected extra inputs ride its zero-plane pointers — so null
+        // sidechain pins can only mean a host bug. Render them as a
+        // distinguishable result (bit-exact zero output) instead of
+        // silence, so a pointer-table entry left null fails the host-side
+        // passthrough assertions the way a real plugin dereferencing null
+        // would fail.
         let side_left = unsafe { *inputs.add(2) };
         let side_right = unsafe { *inputs.add(3) };
-        let side = (!side_left.is_null() && !side_right.is_null()).then(|| Sidechain {
+        if side_left.is_null() || side_right.is_null() {
+            for channel in 0..CHANNELS {
+                let target = unsafe { *outputs.add(channel) };
+                for frame in 0..frames.max(0) as usize {
+                    unsafe { *target.add(frame) = 0.0 };
+                }
+            }
+            return;
+        }
+        let side = Some(Sidechain {
             table: unsafe { inputs.add(2) },
             channels: 2,
             constants: 0,
