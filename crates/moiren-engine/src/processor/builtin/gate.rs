@@ -4,10 +4,13 @@ use super::dynamics::{
     ReductionSignal, db_to_gain, float_specs, resolve_bool, resolve_float, resolve_int,
     sanitize_sample_rate, smooth, validate_float_domains, validate_sidechain_io,
 };
-use super::sidechain::{FREQUENCY_RANGE, SidechainSettings, SidechainSource};
+use super::sidechain::{
+    FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainSettings, SidechainSource,
+    linked_amplitude,
+};
 use crate::{
-    buffer::{FrameIo, PreparedIo, ProcessIo},
-    control::{ParamDomain, ParamSpec, ProcessParameters},
+    buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
+    control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
     sample::ProcessingSample,
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
@@ -50,18 +53,68 @@ impl Default for GateSettings {
     }
 }
 
-/// Linked peak gate with a fixed state budget independent of the channel count;
-/// construction fixes the main-IO channel budget that [`Gate::validate_io`]
-/// enforces (expander envelopes arrive with the sidechain frame loop).
-#[derive(Debug)]
-pub struct Gate {
-    channels: usize,
+/// One detection channel's hard-gate state (design 27, R-ae). Linked frames
+/// advance only slot 0 and write its gain to every channel; unlinked frames
+/// advance one envelope per detection channel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GateEnvelope {
     envelope: f64,
     gain: f64,
     hold_elapsed_frames: u64,
     open: bool,
     initialized: bool,
+}
+
+impl GateEnvelope {
+    /// Every channel starts silent and open-gained, so the slots start
+    /// identical and the first unlinked frame needs no seed copy.
+    const IDLE: Self = Self {
+        envelope: 0.0,
+        gain: 1.0,
+        hold_elapsed_frames: 0,
+        open: false,
+        initialized: false,
+    };
+}
+
+/// The block-constant conditioning request: the discrete schema only changes
+/// at block boundaries, while the two filter frequencies and the stereo link
+/// ride per-frame ramp samples beside it.
+#[derive(Debug, Clone, Copy)]
+struct SidechainControls {
+    source: SidechainSource,
+    audition: bool,
+    hpf_enabled: bool,
+    lpf_enabled: bool,
+}
+
+/// Peak gate whose detector runs through the shared sidechain conditioner
+/// (design 27, S3a-5b). Persistent state occupies fixed storage allocated at
+/// construction — one gate envelope per budget channel, plus the
+/// `MAX_CHANNELS` sidechain scratch (2 KB) since a feed's width is free until
+/// a plan binds port 1. Construction fixes the main-IO channel budget that
+/// [`Gate::validate_io`] enforces.
+pub struct Gate {
+    envelopes: Box<[GateEnvelope]>,
+    conditioner: SidechainConditioner,
+    main_frame: Box<[f64]>,
+    side_frame: Box<[f64]>,
+    gains: Box<[f64]>,
+    was_linked: bool,
     signal: Option<ReductionSignal>,
+}
+
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The conditioner's internals stay module-private; its detection
+        // width is the observable part. The scratch buffers and the signal
+        // publisher are omitted.
+        f.debug_struct("Gate")
+            .field("envelopes", &self.envelopes)
+            .field("conditioner_channels", &self.conditioner.channels())
+            .field("was_linked", &self.was_linked)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Gate {
@@ -104,12 +157,19 @@ impl Gate {
             "gate channel budget must be within 1..=MAX_CHANNELS"
         );
         Self {
-            channels,
-            envelope: 0.0,
-            gain: 1.0,
-            hold_elapsed_frames: 0,
-            open: false,
-            initialized: false,
+            envelopes: vec![GateEnvelope::IDLE; channels].into_boxed_slice(),
+            // No rate is known at construction; the conditioner sanitizes and
+            // the first block delivers the real one before it conditions a
+            // frame. Every heap region below is allocated exactly here, so
+            // `process` never allocates.
+            conditioner: SidechainConditioner::new(channels, 0.0),
+            main_frame: vec![0.0; channels].into_boxed_slice(),
+            // The feed width is unknown until a plan binds port 1, so the
+            // detection scratch is reserved at the built-in channel ceiling.
+            side_frame: vec![0.0; MAX_CHANNELS].into_boxed_slice(),
+            gains: vec![0.0; channels].into_boxed_slice(),
+            // The slots start identical, which is the linked state.
+            was_linked: true,
             signal: None,
         }
     }
@@ -262,81 +322,159 @@ impl Gate {
         }
     }
 
-    fn process_frame(&mut self, peak: f64, settings: GateSettings, sample_rate: f64) -> f64 {
-        // The expander, duck and sidechain fields ride along unread: the
-        // frame loop adopts them with the sidechain frame loop (S3a-5b).
-        let GateSettings {
-            threshold_db,
-            attack_ms,
-            release_ms,
-            hold_ms,
-            range_db,
-            ..
-        } = settings;
-        let sample_rate = sanitize_sample_rate(sample_rate);
-        if !self.initialized {
-            self.gain = db_to_gain(range_db);
-            self.initialized = true;
+    /// Advances one channel's hard-gate state toward the frame's `peak` and
+    /// returns the frame's gain. Body moved verbatim from the pre-sidechain
+    /// `process_frame`; only the state moved from `self` into the passed
+    /// envelope, whose per-channel slots the unlinked path advances (R-ae).
+    fn envelope_gain(envelope: &mut GateEnvelope, peak: f64, values: [f64; 5], sr: f64) -> f64 {
+        let [threshold_db, attack_ms, release_ms, hold_ms, range_db] = values;
+        let sample_rate = sanitize_sample_rate(sr);
+        if !envelope.initialized {
+            envelope.gain = db_to_gain(range_db);
+            envelope.initialized = true;
         }
-        if peak >= self.envelope {
-            self.envelope = smooth(self.envelope, peak, attack_ms, sample_rate);
+        if peak >= envelope.envelope {
+            envelope.envelope = smooth(envelope.envelope, peak, attack_ms, sample_rate);
         } else {
-            self.envelope = smooth(self.envelope, peak, release_ms, sample_rate);
+            envelope.envelope = smooth(envelope.envelope, peak, release_ms, sample_rate);
         }
         let threshold = db_to_gain(threshold_db);
-        if self.envelope >= threshold {
-            self.open = true;
-            self.hold_elapsed_frames = 0;
-        } else if self.open {
+        if envelope.envelope >= threshold {
+            envelope.open = true;
+            envelope.hold_elapsed_frames = 0;
+        } else if envelope.open {
             let hold_frames = (hold_ms * sample_rate / 1_000.0).ceil() as u64;
-            if self.hold_elapsed_frames < hold_frames {
-                self.hold_elapsed_frames = self.hold_elapsed_frames.saturating_add(1);
+            if envelope.hold_elapsed_frames < hold_frames {
+                envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
             } else {
-                self.open = false;
+                envelope.open = false;
             }
         }
-        let target = if self.open { 1.0 } else { db_to_gain(range_db) };
-        let time = if target > self.gain {
+        let target = if envelope.open {
+            1.0
+        } else {
+            db_to_gain(range_db)
+        };
+        let time = if target > envelope.gain {
             attack_ms
         } else {
             release_ms
         };
-        self.gain = smooth(self.gain, target, time, sample_rate);
-        self.gain
+        envelope.gain = smooth(envelope.gain, target, time, sample_rate);
+        envelope.gain
     }
-    /// One kernel for both transports: the detector reads the whole input
-    /// frame before any channel of it is written.
+
+    /// The published detector reading (R-p, R-bx). Linked frames advance only
+    /// slot 0 and every channel renders with its gain (R-ae), so after a
+    /// linked frame the reading is slot 0's value — exactly what the
+    /// pre-sidechain kernel published. Unlinked frames keep every slot live,
+    /// so there the reading is the largest per-channel attenuation.
+    fn published_reduction_db(&self) -> f64 {
+        if self.was_linked {
+            (-20.0 * self.envelopes[0].gain.log10()).max(0.0)
+        } else {
+            self.envelopes
+                .iter()
+                .map(|envelope| (-20.0 * envelope.gain.log10()).max(0.0))
+                .reduce(f64::max)
+                .unwrap_or(0.0)
+        }
+    }
+
+    /// One kernel for both transports. In-place storage reads the value it is
+    /// about to replace, so detection must complete before any linked channel
+    /// of the frame is overwritten — the read fold precedes the write loop.
+    ///
+    /// `feed` carries port 1's read-only block when the sidechain port is
+    /// connected and `None` when it is not; a connected zero-width feed is
+    /// folded to unconnected here (`feed_width == 0` maps to `None`), a
+    /// shape `validate_io` already makes unreachable. `controls` is the
+    /// block-constant discrete schema; the filter frequencies and the stereo
+    /// link ride per-frame ramp samples in `side_ramps` (HPF, LPF, link).
     fn process_linked<S: ProcessingSample, Io: FrameIo<S>>(
         &mut self,
         io: &mut Io,
-        params: &ProcessParameters<'_>,
+        feed: Option<AudioBlock<'_, S>>,
+        ramps: [FloatRamp; 5],
+        side_ramps: [FloatRamp; 3],
+        controls: SidechainControls,
         sample_rate: f64,
     ) {
-        let threshold = params
-            .float(Self::THRESHOLD)
-            .expect("validated gate threshold");
-        let attack = params.float(Self::ATTACK).expect("validated gate attack");
-        let release = params.float(Self::RELEASE).expect("validated gate release");
-        let hold = params.float(Self::HOLD).expect("validated gate hold");
-        let range = params.float(Self::RANGE).expect("validated gate range");
+        // The kernel learns its rate from the context every block (as before);
+        // stationary rates hit the conditioner's coefficient caches.
+        self.conditioner.set_sample_rate(sample_rate);
+        let channels = io.channel_count();
         for frame in 0..io.frames() {
-            let peak = (0..io.channel_count()).fold(0.0_f64, |peak, channel| {
-                peak.max(io.read(channel, frame).abs())
-            });
-            let gain = self.process_frame(
-                peak,
-                GateSettings {
-                    threshold_db: threshold.sample(frame),
-                    attack_ms: attack.sample(frame),
-                    release_ms: release.sample(frame),
-                    hold_ms: hold.sample(frame),
-                    range_db: range.sample(frame),
-                    ..GateSettings::default()
+            // Complete detection before overwriting any linked channel.
+            for channel in 0..channels {
+                self.main_frame[channel] = io.read(channel, frame);
+            }
+            let feed_width = feed.as_ref().map_or(0, |feed| feed.channel_count());
+            if let Some(feed) = feed.as_ref() {
+                for channel in 0..feed_width {
+                    self.side_frame[channel] = feed.channel(channel)[frame].to_f64();
+                }
+            }
+            let values = ramps.map(|ramp| ramp.sample(frame));
+            let [hpf_hz, lpf_hz, link] = side_ramps.map(|ramp| ramp.sample(frame));
+            // Disjoint-field borrows: `sc` keeps the conditioner and its
+            // (possibly borrowed-back) detection slice alive, while the
+            // envelope, gain and flag updates below go through other fields.
+            let sc = self.conditioner.frame(
+                &self.main_frame[..channels],
+                (feed_width > 0).then(|| &self.side_frame[..feed_width]),
+                SidechainFrame {
+                    source: controls.source,
+                    audition: controls.audition,
+                    hpf_enabled: controls.hpf_enabled,
+                    hpf_freq_hz: hpf_hz,
+                    lpf_enabled: controls.lpf_enabled,
+                    lpf_freq_hz: lpf_hz,
                 },
-                sample_rate,
             );
-            for channel in 0..io.channel_count() {
-                io.write(channel, frame, S::from_f64(io.read(channel, frame) * gain));
+            if link >= 1.0 {
+                // Linked fast path, numerically the pre-sidechain kernel
+                // (R-ae): the amplitude maximum drives slot 0's envelope and
+                // its gain serves every channel.
+                let peak = (0..channels)
+                    .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
+                let gain = Self::envelope_gain(&mut self.envelopes[0], peak, values, sample_rate);
+                self.gains[..channels].fill(gain);
+                self.was_linked = true;
+            } else {
+                // Leaving the linked path seeds every slot with slot 0's
+                // running state so the per-channel envelopes continue from it
+                // instead of restarting from silence (R-ae).
+                if self.was_linked {
+                    let seed = self.envelopes[0];
+                    self.envelopes.fill(seed);
+                }
+                self.was_linked = false;
+                // R-aj: the link blends in the amplitude domain — each
+                // channel feeds its own envelope with its level pulled toward
+                // the loudest channel's.
+                let peak_max = (0..channels)
+                    .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
+                for channel in 0..channels {
+                    let peak = linked_amplitude(sc.samples[channel].abs(), peak_max, link);
+                    self.gains[channel] = Self::envelope_gain(
+                        &mut self.envelopes[channel],
+                        peak,
+                        values,
+                        sample_rate,
+                    );
+                }
+            }
+            for channel in 0..channels {
+                let out = io.read(channel, frame) * self.gains[channel];
+                // Audition blends the conditioned detection signal in; the
+                // plain path must not add a single multiplication (R-af).
+                let out = if sc.audition_mix > 0.0 {
+                    (1.0 - sc.audition_mix) * out + sc.audition_mix * sc.samples[channel]
+                } else {
+                    out
+                };
+                io.write(channel, frame, S::from_f64(out));
             }
         }
     }
@@ -353,7 +491,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
         validate_sidechain_io(io)?;
         if io
             .input_channels(0)
-            .is_some_and(|width| width <= self.channels)
+            .is_some_and(|width| width <= self.envelopes.len())
         {
             Ok(())
         } else {
@@ -420,11 +558,54 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
         params: ProcessParameters<'_>,
         signals: crate::signal::ProcessSignals<'_>,
     ) {
-        linked_io!(io, self, "gate", &params, ctx.processing_sr);
+        let ramps: [_; 5] = std::array::from_fn(|index| {
+            params
+                .float(ParameterId(index as u32))
+                .expect("validated gate parameter")
+        });
+        let side_ramps: [_; 3] = [Self::SC_HPF_FREQ, Self::SC_LPF_FREQ, Self::SC_LINK]
+            .map(|id| params.float(id).expect("validated gate parameter"));
+        // The discrete schema rides the block-constant parameter state (a
+        // discrete change applies at a block boundary), decoded exactly like
+        // `resolve_settings` decodes it.
+        let source = match params
+            .discrete(Self::SC_SOURCE)
+            .expect("validated gate parameter")
+        {
+            ParamValue::Int(value) => SidechainSource::from_int(value),
+            _ => unreachable!("validated int parameter"),
+        };
+        let [audition, hpf_enabled, lpf_enabled] = [
+            Self::SC_AUDITION,
+            Self::SC_HPF_ENABLED,
+            Self::SC_LPF_ENABLED,
+        ]
+        .map(
+            |id| match params.discrete(id).expect("validated gate parameter") {
+                ParamValue::Bool(value) => value,
+                _ => unreachable!("validated bool parameter"),
+            },
+        );
+        let controls = SidechainControls {
+            source,
+            audition,
+            hpf_enabled,
+            lpf_enabled,
+        };
+        linked_io!(
+            io,
+            self,
+            "gate",
+            with_side,
+            ramps,
+            side_ramps,
+            controls,
+            ctx.processing_sr
+        );
         if ctx.frames != 0
             && let Some(signal) = &self.signal
         {
-            signal.publish(signals, || (-20.0 * self.gain.log10()).max(0.0) as f32);
+            signal.publish(signals, || self.published_reduction_db() as f32);
         }
     }
 }
