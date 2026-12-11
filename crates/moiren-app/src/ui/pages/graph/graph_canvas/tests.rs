@@ -1613,14 +1613,16 @@ fn plugin_sidechain_inputs_are_not_canvas_inputs() {
     let before = CanvasWorld::positioned(&snapshot, &positions, &Default::default());
     sync_sidechains(&mut snapshot, ids.plugin);
     let after = CanvasWorld::positioned(&snapshot, &positions, &Default::default());
-    let card = |world: &CanvasWorld| {
+    // An index, not a reference: a closure cannot return a reference tied
+    // to one of its arguments.
+    let card_index = |world: &CanvasWorld| {
         world
             .nodes
             .iter()
-            .find(|card| card.node_id == Some(ids.plugin))
+            .position(|card| card.node_id == Some(ids.plugin))
             .unwrap()
     };
-    let after_card = card(&after);
+    let after_card = &after.nodes[card_index(&after)];
     let logical = snapshot.graph.graph.get_node(ids.plugin).unwrap();
     assert_eq!(after_card.input_count, 1);
     assert_eq!(after_card.input_ports.len(), 1);
@@ -1633,7 +1635,7 @@ fn plugin_sidechain_inputs_are_not_canvas_inputs() {
     // Declaring sidechain ports changes the graph, never the visible card:
     // the projection before and after the sync agrees on everything the
     // canvas can see.
-    let before_card = card(&before);
+    let before_card = &before.nodes[card_index(&before)];
     assert_eq!(before_card.input_count, after_card.input_count);
     assert_eq!(before_card.input_ports, after_card.input_ports);
     assert_close(before_card.height(), after_card.height());
