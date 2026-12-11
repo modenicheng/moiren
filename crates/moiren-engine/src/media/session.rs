@@ -23,6 +23,13 @@
 //!   content. If the drain times out the RT side is gone (owner swapped
 //!   away): the worker parks without pushing and without reporting an error,
 //!   waiting for [`PlaybackSession::reattach`] to deliver a replacement feed.
+//! - Every load gets an id, returned by the `load` call and published as
+//!   [`PlaybackStatus::load_id`] once the worker takes it. Until then a
+//!   status still describes the previous load, including its
+//!   `Finished`/`Failed` verdict, so a caller that just asked for another
+//!   track can tell the two apart. From `begin_load` to the first queued
+//!   frame the status reads `switching`: position and length already belong
+//!   to the incoming track (zero/`None`), whatever the old one was doing.
 //!
 //! Every allocation, decode and file access happens on the worker or the
 //! caller's control thread; nothing here ever runs on the audio thread.
@@ -32,7 +39,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{Builder, JoinHandle},
     time::{Duration, Instant},
@@ -127,6 +134,10 @@ enum OpenSource {
 }
 
 struct LoadRequest {
+    /// Identifies this load in [`PlaybackStatus::load_id`]. `enqueue` hands
+    /// it out under the mailbox lock, so ids rise in enqueue order; the
+    /// callers only place a zero.
+    id: u64,
     open: OpenSource,
     /// Informational only (the session never reads it back); kept in the
     /// signature so callers can identify the request they enqueued.
@@ -171,6 +182,11 @@ struct Core {
     total_frames: Option<u64>,
     error: Option<MediaError>,
     loop_current: bool,
+    /// Id of the load the other fields describe; `0` before any load.
+    load_id: u64,
+    /// The worker took a load and its track is not queued yet (ring
+    /// draining, file opening, or parked until a reattach).
+    switching: bool,
 }
 
 impl Core {
@@ -186,8 +202,11 @@ impl Core {
 
 struct Shared {
     /// User-intent mailbox (`load`/`play`/`pause`/`stop`). Only control
-    /// threads touch it.
+    /// threads touch it. Guards `next_load_id` with it.
     cmd: Mutex<Option<Command>>,
+    /// Id of the last enqueued load; rises under the mailbox lock so ids
+    /// follow enqueue order even when two threads load at once.
+    next_load_id: AtomicU64,
     /// Replacement feed for `reattach`, kept apart from the mailbox so an
     /// infrastructure swap can never be overwritten by a user command.
     pending_feed: Mutex<Option<(MediaFeed, u32)>>,
@@ -208,18 +227,29 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn enqueue(&self, cmd: Command) {
+    /// Puts `cmd` in the mailbox, superseding a pending command by intent
+    /// rather than dropping it. A load is given the next id under the same
+    /// lock and returned as `Some(id)`.
+    fn enqueue(&self, cmd: Command) -> Option<u64> {
         let mut slot = self.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        let (cmd, id) = match cmd {
+            Command::Load(mut request) => {
+                let id = self.next_load_id.fetch_add(1, Ordering::Relaxed) + 1;
+                request.id = id;
+                (Command::Load(request), Some(id))
+            }
+            other => (other, None),
+        };
         *slot = Some(match slot.take() {
             None => cmd,
-            Some(Command::Load(mut request)) => match cmd {
+            Some(Command::Load(mut pending)) => match cmd {
                 Command::Play => {
-                    request.autoplay = true;
-                    Command::Load(request)
+                    pending.autoplay = true;
+                    Command::Load(pending)
                 }
                 Command::Pause => {
-                    request.autoplay = false;
-                    Command::Load(request)
+                    pending.autoplay = false;
+                    Command::Load(pending)
                 }
                 // A stop cancels a not-yet-opened load outright.
                 Command::Stop | Command::Load(_) => cmd,
@@ -229,6 +259,7 @@ impl Shared {
         });
         drop(slot);
         self.signal.notify_one();
+        id
     }
 
     fn take_command(&self) -> Option<Command> {
@@ -267,6 +298,15 @@ pub struct PlaybackStatus {
     pub error: Option<MediaError>,
     /// Whether single-track looping is enabled (an echo of the request).
     pub loop_current: bool,
+    /// Id of the load the other fields describe (`0` before any load). It is
+    /// published together with the first reading of a new load, so a status
+    /// still naming the previous load — including its `Finished`/`Failed`
+    /// verdict and position — predates the `load` call that superseded it.
+    pub load_id: u64,
+    /// The worker took the load but its track is not queued yet: the ring is
+    /// draining, the file is opening, or the load is parked until a
+    /// reattach. Nothing sounds; position and length read `0`/`None`.
+    pub switching: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +339,7 @@ impl PlaybackSession {
     pub fn spawn(feed: MediaFeed, processing_rate: u32) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             cmd: Mutex::new(None),
+            next_load_id: AtomicU64::new(0),
             pending_feed: Mutex::new(None),
             signal: Condvar::new(),
             core: Mutex::new(Core {
@@ -309,6 +350,8 @@ impl PlaybackSession {
                 total_frames: None,
                 error: None,
                 loop_current: false,
+                load_id: 0,
+                switching: false,
             }),
             shutdown: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -330,6 +373,7 @@ impl PlaybackSession {
                 let mut core = exit_shared.core();
                 core.state = PlaybackState::Failed;
                 core.error = Some(MediaError::Corrupt);
+                core.switching = false;
             }
             exit_shared.closed.store(true, Ordering::Release);
         })?;
@@ -339,16 +383,19 @@ impl PlaybackSession {
         })
     }
 
-    /// Enqueues opening the file at `path`. Non-blocking; the worker opens,
-    /// probes and decodes, so a missing or unreadable path surfaces
-    /// asynchronously as `Failed` with `MediaError::NotFound`/`Io` in
-    /// `status()`.
-    pub fn load(&self, path: PathBuf, autoplay: bool) {
-        self.shared.enqueue(Command::Load(LoadRequest {
-            open: OpenSource::Path(path),
-            label: PathBuf::new(),
-            autoplay,
-        }));
+    /// Enqueues opening the file at `path` and returns the load's id (see
+    /// [`PlaybackStatus::load_id`]). Non-blocking; the worker opens, probes
+    /// and decodes, so a missing or unreadable path surfaces asynchronously
+    /// as `Failed` with `MediaError::NotFound`/`Io` in `status()`.
+    pub fn load(&self, path: PathBuf, autoplay: bool) -> u64 {
+        self.shared
+            .enqueue(Command::Load(LoadRequest {
+                id: 0,
+                open: OpenSource::Path(path),
+                label: PathBuf::new(),
+                autoplay,
+            }))
+            .expect("a load is given an id")
     }
 
     /// Like [`Self::load`], but takes an already-open byte source (file or
@@ -359,12 +406,23 @@ impl PlaybackSession {
         source: Box<dyn symphonia::core::io::MediaSource>,
         label: PathBuf,
         autoplay: bool,
-    ) {
-        self.shared.enqueue(Command::Load(LoadRequest {
-            open: OpenSource::Memory(source),
-            label,
-            autoplay,
-        }));
+    ) -> u64 {
+        self.shared
+            .enqueue(Command::Load(LoadRequest {
+                id: 0,
+                open: OpenSource::Memory(source),
+                label,
+                autoplay,
+            }))
+            .expect("a load is given an id")
+    }
+
+    /// Whether the worker has exited. That only happens when the pipeline
+    /// panicked on a track (published as `Failed` first) or when the session
+    /// is being dropped: commands are no longer served and a reattach is
+    /// refused, so an owner must spawn a new session to play on.
+    pub fn is_closed(&self) -> bool {
+        self.shared.closed.load(Ordering::Acquire)
     }
 
     /// Enqueues resuming from [`PlaybackState::Paused`] with the queued audio
@@ -394,7 +452,8 @@ impl PlaybackSession {
     /// Stops immediately: the gate flips to [`MediaGate::Draining`] so the RT
     /// side discards the queued audio, the position zeroes (the position
     /// anchor resets at the current `played_frames`), and the state turns
-    /// `Idle`. The worker drops the track and settles the gate back to `Idle`
+    /// `Idle`. A load the worker is still switching to is abandoned with the
+    /// track. The worker drops the track and settles the gate back to `Idle`
     /// once the ring is empty.
     pub fn stop(&self) {
         {
@@ -409,6 +468,7 @@ impl PlaybackSession {
                 core.state = PlaybackState::Idle;
                 core.total_frames = None;
                 core.error = None;
+                core.switching = false;
             }
         }
         self.shared.enqueue(Command::Stop);
@@ -431,6 +491,8 @@ impl PlaybackSession {
             underruns: core.feed.as_ref().map_or(0, MediaFeed::underruns),
             error: core.error,
             loop_current: core.loop_current,
+            load_id: core.load_id,
+            switching: core.switching,
         }
     }
 
@@ -546,6 +608,10 @@ struct Worker {
     /// reattach). Consumed when that frame is actually pushed, so the
     /// `(origin, baseline)` pair anchors to a frame the ring really holds.
     boundary: Option<u64>,
+    /// Play/pause that arrived while a load is in flight: the newest intent
+    /// decides that load's autoplay when it opens, the same rule the mailbox
+    /// applies before the worker takes the load.
+    autoplay_intent: Option<bool>,
     // Pipeline scratch, reused across iterations; only growth beyond the
     // first track's layout reallocates (control side, so legal).
     decoded: Vec<f32>,
@@ -565,6 +631,7 @@ impl Worker {
             parked: None,
             wait: None,
             boundary: None,
+            autoplay_intent: None,
             decoded: Vec::with_capacity(DECODE_FRAMES * MAX_CHANNELS),
             resampled: Vec::new(),
             mapped: Vec::new(),
@@ -631,6 +698,13 @@ impl Worker {
         match cmd {
             Command::Load(request) => self.begin_load(request),
             Command::Play => {
+                // While a load is in flight the caller-side flip did not
+                // happen (the state already reads `Paused`): the intent
+                // becomes that load's autoplay choice instead.
+                if self.shared.core().switching {
+                    self.autoplay_intent = Some(true);
+                    return;
+                }
                 let mut core = self.shared.core();
                 // Only a paused track resumes; a switch or drain in flight,
                 // or a parked owner swap, keeps its own schedule. The gate
@@ -647,6 +721,10 @@ impl Worker {
                 }
             }
             Command::Pause => {
+                if self.shared.core().switching {
+                    self.autoplay_intent = Some(false);
+                    return;
+                }
                 let mut core = self.shared.core();
                 if core.state == PlaybackState::Playing
                     && let Some(feed) = core.feed.as_ref()
@@ -661,17 +739,23 @@ impl Worker {
 
     /// Track switch protocol: gate to `Draining` so the RT side discards the
     /// old audio, wait (bounded) for the ring to empty, only then open and
-    /// push the new track. The state reads `Paused` throughout the switch —
-    /// nothing is playing, truthfully.
+    /// push the new track. The state reads `Paused` and the status `switching`
+    /// throughout — nothing is playing, truthfully, and the position already
+    /// reads zero for the incoming track.
     fn begin_load(&mut self, request: LoadRequest) {
         {
             let mut core = self.shared.core();
             if let Some(feed) = core.feed.as_ref() {
+                let played = feed.played_frames();
                 feed.set_gate(MediaGate::Draining);
+                core.baseline = played;
             }
+            core.origin = 0;
             core.state = PlaybackState::Paused;
             core.total_frames = None;
             core.error = None;
+            core.load_id = request.id;
+            core.switching = true;
         }
         self.track = None;
         self.mapped.clear();
@@ -693,6 +777,9 @@ impl Worker {
     fn abandon(&mut self) {
         self.wait = None;
         self.parked = None;
+        // A load the stop cancelled will never open: nothing is switching.
+        self.autoplay_intent = None;
+        self.shared.core().switching = false;
         self.track = None;
         self.mapped.clear();
         self.mapped_pos = 0;
@@ -771,14 +858,24 @@ impl Worker {
         // the first frame of the prefill reaches the ring.
         self.boundary = Some(0);
         self.fill(true);
-        if request.autoplay {
+        {
             let mut core = self.shared.core();
-            if let Some(feed) = core.feed.as_ref() {
+            if core.state == PlaybackState::Failed {
+                // The first prefill already failed; `fail_with` told the
+                // story and the verdict must not be overwritten.
+                return;
+            }
+            // Play/pause that arrived during the switch decides the autoplay.
+            let autoplay = self.autoplay_intent.take().unwrap_or(request.autoplay);
+            if let Some(feed) = core.feed.as_ref()
+                && autoplay
+            {
                 // The position anchor already landed at the first queued
                 // prefill frame (origin 0), so the gate can open plainly.
                 feed.set_gate(MediaGate::Playing);
+                core.state = PlaybackState::Playing;
             }
-            core.state = PlaybackState::Playing;
+            core.switching = false;
         }
     }
 
@@ -788,12 +885,14 @@ impl Worker {
     fn fail_with(&mut self, error: MediaError) {
         self.track = None;
         self.wait = None;
+        self.autoplay_intent = None;
         self.mapped.clear();
         self.mapped_pos = 0;
         let mut core = self.shared.core();
         core.state = PlaybackState::Failed;
         core.error = Some(error);
         core.total_frames = None;
+        core.switching = false;
         if let Some(feed) = core.feed.as_ref() {
             feed.set_gate(MediaGate::Paused);
         }

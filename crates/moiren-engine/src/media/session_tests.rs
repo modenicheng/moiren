@@ -4,17 +4,19 @@
 //! synthesized in memory).
 
 use std::{
-    io::Cursor,
+    io::{Cursor, Read, Seek, SeekFrom},
     path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
+use symphonia::core::io::MediaSource;
+
 use super::*;
 use crate::{
     boundary::RtAudioSource,
     buffer::{BufferArena, BufferSlotLayout, PortAccess, PreparedIo, ProcessIo},
-    media::{MediaError, MediaGate, MediaSettings, media_source},
+    media::{MediaError, MediaGate, MediaSettings, decode::Decoder, media_source},
     processor::ProcessContext,
     sample::ProcessingSample,
 };
@@ -609,6 +611,256 @@ fn reattach_refuses_a_channel_count_change() {
             got: 2,
         })
     );
+}
+
+/// Loads a track, lets the listener hear two blocks and returns the status
+/// snapshot: audio is still queued, so a following switch has to drain.
+fn play_two_blocks(rig: &mut Rig, deadline: Instant) {
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("a.wav"), true);
+    rig.pump_while(BLOCK, deadline, |status, served| {
+        status.state == PlaybackState::Playing && served >= 2 * BLOCK as u64
+    });
+}
+
+#[test]
+fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    assert_eq!(rig.session.status().load_id, 0, "no load was issued yet");
+    let first = rig
+        .session
+        .load_source(box_cursor(WAV), PathBuf::from("a.wav"), true);
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |_, served| served >= 2 * BLOCK as u64);
+    let before = rig.session.status();
+    assert_eq!(before.load_id, first);
+    assert!(before.position_frames > 0);
+    assert!(rig.source.rx.slots() > 0, "audio is still queued");
+
+    // Nobody consumes, so the queued audio keeps the new load in flight.
+    let second = rig
+        .session
+        .load_source(box_cursor(WAV), PathBuf::from("b.wav"), true);
+    let switching = rig.wait_for(deadline, |status| status.load_id == second);
+    assert!(switching.switching, "{switching:?}");
+    assert_eq!(
+        switching.state,
+        PlaybackState::Paused,
+        "nothing sounds during a switch"
+    );
+    assert_eq!(
+        switching.position_frames, 0,
+        "the incoming track's readings start at zero: {switching:?}"
+    );
+    assert_eq!(switching.total_frames, None);
+
+    // Consuming again drains the ring; the track opens and plays from zero.
+    rig.pump_while(BLOCK, deadline, |status, _| !status.switching);
+    let opened = rig.session.status();
+    assert_eq!(opened.state, PlaybackState::Playing, "{opened:?}");
+    assert_eq!(opened.load_id, second);
+    assert_eq!(
+        opened.position_frames, 0,
+        "nothing of the new track was heard while it opened"
+    );
+    assert_eq!(opened.total_frames, Some(TOTAL_FRAMES));
+}
+
+#[test]
+fn pause_during_a_switch_opens_the_new_track_paused() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    play_two_blocks(&mut rig, deadline);
+
+    // Pause once the worker has taken the other track and is draining: the
+    // state already reads `Paused`, so the caller-side flip is skipped and
+    // the mailbox holds nothing to merge into. The intent must still win.
+    let second = rig.session.load_source(
+        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
+        PathBuf::from("b.wav"),
+        true,
+    );
+    let switching = rig.wait_for(deadline, |status| status.load_id == second);
+    assert!(switching.switching, "{switching:?}");
+    rig.session.pause();
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.load_id == second && !status.switching
+    });
+    let opened = rig.session.status();
+    assert_eq!(opened.state, PlaybackState::Paused, "{opened:?}");
+    assert_eq!(opened.position_frames, 0);
+
+    // Held paused: the queued prefill is not served until play.
+    let held = rig.pump(BLOCK);
+    assert_eq!(held.len(), BLOCK);
+    assert!(held.iter().all(|sample| *sample == 0.0));
+    rig.session.play();
+    let heard = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.position_frames >= BLOCK as u64
+    });
+    assert!(rms(&heard) > 0.01, "the track sounds after play");
+}
+
+#[test]
+fn play_during_a_paused_switch_opens_the_new_track_playing() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    play_two_blocks(&mut rig, deadline);
+    rig.session.pause();
+
+    // The mirror of the pause test: a held track is draining when play
+    // arrives, too late for the mailbox to fold it into the load.
+    let second = rig.session.load_source(
+        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
+        PathBuf::from("b.wav"),
+        false,
+    );
+    let switching = rig.wait_for(deadline, |status| status.load_id == second);
+    assert!(switching.switching, "{switching:?}");
+    rig.session.play();
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.load_id == second && !status.switching
+    });
+    let opened = rig.session.status();
+    assert_eq!(opened.state, PlaybackState::Playing, "{opened:?}");
+    assert_eq!(opened.position_frames, 0);
+    let heard = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.position_frames >= BLOCK as u64
+    });
+    assert!(rms(&heard) > 0.01, "the track sounds");
+}
+
+/// Serves the first `available` bytes like a file, then fails every read
+/// with an IO error instead of reporting end of file.
+struct FailingSource {
+    bytes: Vec<u8>,
+    available: usize,
+    position: u64,
+}
+
+impl FailingSource {
+    fn new(bytes: &[u8], available: usize) -> Self {
+        Self {
+            bytes: bytes.to_vec(),
+            available,
+            position: 0,
+        }
+    }
+}
+
+impl Read for FailingSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let readable = (self.available as u64).saturating_sub(self.position) as usize;
+        if readable == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "fixture read fails",
+            ));
+        }
+        let len = buf.len().min(readable);
+        let start = self.position as usize;
+        buf[..len].copy_from_slice(&self.bytes[start..start + len]);
+        self.position += len as u64;
+        Ok(len)
+    }
+}
+
+impl Seek for FailingSource {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        let target = match position {
+            SeekFrom::Start(offset) => offset as i64,
+            SeekFrom::Current(delta) => self.position as i64 + delta,
+            SeekFrom::End(delta) => self.bytes.len() as i64 + delta,
+        };
+        self.position = u64::try_from(target).unwrap_or(0);
+        Ok(self.position)
+    }
+}
+
+impl MediaSource for FailingSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.bytes.len() as u64)
+    }
+}
+
+#[test]
+fn a_read_error_inside_the_first_prefill_publishes_failed_instead_of_playing() {
+    // Enough for the probe and the chunk headers (the stream reads ahead in
+    // growing blocks of 1 KiB and up), less than the prefill needs: 70 % of
+    // the ring is 2_867 frames, i.e. 5_734 bytes of s16 audio.
+    const AVAILABLE: usize = 4 * 1024;
+    // The fixture must fail where this test needs it: after a successful
+    // probe, inside the decode.
+    let mut decoder =
+        Decoder::new(Box::new(FailingSource::new(WAV, AVAILABLE))).expect("the head probes");
+    let mut decoded = Vec::new();
+    assert!(matches!(
+        decoder.next_chunk(&mut decoded, RING_FRAMES),
+        Err(MediaError::Io)
+    ));
+
+    let rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    let id = rig.session.load_source(
+        Box::new(FailingSource::new(WAV, AVAILABLE)),
+        PathBuf::from("bad-sector.wav"),
+        true,
+    );
+    rig.wait_for(deadline, |status| {
+        status.state == PlaybackState::Failed && !status.switching
+    });
+    // A verdict that the opening path overwrote reads `Playing` by now.
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Failed, "{status:?}");
+    assert_eq!(status.error, Some(MediaError::Io));
+    assert_eq!(status.load_id, id);
+    assert!(!status.switching);
+}
+
+/// A source whose every access panics, standing in for a decoder bug.
+struct PanickingSource;
+
+impl Read for PanickingSource {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        panic!("fixture source panics")
+    }
+}
+
+impl Seek for PanickingSource {
+    fn seek(&mut self, _position: SeekFrom) -> std::io::Result<u64> {
+        panic!("fixture source panics")
+    }
+}
+
+impl MediaSource for PanickingSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(4_096)
+    }
+}
+
+#[test]
+fn a_pipeline_panic_publishes_failed_and_closes_the_session() {
+    let rig = Rig::new(RATE);
+    let id = rig
+        .session
+        .load_source(Box::new(PanickingSource), PathBuf::from("broken.wav"), true);
+    assert!(!rig.session.is_closed());
+    rig.wait_for(test_deadline(), |_| rig.session.is_closed());
+    // Read after the exit was observed: the verdict is complete by then.
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Failed, "{status:?}");
+    assert_eq!(status.error, Some(MediaError::Corrupt));
+    assert_eq!(status.load_id, id);
+    assert!(!status.switching);
 }
 
 #[test]
