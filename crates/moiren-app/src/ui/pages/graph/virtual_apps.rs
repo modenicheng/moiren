@@ -512,8 +512,9 @@ pub(in crate::ui::pages::graph) fn movable(
 
 /// The application row under the pointer and the row region it rests on,
 /// kept on the shell so hover-driven paint and cursors repaint on change.
+/// Visible crate-wide because `GraphViewState` carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::ui::pages::graph) struct HoveredApplication {
+pub(in crate::ui) struct HoveredApplication {
     pub node: moiren_core::graph::NodeId,
     pub row: usize,
     pub control: RowControl,

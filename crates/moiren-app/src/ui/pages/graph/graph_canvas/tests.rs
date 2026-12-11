@@ -192,16 +192,16 @@ fn translated_row_layout_moves_every_rect_by_the_same_offset() {
     };
     let row = ApplicationRowLayout::new(list, 0.8, 2, 7.);
     let ghost = row.translated(23., -17.);
-    for (shifted, origin) in [
+    for (shifted, original) in [
         (ghost.bounds, row.bounds),
         (ghost.handle, row.handle),
         (ghost.icon, row.icon),
         (ghost.fader, row.fader),
     ] {
-        assert_close(shifted.origin.x, origin.x + 23.);
-        assert_close(shifted.origin.y, origin.y - 17.);
-        assert_close(shifted.size.width, origin.size.width);
-        assert_close(shifted.size.height, origin.size.height);
+        assert_close(shifted.origin.x, original.origin.x + 23.);
+        assert_close(shifted.origin.y, original.origin.y - 17.);
+        assert_close(shifted.size.width, original.size.width);
+        assert_close(shifted.size.height, original.size.height);
     }
 }
 
