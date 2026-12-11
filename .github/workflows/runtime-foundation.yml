@@ -121,11 +121,11 @@ jobs:
           if [ "${#features[@]}" -gt 0 ]; then
             feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
           fi
-          cargo +stable nextest run --locked --no-tests=fail "${feature_flags[@]}" "${pkgs[@]}"
+          cargo +stable nextest run --locked --no-tests=fail --no-fail-fast "${feature_flags[@]}" "${pkgs[@]}"
           if $has_audio; then
             audio_feats="vad-probe"
             if $has_engine; then audio_feats+=",moiren-engine/mp3,moiren-engine/flac"; fi
-            cargo +stable nextest run --locked --no-tests=fail -p moiren-windows-audio --features "$audio_feats" --example vad_lifecycle --example vad_native --example vad_active_lifecycle
+            cargo +stable nextest run --locked --no-tests=fail --no-fail-fast -p moiren-windows-audio --features "$audio_feats" --example vad_lifecycle --example vad_native --example vad_active_lifecycle
           fi
           cargo +stable test --locked --doc "${feature_flags[@]}" "${pkgs[@]}"
           if $has_engine; then
@@ -135,7 +135,7 @@ jobs:
           fi
       - name: Test native-owner realtime contracts
         if: needs.changes.outputs.rtcheck == 'true'
-        run: cargo +stable nextest run --locked --no-tests=fail --manifest-path tools/rt-check/Cargo.toml
+        run: cargo +stable nextest run --locked --no-tests=fail --no-fail-fast --manifest-path tools/rt-check/Cargo.toml
 
   test-windows-core:
     needs: changes
@@ -205,11 +205,11 @@ jobs:
           if [ "${#features[@]}" -gt 0 ]; then
             feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
           fi
-          cargo +stable nextest run --locked --no-tests=fail "${feature_flags[@]}" "${pkgs[@]}"
+          cargo +stable nextest run --locked --no-tests=fail --no-fail-fast "${feature_flags[@]}" "${pkgs[@]}"
           if $has_audio; then
             audio_feats="vad-probe"
             if $has_engine; then audio_feats+=",moiren-engine/mp3,moiren-engine/flac"; fi
-            cargo +stable nextest run --locked --no-tests=fail -p moiren-windows-audio --features "$audio_feats" --example vad_lifecycle --example vad_native --example vad_active_lifecycle
+            cargo +stable nextest run --locked --no-tests=fail --no-fail-fast -p moiren-windows-audio --features "$audio_feats" --example vad_lifecycle --example vad_native --example vad_active_lifecycle
           fi
           cargo +stable test --locked --doc "${feature_flags[@]}" "${pkgs[@]}"
           if $has_engine; then
@@ -219,7 +219,7 @@ jobs:
           fi
       - name: Test native-owner realtime contracts
         if: needs.changes.outputs.rtcheck == 'true'
-        run: cargo +stable nextest run --locked --no-tests=fail --manifest-path tools/rt-check/Cargo.toml
+        run: cargo +stable nextest run --locked --no-tests=fail --no-fail-fast --manifest-path tools/rt-check/Cargo.toml
 
   test-windows-app:
     needs: changes
@@ -265,8 +265,8 @@ jobs:
       - name: Run moiren-app tests and headless checks
         run: |
           rm -rf target/tmp
-          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features gpui-test,vad-integration-probe
-          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features gpui-test,vad-integration-probe --example vad_integration
+          cargo +stable nextest run --locked --no-tests=fail --no-fail-fast -p moiren-app --features gpui-test,vad-integration-probe
+          cargo +stable nextest run --locked --no-tests=fail --no-fail-fast -p moiren-app --features gpui-test,vad-integration-probe --example vad_integration
           cargo +stable test --locked --doc -p moiren-app --features gpui-test,vad-integration-probe
           cargo +stable run --locked -p moiren-app --features gpui-test,vad-integration-probe -- --gain 0.25
 
