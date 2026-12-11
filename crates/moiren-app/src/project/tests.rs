@@ -509,6 +509,147 @@ fn compressor_properties_restore_and_prepare_the_saved_values() {
 }
 
 #[test]
+fn sidechain_settings_persist_and_older_documents_default_and_stay_strict() {
+    use crate::service::{BuiltinValue, DynamicsProcessor, SidechainParameter};
+    use moiren_engine::processor::{SidechainSettings, SidechainSource};
+
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Compressor,
+            channels: 2,
+        })
+        .unwrap();
+    let compressor = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Compressor)
+        .unwrap()
+        .id();
+    for (parameter, value) in [
+        (SidechainParameter::Source, BuiltinValue::Int(2)),
+        (SidechainParameter::Audition, BuiltinValue::Bool(true)),
+        (SidechainParameter::HpfFreq, BuiltinValue::Float(150.0)),
+        (SidechainParameter::Link, BuiltinValue::Float(0.5)),
+    ] {
+        service
+            .edit(GraphEdit::SetSidechainParameter {
+                node: compressor,
+                processor: DynamicsProcessor::Compressor,
+                parameter,
+                value,
+            })
+            .unwrap();
+    }
+    // The non-default settings survive the document round trip field by
+    // field; untouched fields keep their defaults.
+    let document = ProjectDocument::from_graph("Sidechain", &service.snapshot()).unwrap();
+    let restored: ProjectDocument =
+        serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+    restored.validate().unwrap();
+    let sidechain = restored.graph.as_ref().unwrap().restore().unwrap().1[4]
+        .compressor
+        .sidechain;
+    let expected = SidechainSettings {
+        source: SidechainSource::External,
+        audition: true,
+        hpf_freq_hz: 150.0,
+        stereo_link: 0.5,
+        ..Default::default()
+    };
+    assert_eq!(sidechain, expected);
+    // Documents from before the sidechain field carry no such key: they
+    // load and take the engine defaults.
+    let mut legacy = serde_json::to_value(&document).unwrap();
+    legacy["graph"]["nodes"][4]["compressor"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sidechain");
+    let compatible: ProjectDocument = serde_json::from_value(legacy).unwrap();
+    compatible.validate().unwrap();
+    assert_eq!(
+        compatible.graph.unwrap().restore().unwrap().1[4]
+            .compressor
+            .sidechain,
+        SidechainSettings::default()
+    );
+    // The embedded engine struct keeps `deny_unknown_fields`; an unknown key
+    // inside `sidechain` is a corrupt document, not a silent extra.
+    let mut unknown = serde_json::to_value(&document).unwrap();
+    unknown["graph"]["nodes"][4]["compressor"]["sidechain"]["mystery"] = 1.into();
+    assert!(serde_json::from_value::<ProjectDocument>(unknown).is_err());
+}
+
+#[test]
+fn older_documents_prepare_the_default_sidechain_initial_values() {
+    use crate::service::{DynamicsProcessor, SidechainParameter};
+    use moiren_engine::host::ParameterTarget;
+    use moiren_engine::processor::SidechainSettings;
+
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Compressor,
+            channels: 2,
+        })
+        .unwrap();
+    let mut legacy =
+        serde_json::to_value(ProjectDocument::from_graph("Legacy", &service.snapshot()).unwrap())
+            .unwrap();
+    legacy["graph"]["nodes"][4]["compressor"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sidechain");
+    let restored: ProjectDocument = serde_json::from_value(legacy).unwrap();
+    restored.validate().unwrap();
+    let (graph, nodes) = restored.graph.as_ref().unwrap().restore().unwrap();
+    let mut project_graph = crate::service::GraphPreparation {
+        exports: Vec::new(),
+        graph,
+        nodes,
+        revision: 1,
+        plugin_revisions: Default::default(),
+        plugins: crate::service::empty_library(),
+    };
+    let sink_id = project_graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    project_graph
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == sink_id)
+        .unwrap()
+        .output_endpoint_id = Some("output".into());
+    let project = project_graph.engine_project(256).unwrap();
+    let compressor_id = project_graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Compressor)
+        .unwrap()
+        .id();
+    // Every sidechain parameter prepares with the default settings' value.
+    let defaults = SidechainSettings::default();
+    for parameter in SidechainParameter::ALL {
+        assert!(
+            project.parameters.iter().any(|desired| desired.target
+                == ParameterTarget::Node {
+                    node: compressor_id,
+                    parameter: parameter.id(DynamicsProcessor::Compressor),
+                }
+                && desired.value == parameter.get(&defaults).param_value()),
+            "{parameter:?} prepares its default"
+        );
+    }
+}
+
+#[test]
 fn strip_balance_persists_and_older_documents_default_to_center() {
     let mut document = serde_json::to_value(
         ProjectDocument::from_graph("Balance", &ServiceGraph::default().snapshot()).unwrap(),
