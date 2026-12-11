@@ -28,7 +28,7 @@ use moiren_plugins::{
     },
 };
 use moiren_plugins::{
-    clap::ports,
+    clap::{ClapTestInstance, constant_mask, input_port_entry, ports},
     vst2::pins,
     vst3::{buses, input_bus_entry, silence_mask},
 };
@@ -1190,14 +1190,15 @@ fn sandboxed_scan_carries_ducker_buses_from_the_live_probe() {
     assert_ducker_clap_buses(&clap.buses);
 }
 
-/// Runs one constant-level block through the VST3 ducker and returns both
-/// output channels in full. `side: Some(slices)` feeds auxiliary bus 0 with
-/// `connected` as given (the unconnected mode deliberately passes nonzero
-/// slices — the backend must not read them); `side: None` passes no entry
-/// at all (`aux_inputs: &[]`), the shape the engine keeps using until S4b
-/// wires the routing.
-fn render_vst3_ducker(
-    instance: &mut Box<dyn PluginInstance>,
+/// Runs one constant-level block through a ducker instance and returns both
+/// output channels in full (format-agnostic: every backend rides the same
+/// `PluginProcessAudio` view). `side: Some(slices)` feeds auxiliary bus 0
+/// with `connected` as given (the unconnected mode deliberately passes
+/// nonzero slices — the backend must not read them); `side: None` passes no
+/// entry at all (`aux_inputs: &[]`), the shape the engine keeps using until
+/// S4b wires the routing.
+fn render_ducker(
+    instance: &mut dyn PluginInstance,
     main: f32,
     side: Option<&[&[f32]]>,
     connected: bool,
@@ -1263,13 +1264,12 @@ fn vst3_aux_inputs_stay_active_and_unconnected_buses_render_silent() {
     // Connected sidechain, R-ab law: constant 0.8 mains with a full-scale
     // sidechain render as constant 0.4, with 0.6 as 0.56.
     let full = [1.0f32; 4];
-    let (out_left, out_right) = render_vst3_ducker(&mut instance, 0.8, Some(&[&full, &full]), true);
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, Some(&[&full, &full]), true);
     for sample in out_left.iter().chain(&out_right) {
         assert_close(*sample, 0.4, "connected full-scale sidechain");
     }
     let quiet = [0.6f32; 4];
-    let (out_left, out_right) =
-        render_vst3_ducker(&mut instance, 0.8, Some(&[&quiet, &quiet]), true);
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, Some(&[&quiet, &quiet]), true);
     for sample in out_left.iter().chain(&out_right) {
         assert_close(*sample, 0.56, "connected partial sidechain");
     }
@@ -1278,7 +1278,7 @@ fn vst3_aux_inputs_stay_active_and_unconnected_buses_render_silent() {
     // reach the plugin — the output is the main signal, bit-exact.
     let garbage = [9.0f32; 4];
     let (out_left, out_right) =
-        render_vst3_ducker(&mut instance, 0.8, Some(&[&garbage, &garbage]), false);
+        render_ducker(&mut *instance, 0.8, Some(&[&garbage, &garbage]), false);
     for sample in out_left.iter().chain(&out_right) {
         assert_eq!(sample.to_bits(), 0.8f32.to_bits(), "unconnected sidechain");
     }
@@ -1286,7 +1286,7 @@ fn vst3_aux_inputs_stay_active_and_unconnected_buses_render_silent() {
     // R-be, missing entry (`aux_inputs: &[]`): same silence substitution,
     // same bit-exact passthrough — this is the path real plugins ride from
     // the S4a merge until S4b lands.
-    let (out_left, out_right) = render_vst3_ducker(&mut instance, 0.8, None, false);
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, None, false);
     for sample in out_left.iter().chain(&out_right) {
         assert_eq!(
             sample.to_bits(),
@@ -1385,7 +1385,7 @@ fn vst3_empty_aux_arrangement_negotiates_into_an_exposed_bus() {
         }]
     );
     let side = [1.0f32; 4];
-    let (out_left, out_right) = render_vst3_ducker(&mut instance, 0.8, Some(&[&side, &side]), true);
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, Some(&[&side, &side]), true);
     for sample in out_left.iter().chain(&out_right) {
         assert_close(*sample, 0.4, "negotiated sidechain ducks");
     }
@@ -1419,4 +1419,151 @@ fn vst3_refused_negotiation_loads_main_only() {
     for (actual, expected) in out_right.iter().zip(right) {
         assert_eq!(actual.to_bits(), expected.to_bits(), "main-only right");
     }
+}
+
+// ---------------------------------------------------------------------------
+// CLAP multi-port processing (design 27 §4.2.4, S4a-7): every declared port
+// gets a buffer; the sidechain input rides the same R-be rules as the VST3
+// auxiliary buses, and the tap output rides a cleared scratch plane.
+// ---------------------------------------------------------------------------
+
+/// The CLAP ducker routes the sidechain end-to-end: connected slices duck by
+/// the R-ab law (0.8 main / 1.0 side → 0.4, 0.8 / 0.6 → 0.56), an
+/// unconnected entry with deliberately nonzero slices passes the main
+/// signal through bit-exact (the backend substituted its own zero plane and
+/// flagged the port constant), and a missing entry — the engine's pre-S4b
+/// shape — does the same.
+#[test]
+fn clap_sidechain_routes_and_unconnected_renders_silent() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Clap).clone();
+    let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("clap instantiate");
+
+    let full = [1.0f32; 4];
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, Some(&[&full, &full]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.4, "connected full-scale sidechain");
+    }
+    let quiet = [0.6f32; 4];
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, Some(&[&quiet, &quiet]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.56, "connected partial sidechain");
+    }
+
+    // R-be, unconnected with nonzero slices: the caller's buffers must not
+    // reach the plugin — the output is the main signal, bit-exact.
+    let garbage = [9.0f32; 4];
+    let (out_left, out_right) =
+        render_ducker(&mut *instance, 0.8, Some(&[&garbage, &garbage]), false);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_eq!(sample.to_bits(), 0.8f32.to_bits(), "unconnected sidechain");
+    }
+
+    // R-be, missing entry (`aux_inputs: &[]`): same silence substitution,
+    // same bit-exact passthrough — this is the path real plugins ride from
+    // the S4a merge until S4b lands.
+    let (out_left, out_right) = render_ducker(&mut *instance, 0.8, None, false);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_eq!(
+            sample.to_bits(),
+            0.8f32.to_bits(),
+            "missing sidechain entry"
+        );
+    }
+}
+
+/// White-box evidence for the constant-mask contract: the free port-entry
+/// constructor folds "unconnected" into `constant_mask` as the low
+/// `channels` bits all set and "connected" as 0 — the exact hint the RT
+/// path stamps onto unconnected auxiliary input ports (R-be). CLAP's field
+/// is u64 (official `audio-buffer.h`), so the mask saturates at 64 bits,
+/// well past any realistic channel count. The end-to-end path cannot see
+/// the mask (the fixture renders "zero slice + mask" and "zero slice + no
+/// mask" identically), so this constructor is the evidence.
+#[test]
+fn constant_mask_hint_covers_exactly_the_declared_channels() {
+    let mut table = [std::ptr::null_mut::<f32>(); 2];
+    let live = input_port_entry(table.as_mut_ptr(), 2, true);
+    assert_eq!(live.channel_count, 2);
+    assert_eq!(live.constant_mask, 0, "connected ports carry no hint");
+    assert_eq!(live.data32, table.as_mut_ptr());
+    assert!(live.data64.is_null());
+    let unconnected = input_port_entry(table.as_mut_ptr(), 2, false);
+    assert_eq!(unconnected.channel_count, 2);
+    assert_eq!(unconnected.constant_mask, 0b11);
+    assert_eq!(constant_mask(1), 1);
+    assert_eq!(constant_mask(31), (1u64 << 31) - 1);
+    assert_eq!(constant_mask(32), u32::MAX as u64);
+    assert_eq!(
+        constant_mask(33),
+        (1u64 << 33) - 1,
+        "the mask follows the u64 field width, not 32"
+    );
+    assert_eq!(constant_mask(63), (1u64 << 63) - 1);
+    assert_eq!(constant_mask(64), u64::MAX);
+    assert_eq!(constant_mask(65), u64::MAX, "saturates at the field width");
+    assert_eq!(
+        constant_mask(0),
+        0,
+        "a channel-free port is vacuously constant"
+    );
+}
+
+/// The ducker's second output port (`Side Chain Tap`) receives a buffer,
+/// per the official process contract that every declared port gets one: a
+/// connected sidechain's signal lands in the host's scratch plane, and a
+/// following unconnected call finds the plane cleared beforehand. The clear
+/// is proven by the frames past the written block: the fixture only ever
+/// rewrites the first `frames_count` frames, so only the host's
+/// unconditional clear can zero the rest. Evidence runs through the
+/// test-only audio-half harness — the public instantiate path returns a
+/// trait object and the trait deliberately has no downcast hook.
+#[test]
+fn clap_aux_output_port_is_fed_a_cleared_scratch_plane() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Clap).clone();
+    let mut instance =
+        ClapTestInstance::instantiate(&source, SAMPLE_RATE, BLOCK).expect("clap test instantiate");
+    let block = BLOCK as usize;
+
+    // Connected full-scale sidechain: the main output ducks and the tap
+    // mirrors the sidechain frame-by-frame, one row per channel in one
+    // plane sized channels × max-block-frames.
+    let full = [1.0f32; 4];
+    let (out_left, out_right) = render_ducker(&mut instance, 0.8, Some(&[&full, &full]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.4, "connected sidechain ducks");
+    }
+    let plane = instance.aux_output_plane(0).expect("tap scratch plane");
+    assert_eq!(plane.len(), 2 * block, "channels × max-block-frames");
+    for frame in 0..full.len() {
+        assert_eq!(
+            plane[frame].to_bits(),
+            1.0f32.to_bits(),
+            "tap ch0 frame {frame}"
+        );
+        assert_eq!(
+            plane[block + frame].to_bits(),
+            1.0f32.to_bits(),
+            "tap ch1 frame {frame}"
+        );
+    }
+
+    // Clear-before-call: poison the whole plane, then run an unconnected
+    // block (nonzero slices the backend must not read). Every frame comes
+    // back zero — frames 0..4 through the fixture's own tap write of its
+    // zeroed sidechain view, the rest only through the host's clear.
+    instance.poison_aux_output_plane(0, 7.0);
+    let garbage = [9.0f32; 4];
+    let (out_left, out_right) =
+        render_ducker(&mut instance, 0.8, Some(&[&garbage, &garbage]), false);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_eq!(sample.to_bits(), 0.8f32.to_bits(), "unconnected sidechain");
+    }
+    let plane = instance.aux_output_plane(0).expect("tap scratch plane");
+    let nonzero = plane
+        .iter()
+        .filter(|sample| sample.to_bits() != 0.0f32.to_bits())
+        .count();
+    assert_eq!(nonzero, 0, "scratch plane must be cleared before the call");
 }
