@@ -9,6 +9,7 @@ mod allocation;
 #[path = "../common/mod.rs"]
 mod common;
 mod compressor;
+mod dynamics_sidechain;
 mod nodes;
 mod observers;
 mod optimization;
