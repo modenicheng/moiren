@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget, HitTarget, NodeLayout,
-    WireCurve, node,
+    ApplicationRowLayout, Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget,
+    HitTarget, NodeLayout, WireCurve, node,
 };
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};
@@ -78,6 +78,7 @@ fn the_card_meter_column_and_its_clip_lamp_hit_the_meter() {
 #[test]
 fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     use crate::service::{ExportDirection, ExportIntent};
+    use crate::ui::pages::graph::virtual_apps::{RowControl, hit_row};
     use moiren_core::graph::NodeKind;
     use moiren_engine::node::VirtualEndpointId;
 
@@ -166,6 +167,27 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
         frame.hit_test((f32::from(clip.x), f32::from(clip.y))),
         Some(HitTarget::Meter { node })
     );
+    // The application row reserves its icon column for the mute toggle: the
+    // column spans the row's full height, so a press above the glyph is
+    // still the icon, and the fader and grip keep their own hits.
+    let row = layout.application_row(1, 0, 0.);
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, row.icon.center()),
+        RowControl::Icon
+    );
+    let above_glyph = point(row.icon.center().x, row.bounds.origin.y + 1.);
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, above_glyph),
+        RowControl::Icon
+    );
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, row.fader.center()),
+        RowControl::Gain
+    );
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, row.handle.center()),
+        RowControl::Handle
+    );
     assert!(!frame.nodes[index(sink)].virtual_fader);
     for binding in [Some(source), None] {
         let export = &mut Arc::make_mut(&mut snapshot.graph).exports[0];
@@ -177,6 +199,31 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
                 .iter()
                 .all(|card| !card.virtual_fader)
         );
+    }
+}
+
+/// The move drag's ghost paints the list's row shifted under the pointer
+/// through [`ApplicationRowLayout::translated`]: every rect must ride the
+/// same offset, or the ghost's grip, icon and fader stop matching the row
+/// it left.
+#[test]
+fn translated_row_layout_moves_every_rect_by_the_same_offset() {
+    let list = Bounds {
+        origin: point(40., 60.),
+        size: size(300., 200.),
+    };
+    let row = ApplicationRowLayout::new(list, 0.8, 2, 7.);
+    let ghost = row.translated(23., -17.);
+    for (shifted, original) in [
+        (ghost.bounds, row.bounds),
+        (ghost.handle, row.handle),
+        (ghost.icon, row.icon),
+        (ghost.fader, row.fader),
+    ] {
+        assert_close(shifted.origin.x, original.origin.x + 23.);
+        assert_close(shifted.origin.y, original.origin.y - 17.);
+        assert_close(shifted.size.width, original.size.width);
+        assert_close(shifted.size.height, original.size.height);
     }
 }
 

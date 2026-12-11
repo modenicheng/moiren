@@ -1,7 +1,7 @@
 use super::*;
 use moiren_core::graph::NodeId;
 use moiren_engine::node::VirtualEndpointId;
-use moiren_windows_audio::session_mixer::{EndpointSessions, MoveApplication};
+use moiren_windows_audio::session_mixer::{EndpointSessions, MoveApplication, SessionWrite};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::AtomicBool,
@@ -303,17 +303,13 @@ impl super::managed::ManagedDriver {
         }
     }
 
-    pub(super) fn set_vad_application_volume(
-        &self,
-        c: &ServiceContext,
-        request: VadApplicationVolume,
-    ) {
-        let VadApplicationVolume {
+    pub(super) fn write_vad_application(&self, c: &ServiceContext, request: VadApplicationWrite) {
+        let VadApplicationWrite {
             device,
             endpoint,
             generation,
             instances,
-            volume,
+            value,
         } = request;
         let Some(worker) = &self.vad_session_worker else {
             return;
@@ -341,8 +337,12 @@ impl super::managed::ManagedDriver {
         {
             return;
         }
-        if !worker.set_volume(endpoint, generation, instances, volume) {
-            log::debug!("VAD audio session volume request was not queued");
+        let value = match value {
+            VadApplicationValue::Volume(volume) => SessionWrite::Volume(volume),
+            VadApplicationValue::Mute(muted) => SessionWrite::Mute(muted),
+        };
+        if !worker.write(endpoint, generation, instances, value) {
+            log::debug!("VAD audio session write request was not queued");
         }
     }
 }

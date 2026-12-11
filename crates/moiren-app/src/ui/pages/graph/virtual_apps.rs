@@ -8,7 +8,7 @@ use gpui_kit::InteractiveElement;
 use gpui_kit::base::ScrollbarAxis;
 use gpui_kit::{Bounds, IntoElement, ParentElement, Pixels, Point, Size, point, px, size};
 use moiren_engine::node::VirtualEndpointId;
-use moiren_windows_audio::session_mixer::{ApplicationMeter, EndpointSessions};
+use moiren_windows_audio::session_mixer::{ApplicationMeter, ApplicationSession, EndpointSessions};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -103,6 +103,8 @@ pub(super) fn row_layouts(snapshot: &AppSnapshot) -> Vec<ApplicationLayoutKey> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowControl {
     Handle,
+    /// The application icon: a press toggles the row's Windows session mute.
+    Icon,
     Gain,
     Clip,
     Label,
@@ -117,6 +119,16 @@ pub(in crate::ui::pages::graph) fn row_axis(
     FaderAxis::new(f32::from(dial.left()), f32::from(dial.size.width), scale)
 }
 
+/// The icon's press target: the icon column for the row's full height.
+/// A taller column than the glyph keeps the toggle easy to hit without
+/// taking width from the row's text.
+fn icon_hit(layout: ApplicationRowLayout) -> Bounds<f32> {
+    Bounds::new(
+        point(layout.icon.origin.x, layout.bounds.origin.y),
+        size(layout.icon.size.width, layout.bounds.size.height),
+    )
+}
+
 pub(super) fn hit_row(
     frame: &CanvasFrame,
     layout: ApplicationRowLayout,
@@ -125,6 +137,8 @@ pub(super) fn hit_row(
 ) -> RowControl {
     if layout.handle.contains(&local) {
         RowControl::Handle
+    } else if icon_hit(layout).contains(&local) {
+        RowControl::Icon
     } else if layout.fader.contains(&local) {
         RowControl::Gain
     } else if fader_clip_bounds(
@@ -147,7 +161,8 @@ struct SourceRow {
     generation: u64,
     instances: Vec<String>,
     key: String,
-    name: String,
+    /// The session row's index — how the card's `application_rows` names it.
+    row: usize,
     /// The row meter's display-key, copied out while the snapshot borrow
     /// is alive: the clip click clears this row's shell-side display latch
     /// after the dispatch has consumed the rest of the row.
@@ -157,13 +172,29 @@ struct SourceRow {
 impl SourceRow {
     fn set_gain(&self, gain: f32, shell: &StudioShell, cx: &mut Context<StudioShell>) {
         shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::SetVadApplicationVolume(
-                crate::service::VadApplicationVolume {
+            state.dispatch(AppRequest::WriteVadApplication(
+                crate::service::VadApplicationWrite {
                     device: self.device,
                     endpoint: self.endpoint.clone(),
                     generation: self.generation,
                     instances: self.instances.clone(),
-                    volume: gain,
+                    value: crate::service::VadApplicationValue::Volume(gain),
+                },
+            ));
+        });
+    }
+
+    /// Toggles the row's Windows session mute. The row's greyed icon follows
+    /// the readback, not this request.
+    fn set_mute(&self, muted: bool, shell: &StudioShell, cx: &mut Context<StudioShell>) {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::WriteVadApplication(
+                crate::service::VadApplicationWrite {
+                    device: self.device,
+                    endpoint: self.endpoint.clone(),
+                    generation: self.generation,
+                    instances: self.instances.clone(),
+                    value: crate::service::VadApplicationValue::Mute(muted),
                 },
             ));
         });
@@ -186,6 +217,7 @@ enum GestureAction {
     Move {
         anchor: Point<Pixels>,
         moved: bool,
+        grab: Point<f32>,
     },
 }
 
@@ -196,9 +228,60 @@ impl Gesture {
             && self.source.key == key
     }
 
-    pub(super) fn move_source(&self) -> Option<(VirtualEndpointId, &str)> {
-        matches!(self.action, GestureAction::Move { moved: true, .. })
-            .then_some((self.source.device, self.source.name.as_str()))
+    /// The move drag once it has lifted its row; `None` before the threshold
+    /// and for every gain drag.
+    pub(in crate::ui::pages::graph) fn lifted(&self) -> Option<LiftedApplication<'_>> {
+        match &self.action {
+            GestureAction::Move {
+                moved: true, grab, ..
+            } => Some(LiftedApplication {
+                source: &self.source,
+                grab: *grab,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A move drag that has lifted its row past the drag threshold: the list
+/// paints the row's empty slot and the hot layer paints the row itself
+/// under the pointer until release. `Copy` because the list's row loop
+/// asks it for every row it paints.
+#[derive(Clone, Copy)]
+pub(in crate::ui::pages::graph) struct LiftedApplication<'a> {
+    source: &'a SourceRow,
+    grab: Point<f32>,
+}
+
+impl LiftedApplication<'_> {
+    pub(in crate::ui::pages::graph) fn device(&self) -> VirtualEndpointId {
+        self.source.device
+    }
+
+    pub(in crate::ui::pages::graph) fn generation(&self) -> u64 {
+        self.source.generation
+    }
+
+    /// The session row's index in the endpoint's rows.
+    pub(in crate::ui::pages::graph) fn row(&self) -> usize {
+        self.source.row
+    }
+
+    /// Whether this is `device`'s row `key` at `generation`.
+    pub(in crate::ui::pages::graph) fn is_for(
+        &self,
+        device: VirtualEndpointId,
+        generation: u64,
+        key: &str,
+    ) -> bool {
+        self.source.device == device
+            && self.source.generation == generation
+            && self.source.key == key
+    }
+
+    /// Where the pointer sits inside the lifted row, in canvas pixels.
+    pub(in crate::ui::pages::graph) fn grab(&self) -> Point<f32> {
+        self.grab
     }
 }
 
@@ -208,6 +291,9 @@ pub(super) struct RowPress {
     pub row: usize,
     pub control: RowControl,
     pub axis: FaderAxis,
+    /// Where the press sits inside the row, in canvas pixels from its
+    /// top-left: the lifted row keeps this point under the pointer.
+    pub grab: Point<f32>,
 }
 
 pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<RowPress>> {
@@ -227,31 +313,34 @@ pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<RowPress
             let Some(row) = sessions.rows.get(press.row) else {
                 return;
             };
+            // One movable verdict, decided before the source row consumes
+            // `row`: the press and the grip's paint must not drift apart.
+            let can_move = movable(snapshot, press.device, sessions, row);
             let source = SourceRow {
                 device: press.device,
                 endpoint: endpoint.to_owned(),
                 generation: sessions.generation,
                 instances: row.instances.clone(),
                 key: row.key.clone(),
-                name: super::vad_sessions::application_name(row).into_owned(),
+                row: press.row,
                 meter_id: row.meter.as_ref().map(ApplicationMeter::id),
             };
             let writable = sessions.error.is_none() && (row.volume.is_some() || row.mixed);
-            let can_move = sessions.error.is_none()
-                && row.can_move
-                && !matches!(
-                    move_status(snapshot, source.device, &source.key),
-                    Some(
-                        crate::service::VadApplicationMoveStatus::Pending
-                            | crate::service::VadApplicationMoveStatus::WaitingForStream
-                    )
-                );
             let volume = row.volume;
+            let muted = row.muted;
             let action = match press.control {
                 RowControl::Handle if can_move => GestureAction::Move {
                     anchor: window.mouse_position(),
                     moved: false,
+                    grab: press.grab,
                 },
+                RowControl::Icon => {
+                    // The target comes from the readback, so two presses before
+                    // Windows answers send the same write twice instead of
+                    // toggling back and forth under the user's finger.
+                    source.set_mute(!muted, shell, cx);
+                    return;
+                }
                 RowControl::Gain if writable => {
                     if shell.element_double_clicked(StudioShell::element_key(
                         "application-gain",
@@ -324,7 +413,7 @@ pub(super) fn pointer_move(
                 *last = Some(gain);
             }
         }
-        GestureAction::Move { anchor, moved } => {
+        GestureAction::Move { anchor, moved, .. } => {
             let delta = position - *anchor;
             *moved |= f32::from(delta.x).hypot(f32::from(delta.y)) >= DRAG_THRESHOLD;
         }
@@ -380,7 +469,7 @@ pub(super) fn release(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<Option
                     }
                     return;
                 }
-                GestureAction::Move { anchor, moved } => (anchor, moved),
+                GestureAction::Move { anchor, moved, .. } => (anchor, moved),
             };
             let delta = position - anchor;
             if !moved && f32::from(delta.x).hypot(f32::from(delta.y)) < DRAG_THRESHOLD {
@@ -430,6 +519,57 @@ pub(in crate::ui::pages::graph) fn move_status(
     key: &str,
 ) -> Option<crate::service::VadApplicationMoveStatus> {
     move_statuses(snapshot, device).find_map(|(row, status)| (row == key).then_some(status))
+}
+
+/// Whether the row can be dragged to another virtual input right now — the
+/// one rule the grip's paint, the hover cursor and the press share.
+pub(in crate::ui::pages::graph) fn movable(
+    snapshot: &AppSnapshot,
+    device: VirtualEndpointId,
+    sessions: &EndpointSessions,
+    row: &ApplicationSession,
+) -> bool {
+    sessions.error.is_none()
+        && row.can_move
+        && !matches!(
+            move_status(snapshot, device, &row.key),
+            Some(
+                crate::service::VadApplicationMoveStatus::Pending
+                    | crate::service::VadApplicationMoveStatus::WaitingForStream
+            )
+        )
+}
+
+/// The application row under the pointer and the row region it rests on,
+/// kept on the shell so hover-driven paint and cursors repaint on change.
+/// Visible crate-wide because `GraphViewState` carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) struct HoveredApplication {
+    pub node: moiren_core::graph::NodeId,
+    pub row: usize,
+    pub control: RowControl,
+}
+
+/// What a release would do right now — the move drag's hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui::pages::graph) enum DropHint<'a> {
+    /// The application moves to the named input.
+    MoveTo(&'a str),
+    /// The pointer is back over the row's own card: nothing changes.
+    PutBack,
+    /// No other input is under the pointer yet.
+    MoveElsewhere,
+}
+
+pub(in crate::ui::pages::graph) fn drop_hint(
+    destination: Option<&str>,
+    over_source: bool,
+) -> DropHint<'_> {
+    match destination {
+        Some(name) => DropHint::MoveTo(name),
+        None if over_source => DropHint::PutBack,
+        None => DropHint::MoveElsewhere,
+    }
 }
 
 pub(super) fn visible_rows(

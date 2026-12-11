@@ -100,6 +100,17 @@ impl ApplicationRowLayout {
             ),
         }
     }
+
+    /// The same row moved by a canvas-space offset — the move drag's view
+    /// of the lifted row, painted under the pointer by the hot layer.
+    pub fn translated(self, dx: f32, dy: f32) -> Self {
+        Self {
+            bounds: self.bounds + point(dx, dy),
+            handle: self.handle + point(dx, dy),
+            icon: self.icon + point(dx, dy),
+            fader: self.fader + point(dx, dy),
+        }
+    }
 }
 
 /// A recorder card's status, two clock rows and transport. Every rect always exists in every

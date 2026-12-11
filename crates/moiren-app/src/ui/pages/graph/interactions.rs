@@ -241,10 +241,20 @@ fn release_hover_tracking(
             .and_then(|node| node.node_id)
     });
     let application = shell.graph_view.canvas_frame.read().and_then(|frame| {
-        let HitTarget::Application { node, index, .. } = frame.hit_test((x, y))? else {
+        let HitTarget::Application {
+            node,
+            index,
+            control,
+            ..
+        } = frame.hit_test((x, y))?
+        else {
             return None;
         };
-        Some((resolve_node(&frame.world, node)?, index))
+        Some(super::virtual_apps::HoveredApplication {
+            node: resolve_node(&frame.world, node)?,
+            row: index,
+            control,
+        })
     });
     if shell.graph_view.hovered_application != application {
         shell.graph_view.hovered_application = application;

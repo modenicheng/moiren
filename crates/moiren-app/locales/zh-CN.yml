@@ -2321,6 +2321,21 @@ _version: 2
 "Muted · %{volume}":
   en: Muted · %{volume}
   zh-CN: 已静音 · %{volume}
+"Move to %{name}":
+  en: Move to %{name}
+  zh-CN: 移到 %{name}
+"Release to put it back":
+  en: Release to put it back
+  zh-CN: 松开可放回原处
+"Drag to another input to move the app":
+  en: Drag to another input to move the app
+  zh-CN: 拖到其他虚拟输入以移动这个应用
+"Mute this application":
+  en: Mute this application
+  zh-CN: 静音这个应用
+"Unmute application":
+  en: Unmute application
+  zh-CN: 取消应用静音
 "No compatible virtual playback device is available.":
   en: No compatible virtual playback device is available.
   zh-CN: 没有兼容的虚拟播放设备。

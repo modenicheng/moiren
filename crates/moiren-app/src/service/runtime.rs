@@ -100,7 +100,7 @@ impl ServiceDriver for CoreDriver {
                 c.record_vad_move_failure(request, VadApplicationMoveFailure::Unavailable);
             }
             AppRequest::RetryVirtualDevice(_)
-            | AppRequest::SetVadApplicationVolume(_)
+            | AppRequest::WriteVadApplication(_)
             | AppRequest::SetVadApplicationMonitoring(_)
             | AppRequest::ResetVadApplicationClip { .. } => {}
             AppRequest::UndoGraph => {

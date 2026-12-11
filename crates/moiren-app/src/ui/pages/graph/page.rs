@@ -247,7 +247,7 @@ pub(crate) struct GraphViewState {
     pub(crate) canvas_size: Option<(f32, f32)>,
     pub(in crate::ui) application_scroll: super::virtual_apps::ApplicationScroll,
     pub(crate) hovered_node: Option<moiren_core::graph::NodeId>,
-    pub(in crate::ui) hovered_application: Option<(moiren_core::graph::NodeId, usize)>,
+    pub(in crate::ui) hovered_application: Option<super::virtual_apps::HoveredApplication>,
     pub(crate) spectrum_scratch: Vec<f32>,
     /// The canvas world from the last rebuild, reused whenever nothing it
     /// contains moved (audit A-1).
@@ -774,30 +774,39 @@ fn paint_app_interaction(
     window: &mut Window,
     cx: &mut Context<StudioShell>,
 ) {
-    if shell.graph_gestures.application.is_none() && shell.graph_view.hovered_application.is_none()
-    {
-        return;
-    }
-    let snapshot = shell.state.read(cx).snapshot.clone();
-    let mut shapes = shell.graph_view.shapes.borrow_mut();
-    if let Some((source, name)) = shell
+    let hovered = shell.graph_view.hovered_application;
+    let lifted = shell
         .graph_gestures
         .application
         .as_ref()
-        .and_then(|drag| drag.move_source())
-    {
+        .and_then(super::virtual_apps::Gesture::lifted);
+    if lifted.is_none() && hovered.is_none() {
+        return;
+    }
+    let snapshot = shell.state.read(cx).snapshot.clone();
+    if let Some(style) = application_cursor(
+        &snapshot,
+        frame,
+        lifted.is_some(),
+        hovered,
+        shell.drag_active(),
+    ) {
+        window.set_window_cursor_style(style);
+    }
+    let mut shapes = shell.graph_view.shapes.borrow_mut();
+    if let Some(lifted) = lifted {
         paint_app_drag(
             frame,
             &snapshot,
-            source,
-            name,
+            &lifted,
+            &shell.metering.application_views,
             Paint {
                 shapes: &mut shapes,
                 window,
             },
             cx,
         );
-    } else if shell.graph_view.hovered_application.is_some() && !shell.drag_active() {
+    } else if hovered.is_some() && !shell.drag_active() {
         paint_application_status(
             frame,
             &snapshot,
@@ -809,6 +818,44 @@ fn paint_app_interaction(
             cx,
         );
     }
+}
+
+/// The pointer's shape over an application row: the pointing hand over the
+/// mute icon, the open hand that offers a movable row's grip, and the closed
+/// hand while a row is in flight. `None` leaves the cursor alone — nothing
+/// hovered, or another gesture owns the pointer.
+fn application_cursor(
+    snapshot: &crate::service::AppSnapshot,
+    frame: &CanvasFrame,
+    lifted: bool,
+    hovered: Option<super::virtual_apps::HoveredApplication>,
+    dragging: bool,
+) -> Option<CursorStyle> {
+    if lifted {
+        return Some(CursorStyle::ClosedHand);
+    }
+    if dragging {
+        return None;
+    }
+    let hovered = hovered?;
+    match hovered.control {
+        super::virtual_apps::RowControl::Icon => return Some(CursorStyle::PointingHand),
+        super::virtual_apps::RowControl::Handle => {}
+        _ => return None,
+    }
+    let (device, sessions, row) = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .find(|(node, _)| node.node_id == Some(hovered.node))
+        .and_then(|(node, _)| {
+            let device = node.vad_playback?;
+            let (_, sessions) = super::virtual_apps::sessions(snapshot, device)?;
+            let row = sessions.rows.get(hovered.row)?;
+            Some((device, sessions, row))
+        })?;
+    super::virtual_apps::movable(snapshot, device, sessions, row).then_some(CursorStyle::OpenHand)
 }
 
 fn paint_graph_meter_frame(
@@ -858,7 +905,7 @@ fn paint_graph_meter_frame(
                         && shell
                             .graph_view
                             .hovered_application
-                            .is_some_and(|(node, _)| node == id))
+                            .is_some_and(|hovered| hovered.node == id))
                     .then(|| window.mouse_position());
                     let pieces =
                         super::graph_canvas::carve(frame.window_rect(layout.card), &occlusions);
