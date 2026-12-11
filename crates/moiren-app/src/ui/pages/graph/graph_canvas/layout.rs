@@ -160,9 +160,9 @@ pub struct MediaLayout {
     /// Clear list (icon + text, right-aligned).
     pub clear: Bounds<f32>,
     /// World layout carries 1, a projected layout the camera zoom — the same
-    /// convention as [`NodeLayout::scale`], which [`Self::row`] and
-    /// [`Self::scroll_limit`] need to turn unscaled scroll offsets and row
-    /// heights into the layout's own space.
+    /// convention as [`NodeLayout::scale`], which [`Self::row`] needs to
+    /// turn unscaled scroll offsets and row heights into the layout's own
+    /// space. [`Self::scroll_limit`] stays unscaled like the offsets.
     pub scale: f32,
 }
 
@@ -278,12 +278,11 @@ impl MediaLayout {
         }
     }
 
-    /// Scaled scroll range behind the fixed row window: whole rows only, so
-    /// the window never rests between rows.
+    /// Scroll range behind the fixed row window, in unscaled list px — the
+    /// unit of the stored offsets, so it is the same at every zoom: whole
+    /// rows only, so the window never rests between rows.
     pub fn scroll_limit(&self, tracks: usize) -> f32 {
-        tracks.saturating_sub(theme::card::MEDIA_ROWS) as f32
-            * theme::card::MEDIA_ROW_H
-            * self.scale
+        tracks.saturating_sub(theme::card::MEDIA_ROWS) as f32 * theme::card::MEDIA_ROW_H
     }
 
     /// One row of the list window. `scroll` arrives unscaled (the stored
@@ -291,7 +290,7 @@ impl MediaLayout {
     /// the same units; rows past the window keep their rects — the caller
     /// clips them.
     pub fn row(&self, tracks: usize, index: usize, scroll: f32) -> MediaRowLayout {
-        let limit = self.scroll_limit(tracks) / self.scale;
+        let limit = self.scroll_limit(tracks);
         let scroll = scroll.clamp(0., limit);
         let h = theme::card::MEDIA_ROW_H * self.scale;
         let bounds = Bounds::new(

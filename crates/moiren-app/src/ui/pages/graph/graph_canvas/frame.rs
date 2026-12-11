@@ -146,10 +146,10 @@ impl CanvasFrame {
     }
 
     /// The media list window under `position` that can still scroll: the
-    /// node, the remaining **scaled** range (`MediaLayout::scroll_limit`
-    /// already carries the camera zoom) and the layout's scale, so the
-    /// wheel delta can be turned into unscaled offsets. `None` keeps the
-    /// wheel on the canvas's own pan/zoom policy.
+    /// node, the remaining scroll range (unscaled, the offsets' own unit)
+    /// and the layout's scale, so the wheel delta can be turned into
+    /// unscaled offsets too. `None` keeps the wheel on the canvas's own
+    /// pan/zoom policy.
     pub fn scrollable_media_list(
         &self,
         position: Point<Pixels>,

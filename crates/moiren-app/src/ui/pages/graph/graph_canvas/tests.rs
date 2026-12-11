@@ -2497,7 +2497,7 @@ fn media_rows_scroll_clamp_and_window_layout() {
     });
     media.body_height = c::MEDIA_BODY_H;
     let m = NodeLayout::new(&media).media.expect("media body");
-    // Unscaled limits at zoom 1: whole rows only, zero for short lists.
+    // Unscaled limits: whole rows only, zero for short lists.
     assert_close(m.scroll_limit(3), 0.);
     assert_close(m.scroll_limit(c::MEDIA_ROWS), 0.);
     assert_close(m.scroll_limit(c::MEDIA_ROWS + 2), 2. * c::MEDIA_ROW_H);
@@ -2589,6 +2589,14 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
         let first = m.row(9, 0, 0.);
         assert_close(first.bounds.top(), m.list.top());
         assert_close(first.bounds.size.height, c::MEDIA_ROW_H * zoom);
+        // The scroll range is the offsets' own unit at every zoom: scaled
+        // with the camera it left the list short of its end when zoomed out
+        // and scrolling into blank rows when zoomed in. Scrolled to the end,
+        // the last row rests on the window's bottom edge.
+        let range = (9 - c::MEDIA_ROWS) as f32 * c::MEDIA_ROW_H;
+        assert_close(m.scroll_limit(9), range);
+        let last = m.row(9, 8, m.scroll_limit(9));
+        assert_close(last.bounds.bottom(), m.list.bottom());
         // A drag shift equals the moved node's own projection.
         let (dx, dy) = (23., -11.);
         let mut moved = media.clone();
@@ -2936,7 +2944,7 @@ fn the_media_list_offset_scrolls_which_row_the_first_slot_hits() {
 
 /// `scrollable_media_list` mirrors the application list's contract: whole
 /// rows only, `None` while everything fits or the cursor sits elsewhere on
-/// the card, and the limit already scaled by the camera.
+/// the card, and the limit in the offsets' own (unscaled) unit.
 #[test]
 fn the_media_list_scrolls_only_past_its_fixed_rows() {
     let (frame, _) = media_hit_frame(3, 0.);
