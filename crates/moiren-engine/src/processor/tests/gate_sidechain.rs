@@ -1400,10 +1400,13 @@ fn the_knee_curve_is_continuous_across_the_threshold() {
         // threshold itself (slope·knee/8 = 1.25 dB) out to the lower edge,
         // the straight segment beyond. Six probes above (including the
         // threshold) and eight below all match the production function, and
-        // adjacent probes may only differ by slope·spacing — a bound the
-        // former "0 dB while open" clamp fails with a 1.25 dB step at the
-        // threshold crossing. knee 0 keeps today's fold: unity at and above
-        // the threshold, the bare line below.
+        // that per-point match is what kills the former "0 dB while open"
+        // clamp: unity sits 0.08–1.25 dB under every above-threshold
+        // expectation. The adjacent-probe bound below judges only the
+        // expectation itself — it pins the curve's no-step continuity across
+        // the threshold and cannot fail against the kernel. knee 0 keeps
+        // today's fold: unity at and above the threshold, the bare line
+        // below.
         const ABOVE: [f64; 6] = [-10.0, -7.5, -5.0, -2.5, -1.0, 0.0];
         const BELOW: [f64; 8] = [1.0, 2.5, 5.0, 7.5, 9.9, 10.0, 15.0, 20.0];
         for &knee in &[20.0_f64, 0.0] {
@@ -1603,11 +1606,13 @@ fn duck_mode_mirrors_the_gate_and_keeps_its_time_constants_straight() {
         // The direction pin with lopsided constants (R-ai): attack rides the
         // gain drop, release the recovery. Both ducks are open well before
         // frame 40, where the attack-0 duck has long landed on its floor and
-        // the attack-100 one barely left unity; after the silence, the
-        // release-0 duck snaps straight back to unity while the release-100
-        // one is still climbing 20 frames later.
+        // the attack-100 one barely left unity. The tail then sits 40 dB
+        // under the threshold — nonzero, so the recovery is visible in the
+        // samples: there the release-0 duck snaps back to unity within a
+        // frame (bit for bit), while the release-100 one is still climbing
+        // at frame 319.
         let mut stretch = vec![1.0_f64; 120];
-        stretch.extend(vec![0.0; 200]);
+        stretch.extend(vec![0.01; 200]);
         let main = vec![stretch];
         let stored = seeded::<S>(&main);
         let fast_drop = GateSettings {
@@ -1630,9 +1635,9 @@ fn duck_mode_mirrors_the_gate_and_keeps_its_time_constants_straight() {
             slow[0][40],
             fast[0][40]
         );
-        assert_equal(&slow[0][121..126], &stored[0][121..126]);
+        assert_equal(&slow[0][120..126], &stored[0][120..126]);
         assert!(
-            1.0 - fast[0][319] > 0.02,
+            stored[0][319] - fast[0][319] > 2e-4,
             "the recovery did not ride release: {}",
             fast[0][319]
         );
@@ -1769,17 +1774,158 @@ fn silence_stays_finite_on_both_continuous_paths() {
     // knee curve an infinite overshoot and the knee's own inf-inf turns it
     // into NaN. The expander closes onto the range floor and the duck passes
     // at unity; both multiply plain zeros, so any NaN gain shows up here.
-    let silence = vec![vec![0.0; 8]];
-    for &duck in &[false, true] {
-        let settings = GateSettings {
-            ratio: 2.0,
-            knee_db: 20.0,
-            duck,
-            ..immediate()
-        };
-        let output = render::<f64>(settings, &silence, None, &[8], false, &[], 48_000.0);
-        for &sample in &output[0] {
-            assert!(sample == 0.0, "silence rendered as {sample}");
+    fn check<S: ProcessingSample>() {
+        let silence = vec![vec![0.0; 8]];
+        for &duck in &[false, true] {
+            let settings = GateSettings {
+                ratio: 2.0,
+                knee_db: 20.0,
+                duck,
+                ..immediate()
+            };
+            let output = render::<S>(settings, &silence, None, &[8], false, &[], 48_000.0);
+            for &sample in &output[0] {
+                assert!(sample == 0.0, "silence rendered as {sample}");
+            }
         }
     }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn ratio_one_stays_unity_through_silence_and_signal() {
+    // R-cw: ratio 1.0 has zero slope, so the curve must produce no
+    // attenuation at any level, knee and mode included. Without the slope
+    // guard, exact silence made gate mode's below infinite and the curve
+    // returned 0·inf = NaN, which `min` folded onto the range floor: ratio 1
+    // published 80 dB of attenuation for silence and parked the gain there.
+    // The published reading is the observable that kills that — silence
+    // multiplies any gain into an unobservable zero — while the bitwise
+    // pass-through once the signal returns pins the gain at exactly 1.0
+    // across the whole run.
+    fn check(knee: f64) {
+        let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+        let topic = bus
+            .register_latest_value("gate/ratio-one/reduction", 0.0_f32)
+            .unwrap();
+        let (control, mut host) = bus.create_host(2).unwrap();
+        let key = control.new_binding().unwrap();
+        let publisher = control.prepare(&topic, key).unwrap();
+        let update = control.prepare_update(&[publisher.erase()]).unwrap();
+        let op = update.op_bindings(key).unwrap();
+        drop(host.activate(update).unwrap());
+        let settings = GateSettings {
+            ratio: 1.0,
+            knee_db: knee,
+            ..immediate()
+        };
+        let (_control, mut parameters) =
+            parameter_channel(Gate::parameters(PROCESSOR, settings).to_vec(), 1, 1, 16, 17)
+                .unwrap();
+        let bindings = parameters.bindings(PROCESSOR);
+        let mut gate = Gate::with_signal(1, publisher);
+        let mut arena = BufferArena::<f64>::new(
+            &[
+                BufferSlotLayout {
+                    channels: 1,
+                    capacity_frames: 16,
+                },
+                BufferSlotLayout {
+                    channels: 1,
+                    capacity_frames: 16,
+                },
+            ],
+            4096,
+        )
+        .unwrap();
+        let input = arena.slot(0).unwrap();
+        let output = arena.slot(1).unwrap();
+        let seed = arena
+            .prepare_io(&[PortAccess::Write {
+                port: 0,
+                slot: input,
+            }])
+            .unwrap();
+        arena
+            .with_io(&seed, 0..16, |io| {
+                let ProcessIo::Separate { mut outputs, .. } = io else {
+                    panic!("expected separate IO")
+                };
+                let mut block = outputs.get_mut(0).unwrap();
+                let channel = block.channel_mut(0);
+                channel[..8].fill(0.0);
+                channel[8..].fill(1.0);
+            })
+            .unwrap();
+        let io = arena
+            .prepare_io(&[
+                PortAccess::Read {
+                    port: 0,
+                    slot: input,
+                },
+                PortAccess::Write {
+                    port: 0,
+                    slot: output,
+                },
+            ])
+            .unwrap();
+        RtProcessor::<f64>::validate_io(&gate, &io).unwrap();
+        RtProcessor::<f64>::validate_parameters(&gate, parameters.view(&bindings)).unwrap();
+        // Subscribed before the first begin_block, so both blocks publish.
+        let mut subscriber = bus.subscribe(&topic, Default::default()).unwrap();
+        let mut start = 0;
+        for count in [8, 8] {
+            host.begin_block();
+            let ctx = ProcessContext {
+                timeline_start: start as u64,
+                frames: count,
+                processing_sr: 48_000.0,
+                ..CONTEXT
+            };
+            arena
+                .with_io(&io, start..start + count, |io| {
+                    gate.process(&ctx, io, parameters.view(&bindings), host.scope(&op).into())
+                })
+                .unwrap();
+            parameters.advance(count);
+            start += count;
+            crate::test_support::pump(&mut bus);
+            let reading = subscriber
+                .read_latest()
+                .map(|reading| reading.value)
+                .expect("the reduction published every block");
+            // Both blocks sit at unity gain: the silent one through the
+            // slope guard, the loud one through the curve's above-window
+            // zero.
+            close(f64::from(reading), 0.0);
+        }
+        // The gain sat at exactly 1.0 through the silence, so the signal's
+        // pass-through is bit for bit.
+        let read = arena
+            .prepare_io(&[PortAccess::Read {
+                port: 0,
+                slot: output,
+            }])
+            .unwrap();
+        arena
+            .with_io(&read, 8..16, |io| {
+                let ProcessIo::ReadOnly { inputs } = io else {
+                    panic!("expected read-only IO")
+                };
+                let channel: Vec<f64> = inputs
+                    .get(0)
+                    .unwrap()
+                    .channels()
+                    .next()
+                    .unwrap()
+                    .iter()
+                    .map(|sample| sample.to_f64())
+                    .collect();
+                assert_equal(&channel, &[1.0; 8]);
+            })
+            .unwrap();
+    }
+    check(0.0);
+    check(20.0);
 }

@@ -471,7 +471,16 @@ impl Gate {
         } else {
             f64::NEG_INFINITY
         };
-        let att_db = if duck {
+        // Zero slope (ratio exactly 1.0, the domain floor) attenuates nothing
+        // at any level, knee and mode included. The curve would otherwise
+        // turn an infinite overshoot — exact silence in gate mode, full
+        // scale in duck mode — into `0 · inf = NaN`, which `min` folds onto
+        // the range floor: ratio 1 would slam shut on every silent span
+        // (R-cw). The compressor's own detector level never sees this cell,
+        // so its curve stays untouched.
+        let att_db = if ratio == 1.0 {
+            0.0
+        } else if duck {
             Compressor::target_reduction(level_db, threshold_db, ratio, knee)
         } else {
             Compressor::target_reduction(threshold_db, level_db, ratio, knee)
