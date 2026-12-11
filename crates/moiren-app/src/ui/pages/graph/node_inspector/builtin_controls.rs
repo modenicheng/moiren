@@ -34,8 +34,16 @@ pub(super) fn builtin_controls(
         crate::service::BuiltinState::Gate(_) => {
             view = view.child(inspector_caption(t!("Gate"))).child(dial_bank(
                 shell,
-                &[GateThreshold, GateAttack, GateRelease, GateHold, GateRange]
-                    .map(|p| Dial::Builtin(id, p)),
+                &[
+                    GateThreshold,
+                    GateAttack,
+                    GateRelease,
+                    GateHold,
+                    GateRange,
+                    GateRatio,
+                    GateKnee,
+                ]
+                .map(|p| Dial::Builtin(id, p)),
                 cx,
             ));
         }

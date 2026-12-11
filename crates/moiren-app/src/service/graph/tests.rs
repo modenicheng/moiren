@@ -681,6 +681,224 @@ fn validate_node_state_rejects_invalid_sidechain_settings() {
 }
 
 #[test]
+fn gate_ratio_and_knee_edits_update_state_and_the_realtime_channel() {
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::{host::ParameterTarget, processor::Gate};
+
+    let mut service = ServiceGraph::default();
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    let edit = |parameter, value| GraphEdit::SetBuiltinParameter {
+        node: gate,
+        parameter,
+        value,
+    };
+
+    let ratio = edit(BuiltinParameter::GateRatio, 4.0);
+    assert!(
+        !service.edit(ratio.clone()).unwrap(),
+        "ratio is a value edit"
+    );
+    let state = *service
+        .snapshot()
+        .node(gate)
+        .unwrap()
+        .builtin
+        .gate()
+        .unwrap();
+    assert_eq!(state.ratio, 4.0);
+    assert_eq!(state.knee_db, 0.0);
+    // Exactly one live intent, keyed by the engine's named constant.
+    assert_eq!(
+        edit_parameter_values(&ratio),
+        vec![(
+            ParameterTarget::Node {
+                node: gate,
+                parameter: Gate::RATIO
+            },
+            ParamValue::Float(4.0)
+        )]
+    );
+
+    let knee = edit(BuiltinParameter::GateKnee, 12.0);
+    assert!(!service.edit(knee.clone()).unwrap(), "knee is a value edit");
+    let state = *service
+        .snapshot()
+        .node(gate)
+        .unwrap()
+        .builtin
+        .gate()
+        .unwrap();
+    assert_eq!(state.knee_db, 12.0);
+    assert_eq!(state.ratio, 4.0, "the ratio edit survives the knee edit");
+    assert_eq!(
+        edit_parameter_values(&knee),
+        vec![(
+            ParameterTarget::Node {
+                node: gate,
+                parameter: Gate::KNEE
+            },
+            ParamValue::Float(12.0)
+        )]
+    );
+}
+
+#[test]
+fn gate_parameter_edits_reject_other_nodes_and_processors_transactionally() {
+    let mut service = ServiceGraph::default();
+    let limiter = dynamics_node(&mut service, NodeKind::Limiter);
+    let compressor = dynamics_node(&mut service, NodeKind::Compressor);
+    let (source, _, _, _) = ids(&service);
+    let before = service.snapshot();
+    for rejected in [
+        // The gate ratio and knee belong to no other processor, and
+        // non-dynamics nodes carry no gate at all.
+        GraphEdit::SetBuiltinParameter {
+            node: limiter,
+            parameter: BuiltinParameter::GateRatio,
+            value: 4.0,
+        },
+        GraphEdit::SetBuiltinParameter {
+            node: source,
+            parameter: BuiltinParameter::GateKnee,
+            value: 12.0,
+        },
+        // The duck switch exists only on Gate nodes.
+        GraphEdit::SetGateDuck {
+            node: limiter,
+            enabled: true,
+        },
+        GraphEdit::SetGateDuck {
+            node: compressor,
+            enabled: true,
+        },
+        GraphEdit::SetGateDuck {
+            node: source,
+            enabled: true,
+        },
+    ] {
+        assert!(service.edit(rejected).is_err(), "edit must be rejected");
+        assert_eq!(service.snapshot().nodes, before.nodes, "state unchanged");
+        assert_eq!(
+            service.snapshot().candidate_revision,
+            before.candidate_revision
+        );
+    }
+    // The duck rejection names the switch and the only node kind that has it.
+    let cause = service
+        .edit(GraphEdit::SetGateDuck {
+            node: compressor,
+            enabled: true,
+        })
+        .unwrap_err();
+    assert!(cause.contains("Duck"), "{cause}");
+}
+
+#[test]
+fn gate_ratio_knee_and_duck_edits_stay_non_structural_with_own_undo_steps() {
+    let mut service = ServiceGraph::default();
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    // Value edits never prepare anything, matching SetCompressor: the set
+    // still holds exactly what the node's own structural add marked.
+    assert_eq!(service.snapshot().preparing_nodes, vec![gate]);
+    let preparing = service.snapshot().preparing_nodes.clone();
+    for edit in [
+        GraphEdit::SetBuiltinParameter {
+            node: gate,
+            parameter: BuiltinParameter::GateRatio,
+            value: 4.0,
+        },
+        GraphEdit::SetBuiltinParameter {
+            node: gate,
+            parameter: BuiltinParameter::GateKnee,
+            value: 12.0,
+        },
+        GraphEdit::SetGateDuck {
+            node: gate,
+            enabled: true,
+        },
+    ] {
+        assert!(!service.edit(edit).unwrap(), "value edit");
+        assert_eq!(
+            service.snapshot().preparing_nodes,
+            preparing,
+            "preparing set unchanged"
+        );
+    }
+    // Ratio, knee and duck carry distinct undo keys, so one undo only takes
+    // the duck switch back and keeps the two expander parameters.
+    assert!(service.undo());
+    let state = *service
+        .snapshot()
+        .node(gate)
+        .unwrap()
+        .builtin
+        .gate()
+        .unwrap();
+    assert!(!state.duck);
+    assert_eq!(state.ratio, 4.0);
+    assert_eq!(state.knee_db, 12.0);
+}
+
+#[test]
+fn gate_ratio_and_knee_undo_keys_differ_from_each_other_and_from_duck() {
+    let mut graph = moiren_core::graph::LogicalGraph::new();
+    let node = graph
+        .create_node(NodeKind::Gate, 2)
+        .expect("throwaway gate node");
+    let ratio = GraphEdit::SetBuiltinParameter {
+        node,
+        parameter: BuiltinParameter::GateRatio,
+        value: 4.0,
+    }
+    .undo_key()
+    .expect("value edits coalesce");
+    let knee = GraphEdit::SetBuiltinParameter {
+        node,
+        parameter: BuiltinParameter::GateKnee,
+        value: 12.0,
+    }
+    .undo_key()
+    .expect("value edits coalesce");
+    let duck = GraphEdit::SetGateDuck {
+        node,
+        enabled: true,
+    }
+    .undo_key()
+    .expect("value edits coalesce");
+    assert_ne!(ratio, knee);
+    assert_ne!(ratio, duck);
+    assert_ne!(knee, duck);
+}
+
+#[test]
+fn validate_node_state_rejects_gate_ratio_and_knee_outside_their_domains() {
+    use moiren_engine::processor::GateSettings;
+    let mut service = ServiceGraph::default();
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    // The probe is the real Gate node's state, so a rejection below can only
+    // come from the ratio / knee domains.
+    let probe = service.snapshot().node(gate).unwrap().clone();
+    let validate = |state: &GraphNodeState| validate_node_state(state, NodeKind::Gate, 2, 2);
+    assert!(validate(&probe).is_ok());
+    for ratio in [0.5, 101.0] {
+        let mut state = probe.clone();
+        state.builtin = BuiltinState::Gate(GateSettings {
+            ratio,
+            ..Default::default()
+        });
+        assert!(validate(&state).is_err(), "ratio {ratio}");
+    }
+    for knee in [-1.0, 61.0] {
+        let mut state = probe.clone();
+        state.builtin = BuiltinState::Gate(GateSettings {
+            knee_db: knee,
+            ..Default::default()
+        });
+        assert!(validate(&state).is_err(), "knee {knee}");
+    }
+}
+
+#[test]
 fn default_project_resolves_processing_rate_and_profile_buffers() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
     use moiren_engine::host::NodeConfig;

@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 pub(crate) fn edit_parameter_values(edit: &GraphEdit) -> Vec<(ParameterTarget, ParamValue)> {
     use moiren_engine::{
         host::{SendParameter, StripParameter},
-        processor::{Gain, Pan},
+        processor::{Gain, Gate, Pan},
     };
     let node = |node, parameter, value| vec![(ParameterTarget::Node { node, parameter }, value)];
     match edit {
@@ -50,6 +50,9 @@ pub(crate) fn edit_parameter_values(edit: &GraphEdit) -> Vec<(ParameterTarget, P
             parameter,
             value,
         } => node(*id, parameter.id(*processor), value.param_value()),
+        GraphEdit::SetGateDuck { node: id, enabled } => {
+            node(*id, Gate::DUCK, ParamValue::Bool(*enabled))
+        }
         GraphEdit::SetGain { node: id, gain } => node(*id, Gain::LEVEL, ParamValue::Float(*gain)),
         GraphEdit::SetPan { node: id, pan } => node(*id, Pan::POSITION, ParamValue::Float(*pan)),
         GraphEdit::SetMono { node: id, mono } => node(*id, Pan::MONO, ParamValue::Bool(*mono)),
@@ -129,6 +132,7 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
         | GraphEdit::SetBuiltin { node: id, .. }
         | GraphEdit::SetCompressor { node: id, .. }
         | GraphEdit::SetSidechainParameter { node: id, .. }
+        | GraphEdit::SetGateDuck { node: id, .. }
         | GraphEdit::ClearBinding(id)
         | GraphEdit::SetMixer { node: id, .. }
         | GraphEdit::RemoveNode(id)
@@ -219,6 +223,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::SetBuiltinParameter { .. }
         | GraphEdit::SetCompressor { .. }
         | GraphEdit::SetSidechainParameter { .. }
+        | GraphEdit::SetGateDuck { .. }
         | GraphEdit::SetGain { .. }
         | GraphEdit::SetPan { .. }
         | GraphEdit::SetMono { .. }

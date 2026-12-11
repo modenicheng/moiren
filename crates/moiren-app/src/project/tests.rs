@@ -583,6 +583,87 @@ fn sidechain_settings_persist_and_older_documents_default_and_stay_strict() {
 }
 
 #[test]
+fn gate_ratio_knee_and_duck_persist_and_older_documents_default_and_stay_strict() {
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gate,
+            channels: 2,
+        })
+        .unwrap();
+    let gate = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Gate)
+        .unwrap()
+        .id();
+    service
+        .edit(GraphEdit::SetBuiltinParameter {
+            node: gate,
+            parameter: crate::service::BuiltinParameter::GateRatio,
+            value: 4.0,
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::SetBuiltinParameter {
+            node: gate,
+            parameter: crate::service::BuiltinParameter::GateKnee,
+            value: 12.0,
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::SetGateDuck {
+            node: gate,
+            enabled: true,
+        })
+        .unwrap();
+    // The non-default settings survive the document round trip field by
+    // field; untouched fields keep their defaults.
+    let document = ProjectDocument::from_graph("Gate", &service.snapshot()).unwrap();
+    let restored: ProjectDocument =
+        serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(
+        *restored.graph.as_ref().unwrap().restore().unwrap().1[4]
+            .builtin
+            .gate()
+            .unwrap(),
+        GateSettings {
+            ratio: 4.0,
+            knee_db: 12.0,
+            duck: true,
+            ..Default::default()
+        }
+    );
+    // Documents from before the expander parameters carry only the original
+    // five gate fields: they load and take the engine defaults (container
+    // level serde default on `GateSettings`).
+    let mut legacy = serde_json::to_value(&document).unwrap();
+    let builtin = legacy["graph"]["nodes"][4]["builtin"]
+        .as_object_mut()
+        .unwrap();
+    for field in ["ratio", "knee_db", "duck", "sidechain"] {
+        assert!(builtin.remove(field).is_some(), "{field} was present");
+    }
+    let compatible: ProjectDocument = serde_json::from_value(legacy).unwrap();
+    compatible.validate().unwrap();
+    assert_eq!(
+        *compatible.graph.unwrap().restore().unwrap().1[4]
+            .builtin
+            .gate()
+            .unwrap(),
+        GateSettings::default()
+    );
+    // The embedded engine struct keeps `deny_unknown_fields`; an unknown key
+    // inside the gate settings is a corrupt document, not a silent extra.
+    let mut unknown = serde_json::to_value(&document).unwrap();
+    unknown["graph"]["nodes"][4]["builtin"]["mystery"] = 1.into();
+    assert!(serde_json::from_value::<ProjectDocument>(unknown).is_err());
+}
+
+#[test]
 fn older_documents_prepare_the_default_sidechain_initial_values() {
     use crate::service::{DynamicsProcessor, SidechainParameter};
     use moiren_engine::host::ParameterTarget;

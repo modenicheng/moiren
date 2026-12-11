@@ -798,6 +798,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The plugin preset is too large",
     "Compressor parameters only apply to Compressor nodes",
     "Sidechain parameters only apply to Compressor, Gate and Limiter nodes",
+    "Duck only applies to Gate nodes",
     "The value kind does not match the sidechain parameter",
     "The detector source must be Auto, Internal or External",
     "Only Gain nodes have an adjustable gain",
