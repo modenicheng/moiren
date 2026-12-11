@@ -102,7 +102,8 @@ pub struct Compressor {
 impl std::fmt::Debug for Compressor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The conditioner's internals stay module-private; its detection
-        // width is the observable part. The scratch buffers are omitted.
+        // width is the observable part. The scratch buffers and the signal
+        // publisher are omitted.
         f.debug_struct("Compressor")
             .field("envelopes", &self.envelopes)
             .field("conditioner_channels", &self.conditioner.channels())
@@ -370,15 +371,21 @@ impl Compressor {
         ((1.0 - values[9]) + values[9] * wet_gain) * db_to_gain(values[8])
     }
 
-    /// The published detector reading (R-p): the largest per-channel
-    /// attenuation. Linked frames keep every slot equal, so this is slot 0's
-    /// value there — exactly what the pre-sidechain kernel published.
+    /// The published detector reading (R-p). Linked frames advance only slot
+    /// 0 and every channel renders with its gain (R-ae), so after a linked
+    /// frame the reading is slot 0's value — exactly what the pre-sidechain
+    /// kernel published. Unlinked frames keep every slot live, so there the
+    /// reading is the largest per-channel attenuation.
     fn published_reduction_db(&self) -> f64 {
-        self.envelopes
-            .iter()
-            .map(|envelope| envelope.reduction_db)
-            .reduce(f64::max)
-            .unwrap_or(0.0)
+        if self.was_linked {
+            self.envelopes[0].reduction_db
+        } else {
+            self.envelopes
+                .iter()
+                .map(|envelope| envelope.reduction_db)
+                .reduce(f64::max)
+                .unwrap_or(0.0)
+        }
     }
 
     /// One kernel for both transports. In-place storage reads the value it is
@@ -386,11 +393,11 @@ impl Compressor {
     /// of the frame is overwritten — the read fold precedes the write loop.
     ///
     /// `feed` carries port 1's read-only block when the sidechain port is
-    /// connected and `None` when it is not; `Some` of an empty block would
-    /// mean a connected empty feed, a different contract the conditioner
-    /// distinguishes deliberately. `controls` is the block-constant discrete
-    /// schema; the filter frequencies and the stereo link ride per-frame ramp
-    /// samples in `side_ramps` (HPF, LPF, link).
+    /// connected and `None` when it is not; a connected zero-width feed is
+    /// folded to unconnected here (`feed_width == 0` maps to `None`), a
+    /// shape `validate_io` already makes unreachable. `controls` is the
+    /// block-constant discrete schema; the filter frequencies and the stereo
+    /// link ride per-frame ramp samples in `side_ramps` (HPF, LPF, link).
     fn process_linked<S: ProcessingSample, Io: FrameIo<S>>(
         &mut self,
         io: &mut Io,

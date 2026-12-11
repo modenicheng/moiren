@@ -290,11 +290,13 @@ impl SidechainConditioner {
     ///
     /// # Contract
     ///
-    /// * `main` holds one sample per detection channel (`main.len() ==
-    ///   self.channels()`); any other width is caller misuse. The unfiltered
-    ///   internal path hands the slice back untouched (wrong width included),
-    ///   while the filtered path truncates a surplus and zero-pads a
-    ///   shortfall like the scratch buffer everywhere else.
+    /// * `main` holds one sample per live main channel (`main.len() <=
+    ///   self.channels()`); the compressor passes its real width, which
+    ///   `validate_io` allows to sit below the prepared budget. A short
+    ///   main keeps the surplus detection channels silent: the pass-through
+    ///   paths borrow the slice back untouched at its own width, while the
+    ///   buffered paths truncate a surplus and zero-pad a shortfall like
+    ///   the scratch buffer everywhere else.
     /// * An unconnected sidechain port is `None`. `Some(&[])` means
     ///   "connected to an empty feed": it adapts to all-zero detection and —
     ///   unlike `ExternalSilent` — pushes that silence through the enabled
@@ -373,10 +375,10 @@ impl SidechainConditioner {
         }
     }
 
-    /// Copies a feed into the scratch buffer for filtering. Widths other than
-    /// the prepared detection width are caller misuse; the copy stays total
-    /// by truncating a surplus and zero-padding a shortfall, mirroring the
-    /// `adapt_frame` kernel's totality.
+    /// Copies a feed into the scratch buffer for filtering. The width follows
+    /// [`SidechainConditioner::frame`]'s contract (`<= channels`); the copy
+    /// stays total by truncating a surplus and zero-padding a shortfall,
+    /// mirroring the `adapt_frame` kernel's totality.
     fn load(&mut self, feed: &[f64]) {
         let shared = feed.len().min(self.channels);
         self.buffer[..shared].copy_from_slice(&feed[..shared]);

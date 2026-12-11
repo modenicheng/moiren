@@ -954,6 +954,16 @@ fn audition_crossfades_toward_the_detector_and_back() {
                 window[1]
             );
         }
+        // The plateau proves the crossfade actually engaged: at full mix the
+        // output rides the detector signal (1.0), far away from the plain
+        // reference (~9 dB down) — an audition that never mixed in would sit
+        // on the reference everywhere.
+        assert!(
+            (output[0][500] - reference[0][500]).abs() > 0.5,
+            "audition never left the plain path: {} vs {}",
+            output[0][500],
+            reference[0][500]
+        );
         // After the 5 ms ramp back down the mix lands on exactly 0.0 and the
         // plain path resumes: identical to the render that never auditioned.
         assert_equal(&output[0][860..], &reference[0][860..]);
@@ -982,6 +992,10 @@ fn leaving_the_linked_path_carries_the_running_envelope() {
         // restart the attack from silence.
         assert_equal(&switched[0][..4], &linked[0][..4]);
         assert_equal(&switched[0][4..], &linked[0][4..]);
+        // Channel 1 is what pins the slot 0 → rest seed (R-ae): unseeded, its
+        // envelope restarts from idle at the switch and forks off the linked
+        // curve here.
+        assert_equal(&switched[1][4..], &linked[1][4..]);
         // The continuation claim needs the envelope to actually be mid-ramp
         // at the switch: well above a fresh one-step start.
         let fresh = 9.0 * (1.0 - (-1.0_f64 / 2.0).exp());
@@ -1030,6 +1044,171 @@ fn separate_and_in_place_transports_read_the_feed_identically() {
     }
     check::<f64>();
     check::<f32>();
+}
+
+/// Renders the two-stage link scenario at f64 over 12 frames at 1 kHz: the
+/// first six frames run fully unlinked with each channel loud (`true`) or
+/// silent (`false`), the link returns to 1 at frame 6 and both channels
+/// stop dead there. Returns the published reading after the unlinked block
+/// and after the linked one, observed through the real reduction signal —
+/// the surface R-p governs.
+fn published_around_the_link_return(left_loud: bool, right_loud: bool) -> (f32, f32) {
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let topic = bus
+        .register_latest_value("compressor/sidechain/reduction", 0.0_f32)
+        .unwrap();
+    let (control, mut host) = bus.create_host(2).unwrap();
+    let key = control.new_binding().unwrap();
+    let publisher = control.prepare(&topic, key).unwrap();
+    let update = control.prepare_update(&[publisher.erase()]).unwrap();
+    let op = update.op_bindings(key).unwrap();
+    drop(host.activate(update).unwrap());
+    let settings = CompressorSettings {
+        sidechain: SidechainSettings {
+            stereo_link: 0.0,
+            ..SidechainSettings::default()
+        },
+        ..immediate()
+    };
+    let (mut control, mut parameters) = parameter_channel(
+        Compressor::parameters(PROCESSOR, settings).to_vec(),
+        1,
+        1,
+        16,
+        16,
+    )
+    .unwrap();
+    assert_eq!(
+        control
+            .submit(
+                ParameterRequest {
+                    request_id: 1,
+                    plan_revision: 1,
+                    timeline_epoch: 1,
+                    target: ParameterKey {
+                        processor: PROCESSOR,
+                        parameter: Compressor::SC_LINK
+                    },
+                    at: ApplyAt::Frame(6),
+                    value: ParamValue::Float(1.0),
+                    ramp_frames: 0,
+                },
+                0,
+            )
+            .code,
+        ReplyCode::Accepted
+    );
+    let bindings = parameters.bindings(PROCESSOR);
+    let mut compressor = Compressor::with_signal(2, publisher);
+    let mut arena = BufferArena::<f64>::new(
+        &[
+            BufferSlotLayout {
+                channels: 2,
+                capacity_frames: 12,
+            },
+            BufferSlotLayout {
+                channels: 2,
+                capacity_frames: 12,
+            },
+        ],
+        4096,
+    )
+    .unwrap();
+    let input = arena.slot(0).unwrap();
+    let output = arena.slot(1).unwrap();
+    let seed = arena
+        .prepare_io(&[PortAccess::Write {
+            port: 0,
+            slot: input,
+        }])
+        .unwrap();
+    arena
+        .with_io(&seed, 0..12, |io| {
+            let ProcessIo::Separate { mut outputs, .. } = io else {
+                panic!("expected separate IO")
+            };
+            let mut block = outputs.get_mut(0).unwrap();
+            // Loud channels duck their unlinked envelope hard, then stop
+            // dead together with the link switch.
+            for (index, &loud) in [left_loud, right_loud].iter().enumerate() {
+                let channel = block.channel_mut(index);
+                channel[..6].fill(f64::from(loud));
+                channel[6..].fill(0.0);
+            }
+        })
+        .unwrap();
+    let io = arena
+        .prepare_io(&[
+            PortAccess::Read {
+                port: 0,
+                slot: input,
+            },
+            PortAccess::Write {
+                port: 0,
+                slot: output,
+            },
+        ])
+        .unwrap();
+    RtProcessor::<f64>::validate_io(&compressor, &io).unwrap();
+    RtProcessor::<f64>::validate_parameters(&compressor, parameters.view(&bindings)).unwrap();
+    // Subscribed before the first begin_block, so demand is active in both
+    // blocks and the publish path really runs.
+    let mut subscriber = bus.subscribe(&topic, Default::default()).unwrap();
+    let mut readings = [0.0_f32; 2];
+    let mut start = 0;
+    for (stage, count) in [6, 6].into_iter().enumerate() {
+        host.begin_block();
+        let mut remaining = 16;
+        assert_eq!(
+            parameters.next_segment_end(start as u64, (start + count) as u64, &mut remaining),
+            (start + count) as u64,
+        );
+        let ctx = ProcessContext {
+            timeline_start: start as u64,
+            frames: count,
+            processing_sr: 1_000.0,
+            ..CONTEXT
+        };
+        arena
+            .with_io(&io, start..start + count, |io| {
+                compressor.process(&ctx, io, parameters.view(&bindings), host.scope(&op).into())
+            })
+            .unwrap();
+        parameters.advance(count);
+        start += count;
+        crate::test_support::pump(&mut bus);
+        readings[stage] = subscriber
+            .read_latest()
+            .map(|reading| reading.value)
+            .expect("the reduction published every block");
+    }
+    (readings[0], readings[1])
+}
+
+#[test]
+fn the_linked_reading_follows_slot_0_through_a_both_channel_duck() {
+    // Both channels duck while unlinked, so every slot ends the stretch hot:
+    // once the link returns, the reading must follow slot 0's release back
+    // to zero, not a slot frozen at the switch-time duck.
+    let (ducked, released) = published_around_the_link_return(true, true);
+    close(f64::from(ducked), 9.0);
+    assert!(
+        released.abs() < 1e-6,
+        "the reading kept a frozen slot's duck: {released}"
+    );
+}
+
+#[test]
+fn the_linked_reading_ignores_another_channels_stale_duck() {
+    // Only the right channel ducked while unlinked, so slot 0 stayed near
+    // zero: once linked, the reading is slot 0's value, not the stale duck
+    // slot 1 carried into the link.
+    let (ducked, released) = published_around_the_link_return(false, true);
+    close(f64::from(ducked), 9.0);
+    assert!(
+        released.abs() < 1e-6,
+        "the reading kept a stale slot's duck: {released}"
+    );
 }
 
 #[test]
