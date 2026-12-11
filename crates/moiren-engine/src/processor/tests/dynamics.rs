@@ -206,11 +206,12 @@ fn limiter_slow_release_ramp_advances_every_frame_toward_unity() {
             threshold_db: -6.0,
             release_ms: 5_000.0,
             input_gain_db: 0.0,
+            ..LimiterSettings::default()
         };
         let mut samples = vec![vec![2.0]];
         samples[0].extend(std::iter::repeat_n(0.25, 600));
         let output = render::<S, _>(
-            Limiter::new(),
+            Limiter::new(1),
             Limiter::parameters(PROCESSOR, settings).to_vec(),
             &samples,
             &[601],
@@ -247,13 +248,14 @@ fn limiter_caps_linked_peaks_in_both_precisions_and_variable_blocks() {
         let samples = vec![vec![0.25, 2.0, 0.25, -2.0], vec![0.1, 0.1, 2.0, 0.1]];
         for in_place in [false, true] {
             let whole = render::<S, _>(
-                Limiter::new(),
+                Limiter::new(2),
                 Limiter::parameters(
                     PROCESSOR,
                     LimiterSettings {
                         threshold_db: -6.0,
                         release_ms: 0.0,
                         input_gain_db: 0.0,
+                        ..LimiterSettings::default()
                     },
                 )
                 .to_vec(),
@@ -262,13 +264,14 @@ fn limiter_caps_linked_peaks_in_both_precisions_and_variable_blocks() {
                 in_place,
             );
             let split = render::<S, _>(
-                Limiter::new(),
+                Limiter::new(2),
                 Limiter::parameters(
                     PROCESSOR,
                     LimiterSettings {
                         threshold_db: -6.0,
                         release_ms: 0.0,
                         input_gain_db: 0.0,
+                        ..LimiterSettings::default()
                     },
                 )
                 .to_vec(),
@@ -340,6 +343,7 @@ fn limiter_input_gain_automation_continues_across_variable_blocks() {
                     threshold_db: 0.0,
                     release_ms: 0.0,
                     input_gain_db: 0.0,
+                    ..LimiterSettings::default()
                 },
             )
             .to_vec(),
@@ -370,7 +374,7 @@ fn limiter_input_gain_automation_continues_across_variable_blocks() {
             ReplyCode::Accepted
         );
         let bindings = parameters.bindings(PROCESSOR);
-        let mut limiter = Limiter::new();
+        let mut limiter = Limiter::new(1);
         let mut start = 0;
         for count in [1, 3] {
             let end = parameters.next_segment_end(start as u64, (start + count) as u64, &mut 8);

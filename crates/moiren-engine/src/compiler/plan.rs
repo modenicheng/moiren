@@ -235,8 +235,12 @@ impl<S: ProcessingSample> Builder<S> {
                     Some(Binding::Limiter(settings, publisher)) => (settings, publisher),
                     _ => (Default::default(), None),
                 };
-                let (kernel, specs) = Limiter::prepare(self.reserved_id()?, settings);
-                let kernel = publisher.map_or_else(move || kernel, Limiter::with_signal);
+                let (kernel, specs) = Limiter::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = publisher.map_or_else(
+                    move || kernel,
+                    |publisher| Limiter::with_signal(channels, publisher),
+                );
                 self.prepared(kernel, specs)?
             }
             NodeKind::Delay => {
