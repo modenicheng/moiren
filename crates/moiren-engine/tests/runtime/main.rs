@@ -9,7 +9,9 @@ mod io;
 // Loads a native cdylib fixture; incompatible with Miri's process model.
 #[cfg(not(miri))]
 mod plugin;
-// In-process fake instance only; belongs in CI's Miri matrix.
+// In-process fake instances: the synchronous reuse cases run in CI's Miri
+// matrix; the wall-clock host pipelines (the three-step chain and the
+// over-wide reservation gate) are skipped there (see the module docs).
 mod plugin_reuse;
 mod plugin_sidechain;
 mod sidechain_alloc;
