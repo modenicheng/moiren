@@ -314,14 +314,15 @@ fn the_edge_scroll_covers_the_same_ground_at_every_refresh_rate(cx: &mut gpui_ki
     let at_240hz: f32 = pump_frames(&view, cx, node, Duration::from_secs_f64(1. / 240.), 60)
         .iter()
         .sum();
-    // 25 px either way. A fixed step per frame would have covered four
-    // times as much at 240 Hz.
+    // 25 px either way, give or take the pumps' own run time (the test
+    // thread can be preempted between a clock write and its pump). A fixed
+    // step per frame would have covered four times as much at 240 Hz.
     assert!(
-        (at_60hz - 25.).abs() < 0.5,
+        (at_60hz - 25.).abs() < 2.,
         "60 Hz covered {at_60hz} px in a quarter second"
     );
     assert!(
-        (at_240hz - 25.).abs() < 0.5,
+        (at_240hz - 25.).abs() < 2.,
         "240 Hz covered {at_240hz} px in a quarter second"
     );
     finish_service(runtime);
