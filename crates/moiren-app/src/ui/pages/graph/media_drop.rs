@@ -178,9 +178,7 @@ pub(crate) fn target(
 fn media_node(frame: &CanvasFrame, canvas_id: &str) -> Option<moiren_core::graph::NodeId> {
     frame
         .world
-        .nodes
-        .iter()
-        .find(|node| node.id == canvas_id)
+        .node(canvas_id)
         .filter(|node| node.media.is_some())
         .and_then(|node| node.node_id)
 }

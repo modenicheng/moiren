@@ -908,9 +908,6 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Start audio before playback",
     "The media player is not available",
     "One or more selected paths could not be read",
-    // Media playlist playback and import causes: src/service/fault_causes.rs
-    // MEDIA_* keys (`media_error` maps the engine's MediaError variants),
-    // translated at paint via t!(fault.cause.as_str()).
     "Media import requires the managed audio service",
     // Plugin preparation, initialization, and scan failure causes:
     // src/service/fault_causes.rs PLUGIN_* keys, raised by

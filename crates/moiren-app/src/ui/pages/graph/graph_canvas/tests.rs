@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use super::layout::MediaRowLayout;
 use super::{
-    ApplicationRowLayout, Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget, HitTarget,
-    MediaControl, MediaLayout, MediaRowLayout, NodeLayout, WireCurve, node,
+    ApplicationRowLayout, Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget,
+    HitTarget, MediaControl, MediaLayout, NodeLayout, WireCurve, node,
 };
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};

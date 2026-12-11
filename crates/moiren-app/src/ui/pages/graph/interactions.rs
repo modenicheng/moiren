@@ -267,7 +267,7 @@ fn release_hover_tracking(
             return None;
         };
         Some(super::virtual_apps::HoveredApplication {
-            node: resolve_node(&frame.world, node)?,
+            node: frame.world.node_id(node)?,
             row: index,
             control,
         })
@@ -277,13 +277,13 @@ fn release_hover_tracking(
         cx.notify();
     }
     // The media card's hovered control: the same story as the application
-    // row above — a change costs one frame, never a rebuild. F2b's reorder
-    // gesture will own the pointer while it runs, so nothing moves under it.
+    // row above — a change costs one frame, never a rebuild. A reorder
+    // gesture owns the pointer while it runs, so nothing moves under it.
     let media = shell.graph_view.canvas_frame.read().and_then(|frame| {
         let HitTarget::Media { node, control } = frame.hit_test((x, y))? else {
             return None;
         };
-        Some((resolve_node(&frame.world, node)?, control))
+        Some((frame.world.node_id(node)?, control))
     });
     if !shell.drag_active() && shell.graph_view.hovered_media != media {
         shell.graph_view.hovered_media = media;
@@ -509,7 +509,7 @@ pub(super) fn background_down(
                 if event.button == MouseButton::Left
                     && let Some(frame) = shell.graph_view.canvas_frame.read()
                     && let Some(HitTarget::Meter { node }) = frame.hit_test(anchor)
-                    && let Some(node_id) = resolve_node(&frame.world, node)
+                    && let Some(node_id) = frame.world.node_id(node)
                 {
                     if shell.begin_pointer_session(window) {
                         return;
@@ -634,17 +634,6 @@ pub(super) fn camera_fit(
             });
         },
     )
-}
-
-/// Resolves a canvas node id back to its `NodeId` through the projected
-/// world — the reverse of the render-path id conversion, shared by every
-/// card-anchored gesture.
-fn resolve_node(world: &CanvasWorld, id: &str) -> Option<moiren_core::graph::NodeId> {
-    world
-        .nodes
-        .iter()
-        .find(|node| node.id == id)
-        .and_then(|node| node.node_id)
 }
 
 /// The 6 screen-px snap threshold, in world units at the frame's zoom.
@@ -927,7 +916,7 @@ pub(super) fn knob_down(
                 if shell.begin_pointer_session(window) {
                     return;
                 }
-                let Some(node_id) = resolve_node(&nodes, &id) else {
+                let Some(node_id) = nodes.node_id(&id) else {
                     return;
                 };
                 let current = shell
@@ -1003,7 +992,7 @@ pub(super) fn chip(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // The chip selects its card like a press anywhere on it, then
@@ -1076,7 +1065,7 @@ pub(super) fn matrix_cell(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            if let Some(node) = resolve_node(&nodes, &id) {
+            if let Some(node) = nodes.node_id(&id) {
                 shell.select_single_node(node);
                 shell.state.update(cx, |state, _| {
                     state.dispatch(AppRequest::EditGraph(
@@ -1107,7 +1096,7 @@ pub(super) fn record(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // Like the chip, a transport press selects its card; the
@@ -1145,7 +1134,7 @@ pub(super) fn badge(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // The badge opens the fault popover on the card's fault group;
@@ -1174,7 +1163,7 @@ pub(super) fn knob_wheel(
     let nodes = world.clone();
     Rc::new(move |(id, control, notches), _, cx| {
         this.update(cx, |shell, cx| {
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             let edit = {
@@ -1208,7 +1197,7 @@ pub(super) fn expand(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // The card's three-dot glyph opens the same node context menu a

@@ -148,8 +148,8 @@ impl ManagedDriver {
             return;
         }
         let Some(owner) = self.owner.as_ref() else {
-            // D2's action already guards most of this; a race with a
-            // concurrent stop still lands here.
+            // The transport action already refuses to play without a
+            // running session; a concurrent stop can still land here.
             c.media_playback
                 .fail(node, fault_causes::MEDIA_AUDIO_NOT_RUNNING);
             return;

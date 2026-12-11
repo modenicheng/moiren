@@ -168,11 +168,8 @@ pub struct MediaLayout {
 
 /// One track row inside the media card's list window: the six-dot drag
 /// handle, the title, the right-aligned duration and the remove column.
-///
-/// Constructed only by [`MediaLayout::row`]. Hit testing (F2a) reads the
-/// rects; the title/duration texts stay unread until the painter (F1)
-/// lands, so the row type keeps the scoped carve-out for now.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Constructed only by [`MediaLayout::row`]; hit testing reads the rects
+/// and the cached painter the texts.
 #[derive(Debug, Clone)]
 pub struct MediaRowLayout {
     pub bounds: Bounds<f32>,

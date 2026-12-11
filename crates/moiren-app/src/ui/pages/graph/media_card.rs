@@ -344,17 +344,6 @@ fn import_options(directories: bool) -> PathPromptOptions {
     }
 }
 
-/// The reverse of the render-path conversion: resolve the canvas id back to
-/// its `NodeId` through the projected world (the same helper
-/// `interactions` carries for its callbacks).
-fn resolve_node(world: &CanvasWorld, id: &str) -> Option<moiren_core::graph::NodeId> {
-    world
-        .nodes
-        .iter()
-        .find(|node| node.id == id)
-        .and_then(|node| node.node_id)
-}
-
 /// A media card's inner control was pressed. Like the recorder transport,
 /// the press selects its card first (the inspector follows the action).
 /// The row handle never reaches here: the canvas routes it to
@@ -370,7 +359,7 @@ pub(in crate::ui::pages::graph) fn press(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             shell.selection.nodes.clear();

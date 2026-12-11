@@ -20,16 +20,11 @@ pub use camera::Camera;
 pub use curves::CurveSpec;
 pub use frame::{CanvasFrame, HitTarget, PortDirection, PortTarget};
 pub use knob::{CardKnob, FaderAxis, KnobControl};
+pub use layout::MediaLayout;
 pub(super) use layout::matrix_cell;
 pub use layout::{
     ApplicationRowLayout, ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout,
 };
-// F2a's hit testing consumed `MediaLayout`; the row painter (F1) is still
-// the consumer `MediaRowLayout` awaits, so its name keeps the scoped
-// carve-out until then.
-pub use layout::MediaLayout;
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use layout::MediaRowLayout;
 pub use media::{MediaControl, MediaPaint};
 pub use overlays::{OverlayRects, carve};
 pub use wire::{WireCurve, WireGeometry};
@@ -391,6 +386,18 @@ pub fn detail_string(
 }
 
 impl CanvasWorld {
+    /// The card whose canvas id is `canvas_id` — the id the hit test and
+    /// the drag payloads carry.
+    pub fn node(&self, canvas_id: &str) -> Option<&CanvasNode> {
+        self.nodes.iter().find(|node| node.id == canvas_id)
+    }
+
+    /// The reverse of the render-path id conversion: the card's `NodeId`,
+    /// shared by every card-anchored gesture.
+    pub fn node_id(&self, canvas_id: &str) -> Option<moiren_core::graph::NodeId> {
+        self.node(canvas_id).and_then(|node| node.node_id)
+    }
+
     /// The service snapshot is the only topology authority. Positions and
     /// source classes are presentation only — the class table is what a
     /// source node *is* (see [`super::node_catalog::SourceClass`]); the

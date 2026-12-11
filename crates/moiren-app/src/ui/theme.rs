@@ -234,13 +234,13 @@ pub mod card {
     pub const MEDIA_ROWS: usize = 5;
     pub const MEDIA_ROW_H: f32 = 24.;
     /// The six-dot drag handle column of a track row. Only
-    /// `MediaLayout::row` reads it; its painter (F1) reads the row rects.
+    /// `MediaLayout::row` reads it; the painters read the row rects.
     pub const MEDIA_HANDLE_W: f32 = 16.;
     /// The per-row remove button column (hover affordance). Only
-    /// `MediaLayout::row` reads it; its painter (F1) reads the row rects.
+    /// `MediaLayout::row` reads it; the painters read the row rects.
     pub const MEDIA_REMOVE_W: f32 = 20.;
-    /// Right-aligned duration column. Only `MediaLayout::row` reads it; its
-    /// painter (F1) reads the row rects.
+    /// Right-aligned duration column. Only `MediaLayout::row` reads it; the
+    /// painters read the row rects.
     pub const MEDIA_DURATION_W: f32 = 44.;
     pub const MEDIA_FOOTER_H: f32 = 24.;
     /// Footer chip: text button height.
