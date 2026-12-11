@@ -1030,7 +1030,13 @@ impl PluginInstance for Vst3Audio {
                 );
             }
             let plane = &self.aux_zero_planes[slot];
-            let entry = &mut self.input_buses[native];
+            // The native index comes from discovery's enumeration while the
+            // table length comes from a later getBusCount; a misreporting
+            // plugin must not panic the audio thread. Skip an out-of-range
+            // bus — its would-be slot stays an untouched placeholder.
+            let Some(entry) = self.input_buses.get_mut(native) else {
+                continue;
+            };
             // SAFETY: the entry's run was stamped at instantiation to this
             // bus's `channels` slots inside the never-moving pointer
             // storage.
@@ -1048,6 +1054,10 @@ impl PluginInstance for Vst3Audio {
                 }
                 None => {
                     let frames = plane.len() / channels.max(1);
+                    debug_assert!(
+                        outputs.first().map_or(0, |c| c.len()) <= frames,
+                        "block length must not exceed the zero plane's per-row capacity"
+                    );
                     for (row, target) in slots.iter_mut().enumerate() {
                         // SAFETY: the plane holds channels × frames samples
                         // and is never written.
