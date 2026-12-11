@@ -4,6 +4,7 @@ mod chips;
 mod curve_thumb;
 mod dial;
 mod faults;
+mod media;
 mod meters;
 mod previews;
 mod recording;

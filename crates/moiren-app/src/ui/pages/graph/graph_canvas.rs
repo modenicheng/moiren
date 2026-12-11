@@ -12,6 +12,7 @@ pub mod curves;
 mod frame;
 mod knob;
 mod layout;
+mod media;
 mod overlays;
 mod wire;
 
@@ -23,11 +24,17 @@ pub(super) use layout::matrix_cell;
 pub use layout::{
     ApplicationRowLayout, ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout,
 };
-// The media geometry lands ahead of its painters (F1) and hit testing (F2a);
-// outside this module's tests nothing consumes these names yet, so the
-// workspace-wide deny(unused) needs this scoped carve-out until then.
+// F2a's hit testing consumed `MediaLayout`; the row painter (F1) is still
+// the consumer `MediaRowLayout` awaits, so its name keeps the scoped
+// carve-out until then.
+pub use layout::MediaLayout;
 #[cfg_attr(not(test), allow(unused_imports))]
-pub use layout::{MediaLayout, MediaRowLayout};
+pub use layout::MediaRowLayout;
+// `MediaPaint` stays one rung below the module's own visibility: its
+// `dragging` field names `media_card::Gesture` (`pub(in crate::ui)`), so a
+// wider re-export would leak a narrower type (the ApplicationsPaint rule).
+pub use media::MediaControl;
+pub(in crate::ui) use media::MediaPaint;
 pub use overlays::{OverlayRects, carve};
 pub use wire::{WireCurve, WireGeometry};
 
@@ -166,27 +173,29 @@ pub struct CardRecording {
     pub phase: Option<crate::service::RecordingPhase>,
 }
 
-/// 离散、可缓存的曲目行显示信息。
+/// One track row's discrete, cacheable display information.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardTrack {
     pub title: String,
-    /// 已格式化的 "m:ss"；未知是 "—"。
+    /// Preformatted as "m:ss"; `—` when unknown.
     pub duration: String,
-    /// 文件缺失或打不开（观测事实）。
+    /// The file is missing or cannot be opened (an observed fact).
     pub missing: bool,
 }
 
-/// 缓存层需要的媒体卡离散状态；时间与进度是逐帧值，走热层。
+/// The media card's discrete state for the cached layer; time and progress
+/// are per-frame values and belong to the hot layer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardMedia {
     pub phase: crate::service::MediaPhase,
     pub mode: crate::service::PlayMode,
-    /// 活动播放列表的名字（卡内 chip 显示）。
+    /// Name of the active playlist (shown by the card's chip).
     pub playlist_name: String,
-    /// 活动列表的全部曲目（滚动窗口只决定画哪几行）。
+    /// Every track of the active list (the scroll window only decides
+    /// which rows are painted).
     pub tracks: Vec<CardTrack>,
     pub current: Option<usize>,
-    /// 导入进行中（计数在热层读）。
+    /// An import is running (its count is read by the hot layer).
     pub importing: bool,
 }
 

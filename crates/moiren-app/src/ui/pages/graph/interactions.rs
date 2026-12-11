@@ -228,6 +228,7 @@ fn release_hover_tracking(
             | HitTarget::Application { node: id, .. }
             | HitTarget::MatrixCell { node: id, .. }
             | HitTarget::CardAction { node: id, .. }
+            | HitTarget::Media { node: id, .. }
             | HitTarget::Meter { node: id }
             | HitTarget::Badge { node: id } => id.to_owned(),
             HitTarget::Port(port) => return frame.world.node_of_port(port),
@@ -258,6 +259,19 @@ fn release_hover_tracking(
     });
     if shell.graph_view.hovered_application != application {
         shell.graph_view.hovered_application = application;
+        cx.notify();
+    }
+    // The media card's hovered control: the same story as the application
+    // row above — a change costs one frame, never a rebuild. F2b's reorder
+    // gesture will own the pointer while it runs, so nothing moves under it.
+    let media = shell.graph_view.canvas_frame.read().and_then(|frame| {
+        let HitTarget::Media { node, control } = frame.hit_test((x, y))? else {
+            return None;
+        };
+        Some((resolve_node(&frame.world, node)?, control))
+    });
+    if !shell.drag_active() && shell.graph_view.hovered_media != media {
+        shell.graph_view.hovered_media = media;
         cx.notify();
     }
     if shell.graph_view.hovered_node != hovered {

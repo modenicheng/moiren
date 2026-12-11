@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    ApplicationRowLayout, Camera, CanvasFrame, CanvasWorld, ConnectionTarget, HitTarget,
-    MediaLayout, MediaRowLayout, NodeLayout, WireCurve, node,
+    ApplicationRowLayout, Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget, HitTarget,
+    MediaControl, MediaLayout, MediaRowLayout, NodeLayout, WireCurve, node,
 };
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};
@@ -2734,4 +2734,228 @@ fn media_card_projection_carries_tracks_phase_and_mode() {
     assert_eq!(media.phase, MediaPhase::Stopped);
     assert_eq!(media.current, Some(1), "the selection is the fallback");
     assert!(!media.importing);
+}
+
+/// A media card world at zoom 1 with `tracks` fake rows and a preset
+/// (unscaled) list offset; the harvest id makes the scroll map key real.
+fn media_hit_frame(tracks: usize, scroll: f32) -> (CanvasFrame, moiren_core::graph::NodeId) {
+    let ((id, _), _) = id_fixture();
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.node_id = Some(id);
+    media.body_height = theme::card::MEDIA_BODY_H;
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: (0..tracks)
+            .map(|index| super::CardTrack {
+                title: format!("Track {index}"),
+                duration: "—".into(),
+                missing: false,
+            })
+            .collect(),
+        current: None,
+        importing: false,
+    });
+    let mut frame = CanvasFrame::new(
+        Arc::new(CanvasWorld::new(vec![media], Vec::new())),
+        Camera {
+            adjusted: true,
+            ..Camera::default()
+        },
+        viewport(),
+    );
+    frame.media_scroll.insert(id, scroll);
+    (frame, id)
+}
+
+/// Every media control rect answers as its own `HitTarget::Media` — inner
+/// controls own their presses, so none of them can be read as the card
+/// beneath (which would start a drag or a selection).
+#[test]
+fn media_transport_and_footer_controls_own_their_hits() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    for (bounds, control) in [
+        (&m.prev, MediaControl::Prev),
+        (&m.play, MediaControl::PlayPause),
+        (&m.next, MediaControl::Next),
+        (&m.mode, MediaControl::Mode),
+        (&m.playlist_chip, MediaControl::PlaylistChip),
+        (&m.import_files, MediaControl::ImportFiles),
+        (&m.import_folder, MediaControl::ImportFolder),
+        (&m.clear, MediaControl::Clear),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            }),
+            "{control:?} must answer for its own rect"
+        );
+    }
+}
+
+/// A row splits into three disjoint zones (handle / body / remove) and the
+/// window's blank rest below the rows is the `List` target — the wheel and
+/// drop surface that never reads as a row.
+#[test]
+fn media_rows_hit_handle_remove_body_and_the_blank_below_the_rows() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    let row = m.row(3, 0, 0.);
+    // `MediaControl::row` names the row a hit control belongs to (F2b's
+    // reorder gesture resolves its source row through it).
+    assert_eq!(MediaControl::Handle { index: 0 }.row(), Some(0));
+    assert_eq!(MediaControl::Row { index: 2 }.row(), Some(2));
+    assert_eq!(MediaControl::Remove { index: 3 }.row(), Some(3));
+    assert_eq!(MediaControl::Clear.row(), None);
+    for (bounds, control) in [
+        (&row.handle, MediaControl::Handle { index: 0 }),
+        (&row.remove, MediaControl::Remove { index: 0 }),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            })
+        );
+    }
+    // The body zone: anything between the handle's right edge and the
+    // remove column answers as the row itself.
+    let body = Bounds {
+        origin: point(row.handle.right() + 1., row.bounds.origin.y + 1.),
+        size: size(
+            row.remove.left() - row.handle.right() - 2.,
+            row.bounds.size.height - 2.,
+        ),
+    };
+    assert_eq!(
+        hit(&body),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 0 }
+        })
+    );
+    // With three of five slots filled, the fourth slot's area is blank
+    // list window — the List target, not a row and not the card.
+    let blank = Bounds {
+        origin: point(
+            m.list.origin.x + 1.,
+            m.list.origin.y + 3. * theme::card::MEDIA_ROW_H + 1.,
+        ),
+        size: size(m.list.size.width - 2., theme::card::MEDIA_ROW_H - 2.),
+    };
+    assert_eq!(
+        hit(&blank),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::List
+        })
+    );
+}
+
+/// Only the `MEDIA_ROWS` slots of the window are live: the fifth visible
+/// row still answers inside the window, the sixth's rect lies past it and
+/// can never resolve to a media control.
+#[test]
+fn media_rows_past_the_fixed_window_never_hit() {
+    let (frame, _) = media_hit_frame(7, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    // Row 4 is exactly the window's last slot.
+    let last_visible = m.row(7, 4, 0.);
+    assert_eq!(
+        hit(&last_visible.bounds),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 4 }
+        })
+    );
+    // Row 5's rect starts at the window's bottom edge; a point just past
+    // it (in the list/footer gap) is off the window and off every control.
+    let invisible = m.row(7, 5, 0.);
+    let below = frame.window_rect(Bounds {
+        origin: point(
+            invisible.bounds.origin.x + 60.,
+            invisible.bounds.origin.y + 2.,
+        ),
+        size: size(4., 4.),
+    });
+    assert!(!m.list.contains(&point(
+        invisible.bounds.origin.x + 60.,
+        invisible.bounds.origin.y + 2.
+    )));
+    assert!(!matches!(
+        frame.hit_test((f32::from(below.origin.x), f32::from(below.origin.y))),
+        Some(HitTarget::Media { .. })
+    ));
+}
+
+/// The list offset scrolls the window's contents: the window's first slot
+/// shows row 0 at rest and row 1 once one row has scrolled past.
+#[test]
+fn the_media_list_offset_scrolls_which_row_the_first_slot_hits() {
+    fn hit_slot(frame: &CanvasFrame, slot: Bounds<f32>) -> Option<HitTarget<'_>> {
+        let center = frame.window_rect(slot).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    }
+    let (rest, _) = media_hit_frame(7, 0.);
+    let (scrolled, _) = media_hit_frame(7, theme::card::MEDIA_ROW_H);
+    let m = rest.nodes[0].media.as_ref().expect("media body");
+    // The window's first slot, whatever fills it.
+    let slot = m.row(7, 0, 0.).bounds;
+    assert_eq!(
+        hit_slot(&rest, slot),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 0 }
+        })
+    );
+    assert_eq!(
+        hit_slot(&scrolled, slot),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 1 }
+        })
+    );
+}
+
+/// `scrollable_media_list` mirrors the application list's contract: whole
+/// rows only, `None` while everything fits or the cursor sits elsewhere on
+/// the card, and the limit already scaled by the camera.
+#[test]
+fn the_media_list_scrolls_only_past_its_fixed_rows() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let at = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        point(px(f32::from(center.x)), px(f32::from(center.y)))
+    };
+    // Three of five slots filled: nothing to scroll, even on the list.
+    assert_eq!(frame.scrollable_media_list(at(&m.list)), None);
+    // The transport row is never a scroll target.
+    let (frame, id) = media_hit_frame(7, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    assert_eq!(frame.scrollable_media_list(at(&m.mode)), None);
+    // Seven tracks hold two whole rows behind the window.
+    let (node, limit, scale) = frame
+        .scrollable_media_list(at(&m.list))
+        .expect("a 7-track list scrolls");
+    assert_eq!(node, id);
+    assert_close(limit, 2. * theme::card::MEDIA_ROW_H);
+    assert_close(scale, 1.);
 }

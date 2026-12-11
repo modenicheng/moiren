@@ -9,8 +9,8 @@ use rust_i18n::t;
 
 use super::graph_canvas::{
     Camera, CanvasFrame, CanvasNode, CanvasWire, CanvasWorld, ConnectionCandidate,
-    ConnectionTarget, DragGuides, HitTarget, KnobControl, OverlayRects, PortDirection, PortTarget,
-    RecordAction, WireCurve, WireGeometry,
+    ConnectionTarget, DragGuides, HitTarget, KnobControl, MediaControl, MediaPaint, OverlayRects,
+    PortDirection, PortTarget, RecordAction, WireCurve, WireGeometry,
 };
 use crate::ui::monitoring::{DisplayLevel, SpectrumCurve};
 use crate::ui::observe::TestObserve;
@@ -83,13 +83,16 @@ impl NodeSpectrumReading {
 pub(in crate::ui) type NodeSpectrumFn =
     dyn Fn(moiren_core::graph::NodeId, &App) -> Option<NodeSpectrumReading>;
 
-/// What a card's live surfaces show in one paint: the meter reading and
-/// the analyzer curve, both read at paint time, neither part of the
-/// projection.
+/// What a card's live surfaces show in one paint: the meter reading, the
+/// analyzer curve and the media card's scroll/hover/drag bundle, all read
+/// (or assembled) at paint time, none part of the projection.
 #[derive(Clone, Copy, Default)]
 pub(in crate::ui) struct NodeLive<'a> {
     pub meters: Option<&'a NodeMeterReading>,
     pub spectrum: Option<SpectrumCurve<'a>>,
+    /// A media card's paint state; [`MediaPaint::default`] for every other
+    /// kind.
+    pub media: MediaPaint<'a>,
 }
 
 /// The shell's readers for those surfaces, consulted per visible card.
@@ -143,6 +146,9 @@ pub struct CanvasCallbacks {
     /// A recorder card's transport slot was pressed, carrying the affordance
     /// the phase offered at that position.
     pub on_record: Rc<WindowAppCallback<(String, RecordAction)>>,
+    /// A media card's inner control was pressed: canvas node id plus the
+    /// control. Transport, mode, row select/remove and import dispatch here.
+    pub(super) on_media_control: Rc<WindowAppCallback<(String, MediaControl)>>,
     /// A faulted card's "!" badge was pressed: canvas node id plus the
     /// badge's window rect, which anchors the fault detail popover.
     pub on_badge: Rc<WindowAppCallback<(String, Bounds<Pixels>)>>,
@@ -157,6 +163,8 @@ pub struct CanvasCallbacks {
     pub on_zoom: Rc<ZoomFn>,
     pub on_pan: WindowAppFn<(f32, f32)>,
     pub(super) on_application_scroll: virtual_apps::ScrollApplications,
+    /// Wheel over a media card's list window: `(node, position, delta, limit)`.
+    pub(super) on_media_scroll: super::media_card::ScrollMedia,
     pub on_select_node: Rc<SelectFn>,
     pub on_select_wire: Rc<SelectFn>,
     pub on_camera_fit: Rc<CameraFitFn>,
@@ -284,6 +292,7 @@ pub struct CanvasPaintState {
     pub guides: DragGuides,
     pub drag_hidden: Vec<moiren_core::graph::NodeId>,
     pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    pub media_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
 }
 
 fn paint_canvas_layer(
@@ -352,6 +361,15 @@ fn paint_canvas_layer(
                         NodeLive {
                             meters: meters.as_ref(),
                             spectrum: spectrum.as_ref().map(NodeSpectrumReading::curve),
+                            // The cached canvas cannot reach the shell, so
+                            // the hover highlight rides the hot layer (the
+                            // application rows' rule); the scroll offset
+                            // rides the prepaint frame.
+                            media: MediaPaint {
+                                scroll: node.node_id.map_or(0., |id| frame.media_scroll(id)),
+                                hovered: None,
+                                dragging: None,
+                            },
                         },
                         Paint {
                             shapes: &mut *shapes,
@@ -729,10 +747,12 @@ pub fn graph_canvas_view(
         on_app_row,
         on_app_release,
         on_record,
+        on_media_control,
         on_badge,
         on_connection_move,
         on_delete,
         on_cancel,
+        on_media_scroll,
     } = callbacks;
     // The painter and the release path only need the head and the port it
     // pulls from; the picked-up input already shaped the world. The ghost
@@ -743,6 +763,7 @@ pub fn graph_canvas_view(
     // which must also focus the canvas so right-button drags keep keys alive.
     let right_focus = focus.clone();
     let application_scroll = state.application_scroll.clone();
+    let media_scroll = state.media_scroll.clone();
     let input_move: Rc<WindowAppCallback<(Point<Pixels>, Option<MouseButton>)>> =
         Rc::from(on_canvas_mouse_move);
     div()
@@ -758,6 +779,7 @@ pub fn graph_canvas_view(
                     move |bounds, window, cx| {
                         let mut frame = CanvasFrame::new(world.clone(), camera, bounds);
                         frame.application_scroll.clone_from(&application_scroll);
+                        frame.media_scroll.clone_from(&media_scroll);
                         let frame = Rc::new(frame);
                         prepared.publish(Rc::clone(&frame));
                         on_camera_fit(&frame.camera, bounds.size, window, cx);
@@ -957,6 +979,9 @@ pub fn graph_canvas_view(
                             Some(HitTarget::CardAction { node, action }) => {
                                 on_record((node.to_string(), action), window, cx)
                             }
+                            Some(HitTarget::Media { node, control }) => {
+                                on_media_control((node.to_string(), control), window, cx)
+                            }
                             Some(HitTarget::Badge { node }) => {
                                 let anchor = frame
                                     .world
@@ -1091,6 +1116,20 @@ pub fn graph_canvas_view(
                             }
                             ScrollDelta::Lines(lines) => (lines.x * 60., lines.y * 60., false),
                         };
+                        // A media card's list window consumes its wheel the
+                        // same way the application list does: scrolling rows
+                        // never pans or zooms the canvas.
+                        if !control
+                            && !event.modifiers.shift
+                            && delta_y.abs() >= delta_x.abs()
+                            && delta_y != 0.
+                            && let Some((node, limit, scale)) =
+                                frame.scrollable_media_list(event.position)
+                            && on_media_scroll((node, event.position, delta_y / scale, limit), cx)
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
                         if !control
                             && !event.modifiers.shift
                             && delta_y.abs() >= delta_x.abs()

@@ -581,6 +581,7 @@ pub(crate) fn page(
             guides,
             drag_hidden,
             application_scroll: shell.graph_view.application_scroll.snapshot(),
+            media_scroll: shell.graph_view.media_scroll.snapshot(),
         },
         crate::ui::pages::graph::graph_canvas_view::CanvasCallbacks {
             focus: shell.graph_view.focus.clone(),
@@ -602,6 +603,7 @@ pub(crate) fn page(
             on_app_row: virtual_apps::press(&this),
             on_app_release: virtual_apps::release(&this),
             on_record: interactions::record(&this, &world),
+            on_media_control: media_card::press(&this, &world),
             on_badge: interactions::badge(&this, &world),
             on_knob_wheel: interactions::knob_wheel(&this, &world),
             on_expand: interactions::expand(&this, &world),
@@ -614,6 +616,7 @@ pub(crate) fn page(
             on_zoom: interactions::zoom(&this),
             on_pan: interactions::scroll_pan(&this),
             on_application_scroll: virtual_apps::scroll(&this),
+            on_media_scroll: media_card::scroll(&this),
             on_select_node: interactions::select_node(&this, &world),
             on_select_wire: interactions::select_wire(&this),
             on_camera_fit: interactions::camera_fit(&this, &world),

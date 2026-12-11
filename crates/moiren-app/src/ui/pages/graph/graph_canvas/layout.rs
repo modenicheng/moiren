@@ -142,37 +142,36 @@ pub struct MediaLayout {
     pub play: Bounds<f32>,
     pub next: Bounds<f32>,
     pub mode: Bounds<f32>,
-    /// 右侧时间文字 "m:ss / m:ss"：逐帧值，只在热层画。
+    /// The time text on the right, "m:ss / m:ss": a per-frame value,
+    /// painted by the hot layer only.
     pub clock: TextLayout,
-    /// 曲目列表窗口（固定 MEDIA_ROWS 行高）。
+    /// The track list window (a fixed `MEDIA_ROWS` row heights).
     pub list: Bounds<f32>,
-    /// 空态 / 导入中提示文字。
+    /// The empty-state / importing hint text.
     pub notice: TextLayout,
     pub footer: Bounds<f32>,
-    /// 活动播放列表 chip（左：圆角底 + 列表名 + 下拉箭头；点开播放列表菜单）。
+    /// The active playlist chip (left: rounded background + list name +
+    /// dropdown arrow; opens the playlist menu).
     pub playlist_chip: Bounds<f32>,
-    /// 导入文件（仅图标，20×20）。
+    /// Import files (icon only, 20×20).
     pub import_files: Bounds<f32>,
-    /// 导入文件夹（仅图标，20×20）。
+    /// Import folder (icon only, 20×20).
     pub import_folder: Bounds<f32>,
-    /// 清空列表（图标 + 文字，右对齐）。
+    /// Clear list (icon + text, right-aligned).
     pub clear: Bounds<f32>,
     /// World layout carries 1, a projected layout the camera zoom — the same
     /// convention as [`NodeLayout::scale`], which [`Self::row`] and
     /// [`Self::scroll_limit`] need to turn unscaled scroll offsets and row
     /// heights into the layout's own space.
-    // Outside tests nothing reads it back yet (the media painter does once
-    // F1 lands), so deny(unused) needs this scoped carve-out.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub scale: f32,
 }
 
 /// One track row inside the media card's list window: the six-dot drag
 /// handle, the title, the right-aligned duration and the remove column.
 ///
-/// Constructed only by [`MediaLayout::row`], whose consumers (the media
-/// painter and hit testing) land after this task; tests exercise it in the
-/// meantime.
+/// Constructed only by [`MediaLayout::row`]. Hit testing (F2a) reads the
+/// rects; the title/duration texts stay unread until the painter (F1)
+/// lands, so the row type keeps the scoped carve-out for now.
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct MediaRowLayout {
@@ -281,9 +280,6 @@ impl MediaLayout {
 
     /// Scaled scroll range behind the fixed row window: whole rows only, so
     /// the window never rests between rows.
-    // Consumed by the media wheel handling (F2a) once it lands; tests read
-    // it today.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn scroll_limit(&self, tracks: usize) -> f32 {
         tracks.saturating_sub(theme::card::MEDIA_ROWS) as f32
             * theme::card::MEDIA_ROW_H
@@ -294,9 +290,6 @@ impl MediaLayout {
     /// wheel offset) and is clamped here against [`Self::scroll_limit`] in
     /// the same units; rows past the window keep their rects — the caller
     /// clips them.
-    // Consumed by the media painter (F1) and hit testing (F2a) once they
-    // land; tests read it today.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn row(&self, tracks: usize, index: usize, scroll: f32) -> MediaRowLayout {
         let limit = self.scroll_limit(tracks) / self.scale;
         let scroll = scroll.clamp(0., limit);

@@ -12,6 +12,7 @@ use super::super::NodeLive;
 use super::chips::paint_binding_chip;
 use super::curve_thumb::paint_curve_thumb;
 use super::dial::paint_knob;
+use super::media::paint_media;
 use super::meters::paint_meter_bars;
 use super::previews::paint_matrix_preview;
 use super::recording::paint_recording_strip;
@@ -410,6 +411,21 @@ pub(in crate::ui) fn paint_node(
                 recording,
                 strip,
                 layout.scale,
+                Paint {
+                    shapes: &mut *shapes,
+                    window: &mut *window,
+                },
+                cx,
+            );
+        } else if let (Some(_media), Some(media_layout)) = (&node.media, &layout.media) {
+            // F1 replaces the stub with the real transport/list/footer
+            // paint; the scroll/hover/drag bundle rides `live.media`.
+            paint_media(
+                frame,
+                media_layout,
+                layout,
+                live.media,
+                tint,
                 Paint {
                     shapes: &mut *shapes,
                     window: &mut *window,

@@ -42,6 +42,13 @@ pub enum HitTarget<'a> {
         node: &'a str,
         action: RecordAction,
     },
+    /// A media playlist card's inner control. Inner controls win over the
+    /// card (the application-row rule): a press must never start a card
+    /// drag, and the list window keeps the wheel for itself.
+    Media {
+        node: &'a str,
+        control: super::MediaControl,
+    },
     /// A card's meter column, lamp included: a press here resets the node's
     /// clip latch, exactly as a press on a mixer strip's meter track does.
     /// Meters win over the card so that press never starts a card drag.
@@ -75,6 +82,7 @@ pub struct CanvasFrame {
     pub nodes: Vec<NodeLayout>,
     pub wires: Vec<WireGeometry>,
     pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    pub media_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
 }
 
 impl CanvasFrame {
@@ -94,6 +102,7 @@ impl CanvasFrame {
                 .map(|wire| WireCurve::new(wire.from, wire.to).project(camera))
                 .collect(),
             application_scroll: Default::default(),
+            media_scroll: Default::default(),
             world,
             camera,
             bounds,
@@ -104,6 +113,13 @@ impl CanvasFrame {
         node.node_id
             .and_then(|id| self.application_scroll.get(&id).copied())
             .unwrap_or(0.)
+    }
+
+    /// A media card's unscaled list offset. The scroll map arrives empty at
+    /// construction and is filled from the shell's snapshot at prepaint,
+    /// exactly like `application_scroll`.
+    pub fn media_scroll(&self, node: moiren_core::graph::NodeId) -> f32 {
+        self.media_scroll.get(&node).copied().unwrap_or(0.)
     }
 
     pub fn scrollable_application_list(
@@ -127,6 +143,35 @@ impl CanvasFrame {
         }
         let limit = layout.application_scroll_limit(node.application_rows.len());
         (limit > 0.).then_some((node.node_id?, limit, layout.scale))
+    }
+
+    /// The media list window under `position` that can still scroll: the
+    /// node, the remaining **scaled** range (`MediaLayout::scroll_limit`
+    /// already carries the camera zoom) and the layout's scale, so the
+    /// wheel delta can be turned into unscaled offsets. `None` keeps the
+    /// wheel on the canvas's own pan/zoom policy.
+    pub fn scrollable_media_list(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(moiren_core::graph::NodeId, f32, f32)> {
+        let (x, y) = self.local_position((f32::from(position.x), f32::from(position.y)));
+        let cursor = point(x, y);
+        if !self.viewport().contains(&cursor) {
+            return None;
+        }
+        let (node, layout) = self
+            .world
+            .nodes
+            .iter()
+            .zip(&self.nodes)
+            .rev()
+            .find(|(_, layout)| layout.card.contains(&cursor))?;
+        let media = layout.media.as_ref()?;
+        if !media.list.contains(&cursor) {
+            return None;
+        }
+        let limit = media.scroll_limit(node.media.as_ref()?.tracks.len());
+        (limit > 0.).then_some((node.node_id?, limit, media.scale))
     }
     pub fn local_position(&self, window: (f32, f32)) -> (f32, f32) {
         (
@@ -250,6 +295,75 @@ impl CanvasFrame {
                 }
                 if let Some(hit) = slot(&strip.stop, RecordAction::Stop) {
                     return Some(hit);
+                }
+            }
+            // A media card's inner controls answer before the card does (the
+            // application-row rule), in paint order: transport, mode, chip,
+            // the footer actions, then the visible rows — handle, remove,
+            // body — with the window's blank rest as the wheel/drop target.
+            if let (Some(media), Some(media_layout)) = (node.media.as_ref(), layout.media.as_ref())
+            {
+                let cursor = point(local.0, local.1);
+                let slot = |bounds: &Bounds<f32>, control: super::MediaControl| {
+                    bounds.contains(&cursor).then_some(HitTarget::Media {
+                        node: &node.id,
+                        control,
+                    })
+                };
+                for (bounds, control) in [
+                    (&media_layout.prev, super::MediaControl::Prev),
+                    (&media_layout.play, super::MediaControl::PlayPause),
+                    (&media_layout.next, super::MediaControl::Next),
+                    (&media_layout.mode, super::MediaControl::Mode),
+                    (
+                        &media_layout.playlist_chip,
+                        super::MediaControl::PlaylistChip,
+                    ),
+                    (&media_layout.import_files, super::MediaControl::ImportFiles),
+                    (
+                        &media_layout.import_folder,
+                        super::MediaControl::ImportFolder,
+                    ),
+                    (&media_layout.clear, super::MediaControl::Clear),
+                ] {
+                    if let Some(hit) = slot(bounds, control) {
+                        return Some(hit);
+                    }
+                }
+                if media_layout.list.contains(&cursor) {
+                    let scroll = node.node_id.map_or(0., |id| self.media_scroll(id));
+                    let tracks = media.tracks.len();
+                    for index in 0..tracks {
+                        let row = media_layout.row(tracks, index, scroll);
+                        // Rows keep their rects past the window (the paint
+                        // clips), so the walk skips the ones scrolled off
+                        // the top and stops at the first wholly below it.
+                        if row.bounds.bottom() <= media_layout.list.origin.y {
+                            continue;
+                        }
+                        if row.bounds.origin.y >= media_layout.list.bottom() {
+                            break;
+                        }
+                        let control = if row.handle.contains(&cursor) {
+                            Some(super::MediaControl::Handle { index })
+                        } else if row.remove.contains(&cursor) {
+                            Some(super::MediaControl::Remove { index })
+                        } else if row.bounds.contains(&cursor) {
+                            Some(super::MediaControl::Row { index })
+                        } else {
+                            None
+                        };
+                        if let Some(control) = control {
+                            return Some(HitTarget::Media {
+                                node: &node.id,
+                                control,
+                            });
+                        }
+                    }
+                    return Some(HitTarget::Media {
+                        node: &node.id,
+                        control: super::MediaControl::List,
+                    });
                 }
             }
             // The card's meter column, clip lamp included, answers its own

@@ -10,7 +10,9 @@ use super::graph_canvas_view::{
 };
 use super::*;
 use crate::service::RecordingPhase;
-use crate::ui::pages::graph::graph_canvas::{CanvasFrame, RecordingLayout};
+use crate::ui::pages::graph::graph_canvas::{
+    CanvasFrame, MediaControl, MediaPaint, RecordingLayout,
+};
 use crate::ui::shell::hot::{HotLayerView, HotSurface};
 use crate::ui::shell::panel::{ArcSnapshot, CachedPanel, PanelHost, PublishRef};
 use std::rc::Rc;
@@ -56,6 +58,7 @@ pub(crate) struct ControlsKey {
     canvas: Option<(f32, f32)>,
     selected_nodes: Vec<moiren_core::graph::NodeId>,
     application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    media_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
     // The connection drag's identity: which port it pulls from and — when
     // it picked an edge up off its input — that input. The cursor moves per
@@ -96,6 +99,7 @@ impl ControlsKey {
             canvas: shell.graph_view.canvas_size,
             selected_nodes: shell.selection.nodes.iter().copied().collect(),
             application_scroll: shell.graph_view.application_scroll.snapshot(),
+            media_scroll: shell.graph_view.media_scroll.snapshot(),
             selected_route: shell.selection.route,
             connection_drag: shell
                 .graph_gestures
@@ -261,8 +265,16 @@ pub(crate) struct GraphViewState {
     pub(crate) overlays: crate::ui::pages::graph::graph_canvas::OverlayRects,
     pub(crate) canvas_size: Option<(f32, f32)>,
     pub(in crate::ui) application_scroll: super::virtual_apps::ApplicationScroll,
+    /// Media card list offsets (unscaled), the same shape as the
+    /// application rows': shared between the wheel handler and the cached
+    /// canvas frame, snapshotted into the cache key.
+    pub(in crate::ui) media_scroll: super::media_card::MediaScroll,
     pub(crate) hovered_node: Option<moiren_core::graph::NodeId>,
     pub(in crate::ui) hovered_application: Option<super::virtual_apps::HoveredApplication>,
+    /// The media card control under the pointer, maintained by
+    /// `interactions::background_move` (a change costs one notify, never a
+    /// rebuild) and consumed by the media paint bundle.
+    pub(in crate::ui) hovered_media: Option<(moiren_core::graph::NodeId, MediaControl)>,
     pub(crate) spectrum_scratch: Vec<f32>,
     /// The canvas world from the last rebuild, reused whenever nothing it
     /// contains moved (audit A-1).
@@ -519,6 +531,15 @@ fn paint_dragged_entities(
                     crate::ui::pages::graph::graph_canvas_view::NodeLive {
                         meters: reading.as_ref(),
                         spectrum,
+                        media: MediaPaint {
+                            scroll: frame.media_scroll(id),
+                            hovered: shell
+                                .graph_view
+                                .hovered_media
+                                .filter(|(hovered, _)| *hovered == id)
+                                .map(|(_, control)| control),
+                            dragging: None,
+                        },
                     },
                     crate::ui::pages::graph::graph_canvas_view::Paint {
                         shapes: &mut shapes,
