@@ -66,6 +66,11 @@ impl<T: Copy + Send> LatestEndpoint<'_, ValueSlot<T>> {
 }
 
 /// Exclusive prepared input borrow. Dropping it aborts without publication.
+///
+/// The shape-typed guard for a Latest transport, produced through
+/// [`crate::SignalScope::try_write`]. Generic code that must not name the
+/// transport uses the erased [`crate::SignalBlockWriteGuard`] from
+/// [`crate::SignalScope::try_write_uniform`] instead.
 #[must_use = "a block write is only published by an explicit commit"]
 pub struct BlockWriteGuard<'a, H: Copy + Send, E: Copy + Send> {
     endpoint: LatestEndpoint<'a, BlockSlot<H, E>>,
