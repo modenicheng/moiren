@@ -5,8 +5,8 @@ use super::dynamics::{
     validate_float_domains, validate_sidechain_io,
 };
 use super::sidechain::{
-    FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainSettings, SidechainSource,
-    linked_level_db,
+    FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
+    SidechainSource, linked_level_db,
 };
 use crate::{
     buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
@@ -70,17 +70,6 @@ impl CompressorEnvelope {
         reduction_db: 0.0,
         hold_elapsed_frames: 0,
     };
-}
-
-/// The block-constant conditioning request: the discrete schema only changes
-/// at block boundaries, while the two filter frequencies and the stereo link
-/// ride per-frame ramp samples beside it.
-#[derive(Debug, Clone, Copy)]
-struct SidechainControls {
-    source: SidechainSource,
-    audition: bool,
-    hpf_enabled: bool,
-    lpf_enabled: bool,
 }
 
 /// Feedforward peak compressor whose detector runs through the shared

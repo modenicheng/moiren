@@ -159,6 +159,17 @@ pub(in crate::processor) fn linked_amplitude(peak: f64, peak_max: f64, link: f64
     peak_max.powf(link) * peak.powf(1.0 - link)
 }
 
+/// The block-constant conditioning request: the discrete schema only changes
+/// at block boundaries, while the two filter frequencies and the stereo link
+/// ride per-frame ramp samples beside it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SidechainControls {
+    pub(super) source: SidechainSource,
+    pub(super) audition: bool,
+    pub(super) hpf_enabled: bool,
+    pub(super) lpf_enabled: bool,
+}
+
 /// Conditioning parameters for one frame. Frequencies are per-frame ramp
 /// samples; the rest are constant within a block.
 #[derive(Debug, Clone, Copy, PartialEq)]
