@@ -40,7 +40,8 @@ cargo test --locked -p moiren-app --features gpui-test
 
 - 运行时门禁由 `.github/workflows/runtime-foundation.yml` 执行。安装包构建与发版由 `.github/workflows/windows-release.yml` 执行。
 - PR 由 `.github/scripts/detect-changes.sh` 把 diff 映射到测试面（含 crate 依赖闭包）并生成动态 Miri 矩阵；push 到 main 恒全量。
-- 门禁包含：fmt、Linux（仅便携 crate：不含 `moiren-app` 桌面 UI）与 Windows（全工作区含 `moiren-app`）的 `cargo-nextest` 测试与 clippy（编解码与音频仿真 crate（`flacenc`/`claxon`/`mp3lame-sys`/`moiren-engine`/`moiren-windows-audio`）在 dev/test profile 以 `opt-level = 2` 编译）、含可移植 `unsafe` 的 3 个 crate 的 Miri（`moiren-signal`、`moiren-engine` unsafe/RT 契约、`moiren-windows-audio` `vad::pcm`，stacked 与 Tree Borrows 两种）、rt-check、VAD driver 便携测试。
+- 门禁包含：fmt、Linux（仅便携 crate：不含 `moiren-app` 桌面 UI）与 Windows 并行分片（`test-windows-core` 覆盖便携/Windows 核心 crate 与 `rt-check`，`test-windows-app` 覆盖 `moiren-app` 桌面与 headless 验收）的 `cargo-nextest` 测试与 clippy（编解码与音频仿真 crate（`flacenc`/`claxon`/`mp3lame-sys`/`moiren-engine`/`moiren-windows-audio`）在 dev/test profile 以 `opt-level = 2` 编译）、含可移植 `unsafe` 的 3 个 crate 的 Miri（`moiren-signal` 按两种模型各拆 2 个并行 hash 分片、`moiren-engine` unsafe/RT 契约、`moiren-windows-audio` `vad::pcm`，stacked 与 Tree Borrows 两种）、rt-check、VAD driver 便携测试。
+- 缓存新鲜度由 `.github/scripts/sync-cache-mtimes.py` 维护：与 `Swatinem/rust-cache` 伴随保存源文件的 SHA-256 与 mtime 清单；命中缓存后未改动文件恢复已记录的 mtime，有改动（含堆叠 PR 或回退提交导致的较早提交时间）或新增文件强制设为严格晚于 `target/` 产物的时间戳，避免复用过期 `.rlib`。
 - `moiren-core` 通过 `#![forbid(unsafe_code)]` 在编译期静态证明安全，不进 Miri；`moiren-plugins` 与 `moiren-app` 也不进 Miri（前者测试 spawn rustc 并加载真实 dylib，后者需要桌面栈）。
 - 注意：**crate 目录内的文档（含 `crates/*/AGENTS.md`）会触发该 crate 的测试面**；根级 docs 通常不触发。文档 PR 也可能跑全 crate 测试，这是映射的既有设计，不是异常。
 - 未知路径与根 manifest/lock/toolchain/workflow/CI 脚本变化会保守回退到全量。

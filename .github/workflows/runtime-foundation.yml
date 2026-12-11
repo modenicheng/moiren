@@ -27,6 +27,7 @@ jobs:
       miri_matrix: ${{ steps.surfaces.outputs.miri_matrix }}
       rtcheck: ${{ steps.surfaces.outputs.rtcheck }}
       vad: ${{ steps.surfaces.outputs.vad }}
+      app: ${{ steps.surfaces.outputs.app }}
       any: ${{ steps.surfaces.outputs.any }}
       linux_any: ${{ steps.surfaces.outputs.linux_any }}
     steps:
@@ -53,6 +54,8 @@ jobs:
           fi
       - name: Self-test the surface mapping
         run: .github/scripts/detect-changes.test.sh
+      - name: Self-test cache mtime sync
+        run: python3 .github/scripts/sync-cache-mtimes.test.py
 
   fmt:
     runs-on: ubuntu-latest
@@ -82,17 +85,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Restore git mtimes for Cargo cache freshness
-        run: python3 .github/scripts/restore-mtime.py
       - run: rustup toolchain install stable --profile minimal
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-nextest,mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-test-v1
+          shared-key: linux-test-v2
           cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/moiren-cache
+      - name: Sync source mtimes with restored Cargo cache
+        run: python3 .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Run portable workspace tests and examples
         if: needs.changes.outputs.linux_pkgs != ''
         run: |
@@ -134,14 +137,14 @@ jobs:
         if: needs.changes.outputs.rtcheck == 'true'
         run: cargo +stable nextest run --locked --no-tests=fail --manifest-path tools/rt-check/Cargo.toml
 
-  test-windows:
+  test-windows-core:
     needs: changes
-    if: needs.changes.outputs.any == 'true'
+    if: needs.changes.outputs.linux_any == 'true'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     env:
       # Word-split on purpose: the cargo -p list is space-separated.
-      PKGS: ${{ needs.changes.outputs.pkgs }}
+      LINUX_PKGS: ${{ needs.changes.outputs.linux_pkgs }}
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -158,9 +161,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Restore git mtimes for Cargo cache freshness
-        run: python .github/scripts/restore-mtime.py
       - name: Configure lld-link if available
         shell: pwsh
         run: |
@@ -175,18 +175,20 @@ jobs:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: win-test-v1
+          shared-key: win-test-core-v2
           cache-workspace-crates: true
-      - name: Run Windows workspace tests and examples
-        if: needs.changes.outputs.pkgs != ''
+          cache-directories: ${{ runner.temp }}/moiren-cache
+      - name: Sync source mtimes with restored Cargo cache
+        run: python .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
+      - name: Run Windows core workspace tests and examples
+        if: needs.changes.outputs.linux_pkgs != ''
         run: |
           rm -rf target/tmp
           pkgs=()
           features=()
           has_engine=false
           has_audio=false
-          has_app=false
-          for pkg in $PKGS; do
+          for pkg in $LINUX_PKGS; do
             pkgs+=(-p "$pkg")
             case "$pkg" in
               moiren-engine)
@@ -197,28 +199,17 @@ jobs:
                 has_audio=true
                 features+=(moiren-windows-audio/vad-probe)
                 ;;
-              moiren-app)
-                has_app=true
-                features+=(moiren-app/gpui-test,moiren-app/vad-integration-probe)
-                ;;
             esac
           done
           feature_flags=()
           if [ "${#features[@]}" -gt 0 ]; then
             feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
           fi
-          # One unified build for all requested packages and features so
-          # moiren-app and moiren-engine never compile twice in the same job.
           cargo +stable nextest run --locked --no-tests=fail "${feature_flags[@]}" "${pkgs[@]}"
           if $has_audio; then
             audio_feats="vad-probe"
-            if $has_engine || $has_app; then audio_feats+=",moiren-engine/mp3,moiren-engine/flac"; fi
+            if $has_engine; then audio_feats+=",moiren-engine/mp3,moiren-engine/flac"; fi
             cargo +stable nextest run --locked --no-tests=fail -p moiren-windows-audio --features "$audio_feats" --example vad_lifecycle --example vad_native --example vad_active_lifecycle
-          fi
-          if $has_app; then
-            app_feats="gpui-test,vad-integration-probe"
-            if $has_audio; then app_feats+=",moiren-windows-audio/vad-probe"; fi
-            cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features "$app_feats" --example vad_integration
           fi
           cargo +stable test --locked --doc "${feature_flags[@]}" "${pkgs[@]}"
           if $has_engine; then
@@ -226,14 +217,58 @@ jobs:
             cargo +stable run --locked -p moiren-engine --features mp3,flac --example logical_graph
             cargo +stable run --locked -p moiren-engine --features mp3,flac --example managed_graph
           fi
-          if $has_app; then
-            app_feats="gpui-test,vad-integration-probe"
-            if $has_audio; then app_feats+=",moiren-windows-audio/vad-probe"; fi
-            cargo +stable run --locked -p moiren-app --features "$app_feats" -- --gain 0.25
-          fi
       - name: Test native-owner realtime contracts
         if: needs.changes.outputs.rtcheck == 'true'
         run: cargo +stable nextest run --locked --no-tests=fail --manifest-path tools/rt-check/Cargo.toml
+
+  test-windows-app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:CARGO_HOME, $env:RUSTUP_HOME, $env:RUNNER_TEMP) |
+            Where-Object { $_ }
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch {}
+          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Configure lld-link if available
+        shell: pwsh
+        run: |
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (Test-Path $llvmBin) { $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
+          if ((Get-Command lld-link -ErrorAction SilentlyContinue) -or (Test-Path "$llvmBin\lld-link.exe")) {
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+      - run: rustup toolchain install stable --profile minimal
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: win-test-app-v2
+          cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/moiren-cache
+      - name: Sync source mtimes with restored Cargo cache
+        run: python .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
+      - name: Run moiren-app tests and headless checks
+        run: |
+          rm -rf target/tmp
+          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features gpui-test,vad-integration-probe
+          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features gpui-test,vad-integration-probe --example vad_integration
+          cargo +stable test --locked --doc -p moiren-app --features gpui-test,vad-integration-probe
+          cargo +stable run --locked -p moiren-app --features gpui-test,vad-integration-probe -- --gain 0.25
 
   clippy-linux:
     needs: changes
@@ -248,14 +283,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Restore git mtimes for Cargo cache freshness
-        run: python3 .github/scripts/restore-mtime.py
       - run: rustup toolchain install stable --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-clippy-v1
+          shared-key: linux-clippy-v2
           cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/moiren-cache
+      - name: Sync source mtimes with restored Cargo cache
+        run: python3 .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Lint changed portable crates
         run: |
           features=()
@@ -294,14 +329,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Restore git mtimes for Cargo cache freshness
-        run: python .github/scripts/restore-mtime.py
       - run: rustup toolchain install stable --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: win-clippy-v1
+          shared-key: win-clippy-v2
           cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/moiren-cache
+      - name: Sync source mtimes with restored Cargo cache
+        run: python .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Lint changed crates
         run: |
           features=()
@@ -350,24 +385,27 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Restore git mtimes for Cargo cache freshness
-        run: python3 .github/scripts/restore-mtime.py
       - run: rustup toolchain install "$MIRI_TOOLCHAIN" --profile minimal --component miri --component rust-src
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
         with:
           tool: cargo-nextest
-      # Caches cargo registry, build artifacts, and the pinned Miri sysroot.
+      # Caches cargo registry, build artifacts, the pinned Miri sysroot, and
+      # the source hash manifest.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: miri-v1
+          shared-key: miri-v2
           cache-workspace-crates: true
-          cache-directories: /home/runner/.cache/miri
+          cache-directories: |
+            /home/runner/.cache/miri
+            ${{ runner.temp }}/moiren-cache
+      - name: Sync source mtimes with restored Cargo cache
+        run: python3 .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - run: cargo +"$MIRI_TOOLCHAIN" miri setup
       - name: Run Miri contracts
         env:
           TARGETS: ${{ matrix.targets }}
           FILTER: ${{ matrix.filter }}
+          PARTITION: ${{ matrix.partition }}
           MIRIFLAGS: ${{ matrix.model == 'tree' && '-Zmiri-tree-borrows' || '' }}
         run: |
           args=(--locked --no-fail-fast --no-tests=fail -p "${{ matrix.package }}")
@@ -377,6 +415,9 @@ jobs:
           fi
           if [ -n "$FILTER" ]; then
             args+=(-E "$FILTER")
+          fi
+          if [ -n "$PARTITION" ]; then
+            args+=(--partition "$PARTITION")
           fi
           cargo +"$MIRI_TOOLCHAIN" miri nextest run "${args[@]}"
 
