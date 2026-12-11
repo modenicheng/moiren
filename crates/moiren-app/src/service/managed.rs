@@ -21,6 +21,7 @@ mod imports;
 mod lifecycle;
 mod meters;
 mod parameters;
+mod playback;
 mod recordings;
 #[cfg(test)]
 mod tests;
@@ -198,6 +199,12 @@ pub struct ManagedDriver {
     /// Live recording sessions, one per recorder node at most; each reserves
     /// its cleanup slot upfront (see `recordings::OwnedRecording`).
     recording_sessions: BTreeMap<NodeId, recordings::OwnedRecording>,
+    /// Live media playback sessions, one per media playlist node at most;
+    /// each reserves its cleanup slot upfront (see `playback::OwnedPlayback`).
+    playback_sessions: BTreeMap<NodeId, playback::OwnedPlayback>,
+    /// Round-robin cursor of the per-tick missing-file probe
+    /// (`playback::MissingProbe`).
+    playback_probe: playback::MissingProbe,
     completions: Option<CompletionQueue<Completion>>,
     edits: Vec<PendingEdit>,
     parameters: Vec<PendingParameter>,
@@ -273,6 +280,8 @@ impl ManagedDriver {
             },
             owner: None,
             recording_sessions: BTreeMap::new(),
+            playback_sessions: BTreeMap::new(),
+            playback_probe: playback::MissingProbe::default(),
             completions: None,
             edits: Vec::with_capacity(16),
             parameters: Vec::with_capacity(64),

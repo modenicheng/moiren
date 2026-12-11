@@ -704,6 +704,132 @@ fn finished_only_acts_on_a_playing_line() {
 }
 
 #[test]
+fn failed_marks_the_track_and_continues_with_its_successor_until_nothing_is_left() {
+    let (snapshot, node) = snapshot_with_tracks(3);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+
+    // The engine refuses the playing track: it is marked for the row warning
+    // and the line moves on as if the track had finished.
+    assert_eq!(
+        lines.failed(node, &snapshot, MEDIA_FILE_UNREADABLE),
+        Some(1)
+    );
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Playing);
+    assert_eq!(card.current, Some(1));
+    assert_eq!(card.missing, vec![0]);
+    assert_eq!(reading_of(&lines, node).error, None);
+    assert_eq!(
+        lines.failed(node, &snapshot, MEDIA_FILE_UNREADABLE),
+        Some(2)
+    );
+
+    // The last track fails too: a sequential list has no successor, so the
+    // line keeps the cause and highlights what failed.
+    assert_eq!(lines.failed(node, &snapshot, MEDIA_FILE_UNREADABLE), None);
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Failed);
+    assert_eq!(card.current, Some(2));
+    assert_eq!(card.missing, vec![0, 1, 2]);
+    assert_eq!(reading_of(&lines, node).error, Some(MEDIA_FILE_UNREADABLE));
+}
+
+#[test]
+fn failed_in_list_loop_wraps_to_the_next_playable_track() {
+    let (mut snapshot, node) = snapshot_with_tracks(3);
+    set_mode(&mut snapshot, node, PlayMode::ListLoop);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    lines.action(node, MediaAction::Next, &snapshot, true);
+    lines.action(node, MediaAction::Next, &snapshot, true);
+
+    // The last track breaks: the loop wraps past it, and the skip does not
+    // depend on why the track could not play.
+    assert_eq!(
+        lines.failed(node, &snapshot, MEDIA_FORMAT_UNSUPPORTED),
+        Some(0)
+    );
+    assert_eq!(card_of(&lines, &snapshot, node).missing, vec![2]);
+}
+
+#[test]
+fn failed_track_held_paused_marks_it_and_fails_the_line_without_skipping() {
+    let (snapshot, node) = snapshot_with_tracks(3);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    lines.action(node, MediaAction::Pause, &snapshot, true);
+    assert_eq!(
+        lines.action(node, MediaAction::Select(2), &snapshot, true),
+        Some(PlayerCommand::LoadPaused { index: 2 })
+    );
+
+    // Nothing was sounding, so there is nothing to continue: the line fails
+    // and keeps the failed track as its identity.
+    assert_eq!(lines.failed(node, &snapshot, MEDIA_FILE_UNREADABLE), None);
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Failed);
+    assert_eq!(card.current, Some(2));
+    assert_eq!(card.missing, vec![2]);
+    assert_eq!(reading_of(&lines, node).error, Some(MEDIA_FILE_UNREADABLE));
+}
+
+#[test]
+fn failed_track_that_left_the_list_continues_after_its_old_position() {
+    let (mut snapshot, node) = snapshot_with_tracks(3);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    // The playing track is removed while it loads; the others shift down.
+    node_media_mut(&mut snapshot, node)
+        .apply(MediaEdit::RemoveTrack {
+            playlist: 0,
+            index: 0,
+        })
+        .expect("the removal applies");
+    lines.sync_graph(&snapshot);
+
+    // Its successor now sits at the old index, and there is nothing left to
+    // mark.
+    assert_eq!(
+        lines.failed(node, &snapshot, MEDIA_FILE_UNREADABLE),
+        Some(0)
+    );
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Playing);
+    assert!(card.missing.is_empty());
+}
+
+#[test]
+fn failed_track_that_was_the_vanished_tail_fails_the_line() {
+    let (mut snapshot, node) = snapshot_with_tracks(3);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    lines.action(node, MediaAction::Next, &snapshot, true);
+    lines.action(node, MediaAction::Next, &snapshot, true);
+    node_media_mut(&mut snapshot, node)
+        .apply(MediaEdit::RemoveTrack {
+            playlist: 0,
+            index: 2,
+        })
+        .expect("the removal applies");
+    lines.sync_graph(&snapshot);
+
+    // A vanished tail has nothing to continue with.
+    assert_eq!(lines.failed(node, &snapshot, MEDIA_FILE_UNREADABLE), None);
+    assert_eq!(
+        reading_of(&lines, node).phase,
+        MediaPhase::Failed,
+        "the line keeps the failure story"
+    );
+    assert!(card_of(&lines, &snapshot, node).missing.is_empty());
+}
+
+#[test]
 fn sync_follows_the_persisted_selection_for_idle_lines_but_not_playing_ones() {
     let (mut snapshot, node) = snapshot_with_tracks(3);
     let mut lines = PlaybackLines::default();

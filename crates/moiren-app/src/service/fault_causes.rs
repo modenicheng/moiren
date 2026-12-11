@@ -239,32 +239,24 @@ pub(super) fn spectrum_unregistration(error: &UnregisterError) -> &'static str {
 }
 
 /// Media playlist playback and import causes. `MEDIA_PLAYER_UNAVAILABLE` is
-/// raised by the engine wiring when the node has no live player (node gone
-/// from the active graph, endpoint generation replaced); its consumer lands
-/// with the wiring task, so the lib target may legitimately have no reference
-/// yet — the catalog tests below keep it catalogued meanwhile.
-#[cfg_attr(not(test), allow(dead_code))]
+/// raised by the playback wiring when the node has no live player (node gone
+/// from the active graph, no claimable endpoint, session spawn failed).
 pub(crate) const MEDIA_PLAYER_UNAVAILABLE: &str = "The media player is not available";
 pub(crate) const MEDIA_IMPORT_UNREADABLE: &str = "One or more selected paths could not be read";
 /// Raised when an import request reaches a service that owns no worker pool
 /// (the core driver) or cannot reserve a completion slot / scan-lane slot.
 pub(crate) const MEDIA_IMPORT_UNAVAILABLE: &str = "Media import requires the managed audio service";
 pub(crate) const MEDIA_FILE_UNREADABLE: &str = "The media file could not be opened";
-/// Consumed by `media_error` below, whose production caller (the engine
-/// wiring) arrives with the session task.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Consumed by `media_error` below.
 pub(crate) const MEDIA_FORMAT_UNSUPPORTED: &str = "The media format is not supported";
 pub(crate) const MEDIA_AUDIO_NOT_RUNNING: &str = "Start audio before playback";
 
 /// One complete cause key per [`moiren_engine::media::MediaError`] variant:
-/// the media transport wiring maps every engine media failure onto the
+/// the media playback wiring maps every engine media failure onto the
 /// catalog exhaustively, so a new variant without a key is a compile error.
 /// `NotFound`/`Io`/`Corrupt` all mean the file cannot be played as it exists
 /// on disk; `Unsupported`/`Rate` mean the content is readable but the format
-/// is not playable in this pipeline. The wiring (and with it the only
-/// production caller) arrives with the session task, so the plain lib target
-/// carries no reference yet — the catalog tests keep it catalogued meanwhile.
-#[cfg_attr(not(test), allow(dead_code))]
+/// is not playable in this pipeline.
 pub(crate) fn media_error(error: &moiren_engine::media::MediaError) -> &'static str {
     use moiren_engine::media::MediaError;
     match error {

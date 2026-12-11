@@ -323,6 +323,65 @@ impl PlaybackLines {
         Some(PlayerCommand::Start { index })
     }
 
+    /// The engine could not open or decode the track the line holds (the
+    /// wiring sees `Failed` in the session state). The track is marked
+    /// missing for the row warning, and a playing line continues with the
+    /// successor as if the track had finished: a broken file is skipped, it
+    /// does not stop the list. With nothing to continue to — or when nothing
+    /// was playing — the line fails with `cause` and the story stays until
+    /// the next transport action replaces it. Returns the index of the
+    /// track to load and play next, if any.
+    pub fn failed(
+        &mut self,
+        node: NodeId,
+        graph: &GraphSnapshot,
+        cause: &'static str,
+    ) -> Option<usize> {
+        let media = media_of(graph, node)?;
+        let tracks = active_tracks(media);
+        let len = tracks.len();
+        let held = self
+            .lines
+            .get(&node)
+            .and_then(|line| line.playing_path.as_deref())
+            .and_then(|path| resolve_path(path, tracks));
+        if let Some(index) = held {
+            self.mark_missing(node, index);
+        }
+        let line = self.lines.get_mut(&node)?;
+        if line.phase != MediaPhase::Playing {
+            fail_line(line, cause);
+            return None;
+        }
+        let from = match held {
+            Some(index) => Some(index),
+            // The failed track left the list while it loaded: its successor
+            // now sits at the old index. A vanished tail has nothing left.
+            None => match line.current {
+                Some(index) if index < len => index.checked_sub(1),
+                _ => {
+                    fail_line(line, cause);
+                    return None;
+                }
+            },
+        };
+        let next = advance_on_finish(
+            media.mode,
+            from,
+            len,
+            &mut line.shuffle,
+            &line.missing,
+            &mut line.rng,
+        );
+        let Some(index) = next else {
+            fail_line(line, cause);
+            return None;
+        };
+        let path = tracks[index].path.clone();
+        begin_track(line, index, &path);
+        Some(index)
+    }
+
     /// The wiring observed that this track's file is missing or unreadable.
     pub fn mark_missing(&mut self, node: NodeId, index: usize) {
         let Some(line) = self.lines.get_mut(&node) else {
@@ -377,9 +436,17 @@ impl PlaybackLines {
         }
     }
 
+    /// The line's current phase; `None` for a node that has no line yet.
+    pub fn phase(&self, node: NodeId) -> Option<MediaPhase> {
+        self.lines.get(&node).map(|line| line.phase)
+    }
+
     /// The wiring reported an open/decode failure: fail the line with the
     /// catalog cause. The held track stays the line's identity, so the card
-    /// keeps highlighting what failed.
+    /// keeps highlighting what failed. The story lasts until the next
+    /// transport action or a live reading replaces it: the wiring must not
+    /// fold the idle session that follows into `Stopped`. A track the engine
+    /// refused goes through [`Self::failed`] instead, which skips it.
     pub fn fail(&mut self, node: NodeId, cause: &'static str) {
         let Some(line) = self.lines.get_mut(&node) else {
             return;
