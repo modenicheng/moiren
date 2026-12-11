@@ -237,14 +237,6 @@ impl LiftedApplication<'_> {
         self.source.row
     }
 
-    /// The session row's key. Only the tests read it today; production
-    /// code identifies the row by device, generation and index, and the
-    /// gate keeps the accessor from counting as dead between test runs.
-    #[cfg(test)]
-    pub(in crate::ui::pages::graph) fn key(&self) -> &str {
-        &self.source.key
-    }
-
     /// Whether this is `device`'s row `key` at `generation`.
     pub(in crate::ui::pages::graph) fn is_for(
         &self,

@@ -7,6 +7,12 @@
 
 ## 设计决议记录
 
+### 2026-12-10：应用行点击图标静音（真机待验）
+
+- 虚拟输入卡片的应用行把应用图标做成静音开关：点击切换该应用的 Windows 会话静音（`ISimpleAudioVolume::SetMute`），静音时图标变灰。图标是否变灰只看 Windows 回读，请求发出后不本地抢先改状态。
+- 这覆盖 2026-12-06 决议中「不更改会话静音状态」的旧约定：静音与音量走同一条会话写入请求（`WriteVadApplication` 携带 `Volume` 或 `Mute`），仍然只作用于目标虚拟设备上的该应用会话，不碰端点总音量与系统默认设备。
+- 拖动应用行时整行离开列表成为跟随指针的幻影，原位留空槽；提示改为松手结果。见[真机验收清单](validation/vad-application-mixer.md)。
+
 ### 2026-12-08：ASIO 与 WASAPI 按节点混合接入（真机待验）
 
 - 第一阶段用一个 ASIO 驱动和多个 WASAPI 输入、输出。长期目标是在同一张图上混用多个 ASIO 驱动和多个 WASAPI 端点，按设备组合验收，不承诺任意硬件并用。见[混合路由设计](designs/14-managed-routing-low-latency.md#asio-与-wasapi-混合路由)。

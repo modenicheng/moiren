@@ -5952,7 +5952,11 @@ fn application_drag_lifts_the_row_at_its_grab_offset(cx: &mut gpui_kit::TestAppC
             .expect("the row lifted past the threshold");
         assert_eq!(lifted.device(), source_device);
         assert_eq!(lifted.row(), source.application_rows[0]);
-        assert_eq!(lifted.key(), "browser");
+        assert!(lifted.is_for(
+            source_device,
+            source.application_generation.unwrap(),
+            "browser"
+        ));
         assert_eq!(lifted.generation(), source.application_generation.unwrap());
         assert!((lifted.grab().x - expected_grab.x).abs() < 0.01);
         assert!((lifted.grab().y - expected_grab.y).abs() < 0.01);
