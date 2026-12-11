@@ -21,6 +21,9 @@
 //!
 //! Not part of any cargo target; never compiled by the workspace itself.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
+// The variant CIDs/names are referenced only under their own `--cfg`
+// build, so each single-product build sees unused siblings.
+#![allow(dead_code)]
 
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -704,6 +707,90 @@ const I_PLUGIN_FACTORY_IID: TUID = uid(0x7A4D_811C, 0x5211_4A1F, 0xAED9_D2EE, 0x
 const I_PLUGIN_FACTORY2_IID: TUID = uid(0x0007_B650, 0xF24B_4C0B, 0xA464_EDB9, 0xF00B_2ABB);
 const DUCKER_CID: TUID = uid(0x6B1C_A3D5, 0x51F0_4E2B, 0x8A45_C7D9, 0xE3B2_60F2);
 
+/// The negative-path VST3 variants the host tests instantiate directly.
+/// Each one ships as its own cdylib (the test compiles this source with the
+/// matching `--cfg`); the variant cfg swaps the class the factory exposes
+/// and the one behavior under test, so the default build — and every scan
+/// count pinned against it — stays untouched.
+const REFUSE_AUX_ACTIVATION_CID: TUID = uid(0x72C4_E8A9, 0x3B57_9D16, 0xC2E8_4FA3, 0x9157_B6D8);
+const NEGOTIATE_AUX_CID: TUID = uid(0x83D5_F7B2, 0x4C69_AE27, 0xD3F9_50B4, 0xA268_C7E9);
+const REFUSE_NEGOTIATION_CID: TUID = uid(0x94E6_08C3, 0x5D7A_BF38, 0xE40A_61C5, 0xB379_D8FA);
+
+/// The behavior switch selected at compile time: one variant per cdylib.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DuckerVariant {
+    /// The plain sidechain ducker.
+    Base,
+    /// Rejects `activateBus(.., activate)` on the aux input: the host must
+    /// fail the instantiation with a typed, contextual error instead of
+    /// keeping a half-active bus table.
+    RefuseAuxActivation,
+    /// Ships an empty aux-input arrangement and adopts the main's stereo
+    /// layout once `setBusArrangements` accepts the host's proposal.
+    NegotiateAux,
+    /// Ships an empty aux-input arrangement and refuses every proposal:
+    /// the bus stays hidden and the plugin loads main-only.
+    RefuseNegotiation,
+}
+
+#[cfg(not(any(
+    ducker_refuse_aux_activation,
+    ducker_negotiate_aux,
+    ducker_refuse_negotiation
+)))]
+const VARIANT: DuckerVariant = DuckerVariant::Base;
+#[cfg(ducker_refuse_aux_activation)]
+const VARIANT: DuckerVariant = DuckerVariant::RefuseAuxActivation;
+#[cfg(ducker_negotiate_aux)]
+const VARIANT: DuckerVariant = DuckerVariant::NegotiateAux;
+#[cfg(ducker_refuse_negotiation)]
+const VARIANT: DuckerVariant = DuckerVariant::RefuseNegotiation;
+
+/// The class CID this build's factory exposes.
+#[cfg(not(any(
+    ducker_refuse_aux_activation,
+    ducker_negotiate_aux,
+    ducker_refuse_negotiation
+)))]
+const EXPOSED_CID: TUID = DUCKER_CID;
+#[cfg(ducker_refuse_aux_activation)]
+const EXPOSED_CID: TUID = REFUSE_AUX_ACTIVATION_CID;
+#[cfg(ducker_negotiate_aux)]
+const EXPOSED_CID: TUID = NEGOTIATE_AUX_CID;
+#[cfg(ducker_refuse_negotiation)]
+const EXPOSED_CID: TUID = REFUSE_NEGOTIATION_CID;
+
+/// The class name this build's factory exposes.
+#[cfg(not(any(
+    ducker_refuse_aux_activation,
+    ducker_negotiate_aux,
+    ducker_refuse_negotiation
+)))]
+const EXPOSED_NAME: &[u8] = b"Moiren Test Ducker\0";
+#[cfg(ducker_refuse_aux_activation)]
+const EXPOSED_NAME: &[u8] = b"Moiren Test Ducker Aux Refusal\0";
+#[cfg(ducker_negotiate_aux)]
+const EXPOSED_NAME: &[u8] = b"Moiren Test Ducker Aux Negotiation\0";
+#[cfg(ducker_refuse_negotiation)]
+const EXPOSED_NAME: &[u8] = b"Moiren Test Ducker No Negotiation\0";
+
+/// Activation state the plugin last saw for its aux input (input bus 1):
+/// nonzero while the host keeps the bus active. Only activation writes it
+/// and nothing deactivates it, so the exported query below reads a
+/// monotonic value.
+static AUX_INPUT_STATE: AtomicU32 = AtomicU32::new(0);
+
+/// Activation state of the aux input as the plugin last saw it (nonzero =
+/// active). Exposed so the host test can pin the always-on policy — "the
+/// aux input is active while process runs" — against the already-mapped
+/// fixture module (the OS refcounts one image per path, so the static is
+/// the live instance's).
+#[cfg(not(ducker_vst2))]
+#[unsafe(no_mangle)]
+pub extern "C" fn moiren_ducker_aux_input_state() -> u32 {
+    AUX_INPUT_STATE.load(Ordering::Relaxed)
+}
+
 pub type QueryInterfaceFn =
     unsafe extern "system" fn(*mut c_void, *const u8, *mut *mut c_void) -> i32;
 pub type AddRefFn = unsafe extern "system" fn(*mut c_void) -> u32;
@@ -777,6 +864,11 @@ pub struct DuckerPlugin {
     audio_vtable: *const AudioVtable,
     edit_vtable: *const EditVtable,
     refs: AtomicU32,
+    /// Set when an accepted `setBusArrangements` adopted the main
+    /// arrangement for the aux input; drives what `getBusArrangement`
+    /// reports for the negotiation variants. Per instance, so every
+    /// instantiation starts arrangement-less.
+    aux_negotiated: AtomicU32,
 }
 
 const COMPONENT_OFFSET: usize = 0;
@@ -925,10 +1017,26 @@ unsafe extern "system" fn comp_get_routing_info(
 unsafe extern "system" fn comp_activate_bus(
     _this: *mut DuckerPlugin,
     _media: i32,
-    _direction: i32,
-    _index: i32,
-    _state: u8,
+    direction: i32,
+    index: i32,
+    state: u8,
 ) -> i32 {
+    // The sidechain aux input (input bus 1) records what the host asked
+    // last; the exported query turns it into the host test's always-on
+    // evidence.
+    if direction == 0 && index == 1 {
+        AUX_INPUT_STATE.store(u32::from(state != 0), Ordering::Relaxed);
+    }
+    // The Aux-Refusal variant rejects activating the exposed auxiliary
+    // input: the host must fail the instantiation with a typed, contextual
+    // error (R-al) instead of keeping a half-active bus table.
+    if VARIANT == DuckerVariant::RefuseAuxActivation
+        && direction == 0
+        && index == 1
+        && state != 0
+    {
+        return 1; // kResultFalse
+    }
     0
 }
 unsafe extern "system" fn comp_set_active(_this: *mut DuckerPlugin, _state: u8) -> i32 {
@@ -979,38 +1087,70 @@ static COMPONENT_VTABLE: ComponentVtable = ComponentVtable {
 // --- IAudioProcessor ---
 
 unsafe extern "system" fn audio_set_bus_arrangements(
-    _this: *mut DuckerPlugin,
+    this: *mut DuckerPlugin,
     inputs: *mut u64,
     num_ins: i32,
     outputs: *mut u64,
     num_outs: i32,
 ) -> i32 {
     // VST3 negotiation contract: accept exactly the declared layout — two
-    // stereo buses per direction — and refuse anything else so a later task
-    // can exercise the host's fallback path against a refusing plugin.
+    // stereo buses per direction — and refuse anything else so the host's
+    // fallback path stays exercisable against a refusing plugin.
     let declared = |arrangements: *mut u64, count: i32| -> bool {
         count == 2
             && !arrangements.is_null()
             && unsafe { *arrangements.add(0) } == STEREO_ARRANGEMENT
             && unsafe { *arrangements.add(1) } == STEREO_ARRANGEMENT
     };
+    // The No-Negotiation variant rejects every proposal: its aux input
+    // stays arrangement-less, so the host loads the plugin main-only.
+    if VARIANT == DuckerVariant::RefuseNegotiation {
+        return 1; // kResultFalse
+    }
     if declared(inputs, num_ins) && declared(outputs, num_outs) {
+        // The negotiation variants report the adopted stereo arrangement
+        // from now on; per-instance flag so every instantiation starts
+        // arrangement-less.
+        // SAFETY: live audio-interface pointer into a DuckerPlugin.
+        let plugin = plugin_from_interface(this.cast());
+        if !plugin.is_null() {
+            unsafe { (*plugin).aux_negotiated.store(1, Ordering::Relaxed) };
+        }
         0 // kResultTrue
     } else {
         1 // kResultFalse
     }
 }
 unsafe extern "system" fn audio_get_bus_arrangement(
-    _this: *mut DuckerPlugin,
-    _direction: i32,
+    this: *mut DuckerPlugin,
+    direction: i32,
     index: i32,
     arrangement: *mut u64,
 ) -> i32 {
     if !(0..2).contains(&index) {
         return 1; // kResultFalse
     }
-    unsafe { *arrangement = STEREO_ARRANGEMENT }; // every declared bus is stereo
+    // Only the negotiation variants ship an empty INPUT aux arrangement
+    // (bus 1) and adopt the main's stereo layout after an accepted
+    // setBusArrangements; everything else always reports stereo.
+    let negotiation_variant =
+        matches!(VARIANT, DuckerVariant::NegotiateAux | DuckerVariant::RefuseNegotiation);
+    let stereo = !negotiation_variant || direction != 0 || index != 1 || aux_negotiated(this) != 0;
+    unsafe {
+        *arrangement = if stereo { STEREO_ARRANGEMENT } else { 0 };
+    }
     0
+}
+
+/// The per-instance negotiation flag behind the negotiation variants.
+/// SAFETY: `this` is a live audio-interface pointer into a DuckerPlugin.
+unsafe fn aux_negotiated(this: *mut DuckerPlugin) -> u32 {
+    let plugin = plugin_from_interface(this.cast());
+    if plugin.is_null() {
+        0
+    } else {
+        unsafe { (*plugin).aux_negotiated.load(Ordering::Relaxed) }
+    }
 }
 unsafe extern "system" fn audio_can_process_sample_size(
     _this: *mut DuckerPlugin,
@@ -1306,7 +1446,7 @@ unsafe extern "system" fn factory_get_class_info(
     }
     let info = unsafe { &mut *info };
     *info = PClassInfo {
-        cid: DUCKER_CID,
+        cid: EXPOSED_CID,
         cardinality: 1,
         category: [0; 32],
         name: [0; 64],
@@ -1314,7 +1454,7 @@ unsafe extern "system" fn factory_get_class_info(
     for (slot, byte) in b"Audio Module Class\0".iter().enumerate() {
         info.category[slot] = *byte as c_char;
     }
-    for (slot, byte) in b"Moiren Test Ducker\0".iter().enumerate() {
+    for (slot, byte) in EXPOSED_NAME.iter().enumerate() {
         info.name[slot] = *byte as c_char;
     }
     0
@@ -1329,7 +1469,7 @@ unsafe extern "system" fn factory_get_class_info2(
     }
     let info = unsafe { &mut *info };
     *info = PClassInfo2 {
-        cid: DUCKER_CID,
+        cid: EXPOSED_CID,
         cardinality: 1,
         category: [0; 32],
         name: [0; 64],
@@ -1342,7 +1482,7 @@ unsafe extern "system" fn factory_get_class_info2(
     for (slot, byte) in b"Audio Module Class\0".iter().enumerate() {
         info.category[slot] = *byte as c_char;
     }
-    for (slot, byte) in b"Moiren Test Ducker\0".iter().enumerate() {
+    for (slot, byte) in EXPOSED_NAME.iter().enumerate() {
         info.name[slot] = *byte as c_char;
     }
     for (slot, byte) in b"Fx\0".iter().enumerate() {
@@ -1367,7 +1507,7 @@ unsafe extern "system" fn factory_create_instance(
 ) -> i32 {
     let cid = unsafe { &*(cid as *const TUID) };
     let iid = unsafe { &*(iid as *const TUID) };
-    if cid != &DUCKER_CID {
+    if cid != &EXPOSED_CID {
         unsafe { *obj = std::ptr::null_mut() };
         return 0x8000_4005u32 as i32;
     }
@@ -1376,6 +1516,7 @@ unsafe extern "system" fn factory_create_instance(
         audio_vtable: &AUDIO_VTABLE,
         edit_vtable: &EDIT_VTABLE,
         refs: AtomicU32::new(1),
+        aux_negotiated: AtomicU32::new(0),
     });
     let base = Box::into_raw(plugin) as usize;
     let target = if iid == &I_COMPONENT_IID {

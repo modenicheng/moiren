@@ -10,8 +10,11 @@ use crate::spec::{PluginDescriptor, PluginError, PluginParamEvent, PluginProcess
 pub struct PluginAuxInput<'a, 's> {
     /// One slice per declared channel of this bus.
     pub channels: &'a [&'s [f32]],
-    /// `false`: nothing is routed into this bus. The slices are all zero; the
-    /// backend must report the bus as silent instead of reading it as audio.
+    /// `false`: nothing is routed into this bus. The backend then feeds the
+    /// plugin its own never-written zero plane and reports the bus silent
+    /// instead of reading these slices as audio — the slices remain all
+    /// zero by contract, but the backend no longer depends on it (design 27
+    /// §4.2.3, R-be).
     pub connected: bool,
 }
 
@@ -33,6 +36,10 @@ pub struct PluginProcessAudio<'a, 's> {
     pub main_outputs: &'a mut [&'s mut [f32]],
     /// Position `i` is `PluginBusLayout::aux_inputs[i]` of the descriptor.
     /// Slices arrive already channel-adapted and f32-converted by the host.
+    /// The slice may be shorter than the layout (or empty): entries beyond
+    /// its end count as unconnected, and the backend serves them from its
+    /// own zero plane with the silence bits set, so passing less can never
+    /// make the plugin read stale memory (design 27 §4.2.3, R-be).
     pub aux_inputs: &'a [PluginAuxInput<'a, 's>],
 }
 
@@ -84,7 +91,9 @@ pub trait PluginInstance: Send {
     /// `aux_inputs` correspond positionally to the live descriptor's
     /// `buses.aux_inputs` (position `i` is auxiliary bus `i`), and every
     /// slice the host passes there is already channel-adapted and
-    /// f32-converted. `events` apply at the first frame of the block.
+    /// f32-converted; the list may be shorter than the layout, with missing
+    /// entries served as unconnected (backend zero plane plus silence
+    /// flags). `events` apply at the first frame of the block.
     fn process(
         &mut self,
         audio: PluginProcessAudio<'_, '_>,
