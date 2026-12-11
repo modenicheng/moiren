@@ -2,10 +2,11 @@
 //! Implementations are created, used, stopped and destroyed on one native owner.
 use std::time::Duration;
 
-use moiren_engine::{
-    audio_config::SampleFormat,
-    host::{BackendError, UnsupportedKind},
-};
+use moiren_engine::{audio_config::SampleFormat, host::BackendError};
+// Only the canonical ASIO selector check below classifies selector errors,
+// and that function exists on Windows and in tests only.
+#[cfg(any(windows, test))]
+use moiren_engine::host::UnsupportedKind;
 
 pub type StereoFrame = [f64; 2];
 
