@@ -917,6 +917,10 @@ pub fn graph_canvas_view(
                                     && let Some(device) = card.vad_playback
                                     && let Some(generation) = card.application_generation
                                 {
+                                    let local = frame.local_position((
+                                        f32::from(event.position.x),
+                                        f32::from(event.position.y),
+                                    ));
                                     on_app_row(
                                         RowPress {
                                             device,
@@ -924,6 +928,10 @@ pub fn graph_canvas_view(
                                             row: index,
                                             control,
                                             axis: virtual_apps::row_axis(&frame, row, layout.scale),
+                                            grab: point(
+                                                local.0 - row.bounds.origin.x,
+                                                local.1 - row.bounds.origin.y,
+                                            ),
                                         },
                                         window,
                                         cx,

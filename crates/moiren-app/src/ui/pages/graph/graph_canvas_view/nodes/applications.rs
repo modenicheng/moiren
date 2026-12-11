@@ -6,11 +6,12 @@ use rust_i18n::t;
 
 use crate::service::{AppSnapshot, VadApplicationMoveFailure, VadApplicationMoveStatus};
 use crate::ui::pages::graph::{
-    graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout},
+    graph_canvas::{ApplicationRowLayout, CanvasFrame, CanvasNode, NodeLayout, TextLayout},
     vad_sessions, virtual_apps,
 };
 use crate::ui::shell::AppMeterView;
 use crate::ui::theme;
+use moiren_windows_audio::session_mixer::ApplicationSession;
 
 use super::super::NodeMeterReading;
 use super::dial::{FaderMeterReading, fader_track_start, paint_fader_meter_track};
@@ -172,6 +173,7 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                 shapes: paint.shapes,
                 window,
             };
+            let lifted = state.gesture.and_then(virtual_apps::Gesture::lifted);
             for (index, &session) in node.application_rows.iter().enumerate() {
                 let Some(app) = sessions.rows.get(session) else {
                     continue;
@@ -180,199 +182,261 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                 if !row.bounds.intersects(&list) || !row.bounds.intersects(&frame.viewport()) {
                     continue;
                 }
-                let pointer = state
-                    .pointer
-                    .filter(|pointer| frame.window_rect(row.bounds).contains(pointer));
-                let outcome = virtual_apps::move_status(state.snapshot, device, &app.key);
-                let failed = matches!(outcome, Some(VadApplicationMoveStatus::Failed(_)));
-                let pending = matches!(
-                    outcome,
-                    Some(
-                        VadApplicationMoveStatus::Pending
-                            | VadApplicationMoveStatus::WaitingForStream
-                    )
-                );
-                let border = if failed {
-                    theme::DANGER
-                } else if pending {
-                    theme::WARNING
-                } else {
-                    theme::controls::TRANSPARENT
-                };
-                let active = state
-                    .gesture
-                    .is_some_and(|gesture| gesture.is_for(device, sessions.generation, &app.key));
-                if pointer.is_some() || active || failed || pending {
-                    paint.window.paint_quad(PaintQuad {
-                        bounds: frame.window_rect(row.bounds),
-                        corner_radii: (theme::RADIUS_SM * scale).into(),
-                        background: if failed {
-                            theme::DANGER_WASH
-                        } else if pointer.is_some() || active {
-                            theme::SURFACE_4
-                        } else {
-                            theme::controls::TRANSPARENT
-                        }
-                        .into(),
-                        border_widths: (scale * theme::HAIRLINE_W).into(),
-                        border_color: border,
-                        border_style: BorderStyle::default(),
-                    });
-                }
-                let icon_size = theme::ICON_SM * scale;
-                let grip = app.can_move && sessions.error.is_none() && !pending;
-                let app_icon = frame.window_rect(row.icon);
-                if let Some(image) = app
-                    .icon
-                    .as_ref()
-                    .and_then(|icon| paint.shapes.application_icon(icon, paint.window))
-                {
-                    let _ = paint.window.paint_image(
-                        app_icon,
-                        app_icon,
-                        px(0.).into(),
-                        image,
-                        0,
-                        false,
-                    );
-                } else {
-                    let _ = paint.window.paint_svg(
-                        app_icon,
-                        "icons/app.svg".into(),
-                        None,
-                        TransformationMatrix::unit(),
-                        theme::TEXT_MUTED,
-                        cx,
-                    );
-                }
-                if grip && (pointer.is_some() || active) {
-                    let _ = paint.window.paint_svg(
-                        frame.window_rect(Bounds::new(
-                            row.handle.center() - point(icon_size / 2., icon_size / 2.),
-                            size(icon_size, icon_size),
-                        )),
-                        "icons/grip-vertical.svg".into(),
-                        None,
-                        TransformationMatrix::unit(),
-                        theme::TEXT,
-                        cx,
-                    );
-                }
-                let name = vad_sessions::application_name(app);
-                let axis = virtual_apps::row_axis(frame, row, scale);
-                let x = fader_track_start(axis, scale) - f32::from(frame.bounds.origin.x);
-                let top = row.bounds.origin.y + theme::SPACE_1 * scale;
-                let value_right =
-                    row.bounds.origin.x + row.bounds.size.width - theme::SPACE_2 * scale;
-                let value_left = value_right - theme::card::APPLICATION_VALUE_W * scale;
-                let status_width = if failed || pending {
-                    icon_size + theme::SPACE_1 * scale
-                } else {
-                    0.
-                };
-                let name_rect = TextLayout::new(
-                    x,
-                    top,
-                    value_left - x - status_width,
-                    theme::TEXT_SM * scale,
-                );
-                paint_label(
+                paint_application_row(
                     frame,
-                    &name_rect,
-                    Label {
-                        text: &name,
-                        family: theme::FONT_UI,
-                        color: theme::TEXT,
-                        right_aligned: false,
-                        weight: FontWeight::NORMAL,
-                    },
-                    Paint {
-                        shapes: paint.shapes,
-                        window: paint.window,
-                    },
-                    cx,
-                );
-                if failed || pending {
-                    let _ = paint.window.paint_svg(
-                        frame.window_rect(Bounds::new(
-                            point(value_left - status_width, top),
-                            size(icon_size, icon_size),
-                        )),
-                        if failed {
-                            "icons/alert-triangle.svg"
-                        } else {
-                            "icons/clock.svg"
-                        }
-                        .into(),
-                        None,
-                        TransformationMatrix::unit(),
-                        border,
-                        cx,
-                    );
-                }
-                let value = if app.muted {
-                    t!("Muted")
-                } else if app.mixed {
-                    t!("Mixed volumes")
-                } else {
-                    app.volume.map_or_else(
-                        || "—".into(),
-                        |gain| crate::ui::presentation::db_text(f64::from(gain)).into(),
-                    )
-                };
-                let value_rect = TextLayout::new(
-                    value_left,
-                    top,
-                    value_right - value_left,
-                    theme::TEXT_SM * scale,
-                );
-                paint_label(
-                    frame,
-                    &value_rect,
-                    Label {
-                        text: &value,
-                        family: theme::FONT_MONO,
-                        color: theme::TEXT_MUTED,
-                        right_aligned: true,
-                        weight: FontWeight::NORMAL,
-                    },
-                    Paint {
-                        shapes: paint.shapes,
-                        window: paint.window,
-                    },
-                    cx,
-                );
-                // The paint reads only the shell's projection — never the
-                // meter itself — so a row whose shell projection is absent
-                // (the window closed mid-frame) freezes instead of jumping
-                // to whatever the capture owner last published.
-                let view = app
-                    .meter
-                    .as_ref()
-                    .and_then(|meter| {
-                        state
-                            .views
-                            .iter()
-                            .find_map(|(id, view)| (*id == meter.id()).then_some(*view))
-                    })
-                    .unwrap_or(AppMeterView {
-                        levels: None,
-                        clips: [false; 2],
-                    });
-                paint_fader_meter_track(
-                    frame.window_rect(row.fader),
-                    axis,
+                    row,
                     scale,
-                    FaderMeterReading {
-                        position: app.volume,
-                        unity: None,
-                        levels: view.levels.as_ref().map(|levels| levels.as_slice()),
-                        clips: Some(view.clips),
+                    ApplicationRowPaint {
+                        app,
+                        outcome: virtual_apps::move_status(state.snapshot, device, &app.key),
+                        view: application_view(state.views, app),
+                        hovered: state.pointer.is_some_and(|pointer| {
+                            frame.window_rect(row.bounds).contains(&pointer)
+                        }),
+                        active: state.gesture.is_some_and(|gesture| {
+                            gesture.is_for(device, sessions.generation, &app.key)
+                        }),
+                        lifted: lifted.is_some_and(|lifted| {
+                            lifted.is_for(device, sessions.generation, &app.key)
+                        }),
+                        in_hand: false,
+                        movable: virtual_apps::movable(state.snapshot, device, sessions, app),
                     },
-                    paint.window,
+                    Paint {
+                        shapes: paint.shapes,
+                        window: paint.window,
+                    },
+                    cx,
                 );
             }
         },
+    );
+}
+
+/// One application row's paint request, shared by the list and the move
+/// drag's ghost so both draw the same row.
+pub(in crate::ui::pages::graph) struct ApplicationRowPaint<'a> {
+    pub app: &'a ApplicationSession,
+    pub outcome: Option<VadApplicationMoveStatus>,
+    pub view: AppMeterView,
+    /// The pointer rests inside this row of the list.
+    pub hovered: bool,
+    /// A press holds this row of the list.
+    pub active: bool,
+    /// The move drag lifted this row: the list shows only its empty slot.
+    pub lifted: bool,
+    /// Paint the grip glyph regardless of hover — the ghost is in hand.
+    pub in_hand: bool,
+    /// The row can be dragged to another input right now.
+    pub movable: bool,
+}
+
+/// A row's shell projection, or the frozen empty view when the window's
+/// display entry is absent.
+fn application_view(views: &[(usize, AppMeterView)], app: &ApplicationSession) -> AppMeterView {
+    // The paint reads only the shell's projection — never the
+    // meter itself — so a row whose shell projection is absent
+    // (the window closed mid-frame) freezes instead of jumping
+    // to whatever the capture owner last published.
+    app.meter
+        .as_ref()
+        .and_then(|meter| {
+            views
+                .iter()
+                .find_map(|(id, view)| (*id == meter.id()).then_some(*view))
+        })
+        .unwrap_or(AppMeterView {
+            levels: None,
+            clips: [false; 2],
+        })
+}
+
+pub(in crate::ui::pages::graph) fn paint_application_row(
+    frame: &CanvasFrame,
+    row: ApplicationRowLayout,
+    scale: f32,
+    request: ApplicationRowPaint<'_>,
+    paint: Paint<'_>,
+    cx: &mut App,
+) {
+    if request.lifted {
+        // The row is in hand: the list keeps only its empty slot, so the
+        // ghost under the pointer is the one place this row is drawn.
+        let inset = theme::SPACE_0_5 * scale;
+        let slot = Bounds::new(
+            row.bounds.origin + point(inset, inset),
+            size(
+                row.bounds.size.width - inset * 2.,
+                row.bounds.size.height - inset * 2.,
+            ),
+        );
+        paint.window.paint_quad(PaintQuad {
+            bounds: frame.window_rect(slot),
+            corner_radii: (theme::RADIUS_SM * scale).into(),
+            background: theme::controls::TRANSPARENT.into(),
+            border_widths: (theme::HAIRLINE_W * scale).into(),
+            border_color: theme::BORDER_STRONG,
+            border_style: BorderStyle::default(),
+        });
+        return;
+    }
+    let app = request.app;
+    let failed = matches!(request.outcome, Some(VadApplicationMoveStatus::Failed(_)));
+    let pending = matches!(
+        request.outcome,
+        Some(VadApplicationMoveStatus::Pending | VadApplicationMoveStatus::WaitingForStream)
+    );
+    let border = if failed {
+        theme::DANGER
+    } else if pending {
+        theme::WARNING
+    } else {
+        theme::controls::TRANSPARENT
+    };
+    if request.hovered || request.active || failed || pending {
+        paint.window.paint_quad(PaintQuad {
+            bounds: frame.window_rect(row.bounds),
+            corner_radii: (theme::RADIUS_SM * scale).into(),
+            background: if failed {
+                theme::DANGER_WASH
+            } else if request.hovered || request.active {
+                theme::SURFACE_4
+            } else {
+                theme::controls::TRANSPARENT
+            }
+            .into(),
+            border_widths: (scale * theme::HAIRLINE_W).into(),
+            border_color: border,
+            border_style: BorderStyle::default(),
+        });
+    }
+    let icon_size = theme::ICON_SM * scale;
+    let app_icon = frame.window_rect(row.icon);
+    if let Some(image) = app
+        .icon
+        .as_ref()
+        .and_then(|icon| paint.shapes.application_icon(icon, paint.window))
+    {
+        let _ = paint
+            .window
+            .paint_image(app_icon, app_icon, px(0.).into(), image, 0, false);
+    } else {
+        let _ = paint.window.paint_svg(
+            app_icon,
+            "icons/app.svg".into(),
+            None,
+            TransformationMatrix::unit(),
+            theme::TEXT_MUTED,
+            cx,
+        );
+    }
+    if request.movable && (request.hovered || request.active || request.in_hand) {
+        let _ = paint.window.paint_svg(
+            frame.window_rect(Bounds::new(
+                row.handle.center() - point(icon_size / 2., icon_size / 2.),
+                size(icon_size, icon_size),
+            )),
+            "icons/grip-vertical.svg".into(),
+            None,
+            TransformationMatrix::unit(),
+            theme::TEXT,
+            cx,
+        );
+    }
+    let name = vad_sessions::application_name(app);
+    let axis = virtual_apps::row_axis(frame, row, scale);
+    let x = fader_track_start(axis, scale) - f32::from(frame.bounds.origin.x);
+    let top = row.bounds.origin.y + theme::SPACE_1 * scale;
+    let value_right = row.bounds.origin.x + row.bounds.size.width - theme::SPACE_2 * scale;
+    let value_left = value_right - theme::card::APPLICATION_VALUE_W * scale;
+    let status_width = if failed || pending {
+        icon_size + theme::SPACE_1 * scale
+    } else {
+        0.
+    };
+    let name_rect = TextLayout::new(
+        x,
+        top,
+        value_left - x - status_width,
+        theme::TEXT_SM * scale,
+    );
+    paint_label(
+        frame,
+        &name_rect,
+        Label {
+            text: &name,
+            family: theme::FONT_UI,
+            color: theme::TEXT,
+            right_aligned: false,
+            weight: FontWeight::NORMAL,
+        },
+        Paint {
+            shapes: paint.shapes,
+            window: paint.window,
+        },
+        cx,
+    );
+    if failed || pending {
+        let _ = paint.window.paint_svg(
+            frame.window_rect(Bounds::new(
+                point(value_left - status_width, top),
+                size(icon_size, icon_size),
+            )),
+            if failed {
+                "icons/alert-triangle.svg"
+            } else {
+                "icons/clock.svg"
+            }
+            .into(),
+            None,
+            TransformationMatrix::unit(),
+            border,
+            cx,
+        );
+    }
+    let value = if app.muted {
+        t!("Muted")
+    } else if app.mixed {
+        t!("Mixed volumes")
+    } else {
+        app.volume.map_or_else(
+            || "—".into(),
+            |gain| crate::ui::presentation::db_text(f64::from(gain)).into(),
+        )
+    };
+    let value_rect = TextLayout::new(
+        value_left,
+        top,
+        value_right - value_left,
+        theme::TEXT_SM * scale,
+    );
+    paint_label(
+        frame,
+        &value_rect,
+        Label {
+            text: &value,
+            family: theme::FONT_MONO,
+            color: theme::TEXT_MUTED,
+            right_aligned: true,
+            weight: FontWeight::NORMAL,
+        },
+        Paint {
+            shapes: paint.shapes,
+            window: paint.window,
+        },
+        cx,
+    );
+    paint_fader_meter_track(
+        frame.window_rect(row.fader),
+        axis,
+        scale,
+        FaderMeterReading {
+            position: app.volume,
+            unity: None,
+            levels: request.view.levels.as_ref().map(|levels| levels.as_slice()),
+            clips: Some(request.view.clips),
+        },
+        paint.window,
     );
 }
 
@@ -454,25 +518,54 @@ fn move_failure(failure: VadApplicationMoveFailure) -> std::borrow::Cow<'static,
 pub(in crate::ui::pages::graph) fn paint_app_drag(
     frame: &CanvasFrame,
     snapshot: &AppSnapshot,
-    source: moiren_engine::node::VirtualEndpointId,
-    name: &str,
+    lifted: &virtual_apps::LiftedApplication<'_>,
+    views: &[(usize, AppMeterView)],
     paint: Paint<'_>,
     cx: &mut App,
 ) {
-    let Paint { shapes, window } = paint;
-    let pointer = window.mouse_position();
+    let pointer = paint.window.mouse_position();
+    let source = lifted.device();
     let destination = virtual_apps::target(snapshot, frame, pointer, source);
+    // The ghost resolves the source card against the live frame, so a
+    // mid-drag zoom or pan keeps it true to the list it left. A stale
+    // generation or a row that left the card's list means the snapshot has
+    // moved on: draw nothing and let the service reject the move.
+    let Some((node, layout)) = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .find(|(node, _)| {
+            node.vad_playback == Some(source)
+                && node.application_generation == Some(lifted.generation())
+        })
+    else {
+        return;
+    };
+    let Some(position) = node
+        .application_rows
+        .iter()
+        .position(|&index| index == lifted.row())
+    else {
+        return;
+    };
+    let Some(app) = virtual_apps::sessions(snapshot, source)
+        .filter(|(_, sessions)| sessions.generation == lifted.generation())
+        .and_then(|(_, sessions)| sessions.rows.get(lifted.row()))
+    else {
+        return;
+    };
     if let Some((target, ..)) = destination
-        && let Some((_, layout)) = frame
+        && let Some((_, target_layout)) = frame
             .world
             .nodes
             .iter()
             .zip(&frame.nodes)
             .find(|(node, _)| node.vad_playback == Some(target))
     {
-        window.paint_quad(PaintQuad {
-            bounds: frame.window_rect(layout.card),
-            corner_radii: (theme::card::RADIUS * layout.scale).into(),
+        paint.window.paint_quad(PaintQuad {
+            bounds: frame.window_rect(target_layout.card),
+            corner_radii: (theme::card::RADIUS * target_layout.scale).into(),
             background: theme::controls::FOCUS
                 .opacity(theme::ALPHA_SELECTION)
                 .into(),
@@ -481,20 +574,88 @@ pub(in crate::ui::pages::graph) fn paint_app_drag(
             border_style: BorderStyle::default(),
         });
     }
-    let anchor = Bounds::new(
-        pointer + point(px(theme::SPACE_2), px(theme::SPACE_2)),
-        size(px(0.), px(0.)),
+    // The ghost is the row itself, moved so the grab point stays under the
+    // pointer; its geometry comes from the live frame, so a mid-drag zoom
+    // or pan keeps it true to the list it left.
+    let grab = lifted.grab();
+    let list_row = layout.application_row(
+        node.application_rows.len(),
+        position,
+        frame.scroll_for(node),
     );
-    paint_hint(
-        frame,
-        anchor,
-        name,
-        if destination.is_some() {
+    let list_origin = frame.window_rect(list_row.bounds).origin;
+    let ghost = list_row.translated(
+        f32::from(pointer.x - list_origin.x) - grab.x,
+        f32::from(pointer.y - list_origin.y) - grab.y,
+    );
+    let pad = theme::SPACE_1 * layout.scale;
+    let plate = Bounds::new(
+        ghost.bounds.origin - point(pad, pad),
+        size(
+            ghost.bounds.size.width + pad * 2.,
+            ghost.bounds.size.height + pad * 2.,
+        ),
+    );
+    paint.window.paint_quad(PaintQuad {
+        bounds: frame.window_rect(plate),
+        corner_radii: (theme::card::RADIUS * layout.scale).into(),
+        background: theme::SURFACE.into(),
+        border_widths: px(theme::HAIRLINE_W).into(),
+        border_color: if destination.is_some() {
             theme::controls::FOCUS
         } else {
-            theme::TEXT_MUTED
+            theme::BORDER_STRONG
         },
-        Paint { shapes, window },
+        border_style: BorderStyle::default(),
+    });
+    paint_application_row(
+        frame,
+        ghost,
+        layout.scale,
+        ApplicationRowPaint {
+            app,
+            outcome: None,
+            view: application_view(views, app),
+            hovered: false,
+            active: false,
+            lifted: false,
+            in_hand: true,
+            movable: true,
+        },
+        Paint {
+            shapes: paint.shapes,
+            window: paint.window,
+        },
+        cx,
+    );
+    let target_name = destination.and_then(|(target, ..)| {
+        frame
+            .world
+            .nodes
+            .iter()
+            .find(|node| node.vad_playback == Some(target))
+            .map(|node| node.name.as_str())
+    });
+    let over_source = frame.window_rect(layout.card).contains(&pointer);
+    let (text, border) = match virtual_apps::drop_hint(target_name, over_source) {
+        virtual_apps::DropHint::MoveTo(name) => {
+            (t!("Move to %{name}", name = name), theme::controls::FOCUS)
+        }
+        virtual_apps::DropHint::PutBack => (t!("Release to put it back"), theme::TEXT_MUTED),
+        virtual_apps::DropHint::MoveElsewhere => (
+            t!("Drag to another input to move the app"),
+            theme::TEXT_MUTED,
+        ),
+    };
+    paint_hint(
+        frame,
+        frame.window_rect(plate),
+        &text,
+        border,
+        Paint {
+            shapes: paint.shapes,
+            window: paint.window,
+        },
         cx,
     );
 }

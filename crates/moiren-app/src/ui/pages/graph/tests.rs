@@ -5437,8 +5437,8 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
                 .graph_gestures
                 .application
                 .as_ref()
-                .and_then(|gesture| gesture.move_source())
-                .map(|(id, _)| id),
+                .and_then(|gesture| gesture.lifted())
+                .map(|lifted| lifted.device()),
             source.vad_playback
         );
         assert!(shell.graph_gestures.node_drag.is_none());
@@ -5474,6 +5474,7 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
                 row: 0,
                 control: RowControl::Gain,
                 axis,
+                grab: point(0., 0.),
             },
             window,
             cx,
@@ -5487,7 +5488,7 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
                 .application
                 .as_ref()
                 .unwrap()
-                .move_source()
+                .lifted()
                 .is_none()
         );
         assert!(shell.graph_gestures.node_drag.is_none());
@@ -5878,5 +5879,103 @@ fn a_scrolled_out_row_keeps_its_clip_and_drops_its_frames(cx: &mut gpui_kit::Tes
             "the scrolled-out row's readings freeze instead of clearing"
         );
     });
+    finish_service(runtime);
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn application_drag_lifts_the_row_at_its_grab_offset(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime, _) = virtual_input_shell(cx, 0);
+    let frame = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    let (source, layout) = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .find(|(node, _)| node.vad_playback.is_some())
+        .unwrap();
+    let source_device = source.vad_playback.unwrap();
+    let destination = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .find(|(node, _)| {
+            node.vad_playback
+                .is_some_and(|device| device != source_device)
+        })
+        .unwrap()
+        .1;
+    let row = layout.application_row(source.application_rows.len(), 0, 0.);
+    let row_origin = frame.window_rect(row.bounds).origin;
+    let handle = frame.window_rect(row.handle).center();
+    // The press sits half a handle in from the row's left edge and exactly
+    // on its vertical center: the lifted row must keep that point under
+    // the pointer.
+    let expected_grab = point(
+        f32::from(handle.x - row_origin.x),
+        f32::from(handle.y - row_origin.y),
+    );
+    let drop = frame.window_rect(destination.header).center();
+    let press = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    };
+    let up = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    };
+    press(cx, handle);
+    // One pixel along: the gesture exists but the row has not lifted.
+    cx.simulate_mouse_move(
+        point(handle.x + px(1.), handle.y),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    view.read_with(cx, |shell, _| {
+        let gesture = shell
+            .graph_gestures
+            .application
+            .as_ref()
+            .expect("the handle holds a gesture");
+        assert!(
+            gesture.lifted().is_none(),
+            "a sub-threshold move keeps the row in place"
+        );
+    });
+    cx.simulate_mouse_move(drop, Some(MouseButton::Left), Modifiers::default());
+    view.read_with(cx, |shell, cx| {
+        let lifted = shell
+            .graph_gestures
+            .application
+            .as_ref()
+            .and_then(|gesture| gesture.lifted())
+            .expect("the row lifted past the threshold");
+        assert_eq!(lifted.device(), source_device);
+        assert_eq!(lifted.row(), source.application_rows[0]);
+        assert_eq!(lifted.key(), "browser");
+        assert_eq!(lifted.generation(), source.application_generation.unwrap());
+        assert!((lifted.grab().x - expected_grab.x).abs() < 0.01);
+        assert!((lifted.grab().y - expected_grab.y).abs() < 0.01);
+        assert!(!shell.state.read(cx).pending_request);
+    });
+    cx.simulate_keystrokes("escape");
+    up(cx, drop);
+    view.read_with(cx, |shell, cx| {
+        assert!(shell.graph_gestures.application.is_none());
+        assert!(!shell.state.read(cx).pending_request);
+    });
+    // The hint names where a release lands, and only a real target counts.
+    assert_eq!(
+        super::virtual_apps::drop_hint(Some("Voice chat"), true),
+        super::virtual_apps::DropHint::MoveTo("Voice chat")
+    );
+    assert_eq!(
+        super::virtual_apps::drop_hint(None, true),
+        super::virtual_apps::DropHint::PutBack
+    );
+    assert_eq!(
+        super::virtual_apps::drop_hint(None, false),
+        super::virtual_apps::DropHint::MoveElsewhere
+    );
     finish_service(runtime);
 }

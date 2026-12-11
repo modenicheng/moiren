@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget, HitTarget, NodeLayout,
-    WireCurve, node,
+    ApplicationRowLayout, Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget,
+    HitTarget, NodeLayout, WireCurve, node,
 };
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};
@@ -177,6 +177,31 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
                 .iter()
                 .all(|card| !card.virtual_fader)
         );
+    }
+}
+
+/// The move drag's ghost paints the list's row shifted under the pointer
+/// through [`ApplicationRowLayout::translated`]: every rect must ride the
+/// same offset, or the ghost's grip, icon and fader stop matching the row
+/// it left.
+#[test]
+fn translated_row_layout_moves_every_rect_by_the_same_offset() {
+    let list = Bounds {
+        origin: point(40., 60.),
+        size: size(300., 200.),
+    };
+    let row = ApplicationRowLayout::new(list, 0.8, 2, 7.);
+    let ghost = row.translated(23., -17.);
+    for (shifted, origin) in [
+        (ghost.bounds, row.bounds),
+        (ghost.handle, row.handle),
+        (ghost.icon, row.icon),
+        (ghost.fader, row.fader),
+    ] {
+        assert_close(shifted.origin.x, origin.x + 23.);
+        assert_close(shifted.origin.y, origin.y - 17.);
+        assert_close(shifted.size.width, origin.size.width);
+        assert_close(shifted.size.height, origin.size.height);
     }
 }
 
