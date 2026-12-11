@@ -1,11 +1,12 @@
 //! The media card's drag-sort overlay: the drop indicator line, the list
-//! window's "drop container" outline and the pointer-following ghost row,
+//! window's "drop container" outline and the ghost row of the dragged track,
 //! plus the edge auto-scroll the frame pump applies while the dragged
 //! pointer rests near the window's top or bottom edge. Everything here is
 //! per-frame or pointer-driven — none of it may enter the cached canvas or
 //! its key — and the cached layer keeps the dragged row's slot empty at its
 //! original place, so the line on row `insert_at`'s upper edge is exactly
-//! where the track lands on release.
+//! where the track lands on release. The ghost sits beside the list window,
+//! never over it: the rows and the line stay visible for the whole drag.
 
 use std::time::{Duration, Instant};
 
@@ -70,6 +71,41 @@ pub(in crate::ui::pages::graph) fn edge_scroll_speed(
 /// pump, capped at `MAX_STEP_TIME`.
 pub(in crate::ui::pages::graph) fn edge_scroll_step(speed: f32, elapsed: Duration) -> f32 {
     speed * elapsed.min(MAX_STEP_TIME).as_secs_f32()
+}
+
+/// Pure: the ghost chip's horizontal span in window px, or `None` when
+/// neither side of the list window can take it and the caller has to cover
+/// the list after all. Right of the list when the chip — `natural_width`,
+/// title unfitted — fits between the list and the frame's right edge, left
+/// of it otherwise; a side too narrow for the whole title still takes the
+/// chip with the title fitted to the room, the wider side first, and never
+/// narrower than `min_width` (the chip without a title). Each room is clear
+/// of `gap` to the list and `inset` to the frame's edge.
+pub(in crate::ui::pages::graph) fn ghost_span(
+    list: Bounds<Pixels>,
+    frame: Bounds<Pixels>,
+    natural_width: f32,
+    min_width: f32,
+    gap: f32,
+    inset: f32,
+) -> Option<(f32, f32)> {
+    let (list_left, list_right) = (f32::from(list.left()), f32::from(list.right()));
+    let room_right = f32::from(frame.right()) - inset - (list_right + gap);
+    let room_left = (list_left - gap) - (f32::from(frame.left()) + inset);
+    if natural_width <= room_right {
+        return Some((list_right + gap, natural_width));
+    }
+    if natural_width <= room_left {
+        return Some((list_left - gap - natural_width, natural_width));
+    }
+    // Neither side takes the whole title: the wider one takes the chip at
+    // the full width of its room, and the caller fits the title into it.
+    let (left, room) = if room_right >= room_left {
+        (list_right + gap, room_right)
+    } else {
+        (list_left - gap - room_left, room_left)
+    };
+    (room >= min_width).then_some((left, room))
 }
 
 /// Edge auto-scroll while a track drag rests near the list window's top or
@@ -140,7 +176,7 @@ pub(in crate::ui::pages::graph) fn pump(
 }
 
 /// The drag-sort visuals: the list window's tinted outline, the drop
-/// indicator line and the pointer-following ghost row. Nothing paints
+/// indicator line and the ghost row of the dragged track. Nothing paints
 /// before the drag threshold is crossed — the cached layer still shows
 /// every row, including the dragged one, at that point.
 pub(in crate::ui::pages::graph) fn paint(
@@ -201,9 +237,9 @@ pub(in crate::ui::pages::graph) fn paint(
                     }
                 });
             }
-            // The ghost follows the pointer, which may rest off the card
-            // (past the window's edges the boundary clamps to the ends), so
-            // it paints against the whole canvas, carved around the HUD.
+            // The ghost sits beside the list window and follows the pointer
+            // vertically, which may rest off the card, so it paints against
+            // the whole canvas, carved around the HUD.
             paint_ghost_row(frame, node, media_layout, &gesture, &overlays, window, cx);
         },
     );
@@ -257,11 +293,15 @@ fn paint_drop_line(
     });
 }
 
-/// The pointer-following ghost of the dragged row: a small rounded chip
-/// with the track's title and duration in the fonts the cached rows wear.
-/// Horizontally the chip — not the pointer — stays between the list
-/// window's edges; vertically it centers on the pointer; as a whole it is
-/// clamped inside the canvas frame, with the HUD rects carved out.
+/// The ghost of the dragged row: a small rounded chip with the track's
+/// title and duration in the fonts the cached rows wear. It sits beside the
+/// list window — right of it when the chip fits before the frame's edge,
+/// left otherwise, a long title giving way to the room rather than pushing
+/// the chip over the rows, see [`ghost_span`] — and centers on the pointer
+/// vertically. Only a frame too narrow for the chip on both sides puts it
+/// back over the list, with the chip, not the pointer, kept between the
+/// window's edges. As a whole it is clamped inside the canvas frame, with
+/// the HUD rects carved out.
 fn paint_ghost_row(
     frame: &CanvasFrame,
     node: &CanvasNode,
@@ -298,28 +338,48 @@ fn paint_ghost_row(
         },
         (media_layout.list.size.width - 2. * pad).max(0.),
     );
-    let title = fitted_line(
+    let title_style = Style {
+        size: font,
+        family: theme::FONT_UI,
+        weight: FontWeight::NORMAL,
+        color: theme::TEXT,
+    };
+    // Fitted the way the row itself shows it: to the list window's width.
+    let natural = fitted_line(
         window,
         &track.title,
-        Style {
-            size: font,
-            family: theme::FONT_UI,
-            weight: FontWeight::NORMAL,
-            color: theme::TEXT,
-        },
+        title_style,
         (media_layout.list.size.width - 2. * pad - gap - f32::from(duration.width())).max(0.),
     );
-    let width = px(pad + f32::from(title.width()) + gap + f32::from(duration.width()) + pad);
+    // The chip without a title: both paddings, the gap and the duration.
+    let chrome = 2. * pad + gap + f32::from(duration.width());
+    let natural_width = chrome + f32::from(natural.width());
     let list = frame.window_rect(media_layout.list);
-    let inset = px(theme::SPACE_2);
-    let left = (gesture.pointer.x - width / 2.)
-        .min(list.right() - width)
-        .max(list.left())
-        .min(frame.bounds.right() - width - inset)
-        .max(frame.bounds.left() + inset);
+    let inset = theme::SPACE_2;
+    let (title, width, left) =
+        match ghost_span(list, frame.bounds, natural_width, chrome, gap, inset) {
+            // Beside the list, the title as the row itself would show it.
+            Some((left, width)) if width >= natural_width => (natural, px(width), px(left)),
+            // Beside the list, on the roomier side, the title fitted to the room.
+            Some((left, width)) => (
+                fitted_line(window, &track.title, title_style, (width - chrome).max(0.)),
+                px(width),
+                px(left),
+            ),
+            // Neither side has the room: over the list.
+            None => {
+                let width = px(natural_width);
+                let left = (gesture.pointer.x - width / 2.)
+                    .min(list.right() - width)
+                    .max(list.left())
+                    .min(frame.bounds.right() - width - px(inset))
+                    .max(frame.bounds.left() + px(inset));
+                (natural, width, left)
+            }
+        };
     let top = (gesture.pointer.y - height / 2.)
-        .max(frame.bounds.top() + inset)
-        .min(frame.bounds.bottom() - height - inset);
+        .max(frame.bounds.top() + px(inset))
+        .min(frame.bounds.bottom() - height - px(inset));
     let bounds = Bounds::new(point(left, top), size(width, height));
     let text_top = top + (height - px(font + 2.)) / 2.;
     for piece in carve(bounds, overlays) {
@@ -357,9 +417,62 @@ mod tests {
     // Not `use super::*`: the glob chain would bind gpui_kit's `test`
     // module here, and a plain `#[test]` would then resolve through it to
     // the gpui runner macro instead of the built-in.
-    use super::{drop_line, edge_scroll_speed, edge_scroll_step};
+    use super::{drop_line, edge_scroll_speed, edge_scroll_step, ghost_span};
     use crate::ui::theme::card::{MEDIA_ROW_H, MEDIA_ROWS};
+    use gpui_kit::{Bounds, point, px, size};
     use std::time::Duration;
+
+    /// A rectangle in window px, by its left, top, right and bottom edges.
+    fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<gpui_kit::Pixels> {
+        Bounds::new(
+            point(px(left), px(top)),
+            size(px(right - left), px(bottom - top)),
+        )
+    }
+
+    /// The chip sits beside the list window, right first: over no row and
+    /// over no drop line for as long as either side has the room. A side too
+    /// narrow for the whole title still takes the chip, the wider side first,
+    /// at the full width of its room; only a frame without room for even the
+    /// chip's chrome on both sides gives it up.
+    #[test]
+    fn the_ghost_sits_beside_the_list_right_first_and_never_over_it_while_a_side_has_room() {
+        // The list window spans x 400..600; the canvas frame is 1080 tall.
+        let list = rect(400., 100., 600., 240.);
+        let frame = |left: f32, right: f32| rect(left, 0., right, 1080.);
+        // Gap and inset are 8 px each: a room is the span between the list
+        // and the frame's edge less 16 px.
+        //
+        // Room on both sides: right of the list, a gap away.
+        assert_eq!(
+            ghost_span(list, frame(0., 1920.), 150., 60., 8., 8.),
+            Some((608., 150.))
+        );
+        // The frame ends 100 px right of the list: 84 px clear there, too
+        // little for the chip — so left.
+        assert_eq!(
+            ghost_span(list, frame(0., 700.), 150., 60., 8., 8.),
+            Some((242., 150.))
+        );
+        // Both sides too narrow for the whole title: the wider one (right,
+        // 144 px clear against 134) takes the chip at the width of its room.
+        assert_eq!(
+            ghost_span(list, frame(250., 760.), 150., 60., 8., 8.),
+            Some((608., 144.))
+        );
+        // The wider side is the left one here (134 px clear against 24).
+        assert_eq!(
+            ghost_span(list, frame(250., 640.), 150., 60., 8., 8.),
+            Some((258., 134.))
+        );
+        // Neither side has the chip's chrome: the caller covers the list.
+        assert_eq!(ghost_span(list, frame(380., 620.), 150., 60., 8., 8.), None);
+        // Exactly the chrome still counts as room.
+        assert_eq!(
+            ghost_span(list, frame(532., 676.), 150., 60., 8., 8.),
+            Some((608., 60.))
+        );
+    }
 
     /// The dragged row's own slot spans two boundaries; both are the
     /// original position and draw no line, every other boundary draws the
