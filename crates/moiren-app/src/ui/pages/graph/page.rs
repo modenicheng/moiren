@@ -348,6 +348,7 @@ pub(crate) fn mount(shell: &StudioShell, this: &Entity<StudioShell>) -> AnyEleme
         // Keep interactive scrollbars outside the cached canvas and above its
         // live row paint. Prepaint uses the just-published canvas geometry.
         .child(super::virtual_apps::scrollbars(shell, this))
+        .child(super::media_scrollbar::scrollbars(shell, this))
         .into_any_element()
 }
 
