@@ -1561,3 +1561,131 @@ fn pairing_signals_on_a_signalless_compressor_reuse_is_rejected() {
         Err(PlanSwapError::IncompatibleSignals)
     ));
 }
+
+/// Bindings for the effective-source graph: constant main source plus — when
+/// `feed` is still in the graph — a constant sidechain feed, with the
+/// compressor bound through the paired-signal entry and a fresh binding key.
+fn sidechain_effective_bindings(
+    control: &HostControl,
+    reduction: &Topic<LatestValue<f32>>,
+    source: &Topic<LatestValue<EffectiveSource>>,
+    feed: Option<NodeId>,
+    src: NodeId,
+    compressor: NodeId,
+    sink: NodeId,
+) -> (NodeBindings<f64>, AudioReader<f64>) {
+    let key = control.new_binding().unwrap();
+    let reduction = control.prepare(reduction, key).unwrap();
+    let source = control.prepare(source, key).unwrap();
+    let mut bindings = NodeBindings::new();
+    bindings
+        .bind_source(
+            src,
+            ConstantSource {
+                channels: 2,
+                value: 1.0,
+            },
+        )
+        .unwrap();
+    if let Some(feed) = feed {
+        bindings
+            .bind_source(
+                feed,
+                ConstantSource {
+                    channels: 2,
+                    value: 1.0,
+                },
+            )
+            .unwrap();
+    }
+    bindings
+        .bind_compressor_with_signals(
+            compressor,
+            CompressorSettings {
+                threshold_db: -12.0,
+                attack_ms: 0.0,
+                knee_db: 0.0,
+                ..Default::default()
+            },
+            DynamicsPublishers {
+                reduction,
+                effective_source: source,
+            },
+        )
+        .unwrap();
+    let (writer, reader) = audio_bridge::<f64>(2, 32, 4096).unwrap();
+    bindings.bind_sink(sink, writer).unwrap();
+    (bindings, reader)
+}
+
+/// The builtin sidechain port drives the published effective source: wired,
+/// the Auto detector follows the feed and the topic reads `External`; with
+/// the feed node removed the same graph recompiles to `Internal`. Each
+/// segment compiles and attaches its own host from the shared bus, so the
+/// two plans publish through independent bindings.
+#[test]
+fn a_wired_builtin_sidechain_publishes_the_external_effective_source() {
+    use moiren_core::graph::SendParams;
+
+    let mut bus = Bus::new(Default::default()).unwrap();
+    let reduction = bus
+        .register_latest_value("runtime/sidechain-effective-reduction", 0.0_f32)
+        .unwrap();
+    let source = bus
+        .register_latest_value(
+            "runtime/sidechain-effective-source",
+            EffectiveSource::Internal,
+        )
+        .unwrap();
+    let mut graph = LogicalGraph::new();
+    let src = graph.create_node(NodeKind::Source, 2).unwrap();
+    let feed = graph.create_node(NodeKind::Source, 2).unwrap();
+    let compressor = graph.create_node(NodeKind::Compressor, 2).unwrap();
+    let sink = graph.create_node(NodeKind::Sink, 2).unwrap();
+    common::connect(&mut graph, src, compressor);
+    common::connect(&mut graph, compressor, sink);
+    let sidechain_port = graph.get_node(compressor).unwrap().inputs()[1].id();
+    graph
+        .connect(
+            common::output(&graph, feed),
+            sidechain_port,
+            SendParams::default(),
+        )
+        .unwrap();
+
+    let (control, host) = bus.create_host(2).unwrap();
+    let (bindings, _) = sidechain_effective_bindings(
+        &control,
+        &reduction,
+        &source,
+        Some(feed),
+        src,
+        compressor,
+        sink,
+    );
+    let mut wired = compile_with_signals(&graph, bindings, config(1), &control).unwrap();
+    wired.engine.attach_signal_host(host).unwrap();
+    let mut wired_source = bus.subscribe(&source, Default::default()).unwrap();
+    wired.engine.render(4).unwrap();
+    common::pump(&mut bus);
+    assert_eq!(
+        wired_source.read_latest().unwrap().value,
+        EffectiveSource::External
+    );
+
+    // Dropping the feed node takes its edge with it, so the same graph
+    // recompiles with an unwired sidechain port.
+    graph.remove_node(feed).unwrap();
+    let (control, host) = bus.create_host(2).unwrap();
+    let (bindings, _) =
+        sidechain_effective_bindings(&control, &reduction, &source, None, src, compressor, sink);
+    let mut plain = compile_with_signals(&graph, bindings, config(2), &control).unwrap();
+    plain.engine.attach_signal_host(host).unwrap();
+    let mut plain_source = bus.subscribe(&source, Default::default()).unwrap();
+    plain.engine.render(4).unwrap();
+    common::pump(&mut bus);
+    assert_eq!(
+        plain_source.read_latest().unwrap().value,
+        EffectiveSource::Internal
+    );
+}
