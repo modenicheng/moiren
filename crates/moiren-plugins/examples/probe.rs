@@ -10,8 +10,9 @@
 //! for read-only bus diagnostics: VST3 audio-bus tables from the production
 //! discovery (`vst3::buses::discover_buses`, design 27 §4.2.3) around its
 //! one `setBusArrangements` negotiation attempt (the S0-a experiment,
-//! retained for log comparison), CLAP audio port tables read from
-//! `clap.audio-ports` (S0-b), and VST2 pin properties read from
+//! retained for log comparison), CLAP audio port tables from the production
+//! discovery (`clap::ports::discover_ports`, design 27 §4.2.4) with the S0-b
+//! main-flag positions derived on top, and VST2 pin properties read from
 //! `effGetInputProperties` / `effGetOutputProperties` (S0-b) — no render,
 //! no state round-trip.
 //!
@@ -203,9 +204,10 @@ fn probe_vst3_buses(descriptor: &PluginDescriptor) {
 }
 
 /// Prints the read-only CLAP port report for one scanned descriptor
-/// (design 27 S0-b): the `clap.audio-ports` tables plus the main-flag
-/// position (hypothesis A-3). No activation; a plugin without the
-/// extension falls back to the spec-default stereo 2/2 note.
+/// (design 27 S0-b): the production discovery's port tables (design 27
+/// §4.2.4) plus the main-flag position (hypothesis A-3). No activation; a
+/// plugin without the extension falls back to the spec-default stereo 2/2
+/// note.
 fn probe_clap_ports(
     descriptor: &PluginDescriptor,
     clap_factory_indexes: &mut HashMap<PathBuf, usize>,
