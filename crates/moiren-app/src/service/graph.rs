@@ -183,6 +183,8 @@ pub enum BuiltinParameter {
     GateRange,
     LimiterRelease,
     LimiterInputGain,
+    GateRatio,
+    GateKnee,
 }
 
 impl BuiltinParameter {
@@ -203,6 +205,8 @@ impl BuiltinParameter {
             Self::GateRange => Gate::RANGE,
             Self::LimiterRelease => Limiter::RELEASE,
             Self::LimiterInputGain => Limiter::INPUT_GAIN,
+            Self::GateRatio => Gate::RATIO,
+            Self::GateKnee => Gate::KNEE,
         }
     }
 }
@@ -267,6 +271,13 @@ pub enum GraphEdit {
         processor: DynamicsProcessor,
         parameter: SidechainParameter,
         value: BuiltinValue,
+    },
+    /// The Gate's duck (invert) switch (design 27, S3a): a boolean edit like
+    /// `SetMono`/`SetSwap` rather than a `BuiltinParameter`, so the float
+    /// enum keeps carrying only the `f64` parameters (R-at).
+    SetGateDuck {
+        node: NodeId,
+        enabled: bool,
     },
     ClearBinding(NodeId),
     SetMixer {
@@ -391,6 +402,7 @@ impl GraphEdit {
             Self::SetSidechainParameter {
                 node, parameter, ..
             } => Some(format!("sidechain:{node:?}:{parameter:?}")),
+            Self::SetGateDuck { node, .. } => Some(format!("gate-duck:{node:?}")),
             Self::SetGain { node, .. } => Some(format!("gain:{node:?}")),
             Self::SetPan { node, .. } => Some(format!("pan:{node:?}")),
             Self::SetMono { node, .. } => Some(format!("mono:{node:?}")),

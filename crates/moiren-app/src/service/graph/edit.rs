@@ -254,6 +254,8 @@ pub(super) fn edit_candidate(
                 (BuiltinState::Gate(settings), GateRelease) => settings.release_ms = value,
                 (BuiltinState::Gate(settings), GateHold) => settings.hold_ms = value,
                 (BuiltinState::Gate(settings), GateRange) => settings.range_db = value,
+                (BuiltinState::Gate(settings), GateRatio) => settings.ratio = value,
+                (BuiltinState::Gate(settings), GateKnee) => settings.knee_db = value,
                 (BuiltinState::Limiter(settings), LimiterRelease) => settings.release_ms = value,
                 (BuiltinState::Limiter(settings), LimiterInputGain) => {
                     settings.input_gain_db = value
@@ -364,6 +366,21 @@ pub(super) fn edit_candidate(
                         "The detector source must be Auto, Internal or External"
                     }
                 })?;
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::SetGateDuck { node, enabled } => {
+            if next.graph.get_node(node).map_err(|e| e.to_string())?.kind() != NodeKind::Gate {
+                return Err("Duck only applies to Gate nodes".into());
+            }
+            let entry = next
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?;
+            match &mut entry.builtin {
+                BuiltinState::Gate(settings) => settings.duck = enabled,
+                _ => return Err("Parameter does not belong to this processor".into()),
+            }
             validate_edited_node(next, node)?;
         }
         GraphEdit::AddNode { kind, channels } => {
