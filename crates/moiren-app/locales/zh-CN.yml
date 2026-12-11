@@ -2595,3 +2595,15 @@ _version: 2
 "No tracks yet. Drop audio files or folders here":
   en: No tracks yet. Drop audio files or folders here
   zh-CN: 还没有曲目，把音频文件或文件夹拖到这里
+"Importing… %{scanned}":
+  en: "Importing… %{scanned}"
+  zh-CN: "正在导入…已扫描 %{scanned} 个"
+"Switch playlist":
+  en: Switch playlist
+  zh-CN: 切换播放列表
+"Remove from playlist":
+  en: Remove from playlist
+  zh-CN: 从列表移除
+"The file is missing":
+  en: The file is missing
+  zh-CN: 文件缺失

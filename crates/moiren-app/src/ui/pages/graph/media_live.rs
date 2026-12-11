@@ -1,0 +1,1021 @@
+//! The media card's hot paint: the transport clock, the playing row's beat
+//! bars, the import progress and the whole hover dress. Every value here is
+//! per-frame or pointer-driven — none of it may enter the cached canvas or
+//! its key — and the cached layer's closure cannot reach the shell, so
+//! `MediaPaint.hovered` stays `None` there and this module paints the hover
+//! visuals above it. The drag-sort ghosts and the drop line belong to a
+//! later task; nothing here reads a drag gesture beyond the shared
+//! "a gesture owns the pointer" gate.
+
+use std::time::SystemTime;
+
+use super::*;
+use crate::service::MediaPhase;
+use crate::ui::pages::graph::graph_canvas::{
+    CanvasFrame, CardMedia, MediaControl, MediaLayout, TextLayout, carve,
+};
+
+/// The unknown marker the duration column and the clocks share.
+const DASH: &str = "\u{2014}";
+
+/// The neutral row wash: the application rows' hover face (`SURFACE_4`)
+/// kept translucent, because this layer paints over the cached rows and
+/// their text — and the current track's tint — must read through it.
+const ROW_HOVER: Hsla = Hsla {
+    a: 0.6,
+    ..theme::SURFACE_4
+};
+
+/// The control lift: hover raises the grip gray's alpha over the resting
+/// face instead of shifting hue — the same rule the overlay scrollbar's
+/// thumb follows (a widget token over a theme token, one step up).
+const CONTROL_HOVER: Hsla = Hsla {
+    a: 0.35,
+    ..theme::GRIP
+};
+
+/// Clock text, the playing bars and the importing indicator.
+pub(in crate::ui::pages::graph) fn paint_readouts(
+    frame: &CanvasFrame,
+    shell: &StudioShell,
+    window: &mut Window,
+    cx: &mut Context<StudioShell>,
+) {
+    // Dragged cards use their translated layout in paint_dragged_entities.
+    let dragging = shell.graph_gestures.node_drag.is_some();
+    // The HUD overlays live in the cached panel beneath this layer: carve
+    // their rects out of every card's mask so the readouts never paint
+    // over them.
+    let overlays = shell.graph_view.overlays.rects();
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: frame.bounds,
+        }),
+        |window| {
+            for (index, node) in frame.world.nodes.iter().enumerate() {
+                let Some(id) = node.node_id else {
+                    continue;
+                };
+                if dragging && shell.selection.nodes.contains(&id) {
+                    continue;
+                }
+                let layout = &frame.nodes[index];
+                let Some(media_layout) = layout.media.as_ref() else {
+                    continue;
+                };
+                let Some(media) = node.media.as_ref() else {
+                    continue;
+                };
+                if !layout.card.intersects(&frame.viewport()) {
+                    continue;
+                }
+                // Same rule as the meter tracks: a later card overlapping
+                // the live rects would be cut into by this overlay's paint.
+                let covered = frame.world.nodes[index + 1..]
+                    .iter()
+                    .zip(&frame.nodes[index + 1..])
+                    .any(|(_, later)| {
+                        later.card.intersects(&media_layout.clock.bounds)
+                            || later.card.intersects(&media_layout.list)
+                            || later.card.intersects(&media_layout.notice.bounds)
+                    });
+                if covered {
+                    continue;
+                }
+                // Copy the readings out before the masked closures take
+                // `cx`: the snapshot borrow must not reach into them.
+                let snapshot = &shell.state.read(cx).snapshot;
+                let reading = snapshot
+                    .media
+                    .iter()
+                    .find(|entry| entry.node == id)
+                    .map(|entry| (entry.position_ms, entry.duration_ms));
+                let scanned = snapshot
+                    .media_imports
+                    .iter()
+                    .find(|entry| entry.node == id)
+                    .map_or(0, |entry| entry.scanned);
+                let pieces = carve(frame.window_rect(layout.card), &overlays);
+                for piece in pieces {
+                    window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
+                        paint_readout(frame, media, media_layout, reading, scanned, window, cx);
+                        paint_playing_bars(
+                            frame,
+                            media,
+                            media_layout,
+                            frame.media_scroll(id),
+                            node.tint(),
+                            window,
+                        );
+                    });
+                }
+            }
+        },
+    );
+}
+
+/// Hover highlights (row, handle, remove, control slots) and hover hints.
+pub(in crate::ui::pages::graph) fn paint_interaction(
+    frame: &CanvasFrame,
+    shell: &StudioShell,
+    window: &mut Window,
+    cx: &mut Context<StudioShell>,
+) {
+    // A gesture owns the pointer; the drag-sort ghost task paints instead.
+    if shell.drag_active() {
+        return;
+    }
+    let Some((id, control)) = shell.graph_view.hovered_media else {
+        return;
+    };
+    // The hover is tracked on the topmost card under the pointer (the hit
+    // test walks paint order in reverse), so resolve the same way.
+    let Some(index) = frame
+        .world
+        .nodes
+        .iter()
+        .rposition(|node| node.node_id == Some(id))
+    else {
+        return;
+    };
+    let node = &frame.world.nodes[index];
+    let layout = &frame.nodes[index];
+    let Some(media) = node.media.as_ref() else {
+        return;
+    };
+    let Some(media_layout) = layout.media.as_ref() else {
+        return;
+    };
+    if !layout.card.intersects(&frame.viewport()) {
+        return;
+    }
+    let overlays = shell.graph_view.overlays.rects();
+    let pieces = carve(frame.window_rect(layout.card), &overlays);
+    let scroll = frame.media_scroll(id);
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: frame.bounds,
+        }),
+        |window| {
+            for piece in pieces {
+                window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
+                    paint_hover_dress(frame, media, media_layout, scroll, control, window, cx);
+                });
+            }
+        },
+    );
+    // One hint at most, the failure reason outranking the rest. Read the
+    // cause before painting: the snapshot borrow must not cross the
+    // painter's `cx`.
+    let failure = if media.phase == MediaPhase::Failed {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .media
+            .iter()
+            .find(|entry| entry.node == id)
+            .and_then(|entry| entry.error)
+    } else {
+        None
+    };
+    if let Some((text, border)) = hover_hint(failure, media, media_layout, scroll, control, window)
+    {
+        paint_hint(
+            frame,
+            frame.window_rect(layout.card),
+            &text,
+            border,
+            &overlays,
+            window,
+            cx,
+        );
+    }
+}
+
+/// Pure function: the transport clock's "m:ss / m:ss"; an unknown total is
+/// "m:ss / —"; no reading at all is "—".
+pub(in crate::ui::pages::graph) fn media_clock_text(
+    position_ms: Option<u32>,
+    total_ms: Option<u32>,
+) -> String {
+    let Some(position_ms) = position_ms else {
+        return DASH.into();
+    };
+    let total = total_ms.map_or_else(|| DASH.into(), |ms| minute_second(ms / 1000));
+    format!("{} / {}", minute_second(position_ms / 1000), total)
+}
+
+/// One m:ss clock segment, the same below-an-hour shape the duration
+/// column spells.
+fn minute_second(secs: u32) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Where a running import reports on a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImportSlot {
+    /// The loader and the scan count across the notice line.
+    Notice,
+    /// The same line standing in for the clock: an idle line is not
+    /// reading it.
+    ClockLine,
+    /// The loader alone at the clock's free end: a sounding track keeps
+    /// its clock, which is the reading the listener watches.
+    Loader,
+}
+
+/// A running import's slot. The notice line is the empty list's prompt
+/// row; once tracks fill that window the same line would sit on top of
+/// them, so the progress moves to the transport row. Pure so the rule
+/// carries its own assertions.
+fn import_slot(media: &CardMedia) -> Option<ImportSlot> {
+    if !media.importing {
+        return None;
+    }
+    if media.tracks.is_empty() {
+        Some(ImportSlot::Notice)
+    } else if media.phase == MediaPhase::Playing {
+        Some(ImportSlot::Loader)
+    } else {
+        Some(ImportSlot::ClockLine)
+    }
+}
+
+/// The transport row's readout: the clock, or the import progress while
+/// an import runs — where, per [`import_slot`].
+fn paint_readout(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    media_layout: &MediaLayout,
+    reading: Option<(u32, Option<u32>)>,
+    scanned: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match import_slot(media) {
+        Some(ImportSlot::Notice) => paint_import_notice(frame, media_layout, scanned, window, cx),
+        Some(ImportSlot::ClockLine) => {
+            paint_import_clock_line(frame, media_layout, scanned, window, cx)
+        }
+        slot => {
+            paint_clock(frame, media, media_layout, reading, window, cx);
+            if slot == Some(ImportSlot::Loader) {
+                paint_loader(frame, &media_layout.clock, media_layout.scale, window, cx);
+            }
+        }
+    }
+}
+
+/// The loader glyph at the transport clock's free (left) end.
+fn paint_loader(
+    frame: &CanvasFrame,
+    clock: &TextLayout,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let icon = theme::ICON_SM * scale;
+    paint_icon(
+        frame,
+        Bounds::new(
+            point(
+                clock.bounds.origin.x,
+                clock.bounds.origin.y + (clock.bounds.size.height - icon) / 2.,
+            ),
+            size(icon, icon),
+        ),
+        "icons/loader-2.svg",
+        theme::TEXT_MUTED,
+        scale,
+        window,
+        cx,
+    );
+}
+
+/// The transport row's right-aligned clock. Colors follow the recording
+/// clocks: a real reading wears the phase color and the bare unknown
+/// marker drops to the faint gray.
+fn paint_clock(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    media_layout: &MediaLayout,
+    reading: Option<(u32, Option<u32>)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = reading.map_or_else(
+        || fallback_clock(media),
+        |(position_ms, total_ms)| media_clock_text(Some(position_ms), total_ms),
+    );
+    let color = if text == DASH {
+        theme::TEXT_FAINT
+    } else if media.phase == MediaPhase::Playing {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
+    paint_text(
+        frame,
+        &media_layout.clock,
+        Label {
+            text: &text,
+            family: theme::FONT_MONO,
+            weight: FontWeight::SEMIBOLD,
+            color,
+            right_aligned: true,
+        },
+        window,
+        cx,
+    );
+}
+
+/// No playback reading yet: a selected track with a known length shows
+/// "0:00 / m:ss" from the card's preformatted duration; anything less
+/// certain falls back to the bare marker.
+fn fallback_clock(media: &CardMedia) -> String {
+    media
+        .current
+        .and_then(|index| media.tracks.get(index))
+        .map(|track| format!("0:00 / {}", track.duration))
+        .filter(|text| !text.ends_with(DASH))
+        .unwrap_or_else(|| DASH.into())
+}
+
+/// The playing row's beat bars, in the slot at the title's left that the
+/// cached painter vacates while `Playing`. They ride this overlay's frame
+/// demand — none of their own — and read the wall clock like the
+/// recording blink, so the phase never depends on paint timing.
+fn paint_playing_bars(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    media_layout: &MediaLayout,
+    scroll: f32,
+    tint: Hsla,
+    window: &mut Window,
+) {
+    if media.phase != MediaPhase::Playing {
+        return;
+    }
+    let Some(index) = media.current else {
+        return;
+    };
+    let row = media_layout.row(media.tracks.len(), index, scroll);
+    if !row.bounds.intersects(&media_layout.list) || !row.bounds.intersects(&frame.viewport()) {
+        return;
+    }
+    let scale = media_layout.scale;
+    let width = theme::ACCENT_BAR_W * scale;
+    let gap = theme::SPACE_0_5 * scale;
+    // The slot is exactly the shift the cached painter gave the title; the
+    // three-bar group centers inside it.
+    let slot = theme::SPACE_3 * scale;
+    let group = 3. * width + 2. * gap;
+    let start = row.title.bounds.origin.x + (slot - group) / 2.;
+    let seconds = wall_seconds();
+    for (position, fraction) in beat_bar_fractions(seconds).into_iter().enumerate() {
+        let height = row.bounds.size.height * (0.25 + 0.5 * fraction);
+        let bounds = Bounds::new(
+            point(
+                start + position as f32 * (width + gap),
+                row.bounds.origin.y + (row.bounds.size.height - height) / 2.,
+            ),
+            size(width, height),
+        );
+        window.paint_quad(PaintQuad {
+            bounds: frame.window_rect(bounds),
+            corner_radii: (width / 2.).into(),
+            background: tint.into(),
+            border_widths: 0f32.into(),
+            border_color: theme::controls::TRANSPARENT,
+            border_style: BorderStyle::default(),
+        });
+    }
+}
+
+/// Wall-clock seconds within the minute: the bars' wave is periodic and
+/// the minute wrap lands on whole cycles, so its phase never jumps.
+fn wall_seconds() -> f32 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0., |since| {
+            (since.as_secs() % 60) as f32 + since.subsec_micros() as f32 / 1e6
+        })
+}
+
+/// The three bars' heights as fractions of the row: a 1 Hz wave staggered
+/// across the bars. Pure so the shape carries its own assertions.
+fn beat_bar_fractions(seconds: f32) -> [f32; 3] {
+    let wave = |offset: f32| 0.5 + 0.5 * f32::sin(std::f32::consts::TAU * (seconds + offset));
+    [wave(0.), wave(-0.2), wave(-0.4)]
+}
+
+/// The import progress text. The count rides the app snapshot; a card
+/// whose import entry has not landed yet shows zero.
+fn import_text(scanned: usize) -> String {
+    t!("Importing… %{scanned}", scanned = scanned).into_owned()
+}
+
+/// The import progress line in the notice slot: the loader glyph and the
+/// scan count.
+fn paint_import_notice(
+    frame: &CanvasFrame,
+    media_layout: &MediaLayout,
+    scanned: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = media_layout.scale;
+    let notice = &media_layout.notice;
+    paint_loader(frame, notice, scale, window, cx);
+    let shift = theme::ICON_SM * scale + theme::SPACE_1 * scale;
+    let text = import_text(scanned);
+    let rect = TextLayout::new(
+        notice.bounds.origin.x + shift,
+        notice.bounds.origin.y,
+        (notice.bounds.size.width - shift).max(0.),
+        notice.font_size,
+    );
+    paint_text(
+        frame,
+        &rect,
+        Label {
+            text: &text,
+            family: theme::FONT_UI,
+            weight: FontWeight::NORMAL,
+            color: theme::TEXT_MUTED,
+            right_aligned: false,
+        },
+        window,
+        cx,
+    );
+}
+
+/// The import progress line standing in for the clock: the loader and the
+/// count closing the transport row, the count cut through an ellipsis
+/// when the slot is too short for it.
+fn paint_import_clock_line(
+    frame: &CanvasFrame,
+    media_layout: &MediaLayout,
+    scanned: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = media_layout.scale;
+    let clock = &media_layout.clock;
+    let icon = theme::ICON_SM * scale;
+    let gap = theme::SPACE_1 * scale;
+    let line = fitted_line(
+        window,
+        &import_text(scanned),
+        Style {
+            size: clock.font_size,
+            family: theme::FONT_UI,
+            weight: FontWeight::NORMAL,
+            color: theme::TEXT_MUTED,
+        },
+        clock.bounds.size.width - icon - gap,
+    );
+    let slot = frame.window_rect(clock.bounds);
+    let _ = line.paint(
+        point(
+            slot.origin.x + slot.size.width - line.width(),
+            slot.origin.y,
+        ),
+        px(clock.line_height),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    // Layout and window pixels are one-to-one here (`window_rect` only
+    // shifts the origin), so the measured line places the loader.
+    paint_loader(
+        frame,
+        &TextLayout::new(
+            clock.bounds.origin.x + clock.bounds.size.width - f32::from(line.width()) - gap - icon,
+            clock.bounds.origin.y,
+            icon,
+            clock.font_size,
+        ),
+        scale,
+        window,
+        cx,
+    );
+}
+
+/// The hovered card's dress: the row wash with its grip and remove icons,
+/// or the hovered control's lift with its brightened glyphs. The cache
+/// layer never draws the grip or the remove affordance — they exist only
+/// under the pointer, which its closures cannot see.
+fn paint_hover_dress(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    media_layout: &MediaLayout,
+    scroll: f32,
+    control: MediaControl,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = media_layout.scale;
+    let radius = theme::RADIUS_SM * scale;
+    if let Some(index) = control.row() {
+        if index >= media.tracks.len() {
+            return;
+        }
+        let row = media_layout.row(media.tracks.len(), index, scroll);
+        // Only a row the pointer could actually have hit: scrolled-out rows
+        // keep their rects, but they are not on screen to dress.
+        if !row.bounds.intersects(&media_layout.list) || !row.bounds.intersects(&frame.viewport()) {
+            return;
+        }
+        let bounds = frame.window_rect(row.bounds);
+        window.paint_quad(PaintQuad {
+            bounds,
+            corner_radii: radius.into(),
+            background: ROW_HOVER.into(),
+            border_widths: 0f32.into(),
+            border_color: theme::controls::TRANSPARENT,
+            border_style: BorderStyle::default(),
+        });
+        paint_icon(
+            frame,
+            row.handle,
+            "icons/grip-vertical.svg",
+            theme::TEXT,
+            scale,
+            window,
+            cx,
+        );
+        paint_icon(
+            frame,
+            row.remove,
+            "icons/x.svg",
+            theme::TEXT_MUTED,
+            scale,
+            window,
+            cx,
+        );
+        return;
+    }
+    let Some(slot) = control_slot(media_layout, control) else {
+        return;
+    };
+    window.paint_quad(PaintQuad {
+        bounds: frame.window_rect(slot),
+        corner_radii: radius.into(),
+        background: CONTROL_HOVER.into(),
+        border_widths: 0f32.into(),
+        border_color: theme::controls::TRANSPARENT,
+        border_style: BorderStyle::default(),
+    });
+    // The dimmed resting glyphs give way to their hover colors; the
+    // footer's import buttons and the clear action carry the text too.
+    match control {
+        MediaControl::ImportFiles => {
+            paint_icon(
+                frame,
+                media_layout.import_files,
+                "icons/playlist-add.svg",
+                theme::TEXT,
+                scale,
+                window,
+                cx,
+            );
+        }
+        MediaControl::ImportFolder => {
+            paint_icon(
+                frame,
+                media_layout.import_folder,
+                "icons/folder-plus.svg",
+                theme::TEXT,
+                scale,
+                window,
+                cx,
+            );
+        }
+        MediaControl::Clear => paint_clear_hover(frame, media_layout, window, cx),
+        _ => {}
+    }
+}
+
+/// The slot rect a control-class hover lifts, `None` for the list window's
+/// blank rest (the wheel target).
+fn control_slot(layout: &MediaLayout, control: MediaControl) -> Option<Bounds<f32>> {
+    match control {
+        MediaControl::Prev => Some(layout.prev),
+        MediaControl::PlayPause => Some(layout.play),
+        MediaControl::Next => Some(layout.next),
+        MediaControl::Mode => Some(layout.mode),
+        MediaControl::PlaylistChip => Some(layout.playlist_chip),
+        MediaControl::ImportFiles => Some(layout.import_files),
+        MediaControl::ImportFolder => Some(layout.import_folder),
+        MediaControl::Clear => Some(layout.clear),
+        MediaControl::Handle { .. }
+        | MediaControl::Row { .. }
+        | MediaControl::Remove { .. }
+        | MediaControl::List => None,
+    }
+}
+
+/// The clear action's hover look, laid out exactly as the cached footer
+/// paints it (icon flush left, label after one gap) so the brightened
+/// glyphs land on the static ones.
+fn paint_clear_hover(frame: &CanvasFrame, layout: &MediaLayout, window: &mut Window, cx: &mut App) {
+    let scale = layout.scale;
+    let slot = layout.clear;
+    let icon = theme::ICON_SM * scale;
+    let _ = window.paint_svg(
+        frame.window_rect(Bounds::new(
+            point(
+                slot.origin.x,
+                slot.origin.y + (slot.size.height - icon) / 2.,
+            ),
+            size(icon, icon),
+        )),
+        "icons/clear-all.svg".to_string().into(),
+        None,
+        TransformationMatrix::unit(),
+        theme::TEXT,
+        cx,
+    );
+    let text = t!("Clear list").into_owned();
+    let text_left = slot.origin.x + icon + theme::SPACE_1 * scale;
+    let rect = TextLayout::new(
+        text_left,
+        slot.origin.y + (slot.size.height - theme::TEXT_CAPTION * scale - 2.) / 2.,
+        (slot.origin.x + slot.size.width - text_left).max(0.),
+        theme::TEXT_CAPTION * scale,
+    );
+    paint_text(
+        frame,
+        &rect,
+        Label {
+            text: &text,
+            family: theme::FONT_UI,
+            weight: FontWeight::NORMAL,
+            color: theme::TEXT,
+            right_aligned: false,
+        },
+        window,
+        cx,
+    );
+}
+
+/// One centered glyph inside a slot rect (the row's grip and remove, the
+/// footer's import buttons).
+fn paint_icon(
+    frame: &CanvasFrame,
+    slot: Bounds<f32>,
+    path: &str,
+    color: Hsla,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let icon = theme::ICON_SM * scale;
+    let _ = window.paint_svg(
+        frame.window_rect(Bounds::new(
+            slot.center() - point(icon / 2., icon / 2.),
+            size(icon, icon),
+        )),
+        path.to_string().into(),
+        None,
+        TransformationMatrix::unit(),
+        color,
+        cx,
+    );
+}
+
+/// The hovered control's hint: the failure reason first, then the row's
+/// (full title when the column truncated it, the remove affordance's
+/// label, the missing-file note), then the control labels. `None` paints
+/// nothing.
+fn hover_hint(
+    failure: Option<&'static str>,
+    media: &CardMedia,
+    media_layout: &MediaLayout,
+    scroll: f32,
+    control: MediaControl,
+    window: &Window,
+) -> Option<(String, Hsla)> {
+    // A failed card's play slot names the failure; without a recorded
+    // cause there is nothing to say.
+    if media.phase == MediaPhase::Failed && control == MediaControl::PlayPause {
+        return failure.map(|cause| (t!(cause).into_owned(), theme::DANGER));
+    }
+    if let Some(index) = control.row() {
+        let track = media.tracks.get(index)?;
+        let mut text = if matches!(control, MediaControl::Remove { .. }) {
+            Some(t!("Remove from playlist").into_owned())
+        } else {
+            // The same measure the cached painter truncates by: the full
+            // title's width against the title column's width.
+            let row = media_layout.row(media.tracks.len(), index, scroll);
+            let line = shape(
+                window,
+                &track.title,
+                Style {
+                    size: row.title.font_size,
+                    family: theme::FONT_UI,
+                    weight: FontWeight::NORMAL,
+                    color: theme::TEXT,
+                },
+            );
+            (f32::from(line.width()) > row.title.bounds.size.width).then(|| track.title.clone())
+        };
+        if track.missing {
+            let note = t!("The file is missing").into_owned();
+            text = match text {
+                Some(title) => Some(format!("{title} · {note}")),
+                None => Some(note),
+            };
+        }
+        let border = if track.missing {
+            theme::WARNING
+        } else {
+            theme::TEXT_MUTED
+        };
+        return text.map(|text| (text, border));
+    }
+    let text = match control {
+        MediaControl::Mode => crate::ui::presentation::media_mode_label(media.mode),
+        MediaControl::ImportFiles => t!("Import audio files").into_owned(),
+        MediaControl::ImportFolder => t!("Import a folder of audio files").into_owned(),
+        MediaControl::Clear => t!("Clear list").into_owned(),
+        MediaControl::PlaylistChip => t!("Switch playlist").into_owned(),
+        _ => return None,
+    };
+    Some((text, theme::TEXT_MUTED))
+}
+
+/// The floating hint label: the application rows' tooltip look — a small
+/// rounded panel hung below the card, clamped inside the canvas frame.
+/// It makes way for the HUD rects: a side that would cover one is passed
+/// over for the other, and if both would the hint stays off.
+fn paint_hint(
+    frame: &CanvasFrame,
+    anchor: Bounds<Pixels>,
+    text: &str,
+    border: Hsla,
+    overlays: &[Bounds<Pixels>],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let pad = px(theme::SPACE_2);
+    let height = px(theme::TEXT_SM + theme::SPACE_3);
+    let max_line = f32::from((frame.bounds.size.width - pad * 4.).min(px(480.)));
+    let line = fitted_line(
+        window,
+        text,
+        Style {
+            size: theme::TEXT_SM,
+            family: theme::FONT_UI,
+            weight: FontWeight::NORMAL,
+            color: theme::TEXT,
+        },
+        max_line,
+    );
+    let width = line.width() + pad * 2.;
+    let below_first = anchor.bottom() + pad + height <= frame.bounds.bottom();
+    let position = [(below_first, true), (!below_first, false)]
+        .into_iter()
+        .map(|(_, below)| hint_position(frame, anchor, width, height, below))
+        .find(|bounds| !covers_hud(*bounds, overlays));
+    let Some(bounds) = position else {
+        return;
+    };
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: frame.bounds,
+        }),
+        |window| {
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: theme::RADIUS_SM.into(),
+                background: theme::SURFACE.into(),
+                border_widths: px(theme::HAIRLINE_W).into(),
+                border_color: border,
+                border_style: BorderStyle::default(),
+            });
+            let _ = line.paint(
+                point(bounds.origin.x + pad, bounds.origin.y),
+                height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        },
+    );
+}
+
+/// The hint panel's rect hung below (or above) `anchor`, clamped
+/// horizontally inside the canvas frame like the application rows' hint.
+fn hint_position(
+    frame: &CanvasFrame,
+    anchor: Bounds<Pixels>,
+    width: Pixels,
+    height: Pixels,
+    below: bool,
+) -> Bounds<Pixels> {
+    let pad = px(theme::SPACE_2);
+    let left = anchor
+        .left()
+        .min(frame.bounds.right() - width - pad)
+        .max(frame.bounds.left() + pad);
+    let top = if below {
+        anchor.bottom() + pad
+    } else {
+        anchor.top() - pad - height
+    };
+    Bounds::new(point(left, top), size(width, height))
+}
+
+/// Whether the HUD rects would be painted over: `carve` splits the panel
+/// against them, and any piece lost means an overlap.
+fn covers_hud(bounds: Bounds<Pixels>, overlays: &[Bounds<Pixels>]) -> bool {
+    let pieces = carve(bounds, overlays);
+    pieces.len() != 1 || pieces.first() != Some(&bounds)
+}
+
+/// The widest prefix of `text` — through the ellipsis — that fits
+/// `available`, the same binary search over character boundaries the
+/// cached painter's shaping cache runs.
+fn fitted_line(window: &Window, text: &str, style: Style, available: f32) -> ShapedLine {
+    let line = shape(window, text, style);
+    if f32::from(line.width()) <= available {
+        return line;
+    }
+    let boundaries: Vec<usize> = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let mut lower = 0;
+    let mut upper = boundaries.len();
+    let mut best = shape(window, "…", style);
+    while lower < upper {
+        let middle = lower + (upper - lower) / 2;
+        let candidate = shape(window, &format!("{}…", &text[..boundaries[middle]]), style);
+        if f32::from(candidate.width()) <= available {
+            best = candidate;
+            lower = middle + 1;
+        } else {
+            upper = middle;
+        }
+    }
+    best
+}
+
+/// One label painted straight onto the window at its projected size. The
+/// canvas shaping cache (`CanvasShapes::fitted`) is `pub(super)` to the
+/// nodes painters, so this hot layer shapes its few short lines directly;
+/// each of them is either hover-only or a single short readout.
+fn paint_text(
+    frame: &CanvasFrame,
+    layout: &TextLayout,
+    label: Label<'_>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let rect = frame.window_rect(layout.bounds);
+    let line = shape(
+        window,
+        label.text,
+        Style {
+            size: layout.font_size,
+            family: label.family,
+            weight: label.weight,
+            color: label.color,
+        },
+    );
+    let left = if label.right_aligned {
+        rect.origin.x + rect.size.width - line.width()
+    } else {
+        rect.origin.x
+    };
+    let _ = line.paint(
+        point(left, rect.origin.y),
+        px(layout.line_height),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
+/// One hot-layer label's style, the paint_text argument bundle.
+struct Label<'a> {
+    text: &'a str,
+    family: &'static str,
+    weight: FontWeight,
+    color: Hsla,
+    right_aligned: bool,
+}
+
+/// One straight line of text shaped at an exact pixel size.
+fn shape(window: &Window, text: &str, style: Style) -> ShapedLine {
+    window.text_system().shape_line(
+        text.to_owned().into(),
+        px(style.size),
+        &[TextRun {
+            len: text.len(),
+            font: Font {
+                weight: style.weight,
+                ..font(style.family)
+            },
+            color: style.color,
+            ..TextRun::default()
+        }],
+        None,
+    )
+}
+
+/// The type style of one line this layer shapes: an exact pixel size, a
+/// theme font family, a weight and a color.
+#[derive(Clone, Copy)]
+struct Style {
+    size: f32,
+    family: &'static str,
+    weight: FontWeight,
+    color: Hsla,
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `use super::*`: the glob chain would bind gpui_kit's `test`
+    // module here, and a plain `#[test]` would then resolve through it to
+    // the gpui runner macro instead of the built-in (the same reason
+    // page.rs's blink tests import only the function under test).
+    use super::{
+        CardMedia, ImportSlot, MediaPhase, beat_bar_fractions, import_slot, media_clock_text,
+    };
+    use crate::service::PlayMode;
+    use crate::ui::pages::graph::graph_canvas::CardTrack;
+
+    /// An import reports where nothing else reads: the notice line while
+    /// the list is empty, the clock's slot once rows fill that line, and
+    /// only the loader while a sounding track keeps the clock.
+    #[test]
+    fn an_import_reports_on_the_readout_slot_nobody_else_is_reading() {
+        let media = |phase, tracks, importing| CardMedia {
+            phase,
+            mode: PlayMode::Sequential,
+            playlist_name: String::new(),
+            tracks,
+            current: None,
+            importing,
+        };
+        let track = || CardTrack {
+            title: "Track".into(),
+            duration: "3:00".into(),
+            missing: false,
+        };
+        assert_eq!(
+            import_slot(&media(MediaPhase::Stopped, vec![], false)),
+            None
+        );
+        assert_eq!(
+            import_slot(&media(MediaPhase::Stopped, vec![], true)),
+            Some(ImportSlot::Notice)
+        );
+        assert_eq!(
+            import_slot(&media(MediaPhase::Stopped, vec![track()], true)),
+            Some(ImportSlot::ClockLine)
+        );
+        assert_eq!(
+            import_slot(&media(MediaPhase::Playing, vec![track(); 3], true)),
+            Some(ImportSlot::Loader)
+        );
+    }
+
+    #[test]
+    fn media_clock_spells_position_and_total_or_the_unknown_markers() {
+        assert_eq!(media_clock_text(None, None), "—");
+        assert_eq!(media_clock_text(Some(0), None), "0:00 / —");
+        assert_eq!(media_clock_text(Some(61_000), Some(180_000)), "1:01 / 3:00");
+    }
+
+    #[test]
+    fn a_missing_total_keeps_the_position_reading() {
+        assert_eq!(media_clock_text(Some(95_000), None), "1:35 / —");
+    }
+
+    #[test]
+    fn beat_bars_stay_inside_the_row_and_move_staggered_with_time() {
+        for seconds in [0., 0.25, 0.5, 1.75, 59.5] {
+            for fraction in beat_bar_fractions(seconds) {
+                assert!((0.0..=1.0).contains(&fraction));
+            }
+        }
+        let resting = beat_bar_fractions(0.);
+        assert_ne!(resting[0], resting[1], "the bars do not move in unison");
+        assert_ne!(resting[1], resting[2], "the bars do not move in unison");
+        assert_ne!(
+            beat_bar_fractions(0.),
+            beat_bar_fractions(0.25),
+            "the wave advances with time"
+        );
+    }
+}

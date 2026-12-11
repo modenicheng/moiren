@@ -17,6 +17,7 @@ use crate::ui::shell::{Camera, StudioShell};
 
 mod media_card;
 mod media_inspector;
+mod media_live;
 mod plugins;
 
 fn render(cx: &mut VisualTestContext) -> Bounds<Pixels> {

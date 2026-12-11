@@ -15,6 +15,7 @@ mod headline;
 mod interactions;
 mod library;
 mod media_card;
+mod media_live;
 pub mod node_catalog;
 pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{

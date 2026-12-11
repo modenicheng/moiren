@@ -412,11 +412,13 @@ impl HotSurface for GraphMeters {
         shell.update(cx, |shell, cx| {
             paint_graph_meter_frame(frame, shell, window, cx);
             paint_recorder_readouts(frame, shell, window, cx);
+            super::media_live::paint_readouts(frame, shell, window, cx);
             paint_dragged_entities(frame, shell, window, cx);
             paint_connection_ghost(frame, shell, window, cx);
             paint_box_select_band(frame, shell, window, cx);
             paint_fault_tooltip(frame, shell, window, cx);
             paint_app_interaction(frame, shell, window, cx);
+            super::media_live::paint_interaction(frame, shell, window, cx);
         });
     }
 }
