@@ -527,14 +527,16 @@ fn sidechain_edits_coalesce_per_parameter_and_stay_non_structural() {
         parameter,
         value,
     };
-    // Value edits never prepare anything, matching SetCompressor.
+    // Value edits never prepare anything, matching SetCompressor: the set
+    // still holds exactly what the node's own structural add marked.
+    assert_eq!(service.snapshot().preparing_nodes, vec![node]);
     service
         .edit(edit(
             SidechainParameter::HpfFreq,
             BuiltinValue::Float(120.0),
         ))
         .unwrap();
-    assert!(service.snapshot().preparing_nodes.is_empty());
+    assert_eq!(service.snapshot().preparing_nodes, vec![node]);
     // A different parameter opens a new undo step; undo of the link edit
     // leaves the hpf frequency in place.
     service
@@ -637,8 +639,17 @@ fn compressor_prepares_the_sidechain_initial_values_from_state() {
 #[test]
 fn validate_node_state_rejects_invalid_sidechain_settings() {
     use moiren_engine::processor::{GateSettings, SidechainSettings};
-    let service = ServiceGraph::default();
-    let mut state = service.snapshot().nodes[0].clone();
+    let mut service = ServiceGraph::default();
+    let compressor = dynamics_node(&mut service, NodeKind::Compressor);
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    let snapshot = service.snapshot();
+    // Probe states taken from real nodes of the right kind, so a rejection
+    // below can only come from the sidechain settings.
+    let compressor_state = snapshot.node(compressor).unwrap().clone();
+    let gate_state = snapshot.node(gate).unwrap().clone();
+    let validate = |state: &GraphNodeState, kind| validate_node_state(state, kind, 2, 2);
+    assert!(validate(&compressor_state, NodeKind::Compressor).is_ok());
+    assert!(validate(&gate_state, NodeKind::Gate).is_ok());
     for sidechain in [
         SidechainSettings {
             hpf_freq_hz: 10.0,
@@ -653,14 +664,19 @@ fn validate_node_state_rejects_invalid_sidechain_settings() {
             ..Default::default()
         },
     ] {
+        let mut state = compressor_state.clone();
         state.compressor.sidechain = sidechain;
-        assert!(validate_node_state(&state, NodeKind::Compressor, 2, 2).is_err());
+        assert!(
+            validate(&state, NodeKind::Compressor).is_err(),
+            "{sidechain:?}"
+        );
         // Dynamics processors with builtin settings share the same contract.
+        let mut state = gate_state.clone();
         state.builtin = BuiltinState::Gate(GateSettings {
             sidechain,
             ..Default::default()
         });
-        assert!(validate_node_state(&state, NodeKind::Gate, 2, 2).is_err());
+        assert!(validate(&state, NodeKind::Gate).is_err(), "{sidechain:?}");
     }
 }
 
