@@ -117,8 +117,7 @@ impl ManagedDriver {
                             return None;
                         }
                         let (assignment, entry) =
-                            graph::plugin_entry(library, graph.node(node)?, topology.channels())
-                                .ok()?;
+                            graph::plugin_entry(library, graph.node(node)?, topology).ok()?;
                         let host::NodeConfig::Plugin(settings) = active.nodes.get(&node)? else {
                             return None;
                         };

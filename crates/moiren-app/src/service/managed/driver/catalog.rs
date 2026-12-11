@@ -297,8 +297,8 @@ impl ManagedDriver {
                 return false;
             };
             node.kind() == moiren_core::graph::NodeKind::Plugin
-                && graph::plugin_entry(previous, state, node.channels())
-                    != graph::plugin_entry(&c.plugins, state, node.channels())
+                && graph::plugin_entry(previous, state, node)
+                    != graph::plugin_entry(&c.plugins, state, node)
         });
         if changed
             || (scan_completed && !owner.observer.read().state.plugin_init_failures.is_empty())

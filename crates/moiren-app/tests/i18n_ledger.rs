@@ -271,6 +271,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     // Plugin preparation, initialization, and scan failure causes.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",
+    "The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports",
     "The assigned plugin could not be opened for playback",
     // Stored audio-settings validation failures: `UiFailure::InvalidAudioSettings`
     // renders the `AudioConfigError` Display string in src/ui/presentation.rs.

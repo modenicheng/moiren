@@ -3453,3 +3453,136 @@ fn eq_point_edits_address_one_band_and_undo_as_one_gesture() {
         }
     );
 }
+
+/// A node carrying more sidechain inputs than its bound descriptor declares
+/// cannot lower to the engine, so preparation reports the typed fault and
+/// mutes only that node while every other node still prepares. Edits can no
+/// longer produce the surplus (binding syncs the ports), so the mismatch is
+/// fabricated directly on the candidate copy.
+#[test]
+fn preparation_faults_a_node_with_more_sidechain_inputs_than_declared() {
+    use crate::service::fault_causes;
+    use crate::service::{AudioLatencyProfile, AudioSettings};
+    use moiren_engine::host::NodeConfig;
+    let mut service = ServiceGraph::default();
+    let (.., sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "render".into(),
+        })
+        .unwrap();
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1]]);
+    let library = std::sync::Arc::new(library);
+    service.set_plugin_library(std::sync::Arc::clone(&library));
+    service
+        .edit(GraphEdit::BindPlugin {
+            node: plugin,
+            assignment: Some(PluginAssignment {
+                id: keys[0].clone(),
+                preset: None,
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let mut preparation = service.preparation();
+    preparation.plugins = library;
+    // The descriptor declares one aux input; give the node two sidechains.
+    preparation
+        .graph
+        .sync_plugin_ports(plugin, 2, &[1, 1])
+        .unwrap();
+    let mut faults = Vec::new();
+    let project = preparation
+        .configured_engine_project_with_faults(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::Low,
+            &mut faults,
+        )
+        .unwrap();
+    assert_eq!(project.nodes[&plugin], NodeConfig::SilentPlugin);
+    assert!(
+        matches!(project.nodes[&sink], NodeConfig::Output(_)),
+        "only the faulted node is muted"
+    );
+    assert_eq!(
+        faults,
+        [GraphFault {
+            subject: GraphSubject::Node(plugin),
+            cause: fault_causes::PLUGIN_BUSES.into(),
+            hint: None,
+        }]
+    );
+}
+
+/// No surplus means no fault: the descriptor may declare sidechain inputs
+/// that only appear on the node after a rebind, and equal sidechain counts
+/// stay fine even when the nominal widths differ, because a sidechain port
+/// accepts any nonzero upstream width.
+#[test]
+fn preparation_allows_nodes_with_no_more_sidechain_inputs_than_declared() {
+    use crate::service::{AudioLatencyProfile, AudioSettings};
+    use moiren_engine::host::NodeConfig;
+    let mut service = ServiceGraph::default();
+    let (.., sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "render".into(),
+        })
+        .unwrap();
+    let plugin = fresh_plugin_node(&mut service);
+    // One plugin declaring two aux inputs (nominal widths 1 and 2).
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1, 2]]);
+    let library = std::sync::Arc::new(library);
+    service.set_plugin_library(std::sync::Arc::clone(&library));
+    service
+        .edit(GraphEdit::BindPlugin {
+            node: plugin,
+            assignment: Some(PluginAssignment {
+                id: keys[0].clone(),
+                preset: None,
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let prepare_without_faults = |preparation: &GraphPreparation| {
+        let mut faults = Vec::new();
+        let project = preparation
+            .configured_engine_project_with_faults(
+                256,
+                &AudioSettings::default(),
+                AudioLatencyProfile::Low,
+                &mut faults,
+            )
+            .unwrap();
+        assert!(faults.is_empty(), "no surplus, no fault: {faults:?}");
+        assert!(matches!(project.nodes[&plugin], NodeConfig::Plugin(_)));
+        assert!(matches!(project.nodes[&sink], NodeConfig::Output(_)));
+    };
+    // Equal counts lower normally.
+    let mut preparation = service.preparation();
+    preparation.plugins = std::sync::Arc::clone(&library);
+    prepare_without_faults(&preparation);
+    // Fewer sidechains on the node than the descriptor declares: the
+    // plugin's second aux input is simply not on the node yet.
+    let mut preparation = service.preparation();
+    preparation.plugins = std::sync::Arc::clone(&library);
+    preparation
+        .graph
+        .sync_plugin_ports(plugin, 2, &[1])
+        .unwrap();
+    prepare_without_faults(&preparation);
+    // Equal counts with different nominal widths still lower normally.
+    let mut preparation = service.preparation();
+    preparation.plugins = std::sync::Arc::clone(&library);
+    preparation
+        .graph
+        .sync_plugin_ports(plugin, 2, &[1, 1])
+        .unwrap();
+    prepare_without_faults(&preparation);
+}
