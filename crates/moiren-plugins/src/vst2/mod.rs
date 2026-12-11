@@ -690,8 +690,7 @@ impl PluginInstance for Vst2Audio {
         // Extra input buses (design 27 §4.2.5): the table spans the effect's
         // full `numInputs`, so every extra pin needs a live pointer. A
         // connected, width-matching `aux_inputs` entry feeds the caller's
-        // slices; any other bus — unconnected, missing (the engine passes
-        // `aux_inputs: &[]` until S4b wires the routing), or mismatched —
+        // slices; any other bus — unconnected, missing, or mismatched —
         // is served from the zero plane allocated at instantiation, because
         // the caller's slices cannot be trusted to be zero.
         let extra_channels = self.input_ptrs.len().saturating_sub(main_channels);

@@ -400,17 +400,18 @@ impl<S: ProcessingSample> PluginProcessor<S> {
 
     /// Channel-adapt every wired aux bus into its f32 planes and record
     /// per-bus connectivity for the view build in `render`. Bus k reads
-    /// logical input port `1 + k` (R-bh); a port with no prepared slot
-    /// leaves its bus unstaged, and its view will serve the shared zero
-    /// plane (R-bj). Per frame: f32-convert the source channels into the
-    /// gather scratch (the same conversion as `stage_input`), adapt in the
-    /// f32 domain through the shared kernel, then scatter into the bus's
-    /// planes — the single adaptation path, with no equal-width fast path
-    /// (R-bi).
+    /// logical input port `1 + k` (R-bh); a port with no prepared slot —
+    /// and a bus past the engine's u16 port space, which can never be
+    /// wired — leaves its bus unstaged, and its view will serve the shared
+    /// zero plane (R-bj). Per frame: f32-convert the source channels into
+    /// the gather scratch (the same conversion as `stage_input`), adapt in
+    /// the f32 domain through the shared kernel, then scatter into the
+    /// bus's planes — the single adaptation path, with no equal-width fast
+    /// path (R-bi).
     fn stage_aux(&mut self, inputs: &ReadPorts<'_, S>, frames: usize) {
         let staging = &mut *self.staging;
         for (bus, connected) in staging.aux_connected.iter_mut().enumerate() {
-            let Some(block) = inputs.get(1 + bus as u16) else {
+            let Some(block) = aux_port(bus).and_then(|port| inputs.get(port)) else {
                 *connected = false;
                 continue;
             };
@@ -657,6 +658,15 @@ fn effective_value(ramp: FloatRamp) -> f64 {
     ramp.constant_value().unwrap_or_else(|| ramp.sample(0))
 }
 
+/// The logical input port carrying aux bus `bus`: `1 + k` (R-bh), or `None`
+/// once the addition leaves the engine's u16 port space. Such a bus can
+/// never be wired, so the caller treats it as unconnected — the plain
+/// `1 + bus as u16` would panic in debug builds and silently wrap onto
+/// port 0 (the main bus) in release ones.
+fn aux_port(bus: usize) -> Option<u16> {
+    u16::try_from(bus).ok().and_then(|bus| bus.checked_add(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,6 +750,19 @@ mod tests {
             categories: Vec::new(),
             buses: PluginBusLayout::default(),
         }
+    }
+
+    /// The aux port mapping must stay panic-free across the whole declared
+    /// bus range: `1 + bus` up to `u16::MAX`, `None` beyond — the release
+    /// wrap-around onto port 0 would feed the main bus into the last aux
+    /// view (the debug build would panic on the audio thread instead).
+    #[test]
+    fn aux_port_maps_one_plus_bus_and_refuses_the_u16_boundary() {
+        assert_eq!(aux_port(0), Some(1));
+        assert_eq!(aux_port(41), Some(42));
+        assert_eq!(aux_port(u16::MAX as usize - 1), Some(u16::MAX));
+        assert_eq!(aux_port(u16::MAX as usize), None);
+        assert_eq!(aux_port(u16::MAX as usize + 1), None);
     }
 
     #[test]
