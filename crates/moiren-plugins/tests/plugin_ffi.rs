@@ -18,16 +18,20 @@ use std::{
 
 use libloading::Library;
 use moiren_plugins::{
-    EditorHostCallbacks, EditorSize, PluginInstance, PluginProcessAudio, RawWindowHandle,
-    instantiate, instantiate_split,
+    EditorHostCallbacks, EditorSize, PluginAuxInput, PluginInstance, PluginProcessAudio,
+    RawWindowHandle, instantiate, instantiate_split,
     sandbox::{SandboxConfig, scan_root_sandboxed},
     scan,
     spec::{
-        PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginFormat,
-        PluginParamEvent, PluginSupportError,
+        PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginError,
+        PluginFormat, PluginParamEvent, PluginSupportError,
     },
 };
-use moiren_plugins::{clap::ports, vst2::pins, vst3::buses};
+use moiren_plugins::{
+    clap::ports,
+    vst2::pins,
+    vst3::{buses, input_bus_entry, silence_mask},
+};
 
 const SAMPLE_RATE: f64 = 48_000.0;
 const BLOCK: u32 = 256;
@@ -128,6 +132,75 @@ fn ducker_dir() -> &'static Path {
         assert!(status.success(), "ducker vst2 compilation failed");
         dir
     })
+}
+
+/// Build the negative-path VST3 ducker variants once per test binary, into
+/// their own directory beside the ducker fixture: each variant is the same
+/// fixture source compiled with the `--cfg` that swaps the class its
+/// factory exposes, so the base fixture's directory — and every scan count
+/// pinned against it — stays untouched. Only the tests below scan here.
+fn ducker_variant_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .parent()
+            .expect("tmpdir inside the cargo target tree")
+            .join("moiren_ducker_variants");
+        std::fs::create_dir_all(&dir).expect("ducker variant fixture dir");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ducker_plugin.rs");
+        for (file, cfg) in [
+            (
+                "moiren_test_ducker_aux_refusal.vst3",
+                "ducker_refuse_aux_activation",
+            ),
+            (
+                "moiren_test_ducker_aux_negotiation.vst3",
+                "ducker_negotiate_aux",
+            ),
+            (
+                "moiren_test_ducker_no_negotiation.vst3",
+                "ducker_refuse_negotiation",
+            ),
+        ] {
+            let binary = dir.join(file);
+            let status = Command::new("rustc")
+                .args([
+                    "--edition",
+                    "2024",
+                    "--crate-type",
+                    "cdylib",
+                    "-O",
+                    "--cfg",
+                    cfg,
+                ])
+                .arg(&source)
+                .args(["-o", binary.to_str().expect("utf-8 fixture dir")])
+                .status()
+                .expect("rustc must be available to build the fixture");
+            assert!(status.success(), "ducker variant {cfg} compilation failed");
+        }
+        dir
+    })
+}
+
+/// A hand-built descriptor for one of the VST3 ducker variants: the
+/// instantiate path rediscovers the live layout anyway, so the id (class
+/// CID hex) and path pair is all that matters.
+fn vst3_variant(id: &str, file: &str) -> PluginDescriptor {
+    PluginDescriptor {
+        format: PluginFormat::Vst3,
+        path: ducker_variant_dir().join(file),
+        id: id.to_string(),
+        name: "Moiren Test Ducker Variant".into(),
+        vendor: "Moiren".into(),
+        version: "1.0.0".into(),
+        input_channels: 2,
+        output_channels: 2,
+        is_synth: false,
+        has_editor: false,
+        categories: Vec::new(),
+        buses: PluginBusLayout::default(),
+    }
 }
 
 fn descriptor(format: PluginFormat, id: &str) -> PluginDescriptor {
@@ -921,10 +994,11 @@ fn vst2_ducker_declares_sidechain_pins_and_is_unhosted_today() {
     );
 }
 
-/// Today's host keeps non-main buses deactivated (VST3) or hands a single
-/// port buffer (CLAP), so the fixture must treat the absent sidechain as
-/// silence and render the main signal bit-exact through the real
-/// instantiate path (R-ab passthrough).
+/// With nothing routed into the sidechain (VST3: the exposed aux input is
+/// active but the engine passes no entries, so the backend serves its zero
+/// plane marked silent; CLAP: a single port buffer), the fixture must treat
+/// the absent sidechain as silence and render the main signal bit-exact
+/// through the real instantiate path (R-ab passthrough).
 #[test]
 fn ducker_passes_main_through_when_only_main_bus_is_fed() {
     let descriptors = scan_ducker();
@@ -1047,4 +1121,235 @@ fn sandboxed_scan_carries_ducker_buses_from_the_live_probe() {
         .find(|d| d.format == PluginFormat::Vst3)
         .expect("vst3 ducker descriptor in the sandbox report");
     assert_ducker_vst3_buses(&vst3.buses);
+}
+
+/// Runs one constant-level block through the VST3 ducker and returns both
+/// output channels in full. `side: Some(slices)` feeds auxiliary bus 0 with
+/// `connected` as given (the unconnected mode deliberately passes nonzero
+/// slices — the backend must not read them); `side: None` passes no entry
+/// at all (`aux_inputs: &[]`), the shape the engine keeps using until S4b
+/// wires the routing.
+fn render_vst3_ducker(
+    instance: &mut Box<dyn PluginInstance>,
+    main: f32,
+    side: Option<&[&[f32]]>,
+    connected: bool,
+) -> (Vec<f32>, Vec<f32>) {
+    let inputs = [[main; 4], [main; 4]];
+    let input_refs: [&[f32]; 2] = [&inputs[0], &inputs[1]];
+    let mut out_left = vec![0f32; 4];
+    let mut out_right = vec![0f32; 4];
+    let mut outputs = [out_left.as_mut_slice(), out_right.as_mut_slice()];
+    let aux_storage: Option<[PluginAuxInput; 1]> = side.map(|channels| {
+        [PluginAuxInput {
+            channels,
+            connected,
+        }]
+    });
+    let aux_inputs: &[PluginAuxInput] = match &aux_storage {
+        Some(storage) => storage.as_slice(),
+        None => &[],
+    };
+    instance
+        .process(
+            PluginProcessAudio {
+                main_inputs: &input_refs,
+                main_outputs: &mut outputs,
+                aux_inputs,
+            },
+            &[],
+        )
+        .expect("process succeeds");
+    (out_left, out_right)
+}
+
+/// Reads the fixture's process-time aux-input activation state through a
+/// fresh handle to the already-mapped image: the OS refcounts the same
+/// file, so the static is the live module's (same trick as
+/// `module_init_counts`).
+fn ducker_aux_input_state(path: &Path) -> u32 {
+    // SAFETY: the instance keeps the module mapped; this handle is read-only.
+    let library = unsafe { Library::new(path) }.expect("ducker fixture module still mapped");
+    // SAFETY: exported plain function on the mapped fixture module.
+    let state = unsafe {
+        library
+            .get::<unsafe extern "C" fn() -> u32>(b"moiren_ducker_aux_input_state\0")
+            .expect("aux activation state export")()
+    };
+    drop(library);
+    state
+}
+
+/// The host keeps every exposed auxiliary input active (design 27 §4.2.3)
+/// and owns the silence of the unconnected ones (R-be): connected slices
+/// duck by the R-ab law, an unconnected entry with deliberately nonzero
+/// slices passes the main signal through bit-exact (the backend substituted
+/// its zero plane and flagged it silent), a missing entry — the engine's
+/// pre-S4b shape — does the same, and the fixture reports its aux input
+/// active at process time.
+#[test]
+fn vst3_aux_inputs_stay_active_and_unconnected_buses_render_silent() {
+    let descriptors = scan_ducker();
+    let source = scanned_ducker(&descriptors, PluginFormat::Vst3).clone();
+    let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("vst3 instantiate");
+
+    // Connected sidechain, R-ab law: constant 0.8 mains with a full-scale
+    // sidechain render as constant 0.4, with 0.6 as 0.56.
+    let full = [1.0f32; 4];
+    let (out_left, out_right) = render_vst3_ducker(&mut instance, 0.8, Some(&[&full, &full]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.4, "connected full-scale sidechain");
+    }
+    let quiet = [0.6f32; 4];
+    let (out_left, out_right) =
+        render_vst3_ducker(&mut instance, 0.8, Some(&[&quiet, &quiet]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.56, "connected partial sidechain");
+    }
+
+    // R-be, unconnected with nonzero slices: the caller's buffers must not
+    // reach the plugin — the output is the main signal, bit-exact.
+    let garbage = [9.0f32; 4];
+    let (out_left, out_right) =
+        render_vst3_ducker(&mut instance, 0.8, Some(&[&garbage, &garbage]), false);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_eq!(sample.to_bits(), 0.8f32.to_bits(), "unconnected sidechain");
+    }
+
+    // R-be, missing entry (`aux_inputs: &[]`): same silence substitution,
+    // same bit-exact passthrough — this is the path real plugins ride from
+    // the S4a merge until S4b lands.
+    let (out_left, out_right) = render_vst3_ducker(&mut instance, 0.8, None, false);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_eq!(
+            sample.to_bits(),
+            0.8f32.to_bits(),
+            "missing sidechain entry"
+        );
+    }
+
+    // The fixture's own record of the activation state: the host activated
+    // the aux input during instantiation and nothing ever deactivated it,
+    // so the bus was active while process ran.
+    assert_eq!(
+        ducker_aux_input_state(&source.path),
+        1,
+        "aux input active at process time"
+    );
+}
+
+/// White-box evidence for the silence contract: the free bus constructor
+/// folds "silent" into `silenceFlags` as the low `channels` bits all set
+/// (saturating at the u64 field width) and "live audio" as 0 — the exact
+/// mask the RT path stamps onto unconnected auxiliary buses (R-be).
+#[test]
+fn silence_flags_mask_covers_exactly_the_declared_channels() {
+    let mut table = [std::ptr::null_mut::<f32>(); 2];
+    let silent = input_bus_entry(table.as_mut_ptr(), 2, true);
+    assert_eq!(silent.num_channels, 2);
+    assert_eq!(silent.silence_flags, 0b11);
+    let live = input_bus_entry(table.as_mut_ptr(), 2, false);
+    assert_eq!(live.num_channels, 2);
+    assert_eq!(live.silence_flags, 0);
+    assert_eq!(silence_mask(1), 1);
+    assert_eq!(silence_mask(63), (1u64 << 63) - 1);
+    assert_eq!(silence_mask(64), u64::MAX);
+    assert_eq!(silence_mask(65), u64::MAX, "saturates at the field width");
+    assert_eq!(silence_mask(0), 0, "a channel-free bus is vacuously silent");
+}
+
+/// R-al: a plugin refusing to activate an exposed auxiliary input fails the
+/// instantiation with a contextual typed error — no silent degradation and
+/// no half-initialized state left behind (the same process immediately
+/// instantiates the well-behaved gain fixture through the same path).
+#[test]
+fn vst3_aux_activation_refusal_fails_instantiation_with_context() {
+    let source = vst3_variant(
+        "A9E8C472573B169DC2E84FA39157B6D8",
+        "moiren_test_ducker_aux_refusal.vst3",
+    );
+    let error = match instantiate(&source, SAMPLE_RATE, BLOCK) {
+        Err(error) => error,
+        Ok(instance) => panic!(
+            "aux activation refusal must fail: {:?}",
+            instance.descriptor()
+        ),
+    };
+    let PluginError::Init(message) = &error else {
+        panic!("typed Init error expected: {error:?}");
+    };
+    assert!(
+        message.contains("auxiliary input bus 1") && message.contains("Stereo Side Chain"),
+        "the error must name the refused bus: {message}"
+    );
+
+    // Nothing half-initialized: the gain fixture still instantiates.
+    let scanned = scan::scan_directories(&[fixture_dir().to_path_buf()]);
+    assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
+    let gain = scanned
+        .descriptors
+        .iter()
+        .find(|d| d.format == PluginFormat::Vst3)
+        .expect("vst3 gain descriptor scanned")
+        .clone();
+    let instance = instantiate(&gain, SAMPLE_RATE, BLOCK).expect("gain still instantiates");
+    assert_eq!(instance.descriptor().buses, PluginBusLayout::default());
+}
+
+/// Negotiation fallback (design 27 §4.2.3): an aux input shipping an empty
+/// arrangement is offered the main arrangement once. The accepting variant
+/// exposes the bus at its native index with two channels — and the
+/// negotiated bus is wired end-to-end: the connected sidechain ducks.
+#[test]
+fn vst3_empty_aux_arrangement_negotiates_into_an_exposed_bus() {
+    let source = vst3_variant(
+        "B2F7D583694C27AED3F950B4A268C7E9",
+        "moiren_test_ducker_aux_negotiation.vst3",
+    );
+    let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("vst3 instantiate");
+    assert_eq!(
+        instance.descriptor().buses.aux_inputs,
+        vec![PluginAudioBus {
+            index: 1,
+            name: "Stereo Side Chain".into(),
+            channels: 2,
+            role: PluginBusRole::Sidechain,
+            default_active: true,
+        }]
+    );
+    let side = [1.0f32; 4];
+    let (out_left, out_right) = render_vst3_ducker(&mut instance, 0.8, Some(&[&side, &side]), true);
+    for sample in out_left.iter().chain(&out_right) {
+        assert_close(*sample, 0.4, "negotiated sidechain ducks");
+    }
+}
+
+/// The refusing variant keeps its aux input hidden and loads main-only:
+/// the layout stays empty and the plugin renders the main signal bit-exact
+/// while the inactive second bus slot rides along in the process table.
+#[test]
+fn vst3_refused_negotiation_loads_main_only() {
+    let source = vst3_variant(
+        "C308E6947A5D38BFE40A61C5B379D8FA",
+        "moiren_test_ducker_no_negotiation.vst3",
+    );
+    let mut instance = instantiate(&source, SAMPLE_RATE, BLOCK).expect("vst3 instantiate");
+    let buses = &instance.descriptor().buses;
+    assert!(
+        buses.aux_inputs.is_empty(),
+        "no negotiated aux input: {:?}",
+        buses.aux_inputs
+    );
+    // The refusal only hides the input; the tap output is still discovered
+    // as metadata (recorded-but-inactive).
+    assert_eq!(buses.aux_outputs.len(), 1, "{:?}", buses.aux_outputs);
+    let left = [0.25f32, -0.5, 0.75, -1.0];
+    let right = [1.0f32, 0.5, -0.25, 0.125];
+    let (out_left, out_right) = run_ducker_block(&mut instance);
+    for (actual, expected) in out_left.iter().zip(left) {
+        assert_eq!(actual.to_bits(), expected.to_bits(), "main-only left");
+    }
+    for (actual, expected) in out_right.iter().zip(right) {
+        assert_eq!(actual.to_bits(), expected.to_bits(), "main-only right");
+    }
 }
