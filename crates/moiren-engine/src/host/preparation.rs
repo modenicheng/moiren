@@ -23,7 +23,8 @@ use super::{
 use crate::{
     compiler::{self, CompileConfig, CompiledBindings, CompiledUpdate, NodeBindings},
     processor::{
-        Compressor, Delay, Eq, Gain, Gate, Limiter, Pan, PluginProcessor, builtin::ChannelStrip,
+        Compressor, Delay, DynamicsPublishers, Eq, Gain, Gate, Limiter, Pan, PluginProcessor,
+        builtin::ChannelStrip,
     },
     runtime::{PlanControlPort, PlanSnapshot},
     sample::ProcessingSample,
@@ -285,34 +286,28 @@ fn bind_host_processors<S: ProcessingSample>(
             }
             NodeConfig::Compressor(settings) => {
                 let settings = Compressor::resolve_settings(*settings, initial);
-                bindings.bind_compressor_with_signal(
-                    node,
-                    settings,
-                    shared
-                        .signals
-                        .prepare_reduction(node, ReductionKind::Compressor, signals)
-                        .map_err(Diagnostic::Backend)?,
-                )
+                let publishers =
+                    prepare_dynamics_publishers(shared, node, ReductionKind::Compressor, signals)
+                        .map_err(Diagnostic::Backend)?;
+                bindings.bind_compressor_with_signals(node, settings, publishers)
             }
             NodeConfig::Eq(settings) => {
                 bindings.bind_eq(node, Eq::resolve_settings(settings, initial))
             }
-            NodeConfig::Gate(settings) => bindings.bind_gate_with_signal(
-                node,
-                Gate::resolve_settings(*settings, initial),
-                shared
-                    .signals
-                    .prepare_reduction(node, ReductionKind::Gate, signals)
-                    .map_err(Diagnostic::Backend)?,
-            ),
-            NodeConfig::Limiter(settings) => bindings.bind_limiter_with_signal(
-                node,
-                Limiter::resolve_settings(*settings, initial),
-                shared
-                    .signals
-                    .prepare_reduction(node, ReductionKind::Limiter, signals)
-                    .map_err(Diagnostic::Backend)?,
-            ),
+            NodeConfig::Gate(settings) => {
+                let settings = Gate::resolve_settings(*settings, initial);
+                let publishers =
+                    prepare_dynamics_publishers(shared, node, ReductionKind::Gate, signals)
+                        .map_err(Diagnostic::Backend)?;
+                bindings.bind_gate_with_signals(node, settings, publishers)
+            }
+            NodeConfig::Limiter(settings) => {
+                let settings = Limiter::resolve_settings(*settings, initial);
+                let publishers =
+                    prepare_dynamics_publishers(shared, node, ReductionKind::Limiter, signals)
+                        .map_err(Diagnostic::Backend)?;
+                bindings.bind_limiter_with_signals(node, settings, publishers)
+            }
             NodeConfig::Delay(settings) => {
                 bindings.bind_delay(node, Delay::resolve_settings(*settings, initial))
             }
@@ -422,6 +417,32 @@ fn bind_host_processors<S: ProcessingSample>(
         .prepare_levels(&job.project, signals, bindings)
         .map_err(Diagnostic::Backend)?;
     Ok(())
+}
+
+/// One dynamics node's paired publisher preparation (design 27, R-da): the
+/// reduction topic keeps its frozen shape and the effective-source topic
+/// rides alongside as an independent signal. Both enter the binding as one
+/// `DynamicsPublishers`, so a signal-carrying dynamics node always publishes
+/// both topics or neither — `activate` relies on that invariant when it
+/// indexes the effective-source directory for every confirmed node.
+/// The effective-source publisher attaches to the reduction publisher's
+/// binding key because the lowering binds one operation's publishers under
+/// exactly one key, and the frozen reduction entry is the sole key source.
+fn prepare_dynamics_publishers(
+    shared: &Shared,
+    node: NodeId,
+    kind: ReductionKind,
+    signals: &moiren_signal::HostControl,
+) -> Result<DynamicsPublishers, BackendError> {
+    let reduction = shared.signals.prepare_reduction(node, kind, signals)?;
+    let key = reduction.erase().key();
+    let effective_source = shared
+        .signals
+        .prepare_effective_source(node, kind, key, signals)?;
+    Ok(DynamicsPublishers {
+        reduction,
+        effective_source,
+    })
 }
 
 /// Edge-writeback phase: recorded send intent is applied to a private graph

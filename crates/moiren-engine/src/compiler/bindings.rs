@@ -321,20 +321,7 @@ impl<S: ProcessingSample> NodeBindings<S> {
         self.insert(node, Binding::Gate(settings, None))
     }
 
-    /// Reduction-only signal binding; see [`NodeBindings::bind_compressor_with_signal`].
-    pub(crate) fn bind_gate_with_signal(
-        &mut self,
-        node: NodeId,
-        settings: GateSettings,
-        publisher: PreparedPublisher<LatestValue<f32>>,
-    ) -> Result<(), CompileError> {
-        self.insert(node, Binding::Gate(settings, Some(publisher.into())))
-    }
-
     /// Paired signal binding; see [`NodeBindings::bind_compressor_with_signals`].
-    /// Dead until the host's preparation adopts the paired entries (design 27
-    /// task 14b); the reduction-only entry stays its path until then.
-    #[allow(dead_code)]
     pub(crate) fn bind_gate_with_signals(
         &mut self,
         node: NodeId,
@@ -351,20 +338,7 @@ impl<S: ProcessingSample> NodeBindings<S> {
         self.insert(node, Binding::Limiter(settings, None))
     }
 
-    /// Reduction-only signal binding; see [`NodeBindings::bind_compressor_with_signal`].
-    pub(crate) fn bind_limiter_with_signal(
-        &mut self,
-        node: NodeId,
-        settings: LimiterSettings,
-        publisher: PreparedPublisher<LatestValue<f32>>,
-    ) -> Result<(), CompileError> {
-        self.insert(node, Binding::Limiter(settings, Some(publisher.into())))
-    }
-
     /// Paired signal binding; see [`NodeBindings::bind_compressor_with_signals`].
-    /// Dead until the host's preparation adopts the paired entries (design 27
-    /// task 14b); the reduction-only entry stays its path until then.
-    #[allow(dead_code)]
     pub(crate) fn bind_limiter_with_signals(
         &mut self,
         node: NodeId,

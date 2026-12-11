@@ -14,9 +14,9 @@ pub use backend::*;
 pub use model::*;
 pub use project::*;
 pub use signals::{
-    ManagedLevelSubscription, ManagedLevelTopic, ManagedRecorderReader, ManagedReductionSource,
-    ManagedReductionSubscription, ManagedSignalSubscription, ManagedSpectrumSubscription,
-    ManagedSpectrumTopic,
+    ManagedEffectiveSource, ManagedEffectiveSourceSubscription, ManagedLevelSubscription,
+    ManagedLevelTopic, ManagedRecorderReader, ManagedReductionSource, ManagedReductionSubscription,
+    ManagedSignalSubscription, ManagedSpectrumSubscription, ManagedSpectrumTopic,
 };
 pub use snapshot::*;
 
@@ -362,6 +362,14 @@ impl EngineObserver {
         &self,
     ) -> Arc<std::collections::BTreeMap<moiren_core::graph::NodeId, ManagedReductionSource>> {
         self.shared.signals.gain_reduction_sources()
+    }
+    /// Topic identities for confirmed dynamics nodes' observed detector
+    /// source (read-only; the request lives in the node settings). Unsubscribed
+    /// sources are idle.
+    pub fn effective_sources(
+        &self,
+    ) -> Arc<std::collections::BTreeMap<moiren_core::graph::NodeId, ManagedEffectiveSource>> {
+        self.shared.signals.effective_sources()
     }
     pub fn subscribe_level(
         &self,

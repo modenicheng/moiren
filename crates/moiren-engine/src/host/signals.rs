@@ -14,6 +14,7 @@ use crate::recorder::FlacRecording;
 use crate::recorder::Mp3Recording;
 use crate::{
     meter::signal::{AudioWindow, ChannelLevel, SignalLevelMeter},
+    processor::EffectiveSource,
     recorder::{
         RecorderReader, RecorderState, RecorderStats, RecordingSession, RecordingSource,
         WavRecording, spawn_recording,
@@ -126,6 +127,78 @@ impl ManagedReductionSubscription {
             && message.meta.sequence > self.after_sequence
             && message.value.is_finite()
             && message.value >= 0.0)
+            .then_some(message.value)
+    }
+}
+
+/// One confirmed node's effective-source topic, parallel to its reduction
+/// topic (design 27, R-da): same family segment, separate payload, so the
+/// two subscriptions of one node never share a topic. Holding it does not
+/// create demand.
+#[derive(Debug, Clone)]
+pub struct ManagedEffectiveSource {
+    hub: Weak<SignalHub>,
+    node: NodeId,
+    kind: ReductionKind,
+    topic: Topic<LatestValue<EffectiveSource>>,
+}
+
+impl PartialEq for ManagedEffectiveSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.topic == other.topic
+    }
+}
+
+impl Eq for ManagedEffectiveSource {}
+
+impl ManagedEffectiveSource {
+    pub fn kind(&self) -> NodeKind {
+        match self.kind {
+            ReductionKind::Compressor => NodeKind::Compressor,
+            ReductionKind::Gate => NodeKind::Gate,
+            ReductionKind::Limiter => NodeKind::Limiter,
+        }
+    }
+
+    /// Subscribe off RT. Only publications after this demand count as readings.
+    pub fn subscribe(&self) -> Result<ManagedEffectiveSourceSubscription, String> {
+        let hub = self
+            .hub
+            .upgrade()
+            .ok_or("effective source owner is closed")?;
+        let mut dir = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
+        if dir.active_effective_sources.get(&self.node) != Some(self) {
+            return Err("effective source signal is not active".into());
+        }
+        let subscriber = dir
+            .bus
+            .subscribe(&self.topic, Default::default())
+            .map_err(|error| error.to_string())?;
+        // Latest subscriptions can be seeded while other readers have demand.
+        // Capture the watermark after subscribing to exclude that replay.
+        let after_sequence = self.topic.stats().attempts;
+        Ok(ManagedEffectiveSourceSubscription {
+            subscriber,
+            after_sequence,
+        })
+    }
+}
+
+/// Control-side reader of the detector source a dynamics kernel actually
+/// used at the end of a DSP block.
+pub struct ManagedEffectiveSourceSubscription {
+    subscriber: Subscriber<LatestValue<EffectiveSource>>,
+    after_sequence: u64,
+}
+
+impl ManagedEffectiveSourceSubscription {
+    pub fn publisher_present(&self) -> bool {
+        self.subscriber.status().publisher == PublisherStatus::Bound
+    }
+
+    pub fn read_latest(&mut self) -> Option<EffectiveSource> {
+        let message = self.subscriber.read_latest()?;
+        (self.publisher_present() && message.meta.sequence > self.after_sequence)
             .then_some(message.value)
     }
 }
@@ -461,6 +534,8 @@ struct Directory {
     generation: u64,
     reductions: BTreeMap<(NodeId, ReductionKind), Topic<LatestValue<f32>>>,
     active_reductions: Arc<BTreeMap<NodeId, ManagedReductionSource>>,
+    effective_sources: BTreeMap<(NodeId, ReductionKind), Topic<LatestValue<EffectiveSource>>>,
+    active_effective_sources: Arc<BTreeMap<NodeId, ManagedEffectiveSource>>,
     // Prepared/retired shapes coexist with the active shape until all plan
     // leases retire. Preparation never changes the public subscription target.
     levels: BTreeMap<(NodeId, PortId, usize), Topic<ManagedLevelTopic>>,
@@ -485,6 +560,8 @@ impl SignalHub {
                 generation: 0,
                 reductions: BTreeMap::new(),
                 active_reductions: Arc::default(),
+                effective_sources: BTreeMap::new(),
+                active_effective_sources: Arc::default(),
                 levels: BTreeMap::new(),
                 active_levels: BTreeMap::new(),
                 spectra: BTreeMap::new(),
@@ -506,9 +583,14 @@ impl SignalHub {
         directory.active_levels.clear();
         directory.active_spectra.clear();
         directory.active_reductions = Arc::default();
+        directory.active_effective_sources = Arc::default();
         unregister_topics(
             &mut directory.bus,
             std::mem::take(&mut directory.reductions),
+        )?;
+        unregister_topics(
+            &mut directory.bus,
+            std::mem::take(&mut directory.effective_sources),
         )?;
         directory.generation = generation;
         unregister_topics(&mut directory.bus, std::mem::take(&mut directory.levels))?;
@@ -659,6 +741,7 @@ impl SignalHub {
         let mut levels = BTreeMap::new();
         let mut spectra = BTreeMap::new();
         let mut reductions = BTreeMap::new();
+        let mut effective_sources = BTreeMap::new();
         for node in project.graph.nodes() {
             let port = match node.kind() {
                 moiren_core::graph::NodeKind::Sink => node.inputs().first(),
@@ -681,12 +764,24 @@ impl SignalHub {
                         topic: directory.reductions[&(node.id(), kind)].clone(),
                     },
                 );
+                effective_sources.insert(
+                    node.id(),
+                    ManagedEffectiveSource {
+                        hub: Arc::downgrade(self),
+                        node: node.id(),
+                        kind,
+                        topic: directory.effective_sources[&(node.id(), kind)].clone(),
+                    },
+                );
             }
         }
         directory.active_levels = levels;
         directory.active_spectra = spectra;
         if *directory.active_reductions != reductions {
             directory.active_reductions = Arc::new(reductions);
+        }
+        if *directory.active_effective_sources != effective_sources {
+            directory.active_effective_sources = Arc::new(effective_sources);
         }
     }
 
@@ -701,6 +796,9 @@ impl SignalHub {
             directory.active_spectra.clear();
             if !directory.active_reductions.is_empty() {
                 directory.active_reductions = Arc::default();
+            }
+            if !directory.active_effective_sources.is_empty() {
+                directory.active_effective_sources = Arc::default();
             }
         }
     }
@@ -766,6 +864,47 @@ impl SignalHub {
         host.prepare(&topic, host.new_binding().map_err(failed)?)
             .map_err(failed)
     }
+    /// The effective-source counterpart of [`SignalHub::prepare_reduction`]:
+    /// same `owner/{generation}/node/{node:?}/{family}` prefix, an
+    /// `effective-source` leaf instead of `reduction` (design 27, R-da).
+    /// The initial value is meaningless — subscribers only count publications
+    /// after their demand — so it just seeds the typed default.
+    ///
+    /// `key` is the binding key the node's reduction publisher was prepared
+    /// under: the lowering binds one operation's publishers under exactly one
+    /// key, so the pair cannot mint separate keys and the frozen reduction
+    /// entry stays the sole key source.
+    pub(crate) fn prepare_effective_source(
+        &self,
+        node: NodeId,
+        kind: ReductionKind,
+        key: moiren_signal::BindingKey,
+        host: &HostControl,
+    ) -> Result<PreparedPublisher<LatestValue<EffectiveSource>>, BackendError> {
+        let mut guard = self
+            .directory
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let directory = &mut *guard;
+        let generation = directory.generation;
+        let family = match kind {
+            ReductionKind::Compressor => "compressor",
+            ReductionKind::Gate => "gate",
+            ReductionKind::Limiter => "limiter",
+        };
+        let topic = topic_or_register(
+            &mut directory.bus,
+            &mut directory.effective_sources,
+            (node, kind),
+            |bus| {
+                bus.register_latest_value(
+                    &format!("owner/{generation}/node/{node:?}/{family}/effective-source"),
+                    EffectiveSource::Internal,
+                )
+            },
+        )?;
+        host.prepare(&topic, key).map_err(failed)
+    }
     pub(crate) fn subscribe_compressor(
         &self,
         node: NodeId,
@@ -796,6 +935,14 @@ impl SignalHub {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .active_reductions
+            .clone()
+    }
+
+    pub(crate) fn effective_sources(&self) -> Arc<BTreeMap<NodeId, ManagedEffectiveSource>> {
+        self.directory
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .active_effective_sources
             .clone()
     }
 
@@ -838,6 +985,8 @@ impl SignalHub {
             bus,
             reductions,
             active_reductions,
+            effective_sources,
+            active_effective_sources,
             levels,
             active_levels,
             spectra,
@@ -847,6 +996,12 @@ impl SignalHub {
         } = &mut *directory;
         unregister_stale(bus, reductions, |(node, _), topic| {
             active_reductions.get(node).map(|source| &source.topic) != Some(topic)
+        });
+        unregister_stale(bus, effective_sources, |(node, _), topic| {
+            active_effective_sources
+                .get(node)
+                .map(|source| &source.topic)
+                != Some(topic)
         });
         unregister_stale(bus, spectra, |(node, ..), topic| {
             active_spectra.get(node) != Some(topic)
