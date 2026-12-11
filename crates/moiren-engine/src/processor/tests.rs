@@ -18,6 +18,7 @@ mod delay;
 mod dynamics;
 mod eq;
 mod gain;
+mod gate_sidechain;
 mod golden;
 mod golden_legacy;
 mod pan;

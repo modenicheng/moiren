@@ -396,7 +396,10 @@ fn compressor_golden_matches_the_frozen_pre_sidechain_kernel() {
 fn gate_golden_matches_the_frozen_pre_sidechain_kernel() {
     fn check<S: ProcessingSample>() {
         run_matrix::<S, _, _, _>(
-            Gate::new,
+            // One budget covering the widest matrix row: the width loop lives
+            // inside run_matrix, and the prepared budget only needs to admit
+            // every row (per-width budgets are the IO contract tests' job).
+            || Gate::new(6),
             Gate::parameters(PROCESSOR, GateSettings::default()).to_vec(),
             || LegacyKernel::Gate(LegacyGate::default()),
         );

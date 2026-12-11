@@ -222,8 +222,12 @@ impl<S: ProcessingSample> Builder<S> {
                     Some(Binding::Gate(settings, publisher)) => (settings, publisher),
                     _ => (Default::default(), None),
                 };
-                let (kernel, specs) = Gate::prepare(self.reserved_id()?, settings);
-                let kernel = publisher.map_or_else(move || kernel, Gate::with_signal);
+                let (kernel, specs) = Gate::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = publisher.map_or_else(
+                    move || kernel,
+                    |publisher| Gate::with_signal(channels, publisher),
+                );
                 self.prepared(kernel, specs)?
             }
             NodeKind::Limiter => {
