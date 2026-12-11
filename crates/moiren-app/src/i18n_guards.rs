@@ -759,7 +759,6 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     // Compressor inspector rows: src/service/graph/compressor.rs
     // `CompressorParameter::label`.
     "Dry / wet",
-    "Knee",
     "Makeup gain",
     "Output gain",
     // Settings/backend titles: `AudioBackend`, `ProcessingPrecision`,
