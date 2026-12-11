@@ -2,8 +2,8 @@ use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::Compressor;
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    ReductionSignal, db_to_gain, float_specs, resolve_bool, resolve_float, resolve_int,
-    sanitize_sample_rate, smooth, validate_float_domains, validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, db_to_gain, float_specs, resolve_bool, resolve_float,
+    resolve_int, sanitize_sample_rate, smooth, validate_float_domains, validate_sidechain_io,
 };
 use super::sidechain::{
     FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
@@ -103,7 +103,7 @@ pub struct Gate {
     side_frame: Box<[f64]>,
     gains: Box<[f64]>,
     was_linked: bool,
-    signal: Option<ReductionSignal>,
+    signal: Option<DynamicsSignals>,
 }
 
 impl std::fmt::Debug for Gate {
@@ -177,12 +177,25 @@ impl Gate {
     }
 
     /// Prepares optional publication of the detector's positive dB attenuation.
+    /// The gain reduction is the only published topic; the effective source
+    /// stays absent (design 27, S3a-7a, R-cx: the existing entry's semantics
+    /// are frozen).
     pub(crate) fn with_signal(
         channels: usize,
         publisher: PreparedPublisher<LatestValue<f32>>,
     ) -> Self {
         Self {
-            signal: Some(ReductionSignal::new(publisher)),
+            signal: Some(DynamicsSignals::reduction_only(publisher)),
+            ..Self::new(channels)
+        }
+    }
+
+    /// Prepares paired publication of the gain reduction and the effective
+    /// detection source the conditioner observes (design 27, S3a-7a). Both
+    /// topics are bound together, so this kernel publishes both or neither.
+    pub(crate) fn with_signals(channels: usize, publishers: DynamicsPublishers) -> Self {
+        Self {
+            signal: Some(DynamicsSignals::new(publishers)),
             ..Self::new(channels)
         }
     }
@@ -276,8 +289,9 @@ impl Gate {
 
     /// Preparation entry used by node lowering:
     /// the kernel and its parameter schema come from one call, so a prepared
-    /// kernel and its table cannot drift apart. The signal-publishing variant
-    /// (`with_signal`) replaces only the kernel, never this schema.
+    /// kernel and its table cannot drift apart. The signal-publishing variants
+    /// (`with_signal` / `with_signals`) replace only the kernel, never this
+    /// schema.
     pub fn prepare(
         channels: usize,
         id: ProcessorId,
@@ -634,7 +648,7 @@ impl Gate {
 
 impl<S: ProcessingSample> RtProcessor<S> for Gate {
     fn signal_bindings(&self) -> &[ErasedBinding] {
-        ReductionSignal::bindings(&self.signal)
+        DynamicsSignals::bindings(&self.signal)
     }
 
     fn validate_io(&self, io: &PreparedIo) -> Result<(), ProcessorError> {
@@ -762,7 +776,12 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
         if ctx.frames != 0
             && let Some(signal) = &self.signal
         {
-            signal.publish(signals, || self.published_reduction_db() as f32);
+            let mut signals = signals;
+            signal.publish_reduction(&mut signals, || self.published_reduction_db() as f32);
+            // R-cy: the conditioner remembers the frame's observed source, so
+            // this is one field read beside the reduction — no re-derived
+            // selection match (design 27, S3a-7a, R-cx).
+            signal.publish_effective_source(&mut signals, self.conditioner.effective_source());
         }
     }
 }

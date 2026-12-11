@@ -83,6 +83,9 @@ mod sum;
 
 pub use compressor::{Compressor, CompressorSettings};
 pub use delay::{Delay, DelaySettings};
+// The paired dynamics observation topics (design 27, S3a-7a), re-exported so
+// the compiler bindings and the host can name them.
+pub use dynamics::DynamicsPublishers;
 pub use eq::{Eq, EqBand, EqSettings, EqShape, EqSlope};
 pub use gain::Gain;
 pub use gate::{Gate, GateSettings};
@@ -90,9 +93,10 @@ pub use limiter::{Limiter, LimiterSettings};
 pub use pan::Pan;
 // Flat re-export of the sidechain settings types (R-aq): `CompressorSettings.sidechain`
 // is a public field, so its types must be reachable; the frame/conditioner types
-// stay crate-internal behind the `pub(crate)` module.
+// stay crate-internal behind the `pub(crate)` module. `EffectiveSource` joins
+// them as the engine's public observed-source payload (design 27, S3a-7a).
 pub(crate) use passthrough::PassThrough;
-pub use sidechain::{SidechainSettings, SidechainSource};
+pub use sidechain::{EffectiveSource, SidechainSettings, SidechainSource};
 pub(crate) use strip::ChannelStrip;
 pub use strip::{ChannelMode, StripConfig};
 /// The prepared mixing kernel. Dynamic logical input editing stays in core;

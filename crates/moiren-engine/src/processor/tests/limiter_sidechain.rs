@@ -1370,3 +1370,151 @@ fn the_linked_reading_ignores_another_channels_stale_duck() {
         "the reading kept a stale slot's duck: {released}"
     );
 }
+
+/// Renders one loud 4-frame block through a paired limiter and returns the
+/// effective source the real signal bus delivered (design 27, S3a-7a smoke:
+/// the default kernel observes Internal; a wired feed under a forced
+/// external observes External).
+fn paired_source_reading(settings: LimiterSettings, feed: Option<f64>) -> EffectiveSource {
+    let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
+    let reduction_topic = bus
+        .register_latest_value("limiter/smoke/reduction", 0.0_f32)
+        .unwrap();
+    let source_topic = bus
+        .register_latest_value("limiter/smoke/source", EffectiveSource::Internal)
+        .unwrap();
+    let (control, mut host) = bus.create_host(2).unwrap();
+    let key = control.new_binding().unwrap();
+    let reduction = control.prepare(&reduction_topic, key).unwrap();
+    let source = control.prepare(&source_topic, key).unwrap();
+    let update = control
+        .prepare_update(&[reduction.erase(), source.erase()])
+        .unwrap();
+    let op = update.op_bindings(key).unwrap();
+    drop(host.activate(update).unwrap());
+    let mut limiter = Limiter::with_signals(
+        2,
+        DynamicsPublishers {
+            reduction,
+            effective_source: source,
+        },
+    );
+    // The paired binding list carries both topics, reduction first.
+    assert_eq!(RtProcessor::<f64>::signal_bindings(&limiter).len(), 2);
+    let frames = 4;
+    let mut layouts = vec![
+        BufferSlotLayout {
+            channels: 2,
+            capacity_frames: frames,
+        },
+        BufferSlotLayout {
+            channels: 2,
+            capacity_frames: frames,
+        },
+    ];
+    if feed.is_some() {
+        layouts.push(BufferSlotLayout {
+            channels: 1,
+            capacity_frames: frames,
+        });
+    }
+    let mut arena = BufferArena::<f64>::new(&layouts, 4096).unwrap();
+    let input = arena.slot(0).unwrap();
+    let seed = arena
+        .prepare_io(&[PortAccess::Write {
+            port: 0,
+            slot: input,
+        }])
+        .unwrap();
+    arena
+        .with_io(&seed, 0..frames, |io| {
+            let ProcessIo::Separate { mut outputs, .. } = io else {
+                panic!("expected separate IO")
+            };
+            for channel in outputs.get_mut(0).unwrap().channels_mut() {
+                channel.fill(1.0);
+            }
+        })
+        .unwrap();
+    let mut ports = vec![
+        PortAccess::Read {
+            port: 0,
+            slot: input,
+        },
+        PortAccess::Write {
+            port: 0,
+            slot: arena.slot(1).unwrap(),
+        },
+    ];
+    if let Some(level) = feed {
+        let feed_slot = arena.slot(2).unwrap();
+        let seed = arena
+            .prepare_io(&[PortAccess::Write {
+                port: 0,
+                slot: feed_slot,
+            }])
+            .unwrap();
+        arena
+            .with_io(&seed, 0..frames, |io| {
+                let ProcessIo::Separate { mut outputs, .. } = io else {
+                    panic!("expected separate IO")
+                };
+                outputs.get_mut(0).unwrap().channel_mut(0).fill(level);
+            })
+            .unwrap();
+        ports.push(PortAccess::Read {
+            port: 1,
+            slot: feed_slot,
+        });
+    }
+    let io = arena.prepare_io(&ports).unwrap();
+    let (_, parameters) = parameter_channel(
+        Limiter::parameters(PROCESSOR, settings).to_vec(),
+        1,
+        1,
+        16,
+        16,
+    )
+    .unwrap();
+    let bindings = parameters.bindings(PROCESSOR);
+    RtProcessor::<f64>::validate_io(&limiter, &io).unwrap();
+    RtProcessor::<f64>::validate_parameters(&limiter, parameters.view(&bindings)).unwrap();
+    let mut source_reader = bus.subscribe(&source_topic, Default::default()).unwrap();
+    host.begin_block();
+    let ctx = ProcessContext {
+        timeline_epoch: 1,
+        timeline_start: 0,
+        frames,
+        processing_sr: 1000.0,
+    };
+    arena
+        .with_io(&io, 0..frames, |io| {
+            limiter.process(&ctx, io, parameters.view(&bindings), host.scope(&op).into())
+        })
+        .unwrap();
+    crate::test_support::pump(&mut bus);
+    source_reader.read_latest().unwrap().value
+}
+
+#[test]
+fn the_paired_effective_source_signal_reports_the_observed_source() {
+    // Default kernel: Auto with no feed detects internally.
+    assert_eq!(
+        paired_source_reading(LimiterSettings::default(), None),
+        EffectiveSource::Internal
+    );
+    // Forced external with a wired feed observes the feed. A red pair here
+    // means the limiter's publish read something other than the conditioner's
+    // remembered observation.
+    let forced = LimiterSettings {
+        sidechain: SidechainSettings {
+            source: SidechainSource::External,
+            ..SidechainSettings::default()
+        },
+        ..LimiterSettings::default()
+    };
+    assert_eq!(
+        paired_source_reading(forced, Some(1.0)),
+        EffectiveSource::External
+    );
+}

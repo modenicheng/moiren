@@ -9,25 +9,56 @@ use crate::{
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 
+use super::sidechain::EffectiveSource;
 use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher, PublisherHandle};
 
-/// Prepared off RT. Publishing checks demand before computing the reading.
-pub(super) struct ReductionSignal {
-    publisher: PublisherHandle<LatestValue<f32>>,
-    bindings: [ErasedBinding; 1],
+/// The paired observation topics of a signal-publishing dynamics kernel
+/// (design 27, S3a-7a): the detector's gain-reduction reading and the
+/// effective detection source the engine observed. Preparation hands both
+/// over together, so a bound kernel publishes both or neither — there is no
+/// effective-source-only shape. Prepared off RT.
+pub struct DynamicsPublishers {
+    pub reduction: PreparedPublisher<LatestValue<f32>>,
+    pub effective_source: PreparedPublisher<LatestValue<EffectiveSource>>,
 }
 
-impl std::fmt::Debug for ReductionSignal {
+/// A dynamics kernel's signal-publishing state: optional gain-reduction and
+/// optional effective-source publication, carrying their binding list in the
+/// fixed order `[reduction, effective_source]` with absent entries skipped.
+/// The list allocates once at construction, so the publish path stays
+/// allocation-free. Prepared off RT.
+pub(super) struct DynamicsSignals {
+    reduction: Option<PublisherHandle<LatestValue<f32>>>,
+    effective_source: Option<PublisherHandle<LatestValue<EffectiveSource>>>,
+    bindings: Box<[ErasedBinding]>,
+}
+
+impl std::fmt::Debug for DynamicsSignals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReductionSignal").finish_non_exhaustive()
+        f.debug_struct("DynamicsSignals").finish_non_exhaustive()
     }
 }
 
-impl ReductionSignal {
-    pub(super) fn new(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+impl DynamicsSignals {
+    pub(super) fn new(publishers: DynamicsPublishers) -> Self {
         Self {
-            publisher: publisher.handle(),
-            bindings: [publisher.erase()],
+            reduction: Some(publishers.reduction.handle()),
+            effective_source: Some(publishers.effective_source.handle()),
+            bindings: Box::new([
+                publishers.reduction.erase(),
+                publishers.effective_source.erase(),
+            ]),
+        }
+    }
+
+    /// The single-publisher shape of the pre-existing `with_signal` entries:
+    /// gain reduction only, no effective-source topic. The host's preparation
+    /// path keeps this shape until it prepares the second topic.
+    pub(super) fn reduction_only(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+        Self {
+            reduction: Some(publisher.handle()),
+            effective_source: None,
+            bindings: Box::new([publisher.erase()]),
         }
     }
 
@@ -35,16 +66,33 @@ impl ReductionSignal {
         signal.as_ref().map_or(&[], |signal| &signal.bindings)
     }
 
-    pub(super) fn publish(
+    /// Publishes the reduction reading when its topic has a subscriber; the
+    /// reading closure runs only then. `signals` is borrowed so one block
+    /// scope serves both publish methods of a paired kernel.
+    pub(super) fn publish_reduction(
         &self,
-        mut signals: crate::signal::ProcessSignals<'_>,
+        signals: &mut crate::signal::ProcessSignals<'_>,
         reading_db: impl FnOnce() -> f32,
     ) {
-        if signals
-            .demand(&self.publisher)
-            .is_ok_and(|demand| demand.active)
+        if let Some(publisher) = &self.reduction
+            && signals.demand(publisher).is_ok_and(|demand| demand.active)
         {
-            let _ = signals.publish(&self.publisher, reading_db());
+            let _ = signals.publish(publisher, reading_db());
+        }
+    }
+
+    /// Publishes the observed effective source when its topic has a
+    /// subscriber. The source is the conditioner's already-computed
+    /// observation, so this carries no publishing-specific computation.
+    pub(super) fn publish_effective_source(
+        &self,
+        signals: &mut crate::signal::ProcessSignals<'_>,
+        source: EffectiveSource,
+    ) {
+        if let Some(publisher) = &self.effective_source
+            && signals.demand(publisher).is_ok_and(|demand| demand.active)
+        {
+            let _ = signals.publish(publisher, source);
         }
     }
 }
