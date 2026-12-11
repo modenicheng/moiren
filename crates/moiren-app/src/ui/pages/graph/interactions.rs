@@ -286,18 +286,30 @@ fn release_hover_tracking(
         Some((frame.world.node_id(node)?, control))
     });
     if !shell.drag_active() && shell.graph_view.hovered_media != media {
-        // The handle slot crossfades when the hover enters or leaves a row;
-        // moving between rows keeps a grip showing, so it records no fade.
-        // A fade interrupted mid-way reverses from where it stands.
-        let was_on_row = shell
-            .graph_view
-            .hovered_media
-            .is_some_and(|(_, control)| control.row().is_some());
-        let on_row = media.is_some_and(|(_, control)| control.row().is_some());
-        if was_on_row != on_row {
+        // The handle slot crossfades when the hover moves between slots:
+        // the slot that changed is the row just entered, or — when the
+        // pointer left every row — the row just left, whose grip then
+        // fades out while nothing is hovered. A fade running on another
+        // slot is simply replaced; one on this very slot reverses from
+        // where it stands.
+        let old_slot = shell.graph_view.hovered_media.and_then(|(node, control)| {
+            control
+                .row()
+                .map(|row| super::media_hover::HandleSlot { node, row })
+        });
+        let new_slot = media.and_then(|(node, control)| {
+            control
+                .row()
+                .map(|row| super::media_hover::HandleSlot { node, row })
+        });
+        if old_slot != new_slot {
+            let slot = new_slot
+                .or(old_slot)
+                .expect("the slots differ, so one of them is set");
             shell.graph_view.media_handle_fade = Some(super::media_hover::HandleFade::begin(
                 shell.graph_view.media_handle_fade,
-                on_row,
+                slot,
+                new_slot.is_some(),
                 Instant::now(),
             ));
         }

@@ -8,7 +8,7 @@
 
 use std::time::{Instant, SystemTime};
 
-use super::media_hover::handle_mix;
+use super::media_hover::{HandleFade, HandleSlot, handle_mix};
 use super::*;
 use crate::service::MediaPhase;
 use crate::ui::pages::graph::graph_canvas::{
@@ -74,14 +74,15 @@ pub(in crate::ui::pages::graph) fn paint_readouts(
                 }
                 // Same rule as the meter tracks: a later card overlapping
                 // the live rects would be cut into by this overlay's paint.
-                let covered = frame.world.nodes[index + 1..]
-                    .iter()
-                    .zip(&frame.nodes[index + 1..])
-                    .any(|(_, later)| {
-                        later.card.intersects(&media_layout.clock.bounds)
-                            || later.card.intersects(&media_layout.list)
-                            || later.card.intersects(&media_layout.notice.bounds)
-                    });
+                let covered = covered_by_later_card(
+                    frame,
+                    index,
+                    &[
+                        &media_layout.clock.bounds,
+                        &media_layout.list,
+                        &media_layout.notice.bounds,
+                    ],
+                );
                 if covered {
                     continue;
                 }
@@ -99,23 +100,28 @@ pub(in crate::ui::pages::graph) fn paint_readouts(
                     .find(|entry| entry.node == id)
                     .map_or(0, |entry| entry.scanned);
                 // The playing row's handle slot swaps between the beat bars
-                // and the grip: while the pointer hovers that row the bars
-                // fade out under the grip's arrival crossfade and stay
-                // hidden once the hover rests there. The fade cannot name
-                // its row, so the bars only answer it while this row is
-                // hovered — a fade for another row's slot must not dim them.
+                // and the grip: while that row is hovered the bars fade out
+                // under the grip's arrival and stay hidden at rest, and
+                // while the row's own grip fades out (the pointer left) the
+                // bars ride back up to full strength. A fade for any other
+                // slot must not touch them, so the bars query the fade only
+                // while the hover rests on the row or the row's own fade is
+                // still on screen.
+                let now = Instant::now();
+                let fade = shell.graph_view.media_handle_fade;
                 let hovered_row = shell
                     .graph_view
                     .hovered_media
                     .filter(|(hovered, _)| *hovered == id)
                     .and_then(|(_, control)| control.row());
                 let hovered_playing = hovered_row.is_some() && hovered_row == media.current;
-                let bars_tint = if hovered_playing {
-                    let mix = handle_mix(shell.graph_view.media_handle_fade, true, Instant::now());
-                    (mix < 1.).then(|| node.tint().opacity(1. - mix))
-                } else {
-                    Some(node.tint())
-                };
+                let playing_slot = media.current.map(|row| HandleSlot { node: id, row });
+                let bars_slot = playing_slot.filter(|slot| {
+                    hovered_playing
+                        || fade.is_some_and(|fade| !fade.settled(now) && fade.slot() == *slot)
+                });
+                let mix = handle_mix(fade, bars_slot, now);
+                let bars_tint = (mix < 1.).then(|| node.tint().opacity(1. - mix));
                 let pieces = carve(frame.window_rect(layout.card), &overlays);
                 for piece in pieces {
                     window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
@@ -137,7 +143,19 @@ pub(in crate::ui::pages::graph) fn paint_readouts(
     );
 }
 
-/// Hover highlights (row, handle, remove, control slots) and hover hints.
+/// Whether a card painted after `index` overlaps any of `rects`: the hot
+/// layer paints above every cached card, so a card under a later card's
+/// footprint must stay silent — its paint would show through the card
+/// covering it.
+fn covered_by_later_card(frame: &CanvasFrame, index: usize, rects: &[&Bounds<f32>]) -> bool {
+    frame.world.nodes[index + 1..]
+        .iter()
+        .zip(&frame.nodes[index + 1..])
+        .any(|(_, later)| rects.iter().any(|rect| later.card.intersects(rect)))
+}
+
+/// Hover highlights (row, handle, remove, control slots) and hover hints,
+/// plus a grip still fading out on a row the pointer has left.
 pub(in crate::ui::pages::graph) fn paint_interaction(
     frame: &CanvasFrame,
     shell: &StudioShell,
@@ -148,7 +166,21 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
     if shell.drag_active() {
         return;
     }
-    let Some((id, control)) = shell.graph_view.hovered_media else {
+    let now = Instant::now();
+    let hovered = shell.graph_view.hovered_media;
+    let hovered_slot =
+        hovered.and_then(|(node, control)| control.row().map(|row| HandleSlot { node, row }));
+    // The fade names its slot, so a grip whose row the pointer just left
+    // keeps animating here even with no hovered control at all. The
+    // hovered row itself never rides this path: its dress below carries
+    // that very fade.
+    if let Some(fade) = shell.graph_view.media_handle_fade
+        && !fade.settled(now)
+        && Some(fade.slot()) != hovered_slot
+    {
+        paint_fading_grip(frame, shell, fade, now, window, cx);
+    }
+    let Some((id, control)) = hovered else {
         return;
     };
     // The hover is tracked on the topmost card under the pointer (the hit
@@ -174,14 +206,14 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
     }
     let tint = node.tint();
     // The grip's alpha rides the handle crossfade: this painter only runs
-    // on a hovered row, so its share always reads as hovered — a fresh
-    // pointer landing fades the grip in from where the fade stands, and a
-    // hover set without a fade (the resting state) shows it at full strength.
-    let grip = theme::TEXT.opacity(handle_mix(
-        shell.graph_view.media_handle_fade,
-        true,
-        Instant::now(),
-    ));
+    // on the hovered slot, so the query names it — a fresh pointer landing
+    // fades the grip in from where the fade stands, and a hover set
+    // without a fade (the resting state) shows it at full strength. The
+    // remove affordance rides the same share: both icons are this row's
+    // hover-only dress.
+    let alpha = handle_mix(shell.graph_view.media_handle_fade, hovered_slot, now);
+    let grip = theme::TEXT.opacity(alpha);
+    let remove = theme::TEXT_MUTED.opacity(alpha);
     let overlays = shell.graph_view.overlays.rects();
     let pieces = carve(frame.window_rect(layout.card), &overlays);
     let context = MediaRowContext {
@@ -207,6 +239,7 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
                         control,
                         tint,
                         grip,
+                        remove,
                         Paint {
                             shapes: &mut shapes,
                             window,
@@ -569,18 +602,20 @@ fn paint_import_clock_line(
 }
 
 /// The hovered card's dress: the row wash with its re-drawn content, grip
-/// and remove icons, or the hovered control's lift with its brightened
-/// glyphs. The wash sits under everything the row shows — the row's own
-/// painter re-draws its content above it through the shared shaping cache —
-/// and the whole row dress clips to the list window, so a half-scrolled row
-/// never spills into the transport row or the footer. The cache layer never
-/// draws the grip or the remove affordance — they exist only under the
-/// pointer, which its closures cannot see.
+/// and remove icons (one shared alpha: both are the row's hover-only
+/// dress), or the hovered control's lift with its brightened glyphs. The
+/// wash sits under everything the row shows — the row's own painter
+/// re-draws its content above it through the shared shaping cache — and
+/// the whole row dress clips to the list window, so a half-scrolled row
+/// never spills into the transport row or the footer. The cache layer
+/// never draws the grip or the remove affordance — they exist only under
+/// the pointer, which its closures cannot see.
 fn paint_hover_dress(
     context: MediaRowContext<'_>,
     control: MediaControl,
     tint: Hsla,
     grip: Hsla,
+    remove: Hsla,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
@@ -636,15 +671,7 @@ fn paint_hover_dress(
                 window,
                 cx,
             );
-            paint_icon(
-                frame,
-                row.remove,
-                "icons/x.svg",
-                theme::TEXT_MUTED,
-                scale,
-                window,
-                cx,
-            );
+            paint_icon(frame, row.remove, "icons/x.svg", remove, scale, window, cx);
         });
         return;
     }
@@ -687,6 +714,93 @@ fn paint_hover_dress(
         MediaControl::Clear => paint_clear_hover(frame, layout, window, cx),
         _ => {}
     }
+}
+
+/// A grip whose slot is still fading out after the pointer left its row:
+/// the handle and the remove icon ride the fade down above the cached
+/// rows — no wash, no re-drawn row content, the cached pixels stay
+/// underneath. The dress clips to the card's list window the way the
+/// hovered row does, and stays off entirely once the row scrolled out,
+/// the card left the viewport, or a later card covered the list window
+/// (this layer paints above every cached card, so it would show through
+/// the covering one).
+fn paint_fading_grip(
+    frame: &CanvasFrame,
+    shell: &StudioShell,
+    fade: HandleFade,
+    now: Instant,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let slot = fade.slot();
+    // The hover was tracked on the topmost card under the pointer (the
+    // hit test walks paint order in reverse), so resolve the same way.
+    let Some(index) = frame
+        .world
+        .nodes
+        .iter()
+        .rposition(|node| node.node_id == Some(slot.node))
+    else {
+        return;
+    };
+    let node = &frame.world.nodes[index];
+    let layout = &frame.nodes[index];
+    let Some(media) = node.media.as_ref() else {
+        return;
+    };
+    let Some(media_layout) = layout.media.as_ref() else {
+        return;
+    };
+    if slot.row >= media.tracks.len() {
+        return;
+    }
+    if !layout.card.intersects(&frame.viewport()) {
+        return;
+    }
+    let row = media_layout.row(media.tracks.len(), slot.row, frame.media_scroll(slot.node));
+    // Only a row still on screen: scrolled-out rows keep their rects, but
+    // there is nothing left to fade.
+    if !row.bounds.intersects(&media_layout.list) || !row.bounds.intersects(&frame.viewport()) {
+        return;
+    }
+    if covered_by_later_card(frame, index, &[&media_layout.list]) {
+        return;
+    }
+    let alpha = handle_mix(Some(fade), Some(slot), now);
+    let overlays = shell.graph_view.overlays.rects();
+    let pieces = carve(frame.window_rect(layout.card), &overlays);
+    let list = frame.window_rect(media_layout.list);
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: frame.bounds,
+        }),
+        |window| {
+            for piece in pieces {
+                window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
+                    window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
+                        paint_icon(
+                            frame,
+                            row.handle,
+                            "icons/grip-vertical.svg",
+                            theme::TEXT.opacity(alpha),
+                            media_layout.scale,
+                            window,
+                            cx,
+                        );
+                        paint_icon(
+                            frame,
+                            row.remove,
+                            "icons/x.svg",
+                            theme::TEXT_MUTED.opacity(alpha),
+                            media_layout.scale,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            }
+        },
+    );
 }
 
 /// The slot rect a control-class hover lifts, `None` for the list window's
