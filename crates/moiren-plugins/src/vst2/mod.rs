@@ -307,6 +307,10 @@ unsafe fn open_effect(
     // inputs. The inputs beyond the main width group into descriptor buses;
     // VST2 declares no extra outputs, so that list stays empty.
     let main_width = num_inputs.min(num_outputs);
+    // The pin layout is read exactly as the plugin ships it and never
+    // renegotiated: this host does not send `effSetSpeakerArrangement`,
+    // so a plugin that only switches its pin layout on that opcode is
+    // outside this campaign's support scope (design 27 §4.2.5).
     let buses = if num_inputs > num_outputs {
         // SAFETY: the effect is open; the pin-properties opcodes are
         // documented pre-activation control calls.
@@ -691,10 +695,20 @@ impl PluginInstance for Vst2Audio {
         // is served from the zero plane allocated at instantiation, because
         // the caller's slices cannot be trusted to be zero.
         let extra_channels = self.input_ptrs.len().saturating_sub(main_channels);
-        let plane_frames = self.zero_plane.len().checked_div(extra_channels).unwrap_or(0);
+        let plane_frames = self
+            .zero_plane
+            .len()
+            .checked_div(extra_channels)
+            .unwrap_or(0);
         for (slot_number, bus) in self.descriptor.buses.aux_inputs.iter().enumerate() {
             let first = bus.index as usize;
             let channels = bus.channels as usize;
+            if let Some(aux) = aux_inputs.get(slot_number) {
+                debug_assert!(
+                    !aux.connected || aux.channels.len() == channels,
+                    "connected aux inputs arrive channel-adapted to the declared width"
+                );
+            }
             // Discovery derived these buses over the same open effect the
             // table was sized from, but a misreporting plugin must not
             // panic the audio thread: skip a bus whose channel range does
