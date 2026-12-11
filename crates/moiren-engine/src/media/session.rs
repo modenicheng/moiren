@@ -18,6 +18,15 @@
 //!   `baseline` the `played_frames()` value captured with it, so
 //!   `origin + played_frames - baseline` survives pauses, resumes and owner
 //!   swaps and only restarts at a track restart.
+//! - A seek jumps within the loaded track: the `(origin, baseline)` pair is
+//!   rewritten to the target up front — the draining gate dequeues without
+//!   advancing `played_frames`, so the published position reads the target
+//!   and holds while the queued audio is discarded — then the decoder is
+//!   seeked and the prefill re-anchors the pair onto the target. The state
+//!   and the phase flags are untouched, so a seek is invisible to the
+//!   service layer except for the position. A seek that lands while no
+//!   track is loaded, or while a load, a stop or a parked owner swap owns
+//!   the ring, is dropped: positions do not carry across tracks.
 //! - Track switches and stops drain the ring first ([`MediaGate::Draining`],
 //!   bounded wait of `capacity / processing_rate + 250 ms`), then push new
 //!   content. If the drain times out the RT side is gone (owner swapped
@@ -122,8 +131,9 @@ fn sleep_plan(
 }
 
 /// The play/pause intent a command still waiting in the mailbox carries for
-/// a track that is opening right now. Pure, unit-tested; a waiting stop
-/// carries none because it voids the open instead.
+/// a track that is opening right now — or that a pending seek will settle
+/// once it lands. Pure, unit-tested; a waiting stop carries none because it
+/// voids the open instead.
 fn waiting_autoplay(waiting: Option<&Command>) -> Option<bool> {
     match waiting {
         Some(Command::Play) => Some(true),
@@ -131,6 +141,8 @@ fn waiting_autoplay(waiting: Option<&Command>) -> Option<bool> {
         // Play/pause that arrived after that load was enqueued folded into
         // its autoplay, so the pending load carries the newest intent.
         Some(Command::Load(pending)) => Some(pending.autoplay),
+        // A pending seek settles its own folded intent at its verdict.
+        Some(Command::Seek { autoplay, .. }) => *autoplay,
         Some(Command::Stop) | None => None,
     }
 }
@@ -170,6 +182,30 @@ enum Command {
     Play,
     Pause,
     Stop,
+    /// Jump within the loaded track. `autoplay` is a play/pause intent that
+    /// arrived after the seek and folded into it, with the same meaning as
+    /// `LoadRequest::autoplay`: `Some(true)` plays from the target, `Some`
+    /// (`false`) holds paused there, `None` follows the state the track had
+    /// when the seek began.
+    Seek {
+        position_ms: u32,
+        autoplay: Option<bool>,
+    },
+}
+
+/// How a seek resumes the loaded track once its drain finishes.
+struct SeekResume {
+    /// The target in the source's own frame grid (what the decoder seeks to).
+    target_src: u64,
+    /// The target in processed-rate frames (what `(origin, baseline)`
+    /// anchors to).
+    target: u64,
+    /// Whether the track was playing when the seek began. A play/pause that
+    /// lands during the drain rewrites this instead of touching the gate.
+    was_playing: bool,
+    /// A play/pause folded into the seek while it waited in the mailbox;
+    /// `None` follows `was_playing`.
+    autoplay: Option<bool>,
 }
 
 /// What to do once a drain finishes (or times out).
@@ -180,6 +216,8 @@ enum DrainNext {
     Finish,
     /// A stop abandoned the track: only settle the gate back to Idle.
     Idle,
+    /// Resume the loaded track at a new position.
+    Seek(SeekResume),
 }
 
 /// State the worker alone writes (except the immediate pause/stop gate
@@ -206,8 +244,8 @@ struct Core {
 }
 
 impl Core {
-    /// Frames the listener has actually heard from the current track's
-    /// start, in processed-rate frames.
+    /// The track position the listener has reached, in processed-rate
+    /// frames (the anchor moves when a seek retargets it).
     fn position_frames(&self) -> u64 {
         self.feed.as_ref().map_or(self.origin, |feed| {
             self.origin
@@ -269,8 +307,11 @@ impl Shared {
     }
 
     /// The mailbox rule: a not-yet-taken command is superseded by intent
-    /// rather than dropped. A load is given the next id under the caller's
-    /// lock and returned as `Some(id)`.
+    /// rather than dropped, except where a track change is involved — a load
+    /// or a stop voids a pending seek (positions do not carry across
+    /// tracks), and a seek against a pending load or stop is dropped for the
+    /// same reason. A load is given the next id under the caller's lock and
+    /// returned as `Some(id)`.
     fn place(&self, slot: &mut Option<Command>, cmd: Command) -> Option<u64> {
         let (cmd, id) = match cmd {
             Command::Load(mut request) => {
@@ -291,11 +332,51 @@ impl Shared {
                     pending.autoplay = false;
                     Command::Load(pending)
                 }
-                // A stop cancels a not-yet-opened load outright.
+                // A stop cancels a not-yet-opened load outright; a seek
+                // against it is dropped — the track is about to change and
+                // positions do not carry across tracks — so the load stands.
                 Command::Stop | Command::Load(_) => cmd,
+                Command::Seek { .. } => Command::Load(pending),
             },
-            // Play/pause/stop pending: the newest user intent wins.
-            Some(_) => cmd,
+            // A pending stop voids the track outright: a seek has nothing
+            // left to position, so it is dropped and the stop stands.
+            Some(Command::Stop) => match cmd {
+                Command::Seek { .. } => Command::Stop,
+                other => other,
+            },
+            // A pending seek: the newest position wins; a play/pause folds
+            // into the intent the seek's verdict settles; a load or a stop
+            // cancels the seek outright.
+            Some(Command::Seek {
+                position_ms,
+                autoplay,
+            }) => match cmd {
+                Command::Seek {
+                    position_ms: newest,
+                    ..
+                } => Command::Seek {
+                    position_ms: newest,
+                    autoplay,
+                },
+                Command::Play => Command::Seek {
+                    position_ms,
+                    autoplay: Some(true),
+                },
+                Command::Pause => Command::Seek {
+                    position_ms,
+                    autoplay: Some(false),
+                },
+                Command::Load(_) | Command::Stop => cmd,
+            },
+            // Play/pause pending: the seek carries the intent its verdict
+            // settles; anything else is the newest user intent.
+            Some(pending @ (Command::Play | Command::Pause)) => match cmd {
+                Command::Seek { position_ms, .. } => Command::Seek {
+                    position_ms,
+                    autoplay: Some(matches!(pending, Command::Play)),
+                },
+                other => other,
+            },
         });
         id
     }
@@ -324,10 +405,10 @@ pub enum PlaybackState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackStatus {
     pub state: PlaybackState,
-    /// Frames the listener has actually heard from the current track's
-    /// start, in processed-rate frames. Continuous across pauses, resumes
-    /// and owner swaps; restarts at zero when single-track looping rewinds
-    /// to the track start.
+    /// The track position the listener has reached, in processed-rate
+    /// frames. Continuous across pauses, resumes and owner swaps; restarts
+    /// at zero when single-track looping rewinds to the track start, and a
+    /// seek moves the anchor to its target.
     pub position_frames: u64,
     /// Current track's total length in processed-rate frames; `None` when
     /// neither container nor codec advertised a trustworthy length.
@@ -483,6 +564,22 @@ impl PlaybackSession {
         });
     }
 
+    /// Jumps within the loaded track to `position_ms`, clamped to the track's
+    /// length. Non-blocking: the worker discards the queued audio, moves the
+    /// decoder, prefills the ring, and resumes in the state the track had —
+    /// a playing track keeps playing from the new position, a paused one
+    /// holds there. The load's identity, the phase and the track length are
+    /// unchanged; only the published position moves, and it reads the
+    /// target from the call on. A seek that lands while no track is loaded,
+    /// or while a load, a stop or an owner swap owns the ring, is dropped:
+    /// positions do not carry across tracks.
+    pub fn seek(&self, position_ms: u32) {
+        self.shared.enqueue(Command::Seek {
+            position_ms,
+            autoplay: None,
+        });
+    }
+
     /// Stops immediately: the gate flips to [`MediaGate::Draining`] so the RT
     /// side discards the queued audio, the position zeroes (the position
     /// anchor resets at the current `played_frames`), and the state turns
@@ -635,6 +732,9 @@ struct Worker {
     /// A load whose drain timed out (RT gone); completes once a reattach
     /// brings a fresh feed.
     parked: Option<LoadRequest>,
+    /// A seek whose drain timed out (RT gone); completes the same way. The
+    /// position already reads the target, so parking is invisible.
+    parked_seek: Option<SeekResume>,
     wait: Option<WaitState>,
     /// Track position of the first frame to queue after the pending track
     /// boundary (0 for a new load or a loop rewind, the heard position for a
@@ -664,6 +764,7 @@ impl Worker {
             processing_rate,
             track: None,
             parked: None,
+            parked_seek: None,
             wait: None,
             boundary: None,
             autoplay_intent: None,
@@ -691,7 +792,10 @@ impl Worker {
                 break;
             }
             self.progress_wait();
-            if self.wait.is_none() {
+            // A parked seek means the ring still holds the audio the seek is
+            // discarding (the state reads `Playing` throughout): pushing new
+            // audio behind it would let the stale frames sound.
+            if self.wait.is_none() && self.parked_seek.is_none() {
                 self.fill(false);
             }
             let plan = self.sleep_plan();
@@ -740,15 +844,31 @@ impl Worker {
                     self.autoplay_intent = Some(true);
                     return;
                 }
+                // While a seek drain is in flight the intent joins the
+                // seek's resume verdict instead of opening the gate: the
+                // ring still holds the audio being discarded, and an open
+                // gate here would sound exactly that stale audio. It lands
+                // in the settled intent, so it outranks the one folded into
+                // the seek when it was placed (the newest intent wins).
+                if let Some(WaitState {
+                    next: DrainNext::Seek(resume),
+                    ..
+                }) = self.wait.as_mut()
+                {
+                    resume.was_playing = true;
+                    resume.autoplay = Some(true);
+                    return;
+                }
                 let mut core = self.shared.core();
                 // Only a paused track resumes; a switch or drain in flight,
-                // or a parked owner swap, keeps its own schedule. The gate
-                // reopens without touching the position anchor: the paused
-                // gate never dequeues, so the position resumes exactly where
-                // it froze.
+                // or a parked owner swap or seek, keeps its own schedule.
+                // The gate reopens without touching the position anchor: the
+                // paused gate never dequeues, so the position resumes
+                // exactly where it froze.
                 if core.state == PlaybackState::Paused
                     && self.wait.is_none()
                     && self.parked.is_none()
+                    && self.parked_seek.is_none()
                     && let Some(feed) = core.feed.as_ref()
                 {
                     feed.set_gate(MediaGate::Playing);
@@ -760,6 +880,24 @@ impl Worker {
                     self.autoplay_intent = Some(false);
                     return;
                 }
+                // While a seek drain is in flight the caller's flip already
+                // published `Paused` and closed the gate — which would stop
+                // the discard dead. Re-arm the draining gate and record that
+                // the seek must resume paused; the state the caller wrote
+                // stands. The intent lands in the settled slot too, so it
+                // outranks the one folded into the seek when it was placed.
+                if let Some(WaitState {
+                    next: DrainNext::Seek(resume),
+                    ..
+                }) = self.wait.as_mut()
+                {
+                    resume.was_playing = false;
+                    resume.autoplay = Some(false);
+                    if let Some(feed) = self.shared.core().feed.as_ref() {
+                        feed.set_gate(MediaGate::Draining);
+                    }
+                    return;
+                }
                 let mut core = self.shared.core();
                 if core.state == PlaybackState::Playing
                     && let Some(feed) = core.feed.as_ref()
@@ -769,6 +907,10 @@ impl Worker {
                 }
             }
             Command::Stop => self.abandon(),
+            Command::Seek {
+                position_ms,
+                autoplay,
+            } => self.begin_seek(position_ms, autoplay),
         }
     }
 
@@ -793,6 +935,9 @@ impl Worker {
             core.switching = true;
         }
         self.track = None;
+        // The new track voids a seek in flight or parked: positions do not
+        // carry across tracks.
+        self.parked_seek = None;
         self.mapped.clear();
         self.mapped_pos = 0;
         if self.ring_drained() {
@@ -806,6 +951,135 @@ impl Worker {
         }
     }
 
+    /// Seek protocol: rewrite the position anchor to the target up front —
+    /// the draining gate dequeues without advancing `played_frames`, so the
+    /// published position reads the target and holds there while the queued
+    /// audio leaves — then wait (bounded) for the ring to empty before the
+    /// decoder moves. State, phase flags and track length are untouched: a
+    /// seek is invisible to the service layer except for the position. A
+    /// seek that lands while nothing is loaded, while a switch or a stop
+    /// owns the ring, or while a seek is already parked on a reattach, is
+    /// dropped as-is. A finish drain or a running seek drain is superseded.
+    fn begin_seek(&mut self, position_ms: u32, autoplay: Option<bool>) {
+        if self.track.is_none()
+            || self.parked.is_some()
+            || self.parked_seek.is_some()
+            || matches!(
+                self.wait.as_ref().map(|wait| &wait.next),
+                Some(DrainNext::Track(_) | DrainNext::Idle)
+            )
+        {
+            return;
+        }
+        let (target, was_playing) = {
+            let core = self.shared.core();
+            (
+                rescale_frames(u64::from(position_ms), 1000, self.processing_rate)
+                    .min(core.total_frames.unwrap_or(u64::MAX)),
+                core.state == PlaybackState::Playing,
+            )
+        };
+        let target_src = match self.track.as_ref() {
+            Some(track) => rescale_frames(target, self.processing_rate, track.src_rate),
+            // Checked above; a `None` here cannot survive the precondition.
+            None => return,
+        };
+        let resume = SeekResume {
+            target_src,
+            target,
+            was_playing,
+            autoplay,
+        };
+        {
+            let mut core = self.shared.core();
+            if let Some(feed) = core.feed.as_ref() {
+                feed.set_gate(MediaGate::Draining);
+                core.baseline = feed.played_frames();
+            }
+            core.origin = target;
+            core.error = None;
+        }
+        self.mapped.clear();
+        self.mapped_pos = 0;
+        // The first queued frame re-anchors `(origin, baseline)` onto the
+        // target, the same way a fresh load anchors onto zero.
+        self.boundary = Some(target);
+        if self.ring_drained() {
+            self.complete_seek(resume);
+        } else {
+            self.wait = Some(WaitState {
+                next: DrainNext::Seek(resume),
+                deadline: self.drain_deadline(),
+            });
+        }
+    }
+
+    /// Moves the decoder to the seeked position and resumes the track in the
+    /// state it had (modulo a play/pause folded into the seek). Preconditions:
+    /// the ring is drained and the track still exists.
+    fn complete_seek(&mut self, resume: SeekResume) {
+        self.wait = None;
+        self.parked_seek = None;
+        // A stop or a load that landed during the drain already dropped the
+        // track; the seek's verdict has nothing left to do.
+        let Some(track) = self.track.as_mut() else {
+            return;
+        };
+        // An accurate seek in the source's own frame grid; a failure is a
+        // track verdict, the same as the loop rewind's.
+        if let Err(error) = track.decoder.seek_frames(resume.target_src) {
+            self.fail_with(error);
+            return;
+        }
+        // The new position needs clean filter history, the same as the
+        // loop rewind.
+        track.resampler.reset();
+        track.eof = false;
+        // Nothing sounds while the target's prefill queues.
+        if let Some(feed) = self.shared.core().feed.as_ref() {
+            feed.set_gate(MediaGate::Paused);
+        }
+        self.boundary = Some(resume.target);
+        self.fill(true);
+        // The verdict holds the mailbox lock throughout, so a command
+        // enqueued since the worker last looked settles here, in order: a
+        // waiting stop voids the seeked track, and a waiting play/pause
+        // decides the resume exactly like an intent taken during the drain.
+        // `pause` and `stop` hold the same lock across their own immediate
+        // flip, so each meets this verdict whole.
+        let mut slot = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(slot.as_ref(), Some(Command::Stop)) {
+            slot.take();
+            drop(slot);
+            self.abandon();
+            return;
+        }
+        // The newest intent wins: a play/pause still waiting in the mailbox
+        // outranks the one folded into the seek when it was placed, and that
+        // one outranks the state the track had when the seek began. Nothing
+        // survives the verdict un-consumed.
+        let autoplay = waiting_autoplay(slot.as_ref())
+            .or(resume.autoplay)
+            .unwrap_or(resume.was_playing);
+        if matches!(slot.as_ref(), Some(Command::Play | Command::Pause)) {
+            // Settled here; the worker must not apply it again as a fresh command.
+            slot.take();
+        }
+        let mut core = self.shared.core();
+        if core.state == PlaybackState::Failed {
+            // The first prefill already failed; `fail_with` told the story
+            // and the verdict must not be overwritten.
+            return;
+        }
+        core.state = PlaybackState::Paused;
+        // The position anchor already landed at the first queued prefill
+        // frame (origin = target), so the gate can open plainly.
+        if autoplay && let Some(feed) = core.feed.as_ref() {
+            feed.set_gate(MediaGate::Playing);
+            core.state = PlaybackState::Playing;
+        }
+    }
+
     /// Drops the current track and waits out the ring drain so the gate can
     /// settle to `Idle`. Publishes `Idle` with a zeroed position itself, so
     /// both callers — `stop`'s command and a stop that voided an open —
@@ -814,6 +1088,8 @@ impl Worker {
     fn abandon(&mut self) {
         self.wait = None;
         self.parked = None;
+        // The stop voids a seek in flight or parked with the track.
+        self.parked_seek = None;
         // A load the stop cancelled will never open: nothing is switching.
         self.autoplay_intent = None;
         self.track = None;
@@ -952,6 +1228,7 @@ impl Worker {
         self.track = None;
         self.wait = None;
         self.autoplay_intent = None;
+        self.parked_seek = None;
         self.mapped.clear();
         self.mapped_pos = 0;
         let mut core = self.shared.core();
@@ -994,6 +1271,11 @@ impl Worker {
         self.processing_rate = processing_rate;
         self.mapped.clear();
         self.mapped_pos = 0;
+        // A parked seek needs no separate completion: the anchor already
+        // reads the target, so the resume-to-heard-position below seeks the
+        // decoder there itself. Dropping the parked state leaves no dangling
+        // seek behind.
+        self.parked_seek = None;
         // A parked switch outranks resuming: it is the user's newest track
         // request and the fresh ring is empty, so it completes immediately.
         if let Some(request) = self.parked.take() {
@@ -1044,9 +1326,11 @@ impl Worker {
             return;
         }
         // A live track here can only be inside a finish drain (a switch in
-        // flight has no track), and the resumed span must not inherit it:
-        // otherwise the fresh ring would be declared `Finished` the moment
-        // the listener drains it.
+        // flight has no track) or a seek drain (voided here: the resume
+        // below seeks to the anchor, which already reads the seek's target,
+        // so the swap completes the seek itself), and the resumed span must
+        // not inherit the wait — otherwise the fresh ring would be declared
+        // `Finished` the moment the listener drains it.
         self.wait = None;
         // The resumed track continues at the heard position: the boundary
         // re-anchors `(origin, baseline)` when the first seeked frame is
@@ -1099,6 +1383,7 @@ impl Worker {
                         feed.set_gate(MediaGate::Idle);
                     }
                 }
+                DrainNext::Seek(resume) => self.complete_seek(resume),
             }
             return;
         }
@@ -1123,6 +1408,10 @@ impl Worker {
             // Nothing to preserve for a stop; the retired ring keeps the
             // draining gate, which is moot without an RT consumer.
             DrainNext::Idle => {}
+            // The seek parks like a switch: the position already reads the
+            // target, so nothing visible changes, and the reattach's
+            // resume-to-heard-position seeks the decoder there itself.
+            DrainNext::Seek(resume) => self.parked_seek = Some(resume),
         }
     }
 

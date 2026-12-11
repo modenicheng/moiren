@@ -1132,6 +1132,411 @@ fn a_stop_landing_while_the_file_opens_voids_the_open() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_seek_while_playing_keeps_the_state_playing_and_grows_from_the_target() {
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(WAV), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 2_000);
+    let before = rig.session.status();
+
+    // 1_000 ms = 8_000 processed frames at the fixture rate.
+    rig.session.seek(1_000);
+    // The seek must be phase-invisible: every status read through the whole
+    // drain-and-prefill stays `Playing` and unswitched, and the position
+    // jumps to the target the moment the worker takes the command.
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        assert_eq!(
+            status.state,
+            PlaybackState::Playing,
+            "a seek must not flash Paused: {status:?}"
+        );
+        assert!(!status.switching, "a seek must not read as switching");
+        status.position_frames > 8_000
+    });
+    let after = rig.session.status();
+    assert_eq!(after.state, PlaybackState::Playing);
+    assert_eq!(
+        after.load_id, before.load_id,
+        "a seek keeps the load identity"
+    );
+    assert_eq!(
+        after.total_frames, before.total_frames,
+        "a seek keeps the length"
+    );
+    assert_eq!(after.error, None);
+    assert_eq!(after.underruns, 0, "a queue-paced consumer never starves");
+    rig.assert_position_monotonic();
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_seek_while_paused_holds_the_target_and_play_resumes_from_it() {
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(WAV), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 2_000);
+    rig.session.pause();
+    let paused = rig.wait_for(deadline, |status| status.state == PlaybackState::Paused);
+    let load_id = paused.load_id;
+
+    // 1_250 ms = 10_000 processed frames.
+    rig.session.seek(1_250);
+    // The position reads the target from the moment the worker takes the
+    // seek. Pump — don't just poll — so the discard keeps moving: a drain
+    // left un-pumped past its bounded deadline would legitimately park the
+    // seek as if the RT side were gone.
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state == PlaybackState::Paused && status.position_frames == 10_000
+    });
+    // The seek's verdict settles the gate back to `Paused`; pumping drives
+    // the drain to that point.
+    rig.pump_until_gate(MediaGate::Paused, deadline);
+    let frozen = rig.session.status().position_frames;
+    // Frozen: further pumping neither sounds nor moves the position.
+    for _ in 0..4 {
+        let plane = rig.pump(BLOCK);
+        assert!(
+            plane.iter().all(|sample| *sample == 0.0),
+            "a seeked paused track stays silent"
+        );
+        assert_eq!(rig.session.status().position_frames, frozen);
+    }
+
+    // Play resumes from the target, not from zero: exactly the unheard
+    // remainder of the track is served to the end.
+    rig.session.play();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    let read = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert_eq!(status.error, None);
+    assert_eq!(status.load_id, load_id, "a seek keeps the load identity");
+    assert!(
+        status.position_frames.abs_diff(TOTAL_FRAMES) <= 64,
+        "final position {} must equal the total {TOTAL_FRAMES}",
+        status.position_frames
+    );
+    let expected = TOTAL_FRAMES - frozen;
+    assert!(
+        (read.len() as u64).abs_diff(expected) <= 2 * BLOCK as u64,
+        "served {} after the seeked resume, expected ~{expected}",
+        read.len()
+    );
+    assert!(rms(last_block(&read)) > 0.01, "the track sounds after play");
+    rig.assert_position_monotonic();
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_seek_clamps_past_the_track_end_and_seeking_to_zero_restarts() {
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(WAV), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 4_000);
+
+    // Back to the start: the position reads zero while the queued audio is
+    // discarded and grows from there once the seeked prefill queues. Pump
+    // through the drain so it cannot idle out to its bounded deadline.
+    rig.session.seek(0);
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        assert_eq!(status.state, PlaybackState::Playing);
+        assert!(!status.switching);
+        status.position_frames == 0
+    });
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        assert_eq!(status.state, PlaybackState::Playing);
+        status.position_frames >= BLOCK as u64
+    });
+
+    // Past the end: clamped onto the track's total. The position reads the
+    // total from the moment the worker takes the seek, and seeking onto the
+    // end then carries the track into `Finished` — possibly within the same
+    // worker iteration, so the state may already have settled by the next
+    // sample. What must never happen is a pause/failure flash.
+    rig.session.seek(u32::MAX);
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        assert!(
+            matches!(
+                status.state,
+                PlaybackState::Playing | PlaybackState::Finished
+            ),
+            "a clamped end seek must stay in the playback phase: {status:?}"
+        );
+        status.position_frames >= TOTAL_FRAMES
+    });
+    assert_eq!(rig.session.status().total_frames, Some(TOTAL_FRAMES));
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert_eq!(status.error, None);
+    // The flushed tail of the freshly reset resampler (up to one kernel
+    // block) still counts past the total on this path, unlike a natural
+    // finish where the delay line has already been drained by decoding.
+    assert!(
+        status.position_frames.abs_diff(TOTAL_FRAMES) <= 2 * BLOCK as u64,
+        "final position {} must land on the total {TOTAL_FRAMES}",
+        status.position_frames
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_pause_folded_into_a_pending_seek_lands_paused_at_the_target() {
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(WAV), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 2_000);
+
+    // The pause lands in the mailbox first; the seek placed right behind it
+    // folds the pause into its autoplay, so the resume verdict must hold
+    // the track paused at the target.
+    rig.session.pause();
+    rig.session.seek(1_000);
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state == PlaybackState::Paused
+            && status.position_frames.abs_diff(8_000) <= BLOCK as u64
+    });
+    let seeked = rig.session.status();
+    assert_eq!(seeked.state, PlaybackState::Paused, "{seeked:?}");
+    assert_eq!(seeked.error, None);
+    // Give the worker the drain and the verdict, then re-check: still
+    // paused at the target, and the queued audio stays silent.
+    for _ in 0..4 {
+        let plane = rig.pump(BLOCK);
+        assert!(plane.iter().all(|sample| *sample == 0.0));
+        let held = rig.session.status();
+        assert_eq!(held.state, PlaybackState::Paused, "{held:?}");
+        assert!(
+            held.position_frames.abs_diff(8_000) <= BLOCK as u64,
+            "{held:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_play_folded_into_a_pending_seek_lands_playing_at_the_target() {
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(WAV), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 2_000);
+    rig.session.pause();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Paused);
+
+    // The play lands after the seek; its intent must be settled by the
+    // seek's resume verdict, not applied twice or lost.
+    rig.session.seek(1_000);
+    rig.session.play();
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state == PlaybackState::Playing && status.position_frames > 8_000
+    });
+    let seeked = rig.session.status();
+    assert_eq!(seeked.state, PlaybackState::Playing, "{seeked:?}");
+    assert_eq!(seeked.error, None);
+    assert!(
+        seeked.position_frames > 8_000,
+        "the resumed position must grow from the target"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_seek_placed_while_a_switch_owns_the_worker_is_dropped() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    rig.session.load_source(box_cursor(WAV), true);
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 4_000);
+
+    // Park the worker behind a mostly full ring before the switch, so the
+    // switch really has to drain (an unpaced consumer can outrun the worker
+    // and leave the ring empty, which would open the new track immediately
+    // and let the seek land on it legitimately).
+    let parked_at = RING_FRAMES * 7 / 10;
+    while rig.source.rx.slots() < parked_at {
+        assert!(
+            Instant::now() < deadline,
+            "the worker never filled the ring: {} frames queued",
+            rig.source.rx.slots()
+        );
+        std::thread::sleep(tiny_pause());
+    }
+    let second = rig
+        .session
+        .load_source(box_cursor(&sine_wav_bytes(1_000.0, 1.0)), true);
+    let switching = rig.wait_for(deadline, |status| {
+        status.load_id == second && status.switching
+    });
+    assert_eq!(switching.state, PlaybackState::Paused);
+    // The worker owns no track while it drains the old audio; the seek must
+    // be dropped there because positions do not carry across tracks.
+    rig.session.seek(1_000);
+    // Nobody pumps, so the drain cannot complete inside this window: the
+    // worker's only possible reaction to the seek is the drop itself. Fifty
+    // milliseconds cover many command polls (5 ms) while staying far below
+    // the drain's bounded deadline, which must not expire here.
+    std::thread::sleep(Duration::from_millis(50));
+    let held = rig.session.status();
+    assert!(
+        held.switching,
+        "the dropped seek must not end the switch: {held:?}"
+    );
+
+    // Now drain and let the new track open: it must start from zero with
+    // its own length, untouched by the seek.
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.load_id == second && !status.switching
+    });
+    let opened = rig.session.status();
+    assert_eq!(opened.state, PlaybackState::Playing, "{opened:?}");
+    assert_eq!(opened.load_id, second);
+    assert_eq!(
+        opened.position_frames, 0,
+        "the new track must start at zero: {opened:?}"
+    );
+    assert_eq!(
+        opened.total_frames,
+        Some(8_000),
+        "the new track must carry its own length"
+    );
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.position_frames >= BLOCK as u64
+    });
+    assert!(
+        rms(last_block(&rig.collected)) > 0.01,
+        "the new track sounds"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_stop_after_a_seek_settles_idle_at_zero() {
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(WAV), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 2_000);
+
+    rig.session.seek(1_000);
+    // Wait until the worker has taken the seek (the position reads the
+    // target), then stop — possibly while the seek's drain is still
+    // running, which must void it.
+    rig.wait_for(deadline, |status| status.position_frames == 8_000);
+    rig.session.stop();
+    rig.pump_until_gate(MediaGate::Idle, deadline);
+    let stopped = rig.session.status();
+    assert_eq!(stopped.state, PlaybackState::Idle, "{stopped:?}");
+    assert_eq!(stopped.position_frames, 0);
+    assert_eq!(stopped.total_frames, None);
+    assert_eq!(stopped.error, None);
+    assert!(!stopped.switching);
+    assert_eq!(rig.source.rx.slots(), 0, "the seeked audio left the ring");
+    // The session still plays afterwards.
+    rig.session.load_source(box_cursor(WAV), true);
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.position_frames >= BLOCK as u64
+    });
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_loop_keeps_rewinding_after_a_seek_near_the_end() {
+    let mut rig = Rig::new(RATE);
+    rig.session.set_loop_current(true);
+    rig.session.load_source(box_cursor(WAV), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 4_000);
+    let before = rig.session.status();
+
+    // 1_750 ms = 14_000 frames: 2_000 frames before the end. The loop must
+    // still rewind past the seeked span instead of finishing there.
+    rig.session.seek(1_750);
+    // Let the seek land. Whether the seeked span, the seam, or a lap start
+    // is what the samples catch, the state must never leave `Playing`.
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        assert_eq!(
+            status.state,
+            PlaybackState::Playing,
+            "a looping seek keeps playing: {status:?}"
+        );
+        // A lap wrap shows as a fresh climb from below the target.
+        status.position_frames > 0 && status.position_frames < 4_000
+    });
+    // A full lap must play out from here on. A lap can climb past the
+    // track's total (the rewound decoder's flushed kernel tail still counts)
+    // before its rewind lands, so the done condition is the wrap itself: a
+    // climb past 12_000 followed by a fall below 4_000.
+    let mut climbed = false;
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        assert_eq!(
+            status.state,
+            PlaybackState::Playing,
+            "the loop keeps playing: {status:?}"
+        );
+        if status.position_frames > 12_000 {
+            climbed = true;
+        }
+        climbed && status.position_frames > 0 && status.position_frames < 4_000
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Playing);
+    assert_eq!(
+        status.load_id, before.load_id,
+        "the loop keeps the identity"
+    );
+    assert_eq!(status.total_frames, before.total_frames);
+    assert_eq!(status.error, None);
+    let wraps = rig
+        .trace
+        .windows(2)
+        .filter(|window| window[0] > 12_000 && window[1] < 4_000)
+        .count();
+    assert!(
+        wraps >= 1,
+        "expected at least one lap wrap after the seek, trace tail: {:?}",
+        &rig.trace[rig.trace.len().saturating_sub(32)..]
+    );
+    let recent = &rig.collected[rig.collected.len().saturating_sub(4_000)..];
+    assert!(rms(recent) > 0.02, "the loop keeps producing sound");
+}
+
+#[test]
 fn a_command_waiting_in_the_mailbox_carries_the_newest_play_pause_intent() {
     let load = |autoplay| {
         Some(Command::Load(LoadRequest {
@@ -1148,6 +1553,150 @@ fn a_command_waiting_in_the_mailbox_carries_the_newest_play_pause_intent() {
     assert_eq!(waiting_autoplay(load(false).as_ref()), Some(false));
     // A stop carries no autoplay: it voids the open instead.
     assert_eq!(waiting_autoplay(Some(&Command::Stop)), None);
+}
+
+/// A `Shared` with an empty mailbox and a bare core, for exercising the
+/// pure `place` rules. Nothing here touches the worker.
+fn fresh_shared() -> Shared {
+    Shared {
+        cmd: Mutex::new(None),
+        next_load_id: AtomicU64::new(0),
+        pending_feed: Mutex::new(None),
+        signal: Condvar::new(),
+        core: Mutex::new(Core {
+            feed: None,
+            origin: 0,
+            baseline: 0,
+            state: PlaybackState::Idle,
+            total_frames: None,
+            error: None,
+            loop_current: false,
+            load_id: 0,
+            switching: false,
+        }),
+        shutdown: AtomicBool::new(false),
+        closed: AtomicBool::new(false),
+    }
+}
+
+fn seek_command(position_ms: u32, autoplay: Option<bool>) -> Command {
+    Command::Seek {
+        position_ms,
+        autoplay,
+    }
+}
+
+fn place_load(shared: &Shared, slot: &mut Option<Command>, autoplay: bool) -> u64 {
+    let request = LoadRequest {
+        id: 0,
+        open: OpenSource::Memory(Box::new(Cursor::new(Vec::new()))),
+        autoplay,
+    };
+    shared
+        .place(slot, Command::Load(request))
+        .expect("a load is given an id")
+}
+
+fn expect_seek(slot: Option<&Command>, position_ms: u32, autoplay: Option<bool>) {
+    let Some(Command::Seek {
+        position_ms: got_ms,
+        autoplay: got_auto,
+    }) = slot
+    else {
+        panic!("the slot must hold a seek, got something else");
+    };
+    assert_eq!(*got_ms, position_ms);
+    assert_eq!(*got_auto, autoplay);
+}
+
+#[test]
+fn the_mailbox_supersedes_a_pending_seek_by_intent_and_drops_it_on_a_track_change() {
+    // Empty slot: a seek waits alone with no folded intent (the public seek
+    // always enqueues `None`).
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    expect_seek(slot.as_ref(), 1_000, None);
+
+    // A pending load voids the seek: the track is about to change.
+    let shared = fresh_shared();
+    let mut slot = None;
+    let id = place_load(&shared, &mut slot, true);
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    let Some(Command::Load(pending)) = slot.as_ref() else {
+        panic!("the load must stand");
+    };
+    assert_eq!(pending.id, id, "the load keeps its identity");
+
+    // A pending stop voids the seek the same way.
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, Command::Stop), None);
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    assert!(
+        matches!(slot.as_ref(), Some(Command::Stop)),
+        "the stop must stand"
+    );
+
+    // A pending play/pause is folded into the seek's autoplay: its verdict
+    // settles the intent.
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, Command::Play), None);
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    expect_seek(slot.as_ref(), 1_000, Some(true));
+
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, Command::Pause), None);
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    expect_seek(slot.as_ref(), 1_000, Some(false));
+
+    // The newest position wins over an older one; a folded autoplay stays.
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, Command::Play), None);
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    assert_eq!(shared.place(&mut slot, seek_command(2_000, None)), None);
+    expect_seek(slot.as_ref(), 2_000, Some(true));
+
+    // A play/pause against a pending seek folds in without losing the
+    // position; the newest intent wins.
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    assert_eq!(shared.place(&mut slot, Command::Play), None);
+    expect_seek(slot.as_ref(), 1_000, Some(true));
+    assert_eq!(shared.place(&mut slot, Command::Pause), None);
+    expect_seek(slot.as_ref(), 1_000, Some(false));
+
+    // A load or a stop cancels the pending seek outright; the load gets the
+    // next id in enqueue order.
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    let id = place_load(&shared, &mut slot, false);
+    let Some(Command::Load(pending)) = slot.as_ref() else {
+        panic!("the load must replace the seek");
+    };
+    assert_eq!(pending.id, id);
+
+    let shared = fresh_shared();
+    let mut slot = None;
+    assert_eq!(shared.place(&mut slot, seek_command(1_000, None)), None);
+    assert_eq!(shared.place(&mut slot, Command::Stop), None);
+    assert!(matches!(slot.as_ref(), Some(Command::Stop)));
+
+    // `waiting_autoplay` reads a pending seek's folded intent verbatim.
+    assert_eq!(waiting_autoplay(Some(&seek_command(1, None))), None);
+    assert_eq!(
+        waiting_autoplay(Some(&seek_command(1, Some(true)))),
+        Some(true)
+    );
+    assert_eq!(
+        waiting_autoplay(Some(&seek_command(1, Some(false)))),
+        Some(false)
+    );
 }
 
 /// Serves the first `available` bytes like a file, then fails every read
