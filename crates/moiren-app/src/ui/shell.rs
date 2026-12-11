@@ -535,6 +535,7 @@ impl StudioShell {
                 hovered_application: None,
                 media_scroll: Default::default(),
                 hovered_media: None,
+                media_drop: None,
                 spectrum_scratch: Vec::new(),
                 world_cache: None,
                 #[cfg(feature = "gpui-test")]

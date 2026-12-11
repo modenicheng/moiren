@@ -869,6 +869,22 @@ pub fn graph_canvas_view(
                         }
                     }
                 })
+                // External file drags arrive translated into an internal
+                // `ExternalPaths` drag, so the same listener kinds the node
+                // templates use answer them. The adapters resolve the shell
+                // off the window root; the drop never spawns a node, it
+                // only imports into the media card under the pointer.
+                .on_drag_move::<ExternalPaths>(move |event, window, cx| {
+                    super::media_drop::drag_move(event.event.position, window, cx);
+                })
+                .on_drop::<ExternalPaths>(move |paths: &ExternalPaths, window, cx| {
+                    super::media_drop::dropped(paths.paths(), window, cx);
+                })
+                // The OS drag left the window without dropping: kill the
+                // hover highlight so it cannot outlive the drag.
+                .on_file_drop_exit(move |_, window, cx| {
+                    super::media_drop::drag_exit(window, cx);
+                })
                 .on_mouse_down(MouseButton::Left, {
                     let prepared = prepared.clone();
                     let on_background_down = on_background_down.clone();

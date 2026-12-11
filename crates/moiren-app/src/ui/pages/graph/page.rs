@@ -279,6 +279,9 @@ pub(crate) struct GraphViewState {
     /// `interactions::background_move` (a change costs one notify, never a
     /// rebuild) and consumed by the media paint bundle.
     pub(in crate::ui) hovered_media: Option<(moiren_core::graph::NodeId, MediaControl)>,
+    /// The external file drag's hover target: the media card an OS drag
+    /// currently points at, driving the hot layer's drop highlight.
+    pub(in crate::ui) media_drop: Option<super::media_drop::MediaDrop>,
     pub(crate) spectrum_scratch: Vec<f32>,
     /// The canvas world from the last rebuild, reused whenever nothing it
     /// contains moved (audit A-1).
@@ -426,6 +429,7 @@ impl HotSurface for GraphMeters {
             paint_app_interaction(frame, shell, window, cx);
             super::media_live::paint_interaction(frame, shell, window, cx);
             super::media_drag::paint(frame, shell, window, cx);
+            super::media_drop::paint(frame, shell, window, cx);
         });
     }
 }
