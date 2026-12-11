@@ -319,6 +319,11 @@ impl GraphDocument {
                     ));
                 }
             }
+            // The budget counts the documented inputs. A pre-sidechain
+            // document declares one input for the dynamics kinds where the
+            // restored node carries two, so those documents read one port
+            // short per dynamics node here; the node limit at the top of
+            // this pass bounds the graph independently.
             total_ports =
                 total_ports
                     .saturating_add(node.input_count)

@@ -354,9 +354,11 @@ fn set_node_channels_ignores_sidechain_edges_and_keeps_plugin_nominals() {
     graph.validate().unwrap();
 }
 
-/// Public API cannot attach a sidechain port to a non-plugin kind; this
-/// contract is about what `set_node_channels` does when it meets one, so the
-/// state is built at field level like the corruption test in `tests`.
+/// No public API adds a sidechain port to a kind whose declared layout has
+/// none (Gain here; the builtin dynamics kinds and plugins carry theirs by
+/// declaration); this contract is about what `set_node_channels` does when
+/// it meets one, so the state is built at field level like the corruption
+/// test in `tests`.
 #[test]
 fn non_plugin_sidechain_nominal_follows_the_strip_width() {
     let mut graph = LogicalGraph::new();
