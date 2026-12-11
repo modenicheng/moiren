@@ -13,6 +13,7 @@
 #   miri_matrix      compact JSON array of only the Miri suites needed for miri_pkgs
 #   rtcheck          the standalone rt-check harness (path-depends on core/engine/audio)
 #   vad              the C++ VAD driver host suites
+#   app              true when moiren-app is in the closure (runs test-windows-app)
 #   any              true when any Windows test surface applies
 #   linux_any        true when any Linux test surface applies
 #
@@ -165,16 +166,18 @@ miri_entries=()
 for p in "${miri_pkgs[@]}"; do
   case "$p" in
     moiren-signal)
-      miri_entries+=('{"package":"moiren-signal","suite":"all","model":"stacked","targets":"","filter":""}')
-      miri_entries+=('{"package":"moiren-signal","suite":"all","model":"tree","targets":"","filter":""}')
+      miri_entries+=('{"package":"moiren-signal","suite":"shard-1","model":"stacked","targets":"","filter":"","partition":"hash:1/2"}')
+      miri_entries+=('{"package":"moiren-signal","suite":"shard-2","model":"stacked","targets":"","filter":"","partition":"hash:2/2"}')
+      miri_entries+=('{"package":"moiren-signal","suite":"shard-1","model":"tree","targets":"","filter":"","partition":"hash:1/2"}')
+      miri_entries+=('{"package":"moiren-signal","suite":"shard-2","model":"tree","targets":"","filter":"","partition":"hash:2/2"}')
       ;;
     moiren-engine)
-      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"stacked","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))"}')
-      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"tree","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))"}')
+      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"stacked","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))","partition":""}')
+      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"tree","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))","partition":""}')
       ;;
     moiren-windows-audio)
-      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"}')
-      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"}')
+      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""}')
+      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""}')
       ;;
   esac
 done
@@ -190,6 +193,7 @@ any=false
 if [ "${#pkgs[@]}" -gt 0 ] || [ "$rtcheck" = true ]; then any=true; fi
 linux_any=false
 if [ "${#linux_pkgs[@]}" -gt 0 ] || [ "$rtcheck" = true ]; then linux_any=true; fi
+app=${closure[moiren-app]}
 
 join() { local IFS=' '; echo "$*"; }
 {
@@ -201,8 +205,9 @@ join() { local IFS=' '; echo "$*"; }
   echo "miri_matrix=$miri_matrix"
   echo "rtcheck=$rtcheck"
   echo "vad=$vad"
+  echo "app=$app"
   echo "any=$any"
   echo "linux_any=$linux_any"
 } >> "$output"
 
-echo "detect-changes: full=$full pkgs=[$(join "${pkgs[@]}")] linux_pkgs=[$(join "${linux_pkgs[@]}")] lint=[$(join "${lint_pkgs[@]}")] linux_lint=[$(join "${linux_lint_pkgs[@]}")] miri=[$(join "${miri_pkgs[@]}")] miri_jobs=${#miri_entries[@]} rtcheck=$rtcheck vad=$vad any=$any linux_any=$linux_any" >&2
+echo "detect-changes: full=$full pkgs=[$(join "${pkgs[@]}")] linux_pkgs=[$(join "${linux_pkgs[@]}")] lint=[$(join "${lint_pkgs[@]}")] linux_lint=[$(join "${linux_lint_pkgs[@]}")] miri=[$(join "${miri_pkgs[@]}")] miri_jobs=${#miri_entries[@]} rtcheck=$rtcheck vad=$vad app=$app any=$any linux_any=$linux_any" >&2

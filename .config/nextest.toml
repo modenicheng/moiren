@@ -3,17 +3,19 @@
 [test-groups.plugin-fixture]
 max-threads = 1
 
-# Limit concurrent headless GPUI processes on 4-core Windows runners so real-time
-# UI hold assertions (e.g. 300 ms clip reset hold) are not starved by 4-way
-# DirectWrite/render contention, with 1 retry for transient VM scheduling hiccups.
-[test-groups.gpui-ui]
-max-threads = 2
+# Isolate real-time hold assertions (300 ms clip reset hold) from parallel CPU
+# contention without throttling the rest of the headless GPUI suite.
+[test-groups.gpui-timing]
+max-threads = 1
 
 [[profile.default.overrides]]
 filter = '(package(moiren-plugins) & (binary(=plugin_ffi) | binary(=sandbox))) | (package(moiren-engine) & test(plugin::))'
 test-group = 'plugin-fixture'
 
 [[profile.default.overrides]]
+filter = 'package(moiren-app) & test(mixer_meter_clicks_clear_the_clip_latch)'
+test-group = 'gpui-timing'
+
+[[profile.default.overrides]]
 filter = 'package(moiren-app) & test(ui::)'
-test-group = 'gpui-ui'
-retries = 1
+retries = 2

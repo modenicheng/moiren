@@ -55,6 +55,7 @@ assert app-only miri_pkgs '' "$(value "$out" miri_pkgs)"
 assert app-only miri_matrix '[]' "$(value "$out" miri_matrix)"
 assert app-only rtcheck false "$(value "$out" rtcheck)"
 assert app-only vad false "$(value "$out" vad)"
+assert app-only app true "$(value "$out" app)"
 assert app-only any true "$(value "$out" any)"
 assert app-only linux_any false "$(value "$out" linux_any)"
 
@@ -67,6 +68,7 @@ assert engine linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 assert engine miri_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
 assert engine rtcheck true "$(value "$out" rtcheck)"
 assert engine vad false "$(value "$out" vad)"
+assert engine app true "$(value "$out" app)"
 assert engine linux_any true "$(value "$out" linux_any)"
 
 # Core and signal fan out to their dependents. moiren-signal does not depend
@@ -82,6 +84,11 @@ assert signal pkgs 'moiren-signal moiren-engine moiren-windows-audio moiren-app'
 assert signal linux_pkgs 'moiren-signal moiren-engine moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert signal lint_pkgs 'moiren-signal' "$(value "$out" lint_pkgs)"
 assert signal miri_pkgs 'moiren-signal moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
+signal_matrix=$(value "$out" miri_matrix)
+assert signal signal-stacked-1 true "$(case "$signal_matrix" in *'{"package":"moiren-signal","suite":"shard-1","model":"stacked","targets":"","filter":"","partition":"hash:1/2"}'* ) echo true ;; *) echo false ;; esac)"
+assert signal signal-stacked-2 true "$(case "$signal_matrix" in *'{"package":"moiren-signal","suite":"shard-2","model":"stacked","targets":"","filter":"","partition":"hash:2/2"}'* ) echo true ;; *) echo false ;; esac)"
+assert signal signal-tree-1 true "$(case "$signal_matrix" in *'{"package":"moiren-signal","suite":"shard-1","model":"tree","targets":"","filter":"","partition":"hash:1/2"}'* ) echo true ;; *) echo false ;; esac)"
+assert signal signal-tree-2 true "$(case "$signal_matrix" in *'{"package":"moiren-signal","suite":"shard-2","model":"tree","targets":"","filter":"","partition":"hash:2/2"}'* ) echo true ;; *) echo false ;; esac)"
 
 # Plugins change: the engine hosts plugins, so its dependents re-test; the
 # plugin suites themselves never run under Miri.
@@ -97,7 +104,7 @@ out=$(surfaces 'crates/moiren-windows-audio/src/vad/provider.rs')
 assert audio pkgs 'moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
 assert audio linux_pkgs 'moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert audio miri_pkgs 'moiren-windows-audio' "$(value "$out" miri_pkgs)"
-assert audio miri_matrix '[{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"},{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"}]' "$(value "$out" miri_matrix)"
+assert audio miri_matrix '[{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""},{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""}]' "$(value "$out" miri_matrix)"
 assert audio rtcheck true "$(value "$out" rtcheck)"
 
 # Driver edit: C++ host suites plus the Rust-side VAD contract tests.
@@ -116,6 +123,7 @@ assert rtcheck pkgs '' "$(value "$out" pkgs)"
 assert rtcheck linux_pkgs '' "$(value "$out" linux_pkgs)"
 assert rtcheck lint_pkgs '' "$(value "$out" lint_pkgs)"
 assert rtcheck rtcheck true "$(value "$out" rtcheck)"
+assert rtcheck app false "$(value "$out" app)"
 assert rtcheck any true "$(value "$out" any)"
 assert rtcheck linux_any true "$(value "$out" linux_any)"
 
@@ -130,6 +138,7 @@ assert inert linux_any false "$(value "$out" linux_any)"
 assert inert pkgs '' "$(value "$out" pkgs)"
 assert inert miri_matrix '[]' "$(value "$out" miri_matrix)"
 assert inert vad false "$(value "$out" vad)"
+assert inert app false "$(value "$out" app)"
 assert inert rtcheck false "$(value "$out" rtcheck)"
 
 # Root manifest, lockfile, toolchain and workflow/script edits run everything.
@@ -142,6 +151,7 @@ for trigger in Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/runti
   assert "full($trigger)" miri_pkgs "$ALL_MIRI" "$(value "$out" miri_pkgs)"
   assert "full($trigger)" rtcheck true "$(value "$out" rtcheck)"
   assert "full($trigger)" vad true "$(value "$out" vad)"
+  assert "full($trigger)" app true "$(value "$out" app)"
 done
 
 # --all mode matches full surface selection (used on push to main).
@@ -153,6 +163,7 @@ assert all-mode linux_lint_pkgs "$ALL_LINUX_PKGS" "$(value "$out" linux_lint_pkg
 assert all-mode miri_pkgs "$ALL_MIRI" "$(value "$out" miri_pkgs)"
 assert all-mode rtcheck true "$(value "$out" rtcheck)"
 assert all-mode vad true "$(value "$out" vad)"
+assert all-mode app true "$(value "$out" app)"
 assert all-mode any true "$(value "$out" any)"
 assert all-mode linux_any true "$(value "$out" linux_any)"
 

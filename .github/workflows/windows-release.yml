@@ -95,10 +95,6 @@ jobs:
         with:
           ref: ${{ needs.release-source.outputs.sha || github.sha }}
           persist-credentials: false
-          fetch-depth: 0
-      - name: Restore git mtimes for Cargo cache freshness
-        shell: pwsh
-        run: python .github/scripts/restore-mtime.py
       - name: Configure lld-link if available
         shell: pwsh
         run: |
@@ -111,8 +107,12 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: win-installer-crt-static-v1
+          shared-key: win-installer-crt-static-v2
           cache-workspace-crates: true
+          cache-directories: ${{ runner.temp }}/moiren-cache
+      - name: Sync source mtimes with restored Cargo cache
+        shell: pwsh
+        run: python .github/scripts/sync-cache-mtimes.py --manifest "$env:RUNNER_TEMP\moiren-cache\file-hashes.json"
       - name: Restore Inno Setup cache
         id: inno-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
