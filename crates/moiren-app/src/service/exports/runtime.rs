@@ -403,7 +403,7 @@ impl Runtime {
 
 #[cfg(windows)]
 pub(crate) use super::windows::WindowsAdapter;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) use super::windows::native_can_open;
 
 #[cfg(test)]
