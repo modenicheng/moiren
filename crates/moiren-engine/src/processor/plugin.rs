@@ -380,6 +380,12 @@ impl<S: ProcessingSample> PluginProcessor<S> {
         self.faults.clone()
     }
 
+    /// What the live instance itself reports about its buses, for reconciling
+    /// the scanned descriptor the settings carry (R-10).
+    pub fn instance_descriptor(&self) -> &moiren_plugins::spec::PluginDescriptor {
+        self.instance.descriptor()
+    }
+
     fn capacity(&self) -> usize {
         self.staging.output_stage.first().map_or(0, Vec::len)
     }
@@ -544,6 +550,16 @@ impl<S: ProcessingSample> RtProcessor<S> for PluginProcessor<S> {
         false
     }
 
+    /// Sidechain plugs, unplugs, and width changes only rewrite auxiliary
+    /// edges: the main bus pair keeps its exact-width contract, and the
+    /// instance consumes whatever aux ports are wired each block through the
+    /// staging layer allocated at construction (bus k rides port `1 + k`,
+    /// unconnected buses serve the shared zero plane), so the same instance
+    /// can migrate across such plan swaps unchanged.
+    fn supports_dynamic_sidechain_io(&self) -> bool {
+        true
+    }
+
     /// The main bus pair keeps its exact-width contract. Wired aux buses
     /// join as extra reads on ports `1..=declared bus count` (R-bh), so
     /// the input count no longer pins to one; it still rejects the
@@ -667,6 +683,64 @@ fn aux_port(bus: usize) -> Option<u16> {
     u16::try_from(bus).ok().and_then(|bus| bus.checked_add(1))
 }
 
+/// Reconcile the route-relevant projection of the scanned descriptor against
+/// what the freshly instantiated instance reports (R-10): the main
+/// input/output widths and the aux input buses' `(index, channels)` sequence
+/// — bus count and order included. Names, roles, `default_active`, aux
+/// outputs, and the parameter table only shape labels and diagnostics, never
+/// routing or ports, so they stay out of the comparison. The first mismatch
+/// is named in the returned message; the caller surfaces it through the
+/// existing silent-plugin presentation (`bind_silent_plugin`) instead of
+/// binding a processor whose staging would disagree with the graph's ports.
+pub fn reconcile_plugin_buses(
+    scanned: &moiren_plugins::spec::PluginDescriptor,
+    instance: &moiren_plugins::spec::PluginDescriptor,
+) -> Result<(), String> {
+    let mismatch = |what: String| -> String {
+        format!("plugin bus layout differs from the scanned descriptor: {what}; rescan the plugin")
+    };
+    if scanned.input_channels != instance.input_channels {
+        return Err(mismatch(format!(
+            "the descriptor declares a {}-channel main input, the instance reports {}",
+            scanned.input_channels, instance.input_channels
+        )));
+    }
+    if scanned.output_channels != instance.output_channels {
+        return Err(mismatch(format!(
+            "the descriptor declares a {}-channel main output, the instance reports {}",
+            scanned.output_channels, instance.output_channels
+        )));
+    }
+    let scanned_buses = &scanned.buses.aux_inputs;
+    let instance_buses = &instance.buses.aux_inputs;
+    if scanned_buses.len() != instance_buses.len() {
+        let bus = |count| if count == 1 { "bus" } else { "buses" };
+        return Err(mismatch(format!(
+            "the descriptor declares {} aux input {}, the instance reports {}",
+            scanned_buses.len(),
+            bus(scanned_buses.len()),
+            instance_buses.len()
+        )));
+    }
+    for (bus, (scanned_bus, instance_bus)) in
+        scanned_buses.iter().zip(instance_buses.iter()).enumerate()
+    {
+        if scanned_bus.index != instance_bus.index {
+            return Err(mismatch(format!(
+                "sidechain input {bus} declares bus index {}, the instance reports {}",
+                scanned_bus.index, instance_bus.index
+            )));
+        }
+        if scanned_bus.channels != instance_bus.channels {
+            return Err(mismatch(format!(
+                "sidechain input {bus} declares {} channels, the instance reports {}",
+                scanned_bus.channels, instance_bus.channels
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,7 +755,10 @@ mod tests {
     };
     use moiren_plugins::{
         PluginError, PluginInstance, PluginProcessAudio, PluginProcessError,
-        spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec},
+        spec::{
+            PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginFormat,
+            PluginParameterSpec,
+        },
     };
     use std::sync::Mutex;
 
@@ -750,6 +827,88 @@ mod tests {
             categories: Vec::new(),
             buses: PluginBusLayout::default(),
         }
+    }
+
+    /// A scanned descriptor declaring one 2-channel aux input bus, matched by
+    /// a matching instance descriptor for the reconciler's happy path.
+    fn aux_pair() -> (PluginDescriptor, PluginDescriptor) {
+        let aux = |index: u32, channels: u32| PluginAudioBus {
+            index,
+            name: "Sidechain".into(),
+            channels,
+            role: PluginBusRole::Sidechain,
+            default_active: true,
+        };
+        let mut scanned = test_descriptor();
+        scanned.buses.aux_inputs = vec![aux(1, 2)];
+        let instance = scanned.clone();
+        (scanned, instance)
+    }
+
+    #[test]
+    fn reconcile_accepts_matching_buses_and_label_only_drift() {
+        let (scanned, mut instance) = aux_pair();
+        assert_eq!(reconcile_plugin_buses(&scanned, &instance), Ok(()));
+        // Labels, roles, and activation hints never route audio: they may
+        // drift between the scan snapshot and the live instance.
+        instance.name = "Renamed".into();
+        instance.buses.aux_inputs[0].name = "Other".into();
+        instance.buses.aux_inputs[0].role = PluginBusRole::Aux;
+        instance.buses.aux_inputs[0].default_active = false;
+        assert_eq!(reconcile_plugin_buses(&scanned, &instance), Ok(()));
+    }
+
+    #[test]
+    fn reconcile_names_the_first_route_relevant_mismatch() {
+        let (mut scanned, instance) = aux_pair();
+        scanned.input_channels = 4;
+        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
+        assert!(message.contains("main input"), "{message}");
+        assert!(message.contains("rescan"), "{message}");
+
+        let (mut scanned, instance) = aux_pair();
+        scanned.output_channels = 1;
+        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
+        assert!(message.contains("main output"), "{message}");
+
+        let (mut scanned, instance) = aux_pair();
+        scanned.buses.aux_inputs.push(PluginAudioBus {
+            index: 2,
+            name: "Extra".into(),
+            channels: 2,
+            role: PluginBusRole::Sidechain,
+            default_active: true,
+        });
+        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
+        assert!(message.contains("declares 2 aux input buses"), "{message}");
+        assert!(message.contains("reports 1"), "{message}");
+
+        let (mut scanned, instance) = aux_pair();
+        scanned.buses.aux_inputs[0].index = 5;
+        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
+        assert!(message.contains("sidechain input 0"), "{message}");
+        assert!(message.contains("bus index 5"), "{message}");
+
+        let (mut scanned, mut instance) = aux_pair();
+        scanned.buses.aux_inputs[0].channels = 2;
+        instance.buses.aux_inputs[0].channels = 1;
+        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
+        assert!(message.contains("declares 2 channels"), "{message}");
+        assert!(message.contains("reports 1"), "{message}");
+
+        // Bus order is part of the sequence: same shapes, swapped positions.
+        let (mut scanned, mut instance) = aux_pair();
+        let second = PluginAudioBus {
+            index: 2,
+            name: "Second".into(),
+            channels: 1,
+            role: PluginBusRole::Sidechain,
+            default_active: true,
+        };
+        scanned.buses.aux_inputs.push(second.clone());
+        instance.buses.aux_inputs = vec![second, scanned.buses.aux_inputs[0].clone()];
+        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
+        assert!(message.contains("sidechain input 0"), "{message}");
     }
 
     /// The aux port mapping must stay panic-free across the whole declared
