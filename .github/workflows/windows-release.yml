@@ -95,6 +95,10 @@ jobs:
         with:
           ref: ${{ needs.release-source.outputs.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
+      - name: Restore git mtimes for Cargo cache freshness
+        shell: pwsh
+        run: python .github/scripts/restore-mtime.py
       - name: Configure lld-link if available
         shell: pwsh
         run: |
