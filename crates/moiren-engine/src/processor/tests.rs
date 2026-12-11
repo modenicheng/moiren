@@ -21,6 +21,7 @@ mod gain;
 mod gate_sidechain;
 mod golden;
 mod golden_legacy;
+mod limiter_sidechain;
 mod pan;
 mod sidechain;
 

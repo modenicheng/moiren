@@ -412,7 +412,10 @@ fn gate_golden_matches_the_frozen_pre_sidechain_kernel() {
 fn limiter_golden_matches_the_frozen_pre_sidechain_kernel() {
     fn check<S: ProcessingSample>() {
         run_matrix::<S, _, _, _>(
-            Limiter::new,
+            // One budget covering the widest matrix row: the width loop lives
+            // inside run_matrix, and the prepared budget only needs to admit
+            // every row (per-width budgets are the IO contract tests' job).
+            || Limiter::new(6),
             Limiter::parameters(PROCESSOR, LimiterSettings::default()).to_vec(),
             || LegacyKernel::Limiter(LegacyLimiter::default()),
         );

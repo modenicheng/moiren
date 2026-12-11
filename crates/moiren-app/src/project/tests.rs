@@ -200,6 +200,7 @@ fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
                 threshold_db: -4.0,
                 release_ms: 200.0,
                 input_gain_db: 3.0,
+                ..LimiterSettings::default()
             }),
         ),
         (
