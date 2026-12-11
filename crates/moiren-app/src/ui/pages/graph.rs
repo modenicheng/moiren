@@ -18,9 +18,13 @@ mod media_card;
 mod media_live;
 mod media_scrollbar;
 pub mod node_catalog;
+mod playlist_menu;
 pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
+};
+pub(crate) use playlist_menu::{
+    PlaylistMenu, overlay as playlist_menu_overlay, sync as sync_playlist_menu,
 };
 mod node_inspector;
 pub(super) mod vad_sessions;
@@ -209,6 +213,10 @@ impl StudioShell {
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
         self.graph_gestures.media = None;
+        // A fresh pointer session folds the playlist menu too. The
+        // occluding layer normally eats presses outside it first; this is
+        // the belt for paths that bypass the layer.
+        self.graph_view.playlist_menu = None;
         self.sync_drag_demand();
         if self.graph_gestures.hand_tool {
             let position = window.mouse_position();
@@ -255,6 +263,7 @@ impl StudioShell {
         // any page, and on the graph page this is the Escape path that
         // reaches them.
         let dismissed = self.graph_view.binding_menu.take().is_some()
+            | std::mem::take(&mut self.graph_view.playlist_menu).is_some()
             | std::mem::take(&mut self.graph_view.context_menu).is_some()
             | std::mem::take(&mut self.graph_gestures.right_press).is_some()
             | std::mem::take(&mut self.chrome.project_menu);

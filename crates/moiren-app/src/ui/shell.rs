@@ -521,6 +521,8 @@ impl StudioShell {
                 context_menu: None,
                 binding_menu: None,
                 binding_menu_scroll: ScrollHandle::new(),
+                playlist_menu: None,
+                playlist_menu_scroll: ScrollHandle::new(),
                 pending_node_spawn: None,
                 node_search,
                 controls: graph_controls,
@@ -1358,6 +1360,7 @@ impl StudioShell {
         self.keep_settings_focus(window, cx);
         self.finish_node_spawn(cx);
         graph::sync_binding_menu(self, cx);
+        graph::sync_playlist_menu(self, cx);
         fault_popover::sync(self, cx);
         status::sync(self, window);
         self.sync_node_name(window, cx);
@@ -1497,6 +1500,9 @@ impl Render for StudioShell {
             })
             .when(self.graph_view.binding_menu.is_some(), |v| {
                 v.child(graph::binding_menu_overlay(self, window, cx))
+            })
+            .when(self.graph_view.playlist_menu.is_some(), |v| {
+                v.child(graph::playlist_menu_overlay(self, window, cx))
             })
             .when(self.settings.menu.is_some(), |v| {
                 v.child(settings::menu_overlay(self, window, cx))

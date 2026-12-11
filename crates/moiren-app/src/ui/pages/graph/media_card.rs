@@ -380,6 +380,31 @@ pub(in crate::ui::pages::graph) fn press(
                 prompt_import(shell, node_id, control == MediaControl::ImportFolder, cx);
                 return;
             }
+            // The playlist chip hangs the anchored playlist menu off the
+            // chip's rect in the published frame — the same anchor the
+            // binding chip's hit test hands its callback. The menu itself
+            // mounts at the shell root; the shell mutation cannot ride the
+            // request block below either.
+            if control == MediaControl::PlaylistChip {
+                let anchor = shell.graph_view.canvas_frame.read().and_then(|frame| {
+                    frame
+                        .world
+                        .nodes
+                        .iter()
+                        .zip(&frame.nodes)
+                        .find(|(card, _)| card.node_id == Some(node_id))
+                        .and_then(|(_, layout)| layout.media.as_ref())
+                        .map(|media| frame.window_rect(media.playlist_chip))
+                });
+                if let Some(anchor) = anchor {
+                    shell.graph_view.playlist_menu = Some(super::PlaylistMenu {
+                        node: node_id,
+                        anchor,
+                    });
+                }
+                cx.notify();
+                return;
+            }
             let request = {
                 let state = shell.state.read(cx);
                 let media = state
@@ -431,7 +456,7 @@ pub(in crate::ui::pages::graph) fn press(
                                 edit: crate::service::MediaEdit::Clear { playlist },
                             })
                         }),
-                    // The playlist menu is a later task's entry point.
+                    // Unreachable (returned above).
                     MediaControl::PlaylistChip => None,
                     // The blank window rest falls through to the card
                     // selection above.

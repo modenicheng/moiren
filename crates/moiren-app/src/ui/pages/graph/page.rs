@@ -257,6 +257,10 @@ pub(crate) struct GraphViewState {
     pub(crate) context_menu: Option<super::ContextMenu>,
     pub(crate) binding_menu: Option<super::BindingMenu>,
     pub(crate) binding_menu_scroll: ScrollHandle,
+    /// The playlist chip's open dropdown, anchored under the chip that
+    /// opened it (the binding menu's twin for the media card).
+    pub(crate) playlist_menu: Option<super::PlaylistMenu>,
+    pub(crate) playlist_menu_scroll: ScrollHandle,
     pub(crate) pending_node_spawn: Option<super::PendingNodeSpawn>,
     pub(crate) node_search: Entity<component::input::InputState>,
     pub(crate) controls: Entity<GraphPanelHost>,
