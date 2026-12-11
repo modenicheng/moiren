@@ -84,15 +84,15 @@ pub(in crate::ui) type NodeSpectrumFn =
     dyn Fn(moiren_core::graph::NodeId, &App) -> Option<NodeSpectrumReading>;
 
 /// What a card's live surfaces show in one paint: the meter reading, the
-/// analyzer curve and the media card's scroll/hover/drag bundle, all read
-/// (or assembled) at paint time, none part of the projection.
+/// analyzer curve and the media card's scroll/drag bundle, all read (or
+/// assembled) at paint time, none part of the projection.
 #[derive(Clone, Copy, Default)]
 pub(in crate::ui) struct NodeLive<'a> {
     pub meters: Option<&'a NodeMeterReading>,
     pub spectrum: Option<SpectrumCurve<'a>>,
     /// A media card's paint state; [`MediaPaint::default`] for every other
     /// kind.
-    pub media: MediaPaint<'a>,
+    pub media: MediaPaint,
 }
 
 /// The shell's readers for those surfaces, consulted per visible card.
@@ -299,6 +299,11 @@ pub struct CanvasPaintState {
     pub drag_hidden: Vec<moiren_core::graph::NodeId>,
     pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     pub media_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    /// The track drag-sort past its threshold: the card and the row it
+    /// picked up. The cached canvas paints that row's slot empty for the
+    /// gesture's whole duration (the hot layer's ghost stands in for it),
+    /// so the key flips exactly at the gesture's start and end.
+    pub media_drag: Option<(moiren_core::graph::NodeId, usize)>,
 }
 
 fn paint_canvas_layer(
@@ -313,6 +318,7 @@ fn paint_canvas_layer(
         selected_wire,
         guides,
         drag_hidden,
+        media_drag,
         ..
     } = state;
     let Paint { shapes, window } = paint;
@@ -370,11 +376,13 @@ fn paint_canvas_layer(
                             // The cached canvas cannot reach the shell, so
                             // the hover highlight rides the hot layer (the
                             // application rows' rule); the scroll offset
-                            // rides the prepaint frame.
+                            // rides the prepaint frame and the dragged row
+                            // the rebuild capture.
                             media: MediaPaint {
                                 scroll: node.node_id.map_or(0., |id| frame.media_scroll(id)),
-                                hovered: None,
-                                dragging: None,
+                                dragging: media_drag
+                                    .filter(|(id, _)| Some(*id) == node.node_id)
+                                    .map(|(_, from)| from),
                             },
                         },
                         Paint {

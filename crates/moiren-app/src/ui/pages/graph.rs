@@ -601,6 +601,16 @@ pub(crate) fn page(
             drag_hidden,
             application_scroll: shell.graph_view.application_scroll.snapshot(),
             media_scroll: shell.graph_view.media_scroll.snapshot(),
+            // A track drag-sort past its threshold empties the dragged
+            // row's slot in the cached paint; the hot layer paints the
+            // ghost. The key carries the gesture's identity, so the capture
+            // refreshes exactly at its start and end.
+            media_drag: shell
+                .graph_gestures
+                .media
+                .as_ref()
+                .filter(|gesture| gesture.moved)
+                .map(|gesture| (gesture.node, gesture.from)),
         },
         crate::ui::pages::graph::graph_canvas_view::CanvasCallbacks {
             focus: shell.graph_view.focus.clone(),

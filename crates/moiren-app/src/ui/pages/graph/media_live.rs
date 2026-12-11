@@ -1,11 +1,10 @@
 //! The media card's hot paint: the transport clock, the playing row's beat
 //! bars, the import progress and the whole hover dress. Every value here is
 //! per-frame or pointer-driven — none of it may enter the cached canvas or
-//! its key — and the cached layer's closure cannot reach the shell, so
-//! `MediaPaint.hovered` stays `None` there and this module paints the hover
-//! visuals above it. The drag-sort ghosts and the drop line belong to a
-//! later task; nothing here reads a drag gesture beyond the shared
-//! "a gesture owns the pointer" gate.
+//! its key — and the cached layer's closure cannot reach the shell, so this
+//! module paints the hover visuals above it. The drag-sort overlay (drop
+//! line, list outline, ghost row) lives in `media_drag`; nothing here reads
+//! a drag gesture beyond the shared "a gesture owns the pointer" gate.
 
 use std::time::SystemTime;
 

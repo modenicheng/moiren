@@ -72,6 +72,11 @@ pub(crate) struct ControlsKey {
     // through the hot layer at the live offset), so the flag must flip the
     // key exactly at drag start and end.
     node_drag: bool,
+    // A track drag-sort is past its threshold: the cached canvas paints the
+    // dragged row's slot empty for the gesture's whole duration (the hot
+    // layer paints the ghost), so the gesture's identity — card and row —
+    // must flip the key exactly at drag start and end.
+    media_drag: Option<(moiren_core::graph::NodeId, usize)>,
     // Snap alignment guides: their world coordinate changes only when the
     // snap target does, so each transition costs one rebuild — not one per
     // pointer report.
@@ -106,6 +111,12 @@ impl ControlsKey {
                 .connection_drag
                 .map(|drag| (drag.port, drag.detached.map(|picked| picked.destination))),
             node_drag: shell.graph_gestures.node_drag.is_some(),
+            media_drag: shell
+                .graph_gestures
+                .media
+                .as_ref()
+                .filter(|gesture| gesture.moved)
+                .map(|gesture| (gesture.node, gesture.from)),
             guides: shell.graph_gestures.drag_guides.unwrap_or_default(),
             hand_tool: shell.graph_gestures.hand_tool,
             sidebar_open: shell.chrome.sidebar_open,
@@ -546,11 +557,8 @@ fn paint_dragged_entities(
                         spectrum,
                         media: MediaPaint {
                             scroll: frame.media_scroll(id),
-                            hovered: shell
-                                .graph_view
-                                .hovered_media
-                                .filter(|(hovered, _)| *hovered == id)
-                                .map(|(_, control)| control),
+                            // A card drag and a track drag are separate
+                            // gestures: the rows ride the card whole here.
                             dragging: None,
                         },
                     },

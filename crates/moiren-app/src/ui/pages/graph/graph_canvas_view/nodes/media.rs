@@ -1,9 +1,10 @@
 //! The media playlist card's cached paint: transport buttons, track rows,
 //! the empty-list notice and the footer row, all projected from
 //! [`MediaLayout`]'s rects. Everything drawn here lives in the card cache
-//! key (`CardMedia`) plus the scroll offset; clocks, progress, hover
-//! reveals and drag ghosts change every frame, so the hot layer paints them
-//! and this layer never reads the pointer.
+//! key (`CardMedia`) plus the scroll offset and the row a drag-sort has
+//! picked up; clocks, progress, hover reveals and drag ghosts change every
+//! frame, so the hot layer paints them and this layer never reads the
+//! pointer.
 
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, FontWeight, Hsla, PaintQuad, TransformationMatrix,
@@ -23,7 +24,7 @@ pub(in crate::ui) fn paint_media(
     frame: &CanvasFrame,
     media: &CardMedia,
     layout: &MediaLayout,
-    state: MediaPaint<'_>,
+    state: MediaPaint,
     tint: Hsla,
     paint: Paint<'_>,
     cx: &mut App,
@@ -170,15 +171,13 @@ fn paint_track_rows(
     frame: &CanvasFrame,
     media: &CardMedia,
     layout: &MediaLayout,
-    state: MediaPaint<'_>,
+    state: MediaPaint,
     tint: Hsla,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
-    let MediaPaint {
-        scroll, dragging, ..
-    } = state;
+    let MediaPaint { scroll, dragging } = state;
     let scale = layout.scale;
     let radius = theme::RADIUS_SM * scale;
     let rows = media.tracks.len();
@@ -191,7 +190,7 @@ fn paint_track_rows(
         for index in first..last {
             // The dragged row paints through the hot layer as a ghost; the
             // cache leaves its slot empty until the gesture ends.
-            if dragging.is_some_and(|gesture| gesture.moved && gesture.from == index) {
+            if dragging == Some(index) {
                 continue;
             }
             let row = layout.row(rows, index, scroll);

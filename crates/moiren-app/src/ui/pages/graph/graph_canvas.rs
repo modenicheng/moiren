@@ -30,11 +30,7 @@ pub use layout::{
 pub use layout::MediaLayout;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use layout::MediaRowLayout;
-// `MediaPaint` stays one rung below the module's own visibility: its
-// `dragging` field names `media_card::Gesture` (`pub(in crate::ui)`), so a
-// wider re-export would leak a narrower type (the ApplicationsPaint rule).
-pub use media::MediaControl;
-pub(in crate::ui) use media::MediaPaint;
+pub use media::{MediaControl, MediaPaint};
 pub use overlays::{OverlayRects, carve};
 pub use wire::{WireCurve, WireGeometry};
 

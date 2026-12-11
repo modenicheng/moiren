@@ -11,10 +11,9 @@ pub enum MediaControl {
     PlayPause,
     Next,
     Mode,
-    /// The active playlist chip (opens the playlist menu; the menu itself
-    /// is wired by a later task).
+    /// The active playlist chip (opens the playlist menu).
     PlaylistChip,
-    /// A row's drag handle: drag sorting (the gesture starts with F2b).
+    /// A row's drag handle: starts the drag-sort gesture.
     Handle {
         index: usize,
     },
@@ -29,8 +28,7 @@ pub enum MediaControl {
     ImportFiles,
     ImportFolder,
     Clear,
-    /// List-window space on no row (the wheel target; the drop target for
-    /// G2).
+    /// List-window space on no row (the wheel target).
     List,
 }
 
@@ -53,22 +51,15 @@ impl MediaControl {
     }
 }
 
-/// The scroll / hover / drag state the cached layer's paint needs
-/// (assembled on every paint, never part of the cache key). F2a only
-/// assembles the bundle at its three call sites; the fields wait for the
-/// painting to read them, and until then `deny(unused)` needs the
-/// exemption.
+/// The scroll / drag state the cached layer's paint needs (assembled on
+/// every paint, never part of the projection). The hover state is not here:
+/// the cache closure cannot reach the shell, so the hot layer paints it.
 #[derive(Clone, Copy, Default)]
-#[allow(dead_code)]
-pub(in crate::ui) struct MediaPaint<'a> {
+pub struct MediaPaint {
     /// The unscaled scroll offset (`frame.media_scroll(node)`).
     pub scroll: f32,
-    /// The control of this card under the pointer: from
-    /// `shell.graph_view.hovered_media` (kept by
-    /// `interactions::background_move`, which notifies on every change).
-    /// The cached layer always sees `None` here — its closure cannot reach
-    /// the shell; hover visuals are the hot layer's to paint.
-    pub hovered: Option<MediaControl>,
-    /// The track being drag-sorted (F2b wires it; `None` until then).
-    pub dragging: Option<&'a super::super::media_card::Gesture>,
+    /// The row a drag-sort has picked up, once the gesture is past its
+    /// threshold: the cache paints its slot empty and the hot layer's ghost
+    /// stands in for it. `None` when no row is dragged.
+    pub dragging: Option<usize>,
 }

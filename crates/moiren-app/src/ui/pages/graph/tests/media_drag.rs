@@ -171,6 +171,76 @@ fn the_drag_visuals_render_for_a_moved_gesture(cx: &mut gpui_kit::TestAppContext
     finish_service(runtime);
 }
 
+/// The cached canvas paints the dragged row's slot empty for the gesture's
+/// whole duration and puts it back on release. The gesture's identity —
+/// card and row — rides the cache key, so crossing the threshold costs one
+/// rebuild, the moves that only carry the drop line and the ghost cost
+/// none, and the release one more.
+#[gpui_kit::test]
+fn a_track_drag_empties_the_dragged_slot_and_rebuilds_only_at_its_edges(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime, node) = media_card(cx);
+    // A full refresh rebuilds the cached canvas whatever the caches hold,
+    // and a fresh shaping cache makes every painted text shape (and count)
+    // again, so the run census reads the canvas as it stands.
+    let shaped = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update(cx, |shell, _| {
+            *shell.graph_view.shapes.borrow_mut() = Default::default();
+        });
+        let before = census_shapes(&view, cx);
+        render(cx);
+        census_shapes(&view, cx) - before
+    };
+    let rest = shaped(cx);
+    let frame = canvas_frame(&view, cx);
+    // Row 0 picked up, the pointer resting in the window's middle (no edge
+    // auto-scroll).
+    let pointer = arm_gesture(&view, cx, &frame, node, 2. * 24., 3);
+    let baseline = controls_rebuilds(&view, cx);
+    cached_frame(cx);
+    assert_eq!(
+        controls_rebuilds(&view, cx),
+        baseline + 1,
+        "crossing the threshold rebuilds the cached canvas once"
+    );
+    let moved = shaped(cx);
+    assert!(
+        moved < rest,
+        "the dragged row leaves the cached canvas: {moved} vs {rest} shaped runs"
+    );
+    let through_the_moves = controls_rebuilds(&view, cx);
+    for step in 1..=4usize {
+        view.update(cx, |shell, cx| {
+            let mut gesture = shell.graph_gestures.media.expect("the gesture is armed");
+            gesture.insert_at = 1 + step % 3;
+            gesture.pointer = point(pointer.x, pointer.y + px(step as f32));
+            shell.graph_gestures.media = Some(gesture);
+            cx.notify();
+        });
+        cached_frame(cx);
+    }
+    assert_eq!(
+        controls_rebuilds(&view, cx),
+        through_the_moves,
+        "the moves must not rebuild the cached page"
+    );
+    assert_eq!(shaped(cx), moved, "the slot stays empty through the moves");
+    let settled = controls_rebuilds(&view, cx);
+    view.update(cx, |shell, cx| {
+        shell.graph_gestures.media = None;
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert_eq!(
+        controls_rebuilds(&view, cx),
+        settled + 1,
+        "the release rebuilds the cached canvas once"
+    );
+    assert_eq!(shaped(cx), rest, "the row returns with the gesture");
+    finish_service(runtime);
+}
+
 /// A pointer resting just inside the window's bottom edge drags the offset
 /// down to the scroll limit and no further, and the drop boundary follows
 /// the scrolled content.
