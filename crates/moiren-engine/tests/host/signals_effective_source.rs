@@ -111,7 +111,7 @@ fn effective_sources_list_exactly_the_confirmed_dynamics_nodes() {
 }
 
 #[test]
-fn external_requested_without_a_sidechain_port_reads_external_silent() {
+fn external_requested_without_a_wired_sidechain_reads_external_silent() {
     let external = SidechainSettings {
         source: SidechainSource::External,
         ..Default::default()
