@@ -4,6 +4,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::service::AppSnapshot;
+use crate::ui::ports::{main_input_count, main_inputs};
 use crate::ui::theme;
 
 mod camera;
@@ -272,6 +273,11 @@ pub struct CanvasWire {
 pub struct CanvasWorld {
     pub nodes: Vec<CanvasNode>,
     pub wires: Vec<CanvasWire>,
+    /// Edges no wire was painted for because a painted end is missing (a
+    /// hidden sidechain input, today): they stay out of the paint, but
+    /// cycle checks still walk them so a drop that would close a loop
+    /// through an unpainted wire is still rejected.
+    hidden_edges: Vec<(moiren_core::graph::NodeId, moiren_core::graph::NodeId)>,
     pub graph_bounds: Bounds<f32>,
 }
 
@@ -415,9 +421,9 @@ impl CanvasWorld {
             let mut card = node(&key, &crate::ui::presentation::display_label(state), detail)
                 .at(position.0, position.1)
                 .icon(icon)
-                .ports(!logical.inputs().is_empty(), !logical.outputs().is_empty())
+                .ports(main_input_count(logical) > 0, !logical.outputs().is_empty())
                 .with_tint(state.tint.and_then(theme::node_tint).unwrap_or(tint));
-            card.input_count = logical.inputs().len();
+            card.input_count = main_input_count(logical);
             card.node_id = Some(id);
             card.is_bus = logical.kind() == NodeKind::Bus;
             card.gain_reduction = matches!(
@@ -672,9 +678,7 @@ impl CanvasWorld {
                     card.body_height += theme::card::CHIP_BODY_H;
                 }
             }
-            card.input_ports = logical
-                .inputs()
-                .iter()
+            card.input_ports = main_inputs(logical)
                 .map(|port| CanvasPort {
                     id: port.id(),
                     channels: port.channels(),
@@ -696,6 +700,7 @@ impl CanvasWorld {
             };
             nodes.push(card);
         }
+        let mut hidden_edges = Vec::new();
         let wires = graph
             .graph
             .edges()
@@ -703,17 +708,24 @@ impl CanvasWorld {
             .filter_map(|edge| {
                 let a = nodes.iter().find(|n| n.node_id == Some(edge.src()))?;
                 let b = nodes.iter().find(|n| n.node_id == Some(edge.dst()))?;
-                let input = graph
-                    .graph
-                    .get_node(edge.dst())
-                    .ok()?
-                    .inputs()
+                let input = b
+                    .input_ports
                     .iter()
-                    .position(|p| p.id() == edge.dst_port())?;
+                    .position(|port| port.id == edge.dst_port());
                 let output = a
                     .output_ports
                     .iter()
-                    .position(|port| port.id == edge.src_port())?;
+                    .position(|port| port.id == edge.src_port());
+                let (input, output) = match (input, output) {
+                    // Both ends need a visible anchor. An edge landing on a
+                    // hidden sidechain input paints no wire, but cycle
+                    // checks still walk it — the graph itself is untouched.
+                    (Some(input), Some(output)) => (input, output),
+                    _ => {
+                        hidden_edges.push((edge.src(), edge.dst()));
+                        return None;
+                    }
+                };
                 Some(CanvasWire {
                     id: format!("{:?}", edge.id()),
                     source: a.id.clone(),
@@ -732,7 +744,9 @@ impl CanvasWorld {
                 })
             })
             .collect();
-        Self::new(nodes, wires)
+        let mut world = Self::new(nodes, wires);
+        world.hidden_edges = hidden_edges;
+        world
     }
 
     pub fn new(nodes: Vec<CanvasNode>, wires: Vec<CanvasWire>) -> Self {
@@ -752,6 +766,7 @@ impl CanvasWorld {
         Self {
             nodes,
             wires,
+            hidden_edges: Vec::new(),
             graph_bounds: Bounds {
                 origin: graph_bounds.origin - point(8., 8.),
                 size: graph_bounds.size + size(16., 16.),
@@ -787,9 +802,10 @@ impl CanvasWorld {
     }
 
     /// Whether an edge `src -> dst` would close a cycle over this world's
-    /// wires: it does when `src` is already reachable from `dst`. Mirrors
-    /// the core's `would_cycle` (private there) for hover feedback only;
-    /// commit-side validation stays authoritative.
+    /// wires — the painted ones plus the edges hidden from the paint (a
+    /// sidechain input, today): it does when `src` is already reachable
+    /// from `dst`. Mirrors the core's `would_cycle` (private there) for
+    /// hover feedback only; commit-side validation stays authoritative.
     pub fn would_cycle(
         &self,
         src: moiren_core::graph::NodeId,
@@ -804,9 +820,14 @@ impl CanvasWorld {
             if current == src {
                 return true;
             }
-            for wire in &self.wires {
-                if wire.src == current {
-                    stack.push(wire.dst);
+            for (from, to) in self
+                .wires
+                .iter()
+                .map(|wire| (wire.src, wire.dst))
+                .chain(self.hidden_edges.iter().copied())
+            {
+                if from == current {
+                    stack.push(to);
                 }
             }
         }
