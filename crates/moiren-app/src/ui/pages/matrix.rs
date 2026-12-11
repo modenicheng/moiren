@@ -12,11 +12,12 @@ use rust_i18n::t;
 use super::inspector_dials::{Dial, dial_bank};
 use super::*;
 use crate::service::GraphEdit;
+use crate::ui::ports::{main_input_count, main_input_index, main_inputs};
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::overlay_scrollbar::{clamped_offset, notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
-use moiren_core::graph::{PortId, SendParams};
+use moiren_core::graph::{LogicalGraph, Node, NodeId, Port, PortId, SendParams};
 
 /// The Matrix page's shell-owned state (design 20 §4): today only the
 /// grid's scroll handle; gesture and selection state join their groups in
@@ -38,11 +39,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .iter()
         .flat_map(|n| n.outputs().iter().enumerate().map(move |(i, p)| (n, i, p)))
         .collect();
-    let inputs: Vec<_> = graph
-        .nodes()
-        .iter()
-        .flat_map(|n| n.inputs().iter().enumerate().map(move |(i, p)| (n, i, p)))
-        .collect();
+    let inputs = input_columns(graph);
     let row_height = if shell.chrome.density == Density::Compact {
         36.
     } else {
@@ -450,28 +447,104 @@ fn find_nodes(
     source: PortId,
     destination: PortId,
 ) -> Option<(String, String, usize)> {
-    let src = snapshot
-        .graph
+    find_route(&snapshot.graph, source, destination, |id| {
+        snapshot.node(id).map(|node| node.label.clone())
+    })
+}
+
+/// The selected route's endpoint display names and the source's width, for
+/// the connection inspector. `label` resolves a node's user label; a port
+/// landing on a hidden (sidechain) input belongs to no node this page
+/// shows, so the route resolves to `None` and the inspector shows its
+/// empty state (design 27).
+fn find_route(
+    graph: &LogicalGraph,
+    source: PortId,
+    destination: PortId,
+    label: impl Fn(NodeId) -> Option<String>,
+) -> Option<(String, String, usize)> {
+    let src = graph
         .nodes()
         .iter()
         .find(|n| n.outputs().iter().any(|p| p.id() == source))?;
-    let dst = snapshot
-        .graph
+    let dst = graph
         .nodes()
         .iter()
-        .find(|n| n.inputs().iter().any(|p| p.id() == destination))?;
-    let mut from = snapshot.node(src.id())?.label.clone();
-    let mut to = snapshot.node(dst.id())?.label.clone();
+        .find(|n| main_inputs(n).any(|p| p.id() == destination))?;
+    let mut from = label(src.id())?;
+    let mut to = label(dst.id())?;
     if src.outputs().len() > 1 {
         let index = src.outputs().iter().position(|port| port.id() == source)?;
         from.push_str(&t!(" · output %{index}", index = index + 1));
     }
-    if dst.inputs().len() > 1 {
-        let index = dst
-            .inputs()
-            .iter()
-            .position(|port| port.id() == destination)?;
+    if main_input_count(dst) > 1 {
+        let index = main_input_index(dst, destination)?;
         to.push_str(&t!(" · input %{index}", index = index + 1));
     }
     Some((from, to, src.channels()))
+}
+
+/// The grid's input columns: every node's ordinary inputs in port order,
+/// enumerated per node. The index is the position among the main inputs —
+/// the column header's "in N" counts ordinary inputs only — and a
+/// sidechain input takes no column until the sidechain presentation lands
+/// (design 27).
+fn input_columns(graph: &LogicalGraph) -> Vec<(&Node, usize, &Port)> {
+    graph
+        .nodes()
+        .iter()
+        .flat_map(|n| main_inputs(n).enumerate().map(move |(i, p)| (n, i, p)))
+        .collect()
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+    use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
+
+    /// A Source upstream of a plugin whose layout carries two sidechain
+    /// inputs (design 27): the fixture the column and route-name guards are
+    /// evidenced against.
+    fn plugin_with_two_sidechains() -> (LogicalGraph, NodeId, PortId, PortId, PortId) {
+        let mut graph = LogicalGraph::new();
+        let source = graph.create_node(NodeKind::Source, 2).unwrap();
+        let plugin = graph.create_node(NodeKind::Plugin, 2).unwrap();
+        graph.sync_plugin_ports(plugin, 2, &[2, 1]).unwrap();
+        let out = graph.get_node(source).unwrap().outputs()[0].id();
+        let main_in = graph.get_node(plugin).unwrap().inputs()[0].id();
+        let sidechain = graph.get_node(plugin).unwrap().inputs()[1].id();
+        graph.connect(out, main_in, SendParams::default()).unwrap();
+        graph
+            .connect(out, sidechain, SendParams::default())
+            .unwrap();
+        (graph, plugin, out, main_in, sidechain)
+    }
+
+    #[test]
+    fn a_sidechain_input_takes_no_column() {
+        let (graph, plugin, ..) = plugin_with_two_sidechains();
+        let columns = input_columns(&graph);
+        // The Source has no inputs at all, and the plugin's two sidechain
+        // inputs take no column: its main input is the grid's only one.
+        assert_eq!(columns.len(), 1);
+        let (node, index, port) = columns[0];
+        assert_eq!(node.id(), plugin);
+        assert_eq!(index, 0, "the column counts ordinary inputs only");
+        assert_eq!(port.kind(), moiren_core::graph::PortKind::Main);
+    }
+
+    #[test]
+    fn route_names_skip_hidden_ports_and_suffixless_single_inputs() {
+        let (graph, .., out, main_in, sidechain) = plugin_with_two_sidechains();
+        // A port id on the hidden sidechain input belongs to no node this
+        // page shows: the route resolves to nothing and the inspector shows
+        // its empty state.
+        assert_eq!(find_route(&graph, out, sidechain, |_| None), None);
+        // The wired main input resolves with no "input N" suffix: to this
+        // page the plugin is an ordinary single-input node.
+        let (_, to, channels) =
+            find_route(&graph, out, main_in, |id| Some(format!("{id:?}"))).unwrap();
+        assert!(!to.contains("input"));
+        assert_eq!(channels, 2);
+    }
 }
