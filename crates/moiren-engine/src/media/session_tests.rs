@@ -594,6 +594,134 @@ fn reattach_continues_from_the_heard_position_on_the_new_feed() {
     );
 }
 
+/// Hands a playing session a fresh single-channel ring for an owner that
+/// runs at `rate`, and waits until the worker opens the new transport's
+/// gate — the earliest moment resumed readings are meaningful. Returns the
+/// lowest position any status read published in between.
+fn swap_ring(rig: &mut Rig, rate: u32, deadline: Instant) -> u64 {
+    let (source, feed) = media_source(
+        1,
+        MediaSettings {
+            buffer_frames: RING_FRAMES,
+        },
+    )
+    .expect("valid transport");
+    assert_eq!(rig.session.reattach(feed, rate), Ok(()));
+    // The retired feed's RT half goes away with it, just like a swapped plan.
+    rig.source = source;
+    let mut lowest = u64::MAX;
+    loop {
+        let status = rig.session.status();
+        lowest = lowest.min(status.position_frames);
+        let gate = rig
+            .source
+            .control
+            .gate
+            .load(std::sync::atomic::Ordering::Acquire);
+        if gate == MediaGate::Playing as u8 {
+            return lowest;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "deadline exceeded waiting for the swapped gate"
+        );
+        std::thread::sleep(tiny_pause());
+    }
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_second_reattach_continues_from_the_position_heard_on_the_second_ring() {
+    let mut rig = Rig::new(RATE);
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 4_000);
+    swap_ring(&mut rig, RATE, deadline);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
+    let heard = rig.session.status().position_frames;
+
+    // The anchor already carries the first swap's origin. The second swap
+    // continues from what was heard on the second ring — not from where the
+    // first one resumed — and no reading in between claims a rewind.
+    let lowest = swap_ring(&mut rig, RATE, deadline);
+    assert!(
+        lowest + BLOCK as u64 + 64 >= heard,
+        "a reading during the swap claimed a rewind: {lowest} after {heard}"
+    );
+    let resumed = rig.session.status();
+    assert!(
+        resumed.position_frames.abs_diff(heard) <= BLOCK as u64 + 64,
+        "position after the second swap {} must continue from the heard {heard}",
+        resumed.position_frames
+    );
+    rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert!(
+        status.position_frames.abs_diff(TOTAL_FRAMES) <= 64,
+        "final position {} must equal the total {TOTAL_FRAMES}",
+        status.position_frames
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_reattach_at_another_processing_rate_resumes_at_the_same_moment_in_the_track() {
+    // The first owner upsamples 2x; its replacement runs at the source rate.
+    let mut rig = Rig::new(2 * RATE);
+    rig.session
+        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
+    let heard = rig.session.status().position_frames;
+    assert_eq!(rig.session.status().total_frames, Some(2 * TOTAL_FRAMES));
+
+    swap_ring(&mut rig, RATE, deadline);
+    let resumed = rig.session.status();
+    // The same moment in the track, now counted on the source-rate grid.
+    let expected = heard / 2;
+    assert!(
+        resumed.position_frames.abs_diff(expected) <= BLOCK as u64 + 64,
+        "position after the rate change {} must be the heard {heard} on the new grid, about {expected}",
+        resumed.position_frames
+    );
+    assert_eq!(resumed.total_frames, Some(TOTAL_FRAMES));
+    // The listener hears the rest of the track exactly once.
+    let served = rig
+        .pump_while(BLOCK, deadline, |status, _| {
+            status.state != PlaybackState::Playing
+        })
+        .len() as u64;
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert!(
+        status.position_frames.abs_diff(TOTAL_FRAMES) <= 64,
+        "final position {} must equal the total {TOTAL_FRAMES}",
+        status.position_frames
+    );
+    let remaining = TOTAL_FRAMES - expected;
+    assert!(
+        served + (BLOCK as u64 * 2) >= remaining,
+        "served {served} after the swap, expected at least {remaining}"
+    );
+    assert!(
+        served <= remaining + RING_FRAMES as u64,
+        "served {served} after the swap, replay bound was {}",
+        remaining + RING_FRAMES as u64
+    );
+}
+
 #[test]
 fn reattach_refuses_a_channel_count_change() {
     let rig = Rig::new(RATE);
@@ -624,6 +752,10 @@ fn play_two_blocks(rig: &mut Rig, deadline: Instant) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
     let mut rig = Rig::new(RATE);
     let deadline = test_deadline();
@@ -668,6 +800,10 @@ fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn pause_during_a_switch_opens_the_new_track_paused() {
     let mut rig = Rig::new(RATE);
     let deadline = test_deadline();
@@ -703,6 +839,10 @@ fn pause_during_a_switch_opens_the_new_track_paused() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
 fn play_during_a_paused_switch_opens_the_new_track_playing() {
     let mut rig = Rig::new(RATE);
     let deadline = test_deadline();

@@ -900,19 +900,26 @@ impl Worker {
 
     /// Installs a replacement feed and continues at the heard position.
     fn swap_feed(&mut self, feed: MediaFeed, processing_rate: u32) {
+        let previous_rate = self.processing_rate;
         let retired;
         let (heard, state) = {
             let mut core = self.shared.core();
             retired = core.feed.replace(feed);
-            let heard = retired
+            // The track position the listener had reached on the retired ring.
+            // The anchor's origin is part of it: after an earlier swap it is
+            // no longer zero, and dropping it would rewind to that swap.
+            let played = retired
                 .as_ref()
                 .map_or(0, |old| old.played_frames().saturating_sub(core.baseline));
-            // The anchor pair deliberately stays until the swap completes:
-            // the published position keeps reading the heard value while the
-            // new ring is being seeked and prefilled, instead of briefly
-            // claiming a rewind that has not happened yet. The resume path
-            // below marks the boundary so the pair re-anchors at the first
-            // frame queued on the new ring.
+            let heard = core.origin.saturating_add(played);
+            // The new ring's counter starts at zero, so the anchor moves with
+            // the swap, onto the new rate grid. From here on the published
+            // position reads the heard value while the track is being seeked
+            // and prefilled, instead of briefly claiming a rewind. The resume
+            // path below marks the boundary so the pair re-anchors at the
+            // first frame queued on the new ring.
+            core.origin = rescale_frames(heard, previous_rate, processing_rate);
+            core.baseline = 0;
             (heard, core.state)
         };
         // Off the lock: the retired ring is reclaimed together with the plan
@@ -946,9 +953,10 @@ impl Worker {
             match Resampler::new(track.src_rate, processing_rate, track.src_channels) {
                 Err(_) => failure = Some(MediaError::Rate),
                 Ok(rebuilt) => {
-                    // The heard position is in processed-rate frames; back
-                    // into the source's own frame grid before seeking.
-                    let target = rescale_frames(heard, processing_rate, track.src_rate);
+                    // The heard position is in the previous owner's
+                    // processed-rate frames; back into the source's own
+                    // frame grid before seeking.
+                    let target = rescale_frames(heard, previous_rate, track.src_rate);
                     match track.decoder.seek_frames(target) {
                         Err(error) => failure = Some(error),
                         Ok(()) => {
@@ -977,7 +985,7 @@ impl Worker {
         // The resumed track continues at the heard position: the boundary
         // re-anchors `(origin, baseline)` when the first seeked frame is
         // queued, keeping the position continuous across the swap.
-        self.boundary = Some(heard);
+        self.boundary = Some(rescale_frames(heard, previous_rate, processing_rate));
         if resume_playing {
             // Prefill first (gate still Idle: silence out, nothing lost),
             // then baseline before gate, per the position contract.
