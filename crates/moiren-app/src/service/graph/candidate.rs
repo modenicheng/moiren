@@ -314,7 +314,7 @@ impl ServiceGraph {
         let previous = self.snapshot.graph.clone();
         let subject = edit_subject(&edit, &previous);
         let mut next = self.snapshot.clone();
-        let result = edit_candidate(&mut next, edit.clone());
+        let result = edit_candidate(&mut next, edit.clone(), &self.plugin_library);
         if let Err(error) = result {
             self.record_error_with_subject(subject, &error, node_state_failure_kind(&error));
             return Err(error);
@@ -379,6 +379,16 @@ impl ServiceGraph {
                     pending.extend(previous.edges().iter().filter_map(|edge| {
                         (edge.src() == node && next.graph.get_node(edge.dst()).is_ok())
                             .then_some(edge.dst())
+                    }));
+                }
+                GraphEdit::BindPlugin { node, .. } => {
+                    // The bind's port sync drops the sidechain wires the
+                    // freshly resolved descriptor no longer carries; their
+                    // upstream nodes re-prepare like the neighbors of any
+                    // other disconnect.
+                    pending.extend(previous.edges().iter().filter_map(|edge| {
+                        (edge.dst() == node && next.graph.get_edge(edge.id()).is_err())
+                            .then_some(edge.src())
                     }));
                 }
                 _ => {}
