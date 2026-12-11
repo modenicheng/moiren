@@ -904,6 +904,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     // src/service/plugins.rs.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",
+    "The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports",
     "The assigned plugin could not be opened for playback",
     // Remaining service errors recorded via ServiceGraph::record_error:
     // src/service/mod.rs (backend selection), src/service/managed/parameters.rs

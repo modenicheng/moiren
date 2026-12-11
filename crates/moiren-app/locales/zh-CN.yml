@@ -1531,6 +1531,9 @@ _version: 2
 "The plugin and channel require the same channel count":
   en: "The plugin and channel require the same channel count"
   zh-CN: "插件与通道的声道数必须一致"
+"The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports":
+  en: "The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports"
+  zh-CN: "插件提供的侧链输入少于该节点现有的；重新选择一次插件即可更新该节点的端口"
 "The assigned plugin could not be opened for playback":
   en: "The assigned plugin could not be opened for playback"
   zh-CN: "无法打开已分配的插件进行播放"

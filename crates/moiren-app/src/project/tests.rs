@@ -1390,3 +1390,270 @@ fn eq_requires_the_multiband_document_shape() {
         .is_err()
     );
 }
+
+/// A two-node document: a stereo Source feeding a Plugin node whose two
+/// sidechain inputs (nominal widths 2 and 1) carry one route each. The
+/// assignment names a plugin no library contains, so every load below also
+/// pins the library-blind restore: ports and routes come back exactly as
+/// documented, without anything to resolve the assignment against.
+fn sidechain_document() -> serde_json::Value {
+    serde_json::json!({
+        "version": 2,
+        "name": "Sidechain",
+        "graph": {
+            "nodes": [
+                {
+                    "id": 0,
+                    "kind": "source",
+                    "channels": 2,
+                    "input_count": 0,
+                    "label": "In",
+                    "gain": 1.0,
+                    "pan": 0.0,
+                    "source": null,
+                    "output_endpoint_id": null
+                },
+                {
+                    "id": 1,
+                    "kind": "plugin",
+                    "channels": 2,
+                    "input_count": 3,
+                    "sidechain_inputs": [2, 1],
+                    "label": "FX",
+                    "gain": 1.0,
+                    "pan": 0.0,
+                    "source": null,
+                    "output_endpoint_id": null,
+                    "plugin": {"id": "CLAP|org.example.gain|/plugins/gain.clap"}
+                }
+            ],
+            "edges": [
+                {
+                    "source_node": 0,
+                    "source_output": 0,
+                    "destination_node": 1,
+                    "destination_input": 1,
+                    "gain": 1.0,
+                    "pan": 0.0,
+                    "mute": false,
+                    "tap": "pre_fader"
+                },
+                {
+                    "source_node": 0,
+                    "source_output": 0,
+                    "destination_node": 1,
+                    "destination_input": 2,
+                    "gain": 0.5,
+                    "pan": 0.0,
+                    "mute": false,
+                    "tap": "post_fader"
+                }
+            ]
+        }
+    })
+}
+
+/// The plugin node's input-port layout (kind and width, in order) and the
+/// input-port slot each route lands on, in document edge order.
+fn sidechain_route_slots(
+    graph: &moiren_core::graph::LogicalGraph,
+) -> (Vec<(moiren_core::graph::PortKind, usize)>, Vec<usize>) {
+    let plugin = graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Plugin)
+        .unwrap();
+    let inputs: Vec<_> = plugin
+        .inputs()
+        .iter()
+        .map(|port| (port.kind(), port.channels()))
+        .collect();
+    let routes: Vec<_> = graph
+        .edges()
+        .iter()
+        .map(|edge| {
+            plugin
+                .inputs()
+                .iter()
+                .position(|port| port.id() == edge.dst_port())
+                .unwrap()
+        })
+        .collect();
+    (inputs, routes)
+}
+
+#[test]
+fn plugin_sidechain_ports_restore_and_round_trip_through_snapshots() {
+    let document: ProjectDocument = serde_json::from_value(sidechain_document()).unwrap();
+    document.validate().unwrap();
+    let (graph, nodes) = document.graph.as_ref().unwrap().restore().unwrap();
+    // The main input first, then the sidechain inputs in documented order.
+    let slots = sidechain_route_slots(&graph);
+    assert_eq!(
+        slots,
+        (
+            vec![
+                (moiren_core::graph::PortKind::Main, 2),
+                (moiren_core::graph::PortKind::Sidechain, 2),
+                (moiren_core::graph::PortKind::Sidechain, 1),
+            ],
+            vec![1, 2],
+        ),
+        "the main input precedes both sidechain inputs, and both routes land on them"
+    );
+    // Snapshot -> document keeps the sidechain widths, the count and the
+    // route slots, and the resaved document equals the original item for
+    // item.
+    let mut service = ServiceGraph::default();
+    service.replace(graph, nodes).unwrap();
+    let resaved = ProjectDocument::from_graph("Sidechain", &service.snapshot()).unwrap();
+    assert_eq!(&resaved.graph, &document.graph);
+    let plugin = resaved
+        .graph
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|node| node.kind == GraphNodeKind::Plugin)
+        .unwrap();
+    assert_eq!(plugin.sidechain_inputs, vec![2, 1]);
+    assert_eq!(plugin.input_count, 3);
+    assert_eq!(
+        resaved
+            .graph
+            .as_ref()
+            .unwrap()
+            .edges
+            .iter()
+            .map(|edge| edge.destination_input)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    // Restoring the resaved document reproduces the same port layout and
+    // route slots.
+    let (graph2, _) = resaved.graph.as_ref().unwrap().restore().unwrap();
+    assert_eq!(sidechain_route_slots(&graph2), slots);
+}
+
+/// Documents written before sidechain ports existed carry no
+/// `sidechain_inputs` key, declare only the main input, and have no routes
+/// onto sidechain ports. Absence of the field must keep restoring them.
+#[test]
+fn older_documents_without_sidechain_inputs_restore_the_main_input_only() {
+    let mut json = sidechain_document();
+    let plugin = json["graph"]["nodes"][1].as_object_mut().unwrap();
+    plugin.remove("sidechain_inputs");
+    plugin.insert("input_count".into(), 1.into());
+    json["graph"]["edges"] = serde_json::Value::Array(Vec::new());
+    let document: ProjectDocument = serde_json::from_value(json).unwrap();
+    document.validate().unwrap();
+    let (graph, _) = document.graph.as_ref().unwrap().restore().unwrap();
+    let plugin = graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Plugin)
+        .unwrap();
+    assert_eq!(plugin.inputs().len(), 1, "the main input only");
+    assert_eq!(
+        plugin.inputs()[0].kind(),
+        moiren_core::graph::PortKind::Main
+    );
+    assert!(graph.edges().is_empty());
+}
+
+#[test]
+fn malformed_sidechain_inputs_are_rejected_with_precise_field_paths() {
+    // Only a plugin node may declare sidechain inputs.
+    let mut json = sidechain_document();
+    json["graph"]["nodes"][0]["sidechain_inputs"] = serde_json::json!([1]);
+    let document: ProjectDocument = serde_json::from_value(json).unwrap();
+    assert!(matches!(
+        document.validate(),
+        Err(PersistenceError::Invalid { field, .. }) if field == "graph.nodes[0].sidechain_inputs"
+    ));
+    // The input count must stay one main input plus the sidechains.
+    let mut json = sidechain_document();
+    json["graph"]["nodes"][1]["input_count"] = 4.into();
+    let document: ProjectDocument = serde_json::from_value(json).unwrap();
+    assert!(matches!(
+        document.validate(),
+        Err(PersistenceError::Invalid { field, .. }) if field == "graph.nodes[1]"
+    ));
+    // Every sidechain width must be within 1..=256.
+    for (slot, width) in [(0usize, 0u32), (1, 257)] {
+        let mut json = sidechain_document();
+        json["graph"]["nodes"][1]["sidechain_inputs"][slot] = width.into();
+        let document: ProjectDocument = serde_json::from_value(json).unwrap();
+        assert!(
+            matches!(
+                document.validate(),
+                Err(PersistenceError::Invalid { field, .. }) if field == format!("graph.nodes[1].sidechain_inputs[{slot}]")
+            ),
+            "sidechain width {width} at slot {slot} must be rejected with its own path"
+        );
+    }
+}
+
+/// Loading never consults a plugin library — there is none on the restore
+/// path at all — so a document whose assignment resolves nowhere still
+/// comes back with its sidechain ports, its routes and its assignment.
+#[test]
+fn loading_restores_sidechain_ports_without_consulting_a_plugin_library() {
+    let document: ProjectDocument = serde_json::from_value(sidechain_document()).unwrap();
+    document.validate().unwrap();
+    let (graph, nodes) = document.graph.as_ref().unwrap().restore().unwrap();
+    assert_eq!(
+        sidechain_route_slots(&graph),
+        (
+            vec![
+                (moiren_core::graph::PortKind::Main, 2),
+                (moiren_core::graph::PortKind::Sidechain, 2),
+                (moiren_core::graph::PortKind::Sidechain, 1),
+            ],
+            vec![1, 2],
+        )
+    );
+    let mut service = ServiceGraph::default();
+    service.replace(graph, nodes).unwrap();
+    let snapshot = service.snapshot();
+    let plugin = snapshot
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Plugin)
+        .unwrap()
+        .id();
+    assert_eq!(
+        snapshot.node(plugin).unwrap().plugin,
+        Some(crate::service::PluginAssignment {
+            id: "CLAP|org.example.gain|/plugins/gain.clap".into(),
+            preset: None,
+            preset_program: None,
+        }),
+        "the unresolvable assignment is kept verbatim"
+    );
+}
+
+#[test]
+fn sidechain_ports_survive_the_autosave_path() {
+    let directory = TestDirectory::new();
+    let path = directory.file("autosave.moiren.json");
+    let document: ProjectDocument = serde_json::from_value(sidechain_document()).unwrap();
+    save_autosave_at(&path, &document).unwrap();
+    // A rejected autosave used to be dropped wholesale; the sidechain
+    // document must survive it intact instead.
+    let restored = load_autosave_at(&path).expect("the autosave restores");
+    assert_eq!(restored, document);
+    let (graph, _) = restored.graph.as_ref().unwrap().restore().unwrap();
+    assert_eq!(
+        sidechain_route_slots(&graph),
+        (
+            vec![
+                (moiren_core::graph::PortKind::Main, 2),
+                (moiren_core::graph::PortKind::Sidechain, 2),
+                (moiren_core::graph::PortKind::Sidechain, 1),
+            ],
+            vec![1, 2],
+        )
+    );
+}
