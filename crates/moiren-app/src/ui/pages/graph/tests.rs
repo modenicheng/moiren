@@ -5500,6 +5500,7 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
         assert!(shell.graph_gestures.node_drag.is_none());
     });
     up(cx, clip);
+    let stale_generation = source.application_generation.unwrap();
     view.update(cx, |shell, cx| {
         shell.state.update(cx, |state, _| {
             let snapshot = Arc::make_mut(&mut state.snapshot);
@@ -5509,13 +5510,28 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
             source.rows.swap(0, 1);
         });
     });
-    // The pointer routes through the last painted frame, with the old row order.
-    press(cx, handle);
+    // A press that still carries the generation its row was painted at must
+    // not start a gesture: the session it names is gone. The request is made
+    // explicit here because the pointer path reads the last painted frame,
+    // which any repaint before the press would have refreshed.
+    cx.update(|window, cx| {
+        super::virtual_apps::press(&view)(
+            RowPress {
+                device: source.vad_playback.unwrap(),
+                generation: stale_generation,
+                row: 0,
+                control: RowControl::Handle,
+                axis: row_axis(&frame, row, layout.scale),
+                grab: point(0., 0.),
+            },
+            window,
+            cx,
+        );
+    });
     view.read_with(cx, |shell, _| {
         assert!(shell.graph_gestures.application.is_none());
         assert!(shell.graph_gestures.node_drag.is_none());
     });
-    up(cx, handle);
     render(cx);
     let before = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
     let source_index = before
