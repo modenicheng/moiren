@@ -5005,7 +5005,7 @@ fn plugin_inspector_preset_picker_selects_and_persists(cx: &mut gpui_kit::TestAp
     use moiren_core::graph::NodeKind;
     let (library, key) = preset_library_fixture();
     let mut context = crate::service::ServiceContext::default();
-    context.plugins = std::sync::Arc::new(library);
+    context.replace_plugins(library);
     let (view, cx, runtime) = test_shell_with(cx, context);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
 
@@ -5090,7 +5090,7 @@ fn plugin_picker_assignment_adapts_unwired_node_width(cx: &mut gpui_kit::TestApp
     use moiren_core::graph::NodeKind;
     let (library, key) = preset_library_fixture_at(6);
     let mut context = crate::service::ServiceContext::default();
-    context.plugins = std::sync::Arc::new(library);
+    context.replace_plugins(library);
     let (view, cx, runtime) = test_shell_with(cx, context);
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
 
