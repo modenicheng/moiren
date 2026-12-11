@@ -61,7 +61,7 @@ pub(crate) use runtime::CoreDriver;
 pub use runtime::{RoundBudget, ServiceDriver, ServiceJoinError, ServiceRuntime};
 pub(crate) use runtime::{service_round_us, service_wakes};
 pub use signals::{SignalTopics, SpectrumTopic, SubscriptionDeliveryError, SubscriptionTicket};
-pub(crate) use startup::context_from_startup_documents;
+pub use startup::context_from_startup_documents;
 #[cfg(any(windows, test))]
 pub(crate) use startup::load_desktop_preferences;
 #[cfg(windows)]

@@ -103,7 +103,10 @@ pub(super) fn persist(directory: &Path) -> anyhow::Result<StartupDocuments> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moiren_app::{project::GraphNodeKind, service::AudioSettings};
+    use moiren_app::{
+        project::GraphNodeKind,
+        service::{AudioSettings, context_from_startup_documents},
+    };
     use moiren_engine::{
         host::{NodeConfig, ParameterTarget},
         node::{InputSource, OutputTarget},
@@ -236,7 +239,7 @@ mod tests {
             .iter()
             .map(|export| export.endpoint_id)
             .collect();
-        let context = startup.into_context().unwrap();
+        let context = context_from_startup_documents(startup).unwrap();
         assert!(ids.into_iter().all(|id| !context.exports.allow_default(id)));
         // Remove only the exact files created by this test, never a shared tree.
         std::fs::remove_file(directory.join("project.moiren")).unwrap();

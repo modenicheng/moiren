@@ -52,10 +52,10 @@ pub(super) fn default_session_for_backend(
 /// validated preferences seed audio settings, the latency profile and export
 /// authorizations, then the plugin cache and the candidate project restore
 /// into the context. The service owns this assembly; the project layer only
-/// carries the loaded data.
-pub(crate) fn context_from_startup_documents(
-    startup: StartupDocuments,
-) -> Result<ServiceContext, String> {
+/// carries the loaded data. Public so feature-gated examples (the VAD
+/// integration probe) can assemble a context without the project layer
+/// reaching back into the service.
+pub fn context_from_startup_documents(startup: StartupDocuments) -> Result<ServiceContext, String> {
     startup
         .preferences
         .validate()
