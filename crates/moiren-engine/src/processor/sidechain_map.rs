@@ -47,12 +47,33 @@ pub(crate) fn adapt_frame<S: ProcessingSample>(source: &[S], target: &mut [S]) {
 mod tests {
     use super::*;
 
+    /// Bit-level view of one sample. It never goes through a float
+    /// operation: Miri randomizes the sign and payload of every NaN that
+    /// leaves one (including the `f32 as f64` widening), so a comparison
+    /// that widens first can see two different NaNs where the kernel
+    /// copied one.
+    trait SampleBits: ProcessingSample {
+        fn bits(self) -> u64;
+    }
+
+    impl SampleBits for f32 {
+        fn bits(self) -> u64 {
+            u64::from(self.to_bits())
+        }
+    }
+
+    impl SampleBits for f64 {
+        fn bits(self) -> u64 {
+            self.to_bits()
+        }
+    }
+
     /// Bit-exact comparison: `assert_eq` would equate +0.0 with -0.0 and any
     /// NaN with any NaN, so pass-through claims go through the bits.
-    fn assert_bits<S: ProcessingSample>(target: &[S], expected: &[S]) {
+    fn assert_bits<S: SampleBits>(target: &[S], expected: &[S]) {
         assert_eq!(target.len(), expected.len());
         for (target, expected) in target.iter().zip(expected) {
-            assert_eq!(target.to_f64().to_bits(), expected.to_f64().to_bits());
+            assert_eq!(target.bits(), expected.bits());
         }
     }
 
