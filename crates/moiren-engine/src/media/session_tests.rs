@@ -772,9 +772,20 @@ fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
     );
     assert_eq!(switching.total_frames, None);
 
-    // Consuming again drains the ring; the track opens and plays from zero.
-    rig.pump_while(BLOCK, deadline, |status, _| !status.switching);
-    let opened = rig.session.status();
+    // Consuming again drains the ring: under the draining gate one block
+    // discards everything still queued. Pumping stops there — the worker
+    // finishes the switch on the drained ring without the consumer's help —
+    // so no block of the new track can be taken before the status is read.
+    // (Pumping through the switch raced the worker: a block that sampled
+    // the gate after it opened consumed new audio before `switching`
+    // cleared, and the position read 256 here.)
+    rig.pump(BLOCK);
+    assert_eq!(
+        rig.source.rx.slots(),
+        0,
+        "the draining gate discarded the queued audio"
+    );
+    let opened = rig.wait_for(deadline, |status| !status.switching);
     assert_eq!(opened.state, PlaybackState::Playing, "{opened:?}");
     assert_eq!(opened.load_id, second);
     assert_eq!(
