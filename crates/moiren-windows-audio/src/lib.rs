@@ -1,4 +1,6 @@
-//! Windows audio probes, Shared capture/render and backend clock adaptation.
+//! Windows audio backends: ASIO and WASAPI Shared capture/render, process
+//! loopback, VAD virtual devices, and the engine_backend seam adapting them
+//! to the engine transport (plus the probe tooling they share).
 //!
 //! The canonical thread/realtime-boundary map for this crate — every thread
 //! that drives audio, what each may do, and which module owns it — lives in
