@@ -637,6 +637,357 @@ fn compressor_prepares_the_sidechain_initial_values_from_state() {
 }
 
 #[test]
+fn gate_and_limiter_prepare_full_initial_values_from_state() {
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::host::{NodeConfig, ParameterTarget};
+    use moiren_engine::processor::{Gate, Limiter};
+
+    let mut service = ServiceGraph::default();
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    let limiter = dynamics_node(&mut service, NodeKind::Limiter);
+    // Push every kernel parameter off its default: the seven direct Gate
+    // floats, the invert switch, the three Limiter floats, and both
+    // sidechain fronts.
+    for (node, parameter, value) in [
+        (gate, BuiltinParameter::GateThreshold, -35.0),
+        (gate, BuiltinParameter::GateAttack, 3.0),
+        (gate, BuiltinParameter::GateRelease, 250.0),
+        (gate, BuiltinParameter::GateHold, 30.0),
+        (gate, BuiltinParameter::GateRange, -60.0),
+        (gate, BuiltinParameter::GateRatio, 4.0),
+        (gate, BuiltinParameter::GateKnee, 12.0),
+        (limiter, BuiltinParameter::LimiterThreshold, -4.0),
+        (limiter, BuiltinParameter::LimiterRelease, 200.0),
+        (limiter, BuiltinParameter::LimiterInputGain, 3.0),
+    ] {
+        service
+            .edit(GraphEdit::SetBuiltinParameter {
+                node,
+                parameter,
+                value,
+            })
+            .unwrap();
+    }
+    service
+        .edit(GraphEdit::SetGateDuck {
+            node: gate,
+            enabled: true,
+        })
+        .unwrap();
+    for (node, processor) in [
+        (gate, DynamicsProcessor::Gate),
+        (limiter, DynamicsProcessor::Limiter),
+    ] {
+        for (parameter, value) in [
+            (SidechainParameter::Source, BuiltinValue::Int(2)),
+            (SidechainParameter::Audition, BuiltinValue::Bool(true)),
+            (SidechainParameter::HpfEnabled, BuiltinValue::Bool(true)),
+            (SidechainParameter::HpfFreq, BuiltinValue::Float(120.0)),
+            (SidechainParameter::LpfEnabled, BuiltinValue::Bool(true)),
+            (SidechainParameter::LpfFreq, BuiltinValue::Float(8000.0)),
+            (SidechainParameter::Link, BuiltinValue::Float(0.5)),
+        ] {
+            service
+                .edit(GraphEdit::SetSidechainParameter {
+                    node,
+                    processor,
+                    parameter,
+                    value,
+                })
+                .unwrap();
+        }
+    }
+    let (_, _, _, sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "output".into(),
+        })
+        .unwrap();
+    let project = service.preparation().engine_project(256).unwrap();
+    let NodeConfig::Gate(_) = &project.nodes[&gate] else {
+        panic!("gate config");
+    };
+    let NodeConfig::Limiter(_) = &project.nodes[&limiter] else {
+        panic!("limiter config");
+    };
+    // Literal expectations, keyed by the engine's named constants in the
+    // kernels' own table order: fifteen Gate entries, ten Limiter entries,
+    // nothing else targeting these nodes.
+    let expected_gate = vec![
+        (Gate::THRESHOLD, ParamValue::Float(-35.0)),
+        (Gate::ATTACK, ParamValue::Float(3.0)),
+        (Gate::RELEASE, ParamValue::Float(250.0)),
+        (Gate::HOLD, ParamValue::Float(30.0)),
+        (Gate::RANGE, ParamValue::Float(-60.0)),
+        (Gate::RATIO, ParamValue::Float(4.0)),
+        (Gate::KNEE, ParamValue::Float(12.0)),
+        (Gate::DUCK, ParamValue::Bool(true)),
+        (Gate::SC_SOURCE, ParamValue::Int(2)),
+        (Gate::SC_AUDITION, ParamValue::Bool(true)),
+        (Gate::SC_HPF_ENABLED, ParamValue::Bool(true)),
+        (Gate::SC_HPF_FREQ, ParamValue::Float(120.0)),
+        (Gate::SC_LPF_ENABLED, ParamValue::Bool(true)),
+        (Gate::SC_LPF_FREQ, ParamValue::Float(8000.0)),
+        (Gate::SC_LINK, ParamValue::Float(0.5)),
+    ];
+    let expected_limiter = vec![
+        (Limiter::THRESHOLD, ParamValue::Float(-4.0)),
+        (Limiter::RELEASE, ParamValue::Float(200.0)),
+        (Limiter::INPUT_GAIN, ParamValue::Float(3.0)),
+        (Limiter::SC_SOURCE, ParamValue::Int(2)),
+        (Limiter::SC_AUDITION, ParamValue::Bool(true)),
+        (Limiter::SC_HPF_ENABLED, ParamValue::Bool(true)),
+        (Limiter::SC_HPF_FREQ, ParamValue::Float(120.0)),
+        (Limiter::SC_LPF_ENABLED, ParamValue::Bool(true)),
+        (Limiter::SC_LPF_FREQ, ParamValue::Float(8000.0)),
+        (Limiter::SC_LINK, ParamValue::Float(0.5)),
+    ];
+    let prepared = |node| {
+        project
+            .parameters
+            .iter()
+            .filter_map(|desired| match desired.target {
+                ParameterTarget::Node {
+                    node: target,
+                    parameter,
+                } if target == node => Some((parameter, desired.value)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(prepared(gate), expected_gate);
+    assert_eq!(prepared(limiter), expected_limiter);
+}
+
+#[test]
+fn gate_and_limiter_configs_stay_static_across_parameter_edits() {
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::host::ParameterTarget;
+    use moiren_engine::processor::{Gate, Limiter};
+
+    let mut service = ServiceGraph::default();
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    let limiter = dynamics_node(&mut service, NodeKind::Limiter);
+    let (_, _, _, sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "output".into(),
+        })
+        .unwrap();
+    let prepare = |service: &ServiceGraph| service.preparation().engine_project(256).unwrap();
+    let baseline = prepare(&service);
+    let gate_config = baseline.nodes[&gate].clone();
+    let limiter_config = baseline.nodes[&limiter].clone();
+    // A float, another float, a bool and a sidechain value are all live
+    // edits: none may change the prepared static shape, or any structural
+    // rebuild and full prepare would drop the processors' state.
+    let edits = [
+        (
+            GraphEdit::SetBuiltinParameter {
+                node: gate,
+                parameter: BuiltinParameter::GateThreshold,
+                value: -30.0,
+            },
+            ParameterTarget::Node {
+                node: gate,
+                parameter: Gate::THRESHOLD,
+            },
+            ParamValue::Float(-30.0),
+        ),
+        (
+            GraphEdit::SetBuiltinParameter {
+                node: gate,
+                parameter: BuiltinParameter::GateRatio,
+                value: 4.0,
+            },
+            ParameterTarget::Node {
+                node: gate,
+                parameter: Gate::RATIO,
+            },
+            ParamValue::Float(4.0),
+        ),
+        (
+            GraphEdit::SetGateDuck {
+                node: gate,
+                enabled: true,
+            },
+            ParameterTarget::Node {
+                node: gate,
+                parameter: Gate::DUCK,
+            },
+            ParamValue::Bool(true),
+        ),
+        (
+            GraphEdit::SetSidechainParameter {
+                node: limiter,
+                processor: DynamicsProcessor::Limiter,
+                parameter: SidechainParameter::Link,
+                value: BuiltinValue::Float(0.5),
+            },
+            ParameterTarget::Node {
+                node: limiter,
+                parameter: Limiter::SC_LINK,
+            },
+            ParamValue::Float(0.5),
+        ),
+    ];
+    for (edit, target, value) in edits {
+        service.edit(edit.clone()).unwrap();
+        let project = prepare(&service);
+        assert_eq!(project.nodes[&gate], gate_config, "{edit:?}");
+        assert_eq!(project.nodes[&limiter], limiter_config, "{edit:?}");
+        assert!(
+            gate_config.same_structure(&project.nodes[&gate]),
+            "{edit:?}"
+        );
+        let desired = project
+            .parameters
+            .iter()
+            .find(|desired| desired.target == target)
+            .unwrap_or_else(|| panic!("{target:?} missing after {edit:?}"));
+        assert_eq!(desired.value, value, "{edit:?}");
+    }
+}
+
+#[test]
+fn builtin_state_none_prepares_default_gate_and_limiter_shapes_and_values() {
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::host::ParameterTarget;
+    use moiren_engine::processor::{Gate, GateSettings, Limiter, LimiterSettings};
+
+    let mut service = ServiceGraph::default();
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    let limiter = dynamics_node(&mut service, NodeKind::Limiter);
+    let (_, _, _, sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "output".into(),
+        })
+        .unwrap();
+    // Older documents store no builtin state. Rebuild the candidate with
+    // `None` states so preparation resolves the defaults through
+    // `BuiltinState::resolved`.
+    let snapshot = service.snapshot();
+    let mut nodes = snapshot.nodes.clone();
+    for state in &mut nodes {
+        if state.id == gate || state.id == limiter {
+            state.builtin = BuiltinState::None;
+        }
+    }
+    service.replace(snapshot.graph, nodes).unwrap();
+    assert_eq!(
+        service.snapshot().node(gate).unwrap().builtin,
+        BuiltinState::None
+    );
+
+    let project = service.preparation().engine_project(256).unwrap();
+    assert_eq!(
+        project.nodes[&gate],
+        NodeConfig::Gate(GateSettings::default())
+    );
+    assert_eq!(
+        project.nodes[&limiter],
+        NodeConfig::Limiter(LimiterSettings::default())
+    );
+    let expected_gate = vec![
+        (Gate::THRESHOLD, ParamValue::Float(-40.0)),
+        (Gate::ATTACK, ParamValue::Float(1.0)),
+        (Gate::RELEASE, ParamValue::Float(100.0)),
+        (Gate::HOLD, ParamValue::Float(10.0)),
+        (Gate::RANGE, ParamValue::Float(-80.0)),
+        (Gate::RATIO, ParamValue::Float(100.0)),
+        (Gate::KNEE, ParamValue::Float(0.0)),
+        (Gate::DUCK, ParamValue::Bool(false)),
+        (Gate::SC_SOURCE, ParamValue::Int(0)),
+        (Gate::SC_AUDITION, ParamValue::Bool(false)),
+        (Gate::SC_HPF_ENABLED, ParamValue::Bool(false)),
+        (Gate::SC_HPF_FREQ, ParamValue::Float(80.0)),
+        (Gate::SC_LPF_ENABLED, ParamValue::Bool(false)),
+        (Gate::SC_LPF_FREQ, ParamValue::Float(12_000.0)),
+        (Gate::SC_LINK, ParamValue::Float(1.0)),
+    ];
+    let expected_limiter = vec![
+        (Limiter::THRESHOLD, ParamValue::Float(-1.0)),
+        (Limiter::RELEASE, ParamValue::Float(50.0)),
+        (Limiter::INPUT_GAIN, ParamValue::Float(0.0)),
+        (Limiter::SC_SOURCE, ParamValue::Int(0)),
+        (Limiter::SC_AUDITION, ParamValue::Bool(false)),
+        (Limiter::SC_HPF_ENABLED, ParamValue::Bool(false)),
+        (Limiter::SC_HPF_FREQ, ParamValue::Float(80.0)),
+        (Limiter::SC_LPF_ENABLED, ParamValue::Bool(false)),
+        (Limiter::SC_LPF_FREQ, ParamValue::Float(12_000.0)),
+        (Limiter::SC_LINK, ParamValue::Float(1.0)),
+    ];
+    let prepared = |node| {
+        project
+            .parameters
+            .iter()
+            .filter_map(|desired| match desired.target {
+                ParameterTarget::Node {
+                    node: target,
+                    parameter,
+                } if target == node => Some((parameter, desired.value)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(prepared(gate), expected_gate);
+    assert_eq!(prepared(limiter), expected_limiter);
+}
+
+#[test]
+fn validate_node_state_still_rejects_invalid_gate_and_limiter_settings() {
+    use moiren_engine::processor::{GateSettings, LimiterSettings};
+    let mut service = ServiceGraph::default();
+    let gate = dynamics_node(&mut service, NodeKind::Gate);
+    let limiter = dynamics_node(&mut service, NodeKind::Limiter);
+    // Probes are real nodes' states carrying non-default valid settings, so
+    // a rejection below can only come from the settings themselves: static
+    // default configs never relaxed the validation.
+    let mut gate_probe = service.snapshot().node(gate).unwrap().clone();
+    gate_probe.builtin = BuiltinState::Gate(GateSettings {
+        threshold_db: -35.0,
+        ratio: 4.0,
+        ..GateSettings::default()
+    });
+    let mut limiter_probe = service.snapshot().node(limiter).unwrap().clone();
+    limiter_probe.builtin = BuiltinState::Limiter(LimiterSettings {
+        threshold_db: -4.0,
+        ..LimiterSettings::default()
+    });
+    let validate_gate = |state: &GraphNodeState| validate_node_state(state, NodeKind::Gate, 2, 2);
+    let validate_limiter =
+        |state: &GraphNodeState| validate_node_state(state, NodeKind::Limiter, 2, 2);
+    assert!(validate_gate(&gate_probe).is_ok());
+    assert!(validate_limiter(&limiter_probe).is_ok());
+    let gate_settings = *gate_probe.builtin.gate().unwrap();
+    let limiter_settings = *limiter_probe.builtin.limiter().unwrap();
+    for ratio in [0.5, 101.0] {
+        let mut state = gate_probe.clone();
+        state.builtin = BuiltinState::Gate(GateSettings {
+            ratio,
+            ..gate_settings
+        });
+        assert!(validate_gate(&state).is_err(), "ratio {ratio}");
+    }
+    let mut state = gate_probe.clone();
+    state.builtin = BuiltinState::Gate(GateSettings {
+        threshold_db: f64::NAN,
+        ..gate_settings
+    });
+    assert!(validate_gate(&state).is_err(), "NaN threshold");
+    let mut state = limiter_probe.clone();
+    state.builtin = BuiltinState::Limiter(LimiterSettings {
+        threshold_db: f64::NAN,
+        ..limiter_settings
+    });
+    assert!(validate_limiter(&state).is_err(), "NaN threshold");
+}
+
+#[test]
 fn validate_node_state_rejects_invalid_sidechain_settings() {
     use moiren_engine::processor::{GateSettings, SidechainSettings};
     let mut service = ServiceGraph::default();
