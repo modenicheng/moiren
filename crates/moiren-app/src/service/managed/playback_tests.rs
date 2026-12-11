@@ -517,3 +517,167 @@ fn removing_the_media_node_drops_its_session_on_the_cleanup_lane() {
             .all(|reading| reading.node != node)
     );
 }
+
+/// Swap the audio owner the way
+/// `recording_survives_owner_swaps_and_continues_the_same_file` does: a
+/// transport-level settings change plus an explicit apply retires the owner
+/// and reopens under a new generation. Returns the retired generation.
+fn swap_owner(rig: &mut Rig) -> u64 {
+    let generation = rig.c.core.generation();
+    let mut settings = AudioSettings::default();
+    settings.processing.block_frames = 512;
+    rig.request(AppRequest::SetAudioSettings(settings));
+    rig.request(AppRequest::ApplyGraph);
+    generation.0
+}
+
+#[test]
+fn an_owner_swap_holds_a_playing_line_paused_and_resumes_it_on_the_replacement() {
+    let mut rig = Rig::new();
+    rig.start();
+    let node = rig.add_media_chain();
+    rig.set_tracks(node, &[WAV_FIXTURE]);
+    rig.play(node);
+    rig.wait_up_to(30, "first quantum", |r| {
+        r.reading(node).phase == MediaPhase::Playing && r.reading(node).position_ms >= 250
+    });
+    let before = rig.reading(node).position_ms;
+
+    let generation = swap_owner(&mut rig);
+    // The swap holds the line paused on its last reading: the card never
+    // claims a sound the retired owner cannot produce. (Paused is only
+    // reachable here through the hold — the line was playing.)
+    rig.wait_up_to(30, "held Paused across the swap", |r| {
+        r.card(node).phase == MediaPhase::Paused
+    });
+    assert_ne!(rig.c.core.generation().0, generation);
+    assert_eq!(rig.reading(node).current, Some(0));
+
+    // The replacement owner resumes the held track from where the listener
+    // actually was.
+    rig.wait_up_to(30, "Playing again on the replacement owner", |r| {
+        r.c.core.generation().0 != generation && r.reading(node).phase == MediaPhase::Playing
+    });
+    assert_eq!(rig.reading(node).current, Some(0));
+    let after = rig.reading(node).position_ms;
+    // The reattach seeks to the heard position; the only allowed rewind is
+    // one ring of queued audio (1024 frames at 48 kHz) plus scheduling
+    // slack.
+    let ring_ms: u32 = 1_024 * 1_000 / 48_000;
+    assert!(
+        after + ring_ms + 1_000 >= before,
+        "the rebind rewound further than one ring: before={before} after={after}"
+    );
+    rig.wait_up_to(30, "position advancing after the rebind", |r| {
+        r.reading(node).position_ms > after
+    });
+}
+
+#[test]
+fn a_paused_line_stays_paused_across_an_owner_swap_and_resumes_on_demand() {
+    let mut rig = Rig::new();
+    rig.start();
+    let node = rig.add_media_chain();
+    rig.set_tracks(node, &[WAV_FIXTURE]);
+    rig.play(node);
+    rig.wait_up_to(30, "first quantum", |r| {
+        r.reading(node).phase == MediaPhase::Playing && r.reading(node).position_ms >= 250
+    });
+    rig.transport(node, MediaAction::Pause);
+    rig.wait(|r| r.reading(node).phase == MediaPhase::Paused);
+    let frozen = rig.reading(node).position_ms;
+
+    let generation = swap_owner(&mut rig);
+    rig.wait_up_to(30, "replacement owner running", |r| {
+        r.c.core.generation().0 != generation && r.c.core.phase() == SessionPhase::Running
+    });
+    // The rebind does not auto-resume a paused line, and the position
+    // returns to the frozen bucket. The reattach window itself briefly
+    // republishes the position while the worker seeks and prefills the
+    // fresh ring, so the settle is waited out instead of asserted
+    // immediately.
+    rig.wait_up_to(30, "Paused back on the frozen bucket", |r| {
+        r.reading(node).phase == MediaPhase::Paused && r.reading(node).position_ms == frozen
+    });
+    for _ in 0..10 {
+        rig.tick();
+        assert_eq!(rig.reading(node).phase, MediaPhase::Paused);
+        assert_eq!(rig.reading(node).position_ms, frozen);
+    }
+
+    // The reattached session answers a plain resume and continues from the
+    // frozen position.
+    rig.play(node);
+    rig.wait(|r| r.reading(node).phase == MediaPhase::Playing);
+    assert_eq!(
+        rig.reading(node).position_ms,
+        frozen,
+        "the resume did not continue from the frozen position"
+    );
+    rig.wait_up_to(30, "position advancing after the resume", |r| {
+        r.reading(node).position_ms > frozen
+    });
+}
+
+#[test]
+fn exiting_stops_every_playback_session_and_drains_the_service() {
+    let mut rig = Rig::new();
+    rig.start();
+    let node = rig.add_media_chain();
+    rig.set_tracks(node, &[WAV_FIXTURE]);
+    rig.play(node);
+    rig.wait_up_to(30, "Playing", |r| {
+        r.reading(node).phase == MediaPhase::Playing
+    });
+
+    // Same exit ritual as
+    // `export_presence_does_not_open_gate_until_engine_confirms_and_exit_revokes_it`:
+    // begin_exit on the core and the driver, then wait the drain out.
+    rig.c.core.begin_exit();
+    rig.driver.begin_exit(&mut rig.c, &mut rig.pool);
+    // `retire_playbacks` ran synchronously inside `retire()`: the session
+    // map is empty and the line's story is closed with a `Stopped` reading
+    // that keeps the selection on the last track.
+    assert!(rig.driver.playback_sessions.is_empty());
+    let reading = rig.reading(node);
+    assert_eq!(reading.phase, MediaPhase::Stopped);
+    assert_eq!(reading.position_ms, 0);
+    assert_eq!(reading.current, Some(0));
+    rig.wait_up_to(60, "exit drain", |r| {
+        r.driver.is_drained() && r.pool.is_idle() && r.c.pending_jobs() == 0
+    });
+}
+
+#[test]
+fn a_media_node_removed_before_an_owner_swap_leaves_no_session_behind() {
+    let mut rig = Rig::new();
+    rig.start();
+    let node = rig.add_media_chain();
+    rig.set_tracks(node, &[WAV_FIXTURE]);
+    rig.play(node);
+    rig.wait_up_to(30, "Playing", |r| {
+        r.reading(node).phase == MediaPhase::Playing
+    });
+
+    // The node — and with it the session and the endpoint slot — is gone
+    // before the owner is replaced: nothing to detach, nothing to rebind.
+    rig.request(AppRequest::EditGraph(GraphEdit::RemoveNode(node)));
+    rig.wait(|r| r.driver.playback_sessions.is_empty());
+    rig.wait(|r| r.pool.is_idle() && r.c.pending_jobs() == 0);
+
+    let generation = swap_owner(&mut rig);
+    rig.wait_up_to(30, "replacement owner running", |r| {
+        r.c.core.generation().0 != generation && r.c.core.phase() == SessionPhase::Running
+    });
+    for _ in 0..10 {
+        rig.tick();
+    }
+    assert!(rig.driver.playback_sessions.is_empty());
+    assert!(
+        rig.c
+            .media_playback
+            .runtime()
+            .iter()
+            .all(|reading| reading.node != node)
+    );
+}

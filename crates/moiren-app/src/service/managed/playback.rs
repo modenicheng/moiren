@@ -3,16 +3,19 @@
 //! poll phase folds the worker's statuses back into the context-side media
 //! lines. One session per media playlist node at most; the session is
 //! spawned here and dropped on the cleanup lane (`dispose_playback`),
-//! mirroring the recording lifecycle. Owner swaps are not handled here — a
-//! session whose endpoint generation died stalls honestly (frozen position)
-//! until the rebind wiring takes over.
+//! mirroring the recording lifecycle. When the endpoint a session claimed
+//! goes away — its owner is replaced, or a structural edit swaps the
+//! endpoint inside the same owner — the session parks for the rebind poll
+//! (`poll_playback_rebinds`) and continues at the position the listener
+//! actually heard; the exit path (`retire_playbacks`) stops every session
+//! instead.
 
 use super::*;
 use crate::service::{
     MediaAction, MediaPhase, PlayMode, PlayerCommand, missing_indexes, quantized_ms,
 };
 
-use moiren_engine::media::{PlaybackSession, PlaybackState};
+use moiren_engine::media::{PlaybackSession, PlaybackState, ReattachError};
 
 /// One live playback session: the worker plus the cleanup slot reserved for
 /// its eventual drop, mirroring how the recording lifecycle reserves before
@@ -28,6 +31,12 @@ pub(super) struct OwnedPlayback {
     /// `Finished`/`Failed` verdict that was already answered — and while it
     /// reports `switching` nothing sounds yet.
     loading: Option<u64>,
+    /// The feed went away (owner retired, endpoint replaced): the session
+    /// waits for the new owner's endpoint. The rebind poll clears it.
+    rebinding: bool,
+    /// Whether the line was playing when the feed went away; decides
+    /// between resuming and staying paused after the rebind.
+    was_playing: bool,
 }
 
 /// The same media node is probed at most once per interval, one node per
@@ -217,6 +226,8 @@ impl ManagedDriver {
                 sample_rate,
                 loop_current,
                 loading: Some(loading),
+                rebinding: false,
+                was_playing: false,
             },
         );
     }
@@ -245,6 +256,11 @@ impl ManagedDriver {
                 self.dispose_playback(c, owned);
             }
         }
+        // An endpoint replacement inside a live owner arrives without a
+        // `retire` (a `buffer_frames` edit), so the poll looks for it here
+        // where an owner swap that raced past `detach_playbacks` is caught
+        // too. Parked sessions re-enter through the rebind poll.
+        self.poll_playback_revokes(c);
         // Status fold. A finished or failed track's successor restart re-enters
         // the session map through `start_playback`, so it runs after the loop.
         let mut restarts = Vec::new();
@@ -348,18 +364,9 @@ impl ManagedDriver {
         // skip-or-fail path as a decode error, and the next load spawns a
         // fresh session.
         for node in exited {
-            let Some(owned) = self.playback_sessions.remove(&node) else {
-                continue;
-            };
-            log::warn!(target: "moiren::media", "media worker exited: node={node:?}");
-            if let Some(index) = c.media_playback.failed(
-                node,
-                c.graph.snapshot_ref(),
-                fault_causes::MEDIA_FILE_UNREADABLE,
-            ) {
+            if let Some(index) = self.retire_dead_playback(c, node) {
                 restarts.push((node, index));
             }
-            self.dispose_playback(c, owned);
         }
         for (node, index) in restarts {
             self.start_playback(c, node, index, true);
@@ -423,10 +430,188 @@ impl ManagedDriver {
         }
     }
 
+    /// One structural rebuild or an owner replacement retires the endpoint a
+    /// session claimed: the slot's current feed is unclaimed (`Some`) while
+    /// the session still holds its own claim — `claim_feed` took the old
+    /// endpoint's feed out for good, and only a replacement puts a feed
+    /// back. Every such session parks for the rebind poll, exactly like
+    /// [`Self::detach_playbacks`].
+    fn poll_playback_revokes(&mut self, c: &mut ServiceContext) {
+        let Some(owner) = self.owner.as_ref() else {
+            return;
+        };
+        let nodes: Vec<NodeId> = self.playback_sessions.keys().copied().collect();
+        for node in nodes {
+            let Some(owned) = self.playback_sessions.get_mut(&node) else {
+                continue;
+            };
+            if owned.rebinding {
+                continue;
+            }
+            // A missing slot reads as "no evidence" this tick: the graph
+            // check above owns the node-gone case and `install_readers`
+            // swaps the slot atomically, so a persistent error means the
+            // session stalls honestly instead of being dropped on a hunch.
+            let revoked = owner
+                .observer
+                .media_feed(node)
+                .is_ok_and(|endpoint| endpoint.capacity_frames().is_some());
+            if !revoked {
+                continue;
+            }
+            owned.was_playing = c.media_playback.phase(node) == Some(MediaPhase::Playing);
+            owned.session.pause();
+            owned.rebinding = true;
+            c.media_playback.hold(node);
+        }
+    }
+
+    /// The owner is being replaced, not torn down: park every live session
+    /// on its dead feed. The rebind poll attaches the replacement owner's
+    /// endpoint as soon as it runs; `was_playing` records the line's phase —
+    /// not the session's, whose state already reads Paused once a track
+    /// switch is in flight — so the rebind resumes exactly what sounded.
+    pub(super) fn detach_playbacks(&mut self, c: &mut ServiceContext) {
+        for (node, owned) in &mut self.playback_sessions {
+            if owned.rebinding {
+                continue;
+            }
+            owned.was_playing = c.media_playback.phase(*node) == Some(MediaPhase::Playing);
+            owned.session.pause();
+            owned.rebinding = true;
+            c.media_playback.hold(*node);
+        }
+    }
+
+    /// Attach rebinding sessions to the running owner's media endpoint,
+    /// mirroring `poll_recording_rebinds`. A session whose node left the
+    /// graph is dropped; a claim that fails outright fails the line; a
+    /// reattach whose worker already exited takes the same skip-or-fail
+    /// story as a dead pipeline in `poll_playback`.
+    pub(super) fn poll_playback_rebinds(
+        &mut self,
+        c: &mut ServiceContext,
+        snapshot: &host::ProjectSnapshot,
+    ) {
+        if self.exiting || snapshot.state.execution != ExecutionState::Running {
+            return;
+        }
+        let rebinding: Vec<NodeId> = self
+            .playback_sessions
+            .iter()
+            .filter(|(_, owned)| owned.rebinding)
+            .map(|(node, _)| *node)
+            .collect();
+        for node in rebinding {
+            let Some(owner) = self.owner.as_ref() else {
+                return;
+            };
+            // A session whose node left the graph has nothing to reattach
+            // to; `sync_graph` already dropped its line, and disposal here
+            // matches the head loop of `poll_playback`.
+            if c.graph
+                .snapshot_ref()
+                .node(node)
+                .is_none_or(|state| state.media.is_none())
+            {
+                if let Some(owned) = self.playback_sessions.remove(&node) {
+                    self.dispose_playback(c, owned);
+                }
+                continue;
+            }
+            let sample_rate = owner.audio_settings.processing.sample_rate;
+            let claimed = owner
+                .observer
+                .media_feed(node)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::NotConnected, error))
+                .and_then(|endpoint| endpoint.claim_feed());
+            match claimed {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    // Claimed for this endpoint generation: the replacement
+                    // endpoint has not taken the slot yet. The ordinary
+                    // shape of the swap window; retry on a later poll
+                    // without logging.
+                    continue;
+                }
+                Err(error) => {
+                    log::warn!(
+                        target: "moiren::media",
+                        "media feed not rebindable: node={node:?} error={error}"
+                    );
+                    c.media_playback
+                        .fail(node, fault_causes::MEDIA_PLAYER_UNAVAILABLE);
+                    if let Some(owned) = self.playback_sessions.remove(&node) {
+                        self.dispose_playback(c, owned);
+                    }
+                }
+                Ok(feed) => {
+                    let Some(owned) = self.playback_sessions.get_mut(&node) else {
+                        continue;
+                    };
+                    match owned.session.reattach(feed, sample_rate) {
+                        Ok(()) => {
+                            owned.rebinding = false;
+                            // Readings ride the new owner's rate grid.
+                            owned.sample_rate = sample_rate;
+                            if owned.was_playing {
+                                // A play that lands on an in-flight load
+                                // becomes that load's autoplay choice, so
+                                // this is safe with a parked switch too.
+                                owned.session.play();
+                            }
+                            log::info!(
+                                target: "moiren::media",
+                                "playback reattached: node={node:?}"
+                            );
+                        }
+                        Err(ReattachError::ChannelMismatch { expected, got }) => {
+                            log::warn!(
+                                target: "moiren::media",
+                                "media reattach channel mismatch: node={node:?} expected={expected} got={got}"
+                            );
+                            // The node's channel count changed across the
+                            // rebuild; the held track cannot continue on
+                            // the new shape.
+                            c.media_playback
+                                .fail(node, fault_causes::MEDIA_PLAYER_UNAVAILABLE);
+                            if let Some(owned) = self.playback_sessions.remove(&node) {
+                                self.dispose_playback(c, owned);
+                            }
+                        }
+                        Err(ReattachError::Closed) => {
+                            // The worker exited while parked: the same
+                            // story as a dead pipeline in `poll_playback`,
+                            // including the fresh spawn for a successor.
+                            if let Some(index) = self.retire_dead_playback(c, node) {
+                                self.start_playback(c, node, index, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A session whose worker exited (the decode pipeline panicked) serves
+    /// no further command: the track takes the same skip-or-fail story as a
+    /// decode error and the session drops on the cleanup lane. Returns the
+    /// successor index to spawn, if any.
+    fn retire_dead_playback(&mut self, c: &mut ServiceContext, node: NodeId) -> Option<usize> {
+        let owned = self.playback_sessions.remove(&node)?;
+        log::warn!(target: "moiren::media", "media worker exited: node={node:?}");
+        let restart = c.media_playback.failed(
+            node,
+            c.graph.snapshot_ref(),
+            fault_causes::MEDIA_FILE_UNREADABLE,
+        );
+        self.dispose_playback(c, owned);
+        restart
+    }
+
     /// Exit path: every session stops and drops on the cleanup lane so the
     /// drain can finish (`is_drained` counts the map), and the lines are
     /// told `Stopped` so no playback story survives the shutdown.
-    pub(super) fn retire_playback(&mut self, c: &mut ServiceContext) {
+    pub(super) fn retire_playbacks(&mut self, c: &mut ServiceContext) {
         let nodes: Vec<NodeId> = self.playback_sessions.keys().copied().collect();
         for node in nodes {
             let Some(owned) = self.playback_sessions.remove(&node) else {

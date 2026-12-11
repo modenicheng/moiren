@@ -964,6 +964,52 @@ fn quantized_ms_floors_engine_frames_to_250_ms_steps() {
 }
 
 #[test]
+fn hold_pauses_a_playing_line_and_leaves_everything_else_alone() {
+    let (snapshot, node) = snapshot_with_tracks(3);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.action(node, MediaAction::Play, &snapshot, true);
+    lines.observe(node, MediaPhase::Playing, 500, Some(1_000), 2);
+
+    // The engine went away mid-track: the line reads Paused while the held
+    // track, the position, the length and the underrun count all stay put.
+    lines.hold(node);
+    let card = card_of(&lines, &snapshot, node);
+    assert_eq!(card.phase, MediaPhase::Paused);
+    assert_eq!(card.current, Some(0));
+    let reading = reading_of(&lines, node);
+    assert_eq!(reading.phase, MediaPhase::Paused);
+    assert_eq!(reading.position_ms, 500);
+    assert_eq!(reading.duration_ms, Some(1_000));
+    assert_eq!(reading.underruns, 2);
+    assert_eq!(reading.error, None);
+    // Holding an already held line changes nothing further.
+    lines.hold(node);
+    assert_eq!(card_of(&lines, &snapshot, node).phase, MediaPhase::Paused);
+
+    // A stopped line is inert.
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.hold(node);
+    assert_eq!(card_of(&lines, &snapshot, node).phase, MediaPhase::Stopped);
+
+    // A failed line keeps its failure story: the hold must not clear it.
+    let (snapshot, node) = snapshot_with_tracks(2);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    lines.fail(node, MEDIA_AUDIO_NOT_RUNNING);
+    lines.hold(node);
+    let reading = reading_of(&lines, node);
+    assert_eq!(reading.phase, MediaPhase::Failed);
+    assert_eq!(reading.error, Some(MEDIA_AUDIO_NOT_RUNNING));
+
+    // A node without a line does not panic.
+    let bystander = snapshot.nodes[0].id;
+    lines.hold(bystander);
+}
+
+#[test]
 fn media_error_maps_each_variant_to_its_catalog_key() {
     use moiren_engine::media::MediaError;
     for error in [MediaError::NotFound, MediaError::Io, MediaError::Corrupt] {

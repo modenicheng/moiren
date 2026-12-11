@@ -454,6 +454,18 @@ impl PlaybackLines {
         fail_line(line, cause);
     }
 
+    /// The engine cannot sound for a while (its owner is being replaced,
+    /// its endpoint swapped): a playing line is held paused on its last
+    /// reading. The held track, the readings and any failure story stay as
+    /// they are; the first live reading after the rebind moves the line on.
+    pub fn hold(&mut self, node: NodeId) {
+        if let Some(line) = self.lines.get_mut(&node)
+            && line.phase == MediaPhase::Playing
+        {
+            line.phase = MediaPhase::Paused;
+        }
+    }
+
     /// The value to persist into `MediaState.current` after an action or an
     /// observation: the playing track's last known index, or the selection.
     pub fn selection(&self, node: NodeId) -> Option<usize> {

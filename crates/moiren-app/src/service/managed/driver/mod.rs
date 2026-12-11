@@ -337,6 +337,7 @@ impl ServiceDriver for ManagedDriver {
             self.poll_observations(c, &snapshot, owner.generation);
             self.poll_execution(c, &snapshot);
             self.poll_recording_rebinds(c, &snapshot);
+            self.poll_playback_rebinds(c, &snapshot);
             self.poll_edits(c);
             self.poll_parameters(c);
             self.pump_parameters(c, budget);
@@ -383,9 +384,6 @@ impl ServiceDriver for ManagedDriver {
         self.retry_failed_streams = false;
         self.apply_configuration = None;
         self.auto_apply_deadline = None;
-        // Playback sessions hold worker threads; stop them and park their
-        // drops on the cleanup lane so the drain can finish.
-        self.retire_playback(c);
         #[cfg(windows)]
         {
             self.vad_session_worker = None;
