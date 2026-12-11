@@ -1681,6 +1681,8 @@ fn input_count_compat_accepts_the_legacy_dynamics_counts_and_keeps_the_exact_mat
         assert!(!input_count_matches(kind, 0, 2));
         assert!(!input_count_matches(kind, 3, 2));
     }
+    // Bus never reaches this rule in `to_graph` (its ports come from
+    // `add_input_port`), so its row pins the pure function only.
     for kind in [
         GraphNodeKind::Gain,
         GraphNodeKind::Eq,

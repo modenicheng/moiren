@@ -208,9 +208,9 @@ pub(crate) fn validate_float_domains(
     Ok(())
 }
 
-/// Shared IO contract of the linked mono-width kernels (gate, limiter, EQ):
-/// one input and one output of the same nonzero width within the fixed
-/// built-in channel budget.
+/// IO contract of the linked mono-width EQ kernel: one input and one output
+/// of the same nonzero width within the fixed built-in channel budget. The
+/// dynamics kernels take the feed-aware `validate_sidechain_io` below.
 pub(crate) fn validate_linked_io(io: &PreparedIo) -> Result<(), ProcessorError> {
     let channels = io.input_channels(0).ok_or(ProcessorError::InvalidIo)?;
     if io.input_count() != 1
