@@ -84,14 +84,16 @@ pub(crate) struct BusDiscovery {
     /// this table.
     pub(crate) after: Vec<BusReport>,
     /// The `PluginDescriptor::buses` content: every bus beyond the first
-    /// main of its direction, with still-empty aux inputs dropped.
+    /// main of its direction, with non-main input buses that still report
+    /// no arrangement dropped.
     pub(crate) layout: PluginBusLayout,
 }
 
 /// Audio buses beyond the main pair of an initialized VST3 component
 /// (design 27 §4.2.3). Call it after `initialize` and before
-/// `setupProcessing`; an Aux input with an empty arrangement is negotiated
-/// once toward the main arrangement and dropped if it stays empty. Every
+/// `setupProcessing`; an aux input with an empty arrangement is negotiated
+/// once toward the main arrangement, and any non-main input bus still
+/// reporting no arrangement afterwards stays out of the layout. Every
 /// read failure degrades instead of erroring: unread buses stay out of the
 /// report, and a failed read disables the negotiation fallback.
 ///
@@ -121,20 +123,13 @@ unsafe fn discover_inner(component: *mut IComponent, audio: *mut IAudioProcessor
     let (before, reads_complete) = unsafe { enumerate_all_buses(component, audio) };
     // The negotiation is a fallback, never a premise: offer the main
     // input's arrangement to aux inputs that shipped empty, exactly once.
-    // An incomplete table must not drive the call — a failed arrangement
-    // read reports as 0 and would offer to blank a working bus — so any
-    // read failure skips it.
-    let negotiation_result = if reads_complete {
-        match aux_negotiation_proposal(&before) {
-            Some((mut inputs, mut outputs)) => {
-                // SAFETY: live processor; one arrangement per audio bus in
-                // each array, exactly once (never a second call).
-                unsafe { IAudioProcessor::set_bus_arrangements(audio, &mut inputs, &mut outputs) }
-            }
-            None => NEGOTIATION_NOT_ATTEMPTED,
+    let negotiation_result = match negotiation_proposal_if_complete(&before, reads_complete) {
+        Some((mut inputs, mut outputs)) => {
+            // SAFETY: live processor; one arrangement per audio bus in
+            // each array, exactly once (never a second call).
+            unsafe { IAudioProcessor::set_bus_arrangements(audio, &mut inputs, &mut outputs) }
         }
-    } else {
-        NEGOTIATION_NOT_ATTEMPTED
+        None => NEGOTIATION_NOT_ATTEMPTED,
     };
     let after = if negotiation_result == NEGOTIATION_NOT_ATTEMPTED {
         before.clone()
@@ -351,10 +346,10 @@ unsafe fn enumerate_direction(
 /// in `input_channels` / `output_channels`), every later input bus is
 /// recorded as a sidechain and every later output bus as an aux tap, with
 /// the VST3-native bus index, `getBusInfo` name, channel count and
-/// default-active flag. Aux inputs that still report an empty arrangement
-/// after the negotiation fallback stay hidden — there is no routable
-/// arrangement to describe — and buses whose `getBusInfo` failed never
-/// entered the table, so neither kind is exposed.
+/// default-active flag. Non-main input buses that still report an empty
+/// arrangement after the negotiation fallback stay hidden — there is no
+/// routable arrangement to describe — and buses whose `getBusInfo` failed
+/// never entered the table, so neither kind is exposed.
 fn bus_layout(buses: &[BusReport]) -> PluginBusLayout {
     let mut layout = PluginBusLayout::default();
     let mut main_input_seen = false;
@@ -370,7 +365,13 @@ fn bus_layout(buses: &[BusReport]) -> PluginBusLayout {
             *main_seen = true;
             continue;
         }
-        if is_input && bus.bus_type == "aux" && bus.arrangement == 0 {
+        // The hide rule covers every non-main input bus, not only aux-typed
+        // ones: `bus_type` is a raw i32 from plugin memory, so a misreporting
+        // plugin can ship a second main or an unknown type, and a bus with no
+        // arrangement has nothing routable to describe either way. Outputs
+        // are never hidden — their entries carry the reported channel count
+        // as-is.
+        if is_input && bus.arrangement == 0 {
             continue;
         }
         let entry = PluginAudioBus {
@@ -426,6 +427,21 @@ fn aux_negotiation_proposal(buses: &[BusReport]) -> Option<(Vec<u64>, Vec<u64>)>
     Some((inputs, outputs))
 }
 
+/// [`aux_negotiation_proposal`] gated on read completeness: an incomplete
+/// table must not drive `setBusArrangements`, because a failed arrangement
+/// read reports as 0 and offering that guessed 0 to the plugin could blank
+/// a working bus. `None` therefore means "do not call the plugin", whether
+/// there is nothing to negotiate or a read failed.
+fn negotiation_proposal_if_complete(
+    buses: &[BusReport],
+    reads_complete: bool,
+) -> Option<(Vec<u64>, Vec<u64>)> {
+    if !reads_complete {
+        return None;
+    }
+    aux_negotiation_proposal(buses)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +495,90 @@ mod tests {
     fn proposal_needs_a_main_input_to_copy_an_arrangement_from() {
         let table = vec![bus("in", 0, "aux", 0), bus("out", 0, "main", 3)];
         assert_eq!(aux_negotiation_proposal(&table), None);
+    }
+
+    #[test]
+    fn negotiation_is_abandoned_when_any_bus_read_failed() {
+        // The discover_inner gate: a table that missed reads must not drive
+        // setBusArrangements, even when it still has an empty aux input —
+        // the failed arrangement read reports as 0 and the offer would
+        // blank a working bus.
+        let table = vec![
+            bus("in", 0, "main", 3),
+            bus("in", 1, "aux", 0),
+            bus("out", 0, "main", 3),
+        ];
+        assert_eq!(
+            negotiation_proposal_if_complete(&table, false),
+            None,
+            "an incomplete table never drives the negotiation"
+        );
+        assert!(negotiation_proposal_if_complete(&table, true).is_some());
+    }
+
+    #[test]
+    fn layout_classifies_buses_beyond_the_main_pair_and_keeps_native_indices() {
+        // A bus whose getBusInfo failed never enters the table, so the
+        // input at native index 1 is missing here; survivors keep their
+        // native indices instead of being renumbered.
+        let table = vec![
+            bus("in", 0, "main", 3),
+            // native input index 1: unreadable, absent from the table
+            bus("in", 2, "aux", 3),
+            bus("in", 3, "other", 7),
+            bus("out", 0, "main", 3),
+            bus("out", 1, "aux", 3),
+        ];
+        let layout = bus_layout(&table);
+        assert_eq!(
+            layout
+                .aux_inputs
+                .iter()
+                .map(|bus| (bus.index, bus.role))
+                .collect::<Vec<_>>(),
+            vec![(2, PluginBusRole::Sidechain), (3, PluginBusRole::Sidechain)],
+            "every non-main input is a sidechain entry at its native index"
+        );
+        assert_eq!(
+            layout
+                .aux_outputs
+                .iter()
+                .map(|bus| (bus.index, bus.role))
+                .collect::<Vec<_>>(),
+            vec![(1, PluginBusRole::Aux)],
+            "every non-main output is an aux entry at its native index"
+        );
+    }
+
+    #[test]
+    fn layout_hides_every_non_main_input_bus_that_still_reports_no_arrangement() {
+        let table = vec![
+            bus("in", 0, "main", 3),
+            bus("in", 1, "aux", 0),   // still-empty aux input: hidden
+            bus("in", 2, "main", 0),  // misreported second main, empty: hidden
+            bus("in", 3, "other", 0), // unknown type, empty: hidden
+            bus("in", 4, "other", 3), // unknown type with an arrangement: kept
+            bus("out", 0, "main", 3),
+            bus("out", 1, "aux", 0), // an empty aux OUTPUT is recorded as-is
+        ];
+        let layout = bus_layout(&table);
+        assert_eq!(
+            layout
+                .aux_inputs
+                .iter()
+                .map(|bus| bus.index)
+                .collect::<Vec<_>>(),
+            vec![4],
+            "only the non-main input with a routable arrangement survives"
+        );
+        assert_eq!(
+            layout
+                .aux_outputs
+                .iter()
+                .map(|bus| (bus.index, bus.channels))
+                .collect::<Vec<_>>(),
+            vec![(1, 0)],
+            "outputs are never hidden for an empty arrangement"
+        );
     }
 }
