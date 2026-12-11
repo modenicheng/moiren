@@ -6,7 +6,6 @@ use moiren_plugins::{
     sandbox::{SandboxDescriptor, SandboxReport},
     spec::{PluginBusLayout, PluginDescriptor, PluginFormat},
 };
-use std::sync::Arc;
 
 #[test]
 fn plugin_picker_adapts_unwired_nodes_and_spares_wired_routes() {
@@ -26,7 +25,7 @@ fn plugin_picker_adapts_unwired_nodes_and_spares_wired_routes() {
     };
     let key = descriptor.stable_id();
     let mut context = ServiceContext::default();
-    context.plugins = Arc::new(PluginLibrary::from_sandbox_report(SandboxReport {
+    context.replace_plugins(PluginLibrary::from_sandbox_report(SandboxReport {
         descriptors: vec![SandboxDescriptor {
             descriptor,
             parameters: Vec::new(),
