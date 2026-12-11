@@ -820,11 +820,10 @@ fn paint_app_interaction(
     }
 }
 
-/// The pointer's shape over an application row: the open hand that offers a
-/// movable row's grip, and the closed hand while a row is in flight. `None`
-/// leaves the cursor alone — nothing hovered, or another gesture owns the
-/// pointer. (The icon's pointing hand for the mute toggle belongs here too
-/// when that lands.)
+/// The pointer's shape over an application row: the pointing hand over the
+/// mute icon, the open hand that offers a movable row's grip, and the closed
+/// hand while a row is in flight. `None` leaves the cursor alone — nothing
+/// hovered, or another gesture owns the pointer.
 fn application_cursor(
     snapshot: &crate::service::AppSnapshot,
     frame: &CanvasFrame,
@@ -839,8 +838,10 @@ fn application_cursor(
         return None;
     }
     let hovered = hovered?;
-    if hovered.control != super::virtual_apps::RowControl::Handle {
-        return None;
+    match hovered.control {
+        super::virtual_apps::RowControl::Icon => return Some(CursorStyle::PointingHand),
+        super::virtual_apps::RowControl::Handle => {}
+        _ => return None,
     }
     let (device, sessions, row) = frame
         .world

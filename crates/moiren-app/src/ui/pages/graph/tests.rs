@@ -5983,3 +5983,74 @@ fn application_drag_lifts_the_row_at_its_grab_offset(cx: &mut gpui_kit::TestAppC
     );
     finish_service(runtime);
 }
+
+/// The icon press toggles the row's Windows session mute through the same
+/// write channel as the volume: the first press mutes, and once the readback
+/// says muted the next press unmutes. The ledger asserts what the press
+/// actually sent; the greyed icon follows that same readback.
+#[cfg(windows)]
+#[gpui_kit::test]
+fn application_icon_press_sends_a_mute_and_a_second_press_unmutes(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::service::{AppRequest, VadApplicationValue, VadApplicationWrite};
+
+    let (view, cx, runtime, _) = virtual_input_shell(cx, 0);
+    let frame = view.read_with(cx, |shell, _| shell.graph_view.canvas_frame.read().unwrap());
+    let (source, layout) = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .find(|(node, _)| node.vad_playback.is_some())
+        .unwrap();
+    let row = layout.application_row(source.application_rows.len(), 0, 0.);
+    let icon = frame.window_rect(row.icon).center();
+    let press = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    };
+    let up = |cx: &mut VisualTestContext, position| {
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    };
+    press(cx, icon);
+    up(cx, icon);
+    let first = view.update(cx, |shell, cx| {
+        shell.state.read(cx).dispatched.last().cloned()
+    });
+    assert!(
+        matches!(
+            first,
+            Some(AppRequest::WriteVadApplication(VadApplicationWrite {
+                value: VadApplicationValue::Mute(true),
+                ..
+            }))
+        ),
+        "the icon press sends a mute: {first:?}"
+    );
+    // Windows answers: the row's readback now says muted, which is both what
+    // greys the icon and what makes the next press a request to unmute.
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let snapshot = Arc::make_mut(&mut state.snapshot);
+            let sessions = Arc::make_mut(snapshot.vad_sessions.as_mut().unwrap());
+            sessions.get_mut("Desktop audio").unwrap().rows[0].muted = true;
+        });
+    });
+    press(cx, icon);
+    up(cx, icon);
+    let second = view.update(cx, |shell, cx| {
+        shell.state.read(cx).dispatched.last().cloned()
+    });
+    assert!(
+        matches!(
+            second,
+            Some(AppRequest::WriteVadApplication(VadApplicationWrite {
+                value: VadApplicationValue::Mute(false),
+                ..
+            }))
+        ),
+        "a second press unmutes: {second:?}"
+    );
+    finish_service(runtime);
+}

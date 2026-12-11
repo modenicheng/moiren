@@ -193,6 +193,10 @@ pub(in crate::ui::pages::graph) fn paint_applications(
                         hovered: state.pointer.is_some_and(|pointer| {
                             frame.window_rect(row.bounds).contains(&pointer)
                         }),
+                        icon_hovered: state.pointer.is_some_and(|pointer| {
+                            frame.window_rect(row.bounds).contains(&pointer)
+                                && frame.window_rect(row.icon).contains(&pointer)
+                        }),
                         active: state.gesture.is_some_and(|gesture| {
                             gesture.is_for(device, sessions.generation, &app.key)
                         }),
@@ -221,6 +225,8 @@ pub(in crate::ui::pages::graph) struct ApplicationRowPaint<'a> {
     pub view: AppMeterView,
     /// The pointer rests inside this row of the list.
     pub hovered: bool,
+    /// The pointer rests on the row's icon column.
+    pub icon_hovered: bool,
     /// A press holds this row of the list.
     pub active: bool,
     /// The move drag lifted this row: the list shows only its empty slot.
@@ -312,6 +318,28 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
     }
     let icon_size = theme::ICON_SM * scale;
     let app_icon = frame.window_rect(row.icon);
+    if request.icon_hovered {
+        // The icon is a button: a wash marks its press target, a touch
+        // wider than the glyph so the column reads as one control.
+        rounded(
+            frame.window_rect(Bounds::new(
+                point(
+                    row.icon.origin.x - theme::SPACE_0_5 * scale,
+                    row.bounds.origin.y,
+                ),
+                size(
+                    row.icon.size.width + theme::SPACE_1 * scale,
+                    row.bounds.size.height,
+                ),
+            )),
+            theme::SURFACE_4,
+            theme::RADIUS_SM * scale,
+            paint.window,
+        );
+    }
+    // A muted row's icon is greyed: the Windows readback, not a local
+    // guess, decides it.
+    let muted = app.muted;
     if let Some(image) = app
         .icon
         .as_ref()
@@ -319,14 +347,18 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
     {
         let _ = paint
             .window
-            .paint_image(app_icon, app_icon, px(0.).into(), image, 0, false);
+            .paint_image(app_icon, app_icon, px(0.).into(), image, 0, muted);
     } else {
         let _ = paint.window.paint_svg(
             app_icon,
             "icons/app.svg".into(),
             None,
             TransformationMatrix::unit(),
-            theme::TEXT_MUTED,
+            if muted {
+                theme::TEXT_FAINT
+            } else {
+                theme::TEXT_MUTED
+            },
             cx,
         );
     }
@@ -452,6 +484,7 @@ pub(in crate::ui::pages::graph) fn paint_application_status(
         node,
         index,
         row,
+        control,
         ..
     }) = frame.hit_test(coords)
     else {
@@ -469,6 +502,24 @@ pub(in crate::ui::pages::graph) fn paint_application_status(
     else {
         return;
     };
+    if control == virtual_apps::RowControl::Icon {
+        // The icon is the one press target that changes something without a
+        // drag: say what the click will do.
+        let text = if app.muted {
+            t!("Unmute application")
+        } else {
+            t!("Mute this application")
+        };
+        paint_hint(
+            frame,
+            frame.window_rect(row.bounds),
+            &text,
+            theme::TEXT_MUTED,
+            paint,
+            cx,
+        );
+        return;
+    }
     let movement = virtual_apps::move_status(snapshot, device, &app.key);
     let (text, color) = match movement {
         Some(VadApplicationMoveStatus::Pending) => {
@@ -617,6 +668,7 @@ pub(in crate::ui::pages::graph) fn paint_app_drag(
             outcome: None,
             view: application_view(views, app),
             hovered: false,
+            icon_hovered: false,
             active: false,
             lifted: false,
             in_hand: true,

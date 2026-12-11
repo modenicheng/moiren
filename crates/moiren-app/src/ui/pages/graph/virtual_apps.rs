@@ -103,6 +103,8 @@ pub(super) fn row_layouts(snapshot: &AppSnapshot) -> Vec<ApplicationLayoutKey> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowControl {
     Handle,
+    /// The application icon: a press toggles the row's Windows session mute.
+    Icon,
     Gain,
     Clip,
     Label,
@@ -117,6 +119,16 @@ pub(in crate::ui::pages::graph) fn row_axis(
     FaderAxis::new(f32::from(dial.left()), f32::from(dial.size.width), scale)
 }
 
+/// The icon's press target: the icon column for the row's full height.
+/// A taller column than the glyph keeps the toggle easy to hit without
+/// taking width from the row's text.
+fn icon_hit(layout: ApplicationRowLayout) -> Bounds<f32> {
+    Bounds::new(
+        point(layout.icon.origin.x, layout.bounds.origin.y),
+        size(layout.icon.size.width, layout.bounds.size.height),
+    )
+}
+
 pub(super) fn hit_row(
     frame: &CanvasFrame,
     layout: ApplicationRowLayout,
@@ -125,6 +137,8 @@ pub(super) fn hit_row(
 ) -> RowControl {
     if layout.handle.contains(&local) {
         RowControl::Handle
+    } else if icon_hit(layout).contains(&local) {
+        RowControl::Icon
     } else if layout.fader.contains(&local) {
         RowControl::Gain
     } else if fader_clip_bounds(
@@ -165,6 +179,22 @@ impl SourceRow {
                     generation: self.generation,
                     instances: self.instances.clone(),
                     value: crate::service::VadApplicationValue::Volume(gain),
+                },
+            ));
+        });
+    }
+
+    /// Toggles the row's Windows session mute. The row's greyed icon follows
+    /// the readback, not this request.
+    fn set_mute(&self, muted: bool, shell: &StudioShell, cx: &mut Context<StudioShell>) {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::WriteVadApplication(
+                crate::service::VadApplicationWrite {
+                    device: self.device,
+                    endpoint: self.endpoint.clone(),
+                    generation: self.generation,
+                    instances: self.instances.clone(),
+                    value: crate::service::VadApplicationValue::Mute(muted),
                 },
             ));
         });
@@ -297,12 +327,20 @@ pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<RowPress
             };
             let writable = sessions.error.is_none() && (row.volume.is_some() || row.mixed);
             let volume = row.volume;
+            let muted = row.muted;
             let action = match press.control {
                 RowControl::Handle if can_move => GestureAction::Move {
                     anchor: window.mouse_position(),
                     moved: false,
                     grab: press.grab,
                 },
+                RowControl::Icon => {
+                    // The target comes from the readback, so two presses before
+                    // Windows answers send the same write twice instead of
+                    // toggling back and forth under the user's finger.
+                    source.set_mute(!muted, shell, cx);
+                    return;
+                }
                 RowControl::Gain if writable => {
                     if shell.element_double_clicked(StudioShell::element_key(
                         "application-gain",

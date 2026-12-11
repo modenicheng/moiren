@@ -78,6 +78,7 @@ fn the_card_meter_column_and_its_clip_lamp_hit_the_meter() {
 #[test]
 fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     use crate::service::{ExportDirection, ExportIntent};
+    use crate::ui::pages::graph::virtual_apps::{RowControl, hit_row};
     use moiren_core::graph::NodeKind;
     use moiren_engine::node::VirtualEndpointId;
 
@@ -165,6 +166,27 @@ fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     assert_eq!(
         frame.hit_test((f32::from(clip.x), f32::from(clip.y))),
         Some(HitTarget::Meter { node })
+    );
+    // The application row reserves its icon column for the mute toggle: the
+    // column spans the row's full height, so a press above the glyph is
+    // still the icon, and the fader and grip keep their own hits.
+    let row = layout.application_row(1, 0, 0.);
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, row.icon.center()),
+        RowControl::Icon
+    );
+    let above_glyph = point(row.icon.center().x, row.bounds.origin.y + 1.);
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, above_glyph),
+        RowControl::Icon
+    );
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, row.fader.center()),
+        RowControl::Gain
+    );
+    assert_eq!(
+        hit_row(&frame, row, layout.scale, row.handle.center()),
+        RowControl::Handle
     );
     assert!(!frame.nodes[index(sink)].virtual_fader);
     for binding in [Some(source), None] {

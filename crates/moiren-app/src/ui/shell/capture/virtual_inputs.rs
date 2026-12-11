@@ -72,6 +72,11 @@ pub(crate) fn snapshot(mut snapshot: AppSnapshot, with_icons: bool) -> anyhow::R
             } else {
                 vec![row("chat", "Microsoft Edge", 0.91, [0.24, 0.16])]
             };
+            // One row muted in Windows, so the capture shows the greyed icon
+            // and the Muted readout beside the live rows.
+            if index == 0 {
+                rows[3].muted = true;
+            }
             if with_icons {
                 for row in &mut rows {
                     row.icon = capture_icon(&row.key);

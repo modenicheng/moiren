@@ -98,6 +98,10 @@ pub struct UiState {
     pub(crate) runtime: crate::ui::monitoring::runtime::RuntimeStats,
     pub(crate) monitored_apps: Vec<moiren_engine::node::VirtualEndpointId>,
     pub pending_request: bool,
+    /// Test-only ledger of admitted requests, so UI tests can assert what a
+    /// press actually sent without a live native session.
+    #[cfg(all(test, feature = "gpui-test"))]
+    pub(crate) dispatched: Vec<AppRequest>,
     pub(crate) dispatch_error: Option<UiFailure>,
     request_id: Option<RequestId>,
 }
@@ -116,6 +120,8 @@ impl UiState {
             runtime: Default::default(),
             monitored_apps: Vec::new(),
             pending_request: false,
+            #[cfg(all(test, feature = "gpui-test"))]
+            dispatched: Vec::new(),
             dispatch_error: None,
             request_id: None,
         }
@@ -230,8 +236,19 @@ impl UiState {
         &mut self,
         request: AppRequest,
     ) -> Result<RequestId, crate::service::DispatchError> {
+        // Copied before the handle consumes the request: only admitted
+        // requests (the `Ok` arm) enter the ledger.
+        #[cfg(all(test, feature = "gpui-test"))]
+        let dispatched = request.clone();
         match self.handle.try_request_tracked(request) {
             Ok(id) => {
+                #[cfg(all(test, feature = "gpui-test"))]
+                {
+                    self.dispatched.push(dispatched);
+                    if self.dispatched.len() > 64 {
+                        self.dispatched.remove(0);
+                    }
+                }
                 self.pending_request = true;
                 self.request_id = Some(id);
                 self.dispatch_error = None;
