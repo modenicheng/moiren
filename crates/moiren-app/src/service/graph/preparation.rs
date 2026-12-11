@@ -319,6 +319,12 @@ impl GraphPreparation {
                 NodeKind::Compressor => CompressorParameter::ALL
                     .into_iter()
                     .map(|parameter| parameter.desired(state.compressor))
+                    .chain(SidechainParameter::ALL.into_iter().map(|parameter| {
+                        (
+                            parameter.id(DynamicsProcessor::Compressor),
+                            parameter.get(&state.compressor.sidechain).param_value(),
+                        )
+                    }))
                     .collect(),
                 _ => Vec::new(),
             };

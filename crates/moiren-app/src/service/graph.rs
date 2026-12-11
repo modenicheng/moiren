@@ -13,6 +13,7 @@ mod journal;
 mod mixer;
 mod preparation;
 mod revisions;
+mod sidechain;
 pub use builtin::{BuiltinState, channel_weights};
 pub(crate) use candidate::edit_parameter_values;
 use candidate::node_of_port;
@@ -22,6 +23,7 @@ use journal::UndoJournal;
 pub use mixer::{MixerModeLabel, MixerState};
 pub use preparation::clock_master;
 pub(super) use preparation::plugin_entry;
+pub use sidechain::{BuiltinValue, DynamicsProcessor, SidechainParameter};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphNodeState {
@@ -255,6 +257,17 @@ pub enum GraphEdit {
         parameter: CompressorParameter,
         value: f64,
     },
+    /// One shared realtime-parameter channel for the dynamics processors'
+    /// sidechain detector (design 27, R-ar/R-an): `processor` names the owner
+    /// because the id resolution runs without the graph, and the value kind
+    /// must fit the parameter (`BuiltinValue`, R-as) instead of coercing
+    /// switches and the source choice through `f64`.
+    SetSidechainParameter {
+        node: NodeId,
+        processor: DynamicsProcessor,
+        parameter: SidechainParameter,
+        value: BuiltinValue,
+    },
     ClearBinding(NodeId),
     SetMixer {
         node: NodeId,
@@ -375,6 +388,9 @@ impl GraphEdit {
             Self::SetCompressor {
                 node, parameter, ..
             } => Some(format!("compressor:{node:?}:{}", parameter.label())),
+            Self::SetSidechainParameter {
+                node, parameter, ..
+            } => Some(format!("sidechain:{node:?}:{parameter:?}")),
             Self::SetGain { node, .. } => Some(format!("gain:{node:?}")),
             Self::SetPan { node, .. } => Some(format!("pan:{node:?}")),
             Self::SetMono { node, .. } => Some(format!("mono:{node:?}")),

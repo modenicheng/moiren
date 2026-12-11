@@ -44,6 +44,12 @@ pub(crate) fn edit_parameter_values(edit: &GraphEdit) -> Vec<(ParameterTarget, P
             parameter,
             value,
         } => node(*id, parameter.id(), ParamValue::Float(*value)),
+        GraphEdit::SetSidechainParameter {
+            node: id,
+            processor,
+            parameter,
+            value,
+        } => node(*id, parameter.id(*processor), value.param_value()),
         GraphEdit::SetGain { node: id, gain } => node(*id, Gain::LEVEL, ParamValue::Float(*gain)),
         GraphEdit::SetPan { node: id, pan } => node(*id, Pan::POSITION, ParamValue::Float(*pan)),
         GraphEdit::SetMono { node: id, mono } => node(*id, Pan::MONO, ParamValue::Bool(*mono)),
@@ -122,6 +128,7 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
         | GraphEdit::SetStripGain { node: id, .. }
         | GraphEdit::SetBuiltin { node: id, .. }
         | GraphEdit::SetCompressor { node: id, .. }
+        | GraphEdit::SetSidechainParameter { node: id, .. }
         | GraphEdit::ClearBinding(id)
         | GraphEdit::SetMixer { node: id, .. }
         | GraphEdit::RemoveNode(id)
@@ -211,6 +218,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::SetEqPoint { .. }
         | GraphEdit::SetBuiltinParameter { .. }
         | GraphEdit::SetCompressor { .. }
+        | GraphEdit::SetSidechainParameter { .. }
         | GraphEdit::SetGain { .. }
         | GraphEdit::SetPan { .. }
         | GraphEdit::SetMono { .. }

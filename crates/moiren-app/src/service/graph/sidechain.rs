@@ -1,0 +1,171 @@
+//! The sidechain detector front end shared by the dynamics processors:
+//! the parameter vocabulary, the typed edit value, and the mapping to each
+//! kernel's named `SC_*` parameter ids (design 27, R-ar: one shared parameter
+//! set, one edit channel for Compressor, Gate and Limiter).
+
+use super::NodeKind;
+use moiren_core::protocol::{ParamValue, ParameterId};
+use moiren_engine::processor::{Compressor, Gate, Limiter, SidechainSettings, SidechainSource};
+
+/// Which dynamics processor owns a sidechain parameter; parameter ids are
+/// per processor, and the edit carries the owner because the real-time
+/// intent mapping resolves ids without the graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynamicsProcessor {
+    Compressor,
+    Gate,
+    Limiter,
+}
+
+impl DynamicsProcessor {
+    pub const ALL: [Self; 3] = [Self::Compressor, Self::Gate, Self::Limiter];
+
+    /// The processor whose detector front end a node kind carries, `None`
+    /// for every other kind.
+    pub fn of_kind(kind: NodeKind) -> Option<Self> {
+        match kind {
+            NodeKind::Compressor => Some(Self::Compressor),
+            NodeKind::Gate => Some(Self::Gate),
+            NodeKind::Limiter => Some(Self::Limiter),
+            _ => None,
+        }
+    }
+}
+
+/// The detector front end parameters shared by Compressor, Gate and Limiter.
+/// One vocabulary for all three kernels; only the resolved ids differ, and
+/// [`SidechainParameter::id`] maps each onto the processor's own named
+/// constants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SidechainParameter {
+    Source,
+    Audition,
+    HpfEnabled,
+    HpfFreq,
+    LpfEnabled,
+    LpfFreq,
+    Link,
+}
+
+impl SidechainParameter {
+    pub const ALL: [Self; 7] = [
+        Self::Source,
+        Self::Audition,
+        Self::HpfEnabled,
+        Self::HpfFreq,
+        Self::LpfEnabled,
+        Self::LpfFreq,
+        Self::Link,
+    ];
+
+    /// Resolves to the processor's own `SC_*` constant. Match on named
+    /// constants (`Compressor::SC_SOURCE`, `Gate::SC_SOURCE`, ...); never
+    /// derive ids by offset arithmetic.
+    pub fn id(self, processor: DynamicsProcessor) -> ParameterId {
+        match (processor, self) {
+            (DynamicsProcessor::Compressor, Self::Source) => Compressor::SC_SOURCE,
+            (DynamicsProcessor::Compressor, Self::Audition) => Compressor::SC_AUDITION,
+            (DynamicsProcessor::Compressor, Self::HpfEnabled) => Compressor::SC_HPF_ENABLED,
+            (DynamicsProcessor::Compressor, Self::HpfFreq) => Compressor::SC_HPF_FREQ,
+            (DynamicsProcessor::Compressor, Self::LpfEnabled) => Compressor::SC_LPF_ENABLED,
+            (DynamicsProcessor::Compressor, Self::LpfFreq) => Compressor::SC_LPF_FREQ,
+            (DynamicsProcessor::Compressor, Self::Link) => Compressor::SC_LINK,
+            (DynamicsProcessor::Gate, Self::Source) => Gate::SC_SOURCE,
+            (DynamicsProcessor::Gate, Self::Audition) => Gate::SC_AUDITION,
+            (DynamicsProcessor::Gate, Self::HpfEnabled) => Gate::SC_HPF_ENABLED,
+            (DynamicsProcessor::Gate, Self::HpfFreq) => Gate::SC_HPF_FREQ,
+            (DynamicsProcessor::Gate, Self::LpfEnabled) => Gate::SC_LPF_ENABLED,
+            (DynamicsProcessor::Gate, Self::LpfFreq) => Gate::SC_LPF_FREQ,
+            (DynamicsProcessor::Gate, Self::Link) => Gate::SC_LINK,
+            (DynamicsProcessor::Limiter, Self::Source) => Limiter::SC_SOURCE,
+            (DynamicsProcessor::Limiter, Self::Audition) => Limiter::SC_AUDITION,
+            (DynamicsProcessor::Limiter, Self::HpfEnabled) => Limiter::SC_HPF_ENABLED,
+            (DynamicsProcessor::Limiter, Self::HpfFreq) => Limiter::SC_HPF_FREQ,
+            (DynamicsProcessor::Limiter, Self::LpfEnabled) => Limiter::SC_LPF_ENABLED,
+            (DynamicsProcessor::Limiter, Self::LpfFreq) => Limiter::SC_LPF_FREQ,
+            (DynamicsProcessor::Limiter, Self::Link) => Limiter::SC_LINK,
+        }
+    }
+
+    /// The current settings value in the edit channel's own encoding: the
+    /// source as its documented 0 = Auto, 1 = Internal, 2 = External integer.
+    pub fn get(self, settings: &SidechainSettings) -> BuiltinValue {
+        match self {
+            Self::Source => BuiltinValue::Int(match settings.source {
+                SidechainSource::Auto => 0,
+                SidechainSource::Internal => 1,
+                SidechainSource::External => 2,
+            }),
+            Self::Audition => BuiltinValue::Bool(settings.audition),
+            Self::HpfEnabled => BuiltinValue::Bool(settings.hpf_enabled),
+            Self::HpfFreq => BuiltinValue::Float(settings.hpf_freq_hz),
+            Self::LpfEnabled => BuiltinValue::Bool(settings.lpf_enabled),
+            Self::LpfFreq => BuiltinValue::Float(settings.lpf_freq_hz),
+            Self::Link => BuiltinValue::Float(settings.stereo_link),
+        }
+    }
+
+    /// Writes the value into the settings. `Err(())` when the value kind does
+    /// not fit this parameter, or when an `Int` is outside the source domain;
+    /// the settings stay unchanged (R-as: types are the contract, no coercion
+    /// and no silent fallback to Auto).
+    pub fn set(self, settings: &mut SidechainSettings, value: BuiltinValue) -> Result<(), ()> {
+        match (self, value) {
+            (Self::Source, BuiltinValue::Int(source @ 0..=2)) => {
+                settings.source = match source {
+                    1 => SidechainSource::Internal,
+                    2 => SidechainSource::External,
+                    _ => SidechainSource::Auto,
+                };
+                Ok(())
+            }
+            (Self::Audition, BuiltinValue::Bool(audition)) => {
+                settings.audition = audition;
+                Ok(())
+            }
+            (Self::HpfEnabled, BuiltinValue::Bool(enabled)) => {
+                settings.hpf_enabled = enabled;
+                Ok(())
+            }
+            (Self::HpfFreq, BuiltinValue::Float(hz)) => {
+                settings.hpf_freq_hz = hz;
+                Ok(())
+            }
+            (Self::LpfEnabled, BuiltinValue::Bool(enabled)) => {
+                settings.lpf_enabled = enabled;
+                Ok(())
+            }
+            (Self::LpfFreq, BuiltinValue::Float(hz)) => {
+                settings.lpf_freq_hz = hz;
+                Ok(())
+            }
+            (Self::Link, BuiltinValue::Float(link)) => {
+                settings.stereo_link = link;
+                Ok(())
+            }
+            _ => Err(()),
+        }
+    }
+}
+
+/// A value on the mixed-kind builtin edit channels (design 27, R-an: the
+/// native-typed edits `SetMono`/`SetSwap` carry plain `bool`, and the
+/// sidechain parameters mix floats, switches and one integer choice, so the
+/// channel carries the kind instead of coercing everything through `f64`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BuiltinValue {
+    Float(f64),
+    Bool(bool),
+    Int(i64),
+}
+
+impl BuiltinValue {
+    /// `Float`/`Bool`/`Int` map onto the like-named `ParamValue` variants.
+    pub fn param_value(self) -> ParamValue {
+        match self {
+            Self::Float(value) => ParamValue::Float(value),
+            Self::Bool(value) => ParamValue::Bool(value),
+            Self::Int(value) => ParamValue::Int(value),
+        }
+    }
+}

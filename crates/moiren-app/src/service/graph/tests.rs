@@ -279,6 +279,374 @@ fn compressor_edits_are_node_local_and_reject_invalid_domains_transactionally() 
     );
 }
 
+/// The non-default probe value each sidechain parameter round trips with.
+fn sidechain_probe(parameter: SidechainParameter) -> BuiltinValue {
+    match parameter {
+        SidechainParameter::Source => BuiltinValue::Int(2),
+        SidechainParameter::Audition
+        | SidechainParameter::HpfEnabled
+        | SidechainParameter::LpfEnabled => BuiltinValue::Bool(true),
+        SidechainParameter::HpfFreq => BuiltinValue::Float(120.0),
+        SidechainParameter::LpfFreq => BuiltinValue::Float(8000.0),
+        SidechainParameter::Link => BuiltinValue::Float(0.25),
+    }
+}
+
+fn dynamics_node(service: &mut ServiceGraph, kind: NodeKind) -> moiren_core::graph::NodeId {
+    service
+        .edit(GraphEdit::AddNode { kind, channels: 2 })
+        .unwrap();
+    service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == kind)
+        .unwrap()
+        .id()
+}
+
+fn sidechain_state(
+    service: &ServiceGraph,
+    node: moiren_core::graph::NodeId,
+    processor: DynamicsProcessor,
+) -> moiren_engine::processor::SidechainSettings {
+    let snapshot = service.snapshot();
+    let state = snapshot.node(node).unwrap();
+    match processor {
+        DynamicsProcessor::Compressor => state.compressor.sidechain,
+        DynamicsProcessor::Gate => state.builtin.gate().unwrap().sidechain,
+        DynamicsProcessor::Limiter => state.builtin.limiter().unwrap().sidechain,
+    }
+}
+
+#[test]
+fn sidechain_edits_round_trip_for_every_dynamics_processor() {
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::host::ParameterTarget;
+    use moiren_engine::processor::{Compressor, Gate, Limiter};
+
+    let mut service = ServiceGraph::default();
+    let owners = [
+        (NodeKind::Compressor, DynamicsProcessor::Compressor),
+        (NodeKind::Gate, DynamicsProcessor::Gate),
+        (NodeKind::Limiter, DynamicsProcessor::Limiter),
+    ];
+    let expected_id = |processor, parameter| match (processor, parameter) {
+        (DynamicsProcessor::Compressor, SidechainParameter::Source) => Compressor::SC_SOURCE,
+        (DynamicsProcessor::Compressor, SidechainParameter::Audition) => Compressor::SC_AUDITION,
+        (DynamicsProcessor::Compressor, SidechainParameter::HpfEnabled) => {
+            Compressor::SC_HPF_ENABLED
+        }
+        (DynamicsProcessor::Compressor, SidechainParameter::HpfFreq) => Compressor::SC_HPF_FREQ,
+        (DynamicsProcessor::Compressor, SidechainParameter::LpfEnabled) => {
+            Compressor::SC_LPF_ENABLED
+        }
+        (DynamicsProcessor::Compressor, SidechainParameter::LpfFreq) => Compressor::SC_LPF_FREQ,
+        (DynamicsProcessor::Compressor, SidechainParameter::Link) => Compressor::SC_LINK,
+        (DynamicsProcessor::Gate, SidechainParameter::Source) => Gate::SC_SOURCE,
+        (DynamicsProcessor::Gate, SidechainParameter::Audition) => Gate::SC_AUDITION,
+        (DynamicsProcessor::Gate, SidechainParameter::HpfEnabled) => Gate::SC_HPF_ENABLED,
+        (DynamicsProcessor::Gate, SidechainParameter::HpfFreq) => Gate::SC_HPF_FREQ,
+        (DynamicsProcessor::Gate, SidechainParameter::LpfEnabled) => Gate::SC_LPF_ENABLED,
+        (DynamicsProcessor::Gate, SidechainParameter::LpfFreq) => Gate::SC_LPF_FREQ,
+        (DynamicsProcessor::Gate, SidechainParameter::Link) => Gate::SC_LINK,
+        (DynamicsProcessor::Limiter, SidechainParameter::Source) => Limiter::SC_SOURCE,
+        (DynamicsProcessor::Limiter, SidechainParameter::Audition) => Limiter::SC_AUDITION,
+        (DynamicsProcessor::Limiter, SidechainParameter::HpfEnabled) => Limiter::SC_HPF_ENABLED,
+        (DynamicsProcessor::Limiter, SidechainParameter::HpfFreq) => Limiter::SC_HPF_FREQ,
+        (DynamicsProcessor::Limiter, SidechainParameter::LpfEnabled) => Limiter::SC_LPF_ENABLED,
+        (DynamicsProcessor::Limiter, SidechainParameter::LpfFreq) => Limiter::SC_LPF_FREQ,
+        (DynamicsProcessor::Limiter, SidechainParameter::Link) => Limiter::SC_LINK,
+    };
+    for (kind, processor) in owners {
+        let node = dynamics_node(&mut service, kind);
+        for parameter in SidechainParameter::ALL {
+            let value = sidechain_probe(parameter);
+            let edit = GraphEdit::SetSidechainParameter {
+                node,
+                processor,
+                parameter,
+                value,
+            };
+            let structural = service.edit(edit.clone()).unwrap();
+            assert!(!structural, "{processor:?} {parameter:?} is a value edit");
+            let got = sidechain_state(&service, node, processor);
+            assert_eq!(
+                parameter.get(&got),
+                value,
+                "{processor:?} {parameter:?} state"
+            );
+            // Exactly one live parameter intent per edit, keyed by the
+            // engine's named constant and the value's own kind.
+            let mut values = edit_parameter_values(&edit);
+            let (target, mapped) = (values.len() == 1)
+                .then(|| values.remove(0))
+                .expect("one parameter intent per sidechain edit");
+            assert_eq!(
+                target,
+                ParameterTarget::Node {
+                    node,
+                    parameter: expected_id(processor, parameter),
+                }
+            );
+            assert_eq!(mapped, value.param_value());
+            match (parameter, mapped) {
+                (SidechainParameter::Source, ParamValue::Int(_))
+                | (
+                    SidechainParameter::Audition
+                    | SidechainParameter::HpfEnabled
+                    | SidechainParameter::LpfEnabled,
+                    ParamValue::Bool(_),
+                )
+                | (
+                    SidechainParameter::HpfFreq
+                    | SidechainParameter::LpfFreq
+                    | SidechainParameter::Link,
+                    ParamValue::Float(_),
+                ) => {}
+                _ => panic!("value kind mismatch for {parameter:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn sidechain_edits_reject_owner_and_value_mismatches_transactionally() {
+    let mut service = ServiceGraph::default();
+    let node = dynamics_node(&mut service, NodeKind::Compressor);
+    let (gain, _, _, _) = ids(&service);
+    let edit = |processor, parameter, value| GraphEdit::SetSidechainParameter {
+        node,
+        processor,
+        parameter,
+        value,
+    };
+    let before = service.snapshot();
+    let gain_edit = GraphEdit::SetSidechainParameter {
+        node: gain,
+        processor: DynamicsProcessor::Compressor,
+        parameter: SidechainParameter::Link,
+        value: BuiltinValue::Float(0.5),
+    };
+    for rejected in [
+        // The named owner must agree with the node kind, and non-dynamics
+        // nodes carry no detector at all.
+        edit(
+            DynamicsProcessor::Gate,
+            SidechainParameter::Link,
+            BuiltinValue::Float(0.5),
+        ),
+        gain_edit,
+        // Float parameters take floats; switches and the source take their
+        // own kinds; the source domain is exactly 0..=2 with no fallback.
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::HpfFreq,
+            BuiltinValue::Bool(true),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::LpfFreq,
+            BuiltinValue::Int(1),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::Link,
+            BuiltinValue::Bool(true),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::Audition,
+            BuiltinValue::Float(1.0),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::HpfEnabled,
+            BuiltinValue::Int(1),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::Source,
+            BuiltinValue::Float(1.0),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::Source,
+            BuiltinValue::Bool(true),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::Source,
+            BuiltinValue::Int(-1),
+        ),
+        edit(
+            DynamicsProcessor::Compressor,
+            SidechainParameter::Source,
+            BuiltinValue::Int(3),
+        ),
+    ] {
+        assert!(service.edit(rejected).is_err(), "edit must be rejected");
+        assert_eq!(service.snapshot().nodes, before.nodes, "state unchanged");
+        assert_eq!(
+            service.snapshot().candidate_revision,
+            before.candidate_revision
+        );
+    }
+    // The settings keep every default value after the rejected storm.
+    assert_eq!(
+        sidechain_state(&service, node, DynamicsProcessor::Compressor),
+        moiren_engine::processor::SidechainSettings::default()
+    );
+}
+
+#[test]
+fn sidechain_edits_coalesce_per_parameter_and_stay_non_structural() {
+    let mut service = ServiceGraph::default();
+    let node = dynamics_node(&mut service, NodeKind::Compressor);
+    let edit = |parameter, value| GraphEdit::SetSidechainParameter {
+        node,
+        processor: DynamicsProcessor::Compressor,
+        parameter,
+        value,
+    };
+    // Value edits never prepare anything, matching SetCompressor.
+    service
+        .edit(edit(
+            SidechainParameter::HpfFreq,
+            BuiltinValue::Float(120.0),
+        ))
+        .unwrap();
+    assert!(service.snapshot().preparing_nodes.is_empty());
+    // A different parameter opens a new undo step; undo of the link edit
+    // leaves the hpf frequency in place.
+    service
+        .edit(edit(SidechainParameter::Link, BuiltinValue::Float(0.5)))
+        .unwrap();
+    assert!(service.undo());
+    let state = sidechain_state(&service, node, DynamicsProcessor::Compressor);
+    assert_eq!(state.hpf_freq_hz, 120.0);
+    assert_eq!(state.stereo_link, 1.0);
+    // Rapid same-parameter edits coalesce into one undo step.
+    service
+        .edit(edit(
+            SidechainParameter::HpfFreq,
+            BuiltinValue::Float(200.0),
+        ))
+        .unwrap();
+    service
+        .edit(edit(
+            SidechainParameter::HpfFreq,
+            BuiltinValue::Float(300.0),
+        ))
+        .unwrap();
+    assert!(service.undo());
+    let state = sidechain_state(&service, node, DynamicsProcessor::Compressor);
+    assert_eq!(state.hpf_freq_hz, 120.0);
+}
+
+#[test]
+fn compressor_prepares_the_sidechain_initial_values_from_state() {
+    use moiren_engine::host::{NodeConfig, ParameterTarget};
+    use moiren_engine::processor::Compressor;
+
+    let mut service = ServiceGraph::default();
+    let compressor = dynamics_node(&mut service, NodeKind::Compressor);
+    for (parameter, value) in [
+        (SidechainParameter::Source, BuiltinValue::Int(1)),
+        (SidechainParameter::Audition, BuiltinValue::Bool(true)),
+        (SidechainParameter::HpfEnabled, BuiltinValue::Bool(true)),
+        (SidechainParameter::HpfFreq, BuiltinValue::Float(120.0)),
+        (SidechainParameter::LpfEnabled, BuiltinValue::Bool(true)),
+        (SidechainParameter::LpfFreq, BuiltinValue::Float(8000.0)),
+        (SidechainParameter::Link, BuiltinValue::Float(0.5)),
+    ] {
+        service
+            .edit(GraphEdit::SetSidechainParameter {
+                node: compressor,
+                processor: DynamicsProcessor::Compressor,
+                parameter,
+                value,
+            })
+            .unwrap();
+    }
+    let (_, _, _, sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "output".into(),
+        })
+        .unwrap();
+    let project = service.preparation().engine_project(256).unwrap();
+    let NodeConfig::Compressor(_) = &project.nodes[&compressor] else {
+        panic!("compressor config");
+    };
+    // The ten existing float parameters, then the seven sidechain values,
+    // all straight from the state.
+    let sidechain = service
+        .snapshot()
+        .node(compressor)
+        .unwrap()
+        .compressor
+        .sidechain;
+    let expected: Vec<_> = SidechainParameter::ALL
+        .into_iter()
+        .map(|parameter| {
+            (
+                parameter.id(DynamicsProcessor::Compressor),
+                parameter.get(&sidechain).param_value(),
+            )
+        })
+        .collect();
+    let prepared: Vec<_> = project
+        .parameters
+        .iter()
+        .filter_map(|desired| match desired.target {
+            ParameterTarget::Node { node, parameter } if node == compressor => {
+                Some((parameter, desired.value))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prepared.len(), CompressorParameter::ALL.len() + 7);
+    assert!(expected.iter().all(|pair| prepared.contains(pair)));
+    assert_eq!(
+        prepared.last().copied().unwrap().0,
+        Compressor::SC_LINK,
+        "the sidechain parameters follow the float parameters"
+    );
+}
+
+#[test]
+fn validate_node_state_rejects_invalid_sidechain_settings() {
+    use moiren_engine::processor::{GateSettings, SidechainSettings};
+    let service = ServiceGraph::default();
+    let mut state = service.snapshot().nodes[0].clone();
+    for sidechain in [
+        SidechainSettings {
+            hpf_freq_hz: 10.0,
+            ..Default::default()
+        },
+        SidechainSettings {
+            stereo_link: 1.5,
+            ..Default::default()
+        },
+        SidechainSettings {
+            stereo_link: f64::NAN,
+            ..Default::default()
+        },
+    ] {
+        state.compressor.sidechain = sidechain;
+        assert!(validate_node_state(&state, NodeKind::Compressor, 2, 2).is_err());
+        // Dynamics processors with builtin settings share the same contract.
+        state.builtin = BuiltinState::Gate(GateSettings {
+            sidechain,
+            ..Default::default()
+        });
+        assert!(validate_node_state(&state, NodeKind::Gate, 2, 2).is_err());
+    }
+}
+
 #[test]
 fn default_project_resolves_processing_rate_and_profile_buffers() {
     use crate::service::{AudioLatencyProfile, AudioSettings};
