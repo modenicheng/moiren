@@ -25,6 +25,16 @@ Set `MOIREN_CAPTURE_VIRTUAL_INPUTS=1` on Windows for
 shows fixture applications, stereo level samples, a latched clip and the
 waiting and failed output-switch states.
 
+Set `MOIREN_CAPTURE_MEDIA=1` for the media playlist card's interaction
+record — `card.png`, `card-playing.png`, `card-importing.png`,
+`card-drag.png`, `card-drop-target.png`, `playlist-menu.png`,
+`inspector.png` and `inspector-missing.png` — into the directory given as
+the first argument (the dated capture directories follow this pattern, e.g.
+`docs/designs/screenshots/2026-12-11-media-playlist`). The fixture node
+carries a neutral seven-track list on `C:/Music/...`; the playback readings
+are injected the same way the spectrum shot seeds its curve, while the
+reorder drag and the external file drag trace the real pointer paths.
+
 The `mixer-*.png`, `platform-*.json` and `meter-frames.json` files are the
 2026-10-28 mixer display-cadence measurements. Regenerate with:
 
