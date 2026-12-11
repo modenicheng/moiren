@@ -312,7 +312,16 @@ impl Compressor {
 
     // Giannoulis / Massberg / Reiss, JAES 2012, Eq. (4):
     // https://joshreiss.github.io/documents/2012/GiannoulisMassbergReiss-dynamicrangecompression-JAES2012.pdf
-    fn target_reduction(level_db: f64, threshold: f64, ratio: f64, knee: f64) -> f64 {
+    /// The soft-knee attenuation curve shared with the gate's expander
+    /// (design 27, S3a-5c, R-ai/R-bc): the gate passes its overshoot as the
+    /// first two arguments, in whichever order expresses "how far past the
+    /// threshold" (downward) or "how far above it" (duck). Body untouched.
+    pub(in crate::processor) fn target_reduction(
+        level_db: f64,
+        threshold: f64,
+        ratio: f64,
+        knee: f64,
+    ) -> f64 {
         let above = level_db - threshold;
         let slope = 1.0 - 1.0 / ratio;
         if above <= -knee * 0.5 {

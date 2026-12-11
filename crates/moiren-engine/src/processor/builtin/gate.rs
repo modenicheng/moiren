@@ -1,4 +1,5 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
+use super::Compressor;
 use super::MAX_CHANNELS;
 use super::dynamics::{
     ReductionSignal, db_to_gain, float_specs, resolve_bool, resolve_float, resolve_int,
@@ -53,9 +54,11 @@ impl Default for GateSettings {
     }
 }
 
-/// One detection channel's hard-gate state (design 27, R-ae). Linked frames
+/// One detection channel's gate state (design 27, R-ae). Linked frames
 /// advance only slot 0 and write its gain to every channel; unlinked frames
-/// advance one envelope per detection channel.
+/// advance one envelope per detection channel. The same slots carry the hard
+/// gate and the expander/duck paths (R-cu dispatches per frame), so switching
+/// paths mid-run hands over envelope, gain, hold and open state untouched.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GateEnvelope {
     envelope: f64,
@@ -77,8 +80,18 @@ impl GateEnvelope {
     };
 }
 
-/// Peak gate whose detector runs through the shared sidechain conditioner
-/// (design 27, S3a-5b). Persistent state occupies fixed storage allocated at
+/// The gate's block-constant request: the shared conditioning controls plus
+/// the duck switch that re-weights [`Gate::frame_gain`]'s per-frame dispatch
+/// (a Bool reads once per block, like the other discrete schema entries).
+#[derive(Debug, Clone, Copy)]
+struct GateControls {
+    sidechain: SidechainControls,
+    duck: bool,
+}
+
+/// Peak gate with a downward-expander slope and a duck (invert) mode, whose
+/// detector runs through the shared sidechain conditioner (design 27,
+/// S3a-5b/5c). Persistent state occupies fixed storage allocated at
 /// construction — one gate envelope per budget channel, plus the
 /// `MAX_CHANNELS` sidechain scratch (2 KB) since a feed's width is free until
 /// a plan binds port 1. Construction fixes the main-IO channel budget that
@@ -353,6 +366,135 @@ impl Gate {
         envelope.gain
     }
 
+    /// One frame of gain for one detection slot: the verbatim hard gate while
+    /// this frame's samples sit on its parameters, the continuous expander
+    /// curve otherwise (design 27, S3a-5c). The decision is evaluated per
+    /// frame (R-cu): `duck` is block-constant (a Bool), but `ratio` and
+    /// `knee` are this frame's ramp samples from the same `[FloatRamp;
+    /// 7].sample(frame)` pass as the core values. A finished ramp returns its
+    /// bare target (`FloatRamp::at_progress`), so pulling ratio back to 100
+    /// and knee back to 0 resumes the hard gate exactly, with no 1-ULP
+    /// residue of the interpolation keeping the formula path alive. Neither
+    /// the path switch nor a duck switch resets any state: envelope, gain,
+    /// hold and open hand over as they stand, so the gain glides from its
+    /// current value toward the new target instead of clicking.
+    fn frame_gain(
+        envelope: &mut GateEnvelope,
+        peak: f64,
+        values: [f64; 7],
+        duck: bool,
+        sr: f64,
+    ) -> f64 {
+        let [core @ .., ratio, knee] = values;
+        if !duck && ratio >= 100.0 && knee == 0.0 {
+            Self::envelope_gain(envelope, peak, core, sr)
+        } else {
+            Self::expander_gain(envelope, peak, values, duck, sr)
+        }
+    }
+
+    /// Advances one channel's gate state with the continuous target of the
+    /// expander (or duck) curve and returns the frame's gain (design 27,
+    /// S3a-5c, R-cv). The envelope follower and the open/hold decision are
+    /// the hard gate's expressions verbatim; the target gain differs:
+    ///
+    /// * the shared knee curve is the target attenuation's sole source of
+    ///   truth. The post-update envelope converts to dB (`-inf` at exact
+    ///   silence, so `log10` never sees a zero) and feeds the curve with the
+    ///   overshoot — `threshold − level` in gate mode (the compressor's
+    ///   `above` with its operands swapped) and `level − threshold` in duck
+    ///   mode. The curve applies at every level, so attenuation ramps in
+    ///   smoothly through the knee/2 band on each side of the threshold;
+    ///   `open` never clamps the target to unity — it only drives the hold
+    ///   counter;
+    /// * while the detector holds (open, envelope below the threshold) the
+    ///   target freezes at the curve's threshold value — `slope·knee/8`,
+    ///   zero for the hard knee — so hold still bridges the gap instead of
+    ///   becoming a no-op on the continuous paths, resuming the curve when
+    ///   the hold expires;
+    /// * the attenuation is capped by the range floor, which also folds the
+    ///   infinite overshoot of deep silence onto a finite gain;
+    /// * the time constant follows the gain movement direction of each mode
+    ///   (R-ai): gate mode keeps the hard gate's rising-uses-attack, duck
+    ///   mode mirrors it into falling-uses-attack.
+    ///
+    /// With knee 0 this is bit-identical to the per-state clamp it replaced:
+    /// the curve is 0 dB at and above the threshold (the `above <= −knee/2`
+    /// branch with a zero knee), which is exactly what the clamp produced
+    /// while open, so the default gate keeps rendering the same samples.
+    ///
+    /// First-frame initialization follows the mode (R-ai): the duck's resting
+    /// state is unattenuated (its deep-below-threshold curve value is 0 dB),
+    /// the expander's is the range floor like the hard gate; `open` starts
+    /// `false` either way. The `initialized` guard keeps this a first-frame-
+    /// only event, so a duck switch later in the run never re-seeds the gain.
+    fn expander_gain(
+        envelope: &mut GateEnvelope,
+        peak: f64,
+        values: [f64; 7],
+        duck: bool,
+        sr: f64,
+    ) -> f64 {
+        let [
+            threshold_db,
+            attack_ms,
+            release_ms,
+            hold_ms,
+            range_db,
+            ratio,
+            knee,
+        ] = values;
+        let sample_rate = sanitize_sample_rate(sr);
+        if !envelope.initialized {
+            envelope.gain = if duck { 1.0 } else { db_to_gain(range_db) };
+            envelope.initialized = true;
+        }
+        if peak >= envelope.envelope {
+            envelope.envelope = smooth(envelope.envelope, peak, attack_ms, sample_rate);
+        } else {
+            envelope.envelope = smooth(envelope.envelope, peak, release_ms, sample_rate);
+        }
+        let threshold = db_to_gain(threshold_db);
+        if envelope.envelope >= threshold {
+            envelope.open = true;
+            envelope.hold_elapsed_frames = 0;
+        } else if envelope.open {
+            let hold_frames = (hold_ms * sample_rate / 1_000.0).ceil() as u64;
+            if envelope.hold_elapsed_frames < hold_frames {
+                envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
+            } else {
+                envelope.open = false;
+            }
+        }
+        let level_db = if envelope.envelope > 0.0 {
+            20.0 * envelope.envelope.log10()
+        } else {
+            f64::NEG_INFINITY
+        };
+        let att_db = if duck {
+            Compressor::target_reduction(level_db, threshold_db, ratio, knee)
+        } else {
+            Compressor::target_reduction(threshold_db, level_db, ratio, knee)
+        };
+        let att_db = if envelope.open && envelope.envelope < threshold {
+            Compressor::target_reduction(threshold_db, threshold_db, ratio, knee)
+        } else {
+            att_db
+        };
+        let att_db = att_db.min(-range_db);
+        let target = db_to_gain(-att_db);
+        // The time constant follows the gain movement direction of each mode
+        // (R-ai): gate mode is today's rising-uses-attack, duck mode mirrors
+        // it into falling-uses-attack.
+        let time = if (target > envelope.gain) == duck {
+            release_ms
+        } else {
+            attack_ms
+        };
+        envelope.gain = smooth(envelope.gain, target, time, sample_rate);
+        envelope.gain
+    }
+
     /// The published detector reading (R-p, R-bx). Linked frames advance only
     /// slot 0 and every channel renders with its gain (R-ae), so after a
     /// linked frame the reading is slot 0's value — exactly what the
@@ -378,15 +520,17 @@ impl Gate {
     /// connected and `None` when it is not; a connected zero-width feed is
     /// folded to unconnected here (`feed_width == 0` maps to `None`), a
     /// shape `validate_io` already makes unreachable. `controls` is the
-    /// block-constant discrete schema; the filter frequencies and the stereo
-    /// link ride per-frame ramp samples in `side_ramps` (HPF, LPF, link).
+    /// block-constant discrete schema, duck switch included; the filter
+    /// frequencies and the stereo link ride per-frame ramp samples in
+    /// `side_ramps` (HPF, LPF, link), and `ramps` carries the expander's
+    /// ratio and knee beside the five core floats.
     fn process_linked<S: ProcessingSample, Io: FrameIo<S>>(
         &mut self,
         io: &mut Io,
         feed: Option<AudioBlock<'_, S>>,
-        ramps: [FloatRamp; 5],
+        ramps: [FloatRamp; 7],
         side_ramps: [FloatRamp; 3],
-        controls: SidechainControls,
+        controls: GateControls,
         sample_rate: f64,
     ) {
         // The kernel learns its rate from the context every block (as before);
@@ -413,21 +557,29 @@ impl Gate {
                 &self.main_frame[..channels],
                 (feed_width > 0).then(|| &self.side_frame[..feed_width]),
                 SidechainFrame {
-                    source: controls.source,
-                    audition: controls.audition,
-                    hpf_enabled: controls.hpf_enabled,
+                    source: controls.sidechain.source,
+                    audition: controls.sidechain.audition,
+                    hpf_enabled: controls.sidechain.hpf_enabled,
                     hpf_freq_hz: hpf_hz,
-                    lpf_enabled: controls.lpf_enabled,
+                    lpf_enabled: controls.sidechain.lpf_enabled,
                     lpf_freq_hz: lpf_hz,
                 },
             );
             if link >= 1.0 {
                 // Linked fast path, numerically the pre-sidechain kernel
                 // (R-ae): the amplitude maximum drives slot 0's envelope and
-                // its gain serves every channel.
+                // its gain serves every channel. On the default parameters
+                // `frame_gain` dispatches to the verbatim hard gate, so this
+                // path stays bit-identical to it (golden).
                 let peak = (0..channels)
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
-                let gain = Self::envelope_gain(&mut self.envelopes[0], peak, values, sample_rate);
+                let gain = Self::frame_gain(
+                    &mut self.envelopes[0],
+                    peak,
+                    values,
+                    controls.duck,
+                    sample_rate,
+                );
                 self.gains[..channels].fill(gain);
                 self.was_linked = true;
             } else {
@@ -446,10 +598,11 @@ impl Gate {
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
                 for channel in 0..channels {
                     let peak = linked_amplitude(sc.samples[channel].abs(), peak_max, link);
-                    self.gains[channel] = Self::envelope_gain(
+                    self.gains[channel] = Self::frame_gain(
                         &mut self.envelopes[channel],
                         peak,
                         values,
+                        controls.duck,
                         sample_rate,
                     );
                 }
@@ -547,7 +700,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
         params: ProcessParameters<'_>,
         signals: crate::signal::ProcessSignals<'_>,
     ) {
-        let ramps: [_; 5] = std::array::from_fn(|index| {
+        let ramps: [_; 7] = std::array::from_fn(|index| {
             params
                 .float(ParameterId(index as u32))
                 .expect("validated gate parameter")
@@ -556,7 +709,8 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
             .map(|id| params.float(id).expect("validated gate parameter"));
         // The discrete schema rides the block-constant parameter state (a
         // discrete change applies at a block boundary), decoded exactly like
-        // `resolve_settings` decodes it.
+        // `resolve_settings` decodes it. The duck switch joins the gate's own
+        // Bools; its per-frame weight lives in `frame_gain`'s dispatch.
         let source = match params
             .discrete(Self::SC_SOURCE)
             .expect("validated gate parameter")
@@ -564,7 +718,8 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
             ParamValue::Int(value) => SidechainSource::from_int(value),
             _ => unreachable!("validated int parameter"),
         };
-        let [audition, hpf_enabled, lpf_enabled] = [
+        let [duck, audition, hpf_enabled, lpf_enabled] = [
+            Self::DUCK,
             Self::SC_AUDITION,
             Self::SC_HPF_ENABLED,
             Self::SC_LPF_ENABLED,
@@ -575,11 +730,14 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
                 _ => unreachable!("validated bool parameter"),
             },
         );
-        let controls = SidechainControls {
-            source,
-            audition,
-            hpf_enabled,
-            lpf_enabled,
+        let controls = GateControls {
+            sidechain: SidechainControls {
+                source,
+                audition,
+                hpf_enabled,
+                lpf_enabled,
+            },
+            duck,
         };
         linked_io!(
             io,

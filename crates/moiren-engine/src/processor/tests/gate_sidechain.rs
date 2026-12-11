@@ -1,10 +1,14 @@
-//! Gate sidechain tests (design 27, S3a-5a/5b). The contract half pins the
+//! Gate sidechain tests (design 27, S3a-5a/5b/5c). The contract half pins the
 //! schema, the settings backfill, the IO admission matrix and the serde
 //! compatibility surface; the frame-loop half drives the hard-gate detector
 //! through a wired feed (link blend, filters, source selection, audition,
 //! link switching, published reading) while the golden regression proves the
-//! default parameter path is unchanged. The expander path (ratio, knee, duck)
-//! stays unwired here and arrives with S3a-5c.
+//! default parameter path is unchanged. The expander half (S3a-5c, R-cv)
+//! pins the continuous paths: ratio scaling, the range floor, the shared
+//! knee curve continuous through the threshold, the hold freeze at the
+//! curve's threshold value, the duck mirror with its swapped time constants,
+//! mid-run duck switching and the per-frame dispatch that resumes the hard
+//! gate exactly.
 
 use super::*;
 use crate::{buffer::PreparedIo, control::ControlError};
@@ -671,16 +675,17 @@ fn assert_equal(actual: &[f64], expected: &[f64]) {
 /// Renders the main input plus an optional sidechain feed through one gate.
 /// `side` rides port 1 (`None` keeps the port unconnected, so an `Auto`
 /// source detects internally); its outer slice is the feed's channel count
-/// and may have any nonzero width. `events` are instant (`ramp_frames = 0`)
-/// parameter switches at their absolute frame; the runtime is segmented so a
-/// mid-chunk event splits the render there.
+/// and may have any nonzero width. `events` are `(parameter, frame, value,
+/// ramp_frames)` parameter switches at their absolute frame; a zero ramp
+/// jumps instantly while a longer one interpolates, and the runtime is
+/// segmented so a mid-chunk event splits the render there.
 fn render<S: ProcessingSample>(
     settings: GateSettings,
     main: &[Vec<f64>],
     side: Option<&[Vec<f64>]>,
     chunks: &[usize],
     in_place: bool,
-    events: &[(ParameterId, u64, ParamValue)],
+    events: &[(ParameterId, u64, ParamValue, u32)],
     sr: f64,
 ) -> Vec<Vec<f64>> {
     let frames = main[0].len();
@@ -760,7 +765,7 @@ fn render<S: ProcessingSample>(
         frames as u64 + 1,
     )
     .unwrap();
-    for (index, &(parameter, at, value)) in events.iter().enumerate() {
+    for (index, &(parameter, at, value, ramp_frames)) in events.iter().enumerate() {
         assert_eq!(
             control
                 .submit(
@@ -774,7 +779,7 @@ fn render<S: ProcessingSample>(
                         },
                         at: ApplyAt::Frame(at),
                         value,
-                        ramp_frames: 0,
+                        ramp_frames,
                     },
                     0,
                 )
@@ -1009,8 +1014,8 @@ fn audition_crossfades_toward_the_detector_and_back() {
         let main = vec![vec![0.01; FRAMES], vec![0.01; FRAMES]];
         let feed = vec![vec![1.0; FRAMES]];
         let events = [
-            (Gate::SC_AUDITION, 2, ParamValue::Bool(true)),
-            (Gate::SC_AUDITION, 600, ParamValue::Bool(false)),
+            (Gate::SC_AUDITION, 2, ParamValue::Bool(true), 0),
+            (Gate::SC_AUDITION, 600, ParamValue::Bool(false), 0),
         ];
         let output = render::<S>(
             immediate(),
@@ -1070,7 +1075,7 @@ fn leaving_the_linked_path_carries_the_running_envelope() {
             ..immediate()
         };
         let loud = vec![vec![1.0; 8], vec![1.0; 8]];
-        let events = [(Gate::SC_LINK, 4, ParamValue::Float(0.5))];
+        let events = [(Gate::SC_LINK, 4, ParamValue::Float(0.5), 0)];
         let switched = render::<S>(settings, &loud, None, &[4, 4], false, &events, 1_000.0);
         let linked = render::<S>(settings, &loud, None, &[4, 4], false, &[], 1_000.0);
         // Frames 0..4 share the linked run, and the first frame after the
@@ -1291,4 +1296,490 @@ fn the_linked_reading_ignores_another_channels_stale_close() {
         opened.abs() < 1e-6,
         "the reading kept a stale slot's close: {opened}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Expander and duck frames (S3a-5c): the continuous paths beside the hard
+// gate. Every steady-state expectation goes through the production knee
+// function (`Compressor::target_reduction`, R-bc) so the expected values
+// cannot drift from the kernel's.
+// ---------------------------------------------------------------------------
+
+/// Renders one constant probe level through the gate and asserts the steady
+/// attenuation matches the shared knee curve. The output sits at
+/// `level · db(-att)`, so the claim divides the render by the stored level
+/// (the absolute samples shrink below `close`'s tolerance at large
+/// attenuations).
+fn probe<S: ProcessingSample>(settings: GateSettings, level: f64, ratio: f64, knee: f64) {
+    let quiet = vec![vec![level; 4]];
+    let stored = seeded::<S>(&quiet);
+    let output = render::<S>(settings, &quiet, None, &[4], false, &[], 48_000.0);
+    let att = Compressor::target_reduction(-12.0, 20.0 * level.log10(), ratio, knee);
+    for &sample in &output[0] {
+        close(sample / stored[0][0], db(-att));
+    }
+}
+
+#[test]
+fn expander_ratio_scales_the_closed_gain_and_ratio_100_returns_to_the_hard_gate() {
+    fn check<S: ProcessingSample>() {
+        // A constant detector 20 dB below the -12 dB threshold: closed with
+        // ratio 2 halves the overshoot (10 dB), while ratio 100 with knee 0
+        // dispatches to the hard gate and rides the full -80 dB range —
+        // numerically today's kernel (golden proves the bit equality; this
+        // cell pins the number so a kernel stuck on the formula's 0.99·below
+        // lands 20 dB high here).
+        let level = db(-32.0);
+        let quiet = vec![vec![level; 4]];
+        let stored = seeded::<S>(&quiet);
+        let output = render::<S>(
+            GateSettings {
+                ratio: 2.0,
+                ..immediate()
+            },
+            &quiet,
+            None,
+            &[4],
+            false,
+            &[],
+            48_000.0,
+        );
+        let att = Compressor::target_reduction(-12.0, 20.0 * level.log10(), 2.0, 0.0);
+        for &sample in &output[0] {
+            close(sample / stored[0][0], db(-att));
+        }
+        let hard = render::<S>(immediate(), &quiet, None, &[4], false, &[], 48_000.0);
+        for &sample in &hard[0] {
+            close(sample / stored[0][0], db(-80.0));
+        }
+        assert!(
+            (hard[0][0] - output[0][0]).abs() > 0.005,
+            "ratio 100 did not leave the formula path: {} vs {}",
+            hard[0][0],
+            output[0][0]
+        );
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn the_expander_never_attenuates_past_the_range_floor() {
+    fn check<S: ProcessingSample>() {
+        // 88 dB below the threshold the straight segment wants 44 dB; a
+        // -30 dB range floor caps it, so the gain rides the floor and not
+        // the slope (an uncapped kernel renders db(-44), 14 dB deeper).
+        let level = db(-100.0);
+        let quiet = vec![vec![level; 4]];
+        let stored = seeded::<S>(&quiet);
+        let capped = GateSettings {
+            ratio: 2.0,
+            range_db: -30.0,
+            ..immediate()
+        };
+        let output = render::<S>(capped, &quiet, None, &[4], false, &[], 48_000.0);
+        let att = Compressor::target_reduction(-12.0, 20.0 * level.log10(), 2.0, 0.0);
+        assert!(
+            att > 30.0,
+            "the probe no longer reaches past the floor: {att}"
+        );
+        for &sample in &output[0] {
+            close(sample / stored[0][0], db(-30.0));
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn the_knee_curve_is_continuous_across_the_threshold() {
+    fn check<S: ProcessingSample>() {
+        // The shared curve is the target attenuation's sole source of truth
+        // on both sides of the threshold (R-cv). Ratio 2, knee 20: zero past
+        // the window's upper edge (+10 dB), the quadratic through the
+        // threshold itself (slope·knee/8 = 1.25 dB) out to the lower edge,
+        // the straight segment beyond. Six probes above (including the
+        // threshold) and eight below all match the production function, and
+        // adjacent probes may only differ by slope·spacing — a bound the
+        // former "0 dB while open" clamp fails with a 1.25 dB step at the
+        // threshold crossing. knee 0 keeps today's fold: unity at and above
+        // the threshold, the bare line below.
+        const ABOVE: [f64; 6] = [-10.0, -7.5, -5.0, -2.5, -1.0, 0.0];
+        const BELOW: [f64; 8] = [1.0, 2.5, 5.0, 7.5, 9.9, 10.0, 15.0, 20.0];
+        for &knee in &[20.0_f64, 0.0] {
+            let mut previous: Option<(f64, f64)> = None;
+            for &below in ABOVE.iter().chain(BELOW.iter()) {
+                let level = db(-12.0 - below);
+                let settings = GateSettings {
+                    ratio: 2.0,
+                    knee_db: knee,
+                    ..immediate()
+                };
+                probe::<S>(settings, level, 2.0, knee);
+                let att = Compressor::target_reduction(-12.0, 20.0 * level.log10(), 2.0, knee);
+                if let Some((previous_below, previous_att)) = previous {
+                    let spacing = below - previous_below;
+                    assert!(
+                        att >= previous_att - 1e-9,
+                        "the curve folded back at {below} dB"
+                    );
+                    assert!(
+                        att - previous_att <= 0.5 * spacing + 1e-9,
+                        "the curve stepped {} dB across {spacing} dB of level",
+                        att - previous_att
+                    );
+                }
+                previous = Some((below, att));
+            }
+        }
+        // The knee fattens the shallow end against the bare line and both
+        // end on the same straight segment: at 5 dB down the knee-20 curve
+        // carries 0.3125 dB more than the fold's 0 dB.
+        let shallow =
+            |knee| Compressor::target_reduction(-12.0, 20.0 * db(-7.0).log10(), 2.0, knee);
+        assert!(
+            shallow(20.0) > shallow(0.0) + 0.25,
+            "knee 20 did not fatten the fold above the threshold"
+        );
+        // knee 0 at the threshold: the curve is 0 dB there, so the gate
+        // passes — bit for bit where the seed can hold the threshold exactly
+        // (an f32 seed narrows a hair to one side of it, where either
+        // side's answer is legitimate and the bitwise claim does not exist).
+        let threshold = db(-12.0);
+        let quiet = vec![vec![threshold; 4]];
+        let stored = seeded::<S>(&quiet);
+        let settings = GateSettings {
+            ratio: 2.0,
+            knee_db: 0.0,
+            ..immediate()
+        };
+        let output = render::<S>(settings, &quiet, None, &[4], false, &[], 48_000.0);
+        if S::from_f64(threshold).to_f64() == threshold {
+            assert_equal(&output[0], &stored[0]);
+        } else {
+            for &sample in &output[0] {
+                close(sample / stored[0][0], 1.0);
+            }
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn the_hold_freezes_the_curve_at_the_threshold() {
+    fn check<S: ProcessingSample>() {
+        const SR: f64 = 1_000.0;
+        // A level 5 dB above the threshold — inside knee 20's upper window —
+        // opens the detector onto the curve's above-threshold shoulder
+        // (0.3125 dB at ratio 2; unity for knee 0), then drops 8 dB under
+        // the threshold and stays there past a 50 ms hold: the envelope
+        // settles below the threshold and the target freezes at the curve's
+        // threshold value — slope·knee/8 = 1.25 dB at knee 20, 0 dB at
+        // knee 0 — until the hold expires and the curve resumes at the
+        // resting level's value (the quadratic at 8 dB down ≈ 4.05 dB, its
+        // straight line at knee 0). The former "attenuate only while closed"
+        // clamp renders unity mid-hold at knee 20; a kernel that skips the
+        // freeze renders the resting level's curve value there instead.
+        let loud = db(-7.0);
+        let mut burst = vec![loud; 30];
+        burst.extend(vec![db(-20.0); 120]);
+        let main = vec![burst];
+        let stored = seeded::<S>(&main);
+        for &knee in &[20.0_f64, 0.0] {
+            let settings = GateSettings {
+                ratio: 2.0,
+                knee_db: knee,
+                attack_ms: 0.0,
+                release_ms: 2.0,
+                hold_ms: 50.0,
+                ..immediate()
+            };
+            let output = render::<S>(settings, &main, None, &[150], false, &[], SR);
+            let loud_db = 20.0 * loud.log10();
+            let resting_db = 20.0 * db(-20.0).log10();
+            // Above-threshold steady state: the curve's shoulder, not unity.
+            let shoulder = Compressor::target_reduction(-12.0, loud_db, 2.0, knee);
+            close(output[0][10] / stored[0][10], db(-shoulder));
+            // Mid-hold (the envelope crossed under around frame 31 and the
+            // hold runs 50 frames): the frozen threshold value, not unity,
+            // not the resting level's curve value.
+            let frozen = Compressor::target_reduction(-12.0, -12.0, 2.0, knee);
+            close(output[0][60] / stored[0][60], db(-frozen));
+            // After the hold expires the curve resumes at the level.
+            let resumed = Compressor::target_reduction(-12.0, resting_db, 2.0, knee);
+            close(output[0][120] / stored[0][120], db(-resumed));
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn the_duck_knee_mirrors_the_curve_through_the_threshold() {
+    fn check<S: ProcessingSample>() {
+        // Duck with knee 20 mirrors the same continuity: attenuation starts
+        // inside knee/2 below the threshold (0.3125 dB at 5 dB down — a
+        // cell the former `open` clamp rendered at unity), reaches
+        // slope·knee/8 = 1.25 dB at the threshold itself, and rides the
+        // quadratic and line above it.
+        const PROBES: [f64; 5] = [5.0, 0.0, -5.0, -10.0, -15.0];
+        for &below in PROBES.iter() {
+            let level = db(-12.0 - below);
+            let quiet = vec![vec![level; 4]];
+            let stored = seeded::<S>(&quiet);
+            let settings = GateSettings {
+                ratio: 2.0,
+                knee_db: 20.0,
+                duck: true,
+                ..immediate()
+            };
+            let output = render::<S>(settings, &quiet, None, &[4], false, &[], 48_000.0);
+            let att = Compressor::target_reduction(20.0 * level.log10(), -12.0, 2.0, 20.0);
+            for &sample in &output[0] {
+                close(sample / stored[0][0], db(-att));
+            }
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn duck_mode_mirrors_the_gate_and_keeps_its_time_constants_straight() {
+    fn check<S: ProcessingSample>() {
+        const SR: f64 = 1_000.0;
+        // The formula pin (R-ai): duck always attenuates by the shared curve,
+        // even at ratio 100 / knee 0 — 0.99 of the 12 dB overshoot, not the
+        // hard gate's range constant. With attack 0 the very first frame
+        // already sits on that floor: a range-constant kernel lands 68 dB
+        // lower and a kernel that drops on release barely moves.
+        let loud = vec![vec![1.0; 4]];
+        let settings = GateSettings {
+            duck: true,
+            attack_ms: 0.0,
+            release_ms: 20.0,
+            ..immediate()
+        };
+        let output = render::<S>(settings, &loud, None, &[4], false, &[], SR);
+        let att = Compressor::target_reduction(0.0, -12.0, 100.0, 0.0);
+        for &sample in &output[0] {
+            close(sample, db(-att));
+        }
+        // First frame from unity: with a 2 ms attack the first loud frame
+        // only leans toward the duck's target from the duck's unity seed — a
+        // range-floor seed (the expander/hard-gate one) starts 60 dB lower,
+        // and a kernel that did not mirror the open state would not
+        // attenuate at all while the detector is open.
+        let mut burst = vec![1.0_f64; 12];
+        burst.extend(vec![0.01; 400]);
+        let main = vec![burst];
+        let stored = seeded::<S>(&main);
+        let settings = GateSettings {
+            duck: true,
+            attack_ms: 2.0,
+            release_ms: 20.0,
+            ..immediate()
+        };
+        let output = render::<S>(settings, &main, None, &[412], false, &[], SR);
+        assert!(
+            output[0][0] > 0.85 && output[0][0] < 0.99,
+            "first duck frame did not start from unity: {}",
+            output[0][0]
+        );
+        assert!(
+            output[0][10] < 0.55,
+            "duck never attenuated while open: {}",
+            output[0][10]
+        );
+        // The quiet tail sits below the threshold, so after its hold the
+        // duck closes and the gain glides back to unity through release
+        // (20 ms here, 400 frames of tail).
+        assert!(
+            (output[0][411] - stored[0][411]).abs() < 2e-6,
+            "duck never released back to unity: {}",
+            output[0][411]
+        );
+        // The direction pin with lopsided constants (R-ai): attack rides the
+        // gain drop, release the recovery. Both ducks are open well before
+        // frame 40, where the attack-0 duck has long landed on its floor and
+        // the attack-100 one barely left unity; after the silence, the
+        // release-0 duck snaps straight back to unity while the release-100
+        // one is still climbing 20 frames later.
+        let mut stretch = vec![1.0_f64; 120];
+        stretch.extend(vec![0.0; 200]);
+        let main = vec![stretch];
+        let stored = seeded::<S>(&main);
+        let fast_drop = GateSettings {
+            duck: true,
+            attack_ms: 0.0,
+            release_ms: 100.0,
+            ..immediate()
+        };
+        let slow_drop = GateSettings {
+            duck: true,
+            attack_ms: 100.0,
+            release_ms: 0.0,
+            ..immediate()
+        };
+        let fast = render::<S>(fast_drop, &main, None, &[320], false, &[], SR);
+        let slow = render::<S>(slow_drop, &main, None, &[320], false, &[], SR);
+        assert!(
+            slow[0][40] - fast[0][40] > 0.2,
+            "the gain drop did not ride attack: {} vs {}",
+            slow[0][40],
+            fast[0][40]
+        );
+        assert_equal(&slow[0][121..126], &stored[0][121..126]);
+        assert!(
+            1.0 - fast[0][319] > 0.02,
+            "the recovery did not ride release: {}",
+            fast[0][319]
+        );
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn switching_duck_mid_run_keeps_the_gain_gliding() {
+    // Duck from the start, then off and on again through the real parameter
+    // channel. The loud input keeps the detector open throughout, so each
+    // switch only re-targets the running gain and it must glide: every
+    // adjacent pair stays within one 2 ms smoothing step, the off recovery
+    // never dips back down, and the switch frames land mid-glide instead of
+    // on either mode's first-frame seed (a re-seeded kernel snaps by more
+    // than the bound or dips against the monotone stretch).
+    fn check<S: ProcessingSample>() {
+        let loud = vec![vec![1.0; 90]];
+        let settings = GateSettings {
+            duck: true,
+            attack_ms: 2.0,
+            release_ms: 2.0,
+            range_db: -80.0,
+            ..immediate()
+        };
+        let events = [
+            (Gate::DUCK, 30, ParamValue::Bool(false), 0),
+            (Gate::DUCK, 60, ParamValue::Bool(true), 0),
+        ];
+        let output = render::<S>(
+            settings,
+            &loud,
+            None,
+            &[30, 30, 30],
+            false,
+            &events,
+            1_000.0,
+        );
+        for window in output[0].windows(2) {
+            assert!(
+                (window[1] - window[0]).abs() <= 0.45,
+                "the duck switch clicked: {} -> {}",
+                window[0],
+                window[1]
+            );
+        }
+        assert!(
+            output[0][29] < 0.3,
+            "duck never reached its floor: {}",
+            output[0][29]
+        );
+        assert!(
+            output[0][59] > 0.95,
+            "duck-off never recovered: {}",
+            output[0][59]
+        );
+        assert!(
+            output[0][30] > 0.5,
+            "duck-off reset to a seed: {}",
+            output[0][30]
+        );
+        for pair in output[0][30..60].windows(2) {
+            assert!(
+                pair[1] >= pair[0] - 1e-9,
+                "duck-off dipped mid-recovery: {} -> {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(
+            output[0][60] > 0.5,
+            "duck-on reset to a seed: {}",
+            output[0][60]
+        );
+        assert!(
+            output[0][89] < 0.3,
+            "duck-on never re-dove: {}",
+            output[0][89]
+        );
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn returning_ratio_and_knee_to_the_hard_gate_resumes_it_exactly() {
+    // R-cu: ratio and knee ride per-frame ramp samples, and a finished ramp
+    // hands back its bare target — so pulling the ratio from 50 to 100 (and
+    // the knee from 20 to 0) through the real parameter channel, ramped over
+    // 4 frames, must return the steady attenuation to the -60 dB range
+    // constant, not to the formula path (19.6 dB at ratio 50, 19.8 dB at
+    // ratio 100 — 40 dB above the floor at 20 dB under the threshold).
+    fn check<S: ProcessingSample>() {
+        let level = db(-32.0);
+        let quiet = vec![vec![level; 24]];
+        let stored = seeded::<S>(&quiet);
+        let base = GateSettings {
+            ratio: 50.0,
+            range_db: -60.0,
+            ..immediate()
+        };
+        let events = [(Gate::RATIO, 8, ParamValue::Float(100.0), 4)];
+        let output = render::<S>(base, &quiet, None, &[24], false, &events, 48_000.0);
+        let formula = Compressor::target_reduction(-12.0, 20.0 * level.log10(), 50.0, 0.0);
+        for &sample in output[0].iter().take(8) {
+            close(sample / stored[0][0], db(-formula));
+        }
+        for &sample in output[0].iter().skip(20) {
+            close(sample / stored[0][0], db(-60.0));
+        }
+        let base = GateSettings {
+            knee_db: 20.0,
+            range_db: -60.0,
+            ..immediate()
+        };
+        let events = [(Gate::KNEE, 8, ParamValue::Float(0.0), 4)];
+        let output = render::<S>(base, &quiet, None, &[24], false, &events, 48_000.0);
+        let formula = Compressor::target_reduction(-12.0, 20.0 * level.log10(), 100.0, 20.0);
+        for &sample in output[0].iter().take(8) {
+            close(sample / stored[0][0], db(-formula));
+        }
+        for &sample in output[0].iter().skip(20) {
+            close(sample / stored[0][0], db(-60.0));
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+#[test]
+fn silence_stays_finite_on_both_continuous_paths() {
+    // Exact silence must take the -inf level branch: log10(0) would feed the
+    // knee curve an infinite overshoot and the knee's own inf-inf turns it
+    // into NaN. The expander closes onto the range floor and the duck passes
+    // at unity; both multiply plain zeros, so any NaN gain shows up here.
+    let silence = vec![vec![0.0; 8]];
+    for &duck in &[false, true] {
+        let settings = GateSettings {
+            ratio: 2.0,
+            knee_db: 20.0,
+            duck,
+            ..immediate()
+        };
+        let output = render::<f64>(settings, &silence, None, &[8], false, &[], 48_000.0);
+        for &sample in &output[0] {
+            assert!(sample == 0.0, "silence rendered as {sample}");
+        }
+    }
 }
