@@ -89,7 +89,7 @@ fn node_kinds_create_fixed_layouts_and_bus_starts_without_inputs() {
         (NodeKind::Source, 6, 0, 1),
         (NodeKind::Sink, 6, 1, 0),
         (NodeKind::Gain, 6, 1, 1),
-        (NodeKind::Compressor, 6, 1, 1),
+        (NodeKind::Compressor, 6, 2, 1),
         (NodeKind::Bus, 6, 0, 1),
         (NodeKind::Pan, 2, 1, 1),
     ] {
