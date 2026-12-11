@@ -1,52 +1,54 @@
 #!/usr/bin/env bash
-# Map a pull-request diff to the CI surfaces that must run for it.
+# Map a pull-request diff (or --all for pushes to main) to the CI surfaces
+# that must run for it.
 #
 # Surfaces (consumed by .github/workflows/runtime-foundation.yml):
-#   pkgs       workspace crates to check/test, including every downstream
-#              dependent (dependents must re-test when a dependency moves)
-#   lint_pkgs  crates whose own code changed (cargo clippy targets)
-#   miri_pkgs  pkgs minus moiren-app and moiren-plugins; gates the
-#              miri_suites matrix entries (plugin tests spawn rustc and load
-#              real dylibs, either of which aborts Miri)
-#   rtcheck    the standalone rt-check harness (path-depends on core/engine/audio)
-#   vad        the C++ VAD driver host suites
-#   any        true when any surface above applies; gates the test job
+#   pkgs             workspace crates to test on Windows (with downstream closure)
+#   linux_pkgs       portable subset of pkgs tested on Linux (excludes moiren-app
+#                    Windows desktop GPUI shell)
+#   lint_pkgs        crates whose own code changed (clippy on Windows)
+#   linux_lint_pkgs  portable subset of lint_pkgs (clippy on Linux)
+#   miri_pkgs        pkgs minus moiren-app, moiren-plugins, and moiren-core
+#                    (moiren-core forbids unsafe_code at compile time); gates Miri
+#   miri_matrix      compact JSON array of only the Miri suites needed for miri_pkgs
+#   rtcheck          the standalone rt-check harness (path-depends on core/engine/audio)
+#   vad              the C++ VAD driver host suites
+#   any              true when any Windows test surface applies
+#   linux_any        true when any Linux test surface applies
 #
 # Unknown paths conservatively select the full suite, as do root manifest,
-# lockfile, toolchain and workflow changes. Documentation, assets and
+# lockfile, toolchain and workflow/script changes. Documentation, assets and
 # audio-hack-lab match current CI coverage: nothing runs for them.
 #
 # Usage:
 #   detect-changes.sh --base <rev> --output <file>   # diff merge-base(rev, HEAD)..HEAD
 #   detect-changes.sh --files <list> --output <file> # list = newline-separated paths
+#   detect-changes.sh --all --output <file>          # select all surfaces (push to main)
 # key=value lines are appended to --output ($GITHUB_OUTPUT format); a short
 # human summary goes to stderr. --output defaults to stdout.
 set -euo pipefail
 
 base=""
 files=""
+all_mode=false
 output="/dev/stdout"
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) base="$2"; shift 2 ;;
     --files) files="$2"; shift 2 ;;
+    --all) all_mode=true; shift ;;
     --output) output="$2"; shift 2 ;;
     *) echo "detect-changes: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-if [ -n "$base" ] && [ -n "$files" ]; then
-  echo "detect-changes: --base and --files are mutually exclusive" >&2; exit 2
-fi
-if [ -z "$base" ] && [ -z "$files" ]; then
-  echo "detect-changes: one of --base or --files is required" >&2; exit 2
-fi
 
-list=$(mktemp)
-trap 'rm -f "$list"' EXIT
-if [ -n "$base" ]; then
-  git diff --name-only -M "${base}...HEAD" > "$list"
-else
-  cp "$files" "$list"
+mode_count=0
+[ -n "$base" ] && mode_count=$((mode_count + 1))
+[ -n "$files" ] && mode_count=$((mode_count + 1))
+$all_mode && mode_count=$((mode_count + 1))
+if [ "$mode_count" -ne 1 ]; then
+  echo "detect-changes: exactly one of --base, --files, or --all is required" >&2
+  exit 2
 fi
 
 # Canonical workspace order; the dependency closure below walks it so every
@@ -64,30 +66,42 @@ full=false
 vad=false
 rtcheck=false
 
-while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  case "$f" in
-    # Crate directories must match before the inert *.md pattern so in-crate
-    # docs keep testing the crate they document.
-    crates/moiren-core/*) direct[moiren-core]=true ;;
-    crates/moiren-signal/*) direct[moiren-signal]=true ;;
-    crates/moiren-plugins/*) direct[moiren-plugins]=true ;;
-    crates/moiren-engine/*) direct[moiren-engine]=true ;;
-    crates/moiren-windows-audio/*) direct[moiren-windows-audio]=true ;;
-    crates/moiren-app/*) direct[moiren-app]=true ;;
-    # The C++ driver shares the VAD ABI contract with moiren-windows-audio,
-    # so driver edits also run its Rust-side contract tests.
-    driver/vad/*) vad=true; direct[moiren-windows-audio]=true ;;
-    tools/rt-check/*) rtcheck=true ;;
-    # Root manifest, lockfile, toolchain pin and workflow changes re-run everything.
-    Cargo.toml|Cargo.lock|rust-toolchain.toml|rust-toolchain|.github/workflows/*) full=true ;;
-    # Documentation and non-build assets keep today's CI coverage: nothing.
-    *.md|docs/*|assets/*|tools/audio-hack-lab/*|.gitignore|.gitattributes|LICENSE*|PROVENANCE*) ;;
-    # Anything unrecognized is treated as build-relevant: better a full run
-    # than a silently skipped one.
-    *) full=true ;;
-  esac
-done < "$list"
+if $all_mode; then
+  full=true
+else
+  list=$(mktemp)
+  trap 'rm -f "$list"' EXIT
+  if [ -n "$base" ]; then
+    git diff --name-only -M "${base}...HEAD" > "$list"
+  else
+    cp "$files" "$list"
+  fi
+
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      # Crate directories must match before the inert *.md pattern so in-crate
+      # docs keep testing the crate they document.
+      crates/moiren-core/*) direct[moiren-core]=true ;;
+      crates/moiren-signal/*) direct[moiren-signal]=true ;;
+      crates/moiren-plugins/*) direct[moiren-plugins]=true ;;
+      crates/moiren-engine/*) direct[moiren-engine]=true ;;
+      crates/moiren-windows-audio/*) direct[moiren-windows-audio]=true ;;
+      crates/moiren-app/*) direct[moiren-app]=true ;;
+      # The C++ driver shares the VAD ABI contract with moiren-windows-audio,
+      # so driver edits also run its Rust-side contract tests.
+      driver/vad/*) vad=true; direct[moiren-windows-audio]=true ;;
+      tools/rt-check/*) rtcheck=true ;;
+      # Root manifest, lockfile, toolchain pin and workflow/script changes re-run everything.
+      Cargo.toml|Cargo.lock|rust-toolchain.toml|rust-toolchain|.github/workflows/*|.github/scripts/*) full=true ;;
+      # Documentation and non-build assets keep today's CI coverage: nothing.
+      *.md|docs/*|assets/*|tools/audio-hack-lab/*|.gitignore|.gitattributes|LICENSE*|PROVENANCE*) ;;
+      # Anything unrecognized is treated as build-relevant: better a full run
+      # than a silently skipped one.
+      *) full=true ;;
+    esac
+  done < "$list"
+fi
 
 if $full; then
   for p in "${ORDER[@]}"; do direct[$p]=true; done
@@ -104,7 +118,7 @@ any_true() {
   return 1
 }
 
-# Transitive dependents in dependency order: engine pulls core+signal,
+# Transitive dependents in dependency order: engine pulls core+signal+plugins,
 # windows-audio pulls engine, app pulls windows-audio (which transitively
 # covers its core/signal/engine dependencies).
 declare -A closure
@@ -123,29 +137,72 @@ if any_true "$rtcheck" "${closure[moiren-windows-audio]}"; then
   rtcheck=true; else rtcheck=false; fi
 
 pkgs=()
+linux_pkgs=()
 lint_pkgs=()
+linux_lint_pkgs=()
 miri_pkgs=()
 for p in "${ORDER[@]}"; do
-  if [ "${direct[$p]}" = true ]; then lint_pkgs+=("$p"); fi
+  if [ "${direct[$p]}" = true ]; then
+    lint_pkgs+=("$p")
+    # Linux CI covers portable crates; the Windows GPUI desktop shell stays on Windows.
+    if [ "$p" != moiren-app ]; then linux_lint_pkgs+=("$p"); fi
+  fi
   if [ "${closure[$p]}" = true ]; then
     pkgs+=("$p")
-    # moiren-app needs the desktop stack Miri cannot run; moiren-plugins
-    # tests spawn rustc and load real dylibs, either of which aborts Miri.
-    if [ "$p" != moiren-app ] && [ "$p" != moiren-plugins ]; then miri_pkgs+=("$p"); fi
+    if [ "$p" != moiren-app ]; then linux_pkgs+=("$p"); fi
+    # moiren-app needs the desktop stack Miri cannot run; moiren-plugins tests
+    # spawn rustc and load real dylibs (which aborts Miri); moiren-core enforces
+    # #![forbid(unsafe_code)] at compile time.
+    if [ "$p" != moiren-app ] && [ "$p" != moiren-plugins ] && [ "$p" != moiren-core ]; then
+      miri_pkgs+=("$p")
+    fi
   fi
 done
 
+# Build dynamic Miri matrix JSON containing only suites for selected miri_pkgs,
+# scoped to the contracts that exercise portable unsafe code.
+miri_entries=()
+for p in "${miri_pkgs[@]}"; do
+  case "$p" in
+    moiren-signal)
+      miri_entries+=('{"package":"moiren-signal","suite":"all","model":"stacked","targets":"","filter":""}')
+      miri_entries+=('{"package":"moiren-signal","suite":"all","model":"tree","targets":"","filter":""}')
+      ;;
+    moiren-engine)
+      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"stacked","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))"}')
+      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"tree","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))"}')
+      ;;
+    moiren-windows-audio)
+      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"}')
+      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)"}')
+      ;;
+  esac
+done
+
+miri_matrix="["
+for i in "${!miri_entries[@]}"; do
+  [ "$i" -gt 0 ] && miri_matrix+=","
+  miri_matrix+="${miri_entries[$i]}"
+done
+miri_matrix+="]"
+
 any=false
 if [ "${#pkgs[@]}" -gt 0 ] || [ "$rtcheck" = true ]; then any=true; fi
+linux_any=false
+if [ "${#linux_pkgs[@]}" -gt 0 ] || [ "$rtcheck" = true ]; then linux_any=true; fi
 
 join() { local IFS=' '; echo "$*"; }
 {
   echo "pkgs=$(join "${pkgs[@]}")"
+  echo "linux_pkgs=$(join "${linux_pkgs[@]}")"
   echo "lint_pkgs=$(join "${lint_pkgs[@]}")"
+  echo "linux_lint_pkgs=$(join "${linux_lint_pkgs[@]}")"
   echo "miri_pkgs=$(join "${miri_pkgs[@]}")"
+  echo "miri_matrix=$miri_matrix"
   echo "rtcheck=$rtcheck"
   echo "vad=$vad"
   echo "any=$any"
+  echo "linux_any=$linux_any"
 } >> "$output"
 
-echo "detect-changes: full=$full pkgs=[$(join "${pkgs[@]}")] lint=[$(join "${lint_pkgs[@]}")] miri=[$(join "${miri_pkgs[@]}")] rtcheck=$rtcheck vad=$vad any=$any" >&2
+echo "detect-changes: full=$full pkgs=[$(join "${pkgs[@]}")] linux_pkgs=[$(join "${linux_pkgs[@]}")] lint=[$(join "${lint_pkgs[@]}")] linux_lint=[$(join "${linux_lint_pkgs[@]}")] miri=[$(join "${miri_pkgs[@]}")] miri_jobs=${#miri_entries[@]} rtcheck=$rtcheck vad=$vad any=$any linux_any=$linux_any" >&2

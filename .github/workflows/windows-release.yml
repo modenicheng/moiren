@@ -83,29 +83,59 @@ jobs:
     outputs:
       filename: ${{ steps.build.outputs.filename }}
     steps:
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:CARGO_HOME, $env:RUSTUP_HOME, $env:RUNNER_TEMP) |
+            Where-Object { $_ }
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch {}
+          }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ needs.release-source.outputs.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
+      - name: Restore git mtimes for Cargo cache freshness
+        shell: pwsh
+        run: python .github/scripts/restore-mtime.py
+      - name: Configure lld-link if available
+        shell: pwsh
+        run: |
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (Test-Path $llvmBin) { $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
+          if ((Get-Command lld-link -ErrorAction SilentlyContinue) -or (Test-Path "$llvmBin\lld-link.exe")) {
+            $flags = @($env:RUSTFLAGS, '-C', 'linker=lld-link') | Where-Object { $_ }
+            ("RUSTFLAGS=" + ($flags -join ' ')) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
       - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@6fd3edff6979b79f87531400ad694fb7f2c84b1f
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: windows-installer-crt-static
+          shared-key: win-installer-crt-static-v1
+          cache-workspace-crates: true
+      - name: Restore Inno Setup cache
+        id: inno-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\inno-setup
+          key: inno-setup-6.5.4-win-x64
       - name: Install Inno Setup
         id: inno
         shell: pwsh
         run: |
-          $version = '6.5.4'
-          $setup = Join-Path $env:RUNNER_TEMP "innosetup-$version.exe"
           $installDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
-          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-$version.exe"
-          Invoke-WebRequest -Uri $url -OutFile $setup
-          if ((Get-FileHash -LiteralPath $setup).Hash -ne 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1') {
-            throw 'Inno Setup checksum mismatch.'
+          if ('${{ steps.inno-cache.outputs.cache-hit }}' -ne 'true' -or -not (Test-Path "$installDir\ISCC.exe")) {
+            $version = '6.5.4'
+            $setup = Join-Path $env:RUNNER_TEMP "innosetup-$version.exe"
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-$version.exe"
+            Invoke-WebRequest -Uri $url -OutFile $setup
+            if ((Get-FileHash -LiteralPath $setup).Hash -ne 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1') {
+              throw 'Inno Setup checksum mismatch.'
+            }
+            $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/CURRENTUSER', "/DIR=`"$installDir`"")
+            $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
+            if ($process.ExitCode -ne 0) { throw "Inno Setup exited with code $($process.ExitCode)." }
           }
-          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/CURRENTUSER', "/DIR=`"$installDir`"")
-          $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
-          if ($process.ExitCode -ne 0) { throw "Inno Setup exited with code $($process.ExitCode)." }
           "iscc=$installDir\ISCC.exe" >> $env:GITHUB_OUTPUT
       - name: Build installer and checksum
         id: build

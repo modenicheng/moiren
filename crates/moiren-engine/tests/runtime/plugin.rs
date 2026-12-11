@@ -25,7 +25,8 @@ const MAX_BLOCK: usize = 8;
 fn fixture_settings() -> &'static PluginSettings {
     static SETTINGS: OnceLock<PluginSettings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("engine-runtime-plugin");
+        std::fs::create_dir_all(&dir).expect("fixture directory");
         let binary = dir.join("moiren_test_gain.vst3");
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")

@@ -28,7 +28,8 @@ const BLOCK: u32 = 256;
 fn fixture_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("plugin-ffi");
+        std::fs::create_dir_all(&dir).expect("fixture directory");
         let extension = std::env::consts::DLL_EXTENSION;
         let binary = dir.join(format!("moiren_test_gain.{extension}"));
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gain_plugin.rs");
