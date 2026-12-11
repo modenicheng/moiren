@@ -139,10 +139,6 @@ struct LoadRequest {
     /// callers only place a zero.
     id: u64,
     open: OpenSource,
-    /// Informational only (the session never reads it back); kept in the
-    /// signature so callers can identify the request they enqueued.
-    #[allow(dead_code)]
-    label: PathBuf,
     autoplay: bool,
 }
 
@@ -392,7 +388,6 @@ impl PlaybackSession {
             .enqueue(Command::Load(LoadRequest {
                 id: 0,
                 open: OpenSource::Path(path),
-                label: PathBuf::new(),
                 autoplay,
             }))
             .expect("a load is given an id")
@@ -400,18 +395,15 @@ impl PlaybackSession {
 
     /// Like [`Self::load`], but takes an already-open byte source (file or
     /// in-memory cursor) so tests can run without filesystem access.
-    /// `label` is informational; the session never reads it back.
     pub fn load_source(
         &self,
         source: Box<dyn symphonia::core::io::MediaSource>,
-        label: PathBuf,
         autoplay: bool,
     ) -> u64 {
         self.shared
             .enqueue(Command::Load(LoadRequest {
                 id: 0,
                 open: OpenSource::Memory(source),
-                label,
                 autoplay,
             }))
             .expect("a load is given an id")

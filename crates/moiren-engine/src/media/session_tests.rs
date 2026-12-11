@@ -283,8 +283,7 @@ fn autoplayed_track_reaches_finished_with_monotonic_position_and_no_underruns() 
     // 2x upsampling exercises the resampler path; the other tests run at the
     // fixture rate (passthrough) to keep the frame math exact.
     let mut rig = Rig::new(16_000);
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     let read = rig.pump_while(BLOCK, deadline, |status, _| {
@@ -322,8 +321,7 @@ fn autoplayed_track_reaches_finished_with_monotonic_position_and_no_underruns() 
 )]
 fn paused_output_is_silent_and_frozen_then_play_resumes_and_finishes() {
     let mut rig = Rig::new(RATE);
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 4_000);
@@ -377,8 +375,7 @@ fn loop_current_replays_the_track_until_disabled_then_finishes() {
     let mut rig = Rig::new(RATE);
     rig.session.set_loop_current(true);
     assert!(rig.session.status().loop_current, "the flag echoes on");
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     // Well past two laps of the 2 s track.
@@ -419,8 +416,7 @@ fn loop_current_replays_the_track_until_disabled_then_finishes() {
 )]
 fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transition_block() {
     let mut rig = Rig::new(RATE);
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("440.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
@@ -442,11 +438,8 @@ fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transitio
         std::thread::sleep(tiny_pause());
     }
 
-    rig.session.load_source(
-        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
-        PathBuf::from("1000.wav"),
-        true,
-    );
+    rig.session
+        .load_source(box_cursor(&sine_wav_bytes(1_000.0, 1.0)), true);
     // Pace the consumer at roughly half real time so the drain of the queued
     // old audio and the prefill of the new track are read in distinct
     // blocks: the worker holds the gate at Draining while the old audio is
@@ -517,8 +510,7 @@ fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transitio
 )]
 fn reattach_continues_from_the_heard_position_on_the_new_feed() {
     let mut rig = Rig::new(RATE);
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
@@ -636,8 +628,7 @@ fn swap_ring(rig: &mut Rig, rate: u32, deadline: Instant) -> u64 {
 )]
 fn a_second_reattach_continues_from_the_position_heard_on_the_second_ring() {
     let mut rig = Rig::new(RATE);
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 4_000);
@@ -679,8 +670,7 @@ fn a_second_reattach_continues_from_the_position_heard_on_the_second_ring() {
 fn a_reattach_at_another_processing_rate_resumes_at_the_same_moment_in_the_track() {
     // The first owner upsamples 2x; its replacement runs at the source rate.
     let mut rig = Rig::new(2 * RATE);
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     rig.pump_while(BLOCK, deadline, |status, _| status.position_frames >= 8_000);
@@ -744,8 +734,7 @@ fn reattach_refuses_a_channel_count_change() {
 /// Loads a track, lets the listener hear two blocks and returns the status
 /// snapshot: audio is still queued, so a following switch has to drain.
 fn play_two_blocks(rig: &mut Rig, deadline: Instant) {
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("a.wav"), true);
+    rig.session.load_source(box_cursor(WAV), true);
     rig.pump_while(BLOCK, deadline, |status, served| {
         status.state == PlaybackState::Playing && served >= 2 * BLOCK as u64
     });
@@ -760,9 +749,7 @@ fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
     let mut rig = Rig::new(RATE);
     let deadline = test_deadline();
     assert_eq!(rig.session.status().load_id, 0, "no load was issued yet");
-    let first = rig
-        .session
-        .load_source(box_cursor(WAV), PathBuf::from("a.wav"), true);
+    let first = rig.session.load_source(box_cursor(WAV), true);
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     rig.pump_while(BLOCK, deadline, |_, served| served >= 2 * BLOCK as u64);
     let before = rig.session.status();
@@ -771,9 +758,7 @@ fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
     assert!(rig.source.rx.slots() > 0, "audio is still queued");
 
     // Nobody consumes, so the queued audio keeps the new load in flight.
-    let second = rig
-        .session
-        .load_source(box_cursor(WAV), PathBuf::from("b.wav"), true);
+    let second = rig.session.load_source(box_cursor(WAV), true);
     let switching = rig.wait_for(deadline, |status| status.load_id == second);
     assert!(switching.switching, "{switching:?}");
     assert_eq!(
@@ -812,11 +797,9 @@ fn pause_during_a_switch_opens_the_new_track_paused() {
     // Pause once the worker has taken the other track and is draining: the
     // state already reads `Paused`, so the caller-side flip is skipped and
     // the mailbox holds nothing to merge into. The intent must still win.
-    let second = rig.session.load_source(
-        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
-        PathBuf::from("b.wav"),
-        true,
-    );
+    let second = rig
+        .session
+        .load_source(box_cursor(&sine_wav_bytes(1_000.0, 1.0)), true);
     let switching = rig.wait_for(deadline, |status| status.load_id == second);
     assert!(switching.switching, "{switching:?}");
     rig.session.pause();
@@ -851,11 +834,9 @@ fn play_during_a_paused_switch_opens_the_new_track_playing() {
 
     // The mirror of the pause test: a held track is draining when play
     // arrives, too late for the mailbox to fold it into the load.
-    let second = rig.session.load_source(
-        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
-        PathBuf::from("b.wav"),
-        false,
-    );
+    let second = rig
+        .session
+        .load_source(box_cursor(&sine_wav_bytes(1_000.0, 1.0)), false);
     let switching = rig.wait_for(deadline, |status| status.load_id == second);
     assert!(switching.switching, "{switching:?}");
     rig.session.play();
@@ -946,11 +927,9 @@ fn a_read_error_inside_the_first_prefill_publishes_failed_instead_of_playing() {
 
     let rig = Rig::new(RATE);
     let deadline = test_deadline();
-    let id = rig.session.load_source(
-        Box::new(FailingSource::new(WAV, AVAILABLE)),
-        PathBuf::from("bad-sector.wav"),
-        true,
-    );
+    let id = rig
+        .session
+        .load_source(Box::new(FailingSource::new(WAV, AVAILABLE)), true);
     rig.wait_for(deadline, |status| {
         status.state == PlaybackState::Failed && !status.switching
     });
@@ -990,9 +969,7 @@ impl MediaSource for PanickingSource {
 #[test]
 fn a_pipeline_panic_publishes_failed_and_closes_the_session() {
     let rig = Rig::new(RATE);
-    let id = rig
-        .session
-        .load_source(Box::new(PanickingSource), PathBuf::from("broken.wav"), true);
+    let id = rig.session.load_source(Box::new(PanickingSource), true);
     assert!(!rig.session.is_closed());
     rig.wait_for(test_deadline(), |_| rig.session.is_closed());
     // Read after the exit was observed: the verdict is complete by then.
@@ -1028,11 +1005,7 @@ fn missing_path_reports_failed_with_not_found() {
 )]
 fn truncated_mp3_ends_without_panicking_as_finished_or_failed() {
     let mut rig = Rig::new(RATE);
-    rig.session.load_source(
-        box_cursor(TRUNCATED_MP3),
-        PathBuf::from("truncated.mp3"),
-        true,
-    );
+    rig.session.load_source(box_cursor(TRUNCATED_MP3), true);
     let deadline = test_deadline();
     rig.wait_for(deadline, |status| {
         status.state == PlaybackState::Playing || status.state == PlaybackState::Failed
@@ -1069,8 +1042,7 @@ fn drop_after_stop_joins_within_a_deadline() {
     let (done, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut rig = Rig::new(RATE);
-        rig.session
-            .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), true);
+        rig.session.load_source(box_cursor(WAV), true);
         let deadline = test_deadline();
         rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
         rig.pump(BLOCK);
@@ -1137,8 +1109,7 @@ fn an_idle_session_still_wakes_for_play_and_load_commands() {
     let deadline = test_deadline();
     // Paused idle: the worker parks in an untimed wait; a later play() must
     // still reach it and resume the same track.
-    rig.session
-        .load_source(box_cursor(WAV), PathBuf::from("tone-440.wav"), false);
+    rig.session.load_source(box_cursor(WAV), false);
     rig.wait_for(deadline, |status| status.state == PlaybackState::Paused);
     std::thread::sleep(Duration::from_millis(if cfg!(miri) { 600 } else { 150 }));
     rig.session.play();
@@ -1152,11 +1123,8 @@ fn an_idle_session_still_wakes_for_play_and_load_commands() {
     // processed, and it must be the new track — its total is 8000 frames,
     // not the 16000 of the finished one.
     std::thread::sleep(Duration::from_millis(if cfg!(miri) { 600 } else { 150 }));
-    rig.session.load_source(
-        box_cursor(&sine_wav_bytes(1_000.0, 1.0)),
-        PathBuf::from("1000.wav"),
-        true,
-    );
+    rig.session
+        .load_source(box_cursor(&sine_wav_bytes(1_000.0, 1.0)), true);
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
     rig.pump_while(BLOCK, deadline, |status, _| {
         status.state != PlaybackState::Playing
