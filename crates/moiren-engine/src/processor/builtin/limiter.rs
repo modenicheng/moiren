@@ -547,7 +547,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Limiter {
             signal.publish_reduction(&mut signals, || self.published_reduction_db() as f32);
             // R-cy: the conditioner remembers the frame's observed source, so
             // this is one field read beside the reduction — no re-derived
-            // selection match (design 27, S3a-7a, R-cx).
+            // selection match (design 27, S3a-7a, R-cy).
             signal.publish_effective_source(&mut signals, self.conditioner.effective_source());
         }
     }
