@@ -34,6 +34,7 @@
 | [24](24-devices-page-redesign.md) | 设备页整体重设计(间距、尺寸、信息架构) | 已实施（#208=d8610e05，2026-11-19 并入 main）；遗留分支 feat/devices-page-redesign 的 3ea6fc39（audit minors）待并入或明弃 | 2026-12-11 |
 | [25](25-graph-node-controls.md) | Graph 节点卡片与操作 | 现行行为记录（2026-12-05 起，基线 main；#218=50299f50 建、#243=e2e6d0e0 更新） | 2026-12-11 |
 | [26](26-usbip-transport-scheduling.md) | USB/IP 传输线程调度与 XRUN | 已实施（2026-12-08，基线 main @ 39dd6407；S3.1–S3.3 在 fork 的 5528736；真机高负载验收待用户执行） | 2026-12-11 |
+| [28](28-media-playlist.md) | 媒体播放列表节点：把本地音频文件当信号源 | 已实施（PR #253，便携门禁以 CI 为准）；用户实机验收待做 | 2026-12-11 |
 
 子目录：`screenshots/`（截图与测量证据，各子目录的生成方式见其 README，范本
 [screenshots/application/README.md](screenshots/application/README.md)）、`evidence/`。
