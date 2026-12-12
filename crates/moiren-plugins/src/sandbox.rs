@@ -185,6 +185,7 @@ fn merge_probe(
     enumerated.input_channels = live.input_channels;
     enumerated.output_channels = live.output_channels;
     enumerated.has_editor = live.has_editor;
+    enumerated.buses = live.buses.clone();
     SandboxDescriptor {
         descriptor: enumerated,
         parameters: instance.parameters().to_vec(),
@@ -670,7 +671,10 @@ mod tests {
 
     #[test]
     fn probe_merges_only_live_capability_fields() {
-        use crate::spec::{PluginParamEvent, PluginProcessError};
+        use crate::PluginProcessAudio;
+        use crate::spec::{
+            PluginAudioBus, PluginBusLayout, PluginBusRole, PluginParamEvent, PluginProcessError,
+        };
 
         struct LiveInstance(PluginDescriptor);
         impl PluginInstance for LiveInstance {
@@ -688,8 +692,7 @@ mod tests {
             }
             fn process(
                 &mut self,
-                _: &[&[f32]],
-                _: &mut [&mut [f32]],
+                _: PluginProcessAudio<'_, '_>,
                 _: &[PluginParamEvent],
             ) -> Result<(), PluginProcessError> {
                 unreachable!("probe must never run the audio callback")
@@ -708,6 +711,26 @@ mod tests {
             is_synth: true,
             has_editor: false,
             categories: vec!["Fx".into(), "EQ".into()],
+            buses: PluginBusLayout {
+                aux_inputs: vec![PluginAudioBus {
+                    index: 9,
+                    name: "Enumerated sidechain".into(),
+                    channels: 2,
+                    role: PluginBusRole::Sidechain,
+                    default_active: false,
+                }],
+                aux_outputs: Vec::new(),
+            },
+        };
+        let live_buses = PluginBusLayout {
+            aux_inputs: vec![PluginAudioBus {
+                index: 1,
+                name: "Live sidechain".into(),
+                channels: 1,
+                role: PluginBusRole::Sidechain,
+                default_active: true,
+            }],
+            aux_outputs: Vec::new(),
         };
         let live = LiveInstance(PluginDescriptor {
             format: PluginFormat::Clap,
@@ -721,6 +744,7 @@ mod tests {
             is_synth: false,
             has_editor: true,
             categories: vec!["Other".into()],
+            buses: live_buses.clone(),
         });
         let probed = merge_probe(enumerated.clone(), &live);
         assert_eq!(
@@ -729,6 +753,7 @@ mod tests {
                 input_channels: 4,
                 output_channels: 4,
                 has_editor: true,
+                buses: live_buses,
                 ..enumerated
             }
         );
@@ -752,6 +777,7 @@ mod tests {
                     is_synth: false,
                     has_editor: false,
                     categories: Vec::new(),
+                    buses: crate::spec::PluginBusLayout::default(),
                 },
                 parameters: vec![PluginParameterSpec {
                     id: 7,
@@ -824,6 +850,7 @@ mod tests {
                 is_synth: false,
                 has_editor: false,
                 categories: Vec::new(),
+                buses: crate::spec::PluginBusLayout::default(),
             },
             parameters: Vec::new(),
             latency_frames: 0,

@@ -42,7 +42,7 @@ pub use editor::{
     EditorHostCallbacks, EditorSize, NoopEditorCallbacks, PluginController, PluginInstanceId,
     RawWindowHandle, SplitPluginPair,
 };
-pub use instance::PluginInstance;
+pub use instance::{PluginAuxInput, PluginInstance, PluginProcessAudio};
 pub use spec::{
     PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
     PluginProcessError, PluginSupportError,

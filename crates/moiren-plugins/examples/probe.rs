@@ -7,11 +7,16 @@
 //! round-trips a state save/load. Scan failures are reported per file.
 //!
 //! With `--buses` as the first argument the per-descriptor work is swapped
-//! for read-only bus diagnostics (design 27 S0): VST3 audio-bus tables
-//! around one `setBusArrangements` negotiation attempt (S0-a), CLAP audio
-//! port tables read from `clap.audio-ports` (S0-b), and VST2 pin properties
-//! read from `effGetInputProperties` / `effGetOutputProperties` (S0-b) —
-//! no render, no state round-trip.
+//! for read-only bus diagnostics: VST3 audio-bus tables from the production
+//! discovery (`vst3::buses::discover_buses`, design 27 §4.2.3) around its
+//! one `setBusArrangements` negotiation attempt (the S0-a experiment,
+//! retained for log comparison), CLAP audio port tables from the production
+//! discovery (`clap::ports::discover_ports`, design 27 §4.2.4) with the S0-b
+//! main-flag positions derived on top, and VST2 pin properties read from
+//! `effGetInputProperties` / `effGetOutputProperties` (S0-b) plus the
+//! extra-input grouping the host's open path uses
+//! (`vst2::pins::split_extra_inputs`, design 27 §4.2.5) — no render, no
+//! state round-trip.
 //!
 //! Usage:
 //!
@@ -26,10 +31,11 @@
 use std::{collections::HashMap, io::Write as _, path::PathBuf, time::Instant};
 
 use moiren_plugins::{
-    PluginDescriptor, PluginFormat, PluginInstance,
+    PluginDescriptor, PluginFormat, PluginInstance, PluginProcessAudio,
     clap::ports,
     instantiate,
     scan::{default_directories, scan_directories},
+    spec::{PluginAudioBus, PluginBusLayout},
     vst2::pins,
     vst3::{abi, buses},
 };
@@ -121,6 +127,7 @@ fn probe(index: usize, descriptor: &PluginDescriptor) {
         live.output_channels,
         instance.latency_frames()
     );
+    print_buses_beyond_main(&live.buses);
 
     let parameters = instance.parameters();
     println!("  parameters: {}", parameters.len());
@@ -170,7 +177,8 @@ fn probe_buses(
 }
 
 /// Prints the read-only VST3 bus report (design 27 S0-a): the bus tables
-/// around the one-shot `setBusArrangements` experiment.
+/// from the production discovery around its one-shot `setBusArrangements`
+/// fallback, printed in the S0 log format for comparison.
 fn probe_vst3_buses(descriptor: &PluginDescriptor) {
     // Flush before the plugin runs: if it hangs or crashes, this line is
     // the only clue about which plugin was at fault.
@@ -200,9 +208,10 @@ fn probe_vst3_buses(descriptor: &PluginDescriptor) {
 }
 
 /// Prints the read-only CLAP port report for one scanned descriptor
-/// (design 27 S0-b): the `clap.audio-ports` tables plus the main-flag
-/// position (hypothesis A-3). No activation; a plugin without the
-/// extension falls back to the spec-default stereo 2/2 note.
+/// (design 27 S0-b): the production discovery's port tables (design 27
+/// §4.2.4) plus the main-flag position (hypothesis A-3). No activation; a
+/// plugin without the extension falls back to the spec-default stereo 2/2
+/// note.
 fn probe_clap_ports(
     descriptor: &PluginDescriptor,
     clap_factory_indexes: &mut HashMap<PathBuf, usize>,
@@ -277,10 +286,33 @@ fn port_line(port: &ports::PortReport) -> String {
     )
 }
 
+/// Prints the descriptor's buses beyond the main pair, if any: the extra
+/// inputs (and, where a format declares them, outputs) a live instance
+/// accepted (design 27 §4.2).
+fn print_buses_beyond_main(buses: &PluginBusLayout) {
+    if buses.aux_inputs.is_empty() && buses.aux_outputs.is_empty() {
+        return;
+    }
+    println!("  buses beyond the main pair:");
+    for bus in buses.aux_inputs.iter().chain(&buses.aux_outputs) {
+        println!("    {}", extra_bus_line(bus));
+    }
+}
+
+/// One grep-able line per extra bus.
+fn extra_bus_line(bus: &PluginAudioBus) -> String {
+    format!(
+        "bus [{}] name=\"{}\" ch={} role={:?} default_active={}",
+        bus.index, bus.name, bus.channels, bus.role, bus.default_active
+    )
+}
+
 /// Prints the read-only VST2 pin report for one scanned descriptor
 /// (design 27 S0-b): header pin counts plus per-pin properties from
-/// `effGetInputProperties` / `effGetOutputProperties` (hypothesis A-2).
-/// No activation, no rendering.
+/// `effGetInputProperties` / `effGetOutputProperties` (hypothesis A-2),
+/// then the extra-input grouping the host's open path fills the
+/// descriptor's `buses` with (design 27 §4.2.5). No activation, no
+/// rendering.
 fn probe_vst2_pins(descriptor: &PluginDescriptor) {
     // Flush before the plugin runs: if it hangs or crashes, this line is
     // the only clue about which plugin was at fault.
@@ -301,6 +333,14 @@ fn probe_vst2_pins(descriptor: &PluginDescriptor) {
     );
     for pin in report.inputs.iter().chain(&report.outputs) {
         println!("    {}", pin_line(pin));
+    }
+    let num_outputs = report.num_outputs.max(0) as u32;
+    let num_inputs = report.num_inputs.max(0) as u32;
+    if num_inputs > num_outputs {
+        println!("  extra input buses:");
+        for bus in pins::split_extra_inputs(&report.inputs[num_outputs as usize..], num_outputs) {
+            println!("    {}", extra_bus_line(&bus));
+        }
     }
 }
 
@@ -400,7 +440,14 @@ fn render_sine(instance: &mut dyn PluginInstance) {
         let mut borrowed_outputs: Vec<&mut [f32]> =
             outputs.iter_mut().map(|s| s.as_mut_slice()).collect();
         let started = Instant::now();
-        if let Err(error) = instance.process(&borrowed_inputs, &mut borrowed_outputs, &[]) {
+        if let Err(error) = instance.process(
+            PluginProcessAudio {
+                main_inputs: &borrowed_inputs,
+                main_outputs: &mut borrowed_outputs,
+                aux_inputs: &[],
+            },
+            &[],
+        ) {
             println!("  audio: process FAILED at block {block}: {error}");
             return;
         }

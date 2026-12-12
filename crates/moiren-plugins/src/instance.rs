@@ -2,6 +2,47 @@
 
 use crate::spec::{PluginDescriptor, PluginError, PluginParamEvent, PluginProcessError};
 
+/// One auxiliary input bus (sidechain or aux), already channel-adapted to the
+/// width the plugin declares for this bus (design 27 §4.2.2).
+///
+/// `'a` borrows this entry for the call; `'s` is how long its slices are
+/// loaned. See [`PluginProcessAudio`] for why the two are separate.
+pub struct PluginAuxInput<'a, 's> {
+    /// One slice per declared channel of this bus.
+    pub channels: &'a [&'s [f32]],
+    /// `false`: nothing is routed into this bus. The backend then feeds the
+    /// plugin its own never-written zero plane and reports the bus silent
+    /// instead of reading these slices as audio — the slices remain all
+    /// zero by contract, but the backend no longer depends on it (design 27
+    /// §4.2.3, R-be).
+    pub connected: bool,
+}
+
+/// Explicit multi-bus view of one block (design 27 §4.2.2). Built on the
+/// stack by the caller; nothing here allocates.
+///
+/// The two lifetimes are deliberately separate. `'a` is how long the view is
+/// borrowed (one `process` call); `'s` is the lifetime of the channel slices
+/// themselves and may well outlive `'a`. A host that keeps preallocated
+/// pointer tables hands them over as-is when `'s` is allowed to stay long,
+/// whereas a single lifetime would make the view invariant over `'s` and
+/// force every such caller to narrow its output table by a `transmute`.
+pub struct PluginProcessAudio<'a, 's> {
+    /// Main input bus channel slices, exactly as before: the width equals the
+    /// live descriptor's input channel count.
+    pub main_inputs: &'a [&'s [f32]],
+    /// Main output bus channel slices, exactly as before: the width equals the
+    /// live descriptor's output channel count.
+    pub main_outputs: &'a mut [&'s mut [f32]],
+    /// Position `i` is `PluginBusLayout::aux_inputs[i]` of the descriptor.
+    /// Slices arrive already channel-adapted and f32-converted by the host.
+    /// The slice may be shorter than the layout (or empty): entries beyond
+    /// its end count as unconnected, and the backend serves them from its
+    /// own zero plane with the silence bits set, so passing less can never
+    /// make the plugin read stale memory (design 27 §4.2.3, R-be).
+    pub aux_inputs: &'a [PluginAuxInput<'a, 's>],
+}
+
 /// A live plugin instance driven by the engine's audio thread.
 ///
 /// Lifecycle: [`crate::instantiate`] creates, initializes and activates the
@@ -44,13 +85,18 @@ pub trait PluginInstance: Send {
     fn latency_frames(&self) -> u32 {
         0
     }
-    /// One audio block. `inputs`/`outputs` hold the main bus channel slices
-    /// (the width equals the descriptor's channel counts). `events` apply at
-    /// the first frame of the block.
+    /// One audio block as an explicit multi-bus view. `main_inputs` /
+    /// `main_outputs` keep their previous length and meaning: the main bus
+    /// channel slices, whose width equals the descriptor's channel counts.
+    /// `aux_inputs` correspond positionally to the live descriptor's
+    /// `buses.aux_inputs` (position `i` is auxiliary bus `i`), and every
+    /// slice the host passes there is already channel-adapted and
+    /// f32-converted; the list may be shorter than the layout, with missing
+    /// entries served as unconnected (backend zero plane plus silence
+    /// flags). `events` apply at the first frame of the block.
     fn process(
         &mut self,
-        inputs: &[&[f32]],
-        outputs: &mut [&mut [f32]],
+        audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError>;
     /// Opaque plugin state chunk; control-side only. `None` when the plugin

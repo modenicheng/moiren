@@ -33,11 +33,11 @@ mod message;
 use crate::{
     // `PluginController` stays in scope for the `Drop` impl's `close_editor`.
     editor::{PluginController, SplitPluginInstance, SplitPluginPair},
-    instance::PluginInstance,
+    instance::{PluginInstance, PluginProcessAudio},
     module::{SharedModule, acquire_module},
     spec::{
-        PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
-        PluginProcessError,
+        PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
+        PluginParameterSpec, PluginProcessError,
     },
 };
 use abi::*;
@@ -230,6 +230,12 @@ pub(crate) struct Vst3Audio {
     output_ptrs: Box<[*mut f32]>,
     input_buses: Box<[AudioBusBuffers]>,
     output_buses: Box<[AudioBusBuffers]>,
+    /// One backend-owned zero plane per exposed auxiliary input, in
+    /// descriptor order: `channels × max-block-frames` samples allocated at
+    /// instantiation and never written (design 27 §4.2.3, R-be). While the
+    /// engine still passes `aux_inputs: &[]`, the RT path serves every
+    /// unconnected bus from here and reports the bus silent.
+    aux_zero_planes: Box<[Box<[f32]>]>,
     ui_to_rt: Consumer<PluginParamEvent>,
 }
 
@@ -321,6 +327,44 @@ unsafe fn main_audio_channels(component: *mut IComponent, direction: i32) -> i32
         }
     }
     0
+}
+
+/// Native bus index of the first main audio bus in `direction`, or `None`
+/// when no bus (or no readable bus info) says `Main`.
+/// SAFETY: `component` must be initialized.
+unsafe fn first_main_bus_index(component: *mut IComponent, direction: i32) -> Option<usize> {
+    let count = unsafe { IComponent::get_bus_count(component, MEDIA_TYPE_AUDIO, direction) };
+    (0..count)
+        .find(|index| unsafe { direction_is_main(component, direction, *index) })
+        .map(|index| index as usize)
+}
+
+/// `silenceFlags` for a `channels`-wide bus: the low `channels` bits all
+/// set, saturating at 64 (the VST3 field is u64). Exposed for the white-box
+/// test that pins the mask arithmetic.
+#[doc(hidden)]
+pub fn silence_mask(channels: usize) -> u64 {
+    if channels >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << channels) - 1
+    }
+}
+
+/// One activated input-bus table entry over a prepared channel-pointer run
+/// at `ptrs`: `channels` consecutive pointers, each valid for the block's
+/// frame count, with the silence verdict folded into `silenceFlags` (low
+/// `channels` bits all set when the bus is silent, 0 when it carries live
+/// audio). Kept free of instance state so a unit test can pin the mask
+/// arithmetic without instantiating a plugin; the block length itself lives
+/// in `ProcessData::num_samples`, never in the entry.
+#[doc(hidden)]
+pub fn input_bus_entry(ptrs: *mut *mut f32, channels: usize, silent: bool) -> AudioBusBuffers {
+    AudioBusBuffers {
+        num_channels: channels as i32,
+        silence_flags: if silent { silence_mask(channels) } else { 0 },
+        channel_buffers32: ptrs,
+    }
 }
 
 pub(crate) fn instantiate(
@@ -455,6 +499,28 @@ fn instantiate_split_typed(
         ));
     }
 
+    // Design 27 §4.2.3: describe the buses beyond the main pair while the
+    // component is initialized — after `initialize`, before
+    // `setupProcessing`, the lifecycle window where bus arrangements are
+    // settable. Discovery is metadata-only here: the activation loop below
+    // and the RT plumbing stay untouched, so plugins without auxiliary
+    // buses see no difference. A failed discovery must not fail a plugin
+    // that would otherwise load (R-am): log it and keep the empty layout,
+    // which is exactly what hosts recorded before discovery existed.
+    // SAFETY: live initialized component/processor pair; `initialize`
+    // succeeded above and nothing terminated it since.
+    let discovered = unsafe { buses::discover_buses(&source.path, component, audio) };
+    let bus_layout = match discovered {
+        Ok(discovered) => discovered.layout,
+        Err(error) => {
+            eprintln!(
+                "vst3 bus discovery failed for {}: {error}; continuing with no auxiliary buses",
+                source.name
+            );
+            PluginBusLayout::default()
+        }
+    };
+
     // Controller: a separate class when the component names one, otherwise
     // the component's own IEditController interface.
     let mut controller: *mut IEditController = std::ptr::null_mut();
@@ -563,21 +629,57 @@ fn instantiate_split_typed(
         ));
     }
 
-    // Main buses: activate the main pair, silence every other audio bus.
+    // Bus activation (design 27 §4.2.3): the main pair plus every exposed
+    // auxiliary input stay active for the instance's lifetime; auxiliary
+    // outputs stay recorded-but-inactive. The call sits in the negotiated
+    // window — after `initialize`/discovery, before `setupProcessing`,
+    // where the arrangements accepted by the discovery fallback are the
+    // binding ones — and must stay there.
     for direction in [BUS_DIRECTION_INPUT, BUS_DIRECTION_OUTPUT] {
         // SAFETY: initialized component; activation states are advisory.
         let count = unsafe { IComponent::get_bus_count(component, MEDIA_TYPE_AUDIO, direction) };
         for index in 0..count {
-            // SAFETY: as above.
-            unsafe {
+            let exposed_aux = if direction == BUS_DIRECTION_INPUT {
+                bus_layout
+                    .aux_inputs
+                    .iter()
+                    .find(|bus| bus.index == index as u32)
+            } else {
+                None
+            };
+            let activate =
+                unsafe { direction_is_main(component, direction, index) } || exposed_aux.is_some();
+            // SAFETY: initialized component; the bus index is in range.
+            let result = unsafe {
                 IComponent::activate_bus(
                     component,
                     MEDIA_TYPE_AUDIO,
                     direction,
                     index,
-                    u8::from(direction_is_main(component, direction, index)),
+                    u8::from(activate),
                 )
             };
+            // R-al: a plugin refusing to activate an exposed auxiliary
+            // input is a typed instantiation failure, never a silent
+            // degradation — a half-active bus table is worse than a clear
+            // error. Everything acquired so far (controller and both
+            // connection points included) goes through the shared unwind.
+            if declined_lifecycle(result)
+                && let Some(bus) = exposed_aux
+            {
+                return Err(unwind(
+                    audio,
+                    component,
+                    controller,
+                    component_connection,
+                    controller_connection,
+                    PluginError::Init(format!(
+                        "plugin refused to activate auxiliary input bus {index} ({}): \
+                         tresult 0x{result:08X}",
+                        bus.name
+                    )),
+                ));
+            }
         }
     }
 
@@ -653,23 +755,103 @@ fn instantiate_split_typed(
     // SAFETY: live processor.
     let latency = unsafe { IAudioProcessor::get_latency_samples(audio) };
 
-    let channels = output_channels as usize;
-    let mut input_ptrs = vec![std::ptr::null_mut::<f32>(); channels].into_boxed_slice();
-    let output_ptrs = vec![std::ptr::null_mut::<f32>(); channels].into_boxed_slice();
+    // Activated-bus plumbing, all allocated here and never on the RT path.
+    // The channel-pointer table is flat and never moves (Box storage), so
+    // each bus entry can point at its own run inside it for the instance's
+    // lifetime; per call only the pointed-to slots are refreshed. Inputs:
+    // the main bus first, then every exposed auxiliary input in descriptor
+    // order. Outputs: only the main bus is fed.
+    let main_channels = output_channels as usize;
+    let mut input_slots = main_channels;
+    let mut aux_input_offsets = Vec::with_capacity(bus_layout.aux_inputs.len());
+    for bus in &bus_layout.aux_inputs {
+        aux_input_offsets.push(input_slots);
+        input_slots += bus.channels as usize;
+    }
+    let mut input_ptrs = vec![std::ptr::null_mut::<f32>(); input_slots].into_boxed_slice();
+    let output_ptrs = vec![std::ptr::null_mut::<f32>(); main_channels].into_boxed_slice();
+
+    // One table slot per *declared* bus keeps `ProcessData.inputs[i]` at
+    // its native bus index; the main pair sits at its own native index
+    // (first main bus), whose existence the width check above guaranteed.
+    // SAFETY: initialized component; read-only bus metadata.
+    let input_bus_count =
+        unsafe { IComponent::get_bus_count(component, MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT) }
+            .max(0) as usize;
+    // SAFETY: as above.
+    let output_bus_count =
+        unsafe { IComponent::get_bus_count(component, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) }
+            .max(0) as usize;
+    // SAFETY: as above.
+    let (Some(main_input_index), Some(main_output_index)) = (
+        unsafe { first_main_bus_index(component, BUS_DIRECTION_INPUT) },
+        unsafe { first_main_bus_index(component, BUS_DIRECTION_OUTPUT) },
+    ) else {
+        return Err(unwind(
+            audio,
+            component,
+            controller,
+            component_connection,
+            controller_connection,
+            PluginError::Init("no main audio bus pair to place in the process tables".into()),
+        ));
+    };
+    let mut input_buses = Vec::with_capacity(input_bus_count);
+    for index in 0..input_bus_count {
+        let entry = if index == main_input_index {
+            input_bus_entry(input_ptrs.as_mut_ptr(), main_channels, false)
+        } else if let Some(slot) = bus_layout
+            .aux_inputs
+            .iter()
+            .position(|bus| bus.index as usize == index)
+        {
+            // SAFETY: the run base is inside the never-moving `input_ptrs`
+            // storage (the offsets sum exactly to its length).
+            let base = unsafe { input_ptrs.as_mut_ptr().add(aux_input_offsets[slot]) };
+            input_bus_entry(base, bus_layout.aux_inputs[slot].channels as usize, false)
+        } else {
+            // Inactive buses occupy their native slot with an empty entry
+            // (numChannels 0, no buffers) so the index mapping holds.
+            AudioBusBuffers {
+                num_channels: 0,
+                silence_flags: 0,
+                channel_buffers32: std::ptr::null_mut(),
+            }
+        };
+        input_buses.push(entry);
+    }
+    let input_buses = input_buses.into_boxed_slice();
     // Box allocations never move, so the buffers' pointer tables stay valid
-    // across the struct's moves; both bus buffers carry the same width.
-    let input_buses = vec![AudioBusBuffers {
-        num_channels: output_channels,
-        silence_flags: 0,
-        channel_buffers32: input_ptrs.as_mut_ptr(),
-    }]
-    .into_boxed_slice();
-    let output_buses = vec![AudioBusBuffers {
-        num_channels: output_channels,
-        silence_flags: 0,
-        channel_buffers32: output_ptrs.as_ptr() as *mut *mut f32,
-    }]
-    .into_boxed_slice();
+    // across the struct's moves; only the main output bus is ever fed.
+    let output_buses = (0..output_bus_count)
+        .map(|index| {
+            if index == main_output_index {
+                AudioBusBuffers {
+                    num_channels: output_channels,
+                    silence_flags: 0,
+                    channel_buffers32: output_ptrs.as_ptr() as *mut *mut f32,
+                }
+            } else {
+                AudioBusBuffers {
+                    num_channels: 0,
+                    silence_flags: 0,
+                    channel_buffers32: std::ptr::null_mut(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    // R-be: one backend-owned zero plane per exposed auxiliary input,
+    // allocated here and never written. Until the engine wires the routing
+    // (S4b) it hands over `aux_inputs: &[]`, and the RT path substitutes
+    // these for every unconnected bus with the silence bits set.
+    let plane_frames = max_block_frames.max(1) as usize;
+    let aux_zero_planes: Box<[Box<[f32]>]> = bus_layout
+        .aux_inputs
+        .iter()
+        .map(|bus| vec![0.0f32; bus.channels as usize * plane_frames].into_boxed_slice())
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
     // Engine automation + queued GUI edits can arrive in one block.
     // Keep headroom above the exposed parameter count for concurrent gestures.
     let queue_capacity = (parameters.len() + 256).max(MIN_PARAM_QUEUES);
@@ -714,6 +896,7 @@ fn instantiate_split_typed(
         is_synth: source.is_synth,
         has_editor: !controller.is_null(),
         categories: source.categories.clone(),
+        buses: bus_layout,
     };
 
     let core = Arc::new(Vst3Core {
@@ -740,6 +923,7 @@ fn instantiate_split_typed(
         output_ptrs,
         input_buses,
         output_buses,
+        aux_zero_planes,
         ui_to_rt: ui_param_rx,
     };
     let controller_half = Vst3Controller {
@@ -810,17 +994,78 @@ impl PluginInstance for Vst3Audio {
 
     fn process(
         &mut self,
-        inputs: &[&[f32]],
-        outputs: &mut [&mut [f32]],
+        audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError> {
-        debug_assert_eq!(self.input_ptrs.len(), inputs.len());
-        debug_assert_eq!(self.output_ptrs.len(), outputs.len());
+        let PluginProcessAudio {
+            main_inputs: inputs,
+            main_outputs: outputs,
+            aux_inputs,
+        } = audio;
+        debug_assert_eq!(inputs.len(), self.core.descriptor.input_channels as usize);
+        debug_assert_eq!(outputs.len(), self.core.descriptor.output_channels as usize);
+        // Main bus: the host always hands over live channel slices.
         for (slot, channel) in self.input_ptrs.iter_mut().zip(inputs) {
             *slot = channel.as_ptr() as *mut f32;
         }
         for (slot, channel) in self.output_ptrs.iter_mut().zip(outputs.iter_mut()) {
             *slot = channel.as_mut_ptr();
+        }
+        // Auxiliary input buses (design 27 §4.2.3, R-be): every exposed bus
+        // is active, so its table entry must present either the caller's
+        // slices or the backend's own zero plane — never a stale or
+        // unprepared pointer. A missing entry (or one marked unconnected)
+        // is served from the plane allocated at instantiation, with the
+        // silence bits set; the caller's buffers are then not read at all.
+        // That substitution is what keeps real sidechain plugins safe while
+        // the engine still passes `aux_inputs: &[]` (until S4b wires the
+        // routing).
+        for (slot, bus) in self.core.descriptor.buses.aux_inputs.iter().enumerate() {
+            let native = bus.index as usize;
+            let channels = bus.channels as usize;
+            if let Some(aux) = aux_inputs.get(slot) {
+                debug_assert!(
+                    !aux.connected || aux.channels.len() == channels,
+                    "connected aux inputs arrive channel-adapted to the declared width"
+                );
+            }
+            let plane = &self.aux_zero_planes[slot];
+            // The native index comes from discovery's enumeration while the
+            // table length comes from a later getBusCount; a misreporting
+            // plugin must not panic the audio thread. Skip an out-of-range
+            // bus — its would-be slot stays an untouched placeholder.
+            let Some(entry) = self.input_buses.get_mut(native) else {
+                continue;
+            };
+            // SAFETY: the entry's run was stamped at instantiation to this
+            // bus's `channels` slots inside the never-moving pointer
+            // storage.
+            let slots =
+                unsafe { std::slice::from_raw_parts_mut(entry.channel_buffers32, channels) };
+            match aux_inputs
+                .get(slot)
+                .filter(|aux| aux.connected && aux.channels.len() == channels)
+            {
+                Some(aux) => {
+                    for (target, source) in slots.iter_mut().zip(aux.channels) {
+                        *target = source.as_ptr() as *mut f32;
+                    }
+                    entry.silence_flags = 0;
+                }
+                None => {
+                    let frames = plane.len() / channels.max(1);
+                    debug_assert!(
+                        outputs.first().map_or(0, |c| c.len()) <= frames,
+                        "block length must not exceed the zero plane's per-row capacity"
+                    );
+                    for (row, target) in slots.iter_mut().enumerate() {
+                        // SAFETY: the plane holds channels × frames samples
+                        // and is never written.
+                        *target = unsafe { plane.as_ptr().add(row * frames) } as *mut f32;
+                    }
+                    entry.silence_flags = silence_mask(channels);
+                }
+            }
         }
         // Fill the parameter-change container field-directly: no FFI round
         // trip, no allocation, and the plugin reads it through the vtable.
@@ -859,8 +1104,8 @@ impl PluginInstance for Vst3Audio {
             process_mode: PROCESS_MODE_REALTIME,
             symbolic_sample_size: SYMBOLIC_SAMPLE_SIZE_32,
             num_samples: outputs.first().map_or(0, |c| c.len()) as i32,
-            num_inputs: 1,
-            num_outputs: 1,
+            num_inputs: self.input_buses.len() as i32,
+            num_outputs: self.output_buses.len() as i32,
             inputs: self.input_buses.as_mut_ptr(),
             outputs: self.output_buses.as_mut_ptr(),
             input_parameter_changes: &mut changes.iface as *mut IParameterChanges,

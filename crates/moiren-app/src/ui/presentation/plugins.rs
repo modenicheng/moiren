@@ -319,6 +319,7 @@ pub(crate) fn scan_error(cause: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moiren_plugins::spec::PluginBusLayout;
 
     fn sample_descriptor(is_synth: bool, categories: &[&str]) -> PluginDescriptor {
         PluginDescriptor {
@@ -333,6 +334,7 @@ mod tests {
             is_synth,
             has_editor: true,
             categories: categories.iter().map(|s| (*s).into()).collect(),
+            buses: PluginBusLayout::default(),
         }
     }
 

@@ -32,7 +32,7 @@ use moiren_engine::{
 };
 use moiren_plugins::{
     PluginDescriptor, PluginError, PluginInstance, PluginInstanceId, PluginParameterSpec,
-    PluginProcessError, spec::PluginParamEvent,
+    PluginProcessAudio, PluginProcessError, spec::PluginParamEvent,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -70,7 +70,9 @@ pub(crate) enum UiCommand {
     Instantiate {
         req_id: u64,
         node: NodeId,
-        descriptor: PluginDescriptor,
+        // Boxed to keep the other variants small: the descriptor grew past
+        // clippy::large_enum_variant's threshold when it gained `buses`.
+        descriptor: Box<PluginDescriptor>,
         sample_rate: f64,
         max_block_frames: usize,
         preset: Option<Arc<[u8]>>,
@@ -152,14 +154,13 @@ impl PluginInstance for HostedPluginAudio {
 
     fn process(
         &mut self,
-        inputs: &[&[f32]],
-        outputs: &mut [&mut [f32]],
+        audio: PluginProcessAudio<'_, '_>,
         events: &[PluginParamEvent],
     ) -> Result<(), PluginProcessError> {
         self.inner
             .as_mut()
             .expect("audio half stays live until Drop")
-            .process(inputs, outputs, events)
+            .process(audio, events)
     }
 }
 
@@ -317,7 +318,7 @@ impl PluginLifecycleHost for PluginUiHost {
             .send(UiCommand::Instantiate {
                 req_id,
                 node,
-                descriptor: settings.descriptor.clone(),
+                descriptor: Box::new(settings.descriptor.clone()),
                 sample_rate,
                 max_block_frames,
                 preset: settings.preset.clone(),
@@ -361,7 +362,7 @@ impl PluginLifecycleHost for PluginUiHost {
 mod tests {
     use super::*;
     use moiren_core::graph::{LogicalGraph, NodeKind};
-    use moiren_plugins::spec::{PluginDescriptor, PluginFormat};
+    use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat};
 
     #[test]
     fn sta_host_spawns_cancels_cleanly_and_shuts_down() {
@@ -386,6 +387,7 @@ mod tests {
                 is_synth: false,
                 has_editor: true,
                 categories: Vec::new(),
+                buses: PluginBusLayout::default(),
             },
             parameters: Vec::new(),
             preset: None,

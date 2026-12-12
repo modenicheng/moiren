@@ -6,7 +6,7 @@
 //! is block-granular: each block, every parameter's effective value is
 //! compared against the last pushed one and only changes are forwarded.
 
-use moiren_plugins::{PluginInstance, PluginParamEvent};
+use moiren_plugins::{PluginInstance, PluginParamEvent, PluginProcessAudio};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -351,9 +351,21 @@ impl<S: ProcessingSample> PluginProcessor<S> {
             let slice: &'static mut [f32] = unsafe { std::mem::transmute(&mut stage[..frames]) };
             *slot = slice;
         }
+        // Both tables go in as they are: the view keeps the slice lifetime
+        // separate from the borrow of the call, so the slots' fictional
+        // `'static` needs no narrowing here. `aux_inputs: &[]` is a
+        // const-promoted empty slice: no plugin node has aux buses to route
+        // yet, and building the view allocates nothing.
         if self
             .instance
-            .process(&self.input_table, &mut self.output_table, &self.events)
+            .process(
+                PluginProcessAudio {
+                    main_inputs: &self.input_table,
+                    main_outputs: &mut self.output_table,
+                    aux_inputs: &[],
+                },
+                &self.events,
+            )
             .is_err()
         {
             self.faults.fetch_add(1, Ordering::Relaxed);
@@ -482,8 +494,8 @@ mod tests {
         protocol::{ApplyAt, ParameterId, ParameterRequest, ReplyCode},
     };
     use moiren_plugins::{
-        PluginError, PluginInstance, PluginProcessError,
-        spec::{PluginDescriptor, PluginFormat, PluginParameterSpec},
+        PluginError, PluginInstance, PluginProcessAudio, PluginProcessError,
+        spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec},
     };
     use std::sync::Mutex;
 
@@ -506,10 +518,13 @@ mod tests {
         }
         fn process(
             &mut self,
-            _inputs: &[&[f32]],
-            outputs: &mut [&mut [f32]],
+            audio: PluginProcessAudio<'_, '_>,
             events: &[PluginParamEvent],
         ) -> Result<(), PluginProcessError> {
+            let PluginProcessAudio {
+                main_outputs: outputs,
+                ..
+            } = audio;
             self.pushed.lock().unwrap().push(events.to_vec());
             if self.fail_next {
                 self.fail_next = false;
@@ -547,6 +562,7 @@ mod tests {
             is_synth: false,
             has_editor: false,
             categories: Vec::new(),
+            buses: PluginBusLayout::default(),
         }
     }
 

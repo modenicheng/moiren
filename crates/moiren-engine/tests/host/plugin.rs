@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use moiren_core::graph::{NodeId, NodeKind, SendParams};
 use moiren_engine::{host::*, processor::PluginSettings};
-use moiren_plugins::spec::{PluginDescriptor, PluginFormat};
+use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat};
 
 use super::support::*;
 
@@ -20,6 +20,7 @@ fn settings(path: PathBuf, channels: u32) -> PluginSettings {
             is_synth: true,
             has_editor: false,
             categories: Vec::new(),
+            buses: PluginBusLayout::default(),
         },
         parameters: Vec::new(),
         preset: None,
