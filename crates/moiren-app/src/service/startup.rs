@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use super::{AudioBackend, DeviceCatalog, InputSelection, ServiceContext, SessionSpec};
-use crate::project::{AppPreferences, StartupDocuments};
+use moiren_project::{AppPreferences, StartupDocuments};
 #[cfg(any(windows, test))]
-use crate::project::{
+use moiren_project::{
     DesktopPreferences, PersistenceError, autosave_at_preferences, load_preferences_at,
     load_project,
 };

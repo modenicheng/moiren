@@ -5,9 +5,7 @@ use moiren_engine::node::VirtualEndpointId;
 use serde::{Deserialize, Serialize};
 
 use super::{PersistenceError, ProjectDocument};
-use crate::service::{
-    ExportDirection, ExportIntent, GraphPreparation, GraphSnapshot, MAX_EXPORTS, validate_exports,
-};
+use moiren_app_model::{ExportDirection, ExportIntent, MAX_EXPORTS, validate_exports};
 
 /// Portable desired configuration. Default-device authorization and live
 /// driver/session identities have no representation in this document.
@@ -24,18 +22,22 @@ pub struct ExportDocument {
 }
 
 impl ExportDocument {
-    pub(super) fn from_snapshot(graph: &GraphSnapshot) -> Result<Vec<Self>, PersistenceError> {
-        validate_exports(&graph.exports, &graph.graph)
+    /// Document projection of the requested exports, checked against the
+    /// candidate they ride. The caller decomposes the service snapshot into
+    /// its pure parts; the runtime types never cross into this crate.
+    pub(super) fn from_parts(
+        exports: &[ExportIntent],
+        graph: &LogicalGraph,
+    ) -> Result<Vec<Self>, PersistenceError> {
+        validate_exports(exports, graph)
             .map_err(|error| PersistenceError::invalid("exports", error))?;
         let ids: BTreeMap<_, _> = graph
-            .graph
             .nodes()
             .iter()
             .enumerate()
             .map(|(index, node)| (node.id(), index as u64))
             .collect();
-        Ok(graph
-            .exports
+        Ok(exports
             .iter()
             .map(|export| Self {
                 endpoint_id: export.endpoint_id,
@@ -91,7 +93,13 @@ impl ProjectDocument {
         Ok(exports)
     }
 
-    pub fn restore_graph(&self) -> Result<GraphPreparation, PersistenceError> {
+    /// Restore the saved candidate as pure values: the topology, the
+    /// matching node states and the exports. The caller owns the runtime
+    /// assembly (revisions, plugin library) — restoring a document never
+    /// manufactures runtime state here.
+    pub fn restore_graph(
+        &self,
+    ) -> Result<(LogicalGraph, Vec<GraphNodeState>, Vec<ExportIntent>), PersistenceError> {
         self.validate()?;
         let document = self
             .graph
@@ -99,13 +107,6 @@ impl ProjectDocument {
             .ok_or_else(|| PersistenceError::invalid("graph", "project has no graph"))?;
         let (restored, nodes) = document.restore_with_ids()?;
         let exports = self.restore_exports(&restored.graph, &restored.node_ids)?;
-        Ok(GraphPreparation {
-            graph: restored.graph,
-            nodes,
-            exports,
-            revision: 0,
-            plugin_revisions: Default::default(),
-            plugins: crate::service::empty_library(),
-        })
+        Ok((restored.graph, nodes, exports))
     }
 }

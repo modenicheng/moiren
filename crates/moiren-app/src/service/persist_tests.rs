@@ -1,64 +1,150 @@
+//! Service-runtime persistence tests: project documents driven through
+//! the live `ServiceGraph`/`ServiceContext` machinery. These stay with
+//! the application service (which still owns the runtime in S2) and move
+//! into the `moiren-service` crate with it in S4. The pure-document
+//! halves of these cases live beside the document format in
+//! `moiren-project`.
+
+use moiren_core::graph::{NodeKind, PortKind, SendParams, SendTap};
+use moiren_engine::{
+    ChannelMapperSettings, DelaySettings, EqBand, EqSettings, GateSettings, LimiterSettings,
+    MeterSettings, NodeConfig, RecorderSettings, SpectrumSettings,
+};
 use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use moiren_core::graph::{ChannelConstraint, NodeKind, PortKind, SendParams, SendTap};
-use moiren_engine::{
-    host::NodeConfig,
-    meter::MeterSettings,
-    processor::{
-        ChannelMapperSettings, DelaySettings, EqBand, EqSettings, GateSettings, LimiterSettings,
-    },
-    recorder::RecorderSettings,
-    spectrum::SpectrumSettings,
-};
+use crate::service::*;
+use moiren_project::*;
 
-use super::*;
-use crate::service::{BuiltinState, GraphEdit, InputSelection, ServiceGraph, SessionSpec};
+/// Byte-exact legacy project fixture, shared with moiren-project's
+/// document-side tests.
+const LEGACY_DYNAMICS_SINGLE_INPUT: &str = include_str!(
+    "../../../foundation/moiren-project/tests/fixtures/legacy-dynamics-single-input.json"
+);
 
-static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+pub(super) struct TestDirectory(PathBuf);
+impl TestDirectory {
+    pub(super) fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "moiren-project-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    pub(super) fn file(&self, filename: &str) -> PathBuf {
+        self.0.join(filename)
+    }
+}
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
 
-/// The byte-exact project document the application wrote before the builtin
-/// dynamics nodes gained their sidechain input (design 27): the three
-/// dynamics kinds declare `input_count: 1` and every route onto them lands
-/// on input 0, the main input.
-const LEGACY_DYNAMICS_SINGLE_INPUT: &str =
-    include_str!("../../tests/fixtures/legacy-dynamics-single-input.json");
+fn session(source: InputSelection) -> SessionSpec {
+    SessionSpec {
+        source,
+        output_endpoint_id: "{stable-output-identity}".into(),
+        gain: 0.35,
+        pan: -0.25,
+        max_block_frames: 512,
+    }
+}
 
-#[test]
-fn audio_defaults_and_directional_overrides_round_trip_without_active_state() {
-    use moiren_engine::{
-        audio_config::{AudioBackend, ProcessingPrecision, SampleFormat},
-        node::DeviceMode,
-    };
-    let directory = TestDirectory::new();
-    let path = directory.file("audio-preferences.json");
-    let mut preferences = AppPreferences::default();
-    preferences.audio.backend = AudioBackend::Asio;
-    preferences.audio.processing.sample_rate = 96_000;
-    preferences.audio.processing.precision = ProcessingPrecision::F64;
-    preferences.audio.input.buffer_frames = Some(128);
-    let mut output = preferences.audio.output;
-    output.sample_rate = Some(88_200);
-    output.format = SampleFormat::Pcm24;
-    output.mode = DeviceMode::Exclusive;
-    output.buffer_frames = Some(512);
-    preferences
-        .audio
-        .output_overrides
-        .insert("{stable-endpoint}".into(), output);
-    save_preferences_at(&path, &preferences).unwrap();
-    let restored = load_preferences_at(&path).unwrap();
-    assert_eq!(restored, preferences);
-    assert_eq!(
-        restored.audio.effective_input("{stable-endpoint}"),
-        restored.audio.input
-    );
-    assert_eq!(restored.audio.effective_output("{stable-endpoint}"), output);
-    let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert!(document.get("active_audio_settings").is_none());
+fn sidechain_document() -> serde_json::Value {
+    serde_json::json!({
+        "version": 2,
+        "name": "Sidechain",
+        "graph": {
+            "nodes": [
+                {
+                    "id": 0,
+                    "kind": "source",
+                    "channels": 2,
+                    "input_count": 0,
+                    "label": "In",
+                    "gain": 1.0,
+                    "pan": 0.0,
+                    "source": null,
+                    "output_endpoint_id": null
+                },
+                {
+                    "id": 1,
+                    "kind": "plugin",
+                    "channels": 2,
+                    "input_count": 3,
+                    "sidechain_inputs": [2, 1],
+                    "label": "FX",
+                    "gain": 1.0,
+                    "pan": 0.0,
+                    "source": null,
+                    "output_endpoint_id": null,
+                    "plugin": {"id": "CLAP|org.example.gain|/plugins/gain.clap"}
+                }
+            ],
+            "edges": [
+                {
+                    "source_node": 0,
+                    "source_output": 0,
+                    "destination_node": 1,
+                    "destination_input": 1,
+                    "gain": 1.0,
+                    "pan": 0.0,
+                    "mute": false,
+                    "tap": "pre_fader"
+                },
+                {
+                    "source_node": 0,
+                    "source_output": 0,
+                    "destination_node": 1,
+                    "destination_input": 2,
+                    "gain": 0.5,
+                    "pan": 0.0,
+                    "mute": false,
+                    "tap": "post_fader"
+                }
+            ]
+        }
+    })
+}
+
+/// The plugin node's input-port layout (kind and width, in order) and the
+/// input-port slot each route lands on, in document edge order.
+
+fn sidechain_route_slots(
+    graph: &moiren_core::graph::LogicalGraph,
+) -> (Vec<(moiren_core::graph::PortKind, usize)>, Vec<usize>) {
+    let plugin = graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Plugin)
+        .unwrap();
+    let inputs: Vec<_> = plugin
+        .inputs()
+        .iter()
+        .map(|port| (port.kind(), port.channels()))
+        .collect();
+    let routes: Vec<_> = graph
+        .edges()
+        .iter()
+        .map(|edge| {
+            plugin
+                .inputs()
+                .iter()
+                .position(|port| port.id() == edge.dst_port())
+                .unwrap()
+        })
+        .collect();
+    (inputs, routes)
 }
 
 #[test]
@@ -109,18 +195,6 @@ fn mixed_backend_bindings_survive_project_round_trip_without_a_catalog() {
 }
 
 #[test]
-fn invalid_audio_preferences_do_not_replace_a_valid_file() {
-    let directory = TestDirectory::new();
-    let path = directory.file("preferences.json");
-    save_preferences_at(&path, &AppPreferences::default()).unwrap();
-    let original = fs::read(&path).unwrap();
-    let mut preferences = AppPreferences::default();
-    preferences.audio.output.buffer_frames = Some(481);
-    assert!(save_preferences_at(&path, &preferences).is_err());
-    assert_eq!(fs::read(path).unwrap(), original);
-}
-
-#[test]
 fn old_preferences_inherit_audio_defaults_and_projects_persist_processing_only() {
     use moiren_engine::audio_config::{AudioSettings, ProcessingPrecision};
     let directory = TestDirectory::new();
@@ -147,27 +221,6 @@ fn old_preferences_inherit_audio_defaults_and_projects_persist_processing_only()
     let restored: ProjectDocument = serde_json::from_value(old).unwrap();
     assert_eq!(restored.processing, None);
     restored.validate().unwrap();
-}
-
-#[test]
-fn project_processing_block_takes_precedence_over_legacy_session_block() {
-    let spec = session(InputSelection::Tone {
-        frequency_hz: 440.0,
-    });
-    let mut document = ProjectDocument::new("Processing settings", &spec);
-    assert_eq!(
-        document.session_spec().unwrap().unwrap().max_block_frames,
-        512
-    );
-    document.processing = Some(moiren_engine::audio_config::ProcessingSettings {
-        block_frames: 1024,
-        ..Default::default()
-    });
-    assert_eq!(
-        document.session_spec().unwrap().unwrap().max_block_frames,
-        1024
-    );
-    assert_eq!(document.session.as_ref().unwrap().max_block_frames, 512);
 }
 
 fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
@@ -914,67 +967,6 @@ fn mixer_layout_and_node_settings_round_trip_with_document_local_ids() {
     );
 }
 
-pub(super) struct TestDirectory(PathBuf);
-impl TestDirectory {
-    pub(super) fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "moiren-project-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-    pub(super) fn file(&self, filename: &str) -> PathBuf {
-        self.0.join(filename)
-    }
-}
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-
-fn session(source: InputSelection) -> SessionSpec {
-    SessionSpec {
-        source,
-        output_endpoint_id: "{stable-output-identity}".into(),
-        gain: 0.35,
-        pan: -0.25,
-        max_block_frames: 512,
-    }
-}
-
-#[test]
-fn legacy_run_limit_field_loads_and_is_dropped_on_resave() {
-    let directory = TestDirectory::new();
-    let path = directory.file("legacy-limit.moiren");
-    let spec = session(InputSelection::Physical {
-        endpoint_id: "{input-device}".into(),
-    });
-    let document = ProjectDocument::new("Legacy limit", &spec);
-    // Hand-write the retired run-limit field the way pre-always-on
-    // documents stored it; loading must tolerate and drop it.
-    let mut json = serde_json::to_value(&document).unwrap();
-    json["session"]
-        .as_object_mut()
-        .unwrap()
-        .insert("limit".into(), serde_json::json!({"until_stopped": null}));
-    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    let restored = load_project(&path).unwrap();
-    assert_eq!(restored.session_spec().unwrap(), Some(spec));
-    save_project(&path, &restored).unwrap();
-    let resaved = serde_json::to_value(&restored).unwrap();
-    assert!(
-        resaved["session"].get("limit").is_none(),
-        "the retired field never serializes back"
-    );
-}
-
 #[test]
 fn retired_process_capture_fields_are_rejected_without_migration() {
     let directory = TestDirectory::new();
@@ -1013,73 +1005,6 @@ fn retired_process_capture_fields_are_rejected_without_migration() {
         assert!(matches!(error, PersistenceError::Json { .. }));
         assert!(error.to_string().contains(token), "{error}");
     }
-}
-
-#[test]
-fn every_session_source_round_trips_with_presentation_state() {
-    let directory = TestDirectory::new();
-    let path = directory.file("session.moiren");
-    for source in [
-        InputSelection::Physical {
-            endpoint_id: "{input-device}".into(),
-        },
-        InputSelection::Tone {
-            frequency_hz: 997.0,
-        },
-    ] {
-        let spec = session(source);
-        let mut document = ProjectDocument::new("监听工程", &spec);
-        document.layout.workspace = WorkspaceDocument::Matrix;
-        document.layout.camera_x = 150.5;
-        document.layout.camera_y = -70.0;
-        document.layout.zoom = 0.75;
-        document.layout.nodes.push(NodeLayout {
-            node_id: 0,
-            x: -30.0,
-            y: 55.0,
-            source_class: None,
-        });
-        save_project(&path, &document).unwrap();
-        let restored = load_project(&path).unwrap();
-        assert_eq!(restored, document);
-        assert_eq!(restored.session_spec().unwrap(), Some(spec));
-    }
-}
-
-/// The presentation-tier source class (OBS-style split) survives a save and
-/// an open unchanged, and older documents without the field still parse.
-#[test]
-fn layout_source_class_round_trips_and_stays_optional() {
-    let directory = TestDirectory::new();
-    let path = directory.file("classes.moiren");
-    let mut document = ProjectDocument::new(
-        "Classes",
-        &session(InputSelection::Tone {
-            frequency_hz: 440.0,
-        }),
-    );
-    document.layout.nodes.push(NodeLayout {
-        node_id: 0,
-        x: 0.0,
-        y: 0.0,
-        source_class: Some(SourceClassDocument::Virtual),
-    });
-    save_project(&path, &document).unwrap();
-    let restored = load_project(&path).unwrap();
-    assert_eq!(restored, document);
-    assert_eq!(
-        restored.layout.nodes[0].source_class,
-        Some(SourceClassDocument::Virtual)
-    );
-    // A pre-split document carries no field and reads as unclassified.
-    let mut legacy = serde_json::to_value(&document).unwrap();
-    legacy["layout"]["nodes"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("source_class");
-    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    let restored = load_project(&path).unwrap();
-    assert_eq!(restored.layout.nodes[0].source_class, None);
 }
 
 #[test]
@@ -1194,142 +1119,6 @@ fn graph_load_rejects_missing_ports_cycles_and_duplicate_node_ids() {
 }
 
 #[test]
-fn invalid_save_does_not_change_previously_saved_file() {
-    let directory = TestDirectory::new();
-    let path = directory.file("session.moiren");
-    let mut document = ProjectDocument::new(
-        "Monitor",
-        &session(InputSelection::Tone {
-            frequency_hz: 440.0,
-        }),
-    );
-    save_project(&path, &document).unwrap();
-    let original = fs::read(&path).unwrap();
-    document.session.as_mut().unwrap().pan = f64::NAN;
-    assert!(
-        save_project(&path, &document)
-            .unwrap_err()
-            .to_string()
-            .contains("session")
-    );
-    assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
-}
-
-#[test]
-fn failed_replacement_keeps_destination_and_cleans_temporary_file() {
-    let directory = TestDirectory::new();
-    let path = directory.file("not-a-file.moiren");
-    fs::create_dir(&path).unwrap();
-    fs::write(path.join("sentinel"), b"preserved").unwrap();
-    let document = ProjectDocument::new(
-        "Monitor",
-        &session(InputSelection::Tone {
-            frequency_hz: 440.0,
-        }),
-    );
-    assert!(matches!(
-        save_project(&path, &document),
-        Err(PersistenceError::Io {
-            operation: "replace saved file",
-            ..
-        })
-    ));
-    assert_eq!(fs::read(path.join("sentinel")).unwrap(), b"preserved");
-    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
-}
-
-#[test]
-fn load_rejects_corrupt_future_invalid_and_oversized_documents() {
-    let directory = TestDirectory::new();
-    let path = directory.file("bad.moiren");
-    fs::write(&path, "{broken").unwrap();
-    assert!(matches!(
-        load_project(&path),
-        Err(PersistenceError::Json { .. })
-    ));
-    let mut document = ProjectDocument::new(
-        "Monitor",
-        &session(InputSelection::Tone {
-            frequency_hz: 440.0,
-        }),
-    );
-    document.version = 99;
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert!(matches!(
-        load_project(&path),
-        Err(PersistenceError::UnsupportedVersion { version: 99, .. })
-    ));
-    document.version = PROJECT_VERSION;
-    document.session.as_mut().unwrap().max_block_frames = 0;
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert!(
-        load_project(&path)
-            .unwrap_err()
-            .to_string()
-            .contains("max_block_frames")
-    );
-    let file = fs::File::create(&path).unwrap();
-    file.set_len(8 * 1024 * 1024 + 1).unwrap();
-    assert!(matches!(
-        load_project(&path),
-        Err(PersistenceError::TooLarge { .. })
-    ));
-}
-
-#[test]
-fn remember_recent_project_front_inserts_deduplicates_and_caps() {
-    let mut preferences = AppPreferences::default();
-    assert!(preferences.recent_projects.is_empty());
-    assert!(preferences.remember_recent_project(PathBuf::from("a.moiren")));
-    assert!(preferences.remember_recent_project(PathBuf::from("b.moiren")));
-    assert_eq!(
-        preferences.recent_projects,
-        [PathBuf::from("b.moiren"), PathBuf::from("a.moiren"),]
-    );
-    // Reopening pulls the file back to the front, and a repeat of the most
-    // recent entry changes nothing (no idle preference writes).
-    assert!(preferences.remember_recent_project(PathBuf::from("a.moiren")));
-    assert_eq!(
-        preferences.recent_projects,
-        [PathBuf::from("a.moiren"), PathBuf::from("b.moiren"),]
-    );
-    assert!(!preferences.remember_recent_project(PathBuf::from("a.moiren")));
-    // The list caps so the quick-switch menu stays a menu.
-    for index in 0..(RECENT_PROJECT_LIMIT as u32 + 2) {
-        preferences.remember_recent_project(PathBuf::from(format!("{index}.moiren")));
-    }
-    assert_eq!(preferences.recent_projects.len(), RECENT_PROJECT_LIMIT);
-    assert_eq!(
-        preferences.recent_projects[0],
-        PathBuf::from(format!("{}.moiren", RECENT_PROJECT_LIMIT as u32 + 1))
-    );
-}
-
-#[test]
-fn preferences_persist_density_and_missing_file_uses_defaults() {
-    let directory = TestDirectory::new();
-    let path = directory.file("settings/preferences.json");
-    assert_eq!(
-        load_preferences_at(&path).unwrap(),
-        AppPreferences::default()
-    );
-    let preferences = AppPreferences {
-        density: UiDensity::Compact,
-        restore_last_project: true,
-        last_project_path: Some(directory.file("session.moiren")),
-        ..AppPreferences::default()
-    };
-    save_preferences_at(&path, &preferences).unwrap();
-    assert_eq!(load_preferences_at(&path).unwrap(), preferences);
-    fs::write(&path, b"invalid preferences").unwrap();
-    assert!(matches!(
-        load_preferences_at(&path),
-        Err(PersistenceError::Json { .. })
-    ));
-}
-
-#[test]
 fn plugin_scan_preferences_round_trip_and_default_to_standard_locations() {
     let directory = TestDirectory::new();
     let path = directory.file("preferences.json");
@@ -1362,47 +1151,6 @@ fn plugin_scan_preferences_round_trip_and_default_to_standard_locations() {
             Default::default()
         );
     }
-}
-
-#[test]
-fn plugin_scan_preferences_reject_empty_and_nul_paths() {
-    for invalid in [PathBuf::new(), PathBuf::from("path\0plugin")] {
-        for field in ["plugin_folders", "plugin_files"] {
-            let mut preferences = AppPreferences::default();
-            if field == "plugin_folders" {
-                preferences.plugin_folders.push(invalid.clone());
-            } else {
-                preferences.plugin_files.push(invalid.clone());
-            }
-            assert!(
-                matches!(preferences.validate(), Err(PersistenceError::Invalid { field: rejected, .. }) if rejected == field)
-            );
-        }
-    }
-}
-
-#[test]
-fn preferences_restore_every_latency_profile_and_default_older_documents() {
-    use crate::service::AudioLatencyProfile;
-    let directory = TestDirectory::new();
-    let path = directory.file("preferences.json");
-    for profile in AudioLatencyProfile::ALL {
-        let preferences = AppPreferences {
-            latency_profile: profile,
-            ..AppPreferences::default()
-        };
-        save_preferences_at(&path, &preferences).unwrap();
-        assert_eq!(load_preferences_at(&path).unwrap(), preferences);
-    }
-    fs::write(&path, br#"{"version":1,"density":"compact","appearance":"dark","restore_last_project":false,"last_project_path":null}"#).unwrap();
-    let restored = load_preferences_at(&path).unwrap();
-    assert_eq!(restored.latency_profile, AudioLatencyProfile::Compatible);
-    assert_eq!(restored.density, UiDensity::Compact);
-    fs::write(&path, br#"{"version":1,"latency_profile":"turbo"}"#).unwrap();
-    assert!(matches!(
-        load_preferences_at(&path),
-        Err(PersistenceError::Json { .. })
-    ));
 }
 
 #[test]
@@ -1487,71 +1235,6 @@ fn monitor_controls_on_non_balance_nodes_are_rejected_during_project_load() {
             .to_string()
             .contains("Mono and Swap only apply to Balance nodes")
     );
-}
-
-#[test]
-fn startup_restores_the_autosave_over_the_last_saved_project() {
-    let directory = TestDirectory::new();
-    let preferences_path = directory.file("preferences.json");
-    let last_project = directory.file("session.moiren.json");
-    let preferences = AppPreferences {
-        restore_last_project: true,
-        last_project_path: Some(last_project.clone()),
-        ..AppPreferences::default()
-    };
-    save_preferences_at(&preferences_path, &preferences).unwrap();
-    let spec = session(InputSelection::Tone {
-        frequency_hz: 440.0,
-    });
-    save_project(&last_project, &ProjectDocument::new("Saved project", &spec)).unwrap();
-    let mut autosaved = ProjectDocument::new("Recovered edits", &spec);
-    autosaved.layout.workspace = WorkspaceDocument::Mixer;
-    save_autosave_at(directory.file("autosave.moiren.json"), &autosaved).unwrap();
-
-    let startup = StartupDocuments::load_at(&preferences_path).unwrap();
-
-    let project = startup.project.expect("the autosave must be restored");
-    assert_eq!(project.name, "Recovered edits");
-    assert_eq!(project.layout.workspace, WorkspaceDocument::Mixer);
-}
-
-#[test]
-fn startup_falls_back_to_the_last_project_without_a_usable_autosave() {
-    let directory = TestDirectory::new();
-    let preferences_path = directory.file("preferences.json");
-    let last_project = directory.file("session.moiren.json");
-    let preferences = AppPreferences {
-        restore_last_project: true,
-        last_project_path: Some(last_project.clone()),
-        ..AppPreferences::default()
-    };
-    save_preferences_at(&preferences_path, &preferences).unwrap();
-    let spec = session(InputSelection::Tone {
-        frequency_hz: 440.0,
-    });
-    save_project(&last_project, &ProjectDocument::new("Saved project", &spec)).unwrap();
-
-    let without_autosave = StartupDocuments::load_at(&preferences_path).unwrap();
-    assert_eq!(
-        without_autosave.project.unwrap().name,
-        "Saved project",
-        "no autosave on disk means the last project restores"
-    );
-
-    // A damaged recovery file must not block startup or shadow the fallback.
-    fs::write(directory.file("autosave.moiren.json"), "{ not json").unwrap();
-    let with_damaged_autosave = StartupDocuments::load_at(&preferences_path).unwrap();
-    assert_eq!(with_damaged_autosave.project.unwrap().name, "Saved project");
-}
-
-#[test]
-fn a_missing_autosave_leaves_startup_fresh_when_restore_is_disabled() {
-    let directory = TestDirectory::new();
-    let preferences_path = directory.file("preferences.json");
-    save_preferences_at(&preferences_path, &AppPreferences::default()).unwrap();
-    let startup = StartupDocuments::load_at(&preferences_path).unwrap();
-    assert!(startup.project.is_none());
-    assert!(load_autosave_at(directory.file("autosave.moiren.json")).is_none());
 }
 
 #[test]
@@ -1701,107 +1384,6 @@ fn plugin_assignments_round_trip_through_graph_documents() {
 }
 
 #[test]
-fn eq_requires_the_multiband_document_shape() {
-    assert!(
-        serde_json::from_str::<BuiltinState>(
-            r#"{"kind":"eq","frequency_hz":2300.5,"gain_db":-7.25,"q":1.5}"#
-        )
-        .is_err()
-    );
-}
-
-/// A two-node document: a stereo Source feeding a Plugin node whose two
-/// sidechain inputs (nominal widths 2 and 1) carry one route each. The
-/// assignment names a plugin no library contains, so every load below also
-/// pins the library-blind restore: ports and routes come back exactly as
-/// documented, without anything to resolve the assignment against.
-fn sidechain_document() -> serde_json::Value {
-    serde_json::json!({
-        "version": 2,
-        "name": "Sidechain",
-        "graph": {
-            "nodes": [
-                {
-                    "id": 0,
-                    "kind": "source",
-                    "channels": 2,
-                    "input_count": 0,
-                    "label": "In",
-                    "gain": 1.0,
-                    "pan": 0.0,
-                    "source": null,
-                    "output_endpoint_id": null
-                },
-                {
-                    "id": 1,
-                    "kind": "plugin",
-                    "channels": 2,
-                    "input_count": 3,
-                    "sidechain_inputs": [2, 1],
-                    "label": "FX",
-                    "gain": 1.0,
-                    "pan": 0.0,
-                    "source": null,
-                    "output_endpoint_id": null,
-                    "plugin": {"id": "CLAP|org.example.gain|/plugins/gain.clap"}
-                }
-            ],
-            "edges": [
-                {
-                    "source_node": 0,
-                    "source_output": 0,
-                    "destination_node": 1,
-                    "destination_input": 1,
-                    "gain": 1.0,
-                    "pan": 0.0,
-                    "mute": false,
-                    "tap": "pre_fader"
-                },
-                {
-                    "source_node": 0,
-                    "source_output": 0,
-                    "destination_node": 1,
-                    "destination_input": 2,
-                    "gain": 0.5,
-                    "pan": 0.0,
-                    "mute": false,
-                    "tap": "post_fader"
-                }
-            ]
-        }
-    })
-}
-
-/// The plugin node's input-port layout (kind and width, in order) and the
-/// input-port slot each route lands on, in document edge order.
-fn sidechain_route_slots(
-    graph: &moiren_core::graph::LogicalGraph,
-) -> (Vec<(moiren_core::graph::PortKind, usize)>, Vec<usize>) {
-    let plugin = graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Plugin)
-        .unwrap();
-    let inputs: Vec<_> = plugin
-        .inputs()
-        .iter()
-        .map(|port| (port.kind(), port.channels()))
-        .collect();
-    let routes: Vec<_> = graph
-        .edges()
-        .iter()
-        .map(|edge| {
-            plugin
-                .inputs()
-                .iter()
-                .position(|port| port.id() == edge.dst_port())
-                .unwrap()
-        })
-        .collect();
-    (inputs, routes)
-}
-
-#[test]
 fn plugin_sidechain_ports_restore_and_round_trip_through_snapshots() {
     let document: ProjectDocument = serde_json::from_value(sidechain_document()).unwrap();
     document.validate().unwrap();
@@ -1857,65 +1439,7 @@ fn plugin_sidechain_ports_restore_and_round_trip_through_snapshots() {
 /// Documents written before sidechain ports existed carry no
 /// `sidechain_inputs` key, declare only the main input, and have no routes
 /// onto sidechain ports. Absence of the field must keep restoring them.
-#[test]
-fn older_documents_without_sidechain_inputs_restore_the_main_input_only() {
-    let mut json = sidechain_document();
-    let plugin = json["graph"]["nodes"][1].as_object_mut().unwrap();
-    plugin.remove("sidechain_inputs");
-    plugin.insert("input_count".into(), 1.into());
-    json["graph"]["edges"] = serde_json::Value::Array(Vec::new());
-    let document: ProjectDocument = serde_json::from_value(json).unwrap();
-    document.validate().unwrap();
-    let (graph, _) = document.graph.as_ref().unwrap().restore().unwrap();
-    let plugin = graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Plugin)
-        .unwrap();
-    assert_eq!(plugin.inputs().len(), 1, "the main input only");
-    assert_eq!(
-        plugin.inputs()[0].kind(),
-        moiren_core::graph::PortKind::Main
-    );
-    assert!(graph.edges().is_empty());
-}
 
-#[test]
-fn malformed_sidechain_inputs_are_rejected_with_precise_field_paths() {
-    // Only a plugin node may declare sidechain inputs.
-    let mut json = sidechain_document();
-    json["graph"]["nodes"][0]["sidechain_inputs"] = serde_json::json!([1]);
-    let document: ProjectDocument = serde_json::from_value(json).unwrap();
-    assert!(matches!(
-        document.validate(),
-        Err(PersistenceError::Invalid { field, .. }) if field == "graph.nodes[0].sidechain_inputs"
-    ));
-    // The input count must stay one main input plus the sidechains.
-    let mut json = sidechain_document();
-    json["graph"]["nodes"][1]["input_count"] = 4.into();
-    let document: ProjectDocument = serde_json::from_value(json).unwrap();
-    assert!(matches!(
-        document.validate(),
-        Err(PersistenceError::Invalid { field, .. }) if field == "graph.nodes[1]"
-    ));
-    // Every sidechain width must be within 1..=256.
-    for (slot, width) in [(0usize, 0u32), (1, 257)] {
-        let mut json = sidechain_document();
-        json["graph"]["nodes"][1]["sidechain_inputs"][slot] = width.into();
-        let document: ProjectDocument = serde_json::from_value(json).unwrap();
-        assert!(
-            matches!(
-                document.validate(),
-                Err(PersistenceError::Invalid { field, .. }) if field == format!("graph.nodes[1].sidechain_inputs[{slot}]")
-            ),
-            "sidechain width {width} at slot {slot} must be rejected with its own path"
-        );
-    }
-}
-
-/// Loading never consults a plugin library — there is none on the restore
-/// path at all — so a document whose assignment resolves nowhere still
-/// comes back with its sidechain ports, its routes and its assignment.
 #[test]
 fn loading_restores_sidechain_ports_without_consulting_a_plugin_library() {
     let document: ProjectDocument = serde_json::from_value(sidechain_document()).unwrap();
@@ -1953,215 +1477,6 @@ fn loading_restores_sidechain_ports_without_consulting_a_plugin_library() {
     );
 }
 
-#[test]
-fn sidechain_ports_survive_the_autosave_path() {
-    let directory = TestDirectory::new();
-    let path = directory.file("autosave.moiren.json");
-    let document: ProjectDocument = serde_json::from_value(sidechain_document()).unwrap();
-    save_autosave_at(&path, &document).unwrap();
-    // A rejected autosave used to be dropped wholesale; the sidechain
-    // document must survive it intact instead.
-    let restored = load_autosave_at(&path).expect("the autosave restores");
-    assert_eq!(restored, document);
-    let (graph, _) = restored.graph.as_ref().unwrap().restore().unwrap();
-    assert_eq!(
-        sidechain_route_slots(&graph),
-        (
-            vec![
-                (moiren_core::graph::PortKind::Main, 2),
-                (moiren_core::graph::PortKind::Sidechain, 2),
-                (moiren_core::graph::PortKind::Sidechain, 1),
-            ],
-            vec![1, 2],
-        )
-    );
-}
-
-#[test]
-fn input_count_compat_accepts_the_legacy_dynamics_counts_and_keeps_the_exact_match() {
-    use super::graph::input_count_matches;
-    // The dynamics kinds accept both the pre-sidechain single-input
-    // documents and their own exact count; nothing else passes.
-    for kind in [
-        GraphNodeKind::Compressor,
-        GraphNodeKind::Gate,
-        GraphNodeKind::Limiter,
-    ] {
-        assert!(input_count_matches(kind, 1, 1));
-        assert!(input_count_matches(kind, 1, 2));
-        assert!(input_count_matches(kind, 2, 2));
-        assert!(!input_count_matches(kind, 0, 2));
-        assert!(!input_count_matches(kind, 3, 2));
-    }
-    // Bus never reaches this rule in `to_graph` (its ports come from
-    // `add_input_port`), so its row pins the pure function only.
-    for kind in [
-        GraphNodeKind::Gain,
-        GraphNodeKind::Eq,
-        GraphNodeKind::Plugin,
-        GraphNodeKind::Bus,
-    ] {
-        assert!(input_count_matches(kind, 2, 2));
-        assert!(!input_count_matches(kind, 1, 2));
-    }
-}
-
-/// The byte-exact pre-sidechain document still loads: the three dynamics
-/// nodes come back and every documented route lands on the main input.
-#[test]
-fn legacy_dynamics_documents_load_and_route_through_the_main_input() {
-    let directory = TestDirectory::new();
-    let path = directory.file("legacy-dynamics.moiren");
-    fs::write(&path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
-    let document = load_project(&path).expect("the legacy document must still load");
-    document.validate().unwrap();
-    let restored = document.graph.as_ref().unwrap().to_graph().unwrap();
-    for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
-        assert!(
-            restored
-                .graph
-                .nodes()
-                .iter()
-                .any(|node| node.kind() == kind)
-        );
-    }
-    // Every route the legacy document recorded targets input 0 — the main
-    // input, where all of them were when it was written.
-    for edge in restored.graph.edges() {
-        let destination = restored.graph.get_node(edge.dst()).unwrap();
-        let slot = destination
-            .inputs()
-            .iter()
-            .position(|port| port.id() == edge.dst_port())
-            .unwrap();
-        assert_eq!(slot, 0, "documented routes land on the main input");
-    }
-}
-
-/// The legacy document must survive the autosave path too, which drops a
-/// rejected document wholesale — losing it would lose the whole session.
-#[test]
-fn legacy_dynamics_documents_survive_the_autosave_path() {
-    let directory = TestDirectory::new();
-    let project_path = directory.file("legacy-dynamics.moiren");
-    let autosave_path = directory.file("autosave.moiren.json");
-    fs::write(&project_path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
-    fs::write(&autosave_path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
-    let restored = load_autosave_at(&autosave_path).expect("the legacy autosave restores");
-    assert_eq!(restored, load_project(&project_path).unwrap());
-}
-
-/// The relaxation covers only the three dynamics kinds: any other declared
-/// count and any other kind is still rejected with the unchanged field path.
-#[test]
-fn legacy_dynamics_input_counts_still_reject_with_the_unchanged_field_paths() {
-    let directory = TestDirectory::new();
-    let path = directory.file("legacy-dynamics.moiren");
-    let mut json: serde_json::Value = serde_json::from_str(LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
-    for count in [0, 3] {
-        json["graph"]["nodes"][4]["input_count"] = count.into();
-        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        let error = load_project(&path).unwrap_err();
-        assert!(
-            matches!(
-                &error,
-                PersistenceError::Invalid { field, reason }
-                    if field == "graph.nodes[4]"
-                        && reason == "input count does not match the node kind"
-            ),
-            "a compressor count of {count} must stay rejected: {error}"
-        );
-    }
-    // Other kinds keep the exact match even at a dynamics-style count.
-    json["graph"]["nodes"][4]["input_count"] = 1.into();
-    json["graph"]["nodes"][1]["input_count"] = 2.into();
-    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    let error = load_project(&path).unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            PersistenceError::Invalid { field, reason }
-                if field == "graph.nodes[1]"
-                    && reason == "input count does not match the node kind"
-        ),
-        "a gain count of 2 must stay rejected: {error}"
-    );
-}
-
-/// The legacy fixture with one extra route documented onto the Gate's
-/// sidechain input (slot 1) — the shape only writable after the flip.
-fn legacy_document_with_sidechain_route() -> serde_json::Value {
-    let mut json: serde_json::Value = serde_json::from_str(LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
-    json["graph"]["edges"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({
-            "source_node": 1,
-            "source_output": 0,
-            "destination_node": 5,
-            "destination_input": 1,
-            "gain": 1.0,
-            "pan": 0.0,
-            "mute": false,
-            "tap": "post_fader"
-        }));
-    json
-}
-
-/// The 29a compat rule now shows its purpose: the legacy document's declared
-/// single input still restores, but the nodes come back with their new
-/// declared shape — main input first, sidechain input second, and no route
-/// on the sidechain port.
-#[test]
-fn legacy_dynamics_restore_with_their_new_sidechain_input_layout() {
-    let directory = TestDirectory::new();
-    let path = directory.file("legacy-dynamics.moiren");
-    fs::write(&path, LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
-    let document = load_project(&path).expect("the legacy document must still load");
-    document.validate().unwrap();
-    let restored = document.graph.as_ref().unwrap().to_graph().unwrap();
-    for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
-        let node = restored
-            .graph
-            .nodes()
-            .iter()
-            .find(|node| node.kind() == kind)
-            .unwrap();
-        let inputs = node.inputs();
-        assert_eq!(inputs.len(), 2, "{kind:?}");
-        assert_eq!(inputs[0].kind(), PortKind::Main);
-        assert_eq!(inputs[0].constraint(), ChannelConstraint::Exact(2));
-        assert_eq!(inputs[1].kind(), PortKind::Sidechain);
-        assert_eq!(
-            inputs[1].constraint(),
-            ChannelConstraint::Any { nominal: 2 }
-        );
-    }
-    let mut dynamics_edges = 0usize;
-    for edge in restored.graph.edges() {
-        let destination = restored.graph.get_node(edge.dst()).unwrap();
-        let slot = destination
-            .inputs()
-            .iter()
-            .position(|port| port.id() == edge.dst_port())
-            .unwrap();
-        if matches!(
-            destination.kind(),
-            NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter
-        ) {
-            dynamics_edges += 1;
-        }
-        assert_eq!(slot, 0, "no route lands on the sidechain input");
-    }
-    assert_eq!(
-        dynamics_edges, 3,
-        "the fixture routes once onto each dynamics node"
-    );
-}
-
-/// The flipped shape round-trips: a resave records `input_count: 2` for the
-/// dynamics nodes (and no `sidechain_inputs`, R-bb), and reloading the
-/// resaved document reproduces the first restored graph.
 #[test]
 fn flipped_dynamics_round_trip_through_the_project_document() {
     let directory = TestDirectory::new();
@@ -2201,53 +1516,7 @@ fn flipped_dynamics_round_trip_through_the_project_document() {
 
 /// A route documented onto the sidechain input restores onto the sidechain
 /// port itself — the extra input never shifts or steals the main input.
-#[test]
-fn legacy_document_sidechain_route_lands_on_the_sidechain_port() {
-    let directory = TestDirectory::new();
-    let path = directory.file("legacy-dynamics.moiren");
-    let json = legacy_document_with_sidechain_route();
-    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    let document = load_project(&path).unwrap();
-    let restored = document.graph.as_ref().unwrap().to_graph().unwrap();
-    let gate = restored.node_ids[&5];
-    let sidechain = restored.graph.get_node(gate).unwrap().inputs()[1].id();
-    let edge = restored.graph.edges().last().unwrap();
-    assert_eq!(edge.dst(), gate);
-    assert_eq!(
-        edge.dst_port(),
-        sidechain,
-        "the route lands on the sidechain port, not the main input"
-    );
-}
 
-/// The sidechain route also survives the autosave path, whose loader drops
-/// a rejected document wholesale — losing it would lose the session.
-#[test]
-fn sidechain_route_document_survives_the_autosave_path() {
-    let directory = TestDirectory::new();
-    let autosave = directory.file("autosave.moiren.json");
-    fs::write(
-        &autosave,
-        serde_json::to_vec(&legacy_document_with_sidechain_route()).unwrap(),
-    )
-    .unwrap();
-    let restored = load_autosave_at(&autosave).expect("the autosave restores");
-    let graph = restored.graph.as_ref().unwrap().to_graph().unwrap();
-    let gate = graph.node_ids[&5];
-    let sidechain = graph.graph.get_node(gate).unwrap().inputs()[1].id();
-    let edge = graph.graph.edges().last().unwrap();
-    assert_eq!(
-        edge.dst_port(),
-        sidechain,
-        "the autosaved route lands on the sidechain port"
-    );
-}
-
-/// R-bb regression: builtin dynamics sidechain ports are never documented.
-/// `from_snapshot` records no `sidechain_inputs` for them — without that
-/// filter a flipped document would save but fail to reload (`to_graph`
-/// rejects a non-plugin node declaring sidechain inputs). The document it
-/// produces restores to the very graph it came from.
 #[test]
 fn builtin_dynamics_sidechain_ports_are_not_documented() {
     let directory = TestDirectory::new();
@@ -2284,6 +1553,7 @@ fn builtin_dynamics_sidechain_ports_are_not_documented() {
 /// Playlists, play mode, and the selected track survive a save and an open
 /// unchanged; documents written before the `media` field existed still load
 /// and gain an empty seeded state for the Media Playlist node.
+
 #[test]
 fn media_playlist_documents_round_trip_and_default_missing_state_to_empty() {
     use crate::service::{MediaState, PlayMode, Track};
@@ -2392,17 +1662,218 @@ fn a_non_media_node_with_a_playlist_field_is_rejected_on_load() {
     );
 }
 
-#[test]
-fn media_playlist_builtin_settings_round_trip_through_json() {
-    use moiren_engine::media::MediaSettings;
-
-    let state = BuiltinState::MediaPlaylist(MediaSettings {
-        buffer_frames: 96_000,
+fn document() -> ProjectDocument {
+    let graph = ServiceGraph::default().snapshot();
+    let mut document = ProjectDocument::from_graph("Virtual session", &graph).unwrap();
+    let source = document
+        .graph
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|node| node.kind == GraphNodeKind::Source)
+        .unwrap()
+        .id;
+    document.exports.push(ExportDocument {
+        endpoint_id: VirtualEndpointId::from_bytes([0x81; 16]),
+        direction: ExportDirection::Playback,
+        name: "Application playback".into(),
+        channels: 2,
+        enabled: true,
+        binding: Some(source),
     });
-    let json = serde_json::to_value(&state).unwrap();
+    document
+}
+
+#[test]
+fn v2_exports_round_trip_sparse_graph_bindings_and_explicit_engine_resources() {
+    let directory = TestDirectory::new();
+    let path = directory.file("v2.moiren");
+    let mut document = document();
+    let old = document.exports[0].binding.unwrap();
+    document
+        .graph
+        .as_mut()
+        .unwrap()
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == old)
+        .unwrap()
+        .id = 200;
+    for edge in &mut document.graph.as_mut().unwrap().edges {
+        if edge.source_node == old {
+            edge.source_node = 200;
+        }
+        if edge.destination_node == old {
+            edge.destination_node = 200;
+        }
+    }
+    document.exports[0].binding = Some(200);
+    save_project(&path, &document).unwrap();
+    let restored = load_project(&path).unwrap();
+    assert_eq!(restored, document);
+    let mut prep = restored.restore_graph().unwrap();
+    let source = prep.exports[0].binding.unwrap();
     assert_eq!(
-        json,
-        serde_json::json!({"kind": "media_playlist", "buffer_frames": 96_000})
+        prep.graph.get_node(source).unwrap().kind(),
+        NodeKind::Source
     );
-    assert_eq!(serde_json::from_value::<BuiltinState>(json).unwrap(), state);
+    prep.revision = 1;
+    assert!(prep.engine_project(256).is_err());
+    prep.nodes
+        .iter_mut()
+        .find(|state| prep.graph.get_node(state.id).unwrap().kind() == NodeKind::Sink)
+        .unwrap()
+        .output_endpoint_id = Some("physical output".into());
+    let engine = prep.engine_project(256).unwrap();
+    assert!(
+        matches!(&engine.nodes[&source], moiren_engine::host::NodeConfig::Input(config)
+        if matches!(config.source, moiren_engine::node::InputSource::VirtualPlayback { endpoint_id } if endpoint_id == document.exports[0].endpoint_id))
+    );
+}
+
+#[test]
+fn v2_rejects_duplicate_identity_binding_channel_mismatch_and_project_authorization() {
+    let mut invalid = document();
+    invalid.exports.push(invalid.exports[0].clone());
+    assert!(invalid.validate().is_err());
+    let mut invalid = document();
+    invalid.exports[0].channels = 1;
+    assert!(invalid.validate().is_err());
+    let mut invalid = document();
+    invalid.exports[0].binding = Some(9999);
+    assert!(invalid.validate().is_err());
+    let mut invalid = document();
+    invalid.exports[0].direction = ExportDirection::Microphone;
+    assert!(invalid.validate().is_err());
+    let mut invalid = document();
+    invalid.version = 1;
+    assert!(invalid.migrate().is_err());
+    let mut json = serde_json::to_value(document()).unwrap();
+    json["exports"][0]["allow_default"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<ProjectDocument>(json).is_err());
+}
+
+#[test]
+fn project_import_keeps_local_authorization_and_startup_is_desired_before_first_poll() {
+    let directory = TestDirectory::new();
+    let project_path = directory.file("restore.moiren");
+    let mut document = document();
+    document.processing = Some(moiren_engine::audio_config::ProcessingSettings {
+        sample_rate: 96_000,
+        ..Default::default()
+    });
+    save_project(&project_path, &document).unwrap();
+    let preferences = AppPreferences {
+        restore_last_project: true,
+        last_project_path: Some(project_path),
+        export_authorizations: vec![ExportAuthorization {
+            endpoint_id: document.exports[0].endpoint_id,
+            allow_default: true,
+        }],
+        ..Default::default()
+    };
+    let preferences_path = directory.file("prefs.json");
+    save_preferences_at(&preferences_path, &preferences).unwrap();
+    let startup = StartupDocuments::load_at(&preferences_path).unwrap();
+    let mut context = crate::service::context_from_startup_documents(startup.clone()).unwrap();
+    assert!(
+        context
+            .exports
+            .allow_default(document.exports[0].endpoint_id)
+    );
+    context.load_project(document.clone()).unwrap();
+    assert!(
+        context
+            .exports
+            .allow_default(document.exports[0].endpoint_id)
+    );
+    let no_authorization = crate::service::context_from_startup_documents(StartupDocuments::new(
+        AppPreferences::default(),
+        Some(document.clone()),
+    ))
+    .unwrap();
+    assert!(
+        !no_authorization
+            .exports
+            .allow_default(document.exports[0].endpoint_id)
+    );
+    struct InspectStartup(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl ServiceDriver for InspectStartup {
+        fn request(&mut self, _: &mut ServiceContext, _: &mut JobPool, _: AppRequest) {}
+        fn poll(&mut self, context: &mut ServiceContext, _: &mut JobPool, _: RoundBudget) {
+            assert_eq!(context.audio_settings.processing.sample_rate, 96_000);
+            assert_eq!(context.graph.snapshot().exports.len(), 1);
+            assert!(context.loaded_project.is_some());
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn is_drained(&self) -> bool {
+            true
+        }
+    }
+    let checked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runtime =
+        ServiceRuntime::spawn_with_startup(InspectStartup(checked.clone()), startup).unwrap();
+    let handle = runtime.handle();
+    let snapshot = handle.try_snapshot().unwrap();
+    assert_eq!(snapshot.graph.exports.len(), 1);
+    assert_eq!(snapshot.graph.active_revision, None);
+    assert_eq!(snapshot.phase, SessionPhase::Idle);
+    assert_eq!(
+        snapshot.exports[0].resource,
+        ExportResourceState::Unavailable
+    );
+    assert!(!snapshot.exports[0].gate_open);
+    handle.request_exit();
+    runtime.join().unwrap();
+    assert!(checked.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn failed_project_preflight_preserves_candidate_active_revision_and_local_state() {
+    let mut context = ServiceContext::default();
+    let revision = context.graph.snapshot().candidate_revision;
+    context.graph.preparing(SessionGeneration(7), revision);
+    context.graph.running(SessionGeneration(7), revision);
+    let before_graph = context.graph.snapshot();
+    let before_audio = context.audio_settings.clone();
+
+    let mut invalid = document();
+    invalid.exports[0].channels = 3;
+    assert!(context.load_project(invalid).is_err());
+
+    assert_eq!(context.graph.snapshot(), before_graph);
+    assert_eq!(context.audio_settings, before_audio);
+    assert!(context.loaded_project.is_none());
+}
+
+#[test]
+fn duplicate_or_v1_local_authorization_is_rejected_before_resource_creation() {
+    let id = document().exports[0].endpoint_id;
+    let grant = ExportAuthorization {
+        endpoint_id: id,
+        allow_default: true,
+    };
+    let duplicate = AppPreferences {
+        export_authorizations: vec![grant, grant],
+        ..Default::default()
+    };
+    assert!(duplicate.validate().is_err());
+    let legacy = AppPreferences {
+        version: 1,
+        export_authorizations: vec![grant],
+        ..Default::default()
+    };
+    assert!(legacy.migrate().is_err());
+    let startup = StartupDocuments::new(duplicate, None);
+    assert!(ServiceRuntime::spawn_with_startup(TestDriver, startup).is_err());
+    struct TestDriver;
+    impl ServiceDriver for TestDriver {
+        fn request(&mut self, _: &mut ServiceContext, _: &mut JobPool, _: AppRequest) {
+            panic!("invalid startup must not start service");
+        }
+        fn is_drained(&self) -> bool {
+            true
+        }
+    }
 }

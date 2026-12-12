@@ -1,0 +1,30 @@
+[package]
+name = "moiren-project"
+version = "0.1.0"
+edition = "2024"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[dependencies]
+moiren-app-model = { path = "../moiren-app-model" }
+# The shared localization crate: preferences persist the chosen language.
+moiren-i18n = { path = "../moiren-i18n" }
+moiren-core = { path = "../../moiren-core" }
+# Document validation lowers builtin settings through engine types, and
+# preferences carry the recording encodings; the codec features mirror the
+# application so the persisted enum variants always exist.
+moiren-engine = { path = "../../moiren-engine", features = ["mp3", "flac"] }
+flexi_logger = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

@@ -11,7 +11,7 @@ use super::{
 pub struct StartupDocuments {
     pub preferences: AppPreferences,
     pub project: Option<ProjectDocument>,
-    pub(crate) preferences_path: Option<PathBuf>,
+    pub preferences_path: Option<PathBuf>,
 }
 
 impl StartupDocuments {
@@ -55,7 +55,7 @@ impl StartupDocuments {
 /// The settings the service and window actually started with. Write paths
 /// are withheld for unreadable files so later UI actions cannot replace them.
 #[derive(Clone)]
-pub(crate) struct DesktopPreferences {
+pub struct DesktopPreferences {
     pub preferences: AppPreferences,
     pub preferences_path: Option<PathBuf>,
     pub autosave_path: Option<PathBuf>,

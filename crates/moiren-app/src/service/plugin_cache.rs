@@ -230,7 +230,7 @@ impl ScanCache {
             {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
-            crate::project::write_plugin_cache(path, &self.file).map_err(|error| error.to_string())
+            moiren_project::write_plugin_cache(path, &self.file).map_err(|error| error.to_string())
         })();
         if let Err(error) = result {
             warn!(target: "moiren::audio::service", "plugin scan cache write failed: {error}");

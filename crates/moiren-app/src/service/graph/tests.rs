@@ -2331,11 +2331,13 @@ fn node_tint_edits_roundtrip_documents_and_reject_unknown_indices() {
             tint: Some(5),
         })
         .unwrap();
-    let document = crate::project::GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document =
+        moiren_project::GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     let persisted = document
         .nodes
         .iter()
-        .find(|node| node.kind == crate::project::GraphNodeKind::Gain)
+        .find(|node| node.kind == moiren_project::GraphNodeKind::Gain)
         .unwrap();
     assert_eq!(persisted.tint, Some(5));
 }

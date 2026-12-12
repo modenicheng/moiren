@@ -2,6 +2,12 @@
 //!
 //! Documents contain candidate configuration and presentation state. Loading a
 //! project never starts audio or changes the service's active session.
+//!
+//! The persisted values live in `moiren-app-model`; this crate owns the
+//! document formats, their versioning and validation, the on-disk storage,
+//! the startup document assembly, and the diagnostics log path convention
+//! (the per-user preferences directory is the single directory fact source).
+#![forbid(unsafe_code)]
 
 mod exports;
 mod graph;
@@ -10,6 +16,8 @@ mod model;
 mod startup;
 mod storage;
 mod window;
+
+pub mod logging;
 
 pub use exports::*;
 pub use graph::*;

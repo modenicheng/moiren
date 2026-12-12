@@ -104,7 +104,13 @@ fn project_presentation_waits_for_service_and_maps_sparse_document_ids(
     let runtime = spawn_service();
     let handle = runtime.handle();
     let snapshot = initial_projection(&handle);
-    let mut document = ProjectDocument::from_graph("Sparse template", &snapshot.graph).unwrap();
+    let mut document = ProjectDocument::from_parts(
+        "Sparse template",
+        &snapshot.graph.exports,
+        &snapshot.graph.graph,
+        &snapshot.graph.nodes,
+    )
+    .unwrap();
     let graph = document.graph.as_mut().unwrap();
     for node in &mut graph.nodes {
         node.id += 42;
@@ -152,7 +158,13 @@ fn project_load_completion_cancels_canvas_gestures(cx: &mut gpui_kit::TestAppCon
     let (view, cx, runtime) = test_shell(cx);
     let handle = runtime.handle();
     let snapshot = initial_projection(&handle);
-    let document = ProjectDocument::from_graph("Loaded", &snapshot.graph).unwrap();
+    let document = ProjectDocument::from_parts(
+        "Loaded",
+        &snapshot.graph.exports,
+        &snapshot.graph.graph,
+        &snapshot.graph.nodes,
+    )
+    .unwrap();
     view.update(cx, |shell, cx| {
         // A pan grab in flight when the load lands: the rubber-band
         // trigger is a drag running while the async load completes and
@@ -195,7 +207,13 @@ fn rejected_project_enqueue_preserves_current_name_and_layout(cx: &mut gpui_kit:
     let (view, cx, runtime) = test_shell(cx);
     let handle = runtime.handle();
     let snapshot = initial_projection(&handle);
-    let document = ProjectDocument::from_graph("Rejected", &snapshot.graph).unwrap();
+    let document = ProjectDocument::from_parts(
+        "Rejected",
+        &snapshot.graph.exports,
+        &snapshot.graph.graph,
+        &snapshot.graph.nodes,
+    )
+    .unwrap();
     finish_service(runtime);
     view.update(cx, |shell, cx| {
         let original = shell.state.read(cx).snapshot.graph.graph.nodes()[0].id();
@@ -226,7 +244,13 @@ fn project_processing_restores_without_starting_or_replacing_device_defaults(
     snapshot.audio_settings.output.format = SampleFormat::Pcm24;
     snapshot.audio_settings.input.buffer_frames = Some(512);
     let hardware_defaults = snapshot.audio_settings.clone();
-    let mut document = ProjectDocument::from_graph("96k template", &snapshot.graph).unwrap();
+    let mut document = ProjectDocument::from_parts(
+        "96k template",
+        &snapshot.graph.exports,
+        &snapshot.graph.graph,
+        &snapshot.graph.nodes,
+    )
+    .unwrap();
     let processing = ProcessingSettings {
         sample_rate: 96_000,
         precision: ProcessingPrecision::F64,

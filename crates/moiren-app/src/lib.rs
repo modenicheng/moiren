@@ -18,9 +18,12 @@ pub use moiren_i18n as i18n;
 mod i18n_guards;
 #[cfg(test)]
 pub(crate) mod i18n_test_support;
-pub mod logging;
 pub mod plugin_host;
-pub mod project;
+// Project/preferences persistence moved to moiren-project; this alias keeps
+// the `crate::project::` and `moiren_app::project::` paths stable for the
+// UI. The service calls `moiren_project::` directly so it can leave the app
+// crate later without touching these sites again.
+pub use moiren_project as project;
 #[doc(hidden)]
 pub mod scanner;
 pub mod service;
