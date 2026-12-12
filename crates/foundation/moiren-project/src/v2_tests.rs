@@ -3,7 +3,6 @@
 //! `service::persist_tests`.
 
 use moiren_app_model::{InputSelection, SessionSpec};
-use std::fs;
 
 use super::tests::TestDirectory;
 use super::*;
