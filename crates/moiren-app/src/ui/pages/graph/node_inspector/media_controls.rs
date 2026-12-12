@@ -4,6 +4,8 @@
 //! builtin-controls dispatch mounts after the section (it is a builtin
 //! setting, so it keeps the builtin section's slot in the column).
 
+use std::time::Instant;
+
 use rust_i18n::t;
 
 use super::*;
@@ -169,9 +171,25 @@ fn media_clock_row(id: &'static str, title: &str, secs: Option<u64>) -> impl Int
         )
 }
 
+/// The failed line's cause, translated at paint time. `MediaSnapshot.error`
+/// is a `fault_causes` catalog key (the fault popover's contract: the
+/// service stores the stable English key and the UI applies the locale), so
+/// it goes through `t!` here instead of reaching the screen as raw English.
+fn media_error_text(error: &str) -> String {
+    media_error_text_in(error, &rust_i18n::locale())
+}
+
+/// [`media_error_text`] under an explicit locale — the locale-pinned seam
+/// the paint-translation test uses (the shipped `failure_text_in` precedent),
+/// so parallel tests never touch the process-global locale.
+pub(crate) fn media_error_text_in(error: &str, locale: &str) -> String {
+    t!(error, locale = locale).into_owned()
+}
+
 /// The washed danger block under the status row when the node's line is
-/// failed; the text is a fault-catalog key translated at draw time.
-fn danger_block(id: &'static str, text: &str) -> impl IntoElement {
+/// failed; the caller passes the cause already translated at paint time
+/// (see [`media_error_text`]), like the fault popover's rows.
+fn danger_block(id: &'static str, text: String) -> impl IntoElement {
     div()
         .id(id)
         .gpui_test_observe()
@@ -180,7 +198,7 @@ fn danger_block(id: &'static str, text: &str) -> impl IntoElement {
         .p(px(theme::SPACE_2))
         .text_size(px(theme::TEXT_SM))
         .text_color(theme::DANGER)
-        .child(text.to_owned())
+        .child(text)
 }
 
 /// The media section itself: Playback / Play mode / Playlist / Files /
@@ -264,8 +282,8 @@ pub(super) fn section(
                 })
                 .child(current_title.unwrap_or_else(|| "\u{2014}".to_owned())),
         );
-    if let Some(error) = runtime.and_then(|entry| entry.error.as_ref()) {
-        playback = playback.child(danger_block("media-error", error));
+    if let Some(error) = runtime.and_then(|entry| entry.error) {
+        playback = playback.child(danger_block("media-error", media_error_text(error)));
     }
     let transport = |action: MediaAction| {
         let this = this.clone();
@@ -493,18 +511,42 @@ pub(super) fn section(
             ),
         );
     }
+    // The clear action is the card's costly two-step one (design 28 R-10):
+    // this entry presses the same shared confirmation, keyed by the node and
+    // its active list, so an arming on either surface answers on the other.
+    // The button wears the confirm face only while that arming still names
+    // this node's active, non-empty list.
+    let clear_armed = shell.graph_view.media_clear_confirm.is_some_and(|confirm| {
+        confirm.node == id
+            && !confirm.expired(Instant::now())
+            && media
+                .active()
+                .is_some_and(|list| !list.tracks.is_empty() && list.id == confirm.playlist)
+    });
     files = files.child(import_row).child(
-        button("media-clear", t!("Clear list"))
-            .disabled(active_empty)
-            .on_click(edit(
-                cx.entity(),
-                GraphEdit::EditMedia {
-                    node: id,
-                    edit: MediaEdit::Clear {
-                        playlist: media.active,
-                    },
-                },
-            )),
+        button(
+            "media-clear",
+            if clear_armed {
+                t!("Clear?")
+            } else {
+                t!("Clear list")
+            },
+        )
+        .variant(if clear_armed {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::default()
+        })
+        .disabled(active_empty)
+        .on_click({
+            let this = this.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                this.update(cx, |shell, cx| {
+                    crate::ui::pages::graph::media_clear::press(shell, id, cx);
+                    cx.notify();
+                });
+            }
+        }),
     );
     if let Some(summary) = snapshot
         .media_import_summary
