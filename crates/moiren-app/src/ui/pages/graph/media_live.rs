@@ -16,7 +16,7 @@ use super::media_seek;
 use super::*;
 use crate::service::MediaPhase;
 use crate::ui::pages::graph::graph_canvas::{
-    CanvasFrame, CardMedia, MediaControl, MediaLayout, TextLayout, carve,
+    CanvasFrame, CanvasNode, CardMedia, MediaControl, MediaLayout, NodeLayout, TextLayout, carve,
 };
 use crate::ui::pages::graph::graph_canvas_view::MediaRowContext;
 use crate::ui::pages::graph::graph_canvas_view::Paint;
@@ -42,7 +42,10 @@ const CONTROL_HOVER: Hsla = Hsla {
 };
 
 /// Clock text, the waveform strip's fill and time cursors, the playing
-/// bars and the importing indicator.
+/// bars and the importing indicator, for every media card the cached canvas
+/// shows where it rests. A card a drag is moving is skipped here: the drag
+/// path paints it at its live position instead
+/// (`page::paint_dragged_entities` → [`paint_card_readouts`]).
 pub(in crate::ui::pages::graph) fn paint_readouts(
     frame: &CanvasFrame,
     shell: &StudioShell,
@@ -67,116 +70,186 @@ pub(in crate::ui::pages::graph) fn paint_readouts(
                 if dragging && shell.selection.nodes.contains(&id) {
                     continue;
                 }
-                let layout = &frame.nodes[index];
-                let Some(media_layout) = layout.media.as_ref() else {
-                    continue;
-                };
-                let Some(media) = node.media.as_ref() else {
-                    continue;
-                };
-                if !layout.card.intersects(&frame.viewport()) {
-                    continue;
-                }
-                // Same rule as the meter tracks: a later card overlapping
-                // the live rects would be cut into by this overlay's paint.
-                let covered = covered_by_later_card(
+                paint_card_readouts(
                     frame,
-                    index,
-                    &[
-                        &media_layout.clock.bounds,
-                        &media_layout.list,
-                        &media_layout.notice.bounds,
-                    ],
+                    CardReadouts {
+                        node,
+                        layout: &frame.nodes[index],
+                        resting: Some(index),
+                        overlays: &overlays,
+                    },
+                    shell,
+                    window,
+                    cx,
                 );
-                if covered {
-                    continue;
-                }
-                // The waveform strip carries its own covered check: a later
-                // card covering only the strip must not blank the clock
-                // this card still shows (and vice versa).
-                let wave_covered = covered_by_later_card(frame, index, &[&media_layout.wave]);
-                // Copy the readings out before the masked closures take
-                // `cx`: the snapshot borrow must not reach into them.
-                let snapshot = &shell.state.read(cx).snapshot;
-                let reading = snapshot
-                    .media
-                    .iter()
-                    .find(|entry| entry.node == id)
-                    .map(|entry| (entry.position_ms, entry.duration_ms));
-                let scanned = snapshot
-                    .media_imports
-                    .iter()
-                    .find(|entry| entry.node == id)
-                    .map_or(0, |entry| entry.scanned);
-                // The playing row's handle slot swaps between the beat bars
-                // and the grip: while that row is hovered the bars fade out
-                // under the grip's arrival and stay hidden at rest, and
-                // while the row's own grip fades out (the pointer left) the
-                // bars ride back up to full strength. A fade for any other
-                // slot must not touch them, so the bars query the fade only
-                // while the hover rests on the row or the row's own fade is
-                // still on screen.
-                let now = Instant::now();
-                let fade = shell.graph_view.media_handle_fade;
-                let hovered_row = shell
-                    .graph_view
-                    .hovered_media
-                    .filter(|(hovered, _)| *hovered == id)
-                    .and_then(|(_, control)| control.row());
-                let hovered_playing = hovered_row.is_some() && hovered_row == media.current;
-                let playing_slot = media.current.map(|row| HandleSlot { node: id, row });
-                let bars_slot = playing_slot.filter(|slot| {
-                    hovered_playing
-                        || fade.is_some_and(|fade| !fade.settled(now) && fade.slot() == *slot)
-                });
-                let mix = handle_mix(fade, bars_slot, now);
-                let bars_tint = (mix < 1.).then(|| node.tint().opacity(1. - mix));
-                let tint = node.tint();
-                // The waveform scrub armed on this card, if any: while it
-                // holds, its target drives the fill and the drag preview.
-                let scrub = shell
-                    .graph_gestures
-                    .media_seek
-                    .filter(|gesture| gesture.node == id);
-                let pieces = carve(frame.window_rect(layout.card), &overlays);
-                for piece in pieces {
-                    window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
-                        paint_readout(frame, media, media_layout, reading, scanned, window, cx);
-                        if !wave_covered {
-                            paint_wave(
-                                frame,
-                                media,
-                                media_layout,
-                                tint,
-                                reading,
-                                scrub.map(|gesture| gesture.target_ms),
-                                window,
-                            );
-                            if let Some(gesture) = scrub {
-                                paint_seek_cursor(
-                                    frame,
-                                    media_layout,
-                                    gesture.target_ms,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }
-                        if let Some(tint) = bars_tint {
-                            paint_playing_bars(
-                                frame,
-                                media,
-                                media_layout,
-                                frame.media_scroll(id),
-                                tint,
-                                window,
-                            );
-                        }
-                    });
-                }
             }
         },
     );
+}
+
+/// One media card's live content and where it is shown.
+pub(in crate::ui::pages::graph) struct CardReadouts<'a> {
+    pub(in crate::ui::pages::graph) node: &'a CanvasNode,
+    /// The card's layout where this paint shows it: the resting one, or the
+    /// translated one of a card drag.
+    pub(in crate::ui::pages::graph) layout: &'a NodeLayout,
+    /// The card's index among the frame's nodes while it rests in the cached
+    /// canvas — a later card may cover it, and its paint leaves the HUD
+    /// overlays alone. `None` for a card the hot layer is dragging: that
+    /// card sits above every card, whole.
+    pub(in crate::ui::pages::graph) resting: Option<usize>,
+    /// The HUD overlay rects, grown past their border.
+    pub(in crate::ui::pages::graph) overlays: &'a [Bounds<Pixels>],
+}
+
+// Test census: frames in which a dragged media card's readouts were painted
+// at the card's live position (a plain comment: rustdoc cannot document a
+// macro invocation).
+#[cfg(feature = "gpui-test")]
+thread_local! {
+    static DRAGGED_READOUT_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many frames painted a dragged media card's readouts (test census).
+#[cfg(feature = "gpui-test")]
+#[cfg_attr(not(test), allow(dead_code))] // read by tests only
+pub(in crate::ui::pages::graph) fn dragged_readout_frames() -> usize {
+    DRAGGED_READOUT_FRAMES.with(std::cell::Cell::get)
+}
+
+/// One media card's clock, waveform strip (fill and time cursors), playing
+/// bars and importing indicator — the per-frame values the cached canvas
+/// cannot hold. The same paint serves a resting card and one a drag is
+/// moving, so the console never blanks for the drag's duration: only the
+/// layout it reads differs.
+pub(in crate::ui::pages::graph) fn paint_card_readouts(
+    frame: &CanvasFrame,
+    readouts: CardReadouts<'_>,
+    shell: &StudioShell,
+    window: &mut Window,
+    cx: &mut Context<StudioShell>,
+) {
+    let CardReadouts {
+        node,
+        layout,
+        resting,
+        overlays,
+    } = readouts;
+    let Some(id) = node.node_id else {
+        return;
+    };
+    let Some(media_layout) = layout.media.as_ref() else {
+        return;
+    };
+    let Some(media) = node.media.as_ref() else {
+        return;
+    };
+    if !layout.card.intersects(&frame.viewport()) {
+        return;
+    }
+    if let Some(index) = resting {
+        // Same rule as the meter tracks: a later card overlapping the live
+        // rects would be cut into by this overlay's paint.
+        let covered = covered_by_later_card(
+            frame,
+            index,
+            &[
+                &media_layout.clock.bounds,
+                &media_layout.list,
+                &media_layout.notice.bounds,
+            ],
+        );
+        if covered {
+            return;
+        }
+    }
+    // The waveform strip carries its own covered check: a later card
+    // covering only the strip must not blank the clock this card still
+    // shows (and vice versa).
+    let wave_covered =
+        resting.is_some_and(|index| covered_by_later_card(frame, index, &[&media_layout.wave]));
+    // Copy the readings out before the masked closures take `cx`: the
+    // snapshot borrow must not reach into them.
+    let snapshot = &shell.state.read(cx).snapshot;
+    let reading = snapshot
+        .media
+        .iter()
+        .find(|entry| entry.node == id)
+        .map(|entry| (entry.position_ms, entry.duration_ms));
+    let scanned = snapshot
+        .media_imports
+        .iter()
+        .find(|entry| entry.node == id)
+        .map_or(0, |entry| entry.scanned);
+    // The playing row's handle slot swaps between the beat bars and the
+    // grip: while that row is hovered the bars fade out under the grip's
+    // arrival and stay hidden at rest, and while the row's own grip fades
+    // out (the pointer left) the bars ride back up to full strength. A
+    // fade for any other slot must not touch them, so the bars query the
+    // fade only while the hover rests on the row or the row's own fade is
+    // still on screen.
+    let now = Instant::now();
+    let fade = shell.graph_view.media_handle_fade;
+    let hovered_row = shell
+        .graph_view
+        .hovered_media
+        .filter(|(hovered, _)| *hovered == id)
+        .and_then(|(_, control)| control.row());
+    let hovered_playing = hovered_row.is_some() && hovered_row == media.current;
+    let playing_slot = media.current.map(|row| HandleSlot { node: id, row });
+    let bars_slot = playing_slot.filter(|slot| {
+        hovered_playing || fade.is_some_and(|fade| !fade.settled(now) && fade.slot() == *slot)
+    });
+    let mix = handle_mix(fade, bars_slot, now);
+    let bars_tint = (mix < 1.).then(|| node.tint().opacity(1. - mix));
+    let tint = node.tint();
+    // The waveform scrub armed on this card, if any: while it holds, its
+    // target drives the fill and the drag preview.
+    let scrub = shell
+        .graph_gestures
+        .media_seek
+        .filter(|gesture| gesture.node == id);
+    // A resting card paints inside its rect minus the HUD overlays. A
+    // dragged card paints whole: the drag path draws that card over
+    // everything, and holes punched here would show the canvas beneath.
+    let card = frame.window_rect(layout.card);
+    let pieces: Vec<Bounds<Pixels>> = match resting {
+        Some(_) => carve(card, overlays),
+        None => {
+            #[cfg(feature = "gpui-test")]
+            DRAGGED_READOUT_FRAMES.with(|frames| frames.set(frames.get() + 1));
+            vec![card]
+        }
+    };
+    for piece in pieces {
+        window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
+            paint_readout(frame, media, media_layout, reading, scanned, window, cx);
+            if !wave_covered {
+                paint_wave(
+                    frame,
+                    media,
+                    media_layout,
+                    tint,
+                    reading,
+                    scrub.map(|gesture| gesture.target_ms),
+                    window,
+                );
+                if let Some(gesture) = scrub {
+                    paint_seek_cursor(frame, media_layout, gesture.target_ms, window, cx);
+                }
+            }
+            if let Some(tint) = bars_tint {
+                paint_playing_bars(
+                    frame,
+                    media,
+                    media_layout,
+                    frame.media_scroll(id),
+                    tint,
+                    window,
+                );
+            }
+        });
+    }
 }
 
 /// Whether a card painted after `index` overlaps any of `rects`: the hot
@@ -280,7 +353,6 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
         );
         return;
     }
-    let tint = node.tint();
     // The grip's alpha rides the handle crossfade: this painter only runs
     // on the hovered slot, so the query names it — a fresh pointer landing
     // fades the grip in from where the fade stands, and a hover set
@@ -312,7 +384,6 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
                     paint_hover_dress(
                         context,
                         control,
-                        tint,
                         grip,
                         remove,
                         Paint {
@@ -801,7 +872,6 @@ fn paint_import_clock_line(
 fn paint_hover_dress(
     context: MediaRowContext<'_>,
     control: MediaControl,
-    tint: Hsla,
     grip: Hsla,
     remove: Hsla,
     paint: Paint<'_>,
@@ -838,12 +908,11 @@ fn paint_hover_dress(
                 border_style: BorderStyle::default(),
             });
             // The translucent wash went over the cached row; the row's own
-            // painter re-draws its content above it, so the accent bar, the
-            // warning, the title and the duration all read at full strength.
+            // painter re-draws its content above it, so the warning, the
+            // title and the duration all read at full strength.
             paint_media_row_content(
                 context,
                 index,
-                tint,
                 Paint {
                     shapes: &mut *shapes,
                     window: &mut *window,

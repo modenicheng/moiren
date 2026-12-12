@@ -618,6 +618,24 @@ fn paint_dragged_entities(
                         cx,
                     );
                 }
+                drop(shapes);
+                // The media console's live content rides the drag with its
+                // card — clock, waveform and progress, playing bars — read
+                // every frame like at rest, at the card's live position.
+                if node.media.is_some() {
+                    super::media_live::paint_card_readouts(
+                        frame,
+                        super::media_live::CardReadouts {
+                            node,
+                            layout: &layout,
+                            resting: None,
+                            overlays: &[],
+                        },
+                        shell,
+                        window,
+                        cx,
+                    );
+                }
             }
         },
     );

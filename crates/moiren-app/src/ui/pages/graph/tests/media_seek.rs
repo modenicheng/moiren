@@ -15,6 +15,7 @@ use crate::service::{
     Track, WAVE_COLUMNS,
 };
 use crate::ui::pages::graph::graph_canvas::{MediaControl, MediaLayout};
+use crate::ui::pages::graph::media_live;
 use crate::ui::pages::graph::media_seek;
 use moiren_core::graph::NodeKind;
 
@@ -525,4 +526,43 @@ fn a_report_inside_the_wave_costs_a_frame_without_a_control_change(
         frames.get() > before,
         "a report inside the strip costs a frame: the cursor follows the pointer"
     );
+}
+
+/// A card drag carries the console's live content with it: the clock, the
+/// waveform fill and the playing bars keep painting at the card's live
+/// position, frame after frame, instead of blanking for the drag's
+/// duration. At rest the drag path stays out of the count.
+#[gpui_kit::test]
+fn a_card_drag_keeps_painting_the_console_readouts(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, node) = crafted_card(cx, Some(180_000));
+    render(cx);
+    let at_rest = media_live::dragged_readout_frames();
+    let frame = canvas_frame(&view, cx);
+    let index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|card| card.node_id == Some(node))
+        .expect("the media card is projected");
+    let header = frame.window_rect(frame.nodes[index].header).center();
+    let moved = header + point(px(30.), px(-20.));
+    press(cx, header);
+    drag_to(cx, moved);
+    view.read_with(cx, |shell, _| {
+        assert!(
+            shell.graph_gestures.node_drag.is_some(),
+            "the card is being dragged"
+        );
+    });
+    render(cx);
+    render(cx);
+    let during = media_live::dragged_readout_frames();
+    assert!(
+        during >= at_rest + 2,
+        "every drag frame paints the readouts at the card's live position: {at_rest} -> {during}"
+    );
+    up(cx, moved);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.graph_gestures.node_drag.is_none(), "the drag ended");
+    });
 }
