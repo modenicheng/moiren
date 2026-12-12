@@ -3,7 +3,7 @@ use crate::service::GraphNodeState;
 use crate::ui::presentation::db_text;
 use controls::*;
 use moiren_core::graph::{EdgeId, NodeId, NodeKind, SendParams, SendTap};
-use rust_i18n::t;
+use moiren_i18n::t;
 
 mod model;
 pub(crate) mod page;

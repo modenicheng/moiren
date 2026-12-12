@@ -349,9 +349,9 @@ impl Render for ComponentGallery {
                                     // translation macro stays fully qualified.
                                     match self.density {
                                         Density::Comfortable => {
-                                            rust_i18n::t!("Comfortable").into_owned()
+                                            moiren_i18n::t!("Comfortable").into_owned()
                                         }
-                                        Density::Compact => rust_i18n::t!("Compact").into_owned(),
+                                        Density::Compact => moiren_i18n::t!("Compact").into_owned(),
                                     },
                                 )
                                 .on_click(cx.listener(

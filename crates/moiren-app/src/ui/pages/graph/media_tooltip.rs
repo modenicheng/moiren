@@ -443,7 +443,7 @@ mod tests {
     use crate::service::{MediaPhase, PlayMode};
     use crate::ui::pages::graph::graph_canvas::{CardMedia, CardTrack, MediaControl};
     use crate::ui::presentation::media_mode_label;
-    use rust_i18n::t;
+    use moiren_i18n::t;
 
     use super::{console_text, control_text};
 

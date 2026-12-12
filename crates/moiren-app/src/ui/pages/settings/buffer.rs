@@ -10,7 +10,7 @@ use moiren_engine::{
     boundary::ClockRole,
     node::DeviceOptions,
 };
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::physical_device_backend;

@@ -1,5 +1,5 @@
 //! Small, shared workstation building blocks. Actions always use ActionButton.
-use rust_i18n::t;
+use moiren_i18n::t;
 
 pub(crate) use super::sidebar::InspectorSection;
 use super::*;

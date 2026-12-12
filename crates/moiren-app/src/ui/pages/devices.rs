@@ -6,7 +6,7 @@ use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
 use moiren_engine::audio_config::AudioBackend;
-use rust_i18n::t;
+use moiren_i18n::t;
 use std::borrow::Cow;
 
 mod exports;

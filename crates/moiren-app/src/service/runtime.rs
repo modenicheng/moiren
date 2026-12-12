@@ -224,7 +224,7 @@ impl ServiceRuntime {
 
     pub fn spawn_with_startup(
         driver: impl ServiceDriver,
-        startup: crate::project::StartupDocuments,
+        startup: moiren_project::StartupDocuments,
     ) -> io::Result<Self> {
         let context = context_from_startup_documents(startup)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

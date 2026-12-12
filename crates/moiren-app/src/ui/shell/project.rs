@@ -5,7 +5,7 @@
 //! state group and the save/open/stage/apply paths.
 use super::*;
 use crate::project::{ProjectDocument, WorkspaceDocument};
-use rust_i18n::t;
+use moiren_i18n::t;
 
 mod menu;
 mod messages;
@@ -79,8 +79,13 @@ impl StudioShell {
         cx: &App,
     ) -> Result<ProjectDocument, crate::project::PersistenceError> {
         let state = self.state.read(cx);
-        let mut document =
-            ProjectDocument::from_graph(self.project_io.name.clone(), &state.snapshot.graph)?;
+        let snapshot = &state.snapshot.graph;
+        let mut document = ProjectDocument::from_parts(
+            self.project_io.name.clone(),
+            &snapshot.exports,
+            &snapshot.graph,
+            &snapshot.nodes,
+        )?;
         // Design 23 §4.3: no `session` section anymore — the graph carries
         // every binding, and processing settings travel in their own field.
         document.processing = Some(state.snapshot.audio_settings.processing);

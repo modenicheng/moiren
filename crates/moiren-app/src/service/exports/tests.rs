@@ -1,5 +1,8 @@
 use super::*;
+// `NodeKind` used to ride the parent module's private import; the export
+// intent domain moved to moiren-app-model, so this file states its own.
 use crate::service::{GraphEdit, ServiceGraph};
+use moiren_core::graph::NodeKind;
 
 pub(super) fn intent(graph: &ServiceGraph) -> ExportIntent {
     ExportIntent {
@@ -608,11 +611,15 @@ fn export_direction_titles_render_in_both_locales() {
         let title = direction.title();
         assert!(!title.is_empty());
         assert_eq!(
-            rust_i18n::t!(title, locale = crate::i18n::ENGLISH),
+            moiren_i18n::t!(title, locale = crate::i18n::ENGLISH),
             title,
             "en mirrors the key"
         );
-        assert_eq!(crate::i18n::zh(title), zh_cn, "zh-CN value for {title:?}");
+        assert_eq!(
+            crate::i18n_test_support::zh(title),
+            zh_cn,
+            "zh-CN value for {title:?}"
+        );
     }
 }
 

@@ -20,14 +20,18 @@ flexi_logger = { workspace = true }
 log = { workspace = true }
 gpui-kit = "0.7.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+moiren-app-model = { path = "../foundation/moiren-app-model" }
 moiren-core = { path = "../moiren-core" }
+moiren-project = { path = "../foundation/moiren-project" }
 moiren-engine = { path = "../moiren-engine", features = ["mp3", "flac"] }
+moiren-i18n = { path = "../foundation/moiren-i18n" }
 moiren-plugins = { path = "../moiren-plugins" }
 moiren-signal = { path = "../moiren-signal" }
 moiren-windows-audio = { path = "../moiren-windows-audio" }
 raw-window-handle = "0.6"
-# Compile-time embedded translations; locale switch is process-global and
-# shared with gpui-component's own translation backend.
+# The catalog itself lives in moiren-i18n; this direct dependency stays
+# because the shared `t!` expansion resolves `rust_i18n::` paths in this
+# crate (see moiren-i18n's lib.rs header).
 rust-i18n = "4.2"
 serde = { workspace = true }
 serde_json = { workspace = true }

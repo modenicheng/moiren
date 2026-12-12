@@ -7,7 +7,7 @@ use super::action_assets::ActionIcon;
 use super::action_style::{Paint, SampleState, Skin, styled_control};
 use crate::ui::theme;
 use crate::ui::theme::controls as t;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 

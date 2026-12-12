@@ -465,7 +465,7 @@ mod waiting_cause_tests {
     /// while a Debug string (`Backend(Failed(..))`) fails both halves.
     fn assert_translated_cause(cause: &str) {
         assert_ne!(
-            crate::i18n::zh(cause),
+            crate::i18n_test_support::zh(cause),
             cause,
             "cause is not a catalog key: {cause:?}"
         );

@@ -63,7 +63,7 @@ pub struct MeterDisplayPreferences {
 #[cfg(test)]
 mod tests {
     use super::{MeterDisplayPreferences, MeterFalloff, PeakHold};
-    use crate::project::AppPreferences;
+    use crate::AppPreferences;
 
     #[test]
     fn response_presets_round_trip_and_missing_preferences_keep_defaults() {

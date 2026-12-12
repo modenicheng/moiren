@@ -190,12 +190,9 @@ fn empty_cover_bytes_decode_to_nothing() {
 
 #[test]
 fn track_analysis_equality_is_identity_only() {
-    let make = |id: u64| TrackAnalysis {
-        id,
-        artist: Some("same".into()),
-        peaks: Arc::from([1u8, 2, 3]),
-        cover: None,
-    };
+    // Construction goes through `new` because the identity token is private:
+    // only the producing cache may mint fresh ids.
+    let make = |id: u64| TrackAnalysis::new(id, Some("same".into()), Arc::from([1u8, 2, 3]), None);
     assert_eq!(make(1), make(1));
     assert_ne!(make(1), make(2), "a different id is a different analysis");
 }

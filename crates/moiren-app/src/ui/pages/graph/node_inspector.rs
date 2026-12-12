@@ -6,7 +6,7 @@
 //! sections live in [`sections`]; the builtin processor's controls live in
 //! [`builtin_controls`].
 
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::GraphEdit;

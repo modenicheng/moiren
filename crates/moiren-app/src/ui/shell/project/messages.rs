@@ -1,6 +1,6 @@
 //! The project status line's typed payload and its paint-time translation
 //! (design 21 §4): state stores what happened, paint picks the sentence.
-use rust_i18n::t;
+use moiren_i18n::t;
 
 /// The project status line's typed payload (design 21 §4): [`ProjectIo`]
 /// stores what happened, and the paint sites translate it through

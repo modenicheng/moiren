@@ -15,7 +15,7 @@
 ignore_paths = ["vendor/**", ".worktrees/**", "target/**", ".tmp/**"]
 
 [docs."README.md"]
-sources = ["Cargo.toml", "crates/*/Cargo.toml"]
+sources = ["Cargo.toml", "crates/*/Cargo.toml", "crates/*/*/Cargo.toml"]
 concerns = ["workspace 布局", "crate 清单", "当前边界"]
 
 [docs."docs/development/architecture.md"]
@@ -39,7 +39,7 @@ sources = ["crates/moiren-windows-audio/src/engine_backend/**", "crates/moiren-w
 concerns = ["线程模型", "MMCSS/优先级"]
 
 [docs."crates/moiren-app/README.md"]
-sources = ["crates/moiren-app/locales/zh-CN.yml", "crates/moiren-app/src/service/**"]
+sources = ["crates/foundation/moiren-i18n/locales/zh-CN.yml", "crates/moiren-app/src/service/**"]
 concerns = ["服务结构", "i18n 账本规模"]
 
 [docs."docs/development/crates/moiren-plugins.md"]

@@ -456,7 +456,7 @@ fn unavailable_plugin_inspector_keeps_clear_and_the_saved_preset(
             assert!(window.find("plugin-replace-in-browser").visible());
             assert_eq!(
                 window.find("plugin-preset-selection").label().unwrap(),
-                rust_i18n::t!("Program %{index}", index = 7).as_ref(),
+                moiren_i18n::t!("Program %{index}", index = 7).as_ref(),
             );
             assert!(window.try_find("preset-default").is_none());
             assert!(window.try_find("preset-6").is_none());

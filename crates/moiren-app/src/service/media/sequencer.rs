@@ -4,34 +4,10 @@
 //! replay for SingleLoop is handled elsewhere — this module only provides the
 //! semantic fallback.
 
-use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-/// The four play modes, in the order the mode button cycles through. The
-/// serde names are the persisted form in project documents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlayMode {
-    #[default]
-    Sequential,
-    SingleLoop,
-    ListLoop,
-    Shuffle,
-}
-
-impl PlayMode {
-    /// Icon button rotation order: Sequential → SingleLoop → ListLoop →
-    /// Shuffle → Sequential.
-    pub fn next(self) -> Self {
-        match self {
-            PlayMode::Sequential => PlayMode::SingleLoop,
-            PlayMode::SingleLoop => PlayMode::ListLoop,
-            PlayMode::ListLoop => PlayMode::Shuffle,
-            PlayMode::Shuffle => PlayMode::Sequential,
-        }
-    }
-}
+use moiren_app_model::PlayMode;
 
 /// User-facing step direction for [`step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

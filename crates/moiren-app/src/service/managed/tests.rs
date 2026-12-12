@@ -3395,7 +3395,7 @@ fn catalog_reconciles_without_an_endpoint_notification() {
 
 /// A service whose context already holds a restored project, the way
 /// `start_service` seeds it before the driver polls.
-fn resume_rig(catalog: Arc<FakeCatalog>, document: crate::project::ProjectDocument) -> Rig {
+fn resume_rig(catalog: Arc<FakeCatalog>, document: moiren_project::ProjectDocument) -> Rig {
     let backend = FakeBackend::default();
     let state = backend.0.clone();
     let driver = ManagedDriver::new(move |_| Ok(Box::new(backend.clone())))
@@ -3415,7 +3415,7 @@ fn resume_rig(catalog: Arc<FakeCatalog>, document: crate::project::ProjectDocume
 /// gain, plus whatever `extend` adds, saved as a project document.
 fn restored_document(
     extend: impl FnOnce(&mut crate::service::ServiceGraph),
-) -> crate::project::ProjectDocument {
+) -> moiren_project::ProjectDocument {
     let mut graph = crate::service::ServiceGraph::default();
     let snapshot = graph.snapshot();
     let source = snapshot.node_of_kind(NodeKind::Source).unwrap().0.id();
@@ -3442,7 +3442,14 @@ fn restored_document(
         })
         .unwrap();
     extend(&mut graph);
-    crate::project::ProjectDocument::from_graph("Restored", &graph.snapshot()).unwrap()
+    let snapshot = graph.snapshot();
+    moiren_project::ProjectDocument::from_parts(
+        "Restored",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap()
 }
 
 /// Design 23 §4.3: documents that predate the `processing` field carry the

@@ -9,9 +9,6 @@ fn main() {
     // Cargo.lock entirely.
     let generated = manifest_dir.join("../../assets/generated");
     println!("cargo:rerun-if-changed={}", generated.display());
-    // The rust-i18n macro embeds the locale catalogs without emitting a
-    // rerun trigger, so editing a yml alone would not rebuild the crate.
-    println!("cargo:rerun-if-changed=locales");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
         // The ".." segments resolve fine for the resource compiler; keeping

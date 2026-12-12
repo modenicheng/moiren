@@ -303,7 +303,11 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn ledger_path() -> PathBuf {
-    manifest_dir().join("locales").join("zh-CN.yml")
+    // The catalog lives beside the moiren-i18n crate since the S2 split.
+    manifest_dir()
+        .join("../foundation/moiren-i18n")
+        .join("locales")
+        .join("zh-CN.yml")
 }
 
 fn read_ledger() -> Ledger {

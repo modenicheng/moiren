@@ -141,7 +141,7 @@ pub fn run_forced_plugin_scan() -> Result<PluginLibrary, BackendError> {
 }
 
 fn run_default_scan(mode: PluginScanMode) -> Result<PluginLibrary, BackendError> {
-    let preferences = crate::project::preferences_path().map_err(scan_error)?;
+    let preferences = moiren_project::preferences_path().map_err(scan_error)?;
     let path = cache_path_at(&preferences);
     let request = PluginScanRequest {
         config: PluginScanConfig::default(),

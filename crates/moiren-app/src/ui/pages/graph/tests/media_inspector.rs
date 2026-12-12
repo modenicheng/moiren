@@ -469,13 +469,13 @@ fn the_media_failure_cause_translates_at_paint() {
         "The media player is not available",
     ] {
         assert_ne!(
-            crate::i18n::zh(key),
+            crate::i18n_test_support::zh(key),
             key,
             "{key:?} has no zh-CN catalog entry"
         );
         assert_eq!(
             media_error_text_in(key, "zh-CN"),
-            crate::i18n::zh(key),
+            crate::i18n_test_support::zh(key),
             "{key:?} must translate like the locale-pinned lookup"
         );
         assert_eq!(
@@ -701,8 +701,8 @@ fn the_inspector_confirm_face_follows_the_shared_arming(cx: &mut gpui_kit::TestA
     add_two_tracks(&view, cx, node);
     open_inspector(&view, cx, node);
     settle_cached(&view, cx);
-    let resting = rust_i18n::t!("Clear list").into_owned();
-    let question = rust_i18n::t!("Clear?").into_owned();
+    let resting = moiren_i18n::t!("Clear list").into_owned();
+    let question = moiren_i18n::t!("Clear?").into_owned();
     cx.update(|window, _| assert_eq!(window.find("media-clear").label(), Some(resting.as_str())));
 
     let playlist = active_playlist(&view, cx, node);

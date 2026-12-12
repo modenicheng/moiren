@@ -128,7 +128,7 @@ pub(crate) fn overlay(
         return div().into_any_element();
     };
     let state = shell.state.read(cx);
-    let log_path = crate::logging::log_path()
+    let log_path = moiren_project::logging::log_path()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| t!("Application file logging is unavailable").into());
     // One row per fault: translated cause in danger red, hint underneath.

@@ -14,7 +14,7 @@
 //! through `UiState`), so both windows see identical ballistics. Escape
 //! closes the window.
 
-use rust_i18n::t;
+use moiren_i18n::t;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

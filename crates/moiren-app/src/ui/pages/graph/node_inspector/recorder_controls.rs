@@ -1,5 +1,5 @@
 //! The recorder inspector shares the card's phase and available transport actions.
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::{AppRequest, RecordingFormat};
