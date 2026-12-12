@@ -3,7 +3,7 @@ use super::model::reorder;
 use crate::ui::editors::{PAN_STEP, fader_readout_gain};
 use crate::ui::shell::StudioShell;
 use crate::ui::shell::test_harness::{
-    finish_service, settle_panels, shell_with_state, test_shell, wait_until,
+    finish_service, settle_panels, shell_with_state, test_shell, test_shell_with, wait_until,
 };
 use crate::ui::widgets::fader::{FaderScale, send_gain};
 use gpui_kit::test::TestWindowExt;
@@ -12,6 +12,7 @@ use gpui_kit::{
     ScrollWheelEvent, SharedString, TestAppContext, VisualTestContext, point, px, size,
 };
 use moiren_core::graph::{EdgeId, NodeId, NodeKind, PortId};
+use moiren_plugins::spec::PluginBusRole;
 use std::time::Duration;
 
 fn poll(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
@@ -4799,6 +4800,55 @@ fn feed_compressor(
     })
 }
 
+/// A plugin library with one stereo entry whose extra inputs carry `roles`
+/// in declaration order; returns the library and the entry's stable id.
+/// The classifier reads the role alone — the format is incidental (real
+/// `Aux` inputs come from VST2, design 27 R-8).
+fn plugin_library_with(roles: &[PluginBusRole]) -> (crate::service::PluginLibrary, String) {
+    use moiren_plugins::sandbox::{SandboxDescriptor, SandboxReport};
+    use moiren_plugins::spec::{PluginAudioBus, PluginBusLayout, PluginDescriptor, PluginFormat};
+    let descriptor = PluginDescriptor {
+        format: PluginFormat::Clap,
+        path: "/plugins/roles-fixture.clap".into(),
+        id: "org.moiren.roles-fixture".into(),
+        name: "Roles Fixture".into(),
+        vendor: "Moiren".into(),
+        version: "1.0".into(),
+        input_channels: 2,
+        output_channels: 2,
+        is_synth: false,
+        has_editor: false,
+        categories: Vec::new(),
+        buses: PluginBusLayout {
+            aux_inputs: roles
+                .iter()
+                .enumerate()
+                .map(|(bus, role)| PluginAudioBus {
+                    index: bus as u32,
+                    name: format!("Aux {bus}"),
+                    channels: 2,
+                    role: *role,
+                    default_active: true,
+                })
+                .collect(),
+            aux_outputs: Vec::new(),
+        },
+    };
+    let key = descriptor.stable_id();
+    (
+        crate::service::PluginLibrary::from_sandbox_report(SandboxReport {
+            descriptors: vec![SandboxDescriptor {
+                descriptor,
+                parameters: Vec::new(),
+                latency_frames: 0,
+                presets: Vec::new(),
+            }],
+            failures: Vec::new(),
+        }),
+        key,
+    )
+}
+
 /// Without a sidechain edge the ordinary row carries no `SC` tag: a
 /// main-input-only strip reads exactly as before.
 #[gpui_kit::test]
@@ -4883,6 +4933,18 @@ fn clicking_the_sidechain_tag_selects_the_sidechain_route(cx: &mut TestAppContex
                 .try_find(SharedString::from(format!("input-{main_edge:?}")))
                 .is_none(),
             "the row now stands for the sidechain edge"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-add-{compressor:?}")))
+                .is_none(),
+            "the wired main input keeps the row on the − branch"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-cap-{compressor:?}")))
+                .is_none(),
+            "a single-main-input non-dynamic node has no n/max chip"
         );
     });
     finish_service(runtime);
@@ -5056,5 +5118,243 @@ fn a_send_onto_a_sidechain_input_is_tagged_sc(cx: &mut TestAppContext) {
             "the send onto the main input is not tagged"
         );
     });
+    finish_service(runtime);
+}
+
+/// An unconfirmed plugin input — a bus the descriptor reports `Aux`, what
+/// VST2 extras are — is tagged `AUX` in the strip's input row and in the
+/// source's Sends list alike, never `SC`: wiring and carrying audio like a
+/// sidechain input does not earn the term (design 27 R-8).
+#[gpui_kit::test]
+fn an_unconfirmed_plugin_input_is_tagged_aux(cx: &mut TestAppContext) {
+    let (library, key) = plugin_library_with(&[PluginBusRole::Aux]);
+    let mut context = crate::service::ServiceContext::default();
+    context.replace_plugins(library);
+    context
+        .graph
+        .edit(crate::service::GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: crate::service::PluginAssignment {
+                id: key,
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    let (view, cx, runtime) = test_shell_with(cx, context);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (plugin, aux_in) = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let plugin = graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Plugin)
+            .expect("the context added the plugin node")
+            .id();
+        // The fixture's premise, checked where a failure reads as one: the
+        // node is bound and carries the main input plus the declared aux.
+        let inputs = graph.get_node(plugin).unwrap().inputs();
+        assert_eq!(
+            inputs.len(),
+            2,
+            "the fixture descriptor declares one main plus one aux input"
+        );
+        let bound = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(plugin)
+            .expect("service node state")
+            .plugin
+            .is_some();
+        assert!(bound, "the fixture binds the node to a library entry");
+        (plugin, inputs[1].id())
+    });
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            // The port ids are plain values before the dispatch: nothing
+            // borrowed from the snapshot crosses it.
+            let source_out = {
+                let graph = &state.snapshot.graph.graph;
+                let source = graph
+                    .nodes()
+                    .iter()
+                    .find(|node| node.kind() == NodeKind::Source)
+                    .expect("default session has a source");
+                graph.get_node(source.id()).unwrap().outputs()[0].id()
+            };
+            state.dispatch(crate::service::AppRequest::EditGraph(
+                crate::service::GraphEdit::Connect {
+                    source: source_out,
+                    destination: aux_in,
+                },
+            ));
+        });
+    });
+    poll(&view, cx);
+    let edge = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        graph
+            .edges()
+            .iter()
+            .find(|edge| edge.dst_port() == aux_in)
+            .expect("the aux input is wired")
+            .id()
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-aux-{plugin:?}")))
+                .is_some(),
+            "the unconfirmed extra input is tagged AUX in the input row"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-sc-{plugin:?}")))
+                .is_none(),
+            "nothing declared a sidechain, so there is no SC tag"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("send-aux-{edge:?}")))
+                .is_some(),
+            "the send onto the unconfirmed input is tagged AUX"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("send-sc-{edge:?}")))
+                .is_none(),
+            "the send onto the unconfirmed input is not tagged SC"
+        );
+    });
+    finish_service(runtime);
+}
+
+/// The tag walks the sidechain routes in port order: the first press takes
+/// the first wired sidechain input, the next press advances to the second
+/// one, a third wraps back to the first — every sidechain input of the
+/// plugin stays one press away (the review's suggestion).
+#[gpui_kit::test]
+fn pressing_the_tag_walks_the_sidechain_routes_in_port_order(cx: &mut TestAppContext) {
+    let (library, key) = plugin_library_with(&[PluginBusRole::Sidechain, PluginBusRole::Sidechain]);
+    let mut context = crate::service::ServiceContext::default();
+    context.replace_plugins(library);
+    context
+        .graph
+        .edit(crate::service::GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: crate::service::PluginAssignment {
+                id: key,
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    let (view, cx, runtime) = test_shell_with(cx, context);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (plugin, inputs) = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let plugin = graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Plugin)
+            .expect("the context added the plugin node")
+            .id();
+        let inputs = graph
+            .get_node(plugin)
+            .unwrap()
+            .inputs()
+            .iter()
+            .map(|port| port.id())
+            .collect::<Vec<_>>();
+        // The fixture's premise, checked where a failure reads as one.
+        let bound = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(plugin)
+            .expect("service node state")
+            .plugin
+            .is_some();
+        assert!(bound, "the fixture binds the node to a library entry");
+        assert_eq!(
+            inputs.len(),
+            3,
+            "the fixture descriptor declares one main plus two sidechains"
+        );
+        (plugin, inputs)
+    });
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            // The port ids are plain values before the dispatch: nothing
+            // borrowed from the snapshot crosses it.
+            let (source_out, destinations) = {
+                let graph = &state.snapshot.graph.graph;
+                let source = graph
+                    .nodes()
+                    .iter()
+                    .find(|node| node.kind() == NodeKind::Source)
+                    .expect("default session has a source");
+                (
+                    graph.get_node(source.id()).unwrap().outputs()[0].id(),
+                    inputs.iter().copied().collect::<Vec<_>>(),
+                )
+            };
+            for destination in destinations {
+                state.dispatch(crate::service::AppRequest::EditGraph(
+                    crate::service::GraphEdit::Connect {
+                        source: source_out,
+                        destination,
+                    },
+                ));
+            }
+        });
+    });
+    poll(&view, cx);
+    // The three wired routes in port order: main first, then the two
+    // sidechain ones.
+    let wired: Vec<WiredInput> = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        inputs
+            .iter()
+            .map(|port| {
+                graph
+                    .edges()
+                    .iter()
+                    .find(|edge| edge.dst_port() == *port)
+                    .map(|edge| (edge.id(), (edge.src_port(), edge.dst_port())))
+                    .expect("each declared input is wired")
+            })
+            .collect()
+    });
+    // Unselected, the row stands for the main edge.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find(SharedString::from(format!("input-{:?}", wired[0].0)))
+            .bounds();
+    });
+    for expected in [wired[1].1, wired[2].1, wired[1].1] {
+        // The first press opens the Inspector and the strip re-lays out, so
+        // every press is aimed after a fresh frame.
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(SharedString::from(format!("input-sc-{plugin:?}")), cx);
+        });
+        view.update(cx, |shell, _| {
+            assert_eq!(
+                shell.selection.route,
+                Some(expected),
+                "the tag press walks the sidechain routes in port order, wrapping at the end"
+            );
+        });
+    }
     finish_service(runtime);
 }
