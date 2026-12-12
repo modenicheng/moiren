@@ -103,6 +103,9 @@ fn plugin_init_failures_follow_applied_plans_and_clear_on_recovery() {
     use std::{process::Command, sync::atomic::Ordering};
 
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    // The shared runner may have cleaned the tmpdir since this process
+    // started; recreate it before the fixture lands.
+    std::fs::create_dir_all(&dir).expect("tmpdir must be creatable");
     let path = dir.join(format!(
         "moiren_host_retry_{}.{}",
         std::process::id(),

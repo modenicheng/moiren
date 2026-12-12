@@ -24,6 +24,9 @@ fn fixture_path() -> &'static std::path::Path {
     static DLL: OnceLock<PathBuf> = OnceLock::new();
     DLL.get_or_init(|| {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        // The shared runner may have cleaned the tmpdir since this process
+        // started; recreate it before the fixture lands.
+        std::fs::create_dir_all(&dir).expect("tmpdir must be creatable");
         let extension = std::env::consts::DLL_EXTENSION;
         let binary = dir.join(format!("moiren_test_gain.{extension}"));
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

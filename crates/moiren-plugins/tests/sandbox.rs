@@ -60,6 +60,9 @@ fn fixture_root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        // The shared runner may have cleaned the tmpdir since this process
+        // started; recreate it before the fixture lands.
+        std::fs::create_dir_all(&tmp).expect("tmpdir must be creatable");
         let binary = tmp.join(format!(
             "moiren_test_gain.{}",
             std::env::consts::DLL_EXTENSION
@@ -458,6 +461,10 @@ fn scanner_reports_expected_failures_with_a_dedicated_exit_code() {
     // tell it apart from any crash without trusting stderr, which the
     // sandbox keeps muted so plugin output cannot corrupt the protocol.
     let report = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sandbox-expected-failure.json");
+    // The shared runner may have cleaned the tmpdir since this process
+    // started; recreate it before the report lands.
+    std::fs::create_dir_all(report.parent().expect("tmpdir has a parent"))
+        .expect("tmpdir must be creatable");
     let _ = std::fs::remove_file(&report);
     let status = Command::new(env!("CARGO_BIN_EXE_moiren-plugin-scanner"))
         .arg("--probe-files")
