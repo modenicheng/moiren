@@ -1,5 +1,8 @@
 use super::*;
+// `NodeKind` used to ride the parent module's private import; the export
+// intent domain moved to moiren-app-model, so this file states its own.
 use crate::service::{GraphEdit, ServiceGraph};
+use moiren_core::graph::NodeKind;
 
 pub(super) fn intent(graph: &ServiceGraph) -> ExportIntent {
     ExportIntent {

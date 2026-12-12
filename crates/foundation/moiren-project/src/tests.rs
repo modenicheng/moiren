@@ -4,7 +4,7 @@
 //! crate's `service::persist_tests` until the service becomes its own
 //! crate.
 
-use moiren_app_model::{InputSelection, SessionSpec};
+use moiren_app_model::{BuiltinState, InputSelection, SessionSpec};
 use moiren_core::graph::{ChannelConstraint, NodeKind, PortKind};
 use std::{
     fs,
@@ -883,7 +883,7 @@ fn sidechain_route_document_survives_the_autosave_path() {
 }
 
 /// R-bb regression: builtin dynamics sidechain ports are never documented.
-/// `from_snapshot` records no `sidechain_inputs` for them — without that
+/// `from_parts` records no `sidechain_inputs` for them — without that
 /// filter a flipped document would save but fail to reload (`to_graph`
 /// rejects a non-plugin node declaring sidechain inputs). The document it
 /// produces restores to the very graph it came from.
