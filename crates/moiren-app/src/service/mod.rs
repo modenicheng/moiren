@@ -10,7 +10,6 @@ mod graph;
 mod jobs;
 #[cfg(test)]
 mod jobs_tests;
-mod latency;
 mod mailbox;
 mod managed;
 mod media;
@@ -43,10 +42,11 @@ pub use graph::{
     SidechainParameter, SidechainValueError, channel_weights, clock_master, default_label,
     validate_node_state,
 };
-pub use latency::AudioLatencyProfile;
+// Saved latency intent lives with the shared value types.
 use managed::LevelRegistry;
 pub use managed::{LevelLease, LevelSource, ManagedDriver};
 pub use media::*;
+pub use moiren_app_model::AudioLatencyProfile;
 pub use moiren_engine::audio_config::*;
 #[cfg(test)]
 pub(crate) use plugins::test_support;

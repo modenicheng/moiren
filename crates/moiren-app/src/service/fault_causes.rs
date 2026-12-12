@@ -74,10 +74,10 @@ pub(super) const HOST_CAPACITY: &str = "The audio project exceeds the host's cap
 
 /// The channel strip state is out of range for the node width (raised by
 /// `candidate.rs validate_node_state`, the single node-state source).
-pub(super) const MIXER_INVALID: &str = "Mixer gain or channel mode is invalid";
+pub(super) use moiren_app_model::MIXER_INVALID;
 /// Mono/Swap switches applied to a node that is not a Balance node (the same
 /// single source).
-pub(super) const MONO_SWAP_ONLY_BALANCE: &str = "Mono and Swap only apply to Balance nodes";
+pub(super) use moiren_app_model::MONO_SWAP_ONLY_BALANCE;
 
 /// The structured kind behind a rejected edit's cause (audit remediation):
 /// the rejected-edit hint matches this instead of guessing from cause
