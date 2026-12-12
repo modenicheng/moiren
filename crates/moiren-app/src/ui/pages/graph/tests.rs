@@ -21,6 +21,7 @@ mod media_cover;
 mod media_drag;
 mod media_drop;
 mod media_fader;
+mod media_import;
 mod media_inspector;
 mod media_live;
 mod media_playlist_menu;

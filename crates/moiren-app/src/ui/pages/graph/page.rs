@@ -17,6 +17,31 @@ use crate::ui::shell::hot::{HotLayerView, HotSurface};
 use crate::ui::shell::panel::{ArcSnapshot, CachedPanel, PanelHost, PublishRef};
 use std::rc::Rc;
 
+/// The nodes the published snapshot marks as importing: the semantic input
+/// both cache keys in this module carry. `CanvasWorld::positioned` projects
+/// each media card's `CardMedia.importing` flag from the published import
+/// list, and that flag is what makes the hot layer paint the scan's progress
+/// line — so the *set* of target nodes must invalidate the page and the
+/// world, or a card never starts (or never stops) showing the import.
+///
+/// Only the identity is keyed, never the counts: `scanned`/`found` advance on
+/// every service poll while a scan runs, and the progress line reads them
+/// from the snapshot on every frame ([`super::media_live`]). A count in the
+/// key would rebuild the whole page per tick for a value the hot layer
+/// already reads live. Sorted and deduped because the published list is
+/// ordered by state (in-flight first, then the queue) and a node may hold
+/// both the in-flight entry and a queued one.
+fn importing_nodes(snapshot: &crate::service::AppSnapshot) -> Vec<moiren_core::graph::NodeId> {
+    let mut nodes: Vec<_> = snapshot
+        .media_imports
+        .iter()
+        .map(|import| import.node)
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes
+}
+
 /// The Graph page panel behind [`PanelHost`]: the canvas world, library, and
 /// editing toolbar, rebuilt only when their semantic key changes.
 pub(crate) struct GraphPanel;
@@ -59,6 +84,12 @@ pub(crate) struct ControlsKey {
     selected_nodes: Vec<moiren_core::graph::NodeId>,
     application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     media_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    // The import list reduced to the nodes it marks ([`importing_nodes`]):
+    // the canvas projects the cards' `importing` flag from it, so an import
+    // starting or finishing on a node must rebuild the page even when the
+    // graph compares equal. The scan counts deliberately stay out — they
+    // tick per poll and the hot layer reads them from the snapshot.
+    importing_nodes: Vec<moiren_core::graph::NodeId>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
     // The connection drag's identity: which port it pulls from and — when
     // it picked an edge up off its input — that input. The cursor moves per
@@ -105,6 +136,7 @@ impl ControlsKey {
             selected_nodes: shell.selection.nodes.iter().copied().collect(),
             application_scroll: shell.graph_view.application_scroll.snapshot(),
             media_scroll: shell.graph_view.media_scroll.snapshot(),
+            importing_nodes: importing_nodes(snapshot),
             selected_route: shell.selection.route,
             connection_drag: shell
                 .graph_gestures
@@ -189,6 +221,10 @@ pub(crate) struct WorldCache {
     positions: std::collections::HashMap<moiren_core::graph::NodeId, (f32, f32)>,
     source_classes:
         std::collections::HashMap<moiren_core::graph::NodeId, super::node_catalog::SourceClass>,
+    // The page key's `importing_nodes`: the projection reads it back off the
+    // snapshot to set each media card's `importing` flag, so the world must
+    // be re-projected exactly when that set moves.
+    importing_nodes: Vec<moiren_core::graph::NodeId>,
     detached: Option<moiren_core::graph::PortId>,
     locale: crate::i18n::UiLanguage,
     pub(crate) world: std::sync::Arc<crate::ui::pages::graph::graph_canvas::CanvasWorld>,
@@ -215,6 +251,7 @@ impl WorldCache {
             app_rows: super::virtual_apps::row_layouts(snapshot),
             positions,
             source_classes,
+            importing_nodes: importing_nodes(snapshot),
             detached,
             locale: crate::i18n::current(),
             world,
@@ -232,15 +269,16 @@ impl WorldCache {
         detached: Option<moiren_core::graph::PortId>,
     ) -> bool {
         // Pointer fast path on the graph, the catalog and the plugin
-        // library; positions and source classes compare by value (an
-        // allocation-free O(n) walk) because they mutate in place — the
-        // classes key the cards' identity icons.
+        // library; positions, source classes and the import set compare by
+        // value because they mutate in place — the classes key the cards'
+        // identity icons and the import set the media cards' progress flag.
         self.graph == ArcSnapshot::new(snapshot.graph.clone())
             && self.catalog == ArcSnapshot::new(snapshot.catalog.clone())
             && self.plugins == PublishRef::new(std::sync::Arc::clone(&snapshot.plugins))
             && self.app_rows == super::virtual_apps::row_layouts(snapshot)
             && self.positions == *positions
             && self.source_classes == *source_classes
+            && self.importing_nodes == importing_nodes(snapshot)
             && self.detached == detached
             && self.locale == crate::i18n::current()
     }
