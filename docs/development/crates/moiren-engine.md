@@ -22,6 +22,7 @@ Realtime execution, non-RT compilation, and managed hosts. Transports live in `m
 - `EngineHost` owns compilation and launching; clients submit edits/parameters and must not compile, publish, restart, retire plans, or join device workers themselves. Handles and signal subscriptions do not keep audio alive; release the host off RT.
 - Compatible updates transfer live IO endpoints and retain DSP state, node/send ramps, and signal bindings at a block boundary. Incompatible transport changes reclaim the owner and create a new epoch; old-epoch automation is not migrated.
 - Parameter application is asynchronous and reported as requested → accepted → applied; do not treat submission as applied. Revision, owner, resource, and epoch identities are separate.
+- Signal-carrying dynamics nodes (Compressor/Gate/Limiter) publish two read-only observations — gain reduction and the effective detector source. The host prepares the pair together (one signal binding per topic), but each topic publishes only while subscribed and subscribes independently: gain reduction via `EngineObserver::gain_reduction_sources()`, the effective source via `EngineObserver::effective_sources()`.
 - Recorder audio crosses a bounded SPSC queue; file writing and finalization stay off RT. A slow destination can drop whole blocks.
 - Channel Splitter lowers to one prepared kernel with a multichannel read and independent mono writes; signal routing uses the actual `PortId` for each output.
 

@@ -6,6 +6,7 @@ mod project;
 mod recording;
 mod resources;
 mod signals;
+mod signals_effective_source;
 mod snapshots;
 mod support;
 mod updates;

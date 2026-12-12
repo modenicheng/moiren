@@ -19,11 +19,12 @@ fn compressor_signal_preparation_preserves_parameter_validation_and_legacy_bindi
         .unwrap();
     let (control, _host) = bus.create_host(2).unwrap();
     let compressor = Compressor::with_signal(
+        2,
         control
             .prepare(&topic, control.new_binding().unwrap())
             .unwrap(),
     );
-    assert!(RtProcessor::<f64>::signal_bindings(&Compressor::new()).is_empty());
+    assert!(RtProcessor::<f64>::signal_bindings(&Compressor::new(2)).is_empty());
     assert_eq!(RtProcessor::<f64>::signal_bindings(&compressor).len(), 1);
     let (_, params) = parameter_channel(
         Compressor::parameters(PROCESSOR, immediate()).to_vec(),
@@ -150,7 +151,7 @@ fn render_ramped<S: ProcessingSample>(
         );
     }
     let bindings = parameters.bindings(PROCESSOR);
-    let mut processor = Compressor::new();
+    let mut processor = Compressor::new(channels);
     RtProcessor::<S>::validate_io(&processor, &io).unwrap();
     RtProcessor::<S>::validate_parameters(&processor, parameters.view(&bindings)).unwrap();
     let mut start = 0;
@@ -370,7 +371,9 @@ fn compressor_silence_remains_finite_and_matches_variable_blocks() {
 #[test]
 fn compressor_validates_all_ten_parameter_types_and_future_domains() {
     let defaults = Compressor::parameters(PROCESSOR, CompressorSettings::default());
-    assert_eq!(defaults.len(), 10);
+    // Ten floats plus the seven sidechain schema ids (the sidechain table is
+    // pinned kind-by-kind in the compressor_sidechain tests).
+    assert_eq!(defaults.len(), 17);
     // The retired OUTPUTGAIN alias pinned parameter 8; keep it positional.
     assert_eq!(
         Compressor::OUTPUT_GAIN,
@@ -388,7 +391,7 @@ fn compressor_validates_all_ten_parameter_types_and_future_domains() {
         let (_, runtime) = parameter_channel(specs, 1, 1, 1, 16).unwrap();
         let bindings = runtime.bindings(PROCESSOR);
         assert_eq!(
-            RtProcessor::<f64>::validate_parameters(&Compressor::new(), runtime.view(&bindings)),
+            RtProcessor::<f64>::validate_parameters(&Compressor::new(2), runtime.view(&bindings)),
             Err(ProcessorError::MissingParameter)
         );
         let mut specs = defaults.to_vec();
@@ -399,7 +402,7 @@ fn compressor_validates_all_ten_parameter_types_and_future_domains() {
         let (_, runtime) = parameter_channel(specs, 1, 1, 1, 16).unwrap();
         let bindings = runtime.bindings(PROCESSOR);
         assert_eq!(
-            RtProcessor::<f64>::validate_parameters(&Compressor::new(), runtime.view(&bindings)),
+            RtProcessor::<f64>::validate_parameters(&Compressor::new(2), runtime.view(&bindings)),
             Err(ProcessorError::InvalidParameterDomain)
         );
     }
@@ -430,7 +433,7 @@ fn compressor_rejects_missing_wrong_numbered_or_mismatched_ports() {
     ] {
         let io = arena.prepare_io(&ports).unwrap();
         assert_eq!(
-            RtProcessor::<f64>::validate_io(&Compressor::new(), &io),
+            RtProcessor::<f64>::validate_io(&Compressor::new(2), &io),
             Err(ProcessorError::InvalidIo)
         );
     }
@@ -487,7 +490,7 @@ fn compressor_leaves_samples_outside_active_window_untouched() {
             )
             .unwrap();
             let bindings = parameters.bindings(PROCESSOR);
-            let mut compressor = Compressor::new();
+            let mut compressor = Compressor::new(2);
             arena
                 .with_io(&io, 1..3, |io| {
                     compressor.process(

@@ -9,25 +9,56 @@ use crate::{
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 
+use super::sidechain::EffectiveSource;
 use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher, PublisherHandle};
 
-/// Prepared off RT. Publishing checks demand before computing the reading.
-pub(super) struct ReductionSignal {
-    publisher: PublisherHandle<LatestValue<f32>>,
-    bindings: [ErasedBinding; 1],
+/// The paired observation topics of a signal-publishing dynamics kernel
+/// (design 27, S3a-7a): the detector's gain-reduction reading and the
+/// effective detection source the engine observed. Preparation hands both
+/// over together, so a bound kernel publishes both or neither — there is no
+/// effective-source-only shape. Prepared off RT.
+pub struct DynamicsPublishers {
+    pub reduction: PreparedPublisher<LatestValue<f32>>,
+    pub effective_source: PreparedPublisher<LatestValue<EffectiveSource>>,
 }
 
-impl std::fmt::Debug for ReductionSignal {
+/// A dynamics kernel's signal-publishing state: optional gain-reduction and
+/// optional effective-source publication, carrying their binding list in the
+/// fixed order `[reduction, effective_source]` with absent entries skipped.
+/// The list allocates once at construction, so the publish path stays
+/// allocation-free. Prepared off RT.
+pub(super) struct DynamicsSignals {
+    reduction: Option<PublisherHandle<LatestValue<f32>>>,
+    effective_source: Option<PublisherHandle<LatestValue<EffectiveSource>>>,
+    bindings: Box<[ErasedBinding]>,
+}
+
+impl std::fmt::Debug for DynamicsSignals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReductionSignal").finish_non_exhaustive()
+        f.debug_struct("DynamicsSignals").finish_non_exhaustive()
     }
 }
 
-impl ReductionSignal {
-    pub(super) fn new(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+impl DynamicsSignals {
+    pub(super) fn new(publishers: DynamicsPublishers) -> Self {
         Self {
-            publisher: publisher.handle(),
-            bindings: [publisher.erase()],
+            reduction: Some(publishers.reduction.handle()),
+            effective_source: Some(publishers.effective_source.handle()),
+            bindings: Box::new([
+                publishers.reduction.erase(),
+                publishers.effective_source.erase(),
+            ]),
+        }
+    }
+
+    /// The single-publisher shape of the pre-existing `with_signal` entries:
+    /// gain reduction only, no effective-source topic. The host's preparation
+    /// path keeps this shape until it prepares the second topic.
+    pub(super) fn reduction_only(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
+        Self {
+            reduction: Some(publisher.handle()),
+            effective_source: None,
+            bindings: Box::new([publisher.erase()]),
         }
     }
 
@@ -35,16 +66,33 @@ impl ReductionSignal {
         signal.as_ref().map_or(&[], |signal| &signal.bindings)
     }
 
-    pub(super) fn publish(
+    /// Publishes the reduction reading when its topic has a subscriber; the
+    /// reading closure runs only then. `signals` is borrowed so one block
+    /// scope serves both publish methods of a paired kernel.
+    pub(super) fn publish_reduction(
         &self,
-        mut signals: crate::signal::ProcessSignals<'_>,
+        signals: &mut crate::signal::ProcessSignals<'_>,
         reading_db: impl FnOnce() -> f32,
     ) {
-        if signals
-            .demand(&self.publisher)
-            .is_ok_and(|demand| demand.active)
+        if let Some(publisher) = &self.reduction
+            && signals.demand(publisher).is_ok_and(|demand| demand.active)
         {
-            let _ = signals.publish(&self.publisher, reading_db());
+            let _ = signals.publish(publisher, reading_db());
+        }
+    }
+
+    /// Publishes the observed effective source when its topic has a
+    /// subscriber. The source is the conditioner's already-computed
+    /// observation, so this carries no publishing-specific computation.
+    pub(super) fn publish_effective_source(
+        &self,
+        signals: &mut crate::signal::ProcessSignals<'_>,
+        source: EffectiveSource,
+    ) {
+        if let Some(publisher) = &self.effective_source
+            && signals.demand(publisher).is_ok_and(|demand| demand.active)
+        {
+            let _ = signals.publish(publisher, source);
         }
     }
 }
@@ -90,6 +138,33 @@ pub(crate) fn resolve_float(
     match intent(parameter, ParamValue::Float(fallback)) {
         ParamValue::Float(value) => value,
         _ => unreachable!("validated float parameter"),
+    }
+}
+
+/// The Int counterpart of [`resolve_float`] for the discrete sidechain
+/// schemas (the detection source). Out-of-domain integers decode through the
+/// kernel's own mapping, so this stays total like its float sibling.
+pub(crate) fn resolve_int(
+    intent: &mut impl FnMut(ParameterId, ParamValue) -> ParamValue,
+    parameter: ParameterId,
+    fallback: i64,
+) -> i64 {
+    match intent(parameter, ParamValue::Int(fallback)) {
+        ParamValue::Int(value) => value,
+        _ => unreachable!("validated int parameter"),
+    }
+}
+
+/// The Bool counterpart of [`resolve_float`] for the sidechain switches
+/// (audition, HPF/LPF enables).
+pub(crate) fn resolve_bool(
+    intent: &mut impl FnMut(ParameterId, ParamValue) -> ParamValue,
+    parameter: ParameterId,
+    fallback: bool,
+) -> bool {
+    match intent(parameter, ParamValue::Bool(fallback)) {
+        ParamValue::Bool(value) => value,
+        _ => unreachable!("validated bool parameter"),
     }
 }
 
@@ -143,6 +218,32 @@ pub(crate) fn validate_linked_io(io: &PreparedIo) -> Result<(), ProcessorError> 
         || io.output_channels(0) != Some(channels)
         || channels == 0
         || channels > MAX_CHANNELS
+    {
+        return Err(ProcessorError::InvalidIo);
+    }
+    Ok(())
+}
+
+/// IO contract of the linked kernels with an optional sidechain feed
+/// (design 27, R-ag): port 0 is the equal-width, nonzero main input/output
+/// inside the built-in channel budget, at most one extra input (the feed)
+/// may exist, and a present port 1 keeps its own width in
+/// `1..=MAX_CHANNELS`. The feed width is deliberately free relative to the
+/// main width — the conditioner adapts it. This shared helper does not know
+/// a kernel's prepared channel budget; kernels cap the main width against it
+/// themselves (see `Compressor::validate_io`).
+pub(crate) fn validate_sidechain_io(io: &PreparedIo) -> Result<(), ProcessorError> {
+    let channels = io.input_channels(0).ok_or(ProcessorError::InvalidIo)?;
+    // An absent port 1 under two input ports is a numbering gap, treated
+    // like the zero-width feed it cannot be distinguished from here.
+    let feed_ok =
+        |width: Option<usize>| width.is_some_and(|width| (1..=MAX_CHANNELS).contains(&width));
+    if io.output_count() != 1
+        || io.output_channels(0) != Some(channels)
+        || channels == 0
+        || channels > MAX_CHANNELS
+        || io.input_count() > 2
+        || (io.input_count() == 2 && !feed_ok(io.input_channels(1)))
     {
         return Err(ProcessorError::InvalidIo);
     }

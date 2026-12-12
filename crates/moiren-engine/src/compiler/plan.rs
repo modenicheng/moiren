@@ -7,15 +7,15 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use super::{
     CompileError, CompiledBindings, NodeBindings, StripParameterKeys,
-    bindings::{Binding, BoundIo},
+    bindings::{Binding, BoundIo, DynamicsBinding},
     send::Send,
 };
 use crate::{
     buffer::{BufferArena, BufferError, BufferSlotLayout, PortAccess},
     control::ParamSpec,
     processor::{
-        Bus, ChannelMapper, ChannelMapperSettings, Compressor, Delay, Eq, Gain, Gate, Limiter, Pan,
-        PassThrough, RtProcessor, plugin::SilentPlugin,
+        Bus, ChannelMapper, ChannelMapperSettings, Compressor, Delay, DynamicsPublishers, Eq, Gain,
+        Gate, Limiter, Pan, PassThrough, RtProcessor, plugin::SilentPlugin,
     },
     runtime::{CompiledOpSpec, FusedMixInputSpec, FusedOpSpec, ProcessorInstance, RuntimeError},
     sample::ProcessingSample,
@@ -194,14 +194,31 @@ impl<S: ProcessingSample> Builder<S> {
                 processor
             }
             NodeKind::Compressor => {
-                let (settings, publisher) =
-                    if let Some(Binding::Compressor(settings, publisher)) = binding {
-                        (settings, publisher)
+                let (settings, signals) =
+                    if let Some(Binding::Compressor(settings, signals)) = binding {
+                        (settings, signals)
                     } else {
                         (Default::default(), None)
                     };
-                let (kernel, specs) = Compressor::prepare(self.reserved_id()?, settings);
-                let kernel = publisher.map_or_else(move || kernel, Compressor::with_signal);
+                let (kernel, specs) = Compressor::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = match signals {
+                    Some(DynamicsBinding {
+                        reduction,
+                        effective_source: Some(source),
+                    }) => Compressor::with_signals(
+                        channels,
+                        DynamicsPublishers {
+                            reduction,
+                            effective_source: source,
+                        },
+                    ),
+                    Some(DynamicsBinding {
+                        reduction,
+                        effective_source: None,
+                    }) => Compressor::with_signal(channels, reduction),
+                    None => kernel,
+                };
                 self.prepared(kernel, specs)?
             }
             NodeKind::Eq => {
@@ -214,21 +231,55 @@ impl<S: ProcessingSample> Builder<S> {
                 self.prepared(kernel, specs)?
             }
             NodeKind::Gate => {
-                let (settings, publisher) = match binding {
-                    Some(Binding::Gate(settings, publisher)) => (settings, publisher),
+                let (settings, signals) = match binding {
+                    Some(Binding::Gate(settings, signals)) => (settings, signals),
                     _ => (Default::default(), None),
                 };
-                let (kernel, specs) = Gate::prepare(self.reserved_id()?, settings);
-                let kernel = publisher.map_or_else(move || kernel, Gate::with_signal);
+                let (kernel, specs) = Gate::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = match signals {
+                    Some(DynamicsBinding {
+                        reduction,
+                        effective_source: Some(source),
+                    }) => Gate::with_signals(
+                        channels,
+                        DynamicsPublishers {
+                            reduction,
+                            effective_source: source,
+                        },
+                    ),
+                    Some(DynamicsBinding {
+                        reduction,
+                        effective_source: None,
+                    }) => Gate::with_signal(channels, reduction),
+                    None => kernel,
+                };
                 self.prepared(kernel, specs)?
             }
             NodeKind::Limiter => {
-                let (settings, publisher) = match binding {
-                    Some(Binding::Limiter(settings, publisher)) => (settings, publisher),
+                let (settings, signals) = match binding {
+                    Some(Binding::Limiter(settings, signals)) => (settings, signals),
                     _ => (Default::default(), None),
                 };
-                let (kernel, specs) = Limiter::prepare(self.reserved_id()?, settings);
-                let kernel = publisher.map_or_else(move || kernel, Limiter::with_signal);
+                let (kernel, specs) = Limiter::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = match signals {
+                    Some(DynamicsBinding {
+                        reduction,
+                        effective_source: Some(source),
+                    }) => Limiter::with_signals(
+                        channels,
+                        DynamicsPublishers {
+                            reduction,
+                            effective_source: source,
+                        },
+                    ),
+                    Some(DynamicsBinding {
+                        reduction,
+                        effective_source: None,
+                    }) => Limiter::with_signal(channels, reduction),
+                    None => kernel,
+                };
                 self.prepared(kernel, specs)?
             }
             NodeKind::Delay => {

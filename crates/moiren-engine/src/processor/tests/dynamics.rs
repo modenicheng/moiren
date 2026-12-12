@@ -131,18 +131,19 @@ fn gate_threshold_hold_and_range_are_block_continuous_in_both_precisions() {
             release_ms: 0.0,
             hold_ms: 1.0,
             range_db: -40.0,
+            ..GateSettings::default()
         };
         let samples = vec![vec![0.0, 0.5, 0.0, 0.05, 0.0, 0.5, 0.0]];
         for in_place in [false, true] {
             let whole = render::<S, _>(
-                Gate::new(),
+                Gate::new(1),
                 Gate::parameters(PROCESSOR, settings).to_vec(),
                 &samples,
                 &[7],
                 in_place,
             );
             let split = render::<S, _>(
-                Gate::new(),
+                Gate::new(1),
                 Gate::parameters(PROCESSOR, settings).to_vec(),
                 &samples,
                 &[1, 2, 1, 3],
@@ -172,11 +173,12 @@ fn gate_slow_release_ramp_advances_every_frame_toward_the_range_floor() {
             release_ms: 5_000.0,
             hold_ms: 0.0,
             range_db: -40.0,
+            ..GateSettings::default()
         };
         let mut samples = vec![vec![1.0]];
         samples[0].extend(std::iter::repeat_n(1.0e-3, 600));
         let output = render::<S, _>(
-            Gate::new(),
+            Gate::new(1),
             Gate::parameters(PROCESSOR, settings).to_vec(),
             &samples,
             &[601],
@@ -204,11 +206,12 @@ fn limiter_slow_release_ramp_advances_every_frame_toward_unity() {
             threshold_db: -6.0,
             release_ms: 5_000.0,
             input_gain_db: 0.0,
+            ..LimiterSettings::default()
         };
         let mut samples = vec![vec![2.0]];
         samples[0].extend(std::iter::repeat_n(0.25, 600));
         let output = render::<S, _>(
-            Limiter::new(),
+            Limiter::new(1),
             Limiter::parameters(PROCESSOR, settings).to_vec(),
             &samples,
             &[601],
@@ -245,13 +248,14 @@ fn limiter_caps_linked_peaks_in_both_precisions_and_variable_blocks() {
         let samples = vec![vec![0.25, 2.0, 0.25, -2.0], vec![0.1, 0.1, 2.0, 0.1]];
         for in_place in [false, true] {
             let whole = render::<S, _>(
-                Limiter::new(),
+                Limiter::new(2),
                 Limiter::parameters(
                     PROCESSOR,
                     LimiterSettings {
                         threshold_db: -6.0,
                         release_ms: 0.0,
                         input_gain_db: 0.0,
+                        ..LimiterSettings::default()
                     },
                 )
                 .to_vec(),
@@ -260,13 +264,14 @@ fn limiter_caps_linked_peaks_in_both_precisions_and_variable_blocks() {
                 in_place,
             );
             let split = render::<S, _>(
-                Limiter::new(),
+                Limiter::new(2),
                 Limiter::parameters(
                     PROCESSOR,
                     LimiterSettings {
                         threshold_db: -6.0,
                         release_ms: 0.0,
                         input_gain_db: 0.0,
+                        ..LimiterSettings::default()
                     },
                 )
                 .to_vec(),
@@ -338,6 +343,7 @@ fn limiter_input_gain_automation_continues_across_variable_blocks() {
                     threshold_db: 0.0,
                     release_ms: 0.0,
                     input_gain_db: 0.0,
+                    ..LimiterSettings::default()
                 },
             )
             .to_vec(),
@@ -368,7 +374,7 @@ fn limiter_input_gain_automation_continues_across_variable_blocks() {
             ReplyCode::Accepted
         );
         let bindings = parameters.bindings(PROCESSOR);
-        let mut limiter = Limiter::new();
+        let mut limiter = Limiter::new(1);
         let mut start = 0;
         for count in [1, 3] {
             let end = parameters.next_segment_end(start as u64, (start + count) as u64, &mut 8);

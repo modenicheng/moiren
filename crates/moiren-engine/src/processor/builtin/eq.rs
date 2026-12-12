@@ -8,7 +8,9 @@ use crate::{
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
 
-mod filter;
+// Wider than the EQ module so the sidechain conditioner (a builtin sibling)
+// can borrow the Butterworth cut kernel; the math stays private to this tree.
+pub(in crate::processor::builtin) mod filter;
 use filter::{Coefficients, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

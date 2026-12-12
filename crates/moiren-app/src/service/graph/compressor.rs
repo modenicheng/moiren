@@ -1,7 +1,7 @@
 use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
 use moiren_engine::{
     control::ParamDomain,
-    processor::{Compressor, CompressorSettings},
+    processor::{Compressor, CompressorSettings, SidechainSettings},
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,7 @@ impl CompressorState {
             makeup_gain_db: self.makeup_gain_db,
             output_gain_db: self.output_gain_db,
             mix: self.mix,
+            sidechain: SidechainSettings::default(),
         }
     }
 

@@ -1,6 +1,6 @@
 use super::allocation::track_allocations;
 use super::common;
-use moiren_core::graph::{LogicalGraph, NodeKind};
+use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
 use moiren_core::protocol::ProcessorId;
 use moiren_engine::runtime::{Engine, PlanSwapError, PreparedPlan, ProcessorReuse};
 use moiren_engine::{
@@ -8,7 +8,10 @@ use moiren_engine::{
     buffer::{IoMode, PreparedIo, ProcessIo, ReadPorts},
     compiler::{CompileConfig, CompiledGraph, NodeBindings, compile, compile_with_signals},
     control::ProcessParameters,
-    processor::{ProcessContext, ProcessorError, ProcessorRole, RtObserver, RtProcessor},
+    processor::{
+        CompressorSettings, DynamicsPublishers, EffectiveSource, ProcessContext, ProcessorError,
+        ProcessorRole, RtObserver, RtProcessor,
+    },
     runtime::{RuntimeError, SignalAttachError},
     signal::ProcessSignals,
 };
@@ -1371,4 +1374,190 @@ fn meter_and_compressor_demand_transitions_keep_full_dsp_and_zero_heap_work() {
     for sample in samples {
         assert!((sample - expected).abs() <= 1e-12);
     }
+}
+
+/// Builds the source → compressor → sink graph bindings with the compressor
+/// bound through the paired-signal entry, a fresh binding key per call.
+fn paired_compressor_bindings(
+    control: &HostControl,
+    reduction: &Topic<LatestValue<f32>>,
+    source: &Topic<LatestValue<EffectiveSource>>,
+    settings: CompressorSettings,
+    src: NodeId,
+    compressor: NodeId,
+    sink: NodeId,
+) -> (NodeBindings<f64>, AudioReader<f64>) {
+    let key = control.new_binding().unwrap();
+    let reduction = control.prepare(reduction, key).unwrap();
+    let source = control.prepare(source, key).unwrap();
+    let mut bindings = NodeBindings::new();
+    bindings
+        .bind_source(
+            src,
+            ConstantSource {
+                channels: 2,
+                value: 1.0,
+            },
+        )
+        .unwrap();
+    bindings
+        .bind_compressor_with_signals(
+            compressor,
+            settings,
+            DynamicsPublishers {
+                reduction,
+                effective_source: source,
+            },
+        )
+        .unwrap();
+    let (writer, reader) = audio_bridge::<f64>(2, 32, 4096).unwrap();
+    bindings.bind_sink(sink, writer).unwrap();
+    (bindings, reader)
+}
+
+#[test]
+fn paired_compressor_signals_survive_plan_reuse_and_keep_publishing_both_topics() {
+    let mut bus = Bus::new(Default::default()).unwrap();
+    let reduction = bus
+        .register_latest_value("runtime/paired-reduction", 0.0_f32)
+        .unwrap();
+    let source = bus
+        .register_latest_value("runtime/paired-source", EffectiveSource::Internal)
+        .unwrap();
+    let (control, host) = bus.create_host(2).unwrap();
+    let mut graph = LogicalGraph::new();
+    let src = graph.create_node(NodeKind::Source, 2).unwrap();
+    let compressor = graph.create_node(NodeKind::Compressor, 2).unwrap();
+    let sink = graph.create_node(NodeKind::Sink, 2).unwrap();
+    common::connect(&mut graph, src, compressor);
+    common::connect(&mut graph, compressor, sink);
+    // Instant attack settles the reading within one block; the default Auto
+    // source without a sidechain port observes Internal.
+    let settings = CompressorSettings {
+        threshold_db: -12.0,
+        attack_ms: 0.0,
+        knee_db: 0.0,
+        ..Default::default()
+    };
+    let (bindings, mut audio) = paired_compressor_bindings(
+        &control, &reduction, &source, settings, src, compressor, sink,
+    );
+    let mut compiled = compile_with_signals(&graph, bindings, config(1), &control).unwrap();
+    compiled.engine.attach_signal_host(host).unwrap();
+    let old = compiled.bindings.node(compressor).unwrap();
+    let mut reduction_reader = bus.subscribe(&reduction, Default::default()).unwrap();
+    let mut source_reader = bus.subscribe(&source, Default::default()).unwrap();
+    compiled.engine.render(4).unwrap();
+    common::pump(&mut bus);
+    let first = reduction_reader.read_latest().unwrap();
+    assert_eq!(first.value, 9.0);
+    assert_eq!(
+        source_reader.read_latest().unwrap().value,
+        EffectiveSource::Internal
+    );
+
+    let basis = compiled.engine.plan_snapshot();
+    let mut plans = compiled.engine.enable_plan_switching(2).unwrap();
+    let (bindings, _) = paired_compressor_bindings(
+        &control, &reduction, &source, settings, src, compressor, sink,
+    );
+    let candidate = compile_with_signals(&graph, bindings, config(2), &control).unwrap();
+    let new = candidate.bindings.node(compressor).unwrap();
+    plans
+        .publish(
+            PreparedPlan::new(candidate.engine)
+                .unwrap()
+                .with_reuse(&basis, &[ProcessorReuse { old, new }])
+                .unwrap(),
+        )
+        .unwrap();
+    compiled.engine.render(4).unwrap();
+    common::pump(&mut bus);
+    // The reused kernel publishes through both retained topics: each
+    // subscription sees a fresh publication beyond the pre-swap one.
+    let second = reduction_reader.read_latest().unwrap();
+    assert_eq!(second.value, 9.0);
+    assert_eq!(second.meta.sequence, first.meta.sequence + 1);
+    let observed = source_reader.read_latest().unwrap();
+    assert_eq!(observed.value, EffectiveSource::Internal);
+    assert_eq!(observed.meta.sequence, 2);
+    drop(plans.poll_retired().unwrap());
+    let mut drained = [0.0; 16];
+    audio.read_interleaved(&mut drained).unwrap();
+}
+
+#[test]
+fn pairing_signals_on_a_signalless_compressor_reuse_is_rejected() {
+    let mut bus = Bus::new(Default::default()).unwrap();
+    let reduction = bus
+        .register_latest_value("runtime/pairing-reduction", 0.0_f32)
+        .unwrap();
+    let source = bus
+        .register_latest_value("runtime/pairing-source", EffectiveSource::Internal)
+        .unwrap();
+    let (control, _host) = bus.create_host(2).unwrap();
+    let mut graph = LogicalGraph::new();
+    let src = graph.create_node(NodeKind::Source, 2).unwrap();
+    let compressor = graph.create_node(NodeKind::Compressor, 2).unwrap();
+    let sink = graph.create_node(NodeKind::Sink, 2).unwrap();
+    common::connect(&mut graph, src, compressor);
+    common::connect(&mut graph, compressor, sink);
+    let settings = CompressorSettings {
+        threshold_db: -12.0,
+        attack_ms: 0.0,
+        knee_db: 0.0,
+        ..Default::default()
+    };
+    // The basis runs under a signal host but binds the compressor without
+    // signals, so the reuse compatibility question is the per-processor
+    // binding lists: none versus the paired pair.
+    let mut plain = NodeBindings::new();
+    plain
+        .bind_source(
+            src,
+            ConstantSource {
+                channels: 2,
+                value: 1.0,
+            },
+        )
+        .unwrap();
+    plain.bind_compressor(compressor, settings).unwrap();
+    let (writer, _audio) = audio_bridge::<f64>(2, 32, 4096).unwrap();
+    plain.bind_sink(sink, writer).unwrap();
+    let compiled = compile_with_signals(&graph, plain, config(1), &control).unwrap();
+    let basis = compiled.engine.plan_snapshot();
+    let old = compiled.bindings.node(compressor).unwrap();
+    let key = control.new_binding().unwrap();
+    let reduction_pub = control.prepare(&reduction, key).unwrap();
+    let source_pub = control.prepare(&source, key).unwrap();
+    let mut paired = NodeBindings::new();
+    paired
+        .bind_source(
+            src,
+            ConstantSource {
+                channels: 2,
+                value: 1.0,
+            },
+        )
+        .unwrap();
+    paired
+        .bind_compressor_with_signals(
+            compressor,
+            settings,
+            DynamicsPublishers {
+                reduction: reduction_pub,
+                effective_source: source_pub,
+            },
+        )
+        .unwrap();
+    let (writer, _paired_audio) = audio_bridge::<f64>(2, 32, 4096).unwrap();
+    paired.bind_sink(sink, writer).unwrap();
+    let candidate = compile_with_signals(&graph, paired, config(2), &control).unwrap();
+    let new = candidate.bindings.node(compressor).unwrap();
+    assert!(matches!(
+        PreparedPlan::new(candidate.engine)
+            .unwrap()
+            .with_reuse(&basis, &[ProcessorReuse { old, new }]),
+        Err(PlanSwapError::IncompatibleSignals)
+    ));
 }

@@ -12,12 +12,18 @@ const SINK: ProcessorId = ProcessorId(3);
 
 mod bus;
 mod compressor;
+mod compressor_sidechain;
 mod contracts;
 mod delay;
 mod dynamics;
 mod eq;
 mod gain;
+mod gate_sidechain;
+mod golden;
+mod golden_legacy;
+mod limiter_sidechain;
 mod pan;
+mod sidechain;
 
 const CONTEXT: ProcessContext = ProcessContext {
     timeline_epoch: 1,

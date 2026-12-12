@@ -52,6 +52,8 @@ cargo test --locked -p moiren-app --features gpui-test
 
 通用要求：重命令一次一个、降低并发避免降频；Windows 本地 Miri 的 std 分配器误报不能当回归，以 Linux CI 为准；时序脆弱测试用"隔离单跑 + CI 是否复现 + 对照 main 同条件"判定。
 
+Miri 浮点断言：Miri 默认随机化浮点——NaN 离开任何浮点运算或 float→float 转换（含 `f32 as f64` 拓宽）后符号与载荷随机，libm 类不精确函数（`sin`/`cos`/`exp`/`log`/`pow*`）带 ±4 ULP 随机误差，`mul_add` 是否融合与 `min`/`max` 平局取哪边同样随机；普通 `+ - * /` 对非 NaN 值仍确定，CI 不设 `-Zmiri-deterministic-floats`，照默认跑。因此 NaN 的位型断言必须在样本自身类型上用 `to_bits()` 比较，中间不得经过任何浮点运算或类型转换（先例：`crates/moiren-engine/src/processor/sidechain_map.rs` 测试模块的 `assert_bits`）；libm 与 `mul_add` 的结果在 Miri 下只做容差比较，原生逐位、`cfg!(miri)` 才放宽（先例：processor golden 测试的 `cfg!(miri)` 容差分支）。Miri 下「两值只差符号」「libm 结果末位抖动」是随机现象，不是顺序依赖，不要按顺序脆弱测试的方式处置。
+
 ## 硬件与 soak
 
 - 真机验收由用户按清单执行（设备切换、拔卡、卡死复现、插件扫描、VAD、ASIO、soak 等）；agent 不代替用户做硬件结论。
