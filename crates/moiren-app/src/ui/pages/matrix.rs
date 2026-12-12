@@ -7,7 +7,7 @@
 //! overscroll showed the header overshoot then snap back while the grid
 //! never followed. Without the cache the body moves at prepaint and the
 //! headers read the clamped offset instead.
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::inspector_dials::{Dial, dial_bank};
 use super::*;

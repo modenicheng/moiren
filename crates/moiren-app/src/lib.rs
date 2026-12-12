@@ -1,18 +1,23 @@
 //! Application ownership and offline IO orchestration.
 #![deny(unsafe_code)]
 
-// Locale catalogs are embedded at compile time; keys are the English source
-// strings. See `i18n` for the language list and runtime switching.
-rust_i18n::i18n!("locales", fallback = "en");
+// The shared locale catalog lives in moiren-i18n. The `t!` expansion looks
+// the catalog backend up through `crate::_rust_i18n_try_translate`, so this
+// shim re-exports moiren-i18n's generated function into this crate's root;
+// see moiren-i18n's lib.rs header for the full contract.
+#[doc(hidden)]
+use moiren_i18n::_rust_i18n_try_translate;
 
 // Console control-event hook: the Win32 handler routine is unsafe by nature,
 // isolated here behind the same allow pattern as `ui::touchpad`.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod console;
-pub mod i18n;
+pub use moiren_i18n as i18n;
 #[cfg(test)]
 mod i18n_guards;
+#[cfg(test)]
+pub(crate) mod i18n_test_support;
 pub mod logging;
 pub mod plugin_host;
 pub mod project;

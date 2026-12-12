@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use gpui_kit::*;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::{project::AppPreferences, service::PluginScanConfig};
 

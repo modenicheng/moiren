@@ -11,7 +11,7 @@ use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, FontWeight, Hsla, PaintQuad, TransformationMatrix,
     Window, point, px, size,
 };
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::service::{MediaPhase, PlayMode};
 use crate::ui::pages::graph::graph_canvas::{

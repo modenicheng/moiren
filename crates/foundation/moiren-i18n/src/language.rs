@@ -1,8 +1,8 @@
-//! User-interface localization. Keys are the English source strings; the
-//! compiled locale catalogs translate them at render time. Locale state is
-//! process-global (shared with gpui-component's translation backend) and only
-//! ever read on the UI thread, so switching costs one atomic store plus an
-//! explicit repaint request.
+//! User-interface localization languages and runtime switching. Keys are the
+//! English source strings; the compiled locale catalogs (see `lib.rs`)
+//! translate them at render time. Locale state is process-global (shared with
+//! gpui-component's translation backend) and only ever read on the UI thread,
+//! so switching costs one atomic store plus an explicit repaint request.
 
 use serde::{Deserialize, Serialize};
 
@@ -49,15 +49,6 @@ pub fn current() -> UiLanguage {
         SIMPLIFIED_CHINESE => UiLanguage::SimplifiedChinese,
         _ => UiLanguage::English,
     }
-}
-
-/// Locale-pinned translation for tests: renders `key` under Simplified
-/// Chinese no matter which locale parallel UI tests set globally. Keys are
-/// the English source strings; the ledger guards in `i18n_guards` keep every
-/// literal key resolvable in the shipped catalog.
-#[cfg(test)]
-pub(crate) fn zh(key: &str) -> String {
-    rust_i18n::t!(key, locale = SIMPLIFIED_CHINESE).into_owned()
 }
 
 #[cfg(test)]

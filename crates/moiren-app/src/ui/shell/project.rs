@@ -5,7 +5,7 @@
 //! state group and the save/open/stage/apply paths.
 use super::*;
 use crate::project::{ProjectDocument, WorkspaceDocument};
-use rust_i18n::t;
+use moiren_i18n::t;
 
 mod menu;
 mod messages;

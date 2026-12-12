@@ -5,7 +5,7 @@ use crate::service::{AppSnapshot, DispatchError, InputSelection, SessionPhase};
 #[cfg(windows)]
 use crate::service::{AudioBackend, SessionGeneration};
 use crate::ui::state::{UiFailure, output_rows};
-use rust_i18n::t;
+use moiren_i18n::t;
 use std::borrow::Cow;
 
 pub(crate) mod plugins;
@@ -764,7 +764,8 @@ pub fn source_name(snapshot: &AppSnapshot, source: &InputSelection) -> String {
 #[cfg(test)]
 mod tests {
     use super::{db_text, db_text_bare, dbfs_text, phase_text, step_db};
-    use crate::i18n::{ENGLISH, zh};
+    use crate::i18n::ENGLISH;
+    use crate::i18n_test_support::zh;
     use crate::service::{AppSnapshot, DeviceRow, StartingProgress};
     use moiren_engine::node::DeviceMode;
 
@@ -820,7 +821,7 @@ mod tests {
         ] {
             let title = mode.title();
             assert!(!title.is_empty());
-            assert_eq!(rust_i18n::t!(title, locale = ENGLISH), title);
+            assert_eq!(moiren_i18n::t!(title, locale = ENGLISH), title);
             assert_eq!(zh(title), zh_cn, "zh-CN value for {title:?}");
         }
     }
@@ -909,7 +910,7 @@ mod tests {
 
         // The parameterized keys resolve in Simplified Chinese as well.
         assert_eq!(
-            rust_i18n::t!(
+            moiren_i18n::t!(
                 "Starting audio (%{opened} of %{total}): %{device}",
                 locale = crate::i18n::SIMPLIFIED_CHINESE,
                 opened = 2,
@@ -920,7 +921,7 @@ mod tests {
             "正在启动音频（2/3）：Speakers"
         );
         assert_eq!(
-            rust_i18n::t!(
+            moiren_i18n::t!(
                 "Starting audio (%{opened} of %{total})",
                 locale = crate::i18n::SIMPLIFIED_CHINESE,
                 opened = 2,
