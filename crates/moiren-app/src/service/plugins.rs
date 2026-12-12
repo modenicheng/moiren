@@ -295,6 +295,14 @@ pub struct PluginLibrary {
     pub roots: Vec<PathBuf>,
 }
 
+/// Equality compares the fields every projection is derived from: `project`
+/// builds `entries`, `classes`, `module_fallbacks`, `unsupported`,
+/// `probe_failures` and `quarantined` out of `scope`, `records`, `cache`
+/// and the legacy failures, so equal libraries resolve assignments alike.
+/// `ServiceContext::replace_plugins` keeps the old `Arc` on an equal
+/// refresh, and the graph page keys its caches on that `Arc`'s identity —
+/// a field that steered resolution without taking part here would let a
+/// changed library keep its old `Arc`.
 impl PartialEq for PluginLibrary {
     fn eq(&self, other: &Self) -> bool {
         self.scope == other.scope
