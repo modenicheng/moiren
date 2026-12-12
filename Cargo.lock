@@ -4573,9 +4573,12 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+ "moiren-app-model",
  "moiren-core",
  "moiren-engine",
+ "moiren-i18n",
  "moiren-plugins",
+ "moiren-project",
  "moiren-signal",
  "moiren-windows-audio",
  "raw-window-handle",
@@ -4587,6 +4590,16 @@ dependencies = [
  "tray-icon",
  "windows 0.62.2",
  "windows-registry 0.6.1",
+]
+
+[[package]]
+name = "moiren-app-model"
+version = "0.1.0"
+dependencies = [
+ "moiren-core",
+ "moiren-engine",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4614,11 +4627,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "moiren-i18n"
+version = "0.1.0"
+dependencies = [
+ "rust-i18n",
+ "serde",
+]
+
+[[package]]
 name = "moiren-plugins"
 version = "0.1.0"
 dependencies = [
  "libloading 0.8.9",
  "rtrb",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moiren-project"
+version = "0.1.0"
+dependencies = [
+ "flexi_logger",
+ "log",
+ "moiren-app-model",
+ "moiren-core",
+ "moiren-engine",
+ "moiren-i18n",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
