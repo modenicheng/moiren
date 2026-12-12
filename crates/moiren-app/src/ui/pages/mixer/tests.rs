@@ -5304,7 +5304,7 @@ fn pressing_the_tag_walks_the_sidechain_routes_in_port_order(cx: &mut TestAppCon
                     .expect("default session has a source");
                 (
                     graph.get_node(source.id()).unwrap().outputs()[0].id(),
-                    inputs.iter().copied().collect::<Vec<_>>(),
+                    inputs.to_vec(),
                 )
             };
             for destination in destinations {
