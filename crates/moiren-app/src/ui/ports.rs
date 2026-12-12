@@ -1,18 +1,22 @@
 //! Port-kind helpers over the candidate graph's nodes (design 27).
 //!
 //! `Sidechain` inputs are real ports: the canvas connects them, the matrix
-//! grids them under the SC mark, and the node inspector reports what is
-//! wired into them. What still treats main inputs as the ordinary ones is
-//! the mixer — its `n/max` cap, free-slot check and add-input popup — plus
-//! the numbered captions the matrix and the inspector keep for main inputs.
-//! Hiding or showing a port never edits the graph.
+//! grids them and the node inspector reports what is wired into them, each
+//! under the mark described below. What still treats main inputs as the
+//! ordinary ones is the mixer — its `n/max` cap, free-slot check and
+//! add-input popup — plus the numbered captions the matrix and the
+//! inspector keep for main inputs. Hiding or showing a port never edits the
+//! graph.
 //!
 //! How a sidechain-kind input may be *called* is a second question
 //! (design 27 R-8). Only something that declares one — a built-in node's
 //! port layout, or a plugin bus whose reported role is `Sidechain` — earns
-//! the `SC` term; a plugin bus the format leaves unconfirmed (VST2 has no
-//! bus semantics) is presented as `AUX`. [`input_mark`] is the one place
-//! that classification lives, so every surface that names inputs reads it.
+//! the `SC` term; a plugin bus the format leaves unconfirmed is presented
+//! as `AUX`. [`input_mark`] is the one place that classification lives, so
+//! every surface that names inputs reads it. Today only VST2 produces an
+//! `Aux` input bus — it carries no bus semantics, so an extra input is
+//! `Sidechain` only where its pin label says so; VST3 and CLAP record every
+//! extra input bus as `Sidechain`.
 
 use crate::service::{GraphSnapshot, PluginLibrary};
 use moiren_core::graph::{Edge, LogicalGraph, Node, NodeId, NodeKind, Port, PortId, PortKind};
@@ -388,6 +392,45 @@ mod tests {
         assert_eq!(
             input_mark(&snapshot, &context.plugins, node, other_input),
             InputMark::Main
+        );
+    }
+
+    #[test]
+    fn the_roles_are_read_bus_by_bus_in_declaration_order() {
+        // The same two roles the other way round: the classification reads
+        // each bus's own role, not its position.
+        let (context, node) = plugin_with_roles(&[PluginBusRole::Aux, PluginBusRole::Sidechain]);
+        let snapshot = context.graph.snapshot();
+        let inputs = snapshot.graph.get_node(node).unwrap().inputs();
+        assert_eq!(
+            input_mark(&snapshot, &context.plugins, node, inputs[1].id()),
+            InputMark::Aux
+        );
+        assert_eq!(
+            input_mark(&snapshot, &context.plugins, node, inputs[2].id()),
+            InputMark::Sidechain
+        );
+    }
+
+    #[test]
+    fn an_input_beyond_the_declared_buses_reads_as_aux() {
+        // A port the descriptor does not account for — what a node looks
+        // like between a library swap and the rebind that follows it — has
+        // no declaration behind it: the least claim applies.
+        let (context, node) = plugin_with_roles(&[PluginBusRole::Sidechain]);
+        let mut snapshot = context.graph.snapshot();
+        snapshot.graph.sync_plugin_ports(node, 2, &[2, 2]).unwrap();
+        let inputs = snapshot.graph.get_node(node).unwrap().inputs();
+        assert_eq!(inputs.len(), 3, "the main input plus two extras");
+        assert_eq!(
+            input_mark(&snapshot, &context.plugins, node, inputs[1].id()),
+            InputMark::Sidechain,
+            "the first extra still lines up with the declared bus"
+        );
+        assert_eq!(
+            input_mark(&snapshot, &context.plugins, node, inputs[2].id()),
+            InputMark::Aux,
+            "the second extra has no bus to read"
         );
     }
 
