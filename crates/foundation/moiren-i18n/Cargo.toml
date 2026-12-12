@@ -20,3 +20,14 @@ path = "tests/tests.rs"
 # in the calling crate (see the lib.rs header note).
 rust-i18n = "4.2"
 serde = { workspace = true }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). Pure leaf crate with no workspace
+# dependencies: `#![forbid(unsafe_code)]` proves safety at compile time, so
+# `miri = false`.
+[package.metadata.moiren.ci]
+tier = 42
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

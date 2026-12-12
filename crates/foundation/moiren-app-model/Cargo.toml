@@ -23,3 +23,13 @@ serde = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). Portable value crate: `#![forbid(unsafe_code)]`
+# proves safety at compile time, so `miri = false`.
+[package.metadata.moiren.ci]
+tier = 44
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

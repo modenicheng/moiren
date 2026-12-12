@@ -28,3 +28,13 @@ log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). Portable document crate:
+# `#![forbid(unsafe_code)]` proves safety at compile time, so `miri = false`.
+[package.metadata.moiren.ci]
+tier = 46
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false
