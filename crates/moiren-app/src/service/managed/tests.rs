@@ -1241,9 +1241,7 @@ impl EffectiveSourceProbe {
         &mut self,
         topics: &BTreeMap<NodeId, ManagedEffectiveSource>,
     ) -> Option<EffectiveSource> {
-        let Some(source) = topics.get(&self.node) else {
-            return None;
-        };
+        let source = topics.get(&self.node)?;
         if self.source.as_ref() != Some(source) {
             // A retired handle is rejected; the next tick advertises its
             // replacement.
