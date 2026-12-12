@@ -21,7 +21,7 @@ use super::virtual_apps::{self, RowPress};
 mod nodes;
 pub(in crate::ui::pages::graph) use nodes::{
     ApplicationsPaint, MediaRowContext, paint_app_drag, paint_application_status,
-    paint_applications, paint_media_row_content,
+    paint_applications, paint_media_row_content, warning_lead,
 };
 pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, media_mode_icon};
 

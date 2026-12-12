@@ -275,6 +275,7 @@ impl AssetSource for ActionAssets {
                 Some(include_bytes!("../../../assets/icons/folder-plus.svg"))
             }
             "icons/clear-all.svg" => Some(include_bytes!("../../../assets/icons/clear-all.svg")),
+            "icons/music.svg" => Some(include_bytes!("../../../assets/icons/music.svg")),
             "icons/settings.svg" => Some(include_bytes!("../../../assets/icons/settings.svg")),
             "icons/pencil.svg" => Some(include_bytes!("../../../assets/icons/pencil.svg")),
             "icons/trash.svg" => Some(include_bytes!("../../../assets/icons/trash.svg")),
@@ -427,6 +428,7 @@ mod tests {
             "icons/playlist-add.svg",     // playlist card: import files chip
             "icons/folder-plus.svg",      // playlist card: import folder chip
             "icons/clear-all.svg",        // playlist card: clear list chip
+            "icons/music.svg",            // playlist card: default cover tile glyph
         ];
         // Design 18 node-card glyphs: the per-kind icons, the chip dropdown,
         // the recorder strip's transport affordances and

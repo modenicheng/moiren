@@ -521,6 +521,14 @@
       "collection_version": "3.49.0",
       "license": "MIT",
       "sha256": "051fceeb795e7e534105b3126d0823c1761ea3e8b2ca194617f7e3069dee5e8a"
+    },
+    {
+      "file": "music.svg",
+      "icon": "tabler:music",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/music.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "afd2fe98e580e1d4e9bf45d88165894b0e683e9141f63c312585d778b73d02c5"
     }
   ]
 }

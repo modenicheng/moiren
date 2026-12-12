@@ -1,10 +1,11 @@
-//! The media playlist card's cached paint: transport buttons, track rows,
+//! The media playlist card's cached paint: the now-playing console (cover
+//! tile, title, artist, transport buttons, waveform base), the track rows,
 //! the empty-list notice and the footer row, all projected from
 //! [`MediaLayout`]'s rects. Everything drawn here lives in the card cache
 //! key (`CardMedia`) plus the scroll offset and the row a drag-sort has
-//! picked up; clocks, progress, hover reveals and drag ghosts change every
-//! frame, so the hot layer paints them and this layer never reads the
-//! pointer.
+//! picked up; clocks, wave peaks and progress, hover reveals and drag
+//! ghosts change every frame, so the hot layer paints them and this layer
+//! never reads the pointer.
 
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, FontWeight, Hsla, PaintQuad, TransformationMatrix,
@@ -21,6 +22,10 @@ use crate::ui::widgets::action_assets::ActionIcon;
 
 use super::shared::{Label, Paint, paint_label, rounded};
 
+/// The unknown marker the console title shares with the clocks and the
+/// duration column.
+const DASH: &str = "\u{2014}";
+
 pub(in crate::ui) fn paint_media(
     frame: &CanvasFrame,
     media: &CardMedia,
@@ -31,7 +36,17 @@ pub(in crate::ui) fn paint_media(
     cx: &mut App,
 ) {
     let Paint { shapes, window } = paint;
-    paint_transport(frame, media, layout, tint, &mut *window, cx);
+    paint_console(
+        frame,
+        media,
+        layout,
+        tint,
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
     if !media.tracks.is_empty() {
         paint_track_rows(
             frame,
@@ -111,13 +126,129 @@ pub(in crate::ui) fn media_mode_glyph(mode: PlayMode) -> &'static str {
         .trim_end_matches(".svg")
 }
 
+/// The now-playing console: the cover tile, the title and artist, the
+/// transport buttons, and the waveform strip's resting base. Everything
+/// here is a cache-key fact (`CardMedia`); the clock on the transport row
+/// and the wave's peaks and progress are per-frame values — the hot layer
+/// paints them.
+fn paint_console(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    layout: &MediaLayout,
+    tint: Hsla,
+    paint: Paint<'_>,
+    cx: &mut App,
+) {
+    let Paint { shapes, window } = paint;
+    paint_cover_tile(
+        frame,
+        layout,
+        tint,
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
+    // The title names the highlighted track; without one the unknown
+    // marker stands in, the same mark the clocks use.
+    let title_text = media
+        .current
+        .and_then(|index| media.tracks.get(index))
+        .map(|track| track.title.as_str())
+        .unwrap_or(DASH);
+    paint_label(
+        frame,
+        &layout.title,
+        Label {
+            text: title_text,
+            family: theme::FONT_UI,
+            color: theme::TEXT,
+            right_aligned: false,
+            weight: FontWeight::SEMIBOLD,
+        },
+        Paint {
+            shapes: &mut *shapes,
+            window: &mut *window,
+        },
+        cx,
+    );
+    if let Some(artist) = media.console.artist.as_deref() {
+        paint_label(
+            frame,
+            &layout.artist,
+            Label {
+                text: artist,
+                family: theme::FONT_UI,
+                color: theme::TEXT_MUTED,
+                right_aligned: false,
+                weight: FontWeight::NORMAL,
+            },
+            Paint {
+                shapes: &mut *shapes,
+                window: &mut *window,
+            },
+            cx,
+        );
+    }
+    paint_transport_slots(frame, media, layout, tint, &mut *window, cx);
+    // The waveform strip's resting base — the meter tracks' window color.
+    // The peaks and the seek progress are per-frame values painted on top
+    // of it by the hot layer.
+    rounded(
+        frame.window_rect(layout.wave),
+        theme::WINDOW_BG,
+        theme::RADIUS_SM * layout.scale,
+        &mut *window,
+    );
+}
+
+/// The console's cover tile: the rounded surface with the default music
+/// glyph in the card's tint. This function is the call point for a decoded
+/// cover (`CardMedia::console`'s pixels): once the canvas can paint a cached
+/// image, it replaces the glyph here.
+fn paint_cover_tile(
+    frame: &CanvasFrame,
+    layout: &MediaLayout,
+    tint: Hsla,
+    paint: Paint<'_>,
+    cx: &mut App,
+) {
+    let Paint { shapes: _, window } = paint;
+    let scale = layout.scale;
+    let bounds = frame.window_rect(layout.cover);
+    window.paint_quad(PaintQuad {
+        bounds,
+        corner_radii: (theme::RADIUS_MD * scale).into(),
+        background: theme::SURFACE_4.into(),
+        border_widths: 0f32.into(),
+        border_color: theme::controls::TRANSPARENT,
+        border_style: BorderStyle::default(),
+    });
+    // The placeholder music glyph fills the tile.
+    let glyph_px = px(theme::ICON_LG * scale);
+    let inset_x = (bounds.size.width - glyph_px) / 2.;
+    let inset_y = (bounds.size.height - glyph_px) / 2.;
+    let _ = window.paint_svg(
+        Bounds {
+            origin: bounds.origin + point(inset_x, inset_y),
+            size: size(glyph_px, glyph_px),
+        },
+        "icons/music.svg".into(),
+        None,
+        TransformationMatrix::unit(),
+        tint,
+        cx,
+    );
+}
+
 /// The transport row: prev / play-pause / next / mode, four real buttons in
 /// every phase — the hit test answers them the same way, so paint and
 /// pointer never drift. An empty list dims the glyphs but keeps the faces;
 /// `Playing` lights the play face with the card tint and `Failed` rings it
 /// in danger. The clock at the row's right is a per-frame value — the hot
 /// layer paints it.
-fn paint_transport(
+fn paint_transport_slots(
     frame: &CanvasFrame,
     media: &CardMedia,
     layout: &MediaLayout,
@@ -343,7 +474,11 @@ pub(in crate::ui::pages::graph) fn paint_media_row_content(
 /// left edge — vertically centered in the row — and the title column shifted
 /// behind it, so the text never starts under the icon. Pure so the paint
 /// and the layout pin share one arithmetic.
-fn warning_lead(row: Bounds<f32>, title: TextLayout, scale: f32) -> (Bounds<f32>, TextLayout) {
+pub(in crate::ui::pages::graph) fn warning_lead(
+    row: Bounds<f32>,
+    title: TextLayout,
+    scale: f32,
+) -> (Bounds<f32>, TextLayout) {
     let icon = theme::ICON_SM * scale;
     let icon_bounds = Bounds::new(
         point(

@@ -224,9 +224,14 @@ pub mod card {
     pub const REC_TRANSPORT_W: f32 = 2. * REC_BAR_INSET + 3. * REC_BTN + 2. * REC_BTN_GAP;
     /// The transport bar's face-to-slot inset (recorder strip redesign).
     pub const REC_BAR_INSET: f32 = 1.;
-    /// Media playlist card: a transport row, a fixed-height track window, and a
-    /// footer with import/clear actions.
-    pub const MEDIA_TRANSPORT_H: f32 = 26.;
+    /// The media card's console: a square cover tile at the body's top-left,
+    /// the now-playing text beside it, the transport row bottom-aligned with
+    /// the tile, and the waveform strip under one gap.
+    pub const MEDIA_COVER: f32 = 54.;
+    /// The waveform strip's height.
+    pub const MEDIA_WAVE_H: f32 = 26.;
+    /// The console block: cover row, one gap, the waveform strip.
+    pub const MEDIA_CONSOLE_H: f32 = MEDIA_COVER + super::SPACE_2 + MEDIA_WAVE_H;
     /// One transport/mode button slot.
     pub const MEDIA_BTN: f32 = 20.;
     pub const MEDIA_BTN_GAP: f32 = 4.;
@@ -250,11 +255,11 @@ pub mod card {
     /// The footer's clear button column (icon + label), right-aligned.
     pub const MEDIA_CLEAR_W: f32 = 72.;
     pub const MEDIA_ROW_GAP: f32 = 4.;
-    /// The media card's minimum body height: transport row, one row gap, the
-    /// fixed track window, another row gap and the footer — derived so the
-    /// regions cannot drift apart.
-    pub const MEDIA_BODY_H: f32 = MEDIA_TRANSPORT_H
-        + MEDIA_ROW_GAP
+    /// The media card's minimum body height: the console (cover row, one
+    /// gap, the waveform strip), one gap, the fixed track window, the row
+    /// gap and the footer — derived so the regions cannot drift apart.
+    pub const MEDIA_BODY_H: f32 = MEDIA_CONSOLE_H
+        + super::SPACE_2
         + MEDIA_ROWS as f32 * MEDIA_ROW_H
         + MEDIA_ROW_GAP
         + MEDIA_FOOTER_H;

@@ -2385,6 +2385,7 @@ fn media_card_extends_the_body_and_pushes_the_port_band_down() {
         tracks: Vec::new(),
         current: None,
         importing: false,
+        console: Default::default(),
     });
     media.body_height = theme::card::MEDIA_BODY_H;
     let plain = node("gain", "Gain", "L/R").at(40., 60.).ports(true, true);
@@ -2404,7 +2405,7 @@ fn media_card_extends_the_body_and_pushes_the_port_band_down() {
     );
 }
 
-/// The media body is a stack of regions (transport / list / footer) with
+/// The media body is a stack of regions (console / list / footer) with
 /// disjoint action rects inside each; every rect stays inside the body and
 /// the footer children hang vertically centered on the footer row.
 #[test]
@@ -2418,30 +2419,48 @@ fn media_layout_regions_stay_inside_the_body_without_overlaps() {
         tracks: Vec::new(),
         current: None,
         importing: false,
+        console: Default::default(),
     });
     media.body_height = c::MEDIA_BODY_H;
     let layout = NodeLayout::new(&media);
     let body = layout.body;
     let m: &MediaLayout = layout.media.as_ref().expect("media body");
-    // The three regions stack in order with exactly the gaps the body
-    // height formula adds up.
-    assert_close(m.transport.size.height, c::MEDIA_TRANSPORT_H);
+    // The regions stack in order with exactly the gaps the body height
+    // formula adds up: the console (cover row, one gap, the wave strip),
+    // one gap, the list, the row gap, the footer.
     assert_close(m.list.size.height, c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H);
     assert_close(m.footer.size.height, c::MEDIA_FOOTER_H);
-    assert!(m.transport.bottom() <= m.list.top());
-    assert!(m.list.bottom() <= m.footer.top());
-    for region in [m.transport, m.list, m.footer] {
+    assert_close(m.wave.size.height, c::MEDIA_WAVE_H);
+    assert_close(
+        m.wave.origin.y,
+        body.origin.y + c::MEDIA_CONSOLE_H - c::MEDIA_WAVE_H,
+    );
+    assert!(m.wave.bottom() + theme::SPACE_2 <= m.list.top());
+    assert!(m.list.bottom() + c::MEDIA_ROW_GAP <= m.footer.top());
+    for region in [m.cover, m.wave, m.list, m.footer] {
         assert!(body.contains(&region.origin));
         // Corners compare inclusively: the regions share the body's edges.
         assert!(region.right() <= body.right() && region.bottom() <= body.bottom());
     }
+    // The transport row is a band of the console, not a stacked region:
+    // its buttons sit above the wave and rest on the cover tile's bottom
+    // edge.
+    assert_close(m.transport.size.height, c::MEDIA_BTN);
+    assert!(m.transport.bottom() <= m.wave.top());
+    assert_close(m.transport.bottom(), m.cover.bottom());
     // Transport slots: one size, one row, no overlaps, mode after a double
     // gap, clock closing the row on the right.
     let slots = [m.prev, m.play, m.next, m.mode];
     for slot in &slots {
         assert_eq!(slot.size, size(c::MEDIA_BTN, c::MEDIA_BTN));
+        // The row is exactly one slot tall: the slots span it fully, so
+        // corners compare inclusively via an inset point (`contains` is
+        // exclusive at the max edge).
         assert!(m.transport.contains(&slot.origin));
-        assert!(m.transport.contains(&point(slot.right(), slot.bottom())));
+        assert!(
+            m.transport
+                .contains(&point(slot.right() - 1., slot.bottom() - 1.))
+        );
     }
     for (a, b) in slots.iter().zip(slots.iter().skip(1)) {
         assert!(!a.intersects(b), "{a:?} overlaps {b:?}");
@@ -2481,6 +2500,86 @@ fn media_layout_regions_stay_inside_the_body_without_overlaps() {
     assert_close(m.clear.right(), body.right());
 }
 
+/// The console's own geometry: the cover tile anchors the body's top-left,
+/// the title and artist stack in the text column right of it inside the
+/// now-playing block, the block ends where the transport row starts, and
+/// the wave strip sits between the console and the list window.
+#[test]
+fn media_console_stacks_cover_now_playing_transport_wave_and_list_in_the_body() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    let body = layout.body;
+    let m: &MediaLayout = layout.media.as_ref().expect("media body");
+    // The cover tile: square, at the body's origin, `MEDIA_COVER` on a
+    // side.
+    assert_eq!(m.cover.origin, body.origin);
+    assert_eq!(m.cover.size, size(c::MEDIA_COVER, c::MEDIA_COVER));
+    // The text column starts one SPACE_2 past the tile and runs to the
+    // body's inner edge; the title rests on the body's top and the artist
+    // follows it directly.
+    let text_left = body.origin.x + c::MEDIA_COVER + theme::SPACE_2;
+    assert_close(m.title.bounds.origin.x, text_left);
+    assert_close(m.artist.bounds.origin.x, text_left);
+    assert_close(m.title.bounds.right(), body.right());
+    assert_close(m.artist.bounds.right(), body.right());
+    assert_close(m.title.bounds.origin.y, body.origin.y);
+    assert_close(m.artist.bounds.origin.y, m.title.bounds.bottom());
+    assert!(!m.title.bounds.intersects(&m.artist.bounds));
+    // The now-playing block: the body's full width from the top down to
+    // the transport row. It covers the title and artist rows; the cover
+    // tile overlaps its left part by design (the hit test judges the tile
+    // first), so the two are not required to be disjoint.
+    assert_eq!(m.now_playing.origin, body.origin);
+    assert_close(m.now_playing.size.width, body.size.width);
+    assert_close(m.now_playing.bottom(), m.transport.top());
+    assert!(m.now_playing.contains(&m.title.bounds.origin));
+    assert!(m.now_playing.contains(&m.artist.bounds.origin));
+    // `contains` is exclusive at the max edge, so the shared right edge is
+    // probed one pixel inside.
+    assert!(m.now_playing.contains(&point(
+        m.title.bounds.right() - 1.,
+        m.title.bounds.bottom() - 1.
+    )));
+    assert!(m.now_playing.contains(&point(
+        m.artist.bounds.right() - 1.,
+        m.artist.bounds.bottom() - 1.
+    )));
+    // Transport slots hang off the text column's left edge, never over the
+    // tile, and the whole row stays within the block's band.
+    assert!(m.transport.origin.x > m.cover.right());
+    assert!(!m.transport.intersects(&m.cover));
+    assert_close(m.transport.origin.x, text_left);
+    assert_close(m.transport.right(), body.right());
+    // The clock: inside the transport row, its right edge on the body's.
+    assert!(m.clock.bounds.left() >= m.mode.right());
+    assert!(m.transport.contains(&m.clock.bounds.origin));
+    assert!(m.transport.contains(&point(
+        m.clock.bounds.right() - 1.,
+        m.clock.bounds.bottom() - 1.
+    )));
+    assert_close(m.clock.bounds.right(), body.right());
+    // The wave strip: the body's full width, one SPACE_2 under the cover
+    // row and one SPACE_2 above the list window.
+    assert_close(m.wave.origin.x, body.origin.x);
+    assert_close(m.wave.size.width, body.size.width);
+    assert_close(m.wave.origin.y, m.cover.bottom() + theme::SPACE_2);
+    assert_close(m.list.origin.y, m.wave.bottom() + theme::SPACE_2);
+    // The list window keeps its row count and scroll range.
+    assert_close(m.list.size.height, c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H);
+    assert_close(m.scroll_limit(c::MEDIA_ROWS + 3), 3. * c::MEDIA_ROW_H);
+}
+
 /// The row window is a strict grid: scroll 0 pins row 0 to the window top,
 /// out-of-range scroll clamps to the limit, rows past the window land
 /// outside it (the caller clips), and short lists cannot scroll at all.
@@ -2495,6 +2594,7 @@ fn media_rows_scroll_clamp_and_window_layout() {
         tracks: Vec::new(),
         current: None,
         importing: false,
+        console: Default::default(),
     });
     media.body_height = c::MEDIA_BODY_H;
     let m = NodeLayout::new(&media).media.expect("media body");
@@ -2551,6 +2651,7 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
         tracks: Vec::new(),
         current: None,
         importing: false,
+        console: Default::default(),
     });
     media.body_height = c::MEDIA_BODY_H;
     let layout = NodeLayout::new(&media);
@@ -2567,7 +2668,8 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
             m.list.size.height,
             c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H * zoom,
         );
-        assert_close(m.transport.size.height, c::MEDIA_TRANSPORT_H * zoom);
+        assert_close(m.transport.size.height, c::MEDIA_BTN * zoom);
+        assert_close(m.wave.size.height, c::MEDIA_WAVE_H * zoom);
         assert_close(m.footer.size.height, c::MEDIA_FOOTER_H * zoom);
         assert_eq!(
             m.import_files.size,
@@ -2578,8 +2680,8 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
             camera.world_to_canvas((
                 layout.body.origin.x,
                 layout.body.origin.y
-                    + (c::MEDIA_TRANSPORT_H
-                        + c::MEDIA_ROW_GAP
+                    + (c::MEDIA_CONSOLE_H
+                        + theme::SPACE_2
                         + c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H
                         + c::MEDIA_ROW_GAP)
                         * 1.,
@@ -2613,6 +2715,9 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
             .expect("media body")
             .translated(dx, dy);
         for (a, b) in [
+            (shifted.cover, moved_media.cover),
+            (shifted.now_playing, moved_media.now_playing),
+            (shifted.wave, moved_media.wave),
             (shifted.transport, moved_media.transport),
             (shifted.list, moved_media.list),
             (shifted.footer, moved_media.footer),
@@ -2627,6 +2732,8 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
             assert_close(a.size.height, b.size.height);
         }
         assert_close(shifted.clock.bounds.left(), moved_media.clock.bounds.left());
+        assert_close(shifted.title.bounds.left(), moved_media.title.bounds.left());
+        assert_close(shifted.artist.bounds.top(), moved_media.artist.bounds.top());
         assert_close(shifted.notice.bounds.top(), moved_media.notice.bounds.top());
         assert_close(shifted.scale, moved_media.scale);
     }
@@ -2725,8 +2832,60 @@ fn media_card_projection_carries_tracks_phase_and_mode() {
     assert!(media.tracks[0].missing, "the missing index marks its row");
     assert!(!media.tracks[1].missing);
     assert!(!media.tracks[2].missing);
+    // Without an analysis the console rests on its defaults.
+    assert_eq!(
+        media.console,
+        crate::ui::pages::graph::graph_canvas::CardConsole::default()
+    );
     // Nodes that are not media playlists carry no media state.
     assert!(world.nodes.iter().any(|card| card.media.is_none()));
+
+    // With an analysis on the service card, the console carries the
+    // highlighted track's artist and peaks: the highlight (`current: 2`)
+    // resolves to a track of the active list, and the analysis rides the
+    // card, not the track.
+    let mut analyzed = snapshot.clone();
+    let analysis = crate::service::AnalysisCache::default().insert(
+        "beta.mp3".into(),
+        Some("Anonym".into()),
+        vec![9; crate::service::WAVE_COLUMNS],
+        None,
+    );
+    Arc::make_mut(&mut analyzed.graph).media[0].analysis = Some(analysis);
+    let analyzed_world = project(&analyzed);
+    let media = analyzed_world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .and_then(|card| card.media.as_ref())
+        .expect("media projection");
+    assert_eq!(media.console.artist.as_deref(), Some("Anonym"));
+    assert_eq!(
+        media.console.peaks.as_deref().map(|peaks| peaks.len()),
+        Some(crate::service::WAVE_COLUMNS)
+    );
+    assert!(media.console.cover.is_none());
+
+    // An analysis that found no peaks keeps its artist but leaves the
+    // peaks slot empty (the wave paints its bare base).
+    let mut quiet = snapshot.clone();
+    let quiet_analysis = crate::service::AnalysisCache::default().insert(
+        "beta.mp3".into(),
+        Some("Anonym".into()),
+        Vec::new(),
+        None,
+    );
+    Arc::make_mut(&mut quiet.graph).media[0].analysis = Some(quiet_analysis);
+    let quiet_world = project(&quiet);
+    let media = quiet_world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .and_then(|card| card.media.as_ref())
+        .expect("media projection");
+    assert_eq!(media.console.artist.as_deref(), Some("Anonym"));
+    assert!(media.console.peaks.is_none());
+    assert!(media.console.cover.is_none());
 
     // Without a service card the phase rests at Stopped and the highlight
     // falls back to the node's own selection; with no import under way the
@@ -2744,6 +2903,11 @@ fn media_card_projection_carries_tracks_phase_and_mode() {
     assert_eq!(media.phase, MediaPhase::Stopped);
     assert_eq!(media.current, Some(1), "the selection is the fallback");
     assert!(!media.importing);
+    assert_eq!(
+        media.console,
+        crate::ui::pages::graph::graph_canvas::CardConsole::default(),
+        "no service card, no console readouts"
+    );
 }
 
 /// A media card world at zoom 1 with `tracks` fake rows and a preset
@@ -2766,6 +2930,7 @@ fn media_hit_frame(tracks: usize, scroll: f32) -> (CanvasFrame, moiren_core::gra
             .collect(),
         current: None,
         importing: false,
+        console: Default::default(),
     });
     let mut frame = CanvasFrame::new(
         Arc::new(CanvasWorld::new(vec![media], Vec::new())),
@@ -2809,6 +2974,54 @@ fn media_transport_and_footer_controls_own_their_hits() {
             "{control:?} must answer for its own rect"
         );
     }
+}
+
+/// The console answers its own hits: the cover tile and the title rows
+/// resolve to the identity block (`NowPlaying`, the tile judged before the
+/// block it overlaps) and the waveform strip to `Seek`, ordered after the
+/// transport slots and before the footer actions.
+#[test]
+fn the_console_tile_wave_and_title_answer_their_own_hits() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    for (bounds, control) in [
+        (&m.cover, MediaControl::NowPlaying),
+        (&m.title.bounds, MediaControl::NowPlaying),
+        (&m.artist.bounds, MediaControl::NowPlaying),
+        (&m.wave, MediaControl::Seek),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            }),
+            "{control:?} must answer for its own rect"
+        );
+    }
+    // The transport slots keep priority over the wave and the identity
+    // block, so a press on a button never reads as a seek or a select.
+    for (bounds, control) in [
+        (&m.prev, MediaControl::Prev),
+        (&m.play, MediaControl::PlayPause),
+        (&m.next, MediaControl::Next),
+        (&m.mode, MediaControl::Mode),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            })
+        );
+    }
+    // The cover tile overlaps the identity block's left part; the tile is
+    // judged first, and both name the same control anyway.
+    assert!(m.cover.intersects(&m.now_playing));
 }
 
 /// A row splits into three disjoint zones (handle / body / remove) and the
@@ -2984,6 +3197,7 @@ fn media_card_projects_the_strip_fader_with_disjoint_meter_and_knob_hits() {
         tracks: Vec::new(),
         current: None,
         importing: false,
+        console: Default::default(),
     });
     media.body_height = theme::card::MEDIA_BODY_H;
     media.knobs.push(super::CardKnob {

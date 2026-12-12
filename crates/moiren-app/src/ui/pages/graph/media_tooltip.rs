@@ -12,8 +12,7 @@ use std::time::Duration;
 use gpui_kit::base::{Placement, TooltipOverlay, TooltipRequest, TooltipTransition};
 use gpui_kit::component::animation::{EffectTransition, ease_in_out_cubic, ease_out_cubic};
 use gpui_kit::{
-    AnyElement, AnyView, App, Bounds, Context, ElementId, Font, FontWeight, Pixels, TextRun,
-    Window, div, font, px,
+    AnyElement, AnyView, App, Bounds, Context, ElementId, FontWeight, Pixels, Window, div, px,
 };
 
 use super::*;
@@ -21,6 +20,7 @@ use crate::service::MediaPhase;
 use crate::ui::pages::graph::graph_canvas::{
     CanvasFrame, CardMedia, HitTarget, KnobControl, MediaControl, MediaLayout, TextLayout,
 };
+use crate::ui::pages::graph::graph_canvas_view::warning_lead;
 
 /// Duration of the slide-down enter animation, as gpui-component's tooltip
 /// renders it.
@@ -216,22 +216,62 @@ fn hovered_tooltip(
             let row = control
                 .row()
                 .map(|index| layout.row(media.tracks.len(), index, scroll));
+            // Whether a line is cut on the card: the painter's own overflow
+            // test, read off the shared shaping cache — so the hint and the
+            // ellipsis it stands in for cannot disagree, and a pointer
+            // report adds no shaper run.
+            let mut shapes = shell.graph_view.shapes.borrow_mut();
+            let zoom = frame.camera.zoom;
+            let mut cut = |text: &str, line: &TextLayout, weight, color| {
+                shapes.label_overflows(window, zoom, text, line, weight, color)
+            };
             let text = match control {
                 // The truncated row's full title replaces (or joins) the
                 // bare note the pure function answers with.
                 MediaControl::Row { index } => {
                     let track = media.tracks.get(index)?;
                     let row = row.as_ref()?;
+                    // A missing row's warning icon narrows the title
+                    // column the painter truncates by.
+                    let title = if track.missing {
+                        warning_lead(row.bounds, row.title.clone(), layout.scale).1
+                    } else {
+                        row.title.clone()
+                    };
+                    let title_cut = cut(
+                        &track.title,
+                        &title,
+                        FontWeight::NORMAL,
+                        if track.missing {
+                            theme::controls::DISABLED
+                        } else {
+                            theme::TEXT
+                        },
+                    );
                     match control_text(control, media, failure) {
-                        Some(note) if title_truncated(window, &track.title, &row.title) => {
-                            Some(format!("{} · {note}", track.title))
-                        }
+                        Some(note) if title_cut => Some(format!("{} · {note}", track.title)),
                         Some(note) => Some(note),
-                        None if title_truncated(window, &track.title, &row.title) => {
-                            Some(track.title.clone())
-                        }
+                        None if title_cut => Some(track.title.clone()),
                         None => None,
                     }
+                }
+                MediaControl::NowPlaying => {
+                    let track = media.current.and_then(|index| media.tracks.get(index))?;
+                    let title_cut = cut(
+                        &track.title,
+                        &layout.title,
+                        FontWeight::SEMIBOLD,
+                        theme::TEXT,
+                    );
+                    let artist_cut = media.console.artist.as_deref().is_some_and(|artist| {
+                        cut(
+                            artist,
+                            &layout.artist,
+                            FontWeight::NORMAL,
+                            theme::TEXT_MUTED,
+                        )
+                    });
+                    console_text(media, title_cut, artist_cut)
                 }
                 other => control_text(other, media, failure),
             }?;
@@ -243,6 +283,8 @@ fn hovered_tooltip(
                 MediaControl::PlayPause => layout.play,
                 MediaControl::Next => layout.next,
                 MediaControl::Mode => layout.mode,
+                MediaControl::NowPlaying => layout.now_playing,
+                MediaControl::Seek => layout.wave,
                 MediaControl::PlaylistChip => layout.playlist_chip,
                 MediaControl::ImportFiles => layout.import_files,
                 MediaControl::ImportFolder => layout.import_folder,
@@ -354,6 +396,11 @@ pub(in crate::ui::pages::graph) fn control_text(
         }),
         MediaControl::Next => Some(t!("Next").into_owned()),
         MediaControl::Mode => Some(crate::ui::presentation::media_mode_label(media.mode)),
+        // The console's identity block speaks only when it is cut — the
+        // row-body rule; `console_text` composes that, since it measures.
+        // (The waveform's hover bubble — the position under the pointer —
+        // is the seek slice's.)
+        MediaControl::NowPlaying | MediaControl::Seek => None,
         MediaControl::PlaylistChip => Some(t!("Switch playlist").into_owned()),
         MediaControl::ImportFiles => Some(t!("Import audio files").into_owned()),
         MediaControl::ImportFolder => Some(t!("Import a folder of audio files").into_owned()),
@@ -372,24 +419,19 @@ pub(in crate::ui::pages::graph) fn control_text(
     }
 }
 
-/// Whether the full title is wider than the title column: the same measure
-/// the cached painter truncates by, taken against the column's own rect.
-fn title_truncated(window: &Window, title: &str, column: &TextLayout) -> bool {
-    let line = window.text_system().shape_line(
-        title.to_owned().into(),
-        px(column.font_size),
-        &[TextRun {
-            len: title.len(),
-            font: Font {
-                weight: FontWeight::NORMAL,
-                ..font(theme::FONT_UI)
-            },
-            color: theme::TEXT,
-            ..TextRun::default()
-        }],
-        None,
-    );
-    f32::from(line.width()) > column.bounds.size.width
+/// Pure function: the console block's bubble for a highlighted track — the
+/// full title, joined with the artist when the analysis found one — only
+/// when the card cut one of the two lines. A block that spells both out
+/// says nothing, the same rule as a track row.
+fn console_text(media: &CardMedia, title_cut: bool, artist_cut: bool) -> Option<String> {
+    if !title_cut && !artist_cut {
+        return None;
+    }
+    let track = media.current.and_then(|index| media.tracks.get(index))?;
+    Some(match media.console.artist.as_deref() {
+        Some(artist) => format!("{}\n{artist}", track.title),
+        None => track.title.clone(),
+    })
 }
 
 // Not `use super::*`: the glob chain would bind gpui_kit's `test` module
@@ -403,7 +445,7 @@ mod tests {
     use crate::ui::presentation::media_mode_label;
     use rust_i18n::t;
 
-    use super::control_text;
+    use super::{console_text, control_text};
 
     fn media(phase: MediaPhase, tracks: Vec<CardTrack>) -> CardMedia {
         CardMedia {
@@ -413,6 +455,7 @@ mod tests {
             tracks,
             current: None,
             importing: false,
+            console: Default::default(),
         }
     }
 
@@ -531,5 +574,44 @@ mod tests {
     fn the_list_window_rest_says_nothing() {
         let idle = media(MediaPhase::Stopped, vec![track(false); 7]);
         assert_eq!(control_text(MediaControl::List, &idle, None), None);
+    }
+
+    /// The console's identity block bubbles the full title — joined with
+    /// the artist when the analysis found one — only for a line the card
+    /// cut short; spelled out in full it says nothing, and so does a card
+    /// without a highlighted track. The waveform's hover bubble (the
+    /// position under the pointer) belongs to the seek slice, so the strip
+    /// itself stays silent.
+    #[test]
+    fn the_console_block_speaks_only_for_a_cut_line() {
+        use crate::ui::pages::graph::graph_canvas::CardConsole;
+
+        let mut playing = media(MediaPhase::Playing, vec![track(false)]);
+        playing.current = Some(0);
+        assert_eq!(console_text(&playing, false, false), None);
+        assert_eq!(
+            console_text(&playing, true, false),
+            Some("Track".to_string())
+        );
+        playing.console = CardConsole {
+            artist: Some("Anonym".into()),
+            ..CardConsole::default()
+        };
+        assert_eq!(
+            console_text(&playing, true, false),
+            Some("Track\nAnonym".to_string())
+        );
+        assert_eq!(
+            console_text(&playing, false, true),
+            Some("Track\nAnonym".to_string()),
+            "a cut artist line alone bubbles the block"
+        );
+        assert_eq!(console_text(&playing, false, false), None);
+        // Without a highlighted track there is nothing to name, cut or not.
+        let idle = media(MediaPhase::Stopped, vec![track(false)]);
+        assert_eq!(console_text(&idle, true, true), None);
+        // The per-control text leaves the measuring to `sync`.
+        assert_eq!(control_text(MediaControl::NowPlaying, &playing, None), None);
+        assert_eq!(control_text(MediaControl::Seek, &playing, None), None);
     }
 }

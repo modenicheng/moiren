@@ -137,6 +137,18 @@ pub struct RecordingLayout {
 /// and hit testing all read these rects.
 #[derive(Debug, Clone)]
 pub struct MediaLayout {
+    /// The console's square cover tile, at the body's top-left.
+    pub cover: Bounds<f32>,
+    /// The now-playing block: the title and artist rows from the body top
+    /// down to the transport row, the body's full width. The cover tile
+    /// overlaps its left part; the hit test judges the tile first.
+    pub now_playing: Bounds<f32>,
+    /// The console title (the highlighted track's name).
+    pub title: TextLayout,
+    /// The console artist line, right under the title.
+    pub artist: TextLayout,
+    /// The transport button row (prev / play / next / mode plus the
+    /// right-aligned clock), bottom-aligned with the cover tile.
     pub transport: Bounds<f32>,
     pub prev: Bounds<f32>,
     pub play: Bounds<f32>,
@@ -145,6 +157,10 @@ pub struct MediaLayout {
     /// The time text on the right, "m:ss / m:ss": a per-frame value,
     /// painted by the hot layer only.
     pub clock: TextLayout,
+    /// The waveform strip: the body's full width under the console. Its
+    /// base track is cached; peaks and progress are per-frame hot-layer
+    /// values.
+    pub wave: Bounds<f32>,
     /// The track list window (a fixed `MEDIA_ROWS` row heights).
     pub list: Bounds<f32>,
     /// The empty-state / importing hint text.
@@ -181,24 +197,31 @@ pub struct MediaRowLayout {
 
 impl MediaLayout {
     pub fn new(body: Bounds<f32>, scale: f32) -> Self {
-        let transport_h = theme::card::MEDIA_TRANSPORT_H * scale;
-        let transport = Bounds::new(body.origin, size(body.size.width, transport_h));
-        // Transport slots hang left in one stride; the mode slot joins the
-        // group after a double gap so the play/pause/next cluster reads as
-        // one control and the mode toggle as the next one.
-        let slot = |offset: f32| {
-            Bounds::new(
-                transport.origin
-                    + point(
-                        offset * scale,
-                        (transport_h - theme::card::MEDIA_BTN * scale) / 2.,
-                    ),
-                size(
-                    theme::card::MEDIA_BTN * scale,
-                    theme::card::MEDIA_BTN * scale,
-                ),
-            )
-        };
+        // The console: the cover tile at the body's top-left, the title and
+        // artist right of it, and the waveform strip under one gap.
+        let console_h = theme::card::MEDIA_CONSOLE_H * scale;
+        let cover_size = theme::card::MEDIA_COVER * scale;
+        let cover = Bounds::new(body.origin, size(cover_size, cover_size));
+        let text_left = cover.origin.x + cover.size.width + theme::SPACE_2 * scale;
+        let text_width = (body.origin.x + body.size.width - text_left).max(0.);
+        let title = TextLayout::new(text_left, body.origin.y, text_width, theme::TEXT_SM * scale);
+        let artist = TextLayout::new(
+            text_left,
+            title.bounds.origin.y + title.line_height,
+            text_width,
+            theme::TEXT_XS * scale,
+        );
+        // The transport row rests on the cover tile's bottom edge; its
+        // slots hang left in one stride and the mode slot joins the group
+        // after a double gap so the play/pause/next cluster reads as one
+        // control and the mode toggle as the next one.
+        let btn = theme::card::MEDIA_BTN * scale;
+        let transport = Bounds::new(
+            point(text_left, cover.origin.y + cover.size.height - btn),
+            size(text_width, btn),
+        );
+        let slot =
+            |offset: f32| Bounds::new(transport.origin + point(offset * scale, 0.), size(btn, btn));
         let stride = theme::card::MEDIA_BTN + theme::card::MEDIA_BTN_GAP;
         let prev = slot(0.);
         let play = slot(stride);
@@ -210,14 +233,29 @@ impl MediaLayout {
         let clock_left = mode.origin.x + mode.size.width + theme::card::MEDIA_BTN_GAP * scale;
         let clock = TextLayout::new(
             clock_left,
-            transport.origin.y + (transport_h - clock_font - 2.) / 2.,
-            transport.size.width - (clock_left - transport.origin.x),
+            transport.origin.y + (btn - clock_font - 2.) / 2.,
+            (body.origin.x + body.size.width - clock_left).max(0.),
             clock_font,
         );
+        // The identity block spans the body from the top down to the
+        // transport row; the cover tile covers its left part and the hit
+        // test judges the tile first, so the overlap never shows.
+        let now_playing = Bounds::new(
+            body.origin,
+            size(body.size.width, transport.origin.y - body.origin.y),
+        );
+        let wave = Bounds::new(
+            body.origin + point(0., cover_size + theme::SPACE_2 * scale),
+            size(body.size.width, theme::card::MEDIA_WAVE_H * scale),
+        );
         let row_gap = theme::card::MEDIA_ROW_GAP * scale;
+        // The list window hangs one SPACE_2 under the console (the console
+        // constant already owns the cover-to-wave gap); the footer keeps
+        // the row gap it always had.
+        let list_gap = theme::SPACE_2 * scale;
         let list_h = theme::card::MEDIA_ROWS as f32 * theme::card::MEDIA_ROW_H * scale;
         let list = Bounds::new(
-            body.origin + point(0., transport_h + row_gap),
+            body.origin + point(0., console_h + list_gap),
             size(body.size.width, list_h),
         );
         let notice = TextLayout::new(
@@ -227,7 +265,7 @@ impl MediaLayout {
             clock_font,
         );
         let footer = Bounds::new(
-            body.origin + point(0., transport_h + row_gap + list_h + row_gap),
+            body.origin + point(0., console_h + list_gap + list_h + row_gap),
             size(body.size.width, theme::card::MEDIA_FOOTER_H * scale),
         );
         // Footer children: chip, the two import slots and the clear column,
@@ -258,12 +296,17 @@ impl MediaLayout {
             chip_h,
         );
         Self {
+            cover,
+            now_playing,
+            title,
+            artist,
             transport,
             prev,
             play,
             next,
             mode,
             clock,
+            wave,
             list,
             notice,
             footer,
@@ -334,12 +377,17 @@ impl MediaLayout {
 
     pub(in crate::ui) fn project(&self, camera: Camera) -> Self {
         Self {
+            cover: camera.project_rect(self.cover),
+            now_playing: camera.project_rect(self.now_playing),
+            title: self.title.project(camera),
+            artist: self.artist.project(camera),
             transport: camera.project_rect(self.transport),
             prev: camera.project_rect(self.prev),
             play: camera.project_rect(self.play),
             next: camera.project_rect(self.next),
             mode: camera.project_rect(self.mode),
             clock: self.clock.project(camera),
+            wave: camera.project_rect(self.wave),
             list: camera.project_rect(self.list),
             notice: self.notice.project(camera),
             footer: camera.project_rect(self.footer),
@@ -353,12 +401,17 @@ impl MediaLayout {
 
     pub(in crate::ui) fn translated(mut self, dx: f32, dy: f32) -> Self {
         let shift = |bounds: &mut Bounds<f32>| bounds.origin += point(dx, dy);
+        shift(&mut self.cover);
+        shift(&mut self.now_playing);
+        self.title = self.title.translated(dx, dy);
+        self.artist = self.artist.translated(dx, dy);
         shift(&mut self.transport);
         shift(&mut self.prev);
         shift(&mut self.play);
         shift(&mut self.next);
         shift(&mut self.mode);
         self.clock = self.clock.translated(dx, dy);
+        shift(&mut self.wave);
         shift(&mut self.list);
         self.notice = self.notice.translated(dx, dy);
         shift(&mut self.footer);

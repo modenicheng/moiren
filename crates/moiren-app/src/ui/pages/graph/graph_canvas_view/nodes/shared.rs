@@ -224,6 +224,26 @@ impl CanvasShapes {
         &variants.truncated.last().expect("just pushed").1
     }
 
+    /// Whether the label a painter would truncate: `text` set like
+    /// `paint_label` sets it (UI family, `weight`, `color`, at `line`'s
+    /// unscaled size) is wider than `line`'s column. The very test
+    /// [`Self::fitted`] applies, read off the shared cache — so a hover
+    /// hint asked here can never disagree with the ellipsis on screen, and
+    /// the asking pointer report adds no shaper run.
+    pub(in crate::ui) fn label_overflows(
+        &mut self,
+        window: &Window,
+        zoom: f32,
+        text: &str,
+        line: &TextLayout,
+        weight: FontWeight,
+        color: Hsla,
+    ) -> bool {
+        let scale = self.text_scale(zoom);
+        let style = ShapeStyle::new(line.font_size / scale, theme::FONT_UI, weight, color);
+        f32::from(self.full(window, text, style).width()) > line.bounds.size.width / scale
+    }
+
     fn variants_mut(&mut self, text: &str, style: ShapeStyle) -> Option<&mut ShapeVariants> {
         self.lines
             .get_mut(text)

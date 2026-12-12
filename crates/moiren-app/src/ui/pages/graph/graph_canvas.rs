@@ -1,5 +1,7 @@
 //! Presentation-only graph projection with shared camera, layout and wire geometry.
 
+use std::sync::Arc;
+
 use gpui_kit::*;
 use rust_i18n::t;
 
@@ -174,6 +176,20 @@ pub struct CardTrack {
     pub missing: bool,
 }
 
+/// What the media console shows about the highlighted track beyond its row:
+/// the background analysis of its file. Lives with the card projection —
+/// it is canvas state, not a theme metric.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CardConsole {
+    /// The artist tag; absent for untagged or unanalyzed files.
+    pub artist: Option<String>,
+    /// Normalized waveform peaks (0..=255), one per column; `None` until
+    /// the background analysis lands, or when it found nothing.
+    pub peaks: Option<Arc<[u8]>>,
+    /// Decoded cover pixels; `None` → the placeholder tile.
+    pub cover: Option<Arc<crate::service::CoverPixels>>,
+}
+
 /// The media card's discrete state for the cached layer; time and progress
 /// are per-frame values and belong to the hot layer.
 #[derive(Debug, Clone, PartialEq)]
@@ -188,6 +204,8 @@ pub struct CardMedia {
     pub current: Option<usize>,
     /// An import is running (its count is read by the hot layer).
     pub importing: bool,
+    /// The highlighted track's analysis; the defaults until it lands.
+    pub console: CardConsole,
 }
 
 /// One transport affordance on a recorder card. Which a phase offers is
@@ -616,6 +634,28 @@ impl CanvasWorld {
                             .collect()
                     })
                     .unwrap_or_default();
+                // The highlight: the service card's current track, falling
+                // back to the node's own selection.
+                let current = card_state
+                    .as_ref()
+                    .and_then(|card| card.current)
+                    .or_else(|| media_state.and_then(|media| media.current));
+                // The console's artist, peaks and cover ride the analysis
+                // of the track `current` resolves to in the active list.
+                // Empty peaks mean the analysis found nothing to draw; a
+                // card without an analysis (or a highlight) rests on the
+                // defaults.
+                let console = current
+                    .and_then(|index| {
+                        active.and_then(|list| list.tracks.get(index))?;
+                        let analysis = card_state.as_ref()?.analysis.as_ref()?;
+                        Some(CardConsole {
+                            artist: analysis.artist.clone(),
+                            peaks: (!analysis.peaks.is_empty()).then(|| analysis.peaks.clone()),
+                            cover: analysis.cover.clone(),
+                        })
+                    })
+                    .unwrap_or_default();
                 card.media = Some(CardMedia {
                     phase: card_state
                         .as_ref()
@@ -623,14 +663,12 @@ impl CanvasWorld {
                     mode: media_state.map_or(PlayMode::Sequential, |media| media.mode),
                     playlist_name: active.map_or(String::new(), |list| list.name.clone()),
                     tracks,
-                    current: card_state
-                        .as_ref()
-                        .and_then(|card| card.current)
-                        .or_else(|| media_state.and_then(|media| media.current)),
+                    current,
                     importing: snapshot
                         .media_imports
                         .iter()
                         .any(|import| import.node == id),
+                    console,
                 });
                 card.body_height = card.body_height.max(theme::card::MEDIA_BODY_H);
                 // The output fader rides the generic knob pipeline: it reads

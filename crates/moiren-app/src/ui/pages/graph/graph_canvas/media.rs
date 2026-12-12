@@ -11,6 +11,11 @@ pub enum MediaControl {
     PlayPause,
     Next,
     Mode,
+    /// The console's identity block (cover tile, title, artist): bubbles
+    /// the full title and artist when the card cut either line.
+    NowPlaying,
+    /// The waveform strip: press or drag to seek.
+    Seek,
     /// The active playlist chip (opens the playlist menu).
     PlaylistChip,
     /// A row's drag handle: starts the drag-sort gesture.
@@ -42,6 +47,8 @@ impl MediaControl {
             | Self::PlayPause
             | Self::Next
             | Self::Mode
+            | Self::NowPlaying
+            | Self::Seek
             | Self::PlaylistChip
             | Self::ImportFiles
             | Self::ImportFolder

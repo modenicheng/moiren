@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use super::*;
 
-use crate::service::{PlayMode, Track};
+use crate::service::{PlayMode, ServiceRuntime, Track};
 use crate::ui::pages::graph::graph_canvas::{MediaControl, MediaLayout};
 use crate::ui::pages::graph::media_hover::HandleSlot;
 use crate::ui::presentation::media_mode_label;
@@ -18,16 +18,32 @@ use moiren_core::graph::NodeKind;
 /// zoom the fit camera picks, so their rows record a full-title tooltip.
 const LONG_TITLE: &str = "Track with a fairly long name that surely cannot fit the column";
 
-/// A media card alone on a clear canvas. `titles` spells the track list
-/// (seven long titles, except where a test says otherwise); with `None` the
-/// list stays empty, so the list window is all blank rest. The service is
-/// stopped before returning, so nothing later overwrites the crafted state.
+/// A media card alone on a clear canvas, its service stopped: nothing
+/// later overwrites the crafted state.
 fn media_card<'a>(
     cx: &'a mut gpui_kit::TestAppContext,
     titles: Option<&[&str]>,
 ) -> (
     Entity<StudioShell>,
     &'a mut gpui_kit::VisualTestContext,
+    moiren_core::graph::NodeId,
+) {
+    let (view, cx, runtime, node) = running_media_card(cx, titles);
+    finish_service(runtime);
+    (view, cx, node)
+}
+
+/// [`media_card`] with its service still running, for a test that still
+/// has a request to send first. `titles` spells the track list (seven long
+/// titles, except where a test says otherwise); with `None` the list stays
+/// empty, so the list window is all blank rest.
+fn running_media_card<'a>(
+    cx: &'a mut gpui_kit::TestAppContext,
+    titles: Option<&[&str]>,
+) -> (
+    Entity<StudioShell>,
+    &'a mut gpui_kit::VisualTestContext,
+    ServiceRuntime,
     moiren_core::graph::NodeId,
 ) {
     let (view, cx, runtime) = test_shell(cx);
@@ -77,6 +93,29 @@ fn media_card<'a>(
                 .is_some_and(|list| list.tracks.len() == count)
         });
     }
+    (view, cx, runtime, node)
+}
+
+/// [`media_card`] with track `selected` highlighted: the console then names
+/// it.
+fn selected_media_card<'a>(
+    cx: &'a mut gpui_kit::TestAppContext,
+    titles: &[&str],
+    selected: usize,
+) -> (
+    Entity<StudioShell>,
+    &'a mut gpui_kit::VisualTestContext,
+    moiren_core::graph::NodeId,
+) {
+    let (view, cx, runtime, node) = running_media_card(cx, Some(titles));
+    let on_row = title_position(&view, cx, node, selected);
+    cx.simulate_click(on_row, Modifiers::default());
+    wait_for_graph(&view, cx, |graph| {
+        graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .is_some_and(|media| media.current == Some(selected))
+    });
     finish_service(runtime);
     (view, cx, node)
 }
@@ -463,4 +502,62 @@ fn the_same_hover_reports_nothing_new_to_the_overlay(cx: &mut gpui_kit::TestAppC
         after_first,
         "the same tooltip is not re-requested"
     );
+}
+
+/// The console's identity block follows the row rule: a title the card cut
+/// short bubbles in full, anchored at the whole block.
+#[gpui_kit::test]
+fn a_cut_console_title_bubbles_in_full(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, node) = selected_media_card(cx, &[LONG_TITLE; 3], 0);
+    let on_title = slot_position(&view, cx, node, |layout| &layout.title.bounds);
+    cx.simulate_mouse_move(on_title, None, Modifiers::default());
+    view.read_with(cx, |shell, _| {
+        let tooltip = shell
+            .graph_view
+            .media_tooltip
+            .as_ref()
+            .expect("the cut console title records its tooltip");
+        assert_eq!(
+            tooltip.text, LONG_TITLE,
+            "the full title, not a clipped one"
+        );
+    });
+    let frame = published_layout(&view, cx);
+    let block = frame.nodes[media_index(&frame, node)]
+        .media
+        .as_ref()
+        .expect("the media card has a media layout")
+        .now_playing;
+    assert_eq!(
+        view.read_with(cx, |shell, _| shell
+            .graph_view
+            .media_tooltip
+            .as_ref()
+            .map(|tip| tip.anchor)),
+        Some(frame.window_rect(block)),
+        "the bubble hangs off the whole identity block"
+    );
+    render(cx);
+}
+
+/// A console title the card spells out in full needs no bubble: hovering
+/// the identity block records the hover and says nothing.
+#[gpui_kit::test]
+fn a_console_title_spelled_out_says_nothing(cx: &mut gpui_kit::TestAppContext) {
+    let titles = ["Ok"; 3];
+    let (view, cx, node) = selected_media_card(cx, &titles, 0);
+    let on_title = slot_position(&view, cx, node, |layout| &layout.title.bounds);
+    cx.simulate_mouse_move(on_title, None, Modifiers::default());
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.graph_view.hovered_media,
+            Some((node, MediaControl::NowPlaying)),
+            "the pointer rests on the identity block"
+        );
+        assert_eq!(
+            shell.graph_view.media_tooltip, None,
+            "a whole title on the card needs no bubble"
+        );
+    });
+    render(cx);
 }

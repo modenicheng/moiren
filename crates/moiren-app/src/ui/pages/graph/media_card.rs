@@ -454,6 +454,10 @@ pub(in crate::ui::pages::graph) fn press(
                         }),
                     // Unreachable (returned above).
                     MediaControl::PlaylistChip => None,
+                    // The console block and the waveform strip press
+                    // through to the card selection above; the seek drag
+                    // rides the waveform in a later slice.
+                    MediaControl::NowPlaying | MediaControl::Seek => None,
                     // The blank window rest falls through to the card
                     // selection above.
                     MediaControl::List => None,

@@ -779,6 +779,11 @@ fn control_slot(layout: &MediaLayout, control: MediaControl) -> Option<Bounds<f3
         MediaControl::PlayPause => Some(layout.play),
         MediaControl::Next => Some(layout.next),
         MediaControl::Mode => Some(layout.mode),
+        // The console block and the waveform strip gain their hot-layer
+        // lift and hover bubbles in the seek slice; until then the pointer
+        // says nothing about them.
+        MediaControl::NowPlaying => None,
+        MediaControl::Seek => None,
         MediaControl::PlaylistChip => Some(layout.playlist_chip),
         MediaControl::ImportFiles => Some(layout.import_files),
         MediaControl::ImportFolder => Some(layout.import_folder),
@@ -993,6 +998,7 @@ mod tests {
             tracks,
             current: None,
             importing,
+            console: Default::default(),
         };
         let track = || CardTrack {
             title: "Track".into(),

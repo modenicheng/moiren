@@ -298,9 +298,11 @@ impl CanvasFrame {
                 }
             }
             // A media card's inner controls answer before the card does (the
-            // application-row rule), in paint order: transport, mode, chip,
-            // the footer actions, then the visible rows — handle, remove,
-            // body — with the window's blank rest as the wheel/drop target.
+            // application-row rule), in paint order: transport, mode, the
+            // console (waveform strip, then the identity block — the cover
+            // tile before the title rows it overlaps), the footer actions,
+            // then the visible rows — handle, remove, body — with the
+            // window's blank rest as the wheel/drop target.
             if let (Some(media), Some(media_layout)) = (node.media.as_ref(), layout.media.as_ref())
             {
                 let cursor = point(local.0, local.1);
@@ -315,6 +317,21 @@ impl CanvasFrame {
                     (&media_layout.play, super::MediaControl::PlayPause),
                     (&media_layout.next, super::MediaControl::Next),
                     (&media_layout.mode, super::MediaControl::Mode),
+                ] {
+                    if let Some(hit) = slot(bounds, control) {
+                        return Some(hit);
+                    }
+                }
+                for (bounds, control) in [
+                    (&media_layout.wave, super::MediaControl::Seek),
+                    (&media_layout.cover, super::MediaControl::NowPlaying),
+                    (&media_layout.now_playing, super::MediaControl::NowPlaying),
+                ] {
+                    if let Some(hit) = slot(bounds, control) {
+                        return Some(hit);
+                    }
+                }
+                for (bounds, control) in [
                     (
                         &media_layout.playlist_chip,
                         super::MediaControl::PlaylistChip,

@@ -85,3 +85,38 @@ fn every_play_mode_option_leads_with_the_cards_mode_glyph() {
         );
     }
 }
+
+/// The card cache key's equality covers the console: two cards differing
+/// only in the console's artist and peaks compare unequal (a landed
+/// analysis rebuilds the cached canvas), and cards carrying the same
+/// console readouts compare equal.
+#[test]
+fn card_media_equality_covers_the_console_field() {
+    use std::sync::Arc;
+
+    use crate::ui::pages::graph::graph_canvas::CardConsole;
+    use crate::ui::pages::graph::graph_canvas::{CardMedia, CardTrack};
+
+    let base = CardMedia {
+        phase: MediaPhase::Stopped,
+        mode: PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: vec![CardTrack {
+            title: "Track".into(),
+            duration: "3:00".into(),
+            missing: false,
+        }],
+        current: Some(0),
+        importing: false,
+        console: CardConsole::default(),
+    };
+    let mut tagged = base.clone();
+    tagged.console.artist = Some("Anonym".into());
+    tagged.console.peaks = Some(Arc::from(vec![1u8, 2, 3]));
+    assert_ne!(base, tagged, "the console field must join the key");
+    let same = tagged.clone();
+    assert_eq!(tagged, same);
+    let mut quieter = tagged.clone();
+    quieter.console.peaks = None;
+    assert_ne!(tagged, quieter);
+}
