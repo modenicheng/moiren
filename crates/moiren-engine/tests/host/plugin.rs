@@ -6,6 +6,8 @@ use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat};
 
 use super::support::*;
 
+mod reconcile;
+
 fn settings(path: PathBuf, channels: u32) -> PluginSettings {
     PluginSettings {
         descriptor: PluginDescriptor {

@@ -232,9 +232,9 @@ pub(crate) struct Vst3Audio {
     output_buses: Box<[AudioBusBuffers]>,
     /// One backend-owned zero plane per exposed auxiliary input, in
     /// descriptor order: `channels × max-block-frames` samples allocated at
-    /// instantiation and never written (design 27 §4.2.3, R-be). While the
-    /// engine still passes `aux_inputs: &[]`, the RT path serves every
-    /// unconnected bus from here and reports the bus silent.
+    /// instantiation and never written (design 27 §4.2.3, R-be). The RT
+    /// path serves every unconnected — or absent, or width-mismatched —
+    /// bus from here and reports the bus silent.
     aux_zero_planes: Box<[Box<[f32]>]>,
     ui_to_rt: Consumer<PluginParamEvent>,
 }
@@ -842,9 +842,9 @@ fn instantiate_split_typed(
         .collect::<Vec<_>>()
         .into_boxed_slice();
     // R-be: one backend-owned zero plane per exposed auxiliary input,
-    // allocated here and never written. Until the engine wires the routing
-    // (S4b) it hands over `aux_inputs: &[]`, and the RT path substitutes
-    // these for every unconnected bus with the silence bits set.
+    // allocated here and never written. The RT path substitutes these for
+    // every unconnected, absent, or width-mismatched bus with the silence
+    // bits set.
     let plane_frames = max_block_frames.max(1) as usize;
     let aux_zero_planes: Box<[Box<[f32]>]> = bus_layout
         .aux_inputs
@@ -1017,9 +1017,8 @@ impl PluginInstance for Vst3Audio {
         // unprepared pointer. A missing entry (or one marked unconnected)
         // is served from the plane allocated at instantiation, with the
         // silence bits set; the caller's buffers are then not read at all.
-        // That substitution is what keeps real sidechain plugins safe while
-        // the engine still passes `aux_inputs: &[]` (until S4b wires the
-        // routing).
+        // That substitution keeps real sidechain plugins safe even when a
+        // caller entry is missing or carries the wrong width.
         for (slot, bus) in self.core.descriptor.buses.aux_inputs.iter().enumerate() {
             let native = bus.index as usize;
             let channels = bus.channels as usize;

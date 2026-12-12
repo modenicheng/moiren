@@ -14,6 +14,7 @@ mod observers;
 mod optimization;
 mod optimized_mix;
 mod plugin;
+mod plugin_sidechain;
 mod reference;
 mod rendering;
 mod sends;
