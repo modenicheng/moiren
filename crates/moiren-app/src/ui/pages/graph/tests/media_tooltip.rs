@@ -10,7 +10,7 @@ use super::*;
 
 use crate::service::{PlayMode, ServiceRuntime, Track};
 use crate::ui::pages::graph::graph_canvas::{MediaControl, MediaLayout};
-use crate::ui::pages::graph::media_hover::HandleSlot;
+use crate::ui::pages::graph::media_hover::{HANDLE_FADE, HandleSlot, handle_mix};
 use crate::ui::presentation::media_mode_label;
 use moiren_core::graph::NodeKind;
 
@@ -557,6 +557,54 @@ fn a_console_title_spelled_out_says_nothing(cx: &mut gpui_kit::TestAppContext) {
         assert_eq!(
             shell.graph_view.media_tooltip, None,
             "a whole title on the card needs no bubble"
+        );
+    });
+    render(cx);
+}
+
+/// A grip the wheel catches mid fade-in reverses instead of finishing its
+/// entrance on a row nobody hovers: scrolling off a hovered row records
+/// that row's fade-out, the same as a pointer moving off it.
+#[gpui_kit::test]
+fn wheeling_the_list_reverses_the_grip_still_fading_in(cx: &mut gpui_kit::TestAppContext) {
+    let titles = [LONG_TITLE; 7];
+    let (view, cx, node) = media_card(cx, Some(&titles));
+    let on_row = title_position(&view, cx, node, 0);
+    cx.simulate_mouse_move(on_row, None, Modifiers::default());
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.graph_view.hovered_media,
+            Some((node, MediaControl::Row { index: 0 })),
+            "the move tracks row 0"
+        );
+    });
+    // One notch, scaled to overshoot the remaining range.
+    let (_, limit, scale) = canvas_frame(&view, cx)
+        .scrollable_media_list(on_row)
+        .expect("the row sits in a scrollable list window");
+    let notch = -(limit + crate::ui::theme::card::MEDIA_ROW_H) * scale / 60.;
+    cx.simulate_event(ScrollWheelEvent {
+        position: on_row,
+        delta: ScrollDelta::Lines(point(0., notch)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    let slot = HandleSlot { node, row: 0 };
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.graph_view.hovered_media, None,
+            "the scroll clears the hover"
+        );
+        let fade = shell
+            .graph_view
+            .media_handle_fade
+            .expect("the wheel records the row it un-hovers");
+        assert_eq!(fade.slot(), slot);
+        let settled = Instant::now() + 2 * HANDLE_FADE;
+        assert_eq!(
+            handle_mix(Some(fade), Some(slot), settled),
+            0.,
+            "the grip ends hidden, not fully shown on an un-hovered row"
         );
     });
     render(cx);

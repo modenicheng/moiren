@@ -503,7 +503,7 @@ pub(in crate::ui::pages::graph) fn scroll(this: &Entity<StudioShell>) -> ScrollM
                 // Scrolling moves the rows under a stationary cursor; the
                 // stale hover dies here and the next pointer report
                 // re-resolves it.
-                shell.graph_view.hovered_media = None;
+                clear_hovered_row(shell);
                 cx.notify();
                 // The tooltip hangs off the scrolled rows: re-derive it from
                 // where the pointer now rests — a no-op unless the hit says
@@ -513,6 +513,29 @@ pub(in crate::ui::pages::graph) fn scroll(this: &Entity<StudioShell>) -> ScrollM
             true
         })
     })
+}
+
+/// Ends the media hover without a pointer report — the list wheel's path,
+/// the one place the rows move under a resting pointer. The row that just
+/// left takes the grip fade a pointer moving off it would record, a fade
+/// still running on its slot reversing from where it stands; cleared
+/// alone, a grip caught mid fade-in would finish appearing on a row nobody
+/// hovers and blink out.
+fn clear_hovered_row(shell: &mut StudioShell) {
+    let slot = shell.graph_view.hovered_media.and_then(|(node, control)| {
+        control
+            .row()
+            .map(|row| super::media_hover::HandleSlot { node, row })
+    });
+    if let Some(slot) = slot {
+        shell.graph_view.media_handle_fade = Some(super::media_hover::HandleFade::begin(
+            shell.graph_view.media_handle_fade,
+            slot,
+            false,
+            Instant::now(),
+        ));
+    }
+    shell.graph_view.hovered_media = None;
 }
 
 impl StudioShell {
