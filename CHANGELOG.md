@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.1.1](https://github.com/modenicheng/moiren/compare/v0.1.0...v0.1.1) (2026-12-12)
+
+
+### Features
+
+* **app:** edit and persist the sidechain parameters of the dynamics nodes ([#265](https://github.com/modenicheng/moiren/issues/265)) ([a13e476](https://github.com/modenicheng/moiren/commit/a13e47682d0ec1ac6d0f61f5e5eca1ca66c659be))
+* **app:** keep plugin node ports in step with their plugin's descriptor ([#264](https://github.com/modenicheng/moiren/issues/264)) ([3501b2e](https://github.com/modenicheng/moiren/commit/3501b2e27db901c2fa33ba1146c2dacfd20b98b0))
+* **audio:** isolate device failures and support numeric buffer requests ([#239](https://github.com/modenicheng/moiren/issues/239)) ([8497829](https://github.com/modenicheng/moiren/commit/8497829328cbb4f2afe366dfff84364a5be445ed))
+* **audio:** mix applications through Moiren virtual playback devices ([#229](https://github.com/modenicheng/moiren/issues/229)) ([c1ee14f](https://github.com/modenicheng/moiren/commit/c1ee14f8e1c2d4bbdfa7c145ee9dac61a340aa3a))
+* **audio:** mix one ASIO driver with WASAPI endpoints ([#241](https://github.com/modenicheng/moiren/issues/241)) ([e6ba370](https://github.com/modenicheng/moiren/commit/e6ba370e38fff80a78f5f8c62a2bc81849fb6114))
+* **audio:** route monitored application output to a silent sink ([#225](https://github.com/modenicheng/moiren/issues/225)) ([ee8e1ff](https://github.com/modenicheng/moiren/commit/ee8e1ffd0e70a8db41335db3013c1f43e04238b8))
+* **audio:** show USB/IP transport counters in the device timing panel ([#235](https://github.com/modenicheng/moiren/issues/235)) ([d4c410d](https://github.com/modenicheng/moiren/commit/d4c410d542bfb5ad1031d9b667367b0bb670fc37))
+* **core:** declared port layouts and sidechain port semantics (S1) ([#251](https://github.com/modenicheng/moiren/issues/251)) ([8b337ac](https://github.com/modenicheng/moiren/commit/8b337ac935a6cb6135de5f2f0009997aec8df5fd))
+* **engine:** lower sidechain inputs and allow sidechain IO reuse (S2) ([#254](https://github.com/modenicheng/moiren/issues/254)) ([df893c5](https://github.com/modenicheng/moiren/commit/df893c552f5c29a60ad7599fc35db5e027fb9537))
+* **engine:** route graph sidechains into plugin aux inputs (S4b) ([#261](https://github.com/modenicheng/moiren/issues/261)) ([401bd05](https://github.com/modenicheng/moiren/commit/401bd05f3daf7f91605f4d0c0e51ad6dec4522db))
+* **engine:** sidechain detection for the builtin dynamics processors (S3a) ([#256](https://github.com/modenicheng/moiren/issues/256)) ([4f0e63d](https://github.com/modenicheng/moiren/commit/4f0e63d9bf997a2fed4c4cdb687e577eccfb6d40))
+* **graph:** mix and move applications on virtual inputs ([#243](https://github.com/modenicheng/moiren/issues/243)) ([e2e6d0e](https://github.com/modenicheng/moiren/commit/e2e6d0e07dc022e25c33821f0fdbc4038cbf3245))
+* **graph:** rebuild EQ, recorder, dynamics and routing nodes ([#228](https://github.com/modenicheng/moiren/issues/228)) ([85db9c9](https://github.com/modenicheng/moiren/commit/85db9c96313c2d78b484f96bfb02bec6f9d271b8))
+* **media:** add the media playlist node ([#253](https://github.com/modenicheng/moiren/issues/253)) ([3ee39f1](https://github.com/modenicheng/moiren/commit/3ee39f148a62abb499c3e672db1064f2a582b332))
+* **plugins:** host multi-bus plugins with sidechain inputs (S4a) ([#257](https://github.com/modenicheng/moiren/issues/257)) ([99c85dc](https://github.com/modenicheng/moiren/commit/99c85dc7a2a6841b2dd78d841906672d6bb768f8))
+* **plugins:** host split plugin editors and browse plugins by category ([#248](https://github.com/modenicheng/moiren/issues/248)) ([85663db](https://github.com/modenicheng/moiren/commit/85663db9b6039313d777745b8d377cbe6a476b8c))
+* **plugins:** probe plugin buses from the example and record the S0 results (S0) ([#252](https://github.com/modenicheng/moiren/issues/252)) ([1a9280d](https://github.com/modenicheng/moiren/commit/1a9280d05cb39d6a6ca539790b57812dd777bdf0))
+* **plugins:** redesign VST3/CLAP plugin import, scanning, and selection UX ([#244](https://github.com/modenicheng/moiren/issues/244)) ([ae43d3a](https://github.com/modenicheng/moiren/commit/ae43d3a82b901e8702366a471ef7dec9aa099d88))
+* **ui:** add accordion sections to the inspector ([#226](https://github.com/modenicheng/moiren/issues/226)) ([eb6ce28](https://github.com/modenicheng/moiren/commit/eb6ce28e55c659ea3e44e1dc5577830ed9a6741a))
+* **ui:** mute applications from the row icon and show the lifted row while dragging ([#259](https://github.com/modenicheng/moiren/issues/259)) ([e7a222c](https://github.com/modenicheng/moiren/commit/e7a222c41885dcaa58eb5b44b46756b34bbf51ed))
+* **ui:** present the sidechain input ports (S3c-2) ([#271](https://github.com/modenicheng/moiren/issues/271)) ([71229de](https://github.com/modenicheng/moiren/commit/71229dea09f56833b349a7f129899d63e9d0745a))
+* **ui:** redesign the shared sidebar as a channel console ([#223](https://github.com/modenicheng/moiren/issues/223)) ([a6c20e9](https://github.com/modenicheng/moiren/commit/a6c20e9dc8567d853312042dab89a971622c8af2))
+* **ui:** refine the tray mixer flyout ([#242](https://github.com/modenicheng/moiren/issues/242)) ([e739ecc](https://github.com/modenicheng/moiren/commit/e739eccbf9532bd5e51176816373272eda857ec5))
+* **ui:** unify node and application meter displays on one ballistics layer ([#249](https://github.com/modenicheng/moiren/issues/249)) ([05f6d6c](https://github.com/modenicheng/moiren/commit/05f6d6cda1da8a5d22676753fc659d79cebfd268))
+* **ui:** unify strip wheel handling, stereo steps, and clip reset ([#238](https://github.com/modenicheng/moiren/issues/238)) ([33129e2](https://github.com/modenicheng/moiren/commit/33129e22587040afef032eaaeb43a9529329aee6))
+* **vad:** use USB/IP for Windows virtual audio devices ([#232](https://github.com/modenicheng/moiren/issues/232)) ([7ddc04f](https://github.com/modenicheng/moiren/commit/7ddc04f78864793d4252e030425643f54428a1ac))
+
+
+### Bug Fixes
+
+* address the post-merge independent review findings ([#275](https://github.com/modenicheng/moiren/issues/275)) ([15e64e5](https://github.com/modenicheng/moiren/commit/15e64e57336046afca37aa03bd8c37d09130f6a0))
+* **app:** center Devices and discover audio resources automatically ([#224](https://github.com/modenicheng/moiren/issues/224)) ([2fa87a2](https://github.com/modenicheng/moiren/commit/2fa87a2e93fe44eeb79f06e81054c04148ea83c9))
+* **app:** rename virtual devices in place ([#247](https://github.com/modenicheng/moiren/issues/247)) ([819a589](https://github.com/modenicheng/moiren/commit/819a58970d12426fd1e0d6630e7b82b15af39a35))
+* **app:** reuse canvas glyphs during graph zoom ([#236](https://github.com/modenicheng/moiren/issues/236)) ([cc316f4](https://github.com/modenicheng/moiren/commit/cc316f4ed7c7a934c115de1ebfad3a126f34a687))
+* **audio:** create virtual playback through USB/IP ([#230](https://github.com/modenicheng/moiren/issues/230)) ([22db099](https://github.com/modenicheng/moiren/commit/22db099e5e410ea65f314eb8a8323e681d6a1de5))
+* **audio:** keep USB/IP playback when Windows selects it ([#231](https://github.com/modenicheng/moiren/issues/231)) ([9aa6a7d](https://github.com/modenicheng/moiren/commit/9aa6a7d5b4d482d8b68b85d8ce1b70c8cc0773b8))
+* **audio:** make rejected device configurations recoverable ([#221](https://github.com/modenicheng/moiren/issues/221)) ([02e10e1](https://github.com/modenicheng/moiren/commit/02e10e19d69f98e9d306c08eb5695fde32ee5732))
+* **audio:** restore app routes and survive endpoint loss ([#227](https://github.com/modenicheng/moiren/issues/227)) ([30063e6](https://github.com/modenicheng/moiren/commit/30063e6e3b3fb9d8febb0eb35dc529f4b4798d1d))
+* **audio:** schedule USB/IP transport threads with MMCSS ([#233](https://github.com/modenicheng/moiren/issues/233)) ([1f9b5e8](https://github.com/modenicheng/moiren/commit/1f9b5e8354b2d250fa0c567c3cb4b76a2f19615a))
+* **graph:** refresh virtual input application meters independently ([#246](https://github.com/modenicheng/moiren/issues/246)) ([7177c08](https://github.com/modenicheng/moiren/commit/7177c0872ffaa138e9a5e5ba9649c934d5b26f26))
+* **plugins:** scan recursively during desktop startup ([#245](https://github.com/modenicheng/moiren/issues/245)) ([7cf984d](https://github.com/modenicheng/moiren/commit/7cf984d5a65879850e6ec0d995b2f669bd570e1f))
+* **ui:** let card meters reset the clip latch and stop relighting it ([#240](https://github.com/modenicheng/moiren/issues/240)) ([9e54752](https://github.com/modenicheng/moiren/commit/9e547520c6d8e1f11539b71e6cc51d77a4440d90))
+
 ## 0.1.0 (2026-12-05)
 
 
