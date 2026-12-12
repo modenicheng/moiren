@@ -54,8 +54,8 @@ impl GraphPreparation {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::service::{GraphEdit, ServiceGraph};
+    use moiren_app_model::MixerState;
     use moiren_core::graph::{NodeKind, SendParams};
 
     #[test]
