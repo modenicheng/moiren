@@ -323,7 +323,7 @@ impl ServiceDriver for ManagedDriver {
             self.pump_parameters(c, budget);
             self.finish_apply_confirmation(c, &snapshot);
             self.poll_plugin_init_faults(c, &snapshot);
-            self.poll_reductions(c, &snapshot);
+            self.poll_dynamics_observations(c, &snapshot);
             self.poll_meters(c);
         }
         self.poll_exports(c, pool);
@@ -383,15 +383,24 @@ impl ServiceDriver for ManagedDriver {
 }
 
 impl ManagedDriver {
-    fn poll_reductions(&self, c: &mut ServiceContext, snapshot: &host::ProjectSnapshot) {
+    /// Relay the owner's dynamics observations into the snapshot topics:
+    /// the reduction topic identities and the observed effective detector
+    /// sources. A replacement document can reuse node IDs while the old
+    /// owner runs, so both clear whenever the owner or the execution
+    /// departs.
+    fn poll_dynamics_observations(&self, c: &mut ServiceContext, snapshot: &host::ProjectSnapshot) {
         // A replacement document can reuse node IDs while the old owner runs.
         if let Some(owner) = self.owner.as_ref()
             && owner.document == self.document
             && snapshot.state.execution == ExecutionState::Running
         {
             c.signals.topics.node_reductions = owner.observer.gain_reduction_sources();
-        } else if !c.signals.topics.node_reductions.is_empty() {
+            c.signals.topics.node_effective_sources = owner.observer.effective_sources();
+        } else if !c.signals.topics.node_reductions.is_empty()
+            || !c.signals.topics.node_effective_sources.is_empty()
+        {
             c.signals.topics.node_reductions = Arc::default();
+            c.signals.topics.node_effective_sources = Arc::default();
         }
     }
 
