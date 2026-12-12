@@ -1,6 +1,11 @@
 //! Isolated harness: the library unit-test binary already installs an allocator.
 //! Compile the actual bridge/owner files here to measure their private RT paths.
 //! Run: cargo test --manifest-path tools/rt-check/Cargo.toml
+// The resampler and servo are real crates now; the `shadow-rt` feature keeps
+// their bulk helpers available to this harness while shadow-compiled bridge
+// and owner files still resolve `crate::resample`/`crate::servo` through
+// these root imports.
+use moiren_audio_clock::{resample, servo};
 use moiren_core::graph::{LogicalGraph, NodeKind, SendParams};
 // Mirrors `NATIVE_TEARDOWN_DEADLINE` from the library root so the
 // shadow-compiled owner resolves the same teardown bound.
@@ -89,10 +94,6 @@ mod win32_raii {
 mod recovery;
 #[path = "../../../crates/moiren-windows-audio/src/engine_backend/recovery_host_tests.rs"]
 mod recovery_host_tests;
-#[path = "../../../crates/moiren-windows-audio/src/resample.rs"]
-mod resample;
-#[path = "../../../crates/moiren-windows-audio/src/servo.rs"]
-mod servo;
 use bridge::{RingSink, RingSource, Tone};
 use native::{NativeStream, NativeStreamInfo, StereoFrame};
 use observations::{Counters, ProfessionalObservations};
