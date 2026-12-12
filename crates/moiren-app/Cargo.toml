@@ -35,7 +35,8 @@ thiserror = { workspace = true }
 tray-icon = "0.21"
 
 [build-dependencies]
-resvg = { version = "0.46", default-features = false }
+# Icon rasterization moved to the standalone tools/gen-icons workspace so the
+# resvg tree stays out of the root Cargo.lock; only resource embedding remains.
 embed-resource = "3.0"
 
 [dev-dependencies]
@@ -73,6 +74,9 @@ windows = { workspace = true, features = ["Wdk_System_SystemInformation", "Win32
 # CI surface facts consumed by .github/scripts/detect-changes.sh (see
 # moiren-core for the schema). `platform = "windows"` keeps the desktop GPUI
 # shell off the Linux lanes and out of Miri; `miri = false` follows from it.
+# `includes` pins the repo-level branding assets the crate embeds: the logo
+# sources and the pre-rendered icons under assets/generated (see
+# tools/gen-icons), so an SVG edit re-runs the app surface.
 [package.metadata.moiren.ci]
 tier = 60
 platform = "windows"
@@ -80,6 +84,13 @@ features-test = "gpui-test,vad-integration-probe"
 features-lint = "vad-integration-probe,ui-profiler,component-gallery"
 miri = false
 
+[package.metadata.moiren.ci.includes]
+paths = ["assets/logos/**", "assets/generated/**"]
+
 [[test]]
 name = "architecture"
 path = "tests/architecture.rs"
+
+[[test]]
+name = "generated_assets"
+path = "tests/generated_assets.rs"
