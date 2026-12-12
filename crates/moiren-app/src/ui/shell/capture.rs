@@ -881,6 +881,123 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     cx.update(|cx| cx.quit());
                     return;
                 }
+                if let Ok(mode) = std::env::var("MOIREN_CAPTURE_GRAPH_SIDECHAIN") {
+                    use moiren_core::graph::NodeKind;
+
+                    if mode != "free" && mode != "wired" {
+                        eprintln!("Unknown sidechain capture mode: {mode}");
+                        capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                    // A static candidate-graph scene: the dynamics nodes'
+                    // sidechain ports need no audio. `live_cards` rides the
+                    // same path on the meter fixture's graph, which already
+                    // carries the three processors.
+                    #[cfg(windows)]
+                    if !live_cards { await_catalog(&shell, &capture_failure, cx).await; }
+                    let zoom = std::env::var("MOIREN_CAPTURE_GRAPH_ZOOM").ok()
+                        .and_then(|value| value.parse::<f32>().ok())
+                        .filter(|zoom| zoom.is_finite() && (0.1..=2.).contains(zoom)).unwrap_or(1.);
+                    if std::env::var_os("MOIREN_CAPTURE_GRAPH_COMPACT").is_some() {
+                        let _ = window.update(cx, |_, window, _| window.resize(size(px(1024.), px(720.))));
+                    }
+                    if !live_cards {
+                        for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
+                            shell.update(cx, |shell, cx| {
+                                shell.state.update(cx, |state, _| {
+                                    state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::AddNode {
+                                        kind,
+                                        channels: 2,
+                                    }));
+                                });
+                            });
+                            settle(window, &shell, None, &capture_failure, cx).await;
+                        }
+                        if mode == "wired" {
+                            // Fan the Source's output into the Compressor's
+                            // main and sidechain inputs (outputs may fan
+                            // out). The port ids come out as values first so
+                            // no graph borrow crosses the dispatch below.
+                            let ports = shell.update(cx, |shell, cx| {
+                                let state = shell.state.read(cx);
+                                let graph = &state.snapshot.graph.graph;
+                                let by_kind = |kind| {
+                                    graph.nodes().iter().find(|node| node.kind() == kind).map(|node| node.id())
+                                };
+                                by_kind(NodeKind::Source).zip(by_kind(NodeKind::Compressor)).and_then(
+                                    |(source, compressor)| {
+                                        let out = graph.get_node(source).ok()?.outputs()[0].id();
+                                        let node = graph.get_node(compressor).ok()?;
+                                        Some((out, node.inputs()[0].id(), node.inputs()[1].id()))
+                                    },
+                                )
+                            });
+                            match ports {
+                                Some((out, main, sidechain)) => shell.update(cx, |shell, cx| {
+                                    shell.state.update(cx, |state, _| {
+                                        for destination in [main, sidechain] {
+                                            state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::Connect {
+                                                source: out,
+                                                destination,
+                                            }));
+                                        }
+                                    });
+                                }),
+                                None => {
+                                    capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    eprintln!("Capture: the sidechain fixture lacks its nodes");
+                                }
+                            }
+                            settle(window, &shell, None, &capture_failure, cx).await;
+                        }
+                    }
+                    shell.update(cx, |shell, cx| {
+                        shell.set_page(Page::Graph, cx);
+                        shell.chrome.sidebar_open = false;
+                        shell.chrome.inspector_open = false;
+                        shell.selection.node = None;
+                        shell.selection.route = None;
+                        shell.graph_view.camera = Camera {
+                            zoom,
+                            pan_x: 0.,
+                            pan_y: 0.,
+                            adjusted: true,
+                        };
+                        // The default session's row with the dynamics row
+                        // below it; strays park off-canvas.
+                        let slots = [
+                            (NodeKind::Source, 150., 110.),
+                            (NodeKind::Gain, 470., 110.),
+                            (NodeKind::Pan, 790., 110.),
+                            (NodeKind::Sink, 1110., 110.),
+                            (NodeKind::Compressor, 150., 390.),
+                            (NodeKind::Gate, 470., 390.),
+                            (NodeKind::Limiter, 790., 390.),
+                        ];
+                        let graph = &shell.state.read(cx).snapshot.graph.graph;
+                        for node in graph.nodes().iter() {
+                            let position = slots
+                                .iter()
+                                .find(|&(kind, ..)| kind == node.kind())
+                                .map_or((-1000. / zoom, -1000. / zoom), |&(_, x, y)| (x / zoom, y / zoom));
+                            shell.graph_view.node_positions.insert(node.id(), position);
+                        }
+                        cx.notify();
+                    });
+                    settle(window, &shell, None, &capture_failure, cx).await;
+                    capture(cx, directory.join(format!("graph-sidechain-{mode}.png")));
+                    // The same fixture through the other graph views, for
+                    // the sidechain labels they already render.
+                    shell.update(cx, |s, cx| s.set_page(Page::Matrix, cx));
+                    settle(window, &shell, None, &capture_failure, cx).await;
+                    capture(cx, directory.join(format!("matrix-sidechain-{mode}.png")));
+                    shell.update(cx, |s, cx| s.set_page(Page::Mixer, cx));
+                    settle(window, &shell, None, &capture_failure, cx).await;
+                    capture(cx, directory.join(format!("mixer-sidechain-{mode}.png")));
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
                 if meter_capture {
                     // Let startup settle before the steady-state cadence is measured.
                     cx.background_executor()
