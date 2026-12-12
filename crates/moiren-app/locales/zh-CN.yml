@@ -449,6 +449,9 @@ _version: 2
 "Sidechain input":
   en: Sidechain input
   zh-CN: 侧链输入
+"Aux input":
+  en: Aux input
+  zh-CN: Aux 输入
 "Output %{index}":
   en: "Output %{index}"
   zh-CN: "输出 %{index}"
@@ -620,9 +623,6 @@ _version: 2
 "%{name} / in %{index}":
   en: "%{name} / in %{index}"
   zh-CN: "%{name} / 输入 %{index}"
-"%{name} · SC":
-  en: "%{name} · SC"
-  zh-CN: "%{name} · SC"
 "%{name} / out %{index}":
   en: "%{name} / out %{index}"
   zh-CN: "%{name} / 输出 %{index}"
@@ -695,9 +695,9 @@ _version: 2
 " · input %{index}":
   en: " · input %{index}"
   zh-CN: " · 输入 %{index}"
-" · SC":
-  en: " · SC"
-  zh-CN: " · SC"
+" · %{mark}":
+  en: " · %{mark}"
+  zh-CN: " · %{mark}"
 "Not saved to disk":
   en: Not saved to disk
   zh-CN: 未保存到磁盘
