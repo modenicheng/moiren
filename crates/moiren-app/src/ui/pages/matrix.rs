@@ -495,10 +495,16 @@ fn input_columns(graph: &LogicalGraph) -> Vec<(&Node, usize, &Port)> {
     for node in graph.nodes() {
         let mut main_index = 0;
         for port in node.inputs() {
-            columns.push((node, main_index, port));
-            if port.kind() == PortKind::Main {
+            // Only a main input carries its position among the main
+            // inputs; a sidechain column has none and reads as 0.
+            let index = if port.kind() == PortKind::Main {
+                let index = main_index;
                 main_index += 1;
-            }
+                index
+            } else {
+                0
+            };
+            columns.push((node, index, port));
         }
     }
     columns
