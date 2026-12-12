@@ -1,10 +1,11 @@
 use super::*;
-use crate::vad::{SampleFormat, pcm_slots::SlotBook};
+use crate::vad::SampleFormat;
 use moiren_core::graph::{LogicalGraph, NodeKind, SendParams};
 use moiren_engine::{
     compiler::{CompileConfig, NodeBindings, compile},
     runtime::{Engine, EngineConfig},
 };
+use moiren_vad_protocol::vad::pcm_slots::SlotBook;
 use std::{
     cell::{Cell, RefCell},
     sync::mpsc,
