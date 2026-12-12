@@ -5,7 +5,9 @@ use moiren_engine::node::VirtualEndpointId;
 use serde::{Deserialize, Serialize};
 
 use super::{PersistenceError, ProjectDocument};
-use moiren_app_model::{ExportDirection, ExportIntent, MAX_EXPORTS, validate_exports};
+use moiren_app_model::{
+    ExportDirection, ExportIntent, GraphNodeState, MAX_EXPORTS, validate_exports,
+};
 
 /// Portable desired configuration. Default-device authorization and live
 /// driver/session identities have no representation in this document.

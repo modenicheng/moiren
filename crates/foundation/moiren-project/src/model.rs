@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{ExportDocument, GraphDocument, PersistenceError};
 use moiren_app_model::{
-    AudioLatencyProfile, ExportAuthorization, ExportIntent, InputSelection, PluginScanConfig,
-    RecordingFormat, SessionSpec,
+    AudioLatencyProfile, ExportAuthorization, ExportIntent, GraphNodeState, InputSelection,
+    PluginScanConfig, RecordingFormat, SessionSpec,
 };
 use moiren_core::graph::LogicalGraph;
 use moiren_i18n::UiLanguage;

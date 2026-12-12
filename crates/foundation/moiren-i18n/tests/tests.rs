@@ -2,6 +2,12 @@
 //! resolve, and an unknown key falls back to the key itself (the English
 //! source string) instead of failing. These run against the single embedded
 //! catalog so a broken `locales/zh-CN.yml` fails here, in the owning crate.
+//!
+//! This target is its own crate: like every `t!` consumer it needs the
+//! crate-root shim that routes the macro expansion to the catalog backend
+//! generated in the library's crate root (see moiren-i18n's lib.rs header).
+#[doc(hidden)]
+use moiren_i18n::_rust_i18n_try_translate;
 
 use moiren_i18n::{ENGLISH, SIMPLIFIED_CHINESE};
 
