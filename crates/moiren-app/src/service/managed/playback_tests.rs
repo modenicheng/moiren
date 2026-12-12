@@ -17,6 +17,7 @@ use std::{
 };
 
 use moiren_core::graph::NodeKind;
+use moiren_engine::host::ManagedMediaFeed;
 use moiren_engine::media::MediaSettings;
 
 use crate::service::test_backend::FakeBackend;
@@ -96,6 +97,25 @@ impl Rig {
             max_block_frames: 256,
         }));
         self.wait(|r| r.c.core.phase() == SessionPhase::Running);
+    }
+
+    /// The running owner's media endpoint handle for `node`, once the active
+    /// plan has prepared it. The playback tests use it to stage claim states
+    /// that a dead worker would leave behind.
+    fn media_handle(&mut self, node: NodeId) -> ManagedMediaFeed {
+        self.wait(|r| {
+            r.driver
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.observer.media_feed(node).is_ok())
+        });
+        self.driver
+            .owner
+            .as_ref()
+            .expect("the rig owns a running engine")
+            .observer
+            .media_feed(node)
+            .expect("the media endpoint is prepared")
     }
 
     /// Add a media playlist node wired to the default output sink: the
@@ -719,4 +739,53 @@ fn a_media_node_removed_before_an_owner_swap_leaves_no_session_behind() {
             .iter()
             .all(|reading| reading.node != node)
     );
+}
+
+#[test]
+fn an_unclaimable_media_lease_fails_the_line_instead_of_claiming_to_play() {
+    let mut rig = Rig::new();
+    rig.start();
+    let node = rig.add_media_chain();
+    rig.set_tracks(node, &[WAV_FIXTURE]);
+    // An exited worker leaves its claimed control half behind with no session
+    // to return it, and every later claim gets `WouldBlock`. Killing the
+    // app-side worker is not reachable from this crate, so the same state is
+    // staged directly: the endpoint's half is taken and held outside the
+    // session map.
+    let handle = rig.media_handle(node);
+    let _claimed = handle.claim_feed().expect("the endpoint is unclaimed");
+    rig.play(node);
+    // The claim cannot be re-armed on this endpoint generation, so a later
+    // tick could only repeat the refusal: the line must fail with a cause
+    // instead of reporting a playback that never starts.
+    rig.wait(|r| r.reading(node).phase == MediaPhase::Failed);
+    assert_eq!(
+        rig.reading(node).error,
+        Some(fault_causes::MEDIA_PLAYER_UNAVAILABLE)
+    );
+    assert!(rig.driver.playback_sessions.is_empty());
+}
+
+#[test]
+fn a_returned_media_lease_lets_the_next_transport_action_spawn_again() {
+    let mut rig = Rig::new();
+    rig.start();
+    let node = rig.add_media_chain();
+    rig.set_tracks(node, &[WAV_FIXTURE]);
+    // A session that cannot serve a replacement transport hands its claimed
+    // half back to the endpoint: the engine returns it from `reattach` and
+    // `release_feed` parks it. Stage that handoff through the same engine
+    // path, then let the ordinary start path claim it.
+    let handle = rig.media_handle(node);
+    let claimed = handle.claim_feed().expect("the endpoint is unclaimed");
+    assert!(
+        handle.release_feed(claimed),
+        "the endpoint still owns the slot"
+    );
+
+    rig.play(node);
+    rig.wait_up_to(30, "Playing on the returned half", |r| {
+        r.reading(node).phase == MediaPhase::Playing
+    });
+    assert!(rig.driver.playback_sessions.contains_key(&node));
 }

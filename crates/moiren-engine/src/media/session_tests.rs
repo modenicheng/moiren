@@ -45,6 +45,26 @@ fn tiny_pause() -> Duration {
     }
 }
 
+/// Polls a standalone session (one the `Rig` does not own, e.g. a successor
+/// spawned on a reclaimed feed) until `pred` holds or the deadline passes.
+fn wait_for_session(
+    session: &PlaybackSession,
+    deadline: Instant,
+    mut pred: impl FnMut(&PlaybackStatus) -> bool,
+) -> PlaybackStatus {
+    loop {
+        let status = session.status();
+        if pred(&status) {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "deadline exceeded waiting: {status:?}"
+        );
+        std::thread::sleep(tiny_pause());
+    }
+}
+
 /// Wraps fixture bytes in an in-memory seekable source.
 fn box_cursor(bytes: &[u8]) -> Box<dyn symphonia::core::io::MediaSource> {
     Box::new(Cursor::new(bytes.to_vec()))
@@ -565,7 +585,12 @@ fn reattach_continues_from_the_heard_position_on_the_new_feed() {
         },
     )
     .expect("valid transport");
-    assert_eq!(rig.session.reattach(feed2, RATE), Ok(()));
+    assert_eq!(
+        rig.session
+            .reattach(feed2, RATE)
+            .map_err(|refusal| refusal.reason()),
+        Ok(())
+    );
     // The retired feed's RT half goes away with it, just like a swapped plan.
     rig.source = source2;
 
@@ -636,7 +661,12 @@ fn swap_ring(rig: &mut Rig, rate: u32, deadline: Instant) -> u64 {
         },
     )
     .expect("valid transport");
-    assert_eq!(rig.session.reattach(feed, rate), Ok(()));
+    assert_eq!(
+        rig.session
+            .reattach(feed, rate)
+            .map_err(|refusal| refusal.reason()),
+        Ok(())
+    );
     // The retired feed's RT half goes away with it, just like a swapped plan.
     rig.source = source;
     let mut lowest = u64::MAX;
@@ -751,7 +781,11 @@ fn a_reattach_at_another_processing_rate_resumes_at_the_same_moment_in_the_track
 }
 
 #[test]
-fn reattach_refuses_a_channel_count_change() {
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn reattach_hands_the_feed_back_on_a_channel_count_change() {
     let rig = Rig::new(RATE);
     let (_source, feed2) = media_source(
         2,
@@ -760,13 +794,90 @@ fn reattach_refuses_a_channel_count_change() {
         },
     )
     .expect("valid transport");
+    let refusal = rig
+        .session
+        .reattach(feed2, RATE)
+        .expect_err("a 2ch transport cannot serve the 1ch session");
     assert_eq!(
-        rig.session.reattach(feed2, RATE),
-        Err(ReattachError::ChannelMismatch {
+        refusal.reason(),
+        ReattachError::ChannelMismatch {
             expected: 1,
             got: 2,
-        })
+        }
     );
+    // The refusal installed nothing: the returned half is a fresh transport
+    // for a session that matches its shape.
+    let (_, feed) = refusal.into_parts();
+    assert_eq!(feed.channels(), 2);
+    let session = PlaybackSession::spawn(feed, RATE).expect("the returned feed spawns a worker");
+    session.load_source(box_cursor(WAV), true);
+    wait_for_session(&session, test_deadline(), |status| {
+        status.state == PlaybackState::Playing
+    });
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn reattach_hands_the_feed_back_after_the_worker_exited() {
+    let rig = Rig::new(RATE);
+    rig.session.load_source(Box::new(PanickingSource), true);
+    rig.wait_for(test_deadline(), |_| rig.session.is_closed());
+
+    let (_source, feed) = media_source(
+        1,
+        MediaSettings {
+            buffer_frames: RING_FRAMES,
+        },
+    )
+    .expect("valid transport");
+    let refusal = rig
+        .session
+        .reattach(feed, RATE)
+        .expect_err("an exited worker cannot serve a replacement");
+    assert_eq!(refusal.reason(), ReattachError::Closed);
+    // The caller keeps the control half: a successor session starts on it.
+    let (_, feed) = refusal.into_parts();
+    let session = PlaybackSession::spawn(feed, RATE).expect("the returned feed spawns a worker");
+    session.load_source(box_cursor(WAV), true);
+    wait_for_session(&session, test_deadline(), |status| {
+        status.state == PlaybackState::Playing
+    });
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn an_exited_session_reclaims_its_feed_for_a_successor() {
+    let rig = Rig::new(RATE);
+    assert!(
+        rig.session.reclaim_feed().is_none(),
+        "a live worker still owns its ring"
+    );
+    rig.session.load_source(Box::new(PanickingSource), true);
+    rig.wait_for(test_deadline(), |_| rig.session.is_closed());
+
+    let feed = rig
+        .session
+        .reclaim_feed()
+        .expect("an exited worker leases no ring");
+    // The dead worker's last gate does not survive the handoff: the ring is
+    // silent (and stops counting underruns for a span that can never play)
+    // until a successor loads a track.
+    assert_eq!(feed.gate(), MediaGate::Idle);
+    assert!(
+        rig.session.reclaim_feed().is_none(),
+        "the half is handed out once"
+    );
+    let session = PlaybackSession::spawn(feed, RATE).expect("the reclaimed feed spawns a worker");
+    session.load_source(box_cursor(WAV), true);
+    wait_for_session(&session, test_deadline(), |status| {
+        status.state == PlaybackState::Playing
+    });
 }
 
 /// Loads a track, lets the listener hear two blocks and returns the status

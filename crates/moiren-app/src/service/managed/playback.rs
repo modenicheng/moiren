@@ -8,14 +8,17 @@
 //! endpoint inside the same owner — the session parks for the rebind poll
 //! (`poll_playback_rebinds`) and continues at the position the listener
 //! actually heard; the exit path (`retire_playbacks`) stops every session
-//! instead.
+//! instead. A session that cannot serve the transport it was handed (an
+//! exited worker, a changed channel shape) returns the claimed control half
+//! to the endpoint, so a fresh session — or a later transport action — can
+//! claim it again instead of finding a lease that nothing can ever release.
 
 use super::*;
 use crate::service::{
     MediaAction, MediaPhase, PlayMode, PlayerCommand, missing_indexes, quantized_ms,
 };
 
-use moiren_engine::media::{PlaybackSession, PlaybackState, ReattachError};
+use moiren_engine::media::{MediaFeed, PlaybackSession, PlaybackState, ReattachError};
 
 /// One live playback session: the worker plus the cleanup slot reserved for
 /// its eventual drop, mirroring how the recording lifecycle reserves before
@@ -176,13 +179,20 @@ impl ManagedDriver {
             Ok(handle) => match handle.claim_feed() {
                 Ok(feed) => feed,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    // Claimed for this endpoint generation (or a session is
-                    // mid-spawn): retrying on a later tick changes nothing
-                    // until the endpoint is replaced, so keep the phase.
+                    // The endpoint's single control half is out and no session
+                    // in the map owns it (a live one takes the early branch
+                    // above), so nothing on a later tick can give it back: an
+                    // SPSC ring cannot take a second producer, and only an
+                    // explicit release by a parked session or an endpoint
+                    // replacement re-arms the claim. Retrying would leave the
+                    // line claiming a playback that never starts; fail it with
+                    // the existing cause instead.
                     log::warn!(
                         target: "moiren::media",
                         "media feed already claimed: node={node:?}"
                     );
+                    c.media_playback
+                        .fail(node, fault_causes::MEDIA_PLAYER_UNAVAILABLE);
                     return;
                 }
                 Err(error) => {
@@ -494,8 +504,9 @@ impl ManagedDriver {
     /// Attach rebinding sessions to the running owner's media endpoint,
     /// mirroring `poll_recording_rebinds`. A session whose node left the
     /// graph is dropped; a claim that fails outright fails the line; a
-    /// reattach whose worker already exited takes the same skip-or-fail
-    /// story as a dead pipeline in `poll_playback`.
+    /// refused reattach retires the session, parks the returned control half
+    /// back in the endpoint and restarts the held track on a session matched
+    /// to the replacement transport.
     pub(super) fn poll_playback_rebinds(
         &mut self,
         c: &mut ServiceContext,
@@ -572,26 +583,47 @@ impl ManagedDriver {
                                 "playback reattached: node={node:?}"
                             );
                         }
-                        Err(ReattachError::ChannelMismatch { expected, got }) => {
-                            log::warn!(
-                                target: "moiren::media",
-                                "media reattach channel mismatch: node={node:?} expected={expected} got={got}"
-                            );
-                            // The node's channel count changed across the
-                            // rebuild; the held track cannot continue on
-                            // the new shape.
-                            c.media_playback
-                                .fail(node, fault_causes::MEDIA_PLAYER_UNAVAILABLE);
-                            if let Some(owned) = self.playback_sessions.remove(&node) {
-                                self.dispose_playback(c, owned);
+                        Err(refusal) => {
+                            let (reason, feed) = refusal.into_parts();
+                            match reason {
+                                ReattachError::ChannelMismatch { expected, got } => {
+                                    log::warn!(
+                                        target: "moiren::media",
+                                        "media reattach channel mismatch: node={node:?} expected={expected} got={got}"
+                                    );
+                                }
+                                ReattachError::Closed => {
+                                    log::warn!(
+                                        target: "moiren::media",
+                                        "media reattach refused by an exited worker: node={node:?}"
+                                    );
+                                }
                             }
-                        }
-                        Err(ReattachError::Closed) => {
-                            // The worker exited while parked: the same
-                            // story as a dead pipeline in `poll_playback`,
-                            // including the fresh spawn for a successor.
-                            if let Some(index) = self.retire_dead_playback(c, node) {
-                                self.start_playback(c, node, index, true);
+                            // The session cannot serve the replacement
+                            // transport: its worker exited, or the held track
+                            // cannot fill the replacement plan's channel shape.
+                            // Neither refusal says the track is broken, so the
+                            // line keeps its story instead of failing.
+                            let was_playing = owned.was_playing;
+                            let holds_track = matches!(
+                                c.media_playback.phase(node),
+                                Some(MediaPhase::Playing | MediaPhase::Paused)
+                            );
+                            let selected = c.media_playback.selection(node);
+                            let Some(owned) = self.playback_sessions.remove(&node) else {
+                                continue;
+                            };
+                            self.dispose_playback(c, owned);
+                            // A control half cannot be claimed twice: park the
+                            // returned one back in its endpoint so the ordinary
+                            // start path claims exactly this feed and spawns a
+                            // session matched to the replacement shape.
+                            self.release_playback_feed(node, feed);
+                            if holds_track && let Some(index) = selected {
+                                // The fresh session has no position anchor from
+                                // the retired one, so the held track restarts
+                                // (paused when the line was paused).
+                                self.start_playback(c, node, index, was_playing);
                             }
                         }
                     }
@@ -602,18 +634,46 @@ impl ManagedDriver {
 
     /// A session whose worker exited (the decode pipeline panicked) serves
     /// no further command: the track takes the same skip-or-fail story as a
-    /// decode error and the session drops on the cleanup lane. Returns the
-    /// successor index to spawn, if any.
+    /// decode error and the session drops on the cleanup lane. The endpoint's
+    /// control half returns to the endpoint first, so a successor session (or
+    /// a later transport action) can claim the transport again instead of
+    /// finding an orphaned lease. Returns the successor index to spawn, if
+    /// any.
     fn retire_dead_playback(&mut self, c: &mut ServiceContext, node: NodeId) -> Option<usize> {
         let owned = self.playback_sessions.remove(&node)?;
         log::warn!(target: "moiren::media", "media worker exited: node={node:?}");
+        // An exited worker never pushes again: reclaim the ring before the
+        // session drops, or the claim would outlive the only producer it had.
+        let reclaimed = owned.session.reclaim_feed();
         let restart = c.media_playback.failed(
             node,
             c.graph.snapshot_ref(),
             fault_causes::MEDIA_FILE_UNREADABLE,
         );
         self.dispose_playback(c, owned);
+        if let Some(feed) = reclaimed {
+            self.release_playback_feed(node, feed);
+        }
         restart
+    }
+
+    /// Parks a claimed control half back in its media endpoint, where the
+    /// ordinary start path (or a later transport action) claims it again. A
+    /// replaced endpoint already carries its own half, so the engine refuses
+    /// this one — it belongs to the retired plan and drops there.
+    fn release_playback_feed(&self, node: NodeId, feed: MediaFeed) {
+        let Some(owner) = self.owner.as_ref() else {
+            return;
+        };
+        match owner.observer.media_feed(node) {
+            Ok(handle) => {
+                let _ = handle.release_feed(feed);
+            }
+            Err(error) => log::debug!(
+                target: "moiren::media",
+                "media feed not releasable: node={node:?} error={error}"
+            ),
+        }
     }
 
     /// Exit path: every session stops and drops on the cleanup lane so the

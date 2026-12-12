@@ -531,7 +531,8 @@ pub struct ManagedMediaFeed {
     /// Identity of the endpoint this handle was created against. A structural
     /// rebuild replaces the endpoint within the same owner generation, so the
     /// flag retires handles that a generation check alone would silently
-    /// re-target at the replacement's ring.
+    /// re-target at the replacement's ring; claim, query and release compare
+    /// it under the slot lock against the endpoint it finds there.
     alive: Arc<AtomicBool>,
 }
 
@@ -595,10 +596,11 @@ impl ManagedMediaFeed {
     /// session). A replaced endpoint or a generation mismatch fails with
     /// `NotConnected`; an already claimed endpoint with `WouldBlock`.
     ///
-    /// The slot stays marked claimed for this endpoint's whole life: an SPSC
-    /// ring cannot take a second producer, so dropping the returned feed
-    /// cannot re-arm the claim — only replacing the endpoint (structural
-    /// rebuild, owner change, node removal) does.
+    /// The half leaves the endpoint until [`Self::release_feed`] returns it
+    /// (a session does that when it cannot serve a replacement transport) or
+    /// the endpoint is replaced (structural rebuild, owner change, node
+    /// removal). An SPSC ring cannot take a second producer, so dropping a
+    /// claimed half cannot re-arm the claim.
     pub fn claim_feed(&self) -> io::Result<MediaFeed> {
         if !self.alive.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -609,7 +611,11 @@ impl ManagedMediaFeed {
         let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
         let (_, endpoint) = slot
             .as_mut()
-            .filter(|(generation, _)| *generation == self.owner_generation)
+            .filter(|(generation, endpoint)| {
+                // Identity, not just the generation: a structural rebuild
+                // replaces the endpoint inside the same owner generation.
+                *generation == self.owner_generation && Arc::ptr_eq(&endpoint.alive, &self.alive)
+            })
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotConnected, "media feed is not active")
             })?;
@@ -621,6 +627,36 @@ impl ManagedMediaFeed {
         })
     }
 
+    /// Returns a half taken by [`Self::claim_feed`] to its endpoint after the
+    /// caller could not put it to use (a refused reattach, or an exited
+    /// worker's reclaimed half). `true` when the endpoint this handle
+    /// identified still owns the slot; `false` when it was replaced or
+    /// cleared, so the half belongs to a retired plan and drops with it.
+    ///
+    /// The identity check runs under the slot lock, the same critical section
+    /// that replaces endpoints, so a rebuild cannot park a retired half in a
+    /// live slot.
+    pub fn release_feed(&self, feed: MediaFeed) -> bool {
+        let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
+        let Some((generation, endpoint)) = slot.as_mut() else {
+            return false;
+        };
+        if *generation != self.owner_generation
+            || !Arc::ptr_eq(&endpoint.alive, &self.alive)
+            || !endpoint.alive.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        // A claimed half is the endpoint's only producer. An empty slot can
+        // therefore only be missing the half this call hands back; a full one
+        // would give the ring a second producer.
+        if endpoint.feed.is_some() {
+            return false;
+        }
+        endpoint.feed = Some(feed);
+        true
+    }
+
     fn with_feed<T>(&self, f: impl FnOnce(&mut MediaFeed) -> T) -> Option<T> {
         if !self.alive.load(Ordering::Acquire) {
             return None;
@@ -630,7 +666,10 @@ impl ManagedMediaFeed {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let (generation, endpoint) = slot.as_mut()?;
-        if *generation != self.owner_generation {
+        // Identity, not just the generation: the flag read above can race a
+        // structural rebuild that replaces the endpoint inside the same
+        // owner generation.
+        if *generation != self.owner_generation || !Arc::ptr_eq(&endpoint.alive, &self.alive) {
             return None;
         }
         endpoint.feed.as_mut().map(f)
@@ -1443,5 +1482,121 @@ mod scheduling_tests {
         );
         drop(subscriber);
         assert_eq!(hub.poll_interval(idle), idle);
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use crate::media::{MediaSettings, media_source};
+
+    /// A fresh control half for one test endpoint. The RT half is dropped with
+    /// the helper: these tests only exercise the control-side claim protocol,
+    /// which never pushes into the ring.
+    fn endpoint() -> MediaFeed {
+        let (_source, feed) = media_source(
+            1,
+            MediaSettings {
+                buffer_frames: 1_024,
+            },
+        )
+        .expect("valid transport");
+        feed
+    }
+
+    /// Installs one media endpoint for `node` at `generation`.
+    fn install_media(hub: &SignalHub, generation: u64, node: NodeId) {
+        hub.install_readers(
+            generation,
+            PreparedReaders {
+                media: BTreeMap::from([(node, Some(endpoint()))]),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn new_node() -> NodeId {
+        let mut graph = moiren_core::graph::LogicalGraph::new();
+        graph
+            .create_node(NodeKind::MediaPlaylist, 1)
+            .expect("valid media node")
+    }
+
+    /// Reconstructs the claim's TOCTOU interleaving: the endpoint is replaced
+    /// inside the same owner generation after a caller has already passed the
+    /// out-of-lock liveness read, and before it takes the slot lock. The
+    /// replacement's ring must not be leased to the stale handle — a
+    /// generation check alone would.
+    #[test]
+    fn a_same_generation_replacement_is_refused_by_the_old_handle() {
+        let hub = SignalHub::new(Default::default()).expect("hub");
+        let node = new_node();
+        install_media(&hub, 1, node);
+        let handle = hub.media_feed(node).expect("the slot holds an endpoint");
+        // Stage the race: the old endpoint stays alive (its flag still reads
+        // live, exactly what the racing caller saw) while a replacement takes
+        // its place at the same generation.
+        let (_, old) = handle
+            .slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .expect("installed endpoint");
+        *handle
+            .slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some((1, MediaEndpoint::from(endpoint())));
+        assert!(old.alive.load(Ordering::Acquire));
+        assert_eq!(
+            handle
+                .claim_feed()
+                .err()
+                .expect("the stale handle is refused")
+                .kind(),
+            io::ErrorKind::NotConnected
+        );
+        assert_eq!(handle.channels(), None);
+        assert_eq!(handle.gate(), None);
+    }
+
+    /// A claimed half is recoverable through an explicit release (which a
+    /// refused/retired session uses) and never through a replacement
+    /// endpoint, whose ring it no longer belongs to.
+    #[test]
+    fn a_released_media_half_rearms_its_endpoint_but_not_a_replacement() {
+        let hub = SignalHub::new(Default::default()).expect("hub");
+        let node = new_node();
+        install_media(&hub, 1, node);
+        let handle = hub.media_feed(node).expect("the slot holds an endpoint");
+        let claimed = handle.claim_feed().expect("the endpoint is unclaimed");
+        assert_eq!(
+            handle
+                .claim_feed()
+                .err()
+                .expect("a second claim is refused")
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        // Only the explicit release re-arms the claim: dropping a claimed
+        // half leaves the ring without a producer that can ever be re-armed.
+        assert!(handle.release_feed(claimed));
+        let claimed = handle
+            .claim_feed()
+            .expect("the released half is claimable again");
+        // The endpoint is replaced at the same generation while the half is
+        // still claimed: the returned feed belongs to the retired plan.
+        *handle
+            .slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some((1, MediaEndpoint::from(endpoint())));
+        assert!(!handle.release_feed(claimed));
+        // The replacement is untouched and claimable through its own handle.
+        let current = hub.media_feed(node).expect("the replacement endpoint");
+        let fresh = current
+            .claim_feed()
+            .expect("the replacement endpoint is unclaimed");
+        assert_eq!(fresh.channels(), 1);
     }
 }
