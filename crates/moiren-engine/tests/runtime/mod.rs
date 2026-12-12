@@ -1,9 +1,7 @@
 //! Runtime integration tests share one allocator so allocation accounting stays
 //! thread-local while graph, boundary IO, and automation coverage can evolve apart.
-mod allocation;
+pub(crate) mod allocation;
 mod automation;
-#[path = "../common/mod.rs"]
-mod common;
 mod graph;
 mod io;
 // Loads a native cdylib fixture; incompatible with Miri's process model.

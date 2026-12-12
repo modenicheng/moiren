@@ -132,7 +132,8 @@ fn unwired_sidechain_compiles_and_renders_exact_silence_allocation_free() {
     for kind in DYNAMICS_KINDS {
         let (mut compiled, mut reader, _observed) = compiled(kind, 0.0, None, true);
         for frames in [8, 1, 3] {
-            let (report, counts) = allocation::track_heap(|| compiled.engine.render(frames));
+            let (report, counts) =
+                crate::runtime::allocation::track_heap(|| compiled.engine.render(frames));
             report.unwrap();
             assert_eq!(counts, (0, 0, 0));
             let mut samples = vec![f64::NAN; frames * CHANNELS];
@@ -151,7 +152,8 @@ fn wired_sidechain_never_bleeds_into_the_main_audio() {
         let (mut compiled, mut reader, observed) = compiled(kind, 0.0, Some((2, 1.0)), true);
         let observed = observed.unwrap();
         for frames in [8, 1, 3] {
-            let (report, counts) = allocation::track_heap(|| compiled.engine.render(frames));
+            let (report, counts) =
+                crate::runtime::allocation::track_heap(|| compiled.engine.render(frames));
             report.unwrap();
             assert_eq!(counts, (0, 0, 0));
             assert_eq!(f64::from_bits(observed.load(Ordering::Relaxed)), 1.0);

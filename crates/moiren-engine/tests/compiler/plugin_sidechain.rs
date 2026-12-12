@@ -22,8 +22,8 @@ use moiren_plugins::{
     spec::{PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginFormat},
 };
 
-use super::common::{connect_with as connect, output};
 use super::config;
+use crate::common::{connect_with as connect, output};
 
 /// What the fake plugin saw for one aux bus in one call.
 #[derive(Debug, Clone, PartialEq)]

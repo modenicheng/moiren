@@ -27,7 +27,7 @@ use moiren_plugins::{
 };
 
 use super::allocation::track_heap;
-use super::common::{compile_config, connect_with, output};
+use crate::common::{compile_config, connect_with, output};
 
 const MAIN: usize = 2;
 /// The fake owner always renders this many frames, so output channel 1's

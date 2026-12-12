@@ -66,7 +66,7 @@ fn automated<S: ProcessingSample>() {
             ReplyCode::Accepted
         );
     }
-    let (results, allocations) = super::allocation::track_allocations(|| {
+    let (results, allocations) = crate::runtime::allocation::track_allocations(|| {
         [1, 2, 2, 3].map(|frames| compiled.engine.render(frames))
     });
     for result in results {

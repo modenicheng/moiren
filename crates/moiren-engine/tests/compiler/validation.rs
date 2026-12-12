@@ -222,12 +222,13 @@ fn virtual_io_contracts_compile_with_portable_boundaries_and_render_without_allo
             .collect();
         producer.write_interleaved(&samples).unwrap();
         let mut output = vec![S::from_f64(99.0); 8 * channels];
-        let ((first, second, report), counts) = allocation::track_allocations(|| {
-            let first = compiled.engine.render(3);
-            let second = compiled.engine.render(5);
-            let report = consumer.read_interleaved(&mut output);
-            (first, second, report)
-        });
+        let ((first, second, report), counts) =
+            crate::runtime::allocation::track_allocations(|| {
+                let first = compiled.engine.render(3);
+                let second = compiled.engine.render(5);
+                let report = consumer.read_interleaved(&mut output);
+                (first, second, report)
+            });
         assert_eq!(counts, (0, 0));
         first.unwrap();
         second.unwrap();

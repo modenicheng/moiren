@@ -121,7 +121,7 @@ pub(super) fn config(events: usize) -> EngineConfig {
     EngineConfig {
         max_block_frames: 16,
         max_events_per_block: events,
-        ..super::common::engine_config()
+        ..crate::common::engine_config()
     }
 }
 pub(super) fn pipeline(

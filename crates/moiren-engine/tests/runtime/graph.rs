@@ -59,7 +59,7 @@ fn compiler_prepared_graph_renders_without_allocations_or_deallocations() {
             bindings,
             CompileConfig {
                 control_horizon_frames: 48_000,
-                ..super::common::compile_config(REV)
+                ..crate::common::compile_config(REV)
             },
         )
         .unwrap();

@@ -159,7 +159,8 @@ fn automated_mix<S: ProcessingSample>(optimized: bool) -> (CompileStats, Vec<Vec
     }
     let mut output = vec![Vec::new(); readers.len()];
     for frames in [1, 3, 2, 8, 1, 4, 32, 65, 96, 17] {
-        let (report, counts) = allocation::track_heap(|| compiled.engine.render(frames));
+        let (report, counts) =
+            crate::runtime::allocation::track_heap(|| compiled.engine.render(frames));
         report.unwrap();
         assert_eq!(counts, (0, 0, 0));
         for (reader, collected) in readers.iter_mut().zip(&mut output) {
@@ -241,7 +242,8 @@ fn observing_bus_input_keeps_post_send_samples_and_disconnected_silence() {
         let mut compiled = compile(&graph, bindings, config()).unwrap();
         assert_eq!(compiled.stats.mix_operation_count, 0);
         for frames in [8, 1, 3] {
-            let (report, counts) = allocation::track_allocations(|| compiled.engine.render(frames));
+            let (report, counts) =
+                crate::runtime::allocation::track_allocations(|| compiled.engine.render(frames));
             report.unwrap();
             assert_eq!(counts, (0, 0));
             let expected = if connected { 0.1875 } else { 0.0 };

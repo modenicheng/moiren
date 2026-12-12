@@ -48,7 +48,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-pub(super) fn track_allocations<R>(f: impl FnOnce() -> R) -> (R, (usize, usize)) {
+pub(crate) fn track_allocations<R>(f: impl FnOnce() -> R) -> (R, (usize, usize)) {
     let (result, (allocations, reallocations, deallocations)) = track_heap(f);
     (
         result,
@@ -56,7 +56,7 @@ pub(super) fn track_allocations<R>(f: impl FnOnce() -> R) -> (R, (usize, usize))
     )
 }
 
-pub(super) fn track_heap<R>(f: impl FnOnce() -> R) -> (R, (usize, usize, usize)) {
+pub(crate) fn track_heap<R>(f: impl FnOnce() -> R) -> (R, (usize, usize, usize)) {
     struct Tracking;
     impl Drop for Tracking {
         fn drop(&mut self) {

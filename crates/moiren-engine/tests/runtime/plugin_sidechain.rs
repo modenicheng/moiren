@@ -7,9 +7,9 @@
 
 use super::{
     allocation::track_heap,
-    common::connect_with as connect,
     support::{EPOCH, REV},
 };
+use crate::common::connect_with as connect;
 use moiren_core::graph::*;
 use moiren_engine::{
     boundary::{ConstantSource, audio_bridge},
@@ -150,13 +150,13 @@ fn scenario<S: moiren_engine::sample::ProcessingSample>(
         CompileConfig {
             engine: EngineConfig {
                 max_block_frames: MAX_BLOCK,
-                ..super::common::engine_config()
+                ..crate::common::engine_config()
             },
             // 256-frame slots for both main buses and the sidechain send
             // exceed the shared 4 KiB default.
             audio_byte_budget: 65_536,
             timeline_epoch: EPOCH,
-            ..super::common::compile_config(REV)
+            ..crate::common::compile_config(REV)
         },
     )
     .unwrap();

@@ -1,5 +1,5 @@
 use super::allocation::track_allocations;
-use super::common::{self, assert_samples_exact, connect};
+use crate::common::{self, assert_samples_exact, connect};
 use moiren_core::{graph::*, protocol::*};
 use moiren_engine::{
     boundary::{AudioReader, audio_bridge},

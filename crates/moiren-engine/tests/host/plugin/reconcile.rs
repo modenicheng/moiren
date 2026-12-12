@@ -27,7 +27,7 @@ use moiren_plugins::{
     },
 };
 
-use crate::support::*;
+use crate::host::support::*;
 
 /// A stub whose whole bus story is the descriptor it was handed: rendering
 /// writes a constant 1.0 into the main pair, so a live binding reaches the

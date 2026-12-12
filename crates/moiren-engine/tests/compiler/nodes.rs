@@ -22,7 +22,7 @@ fn configured_channel_matrix_downmixes_without_implicit_conversion() {
         )
         .unwrap();
     let mut compiled = compile(&graph, bindings, config()).unwrap();
-    let (_, heap) = allocation::track_heap(|| compiled.engine.render(4).unwrap());
+    let (_, heap) = crate::runtime::allocation::track_heap(|| compiled.engine.render(4).unwrap());
     assert_eq!(heap, (0, 0, 0));
     let mut samples = [0.0; 4];
     reader.read_interleaved(&mut samples).unwrap();
@@ -231,7 +231,7 @@ fn eq_plan_reuse_checks_band_layout_and_renders_without_heap_activity() {
         .unwrap()
     };
     let mut active = compile_eq(settings.clone(), 7);
-    let (_, heap) = allocation::track_heap(|| active.engine.render(4).unwrap());
+    let (_, heap) = crate::runtime::allocation::track_heap(|| active.engine.render(4).unwrap());
     assert_eq!(heap, (0, 0, 0));
     let basis = active.engine.plan_snapshot();
     let old = active.bindings.node(node).unwrap();

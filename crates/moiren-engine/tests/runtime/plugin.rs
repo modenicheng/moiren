@@ -111,7 +111,7 @@ fn plugin_node_renders_without_allocation_or_deallocation() {
             bindings,
             CompileConfig {
                 timeline_epoch: EPOCH,
-                ..super::common::compile_config(REV)
+                ..crate::common::compile_config(REV)
             },
         )
         .unwrap();

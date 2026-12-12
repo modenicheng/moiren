@@ -134,7 +134,8 @@ fn separate_operations_reuse_dead_slots_within_the_audio_budget() {
         reference.stats.operation_count
     );
     for frames in [1, 8, 3, 2] {
-        let (report, counts) = allocation::track_allocations(|| optimized.engine.render(frames));
+        let (report, counts) =
+            crate::runtime::allocation::track_allocations(|| optimized.engine.render(frames));
         report.unwrap();
         assert_eq!(counts, (0, 0));
         let mut samples = vec![0.0; frames * 2];
@@ -296,7 +297,8 @@ fn mono_and_multichannel_mix_ramps_match_reference_across_tiles() {
             );
             let mut collected = Vec::new();
             for frames in [65, 96, 17] {
-                let (report, counts) = allocation::track_heap(|| compiled.engine.render(frames));
+                let (report, counts) =
+                    crate::runtime::allocation::track_heap(|| compiled.engine.render(frames));
                 report.unwrap();
                 assert_eq!(counts, (0, 0, 0));
                 let mut samples = vec![S::ZERO; channels * frames];

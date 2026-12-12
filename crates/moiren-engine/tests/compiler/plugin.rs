@@ -18,7 +18,7 @@ use moiren_plugins::PluginProcessAudio;
 use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat, PluginParameterSpec};
 use moiren_signal::Bus;
 
-use super::common::{connect_with as connect, pump};
+use crate::common::{connect_with as connect, pump};
 
 fn fixture_path() -> &'static std::path::Path {
     static DLL: OnceLock<PathBuf> = OnceLock::new();

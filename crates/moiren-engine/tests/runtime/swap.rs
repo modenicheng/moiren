@@ -1,5 +1,5 @@
 use super::allocation::track_allocations;
-use super::common;
+use crate::common;
 use moiren_core::{graph::*, protocol::*};
 use moiren_engine::{
     boundary::{AudioReader, BoundaryReport, RtAudioSource, audio_bridge},
@@ -55,7 +55,7 @@ fn request(revision: u64, value: f64, ramp: u32, frame: u64) -> ParameterRequest
     }
 }
 
-use common::assert_samples_close;
+use crate::common::assert_samples_close;
 
 fn boundary_swap<S: ProcessingSample>() {
     let (mut old, mut old_output) = compiled::<S>(7, 1.0, 1.0);
