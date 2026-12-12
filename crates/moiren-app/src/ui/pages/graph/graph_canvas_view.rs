@@ -156,6 +156,12 @@ pub struct CanvasCallbacks {
     /// The left button came up (or was lost outside the window): commits
     /// or cancels the track reorder gesture.
     pub(super) on_media_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
+    /// A waveform scrub press on a media card: the resolved node id. Arms
+    /// the seek gesture; the release dispatches.
+    pub(super) on_media_seek_press: Rc<WindowAppCallback<super::media_seek::SeekPress>>,
+    /// The left button came up (or was lost outside the window): settles
+    /// the waveform scrub — one final seek, or a cancel when lost.
+    pub(super) on_media_seek_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
     /// A faulted card's "!" badge was pressed: canvas node id plus the
     /// badge's window rect, which anchors the fault detail popover.
     pub on_badge: Rc<WindowAppCallback<(String, Bounds<Pixels>)>>,
@@ -765,6 +771,8 @@ pub fn graph_canvas_view(
         on_media_control,
         on_media_handle,
         on_media_release,
+        on_media_seek_press,
+        on_media_seek_release,
         on_badge,
         on_connection_move,
         on_delete,
@@ -1025,10 +1033,11 @@ pub fn graph_canvas_view(
                                 on_record((node.to_string(), action), window, cx)
                             }
                             Some(HitTarget::Media { node, control }) => {
-                                // The row handle starts the reorder drag;
-                                // every other control rides the card's
-                                // click dispatch. The handle's row number
-                                // comes off the control itself.
+                                // The row handle starts the reorder drag and
+                                // the waveform strip the seek scrub; every
+                                // other control rides the card's click
+                                // dispatch. The handle's row number comes
+                                // off the control itself.
                                 if let MediaControl::Handle { .. } = control
                                     && let Some(node_id) = frame
                                         .world
@@ -1043,6 +1052,19 @@ pub fn graph_canvas_view(
                                             node: node_id,
                                             index,
                                         },
+                                        window,
+                                        cx,
+                                    );
+                                } else if control == MediaControl::Seek
+                                    && let Some(node_id) = frame
+                                        .world
+                                        .nodes
+                                        .iter()
+                                        .find(|card| card.id == node)
+                                        .and_then(|card| card.node_id)
+                                {
+                                    on_media_seek_press(
+                                        super::media_seek::SeekPress { node: node_id },
                                         window,
                                         cx,
                                     );
@@ -1114,6 +1136,7 @@ pub fn graph_canvas_view(
                     let on_port_up = on_port_up.clone();
                     let on_app_release = on_app_release.clone();
                     let on_media_release = on_media_release.clone();
+                    let on_media_seek_release = on_media_seek_release.clone();
                     let drag_port = connection.map(|(port, _)| port);
                     move |event, window, cx| {
                         let candidate = prepared.read().and_then(|frame| {
@@ -1126,6 +1149,7 @@ pub fn graph_canvas_view(
                         });
                         on_app_release(Some(event.position), window, cx);
                         on_media_release(Some(event.position), window, cx);
+                        on_media_seek_release(Some(event.position), window, cx);
                         on_port_up(candidate, window, cx);
                         input_move((event.position, None), window, cx);
                     }
@@ -1133,9 +1157,11 @@ pub fn graph_canvas_view(
                 .on_mouse_up_out(MouseButton::Left, {
                     let input_move = input_move.clone();
                     let on_media_release = on_media_release.clone();
+                    let on_media_seek_release = on_media_seek_release.clone();
                     move |event, window, cx| {
                         on_app_release(None, window, cx);
                         on_media_release(None, window, cx);
+                        on_media_seek_release(None, window, cx);
                         on_port_up(None, window, cx);
                         input_move((event.position, None), window, cx);
                     }

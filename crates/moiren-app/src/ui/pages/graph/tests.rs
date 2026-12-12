@@ -24,6 +24,7 @@ mod media_inspector;
 mod media_live;
 mod media_playlist_menu;
 mod media_scrollbar;
+mod media_seek;
 mod media_tooltip;
 mod plugins;
 

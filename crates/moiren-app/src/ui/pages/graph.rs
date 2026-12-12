@@ -20,6 +20,7 @@ mod media_drop;
 mod media_hover;
 mod media_live;
 mod media_scrollbar;
+mod media_seek;
 // Visible past the graph module: the shell constructor builds the page's
 // tooltip overlay (`graph::media_tooltip::overlay`).
 pub(in crate::ui) mod media_tooltip;
@@ -70,6 +71,11 @@ pub(crate) struct GraphInteractionState {
     /// The media card's in-flight track-row reorder drag; its `moved` flag
     /// drives the same frame demand and canvas yield as the gestures above.
     pub(in crate::ui) media: Option<media_card::Gesture>,
+    /// The media card's in-flight waveform scrub: armed by a press on the
+    /// strip, it paces seeks while the pointer drags and settles one final
+    /// seek at release. Armed counts as a drag for the frame demand and the
+    /// canvas yield, like every other card gesture.
+    pub(in crate::ui) media_seek: Option<media_seek::Gesture>,
     pub(crate) pan_grab: Option<(f32, f32)>,
     background_click: Option<(f32, f32)>,
     right_press: Option<(f32, f32)>,
@@ -219,6 +225,7 @@ impl StudioShell {
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
         self.graph_gestures.media = None;
+        self.graph_gestures.media_seek = None;
         // A fresh pointer session folds the playlist menu too. The
         // occluding layer normally eats presses outside it first; this is
         // the belt for paths that bypass the layer.
@@ -263,6 +270,7 @@ impl StudioShell {
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
         self.graph_gestures.media = None;
+        self.graph_gestures.media_seek = None;
         // Keyboard focus stays on the canvas while the page's popovers are
         // open, so Escape lands here: it dismisses them too. The session
         // popover and the context menu ride along — they can be open on
@@ -639,6 +647,8 @@ pub(crate) fn page(
             on_media_control: media_card::press(&this, &world),
             on_media_handle: media_card::handle_press(&this),
             on_media_release: media_card::release(&this),
+            on_media_seek_press: media_seek::press(&this),
+            on_media_seek_release: media_seek::release(&this),
             on_badge: interactions::badge(&this, &world),
             on_knob_wheel: interactions::knob_wheel(&this, &world),
             on_expand: interactions::expand(&this, &world),

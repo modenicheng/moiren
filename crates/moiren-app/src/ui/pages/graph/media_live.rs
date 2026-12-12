@@ -1,14 +1,18 @@
-//! The media card's hot paint: the transport clock, the playing row's beat
-//! bars, the import progress and the whole hover dress. Every value here is
-//! per-frame or pointer-driven — none of it may enter the cached canvas or
-//! its key — and the cached layer's closure cannot reach the shell, so this
-//! module paints the hover visuals above it. The drag-sort overlay (drop
-//! line, list outline, ghost row) lives in `media_drag`; nothing here reads
-//! a drag gesture beyond the shared "a gesture owns the pointer" gate.
+//! The media card's hot paint: the transport clock, the waveform strip's
+//! peaks-and-progress fill with its hover and scrub time cursors, the
+//! playing row's beat bars, the import progress and the whole hover dress.
+//! Every value here is per-frame or pointer-driven — none of it may enter
+//! the cached canvas or its key — and the cached layer's closure cannot
+//! reach the shell, so this module paints the hover visuals above it. The
+//! drag-sort overlay (drop line, list outline, ghost row) lives in
+//! `media_drag`; the waveform scrub is the one drag gesture read here
+//! directly (its fill and preview, from `media_seek::Gesture`), everything
+//! else keeps to the shared "a gesture owns the pointer" gate.
 
 use std::time::{Instant, SystemTime};
 
 use super::media_hover::{HandleFade, HandleSlot, handle_mix};
+use super::media_seek;
 use super::*;
 use crate::service::MediaPhase;
 use crate::ui::pages::graph::graph_canvas::{
@@ -37,7 +41,8 @@ const CONTROL_HOVER: Hsla = Hsla {
     ..theme::GRIP
 };
 
-/// Clock text, the playing bars and the importing indicator.
+/// Clock text, the waveform strip's fill and time cursors, the playing
+/// bars and the importing indicator.
 pub(in crate::ui::pages::graph) fn paint_readouts(
     frame: &CanvasFrame,
     shell: &StudioShell,
@@ -86,6 +91,10 @@ pub(in crate::ui::pages::graph) fn paint_readouts(
                 if covered {
                     continue;
                 }
+                // The waveform strip carries its own covered check: a later
+                // card covering only the strip must not blank the clock
+                // this card still shows (and vice versa).
+                let wave_covered = covered_by_later_card(frame, index, &[&media_layout.wave]);
                 // Copy the readings out before the masked closures take
                 // `cx`: the snapshot borrow must not reach into them.
                 let snapshot = &shell.state.read(cx).snapshot;
@@ -122,10 +131,37 @@ pub(in crate::ui::pages::graph) fn paint_readouts(
                 });
                 let mix = handle_mix(fade, bars_slot, now);
                 let bars_tint = (mix < 1.).then(|| node.tint().opacity(1. - mix));
+                let tint = node.tint();
+                // The waveform scrub armed on this card, if any: while it
+                // holds, its target drives the fill and the drag preview.
+                let scrub = shell
+                    .graph_gestures
+                    .media_seek
+                    .filter(|gesture| gesture.node == id);
                 let pieces = carve(frame.window_rect(layout.card), &overlays);
                 for piece in pieces {
                     window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
                         paint_readout(frame, media, media_layout, reading, scanned, window, cx);
+                        if !wave_covered {
+                            paint_wave(
+                                frame,
+                                media,
+                                media_layout,
+                                tint,
+                                reading,
+                                scrub.map(|gesture| gesture.target_ms),
+                                window,
+                            );
+                            if let Some(gesture) = scrub {
+                                paint_seek_cursor(
+                                    frame,
+                                    media_layout,
+                                    gesture.target_ms,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
                         if let Some(tint) = bars_tint {
                             paint_playing_bars(
                                 frame,
@@ -154,10 +190,11 @@ fn covered_by_later_card(frame: &CanvasFrame, index: usize, rects: &[&Bounds<f32
         .any(|(_, later)| rects.iter().any(|rect| later.card.intersects(rect)))
 }
 
-/// Hover highlights (row, handle, remove, control slots), plus a grip still
-/// fading out on a row the pointer has left. The hover's tooltip left this
-/// layer for the page's managed-tooltip overlay (`media_tooltip`), driven
-/// by the same hit tracking from the pointer reports.
+/// Hover highlights (row, handle, remove, control slots), the waveform
+/// strip's time cursor, plus a grip still fading out on a row the pointer
+/// has left. The hover's tooltip left this layer for the page's
+/// managed-tooltip overlay (`media_tooltip`), driven by the same hit
+/// tracking from the pointer reports.
 pub(in crate::ui::pages::graph) fn paint_interaction(
     frame: &CanvasFrame,
     shell: &StudioShell,
@@ -204,6 +241,43 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
         return;
     };
     if !layout.card.intersects(&frame.viewport()) {
+        return;
+    }
+    // The waveform strip's hover is a time cursor with its bubble, not a
+    // lift: `control_slot` answers None for the strip on purpose, and the
+    // shared hover quad would wash the whole strip. Without a known track
+    // length the strip says nothing.
+    if control == MediaControl::Seek {
+        let Some(duration_ms) = shell
+            .state
+            .read(cx)
+            .snapshot
+            .media
+            .iter()
+            .find(|entry| entry.node == id)
+            .and_then(|entry| entry.duration_ms)
+        else {
+            return;
+        };
+        let wave = frame.window_rect(media_layout.wave);
+        let fraction = ((f32::from(window.mouse_position().x) - f32::from(wave.origin.x))
+            / f32::from(wave.size.width))
+        .clamp(0., 1.);
+        let overlays = shell.graph_view.overlays.rects();
+        let pieces = carve(frame.window_rect(layout.card), &overlays);
+        let time_ms = media_seek::target_ms(fraction, duration_ms);
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: frame.bounds,
+            }),
+            |window| {
+                for piece in pieces {
+                    window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
+                        paint_seek_cursor(frame, media_layout, time_ms, window, cx);
+                    });
+                }
+            },
+        );
         return;
     }
     let tint = node.tint();
@@ -325,6 +399,152 @@ fn paint_readout(
             }
         }
     }
+}
+
+/// The waveform strip's per-frame content over its cached base: one column
+/// per analysis peak — played columns in the card's tint, the rest faint —
+/// or, without peaks, a thin progress line in the same two colors. The
+/// fraction follows the scrub's target while a drag holds, the reported
+/// position otherwise. No reading, or a track of unknown length, leaves the
+/// strip to its cached base.
+fn paint_wave(
+    frame: &CanvasFrame,
+    media: &CardMedia,
+    media_layout: &MediaLayout,
+    tint: Hsla,
+    reading: Option<(u32, Option<u32>)>,
+    scrub_target_ms: Option<u32>,
+    window: &mut Window,
+) {
+    let Some((position_ms, Some(duration_ms))) = reading else {
+        return;
+    };
+    let fraction = match scrub_target_ms {
+        Some(target_ms) => target_ms as f32 / duration_ms as f32,
+        None => position_ms as f32 / duration_ms as f32,
+    }
+    .clamp(0., 1.);
+    let wave = frame.window_rect(media_layout.wave);
+    let left = f32::from(wave.origin.x);
+    let top = f32::from(wave.origin.y);
+    let width = f32::from(wave.size.width);
+    let height = f32::from(wave.size.height);
+    let played_x = left + fraction * width;
+    window.with_content_mask(Some(ContentMask { bounds: wave }), |window| {
+        let peaks = media.console.peaks.as_deref().unwrap_or(&[]);
+        if peaks.is_empty() {
+            // No analysis (yet, or ever): a 2px progress line, vertically
+            // centered, carries the fill alone.
+            let line_y = top + (height - 2.) / 2.;
+            for (x, w, color) in [
+                (left, fraction * width, tint),
+                (played_x, width - fraction * width, theme::TEXT_FAINT),
+            ] {
+                if w <= 0. {
+                    continue;
+                }
+                window.paint_quad(PaintQuad {
+                    bounds: Bounds::new(point(px(x), px(line_y)), size(px(w), px(2.))),
+                    corner_radii: 0f32.into(),
+                    background: color.into(),
+                    border_widths: 0f32.into(),
+                    border_color: theme::controls::TRANSPARENT,
+                    border_style: BorderStyle::default(),
+                });
+            }
+            return;
+        }
+        let pitch = width / peaks.len() as f32;
+        // A pitch under 2 px keeps the full pitch as the bar width, so the
+        // columns tile the strip without gaps at this zoom.
+        let bar_w = if pitch < 2. {
+            pitch
+        } else {
+            (pitch - 1.).max(1.)
+        };
+        for (index, &peak) in peaks.iter().enumerate() {
+            let bar_h = (peak as f32 / 255. * (height - 2.)).max(1.);
+            let center = left + (index as f32 + 0.5) * pitch;
+            let color = if center < played_x {
+                tint
+            } else {
+                theme::TEXT_FAINT
+            };
+            window.paint_quad(PaintQuad {
+                bounds: Bounds::new(
+                    point(px(center - bar_w / 2.), px(top + (height - bar_h) / 2.)),
+                    size(px(bar_w), px(bar_h)),
+                ),
+                corner_radii: 0f32.into(),
+                background: color.into(),
+                border_widths: 0f32.into(),
+                border_color: theme::controls::TRANSPARENT,
+                border_style: BorderStyle::default(),
+            });
+        }
+    });
+}
+
+/// The time cursor over the waveform strip: a 1px vertical line at the
+/// pointer with a small bubble naming the position it stands for. The
+/// hovered strip and the scrub drag share it — only the spelled time
+/// differs. The line clamps into the strip; the bubble hangs inside its
+/// top edge, clamped horizontally like the line.
+fn paint_seek_cursor(
+    frame: &CanvasFrame,
+    media_layout: &MediaLayout,
+    time_ms: u32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let wave = frame.window_rect(media_layout.wave);
+    let left_edge = f32::from(wave.origin.x);
+    let right_edge = left_edge + f32::from(wave.size.width);
+    let x = f32::from(window.mouse_position().x).clamp(left_edge, right_edge);
+    window.paint_quad(PaintQuad {
+        bounds: Bounds::new(point(px(x), wave.origin.y), size(px(1.), wave.size.height)),
+        corner_radii: 0f32.into(),
+        background: theme::TEXT.into(),
+        border_widths: 0f32.into(),
+        border_color: theme::controls::TRANSPARENT,
+        border_style: BorderStyle::default(),
+    });
+    let text = minute_second(time_ms / 1000);
+    let line = shape(
+        window,
+        &text,
+        Style {
+            size: theme::TEXT_XS,
+            family: theme::FONT_MONO,
+            weight: FontWeight::NORMAL,
+            color: theme::TEXT,
+        },
+    );
+    let pad_x = 4.;
+    let pad_y = 2.;
+    let bubble_w = f32::from(line.width()) + 2. * pad_x;
+    let bubble_h = theme::TEXT_XS + 2. + 2. * pad_y;
+    let bubble_left = (x - bubble_w / 2.).clamp(left_edge, (right_edge - bubble_w).max(left_edge));
+    let top = f32::from(wave.origin.y) + 2.;
+    window.paint_quad(PaintQuad {
+        bounds: Bounds::new(
+            point(px(bubble_left), px(top)),
+            size(px(bubble_w), px(bubble_h)),
+        ),
+        corner_radii: (theme::RADIUS_SM * media_layout.scale).into(),
+        background: theme::SURFACE.into(),
+        border_widths: theme::HAIRLINE_W.into(),
+        border_color: theme::GRIP,
+        border_style: BorderStyle::default(),
+    });
+    let _ = line.paint(
+        point(px(bubble_left + pad_x), px(top + pad_y)),
+        px(theme::TEXT_XS + 2.),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
 }
 
 /// The loader glyph at the transport clock's free (left) end.
@@ -772,16 +992,15 @@ fn paint_fading_grip(
 }
 
 /// The slot rect a control-class hover lifts, `None` for the list window's
-/// blank rest (the wheel target).
+/// blank rest (the wheel target), the console block (the managed tooltip
+/// names it) and the waveform strip (`paint_interaction` draws its time
+/// cursor instead — a lift would wash the whole strip).
 fn control_slot(layout: &MediaLayout, control: MediaControl) -> Option<Bounds<f32>> {
     match control {
         MediaControl::Prev => Some(layout.prev),
         MediaControl::PlayPause => Some(layout.play),
         MediaControl::Next => Some(layout.next),
         MediaControl::Mode => Some(layout.mode),
-        // The console block and the waveform strip gain their hot-layer
-        // lift and hover bubbles in the seek slice; until then the pointer
-        // says nothing about them.
         MediaControl::NowPlaying => None,
         MediaControl::Seek => None,
         MediaControl::PlaylistChip => Some(layout.playlist_chip),

@@ -994,7 +994,8 @@ impl StudioShell {
     }
 
     /// Whether a graph canvas gesture is in flight (rubber band, pan, node
-    /// or connection drag, or a track-row reorder past its threshold).
+    /// or connection drag, knob drag, or a media-card gesture: a track-row
+    /// reorder past its threshold or an armed waveform scrub).
     pub(crate) fn drag_active(&self) -> bool {
         self.graph_gestures.selection_drag.is_some()
             || self.graph_gestures.pan_grab.is_some()
@@ -1002,6 +1003,7 @@ impl StudioShell {
             || self.graph_gestures.connection_drag.is_some()
             || self.graph_gestures.knob_drag.is_some()
             || self.graph_gestures.application.is_some()
+            || self.graph_gestures.media_seek.is_some()
             || self
                 .graph_gestures
                 .media

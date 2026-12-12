@@ -23,6 +23,7 @@ pub(super) fn zoom(this: &Entity<StudioShell>) -> Rc<ZoomFn> {
         move |(factor, anchor, input), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
                 if shell.graph_gestures.application.is_some()
+                    || shell.graph_gestures.media_seek.is_some()
                     || shell
                         .graph_gestures
                         .media
@@ -172,6 +173,11 @@ pub(super) fn background_move(
                     return;
                 }
                 if pressed == Some(MouseButton::Left)
+                    && super::media_seek::pointer_move(shell, position, cx)
+                {
+                    return;
+                }
+                if pressed == Some(MouseButton::Left)
                     && super::virtual_apps::pointer_move(shell, position, cx)
                 {
                     return;
@@ -213,6 +219,10 @@ fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<
     // went missing: dropped without a dispatch, exactly
     // like the application rows above.
     let media_ended = shell.graph_gestures.media.take().is_some();
+    // The waveform scrub likewise: its own release path has normally
+    // already taken it (and dispatched), so this is the belt for the
+    // releases the window dropped — dropped without a seek.
+    let seek_ended = shell.graph_gestures.media_seek.take().is_some();
     // The card drag commits here, at release: positions
     // were frozen during the gesture, so this is the one
     // place they move (audit A-1).
@@ -224,7 +234,7 @@ fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<
     // The drag end must reach the screen: the cached canvas
     // un-hides the dragged entities and paints their
     // committed positions.
-    if drag_ended || application_ended || media_ended {
+    if drag_ended || application_ended || media_ended || seek_ended {
         cx.notify();
     }
     shell.sync_drag_demand();
@@ -337,6 +347,17 @@ fn release_hover_tracking(
             ));
         }
         shell.graph_view.hovered_media = media;
+        cx.notify();
+    }
+    // The waveform strip's hover preview follows the pointer itself, not
+    // only its control: a report inside the strip costs one frame (never a
+    // rebuild), so the time cursor tracks the pointer while the session is
+    // otherwise idle — nothing else would ask for a frame.
+    if !shell.drag_active()
+        && media.is_some_and(|(_, control)| {
+            control == crate::ui::pages::graph::graph_canvas::MediaControl::Seek
+        })
+    {
         cx.notify();
     }
     if shell.graph_view.hovered_node != hovered {
@@ -575,6 +596,7 @@ pub(super) fn background_down(
                     shell.graph_gestures.connection_drag = None;
                     shell.graph_gestures.application = None;
                     shell.graph_gestures.media = None;
+                    shell.graph_gestures.media_seek = None;
                     shell.graph_gestures.knob_drag = None;
                 }
                 match event.button {
@@ -617,6 +639,7 @@ pub(super) fn scroll_pan(this: &Entity<StudioShell>) -> WindowAppFn<(f32, f32)> 
         move |(dx, dy): (f32, f32), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
                 if shell.graph_gestures.application.is_some()
+                    || shell.graph_gestures.media_seek.is_some()
                     || shell
                         .graph_gestures
                         .media
