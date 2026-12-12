@@ -7,10 +7,10 @@ pub(super) enum TrayTheme {
 
 pub(super) fn tray_rgba(theme: TrayTheme) -> &'static [u8] {
     // Pre-rendered by tools/gen-icons and committed under assets/generated;
-    // the three `..` steps reach the workspace root from src/ui/.
+    // the four `..` steps reach the workspace root from src/ui/.
     match theme {
-        TrayTheme::Light => include_bytes!("../../../assets/generated/app/tray-light-32.rgba"),
-        TrayTheme::Dark => include_bytes!("../../../assets/generated/app/tray-dark-32.rgba"),
+        TrayTheme::Light => include_bytes!("../../../../assets/generated/app/tray-light-32.rgba"),
+        TrayTheme::Dark => include_bytes!("../../../../assets/generated/app/tray-dark-32.rgba"),
     }
 }
 
