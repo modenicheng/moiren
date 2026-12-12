@@ -18,6 +18,7 @@ pub use moiren_vad_protocol::vad::PcmTicket;
 pub use moiren_vad_protocol::vad::{
     CONTROL_INTERFACE_GUID, DeviceInterface, discover_present_interfaces,
 };
+#[cfg(windows)]
 pub use moiren_vad_protocol::vad::{ClientError, ControlClient};
 pub use moiren_vad_protocol::vad::{PcmBoundaryError, PcmMicrophoneBridge, PcmPlaybackBridge};
 #[cfg(windows)]
