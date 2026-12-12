@@ -9,14 +9,17 @@ use moiren_engine::node::VirtualEndpointId;
 use std::path::Path;
 
 pub(super) fn document() -> anyhow::Result<ProjectDocument> {
-    let mut document = ProjectDocument::from_graph(
+    let snapshot = ServiceGraph::default().snapshot();
+    let mut document = ProjectDocument::from_parts(
         "Moiren VAD integration stage1",
-        &ServiceGraph::default().snapshot(),
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
     )?;
     let graph = document
         .graph
         .as_mut()
-        .expect("from_graph retains topology");
+        .expect("from_parts retains topology");
     graph.nodes.retain(|node| node.kind != GraphNodeKind::Pan);
     for node in &mut graph.nodes {
         node.source = None;

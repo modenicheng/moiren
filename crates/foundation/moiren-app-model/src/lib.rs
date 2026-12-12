@@ -25,7 +25,7 @@ pub use card::{MediaCard, MediaPhase};
 pub use compressor::{CompressorParameter, CompressorState};
 pub use exports::{
     ExportAuthorization, ExportDirection, ExportIntent, MAX_EXPORTS,
-    validate_export_authorizations, validate_exports,
+    validate_export_authorizations, validate_export_name_channels, validate_exports,
 };
 pub use graph::{
     GraphFault, GraphNodeState, GraphSubject, MIXER_INVALID, MONO_SWAP_ONLY_BALANCE,

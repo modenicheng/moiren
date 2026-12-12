@@ -7,8 +7,13 @@
 
 use moiren_core::graph::{NodeKind, PortKind, SendParams, SendTap};
 use moiren_engine::{
-    ChannelMapperSettings, DelaySettings, EqBand, EqSettings, GateSettings, LimiterSettings,
-    MeterSettings, NodeConfig, RecorderSettings, SpectrumSettings,
+    host::NodeConfig,
+    meter::MeterSettings,
+    processor::{
+        ChannelMapperSettings, DelaySettings, EqBand, EqSettings, GateSettings, LimiterSettings,
+    },
+    recorder::RecorderSettings,
+    spectrum::SpectrumSettings,
 };
 use std::{
     fs,
@@ -183,15 +188,33 @@ fn mixed_backend_bindings_survive_project_round_trip_without_a_catalog() {
         .unwrap();
     let path = TestDirectory::new();
     let file = path.file("mixed.moiren");
-    let project = ProjectDocument::from_graph("Mixed audio", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let project = ProjectDocument::from_parts(
+        "Mixed audio",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     save_project(&file, &project).unwrap();
     let restored = load_project(&file).unwrap();
     assert_eq!(restored, project);
-    let prepared = restored
-        .restore_graph()
-        .unwrap()
-        .engine_project(256)
-        .unwrap();
+    let (graph, nodes, exports) = restored.restore_graph().unwrap();
+    let prepared = GraphPreparation {
+        graph,
+        nodes,
+        exports,
+        revision: 0,
+        plugin_revisions: Default::default(),
+        plugins: empty_library(),
+    }
+    .configured_engine_project(
+        256,
+        &AudioSettings::default(),
+        AudioLatencyProfile::default(),
+    )
+    .map_err(|failure| failure.cause)
+    .unwrap();
     assert!(prepared.nodes.values().any(|node| matches!(node, NodeConfig::Input(input) if input.device.backend == AudioBackend::Asio)));
     assert!(prepared.nodes.values().any(|node| matches!(node, NodeConfig::Output(output) if output.device.backend == AudioBackend::Wasapi)));
 }
@@ -206,8 +229,14 @@ fn old_preferences_inherit_audio_defaults_and_projects_persist_processing_only()
         load_preferences_at(&path).unwrap().audio,
         AudioSettings::default()
     );
-    let mut document =
-        ProjectDocument::from_graph("96k project", &ServiceGraph::default().snapshot()).unwrap();
+    let snapshot = ServiceGraph::default().snapshot();
+    let mut document = ProjectDocument::from_parts(
+        "96k project",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     let mut processing = AudioSettings::default().processing;
     processing.sample_rate = 96_000;
     processing.precision = ProcessingPrecision::F64;
@@ -302,7 +331,7 @@ fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
 }
 
 #[test]
-fn builtin_settings_persist_and_reach_engine_project_without_loss() {
+fn builtin_settings_persist_and_reach_the_engine_without_loss() {
     use crate::service::{DynamicsProcessor, SidechainParameter};
     use moiren_core::protocol::{ParamValue, ParameterId};
     use moiren_engine::host::ParameterTarget;
@@ -333,7 +362,14 @@ fn builtin_settings_persist_and_reach_engine_project_without_loss() {
 
     let dir = TestDirectory::new();
     let path = dir.file("builtins.moiren");
-    let document = ProjectDocument::from_graph("Builtins", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = ProjectDocument::from_parts(
+        "Builtins",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     save_project(&path, &document).unwrap();
     let decoded = load_project(&path).unwrap();
     assert_eq!(decoded, document);
@@ -342,7 +378,15 @@ fn builtin_settings_persist_and_reach_engine_project_without_loss() {
     restored.replace(graph, nodes).unwrap();
 
     let snapshot = restored.snapshot();
-    let project = restored.preparation().engine_project(256).unwrap();
+    let project = restored
+        .preparation()
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .map_err(|failure| failure.cause)
+        .unwrap();
     let node_of = |kind: NodeKind| {
         snapshot
             .graph
@@ -459,7 +503,8 @@ fn legacy_graph_documents_default_builtin_state_on_restore() {
             .edit(GraphEdit::AddNode { kind, channels: 2 })
             .unwrap();
     }
-    let document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     let mut legacy = serde_json::to_value(document).unwrap();
     for node in legacy["nodes"].as_array_mut().unwrap() {
         node.as_object_mut().unwrap().remove("builtin");
@@ -497,7 +542,8 @@ fn channel_mapper_persistence_preserves_matrix_and_distinct_widths() {
             channels: 2,
         })
         .unwrap();
-    let mut document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let mut document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     let mapper = document
         .nodes
         .iter_mut()
@@ -519,8 +565,9 @@ fn channel_mapper_persistence_preserves_matrix_and_distinct_widths() {
     assert_eq!(mapper.inputs()[0].channels(), 3);
     assert_eq!(mapper.channels(), 2);
     service.replace(graph, nodes).unwrap();
+    let snapshot = service.snapshot();
     assert_eq!(
-        GraphDocument::from_snapshot(&service.snapshot()).unwrap(),
+        GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap(),
         document
     );
 
@@ -554,7 +601,8 @@ fn invalid_builtin_documents_and_replacements_leave_candidate_unchanged() {
             channels: 2,
         })
         .unwrap();
-    let document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     for builtin in [
         BuiltinState::Eq(EqSettings {
             bands: vec![EqBand {
@@ -590,7 +638,14 @@ fn compressor_properties_restore_and_prepare_the_saved_values() {
             channels: 2,
         })
         .unwrap();
-    let document = ProjectDocument::from_graph("Dynamics", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = ProjectDocument::from_parts(
+        "Dynamics",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     let mut json = serde_json::to_value(&document).unwrap();
     let compressor = json["graph"]["nodes"]
         .as_array_mut()
@@ -627,7 +682,14 @@ fn compressor_properties_restore_and_prepare_the_saved_values() {
         .find(|node| node.id == sink_id)
         .unwrap()
         .output_endpoint_id = Some("output".into());
-    let project = project_graph.engine_project(256).unwrap();
+    let project = project_graph
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .map_err(|failure| failure.cause)
+        .unwrap();
     let compressor_id = project_graph
         .graph
         .nodes()
@@ -690,7 +752,14 @@ fn sidechain_settings_persist_and_older_documents_default_and_stay_strict() {
     }
     // The non-default settings survive the document round trip field by
     // field; untouched fields keep their defaults.
-    let document = ProjectDocument::from_graph("Sidechain", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = ProjectDocument::from_parts(
+        "Sidechain",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     let restored: ProjectDocument =
         serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
     restored.validate().unwrap();
@@ -766,7 +835,10 @@ fn gate_ratio_knee_and_duck_persist_and_older_documents_default_and_stay_strict(
         .unwrap();
     // The non-default settings survive the document round trip field by
     // field; untouched fields keep their defaults.
-    let document = ProjectDocument::from_graph("Gate", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document =
+        ProjectDocument::from_parts("Gate", &snapshot.exports, &snapshot.graph, &snapshot.nodes)
+            .unwrap();
     let restored: ProjectDocument =
         serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
     restored.validate().unwrap();
@@ -821,9 +893,17 @@ fn older_documents_prepare_the_default_sidechain_initial_values() {
             channels: 2,
         })
         .unwrap();
-    let mut legacy =
-        serde_json::to_value(ProjectDocument::from_graph("Legacy", &service.snapshot()).unwrap())
-            .unwrap();
+    let snapshot = service.snapshot();
+    let mut legacy = serde_json::to_value(
+        ProjectDocument::from_parts(
+            "Legacy",
+            &snapshot.exports,
+            &snapshot.graph,
+            &snapshot.nodes,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     legacy["graph"]["nodes"][4]["compressor"]
         .as_object_mut()
         .unwrap()
@@ -852,7 +932,14 @@ fn older_documents_prepare_the_default_sidechain_initial_values() {
         .find(|node| node.id == sink_id)
         .unwrap()
         .output_endpoint_id = Some("output".into());
-    let project = project_graph.engine_project(256).unwrap();
+    let project = project_graph
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .map_err(|failure| failure.cause)
+        .unwrap();
     let compressor_id = project_graph
         .graph
         .nodes()
@@ -877,8 +964,15 @@ fn older_documents_prepare_the_default_sidechain_initial_values() {
 
 #[test]
 fn strip_balance_persists_and_older_documents_default_to_center() {
+    let snapshot = ServiceGraph::default().snapshot();
     let mut document = serde_json::to_value(
-        ProjectDocument::from_graph("Balance", &ServiceGraph::default().snapshot()).unwrap(),
+        ProjectDocument::from_parts(
+            "Balance",
+            &snapshot.exports,
+            &snapshot.graph,
+            &snapshot.nodes,
+        )
+        .unwrap(),
     )
     .unwrap();
     for version in [1, 2] {
@@ -924,7 +1018,10 @@ fn mixer_layout_and_node_settings_round_trip_with_document_local_ids() {
             state: settings,
         })
         .unwrap();
-    let mut document = ProjectDocument::from_graph("Mixer", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let mut document =
+        ProjectDocument::from_parts("Mixer", &snapshot.exports, &snapshot.graph, &snapshot.nodes)
+            .unwrap();
     document.layout.mixer_order = vec![3, 0, 2, 1];
     document.layout.mixer_width = 220.;
     document.layout.mixer_dock_width = 440.;
@@ -977,8 +1074,10 @@ fn retired_process_capture_fields_are_rejected_without_migration() {
         frequency_hz: 440.0,
     });
     let session = serde_json::to_value(ProjectDocument::new("Session", &tone)).unwrap();
+    let snapshot = ServiceGraph::default().snapshot();
     let graph = serde_json::to_value(
-        ProjectDocument::from_graph("Graph", &ServiceGraph::default().snapshot()).unwrap(),
+        ProjectDocument::from_parts("Graph", &snapshot.exports, &snapshot.graph, &snapshot.nodes)
+            .unwrap(),
     )
     .unwrap();
     let process = serde_json::json!({"kind": "process", "pid": 12, "creation_time_100ns": 7});
@@ -1073,12 +1172,14 @@ fn graph_round_trip_preserves_bus_inputs_bindings_and_send_parameters() {
             gain: 4.0,
         })
         .unwrap();
-    let document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     let (restored, states) = document.restore().unwrap();
     let mut loaded_service = ServiceGraph::default();
     loaded_service.replace(restored, states).unwrap();
+    let loaded = loaded_service.snapshot();
     assert_eq!(
-        GraphDocument::from_snapshot(&loaded_service.snapshot()).unwrap(),
+        GraphDocument::from_parts(&loaded.graph, &loaded.nodes).unwrap(),
         document
     );
 }
@@ -1086,7 +1187,7 @@ fn graph_round_trip_preserves_bus_inputs_bindings_and_send_parameters() {
 #[test]
 fn graph_load_rejects_missing_ports_cycles_and_duplicate_node_ids() {
     let snapshot = ServiceGraph::default().snapshot();
-    let document = GraphDocument::from_snapshot(&snapshot).unwrap();
+    let document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     let mut invalid = document.clone();
     invalid.edges[0].source_output = usize::MAX;
     assert!(
@@ -1160,7 +1261,13 @@ fn unbound_candidate_graph_saves_without_creating_an_active_session() {
     let directory = TestDirectory::new();
     let path = directory.file("unbound.moiren");
     let snapshot = ServiceGraph::default().snapshot();
-    let document = ProjectDocument::from_graph("New project", &snapshot).unwrap();
+    let document = ProjectDocument::from_parts(
+        "New project",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     save_project(&path, &document).unwrap();
     let document = load_project(&path).unwrap();
     assert!(document.session_spec().unwrap().is_none());
@@ -1194,7 +1301,8 @@ fn balance_monitor_controls_round_trip_without_changing_legacy_documents() {
             swap: true,
         })
         .unwrap();
-    let document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     let json = serde_json::to_vec(&document).unwrap();
     let decoded: GraphDocument = serde_json::from_slice(&json).unwrap();
     let (graph, nodes) = decoded.restore().unwrap();
@@ -1223,7 +1331,8 @@ fn balance_monitor_controls_round_trip_without_changing_legacy_documents() {
 
 #[test]
 fn monitor_controls_on_non_balance_nodes_are_rejected_during_project_load() {
-    let mut document = GraphDocument::from_snapshot(&ServiceGraph::default().snapshot()).unwrap();
+    let snapshot = ServiceGraph::default().snapshot();
+    let mut document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     document
         .nodes
         .iter_mut()
@@ -1342,7 +1451,8 @@ fn plugin_assignments_round_trip_through_graph_documents() {
     // Snapshot -> document -> JSON -> document -> graph keeps the
     // assignment byte-for-byte, and an unassigned plugin node round-trips
     // without inventing one.
-    let document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     let json = serde_json::to_value(&document).unwrap();
     let restored: GraphDocument = serde_json::from_value(json).unwrap();
     let (graph, nodes) = restored.restore().unwrap();
@@ -1409,7 +1519,14 @@ fn plugin_sidechain_ports_restore_and_round_trip_through_snapshots() {
     // item.
     let mut service = ServiceGraph::default();
     service.replace(graph, nodes).unwrap();
-    let resaved = ProjectDocument::from_graph("Sidechain", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let resaved = ProjectDocument::from_parts(
+        "Sidechain",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     assert_eq!(&resaved.graph, &document.graph);
     let plugin = resaved
         .graph
@@ -1488,7 +1605,14 @@ fn flipped_dynamics_round_trip_through_the_project_document() {
     let (graph, nodes) = document.graph.as_ref().unwrap().restore().unwrap();
     let mut service = ServiceGraph::default();
     service.replace(graph, nodes).unwrap();
-    let resaved = ProjectDocument::from_graph("Legacy dynamics", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let resaved = ProjectDocument::from_parts(
+        "Legacy dynamics",
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
+    )
+    .unwrap();
     for kind in [
         GraphNodeKind::Compressor,
         GraphNodeKind::Gate,
@@ -1528,7 +1652,8 @@ fn builtin_dynamics_sidechain_ports_are_not_documented() {
     let (graph, nodes) = document.graph.as_ref().unwrap().restore().unwrap();
     let mut service = ServiceGraph::default();
     service.replace(graph.clone(), nodes).unwrap();
-    let resaved = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let resaved = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     for kind in [
         GraphNodeKind::Compressor,
         GraphNodeKind::Gate,
@@ -1578,7 +1703,10 @@ fn media_playlist_documents_round_trip_and_default_missing_state_to_empty() {
     media.mode = PlayMode::ListLoop;
     media.current = Some(1);
 
-    let mut project = ProjectDocument::from_graph("Media", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let mut project =
+        ProjectDocument::from_parts("Media", &snapshot.exports, &snapshot.graph, &snapshot.nodes)
+            .unwrap();
     project
         .graph
         .as_mut()
@@ -1613,7 +1741,10 @@ fn media_playlist_documents_round_trip_and_default_missing_state_to_empty() {
 
     // Older documents carry no media field at all; the Media Playlist node
     // still loads with an empty playlist state.
-    let legacy = ProjectDocument::from_graph("Media", &service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let legacy =
+        ProjectDocument::from_parts("Media", &snapshot.exports, &snapshot.graph, &snapshot.nodes)
+            .unwrap();
     let mut legacy = serde_json::to_value(legacy).unwrap();
     for node in legacy["graph"]["nodes"].as_array_mut().unwrap() {
         node.as_object_mut().unwrap().remove("media");
@@ -1648,7 +1779,8 @@ fn a_non_media_node_with_a_playlist_field_is_rejected_on_load() {
             channels: 2,
         })
         .unwrap();
-    let mut document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    let snapshot = service.snapshot();
+    let mut document = GraphDocument::from_parts(&snapshot.graph, &snapshot.nodes).unwrap();
     document
         .nodes
         .iter_mut()
@@ -1666,7 +1798,13 @@ fn a_non_media_node_with_a_playlist_field_is_rejected_on_load() {
 
 fn document() -> ProjectDocument {
     let graph = ServiceGraph::default().snapshot();
-    let mut document = ProjectDocument::from_graph("Virtual session", &graph).unwrap();
+    let mut document = ProjectDocument::from_parts(
+        "Virtual session",
+        &graph.exports,
+        &graph.graph,
+        &graph.nodes,
+    )
+    .unwrap();
     let source = document
         .graph
         .as_ref()
@@ -1714,20 +1852,41 @@ fn v2_exports_round_trip_sparse_graph_bindings_and_explicit_engine_resources() {
     save_project(&path, &document).unwrap();
     let restored = load_project(&path).unwrap();
     assert_eq!(restored, document);
-    let mut prep = restored.restore_graph().unwrap();
+    let (graph, nodes, exports) = restored.restore_graph().unwrap();
+    let mut prep = GraphPreparation {
+        graph,
+        nodes,
+        exports,
+        revision: 0,
+        plugin_revisions: Default::default(),
+        plugins: empty_library(),
+    };
     let source = prep.exports[0].binding.unwrap();
     assert_eq!(
         prep.graph.get_node(source).unwrap().kind(),
         NodeKind::Source
     );
     prep.revision = 1;
-    assert!(prep.engine_project(256).is_err());
+    assert!(
+        prep.configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .is_err()
+    );
     prep.nodes
         .iter_mut()
         .find(|state| prep.graph.get_node(state.id).unwrap().kind() == NodeKind::Sink)
         .unwrap()
         .output_endpoint_id = Some("physical output".into());
-    let engine = prep.engine_project(256).unwrap();
+    let engine = prep
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::default(),
+        )
+        .unwrap();
     assert!(
         matches!(&engine.nodes[&source], moiren_engine::host::NodeConfig::Input(config)
         if matches!(config.source, moiren_engine::node::InputSource::VirtualPlayback { endpoint_id } if endpoint_id == document.exports[0].endpoint_id))
