@@ -18,6 +18,10 @@ pub struct CompressorState {
     pub makeup_gain_db: f64,
     pub output_gain_db: f64,
     pub mix: f64,
+    /// The detector front end, embedded from the engine instead of mirrored
+    /// (design 27, R-aq); field-level default keeps older documents loading.
+    #[serde(default)]
+    pub sidechain: SidechainSettings,
 }
 
 impl Default for CompressorState {
@@ -34,6 +38,7 @@ impl Default for CompressorState {
             makeup_gain_db: settings.makeup_gain_db,
             output_gain_db: settings.output_gain_db,
             mix: settings.mix,
+            sidechain: settings.sidechain,
         }
     }
 }
@@ -51,7 +56,7 @@ impl CompressorState {
             makeup_gain_db: self.makeup_gain_db,
             output_gain_db: self.output_gain_db,
             mix: self.mix,
-            sidechain: SidechainSettings::default(),
+            sidechain: self.sidechain,
         }
     }
 
@@ -59,6 +64,7 @@ impl CompressorState {
         CompressorParameter::ALL
             .into_iter()
             .all(|parameter| parameter.accepts(self.value(parameter)))
+            && self.sidechain.valid()
     }
 
     pub fn value(self, parameter: CompressorParameter) -> f64 {

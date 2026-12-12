@@ -254,6 +254,8 @@ pub(super) fn edit_candidate(
                 (BuiltinState::Gate(settings), GateRelease) => settings.release_ms = value,
                 (BuiltinState::Gate(settings), GateHold) => settings.hold_ms = value,
                 (BuiltinState::Gate(settings), GateRange) => settings.range_db = value,
+                (BuiltinState::Gate(settings), GateRatio) => settings.ratio = value,
+                (BuiltinState::Gate(settings), GateKnee) => settings.knee_db = value,
                 (BuiltinState::Limiter(settings), LimiterRelease) => settings.release_ms = value,
                 (BuiltinState::Limiter(settings), LimiterInputGain) => {
                     settings.input_gain_db = value
@@ -318,6 +320,67 @@ pub(super) fn edit_candidate(
                 .ok_or("The node does not exist")?
                 .compressor
                 .set(parameter, value);
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::SetSidechainParameter {
+            node,
+            processor,
+            parameter,
+            value,
+        } => {
+            // The edit names the owner processor, and the node kind has to
+            // agree with it (R-ar); `of_kind` is `None` on every other kind.
+            if DynamicsProcessor::of_kind(
+                next.graph.get_node(node).map_err(|e| e.to_string())?.kind(),
+            ) != Some(processor)
+            {
+                return Err(
+                    "Sidechain parameters only apply to Compressor, Gate and Limiter nodes".into(),
+                );
+            }
+            let entry = next
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?;
+            let settings = match processor {
+                // Compressor keeps its sidechain state on the dedicated
+                // CompressorState; Gate and Limiter live in BuiltinState.
+                DynamicsProcessor::Compressor => &mut entry.compressor.sidechain,
+                DynamicsProcessor::Gate => match &mut entry.builtin {
+                    BuiltinState::Gate(settings) => &mut settings.sidechain,
+                    _ => return Err("Parameter does not belong to this processor".into()),
+                },
+                DynamicsProcessor::Limiter => match &mut entry.builtin {
+                    BuiltinState::Limiter(settings) => &mut settings.sidechain,
+                    _ => return Err("Parameter does not belong to this processor".into()),
+                },
+            };
+            parameter
+                .set(settings, value)
+                .map_err(|error| match error {
+                    SidechainValueError::KindMismatch => {
+                        "The value kind does not match the sidechain parameter"
+                    }
+                    SidechainValueError::SourceOutOfRange => {
+                        "The detector source must be Auto, Internal or External"
+                    }
+                })?;
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::SetGateDuck { node, enabled } => {
+            if next.graph.get_node(node).map_err(|e| e.to_string())?.kind() != NodeKind::Gate {
+                return Err("Duck only applies to Gate nodes".into());
+            }
+            let entry = next
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?;
+            match &mut entry.builtin {
+                BuiltinState::Gate(settings) => settings.duck = enabled,
+                _ => return Err("Parameter does not belong to this processor".into()),
+            }
             validate_edited_node(next, node)?;
         }
         GraphEdit::AddNode { kind, channels } => {

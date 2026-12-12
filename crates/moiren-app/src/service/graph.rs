@@ -13,6 +13,7 @@ mod journal;
 mod mixer;
 mod preparation;
 mod revisions;
+mod sidechain;
 pub use builtin::{BuiltinState, channel_weights};
 pub(crate) use candidate::edit_parameter_values;
 use candidate::node_of_port;
@@ -22,6 +23,7 @@ use journal::UndoJournal;
 pub use mixer::{MixerModeLabel, MixerState};
 pub use preparation::clock_master;
 pub(super) use preparation::plugin_entry;
+pub use sidechain::{BuiltinValue, DynamicsProcessor, SidechainParameter, SidechainValueError};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphNodeState {
@@ -189,6 +191,8 @@ pub enum BuiltinParameter {
     GateRange,
     LimiterRelease,
     LimiterInputGain,
+    GateRatio,
+    GateKnee,
 }
 
 impl BuiltinParameter {
@@ -209,6 +213,8 @@ impl BuiltinParameter {
             Self::GateRange => Gate::RANGE,
             Self::LimiterRelease => Limiter::RELEASE,
             Self::LimiterInputGain => Limiter::INPUT_GAIN,
+            Self::GateRatio => Gate::RATIO,
+            Self::GateKnee => Gate::KNEE,
         }
     }
 }
@@ -262,6 +268,24 @@ pub enum GraphEdit {
         node: NodeId,
         parameter: CompressorParameter,
         value: f64,
+    },
+    /// One shared realtime-parameter channel for the dynamics processors'
+    /// sidechain detector (design 27, R-ar/R-an): `processor` names the owner
+    /// because the id resolution runs without the graph, and the value kind
+    /// must fit the parameter (`BuiltinValue`, R-as) instead of coercing
+    /// switches and the source choice through `f64`.
+    SetSidechainParameter {
+        node: NodeId,
+        processor: DynamicsProcessor,
+        parameter: SidechainParameter,
+        value: BuiltinValue,
+    },
+    /// The Gate's duck (invert) switch (design 27, S3a): a boolean edit like
+    /// `SetMono`/`SetSwap` rather than a `BuiltinParameter`, so the float
+    /// enum keeps carrying only the `f64` parameters (R-at).
+    SetGateDuck {
+        node: NodeId,
+        enabled: bool,
     },
     ClearBinding(NodeId),
     SetMixer {
@@ -389,6 +413,10 @@ impl GraphEdit {
             Self::SetCompressor {
                 node, parameter, ..
             } => Some(format!("compressor:{node:?}:{}", parameter.label())),
+            Self::SetSidechainParameter {
+                node, parameter, ..
+            } => Some(format!("sidechain:{node:?}:{parameter:?}")),
+            Self::SetGateDuck { node, .. } => Some(format!("gate-duck:{node:?}")),
             Self::SetGain { node, .. } => Some(format!("gain:{node:?}")),
             Self::SetPan { node, .. } => Some(format!("pan:{node:?}")),
             Self::SetMono { node, .. } => Some(format!("mono:{node:?}")),

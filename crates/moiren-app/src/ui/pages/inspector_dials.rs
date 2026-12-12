@@ -194,6 +194,8 @@ impl Dial {
                 GateRelease => "gate-release",
                 GateHold => "gate-hold",
                 GateRange => "gate-range",
+                GateRatio => "gate-ratio",
+                GateKnee => "gate-knee",
                 LimiterThreshold => "limiter-threshold",
                 LimiterRelease => "limiter-release",
                 LimiterInputGain => "limiter-input-gain",
@@ -221,6 +223,8 @@ impl Dial {
                 GateRelease | LimiterRelease => t!("Release"),
                 GateHold => t!("Hold"),
                 GateRange => t!("Range"),
+                GateRatio => t!("Ratio"),
+                GateKnee => t!("Knee"),
                 LimiterInputGain => t!("Input gain"),
                 EqFrequency(_) | EqGain(_) => unreachable!("handled above"),
             },
@@ -306,6 +310,21 @@ impl Dial {
                             GateRelease => (params[2], d.release_ms, s.release_ms, Ms, true),
                             GateHold => (params[3], d.hold_ms, s.hold_ms, Ms, true),
                             _ => (params[4], d.range_db, s.range_db, Db, false),
+                        }
+                    }
+                    GateRatio | GateKnee => {
+                        let s = state.gate()?;
+                        let d = GateSettings::default();
+                        // The expander parameters joined the table after the
+                        // five originals, so the spec is found by id rather
+                        // than by position; only the spec's initial tracks
+                        // the settings, the domain is fixed.
+                        let spec = Gate::parameters(processor, GateSettings::default())
+                            .into_iter()
+                            .find(|spec| spec.key.parameter == parameter.id())?;
+                        match parameter {
+                            GateRatio => (spec, d.ratio, s.ratio, Ratio, true),
+                            _ => (spec, d.knee_db, s.knee_db, Db, false),
                         }
                     }
                     LimiterThreshold | LimiterRelease | LimiterInputGain => {
@@ -484,9 +503,15 @@ impl StudioShell {
                         &[]
                     }
                     NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
-                    NodeKind::Gate => {
-                        &[GateThreshold, GateAttack, GateRelease, GateHold, GateRange]
-                    }
+                    NodeKind::Gate => &[
+                        GateThreshold,
+                        GateAttack,
+                        GateRelease,
+                        GateHold,
+                        GateRange,
+                        GateRatio,
+                        GateKnee,
+                    ],
                     NodeKind::Limiter => &[LimiterThreshold, LimiterRelease, LimiterInputGain],
                     _ => &[],
                 };
@@ -724,6 +749,27 @@ mod tests {
         assert_eq!(gain.parse("-∞ dB", true), Some(f64::NEG_INFINITY));
         assert_eq!(gain.parse("30 dB", true), Some(30.));
         assert_eq!(gain.parse("1e20", true), None);
+    }
+
+    /// The Gate's expander dials carry their stable element ids and a
+    /// catalogue label. The label goes through `t!`, so only its presence is
+    /// asserted: the process-global locale is not pinned here.
+    #[test]
+    fn gate_ratio_and_knee_dials_carry_element_ids_and_labels() {
+        use super::Dial;
+        use crate::service::BuiltinParameter;
+        let mut graph = moiren_core::graph::LogicalGraph::new();
+        let id = graph
+            .create_node(moiren_core::graph::NodeKind::Gate, 2)
+            .expect("throwaway gate node");
+        for (parameter, key) in [
+            (BuiltinParameter::GateRatio, "gate-ratio"),
+            (BuiltinParameter::GateKnee, "gate-knee"),
+        ] {
+            let dial = Dial::Builtin(id, parameter);
+            assert_eq!(dial.key(), key);
+            assert!(!dial.label().trim().is_empty(), "{} label", key);
+        }
     }
 
     /// The one stereo step every dial's wheel applies, built exactly the way
