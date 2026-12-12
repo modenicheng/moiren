@@ -1,0 +1,82 @@
+//! The segmented control: one connected group of mutually exclusive
+//! choices, Figma 111:6447. Selection stays caller-owned, like the rest of
+//! the action family.
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::actions::{ActionButton, ButtonVariant, ControlSize, Density};
+use crate::ui::theme;
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A connected segmented group: the shell carries the inset well and its
+/// border, the segments stay square so the selected fill reads as one
+/// control rather than a row of separate buttons.
+#[derive(IntoElement)]
+pub struct SegmentedControl {
+    id: SharedString,
+    density: Density,
+    disabled: bool,
+    segments: Vec<(SharedString, bool, ClickHandler)>,
+}
+
+impl SegmentedControl {
+    pub fn new(id: impl Into<SharedString>, density: Density) -> Self {
+        Self {
+            id: id.into(),
+            density,
+            disabled: false,
+            segments: Vec::new(),
+        }
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    pub fn segment(
+        mut self,
+        title: impl Into<SharedString>,
+        selected: bool,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.segments
+            .push((title.into(), selected, Box::new(handler)));
+        self
+    }
+}
+
+impl RenderOnce for SegmentedControl {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let mut group = div()
+            .flex()
+            .items_stretch()
+            .max_w_full()
+            .self_start()
+            .rounded(px(theme::RADIUS_SM))
+            .border_1()
+            .border_color(theme::BORDER)
+            .bg(theme::WINDOW_BG)
+            .overflow_hidden();
+        for (index, (title, selected, handler)) in self.segments.into_iter().enumerate() {
+            // The shell's `button()` helper is `ActionButton::new(..)
+            // .size(ControlSize::Small)`; inlined so widgets stay independent
+            // of the shell module. The builder order below is the segmented
+            // group's visual contract — keep it in step with the helper.
+            group = group.child(
+                ActionButton::new(SharedString::from(format!("{}-{index}", self.id)), title)
+                    .size(ControlSize::Small)
+                    .density(self.density)
+                    .variant(if selected {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .square()
+                    .disabled(self.disabled)
+                    .on_click(handler),
+            );
+        }
+        group
+    }
+}
