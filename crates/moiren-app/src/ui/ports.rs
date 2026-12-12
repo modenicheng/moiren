@@ -1,27 +1,29 @@
-//! Which node inputs the UI treats as ordinary inputs (design 27).
+//! Which node inputs the mixer, the matrix and the node inspector still
+//! treat as ordinary inputs (design 27).
 
 use moiren_core::graph::{Edge, LogicalGraph, Node, NodeId, Port, PortId, PortKind};
 
-/// The inputs every page shows, counts, and hit-tests as ordinary inputs.
-/// `Sidechain` inputs are real ports of the candidate graph — they may carry
-/// edges — but no page enumerates them until the sidechain presentation
-/// lands: hiding a port never edits the graph.
+/// The inputs the pages that still hide sidechains show, count, and
+/// hit-test as ordinary inputs. `Sidechain` inputs are real ports of the
+/// candidate graph — they may carry edges. The graph canvas already
+/// enumerates them and is not a client of this module; these pages do not
+/// yet: hiding a port never edits the graph.
 pub(crate) fn main_inputs(node: &Node) -> impl Iterator<Item = &Port> {
     node.inputs()
         .iter()
         .filter(|port| port.kind() == PortKind::Main)
 }
 
-/// How many ordinary inputs `node` has. The graph canvas, the mixer, the
-/// matrix and the node inspector all take their input counts from here; the
-/// canvas's drag ghost templates keep their fixed one-input default card.
+/// How many ordinary inputs `node` has: the mixer's input cap and the
+/// matrix's and the inspector's port lists come from here. The graph canvas
+/// counts every input itself.
 pub(crate) fn main_input_count(node: &Node) -> usize {
     main_inputs(node).count()
 }
 
 /// The node's incoming edges that land on ordinary inputs. An edge into a
-/// `Sidechain` input is real in the candidate graph but no page shows it or
-/// offers to change it.
+/// `Sidechain` input is real in the candidate graph; the pages reading
+/// these helpers neither show it nor offer to change it (the canvas does).
 pub(crate) fn main_in_edges(graph: &LogicalGraph, node: NodeId) -> impl Iterator<Item = &Edge> {
     graph.edges().iter().filter(move |edge| {
         edge.dst() == node
