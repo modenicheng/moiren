@@ -2,9 +2,25 @@
 name = "moiren-signal"
 version = "0.1.0"
 edition = "2024"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
 
 [lints]
 workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+# Standalone because its textual include of `src/test_alloc.rs` installs the
+# process counting allocator, which cannot coexist with `registry.rs`'s
+# embedded gate allocator in the single `tests` binary (one
+# `#[global_allocator]` per binary). See tests/tests.rs.
+[[test]]
+name = "allocation"
+path = "tests/allocation.rs"
 
 [dependencies]
 thiserror = { workspace = true }

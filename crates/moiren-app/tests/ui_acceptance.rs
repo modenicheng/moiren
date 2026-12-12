@@ -10,8 +10,6 @@
 #[allow(unused_extern_crates)]
 extern crate gpui_kit as gpui;
 
-mod common;
-
 // Import explicitly: glob-importing the Kit would shadow Rust's #[test]
 // with GPUI's test macro and recurse inside the generated body.
 #[allow(unused_imports)]
@@ -24,9 +22,9 @@ use std::time::Duration;
 
 #[gpui_kit::test]
 fn shell_renders_statusbar_and_session_panel(cx: &mut gpui_kit::TestAppContext) {
-    let runtime = common::service();
+    let runtime = crate::common::service();
     let handle = runtime.handle();
-    let snapshot = common::wait_snapshot(&handle);
+    let snapshot = crate::common::wait_snapshot(&handle);
     cx.update(gpui_kit::init);
 
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
@@ -46,14 +44,14 @@ fn shell_renders_statusbar_and_session_panel(cx: &mut gpui_kit::TestAppContext) 
     })
     .unwrap();
 
-    common::finish(runtime);
+    crate::common::finish(runtime);
 }
 
 #[gpui_kit::test]
 fn page_cell_switches_between_graph_and_mixer(cx: &mut gpui_kit::TestAppContext) {
-    let runtime = common::service();
+    let runtime = crate::common::service();
     let handle = runtime.handle();
-    let snapshot = common::wait_snapshot(&handle);
+    let snapshot = crate::common::wait_snapshot(&handle);
     cx.update(gpui_kit::init);
 
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
@@ -78,15 +76,15 @@ fn page_cell_switches_between_graph_and_mixer(cx: &mut gpui_kit::TestAppContext)
     })
     .unwrap();
 
-    common::finish(runtime);
+    crate::common::finish(runtime);
 }
 
 #[gpui_kit::test]
 fn window_smoke_options_valid(cx: &mut gpui_kit::TestAppContext) {
     // Keep the fixed-size test window machinery exercised.
-    let runtime = common::service();
+    let runtime = crate::common::service();
     let handle = runtime.handle();
-    let snapshot = common::wait_snapshot(&handle);
+    let snapshot = crate::common::wait_snapshot(&handle);
     cx.update(gpui_kit::init);
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
     let page = cx.new(|_| PageCell::default());
@@ -105,16 +103,16 @@ fn window_smoke_options_valid(cx: &mut gpui_kit::TestAppContext) {
         .unwrap()
     });
     let _ = window;
-    common::finish(runtime);
+    crate::common::finish(runtime);
 }
 
 #[gpui_kit::test]
 fn production_navigation_opens_every_workspace_and_settings_overlays_matrix(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let runtime = common::service();
+    let runtime = crate::common::service();
     let handle = runtime.handle();
-    let snapshot = common::wait_snapshot(&handle);
+    let snapshot = crate::common::wait_snapshot(&handle);
     cx.update(gpui_kit::init);
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
     let page = cx.new(|_| PageCell::default());
@@ -169,14 +167,14 @@ fn production_navigation_opens_every_workspace_and_settings_overlays_matrix(
         assert_eq!(page.read(cx).page, Page::Matrix);
     })
     .unwrap();
-    common::finish(runtime);
+    crate::common::finish(runtime);
 }
 
 #[gpui_kit::test]
 fn compact_shell_keeps_navigation_and_opens_session_drawer(cx: &mut gpui_kit::TestAppContext) {
-    let runtime = common::service();
+    let runtime = crate::common::service();
     let handle = runtime.handle();
-    let snapshot = common::wait_snapshot(&handle);
+    let snapshot = crate::common::wait_snapshot(&handle);
     cx.update(gpui_kit::init);
     let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
     let page = cx.new(|_| PageCell::default());
@@ -224,14 +222,14 @@ fn compact_shell_keeps_navigation_and_opens_session_drawer(cx: &mut gpui_kit::Te
         assert!(window.find("devices-page").visible());
     })
     .unwrap();
-    common::finish(runtime);
+    crate::common::finish(runtime);
 }
 
 #[gpui_kit::test]
 fn large_matrix_keeps_both_headers_visible_while_scrolling(cx: &mut gpui_kit::TestAppContext) {
-    let runtime = common::service();
+    let runtime = crate::common::service();
     let handle = runtime.handle();
-    let mut projection = UiState::new(handle.clone(), common::wait_snapshot(&handle));
+    let mut projection = UiState::new(handle.clone(), crate::common::wait_snapshot(&handle));
     for _ in 0..16 {
         projection.dispatch(moiren_app::service::AppRequest::EditGraph(
             moiren_app::service::GraphEdit::AddNode {
@@ -240,7 +238,7 @@ fn large_matrix_keeps_both_headers_visible_while_scrolling(cx: &mut gpui_kit::Te
             },
         ));
     }
-    common::wait_until(Duration::from_secs(2), || {
+    crate::common::wait_until(Duration::from_secs(2), || {
         projection.poll();
         !projection.pending_request
     });
@@ -280,5 +278,5 @@ fn large_matrix_keeps_both_headers_visible_while_scrolling(cx: &mut gpui_kit::Te
         assert_eq!(window.find("matrix-row-header").bounds().origin.x, row_x);
     })
     .unwrap();
-    common::finish(runtime);
+    crate::common::finish(runtime);
 }

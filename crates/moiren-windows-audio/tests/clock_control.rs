@@ -7,8 +7,6 @@ use moiren_windows_audio::latency::{
 };
 use moiren_windows_audio::stats::TIMESTAMP_ERROR;
 
-mod common;
-
 #[derive(Debug, Clone, Copy)]
 struct ClockCase {
     sample_rate: u32,
@@ -63,8 +61,11 @@ fn simulate(case: ClockCase, seconds: u32) -> ClockResult {
         |input| ClockBridgeConfig::with_prepared_input(case.sample_rate, 2, input),
     );
     let (mut ingress, mut source, observer) = capture_bridge(config).unwrap();
-    let capture_interval =
-        common::capture_interval(case.capture_period as f64, case.sample_rate, case.drift_ppm);
+    let capture_interval = crate::common::capture_interval(
+        case.capture_period as f64,
+        case.sample_rate,
+        case.drift_ppm,
+    );
     let mut capture_at = capture_interval + case.phase_frames;
     let mut nominal_capture_at = capture_at;
     let render_interval = case.render_period as f64 / (1.0 + case.render_drift_ppm / 1_000_000.0);
@@ -84,8 +85,8 @@ fn simulate(case: ClockCase, seconds: u32) -> ClockResult {
             capture_at < render_at || (capture_at == render_at && !case.render_first);
         if capture_next {
             capture_events += 1;
-            let stamp = common::capture_stamp(nominal_capture_at, capture_interval);
-            common::fill_ramp(&mut payload, position);
+            let stamp = crate::common::capture_stamp(nominal_capture_at, capture_interval);
+            crate::common::fill_ramp(&mut payload, position);
             ingress
                 .push_packet(
                     &payload,
@@ -201,65 +202,53 @@ fn clock_control_rejects_insufficient_period_gap_and_jitter_reserves() {
     }
 }
 
-#[test]
-fn clock_control_prepared_low_inventory_handles_rate_phase_order_and_lateness() {
-    let seconds = std::env::var("MOIREN_CONTROL_SIM_SECONDS")
-        .ok()
-        .map(|value| {
-            value
-                .parse::<u32>()
-                .expect("simulation duration is an integer")
-        })
-        .unwrap_or(120);
-    assert!((120..=7200).contains(&seconds));
+fn run_prepared_low_inventory_matrix(sample_rate: u32, seconds: u32) {
+    let capture_period = if sample_rate == 44_100 { 309 } else { 336 };
+    let budget = prepare_latency_budget(
+        NativeStreamTiming {
+            sample_rate,
+            period_frames: Some(capture_period),
+            capacity_frames: 738,
+        },
+        NativeStreamTiming {
+            sample_rate: 48_000,
+            period_frames: Some(336),
+            capacity_frames: 738,
+        },
+        LatencyBudgetPolicy::Custom {
+            input_capacity_frames: 8192,
+            input_target_frames: 1024,
+            input_jitter_frames: (96u64 * u64::from(sample_rate)).div_ceil(48_000) as u32,
+            render: RenderQueuePolicy::Target {
+                frames: 480,
+                wake_margin_frames: 96,
+                callback_budget_frames: 48,
+            },
+        },
+    )
+    .unwrap();
     let mut cases = Vec::new();
-    for sample_rate in [44_100, 48_000] {
-        let capture_period = if sample_rate == 44_100 { 309 } else { 336 };
-        let budget = prepare_latency_budget(
-            NativeStreamTiming {
-                sample_rate,
-                period_frames: Some(capture_period),
-                capacity_frames: 738,
-            },
-            NativeStreamTiming {
-                sample_rate: 48_000,
-                period_frames: Some(336),
-                capacity_frames: 738,
-            },
-            LatencyBudgetPolicy::Custom {
-                input_capacity_frames: 8192,
-                input_target_frames: 1024,
-                input_jitter_frames: (96u64 * u64::from(sample_rate)).div_ceil(48_000) as u32,
-                render: RenderQueuePolicy::Target {
-                    frames: 480,
-                    wake_margin_frames: 96,
-                    callback_budget_frames: 48,
-                },
-            },
-        )
-        .unwrap();
-        for drift_ppm in [-1000.0, 0.0, 1000.0] {
-            for phase_frames in [0.0, 84.0, 168.0, 252.0] {
-                for render_first in [false, true] {
-                    cases.push(ClockCase {
-                        sample_rate,
-                        capture_period: capture_period as usize,
-                        render_period: 336,
-                        target: 1024,
-                        segment: 256,
-                        drift_ppm,
-                        render_drift_ppm: 0.0,
-                        invalid_clock: false,
-                        late_frames: 96.0,
-                        render_first,
-                        phase_frames,
-                        prepared_input: Some(budget.input),
-                    });
-                }
+    for drift_ppm in [-1000.0, 0.0, 1000.0] {
+        for phase_frames in [0.0, 84.0, 168.0, 252.0] {
+            for render_first in [false, true] {
+                cases.push(ClockCase {
+                    sample_rate,
+                    capture_period: capture_period as usize,
+                    render_period: 336,
+                    target: 1024,
+                    segment: 256,
+                    drift_ppm,
+                    render_drift_ppm: 0.0,
+                    invalid_clock: false,
+                    late_frames: 96.0,
+                    render_first,
+                    phase_frames,
+                    prepared_input: Some(budget.input),
+                });
             }
         }
     }
-    common::for_each_parallel(&cases, |case| {
+    crate::common::for_each_parallel(&cases, |case| {
         let result = simulate(*case, seconds);
         assert_eq!(result.short_callbacks, 0, "case={case:?}: {result:?}");
         assert_eq!(
@@ -292,6 +281,34 @@ fn clock_control_prepared_low_inventory_handles_rate_phase_order_and_lateness() 
             result.ending_inventory
         );
     });
+}
+
+#[test]
+fn clock_control_prepared_low_inventory_handles_rate_phase_order_and_lateness_at_44_100() {
+    let seconds = std::env::var("MOIREN_CONTROL_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7200).contains(&seconds));
+    run_prepared_low_inventory_matrix(44_100, seconds);
+}
+
+#[test]
+fn clock_control_prepared_low_inventory_handles_rate_phase_order_and_lateness_at_48_000() {
+    let seconds = std::env::var("MOIREN_CONTROL_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7200).contains(&seconds));
+    run_prepared_low_inventory_matrix(48_000, seconds);
 }
 
 #[test]
@@ -510,7 +527,7 @@ fn clock_control_handles_independent_render_drift_and_timestamp_fallback() {
             }
         }
     }
-    common::for_each_parallel(&cases, |case| {
+    crate::common::for_each_parallel(&cases, |case| {
         let result = simulate(*case, seconds);
         let expected_relative = ((1.0 + case.drift_ppm / 1_000_000.0)
             / (1.0 + case.render_drift_ppm / 1_000_000.0)

@@ -3,9 +3,17 @@ name = "moiren-windows-audio"
 version = "0.1.0"
 edition = "2024"
 description = "Professional audio backend: WASAPI and ASIO capture/render, VAD support, clock adaptation and opt-in probes"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
 
 [lints]
 workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
 
 [dependencies]
 moiren-core = { path = "../moiren-core" }

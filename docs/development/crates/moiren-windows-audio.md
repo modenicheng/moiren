@@ -34,7 +34,7 @@ cargo test --locked -p moiren-windows-audio --features vad-probe --example vad_l
 cargo build --locked -p moiren-windows-audio --examples --features probe-tools
 ```
 
-Default tests are portable: they use locally implemented COM objects, kernel events, and pure statistics — they never open a real audio device. Device-touching runs are opt-in examples (`w00_*`, `exclusive_probe`, ASIO acceptance), and `tests/asio_acceptance.rs` is gated to Windows x64 hardware. CI's Miri matrix runs only `--lib vad::` here; native RT contracts are shadow-compiled by `tools/rt-check`.
+Default tests are portable: they use locally implemented COM objects, kernel events, and pure statistics — they never open a real audio device. Device-touching runs are opt-in examples (`w00_*`, `exclusive_probe`, ASIO acceptance), and `tests/asio_acceptance.rs` is gated to Windows x64 hardware. CI's Miri matrix runs only the `vad::pcm` lib contracts and the `vad_pcm_bridge` module of the merged `tests/tests.rs` entry here; native RT contracts are shadow-compiled by `tools/rt-check`.
 
 Renaming a USB/IP virtual device writes the endpoint property store, so manual acceptance needs real hardware: attach a device, rename it while audio is running, then detach and re-attach it. Each step must show the requested name in Windows, and the endpoint id and PnP device instance must not change.
 

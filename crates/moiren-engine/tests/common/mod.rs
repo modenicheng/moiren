@@ -1,10 +1,9 @@
 #![allow(dead_code)]
-//! Shared integration-test scaffolding for the moiren-engine test binaries.
+//! Shared integration-test scaffolding for the moiren-engine test suite.
 //!
-//! The `compiler` and `runtime` binaries each compile their own copy via
-//! `#[path = "../common/mod.rs"] mod common;`, so each binary sees only the
-//! subset it uses (hence the module-level `allow(dead_code)`). The `host`
-//! binary drives engines through `EngineHost` and keeps its own
+//! Everything compiles once into the merged `tests/tests.rs` binary as
+//! `crate::common` (hence the module-level `allow(dead_code)`). The `host`
+//! tests drive engines through `EngineHost` and keep their own
 //! `tests/host/support.rs`.
 //!
 //! Embedded `#[cfg(test)]` modules inside `src/` cannot import from here:

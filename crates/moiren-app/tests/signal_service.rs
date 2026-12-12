@@ -1,5 +1,3 @@
-mod common;
-
 use moiren_app::service::LevelSource;
 
 /// The level lease is the whole demand chain (decision D-4 route B):
@@ -9,9 +7,9 @@ use moiren_app::service::LevelSource;
 /// meters capture exactly while a reader exists.
 #[test]
 fn level_source_demand_follows_subscriptions_through_the_running_service() {
-    let runtime = common::service();
+    let runtime = crate::common::service();
     let handle = runtime.handle();
-    let source: LevelSource = common::wait_snapshot(&handle)
+    let source: LevelSource = crate::common::wait_snapshot(&handle)
         .signal_topics
         .tone_output
         .clone();
@@ -25,5 +23,5 @@ fn level_source_demand_follows_subscriptions_through_the_running_service() {
     assert_eq!(source.business_subscribers(), 1);
     drop(lease);
     assert_eq!(source.business_subscribers(), 0);
-    common::finish(runtime);
+    crate::common::finish(runtime);
 }

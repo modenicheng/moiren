@@ -15,7 +15,7 @@ Do not turn this crate into a general pub/sub broker: its contract is fixed-capa
 - `src/dispatcher.rs`, `src/demand.rs`: block fanout, demand caching, and pump budgeting (`PumpBudget`).
 - `src/registry.rs`, `src/lifecycle.rs`, `src/subscriber.rs`, `src/types.rs`, `src/budget.rs`, `src/storage.rs`, `src/sequence.rs`, `src/error.rs`: `Bus`, topic lifecycle, subscriber guards, config/limits, budget accounting, and storage/sequence primitives.
 - `src/test_alloc.rs`: TLS allocation counting used by the tests.
-- `tests/`: `allocation.rs`, `concurrency.rs`, `demand.rs`, `host.rs`, `latest.rs`, `lifecycle.rs`, `registry.rs`, `stream.rs`; `examples/custom_block.rs` is the end-to-end example.
+- `tests/` is one merged entry point (`tests/tests.rs`) with the `allocation.rs`, `concurrency.rs`, `demand.rs`, `host.rs`, `latest.rs`, `lifecycle.rs`, `registry.rs`, `stream.rs` modules; `examples/custom_block.rs` is the end-to-end example.
 
 ## Invariants
 

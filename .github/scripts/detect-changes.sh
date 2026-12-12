@@ -172,12 +172,19 @@ for p in "${miri_pkgs[@]}"; do
       miri_entries+=('{"package":"moiren-signal","suite":"shard-2","model":"tree","targets":"","filter":"","partition":"hash:2/2"}')
       ;;
     moiren-engine)
-      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"stacked","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))","partition":""}')
-      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"tree","targets":"--test buffer --test runtime --test host","filter":"binary(=buffer) | binary(=runtime) | (binary(=host) & test(plugin::))","partition":""}')
+      # Integration tests merged into one binary (tests/tests.rs, binary name
+      # "tests"). Miri keeps the portable-unsafe contracts: the buffer arena
+      # views, the RT allocation contract, and the synchronous plan-swap/plugin
+      # staging suites whose module docs commit them to Miri coverage. The
+      # pure-safe state-machine suites (signals, swap, update, automation,
+      # graph, io, sidechain_reuse) leave the Miri scope; host plugin tests
+      # load real dylibs and stay out regardless.
+      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"stacked","targets":"--test tests","filter":"binary(=tests) & (test(buffer::) | test(runtime::allocation::) | test(runtime::plugin_reuse::) | test(runtime::plugin_sidechain::) | test(runtime::sidechain_alloc::))","partition":""}')
+      miri_entries+=('{"package":"moiren-engine","suite":"unsafe-contracts","model":"tree","targets":"--test tests","filter":"binary(=tests) & (test(buffer::) | test(runtime::allocation::) | test(runtime::plugin_reuse::) | test(runtime::plugin_sidechain::) | test(runtime::sidechain_alloc::))","partition":""}')
       ;;
     moiren-windows-audio)
-      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""}')
-      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""}')
+      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test tests","filter":"(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))","partition":""}')
+      miri_entries+=('{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test tests","filter":"(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))","partition":""}')
       ;;
   esac
 done

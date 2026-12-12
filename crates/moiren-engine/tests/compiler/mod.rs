@@ -4,10 +4,6 @@ use moiren_engine::{
     sample::ProcessingSample,
 };
 
-#[path = "../runtime/allocation.rs"]
-mod allocation;
-#[path = "../common/mod.rs"]
-mod common;
 mod compressor;
 mod dynamics_sidechain;
 mod nodes;
@@ -25,18 +21,18 @@ mod validation;
 
 // First-port graph helpers and the canonical pump budget live in `common`;
 // `connect` keeps its historical parameter-taking name for the submodules.
-use common::{connect_with as connect, input, output, pump};
+use crate::common::{connect_with as connect, input, output, pump};
 
 fn config() -> CompileConfig {
     CompileConfig {
         engine: EngineConfig {
             max_events_per_block: 16,
-            ..common::engine_config()
+            ..crate::common::engine_config()
         },
         audio_byte_budget: 65_536,
         control_capacity: 16,
         control_horizon_frames: 48_000,
-        ..common::compile_config(7)
+        ..crate::common::compile_config(7)
     }
 }
 
@@ -53,7 +49,7 @@ fn constant<S: ProcessingSample>(bindings: &mut NodeBindings<S>, node: NodeId, c
 }
 
 /// Slice comparison with the shared 1e-6 tolerance policy; the reader-based
-/// twin lives in `common::assert_samples_close` and the exact arena-based
+/// twin lives in `crate::common::assert_samples_close` and the exact arena-based
 /// twin in `src/processor/tests.rs::assert_samples_exact`.
 fn assert_samples_close<S: ProcessingSample>(actual: &[S], expected: &[f64]) {
     assert_eq!(actual.len(), expected.len());

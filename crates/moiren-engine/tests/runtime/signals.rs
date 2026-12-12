@@ -1,5 +1,5 @@
 use super::allocation::track_allocations;
-use super::common;
+use crate::common;
 use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
 use moiren_core::protocol::ProcessorId;
 use moiren_engine::runtime::{Engine, PlanSwapError, PreparedPlan, ProcessorReuse};

@@ -127,7 +127,7 @@ fn render<S: ProcessingSample>(
         );
     }
     let (report, allocations) =
-        allocation::track_allocations(|| compiled.engine.render(4).unwrap());
+        crate::runtime::allocation::track_allocations(|| compiled.engine.render(4).unwrap());
     assert_eq!(allocations, (0, 0));
     assert_eq!(report.segments, if segmented { 2 } else { 1 });
     pump(&mut bus);
@@ -286,7 +286,8 @@ fn compiler_binds_optional_compressor_signal_without_changing_samples() {
         bindings.bind_sink(sink, writer).unwrap();
         let mut compiled = compile_with_signals(&graph, bindings, config(), &control).unwrap();
         compiled.engine.attach_signal_host(host).unwrap();
-        let (_, counts) = allocation::track_allocations(|| compiled.engine.render(4).unwrap());
+        let (_, counts) =
+            crate::runtime::allocation::track_allocations(|| compiled.engine.render(4).unwrap());
         assert_eq!(counts, (0, 0));
         pump(&mut bus);
         if publish {

@@ -58,7 +58,8 @@ fn mixer_channel_modes_and_faders_render_without_heap_activity() {
                 );
                 bindings.bind_sink(sink, writer).unwrap();
                 let mut compiled = compile(&graph, bindings, config()).unwrap();
-                let (result, counts) = allocation::track_allocations(|| compiled.engine.render(4));
+                let (result, counts) =
+                    crate::runtime::allocation::track_allocations(|| compiled.engine.render(4));
                 result.unwrap();
                 assert_eq!(counts, (0, 0));
                 let mut samples = vec![0.; channels * 4];
@@ -150,7 +151,8 @@ fn strip_balance_follows_channel_transform_and_precedes_gain_for_pre_and_post_se
                 bindings.bind_sink(pre, pre_writer).unwrap();
                 bindings.bind_sink(post, post_writer).unwrap();
                 let mut compiled = compile(&graph, bindings, config()).unwrap();
-                let (result, counts) = allocation::track_allocations(|| compiled.engine.render(4));
+                let (result, counts) =
+                    crate::runtime::allocation::track_allocations(|| compiled.engine.render(4));
                 result.unwrap();
                 assert_eq!(counts, (0, 0));
                 let mut before = [0.; 8];

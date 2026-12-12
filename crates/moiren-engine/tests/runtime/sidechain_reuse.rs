@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 use super::allocation::track_heap;
-use super::common;
+use crate::common;
 use moiren_core::protocol::ProcessorId;
 use moiren_engine::{
     buffer::{IoMode, PreparedIo, ProcessIo},

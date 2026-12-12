@@ -161,7 +161,8 @@ fn compiled_wired_sidechain(
 fn wired_sidechain_reaches_its_observer_through_the_send() {
     let (mut compiled, mut reader, observed) = compiled_wired_sidechain(true, 1, 0.25, 0.5);
     for frames in [8, 1, 3] {
-        let (report, counts) = allocation::track_heap(|| compiled.engine.render(frames));
+        let (report, counts) =
+            crate::runtime::allocation::track_heap(|| compiled.engine.render(frames));
         report.unwrap();
         assert_eq!(counts, (0, 0, 0));
         assert_eq!(f64::from_bits(observed.load(Ordering::Relaxed)), 0.125);

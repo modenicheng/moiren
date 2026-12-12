@@ -1,13 +1,13 @@
 //! Shared integration-test scaffolding for moiren-windows-audio.
 //!
-//! Every `tests/*.rs` binary compiles its own copy via `mod common;` — the
+//! The single `tests/tests.rs` binary compiles this module once — the
 //! rt-check harness includes `alloc_guard.rs` directly via `#[path]` because
 //! it lives in a separate crate.
 pub mod alloc_guard;
 pub mod clock;
 pub mod clock_sim;
 
-// Each test binary uses a subset of the re-exported helpers.
+// Individual test suites use a subset of the re-exported helpers.
 #[allow(unused_imports)]
 pub use alloc_guard::assert_allocates_nothing;
 #[allow(unused_imports)]
@@ -21,8 +21,8 @@ pub use clock_sim::{OUTPUT_RATE, burst_delay, capture_interval, capture_stamp, f
 /// state; a panicking worker fails the test through the scoped-thread join.
 /// `println!` stays line-atomic under concurrency, so the per-case CSV lines
 /// remain intact even though their order is now scheduler-dependent.
-// Each test binary compiles its own copy of this module and uses only part of
-// it, matching the allow on the re-exports above.
+// The single tests.rs binary compiles one copy of this module; individual
+// suites use only part of it, matching the allow on the re-exports above.
 #[allow(dead_code)]
 pub fn for_each_parallel<T, F>(cases: &[T], body: F)
 where

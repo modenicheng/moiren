@@ -3,9 +3,7 @@ use moiren_windows_audio::{
     stats::{DISCONTINUITY, SILENT, TIMESTAMP_ERROR},
 };
 
-mod common;
-
-use common::clock::{ORIGIN, consume, packet, push};
+use crate::common::clock::{ORIGIN, consume, packet, push};
 
 fn config(capacity: usize, rate: u32) -> ClockBridgeConfig {
     ClockBridgeConfig {

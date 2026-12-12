@@ -1,7 +1,7 @@
 //! Shared integration-test scaffolding for moiren-app (T4 convergence).
 //!
-//! Every `tests/*.rs` binary compiles its own copy via `mod common;`. These
-//! targets build against the library with default features, so the in-crate
+//! The single `tests/tests.rs` binary compiles this module once. It builds
+//! against the library with default features, so the in-crate
 //! `#[cfg(test)]` harness in `ui::window::test_harness` is not importable
 //! here; the deadline semantics (poll-then-assert, 1 ms interval, explicit
 //! per-site budget) mirror it exactly.

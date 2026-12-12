@@ -1185,91 +1185,95 @@ fn stop_or_release_error_keeps_native_notification_terminal() {
     }
 }
 
-#[test]
-fn mixed_transport_recovery_waits_for_all_teardown_in_both_poll_orderings() {
-    for ordering in [
-        PollOrdering::NotificationBeforePoll,
-        PollOrdering::NotificationAfterPoll,
+fn mixed_transport_recovery_waits_for_all_teardown(ordering: PollOrdering) {
+    for (follower_fault, auxiliary_fault, auxiliary_drop_panic, explicit_cancel) in [
+        (super::Effect::Ok, super::Effect::Ok, false, false),
+        (super::Effect::Error, super::Effect::Ok, false, false),
+        (super::Effect::Ok, super::Effect::Error, false, false),
+        (super::Effect::Panic, super::Effect::Error, false, false),
+        (super::Effect::Error, super::Effect::Panic, false, false),
+        (super::Effect::Error, super::Effect::Ok, true, false),
+        (super::Effect::Ok, super::Effect::Ok, false, true),
     ] {
-        for (follower_fault, auxiliary_fault, auxiliary_drop_panic, explicit_cancel) in [
-            (super::Effect::Ok, super::Effect::Ok, false, false),
-            (super::Effect::Error, super::Effect::Ok, false, false),
-            (super::Effect::Ok, super::Effect::Error, false, false),
-            (super::Effect::Panic, super::Effect::Error, false, false),
-            (super::Effect::Error, super::Effect::Panic, false, false),
-            (super::Effect::Error, super::Effect::Ok, true, false),
-            (super::Effect::Ok, super::Effect::Ok, false, true),
-        ] {
-            let mixed = Arc::new(Mixed::new(ordering, follower_fault, auxiliary_fault));
-            let test = TestHost::open_with_mixed(
-                Fault::Recover(NativeRecoveryRequest::Reset),
-                Fault::Healthy,
-                Some(mixed.clone()),
-            );
-            let first = test.running(0);
-            mixed
-                .auxiliary_drop_panic
-                .store(auxiliary_drop_panic, Ordering::Release);
-            mixed.poll_armed.store(true, Ordering::Release);
-            mixed.poll.entered();
-            test.arm();
-            mixed.follower_stop.entered();
-            wait_for(|| test.probe.events.lock().unwrap().contains(&Event::Drop(1)));
-            // Let the real supervisor consume either a poll before the
-            // notification or a poll after it, while Stop is still blocked.
-            mixed.poll.release();
-            test.stable(|_| {});
-            let early = test.probe.resources.lock().unwrap().len();
-            mixed.follower_stop.release();
-            mixed.auxiliary_join.entered();
-            test.stable(|_| {});
-            let before_auxiliary_join = test.probe.resources.lock().unwrap().len();
-            if explicit_cancel {
-                test.probe.session(0).cancel.cancel();
-            }
-            mixed.auxiliary_join.release();
-            let panic = auxiliary_drop_panic
-                || [follower_fault, auxiliary_fault].contains(&super::Effect::Panic);
-            let terminal = explicit_cancel
-                || panic
-                || follower_fault != super::Effect::Ok
-                || auxiliary_fault != super::Effect::Ok;
-            if !terminal {
-                test.running(first.owner_generation);
-                assert_teardown_before_reopen(&test.probe);
-            } else {
-                let error = if panic {
-                    BackendError::WorkerPanicked
-                } else if follower_fault == super::Effect::Error {
-                    super::Effect::Error.apply("follower stop").unwrap_err()
-                } else if explicit_cancel {
-                    wait_error()
-                } else {
-                    super::Effect::Error.apply("auxiliary join").unwrap_err()
-                };
-                let blocked = wait_host(&test.host.observer(), |snapshot| {
-                    snapshot.cleanup_error == Some(error.clone())
-                });
-                assert_ne!(blocked.execution, ExecutionState::Running);
-                assert_eq!(blocked.active_revision, None);
-                assert_eq!(
-                    blocked.fault,
-                    panic.then_some(Diagnostic::Backend(BackendError::WorkerPanicked))
-                );
-                assert_eq!(blocked.resource_generation, 0);
-                assert_eq!(test.probe.opens.load(Ordering::Acquire), 1);
-                test.stable(|snapshot| assert_eq!(snapshot, &blocked));
-                assert!(test.probe.resources.lock().unwrap().is_empty());
-            }
-            assert_eq!(early, 0, "published before follower Stop: {ordering:?}");
-            assert_eq!(
-                before_auxiliary_join, 0,
-                "published before auxiliary Join: {ordering:?}"
-            );
-            let opens = if terminal { 1 } else { 2 };
-            test.close(opens);
+        let mixed = Arc::new(Mixed::new(ordering, follower_fault, auxiliary_fault));
+        let test = TestHost::open_with_mixed(
+            Fault::Recover(NativeRecoveryRequest::Reset),
+            Fault::Healthy,
+            Some(mixed.clone()),
+        );
+        let first = test.running(0);
+        mixed
+            .auxiliary_drop_panic
+            .store(auxiliary_drop_panic, Ordering::Release);
+        mixed.poll_armed.store(true, Ordering::Release);
+        mixed.poll.entered();
+        test.arm();
+        mixed.follower_stop.entered();
+        wait_for(|| test.probe.events.lock().unwrap().contains(&Event::Drop(1)));
+        // Let the real supervisor consume either a poll before the
+        // notification or a poll after it, while Stop is still blocked.
+        mixed.poll.release();
+        test.stable(|_| {});
+        let early = test.probe.resources.lock().unwrap().len();
+        mixed.follower_stop.release();
+        mixed.auxiliary_join.entered();
+        test.stable(|_| {});
+        let before_auxiliary_join = test.probe.resources.lock().unwrap().len();
+        if explicit_cancel {
+            test.probe.session(0).cancel.cancel();
         }
+        mixed.auxiliary_join.release();
+        let panic = auxiliary_drop_panic
+            || [follower_fault, auxiliary_fault].contains(&super::Effect::Panic);
+        let terminal = explicit_cancel
+            || panic
+            || follower_fault != super::Effect::Ok
+            || auxiliary_fault != super::Effect::Ok;
+        if !terminal {
+            test.running(first.owner_generation);
+            assert_teardown_before_reopen(&test.probe);
+        } else {
+            let error = if panic {
+                BackendError::WorkerPanicked
+            } else if follower_fault == super::Effect::Error {
+                super::Effect::Error.apply("follower stop").unwrap_err()
+            } else if explicit_cancel {
+                wait_error()
+            } else {
+                super::Effect::Error.apply("auxiliary join").unwrap_err()
+            };
+            let blocked = wait_host(&test.host.observer(), |snapshot| {
+                snapshot.cleanup_error == Some(error.clone())
+            });
+            assert_ne!(blocked.execution, ExecutionState::Running);
+            assert_eq!(blocked.active_revision, None);
+            assert_eq!(
+                blocked.fault,
+                panic.then_some(Diagnostic::Backend(BackendError::WorkerPanicked))
+            );
+            assert_eq!(blocked.resource_generation, 0);
+            assert_eq!(test.probe.opens.load(Ordering::Acquire), 1);
+            test.stable(|snapshot| assert_eq!(snapshot, &blocked));
+            assert!(test.probe.resources.lock().unwrap().is_empty());
+        }
+        assert_eq!(early, 0, "published before follower Stop: {ordering:?}");
+        assert_eq!(
+            before_auxiliary_join, 0,
+            "published before auxiliary Join: {ordering:?}"
+        );
+        let opens = if terminal { 1 } else { 2 };
+        test.close(opens);
     }
+}
+
+#[test]
+fn mixed_transport_recovery_waits_for_all_teardown_with_notification_before_poll() {
+    mixed_transport_recovery_waits_for_all_teardown(PollOrdering::NotificationBeforePoll);
+}
+
+#[test]
+fn mixed_transport_recovery_waits_for_all_teardown_with_notification_after_poll() {
+    mixed_transport_recovery_waits_for_all_teardown(PollOrdering::NotificationAfterPoll);
 }
 
 #[test]

@@ -11,8 +11,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-mod common;
-
 #[test]
 fn virtual_src_starvation_backpressure_and_stream_reset_allocate_nothing() {
     for drift in [false, true] {
@@ -88,7 +86,7 @@ fn check_virtual_src<S: ProcessingSample>(drift: bool) {
             .engine;
             let pcm = [0.25; 128 * 2];
             let mut scratch = [f32::NAN; 256 * 2];
-            common::assert_allocates_nothing(|| {
+            crate::common::assert_allocates_nothing(|| {
                 for block in 0..128 {
                     if !(16..96).contains(&block) {
                         input.write_interleaved(&pcm).unwrap();
@@ -137,11 +135,11 @@ fn rejected_src_budget_allocates_only_the_diagnostic() {
     for microphone in [false, true] {
         let (writer, reader) = audio_bridge(2, 1024, 8192).unwrap();
         let (rejected, counts) = if microphone {
-            common::alloc_guard::count_allocations(|| {
+            crate::common::alloc_guard::count_allocations(|| {
                 VirtualMicrophoneSink::new(writer, 1, 128, 44_100, 8192).is_err()
             })
         } else {
-            common::alloc_guard::count_allocations(|| {
+            crate::common::alloc_guard::count_allocations(|| {
                 VirtualPlaybackSource::new(reader, 1, 128, 44_100, 8192).is_err()
             })
         };

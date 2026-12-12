@@ -9,8 +9,6 @@ use std::{
 
 use moiren_signal::{BlockInit, Bus, BusConfig, PublishOutcome, PumpBudget, SubscriptionOptions};
 
-mod common;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Frame {
     sequence_echo: u64,
@@ -130,7 +128,7 @@ fn producer_pump_and_independent_subscribers_preserve_pairs_with_held_guard() {
         pump_start.wait();
         for expected in 1..=MESSAGES {
             assert_eq!(published_rx.recv().unwrap(), expected);
-            common::pump_until_settled(&mut bus, pump_budget());
+            crate::common::pump_until_settled(&mut bus, pump_budget());
             drained_tx.send(expected).unwrap();
         }
         done_rx.recv().unwrap();

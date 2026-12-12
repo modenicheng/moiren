@@ -1,6 +1,6 @@
 //! Shared integration-test scaffolding for moiren-signal.
 //!
-//! Every `tests/*.rs` binary compiles its own copy via `mod common;`.
+//! The single `tests/tests.rs` binary compiles this module once via `mod common;`.
 //!
 //! The unit-test side keeps a parallel copy of `pump_until_settled` in
 //! `src/dispatcher/tests.rs`: integration tests cannot import `#[cfg(test)]`
