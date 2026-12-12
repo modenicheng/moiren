@@ -12,12 +12,12 @@ use rust_i18n::t;
 use super::inspector_dials::{Dial, dial_bank};
 use super::*;
 use crate::service::GraphEdit;
-use crate::ui::ports::{main_in_edges, main_input_count, main_input_index, main_inputs};
+use crate::ui::ports::{main_input_count, main_input_index};
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::overlay_scrollbar::{clamped_offset, notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
-use moiren_core::graph::{LogicalGraph, Node, NodeId, Port, PortId, SendParams};
+use moiren_core::graph::{LogicalGraph, Node, NodeId, Port, PortId, PortKind, SendParams};
 
 /// The Matrix page's shell-owned state (design 20 §4): today only the
 /// grid's scroll handle; gesture and selection state join their groups in
@@ -70,7 +70,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .flex()
         .w(px(width))
         .h(px(row_height));
-    for (node, i, _) in &inputs {
+    for (node, i, port) in &inputs {
         column_header = column_header.child(
             div()
                 .flex_none()
@@ -81,13 +81,9 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                 // Design 21 §2: header cells carry user node labels —
                 // ellipsized inside the fixed cell, never past it.
                 .child(
-                    label(t!(
-                        "%{name} / in %{index}",
-                        name = name(node.id()),
-                        index = i + 1
-                    ))
-                    .min_w_0()
-                    .truncate(),
+                    label(input_column_label(&name(node.id()), port.kind(), *i))
+                        .min_w_0()
+                        .truncate(),
                 ),
         );
     }
@@ -290,11 +286,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             "%{outputs} output ports · %{inputs} input ports · %{connections} direct connections",
                             outputs = outputs.len(),
                             inputs = inputs.len(),
-                            connections = graph
-                                .nodes()
-                                .iter()
-                                .map(|node| main_in_edges(graph, node.id()).count())
-                                .sum::<usize>()
+                            connections = graph.edges().len()
                         )))),
                 ),
         )
@@ -459,10 +451,11 @@ fn find_nodes(
 }
 
 /// The selected route's endpoint display names and the source's width, for
-/// the connection inspector. `label` resolves a node's user label; a port
-/// landing on a hidden (sidechain) input belongs to no node this page
-/// shows, so the route resolves to `None` and the inspector shows its
-/// empty state (design 27).
+/// the connection inspector. `label` resolves a node's user label. Every
+/// input port resolves now that sidechains are grid columns (design 27): a
+/// sidechain destination carries the SC suffix whatever the node's main
+/// input count, a main input on a multi-main-input node keeps the
+/// "input N" suffix.
 fn find_route(
     graph: &LogicalGraph,
     source: PortId,
@@ -476,29 +469,49 @@ fn find_route(
     let dst = graph
         .nodes()
         .iter()
-        .find(|n| main_inputs(n).any(|p| p.id() == destination))?;
+        .find(|n| n.inputs().iter().any(|p| p.id() == destination))?;
     let mut from = label(src.id())?;
     let mut to = label(dst.id())?;
     if src.outputs().len() > 1 {
         let index = src.outputs().iter().position(|port| port.id() == source)?;
         from.push_str(&t!(" · output %{index}", index = index + 1));
     }
-    if main_input_count(dst) > 1 {
+    let dst_port = dst.inputs().iter().find(|p| p.id() == destination)?;
+    if dst_port.kind() == PortKind::Sidechain {
+        to.push_str(&t!(" · SC"));
+    } else if main_input_count(dst) > 1 {
         let index = main_input_index(dst, destination)?;
         to.push_str(&t!(" · input %{index}", index = index + 1));
     }
     Some((from, to, src.channels()))
 }
 
-/// The grid's input columns: every node's ordinary inputs in port order,
-/// enumerated per node. The index is the position among the main inputs —
-/// the column header's "in N" counts ordinary inputs only — and a
-/// sidechain input takes no column until the sidechain presentation lands
-/// (design 27).
+/// The grid's input columns: every node's inputs in port order, enumerated
+/// per node. The index is the position among the node's main inputs — the
+/// column header's "in N" counts main inputs only — and is 0 for a
+/// sidechain column, whose header carries the SC mark instead (design 27).
 fn input_columns(graph: &LogicalGraph) -> Vec<(&Node, usize, &Port)> {
-    graph
-        .nodes()
-        .iter()
-        .flat_map(|n| main_inputs(n).enumerate().map(move |(i, p)| (n, i, p)))
-        .collect()
+    let mut columns = Vec::new();
+    for node in graph.nodes() {
+        let mut main_index = 0;
+        for port in node.inputs() {
+            columns.push((node, main_index, port));
+            if port.kind() == PortKind::Main {
+                main_index += 1;
+            }
+        }
+    }
+    columns
+}
+
+/// One input column's header text (design 27): a main input keeps the
+/// numbered "name / in N" caption, a sidechain column carries the node's
+/// name and the SC mark.
+fn input_column_label(name: &str, kind: PortKind, main_index: usize) -> String {
+    match kind {
+        PortKind::Main => {
+            t!("%{name} / in %{index}", name = name, index = main_index + 1).to_string()
+        }
+        PortKind::Sidechain => t!("%{name} · SC", name = name).to_string(),
+    }
 }

@@ -1,29 +1,35 @@
-//! Which node inputs the mixer, the matrix and the node inspector still
-//! treat as ordinary inputs (design 27).
+//! Port-kind helpers over the candidate graph's nodes (design 27).
+//!
+//! `Sidechain` inputs are real ports: the canvas connects them, the matrix
+//! grids them under the SC mark, and the node inspector reports what is
+//! wired into them. What still treats main inputs as the ordinary ones is
+//! the mixer — its `n/max` cap, free-slot check and add-input popup — plus
+//! the numbered captions the matrix and the inspector keep for main inputs.
+//! Hiding or showing a port never edits the graph.
 
 use moiren_core::graph::{Edge, LogicalGraph, Node, NodeId, Port, PortId, PortKind};
 
-/// The inputs the pages that still hide sidechains show, count, and
-/// hit-test as ordinary inputs. `Sidechain` inputs are real ports of the
-/// candidate graph — they may carry edges. The graph canvas already
-/// enumerates them and is not a client of this module; these pages do not
-/// yet: hiding a port never edits the graph.
+/// The node's main (ordinary) inputs. A `Sidechain` input is a real port
+/// of the candidate graph — it may carry edges — but it is not an ordinary
+/// input. The canvas, the matrix and the node inspector enumerate every
+/// input themselves; the mixer's presentation still filters through here.
 pub(crate) fn main_inputs(node: &Node) -> impl Iterator<Item = &Port> {
     node.inputs()
         .iter()
         .filter(|port| port.kind() == PortKind::Main)
 }
 
-/// How many ordinary inputs `node` has: the mixer's input cap and the
-/// matrix's and the inspector's port lists come from here. The graph canvas
-/// counts every input itself.
+/// How many ordinary inputs `node` has: the mixer's `n/max` cap and
+/// free-slot check come from here, and the matrix's route names use the
+/// count to keep the "input N" suffix to multi-main-input nodes. The graph
+/// canvas counts every input itself.
 pub(crate) fn main_input_count(node: &Node) -> usize {
     main_inputs(node).count()
 }
 
 /// The node's incoming edges that land on ordinary inputs. An edge into a
-/// `Sidechain` input is real in the candidate graph; the pages reading
-/// these helpers neither show it nor offer to change it (the canvas does).
+/// `Sidechain` input is real in the candidate graph; the mixer's Inputs
+/// list — the only reader — leaves it to the canvas and the matrix.
 pub(crate) fn main_in_edges(graph: &LogicalGraph, node: NodeId) -> impl Iterator<Item = &Edge> {
     graph.edges().iter().filter(move |edge| {
         edge.dst() == node

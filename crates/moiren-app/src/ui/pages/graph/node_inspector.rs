@@ -15,14 +15,14 @@ use crate::ui::editors::{
     start_value_edit,
 };
 use crate::ui::pages::inspector_dials::{Dial, dial_control};
-use crate::ui::ports::main_inputs;
+use crate::ui::ports::main_input_index;
 use crate::ui::presentation::{db_text, dbfs_text};
 use crate::ui::widgets::{
     fader::{fader, ruler},
     meters::channel_meter_width,
 };
 use controls::*;
-use moiren_core::graph::NodeKind;
+use moiren_core::graph::{NodeKind, PortKind, PortRole};
 
 mod builtin_controls;
 pub(super) mod plugins;
@@ -185,7 +185,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             InspectorSection::Ports,
             t!("Ports"),
             None,
-            || node_ports(node),
+            || node_ports(&snapshot.graph.graph, node),
         ))
         .child(hairline());
     view.child(groups)
@@ -261,23 +261,59 @@ fn node_properties(
     ))
 }
 
-fn node_ports(node: &moiren_core::graph::Node) -> Div {
+fn node_ports(graph: &moiren_core::graph::LogicalGraph, node: &moiren_core::graph::Node) -> Div {
     let mut ports = inspector_section_body();
-    // Ordinary inputs only: a sidechain input gets no "Input N" row until
-    // the sidechain presentation lands (design 27).
-    for (index, port) in main_inputs(node).enumerate() {
-        ports = ports.child(detail(
-            &t!("Input %{index}", index = index + 1),
-            t!("%{channels} ch", channels = port.channels()).into_owned(),
-        ));
-    }
-    for (index, port) in node.outputs().iter().enumerate() {
-        ports = ports.child(detail(
-            &t!("Output %{index}", index = index + 1),
-            t!("%{channels} ch", channels = port.channels()).into_owned(),
-        ));
+    // The node's ports in order: every input, then every output.
+    for port in node.inputs().iter().chain(node.outputs().iter()) {
+        let (label, value) = port_row(graph, node, port);
+        ports = ports.child(detail(&label, value));
     }
     ports
+}
+
+/// One Ports-section row's (label, value) (design 27): a main input keeps
+/// the "Input N" label over its port width; a sidechain input shows the
+/// channels actually wired into it — the source port's width where an edge
+/// lands — or "Not connected" when none does, never an invented number; an
+/// output keeps "Output N" over its port width.
+fn port_row(
+    graph: &moiren_core::graph::LogicalGraph,
+    node: &moiren_core::graph::Node,
+    port: &moiren_core::graph::Port,
+) -> (String, String) {
+    match port.role() {
+        PortRole::Output => {
+            let index = node
+                .outputs()
+                .iter()
+                .position(|wired| wired.id() == port.id())
+                .unwrap_or_default();
+            (
+                t!("Output %{index}", index = index + 1).into_owned(),
+                t!("%{channels} ch", channels = port.channels()).into_owned(),
+            )
+        }
+        PortRole::Input if port.kind() == PortKind::Sidechain => {
+            let wired = graph
+                .edges()
+                .iter()
+                .find(|edge| edge.dst_port() == port.id())
+                .and_then(|edge| graph.get_port(edge.src_port()).ok())
+                .map(|source| source.channels());
+            let value = match wired {
+                Some(channels) => t!("%{channels} ch", channels = channels).into_owned(),
+                None => t!("Not connected").into_owned(),
+            };
+            (t!("Sidechain input").into_owned(), value)
+        }
+        PortRole::Input => {
+            let index = main_input_index(node, port.id()).unwrap_or_default();
+            (
+                t!("Input %{index}", index = index + 1).into_owned(),
+                t!("%{channels} ch", channels = port.channels()).into_owned(),
+            )
+        }
+    }
 }
 
 fn node_observation(
@@ -508,4 +544,72 @@ fn inspector_meter_track(
             .size_full(),
         )
         .gpui_test_observe()
+}
+
+#[cfg(test)]
+mod sidechain_tests {
+    // Pure-function evidence for the Ports section's sidechain row (design
+    // 27): a Compressor's sidechain input reports the channels actually
+    // wired into it, says "Not connected" when none are, and never invents
+    // a number; the main-input and output rows keep today's captions.
+
+    // Deliberately no `use super::*`: the pages prelude re-exports gpui's
+    // `test` attribute macro, so under that glob the plain `#[test]` below
+    // would expand into itself until the recursion limit. Import the unit
+    // under test by name.
+    use super::port_row;
+    use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, SendParams};
+
+    /// A bare stereo Compressor (design 27): the builtin layout is one
+    /// main input plus one sidechain input, one main output.
+    fn compressor() -> (LogicalGraph, NodeId) {
+        let mut graph = LogicalGraph::new();
+        let compressor = graph.create_node(NodeKind::Compressor, 2).unwrap();
+        (graph, compressor)
+    }
+
+    /// The same Compressor with a `channels`-wide Source feeding its
+    /// sidechain input.
+    fn compressor_with_sidechain_source(channels: usize) -> (LogicalGraph, NodeId) {
+        let mut graph = LogicalGraph::new();
+        let source = graph.create_node(NodeKind::Source, channels).unwrap();
+        let compressor = graph.create_node(NodeKind::Compressor, 2).unwrap();
+        let out = graph.get_node(source).unwrap().outputs()[0].id();
+        let sidechain = graph.get_node(compressor).unwrap().inputs()[1].id();
+        graph
+            .connect(out, sidechain, SendParams::default())
+            .unwrap();
+        (graph, compressor)
+    }
+
+    #[test]
+    fn builtin_rows_keep_their_captions_and_an_unwired_sidechain_says_not_connected() {
+        let (graph, compressor) = compressor();
+        let node = graph.get_node(compressor).unwrap();
+        assert_eq!(node.inputs().len(), 2, "main input plus the sidechain");
+        assert_eq!(
+            port_row(&graph, node, &node.inputs()[0]),
+            ("Input 1".to_string(), "2 ch".to_string())
+        );
+        assert_eq!(
+            port_row(&graph, node, &node.outputs()[0]),
+            ("Output 1".to_string(), "2 ch".to_string())
+        );
+        assert_eq!(
+            port_row(&graph, node, &node.inputs()[1]),
+            ("Sidechain input".to_string(), "Not connected".to_string())
+        );
+    }
+
+    #[test]
+    fn a_wired_sidechain_reports_the_source_port_width() {
+        for (channels, expected) in [(1, "1 ch"), (2, "2 ch")] {
+            let (graph, compressor) = compressor_with_sidechain_source(channels);
+            let node = graph.get_node(compressor).unwrap();
+            assert_eq!(
+                port_row(&graph, node, &node.inputs()[1]),
+                ("Sidechain input".to_string(), expected.to_string())
+            );
+        }
+    }
 }
