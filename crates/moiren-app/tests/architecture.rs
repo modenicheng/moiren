@@ -127,10 +127,10 @@ fn edge_label(dep: &Value) -> String {
 fn tier_table(metadata: &Value) -> BTreeMap<&str, u64> {
     let mut tiers = BTreeMap::new();
     for package in packages_of(metadata) {
-        if let Some(ci) = ci_of(package) {
-            if let Ok(tier) = tier_of(ci) {
-                tiers.insert(name_of(package), tier);
-            }
+        if let Some(ci) = ci_of(package)
+            && let Ok(tier) = tier_of(ci)
+        {
+            tiers.insert(name_of(package), tier);
         }
     }
     tiers
