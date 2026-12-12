@@ -389,7 +389,6 @@ impl ManagedDriver {
     /// owner runs, so both clear whenever the owner or the execution
     /// departs.
     fn poll_dynamics_observations(&self, c: &mut ServiceContext, snapshot: &host::ProjectSnapshot) {
-        // A replacement document can reuse node IDs while the old owner runs.
         if let Some(owner) = self.owner.as_ref()
             && owner.document == self.document
             && snapshot.state.execution == ExecutionState::Running
