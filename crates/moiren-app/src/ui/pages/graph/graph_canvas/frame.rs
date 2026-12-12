@@ -362,10 +362,16 @@ impl CanvasFrame {
                     return Some(self.world.resolve_bus_append(drag, node_id, node.channels));
                 }
                 let target = match drag.direction {
+                    // Body drops never land on a sidechain input (design 27):
+                    // only the main inputs compete for the nearest anchor,
+                    // however close the cursor sits to a sidechain port. The
+                    // filter runs on the paired record so anchors keep their
+                    // port mapping.
                     PortDirection::Output => node
                         .input_ports
                         .iter()
                         .zip(&layout.inputs)
+                        .filter(|(port, _)| port.kind == moiren_core::graph::PortKind::Main)
                         .min_by(|(_, a), (_, b)| {
                             (a.0 - local.0)
                                 .hypot(a.1 - local.1)
