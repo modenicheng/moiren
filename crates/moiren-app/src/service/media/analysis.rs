@@ -4,6 +4,7 @@
 //! the file decoding itself runs on the analysis job lane (see
 //! `service::managed::analysis`), never on the service thread.
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -120,11 +121,28 @@ pub fn console_path(media: &MediaState, current: Option<usize>) -> Option<&Path>
         .map(|track| track.path.as_path())
 }
 
+/// Largest cover the decoder accepts on a side, in pixels. The tile shows
+/// the art at a fraction of this; the limit keeps a crafted or absurd scan
+/// from allocating gigabytes before it is ever scaled down.
+const MAX_COVER_SIDE: u32 = 4096;
+
 /// Decodes embedded cover bytes and center-crops them to a [`COVER_SIZE`]
-/// square. `None` for bytes the image decoders reject or that decode to
-/// nothing.
+/// square. `None` for bytes the image decoders reject, that decode to
+/// nothing, or that exceed [`MAX_COVER_SIDE`] on a side.
 pub fn decode_cover(data: &[u8]) -> Option<CoverPixels> {
-    let decoded = image::load_from_memory(data).ok()?;
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    // Strict limits, checked before the pixel buffer is allocated: a few
+    // MiB of compressed data can declare tens of thousands of pixels a
+    // side. The allocation bound covers 16-bit sources, which are wider
+    // than RGBA8 before the conversion below.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_COVER_SIDE);
+    limits.max_image_height = Some(MAX_COVER_SIDE);
+    limits.max_alloc = Some(u64::from(MAX_COVER_SIDE) * u64::from(MAX_COVER_SIDE) * 2 * 4);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
     let rgba = decoded.to_rgba8();
     let (width, height) = (rgba.width(), rgba.height());
     if width == 0 || height == 0 {

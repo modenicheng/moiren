@@ -165,6 +165,24 @@ fn garbage_cover_bytes_decode_to_nothing() {
     assert_eq!(decode_cover(b"not an image at all"), None);
 }
 
+/// The side limit is strict and checked before the decode allocates: one
+/// pixel past it refuses the cover, however little the file compresses to.
+#[test]
+fn a_cover_past_the_side_limit_is_refused() {
+    let color = [12, 200, 77, 255];
+    let at_limit = uniform_png(MAX_COVER_SIDE, 1, color);
+    assert!(
+        decode_cover(&at_limit).is_some(),
+        "a cover exactly at the limit still decodes"
+    );
+    let past_limit = uniform_png(MAX_COVER_SIDE + 1, 1, color);
+    assert_eq!(
+        decode_cover(&past_limit),
+        None,
+        "a cover past the limit is refused before it allocates"
+    );
+}
+
 #[test]
 fn empty_cover_bytes_decode_to_nothing() {
     assert_eq!(decode_cover(&[]), None);
