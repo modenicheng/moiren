@@ -25,6 +25,8 @@ const LEGACY_DYNAMICS_SINGLE_INPUT: &str = include_str!(
     "../../../foundation/moiren-project/tests/fixtures/legacy-dynamics-single-input.json"
 );
 
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
 pub(super) struct TestDirectory(PathBuf);
 impl TestDirectory {
     pub(super) fn new() -> Self {

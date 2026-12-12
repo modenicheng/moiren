@@ -4,7 +4,7 @@
 use super::edit::edit_candidate;
 use super::{GraphEdit, GraphNodeState, GraphSnapshot, GraphSubject, ServiceGraph};
 use crate::service::fault_causes::{EditFailureKind, MIXER_INVALID, MONO_SWAP_ONLY_BALANCE};
-use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId};
+use moiren_core::graph::{LogicalGraph, NodeId, PortId};
 use moiren_core::protocol::ParamValue;
 use moiren_engine::host::ParameterTarget;
 use std::collections::BTreeSet;
