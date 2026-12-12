@@ -1,0 +1,27 @@
+{
+  "inputs": {
+    "assets/logos/moiren-2c-mark-light.svg": "50c3b79a22135e9a98d6e7dec9a758564e9c7b50b310c9795f0626bd08c3facb",
+    "assets/logos/moiren-2c-mark-dark.svg": "fd2f0f670faa656481c7f40accb7bc5bc422e97c8195afe7d7d3f5a5116f904c"
+  },
+  "outputs": {
+    "assets/generated/app/tray-light-32.rgba": "7bbc4ae79368f41c42148461eff9429751130887bcb7d72a9eab1f6fd0e8d8f4",
+    "assets/generated/app/tray-dark-32.rgba": "d0c92dec0f879ce8e51688958f19627e27e77c2be65ca8cf008c7a6e83e137c6",
+    "assets/generated/app/app-32.rgba": "f6ad8ca7991641bfcaa188ce5bcd5484c0ec6675be53fe954e8586702cde821c",
+    "assets/generated/app/moiren.ico": "28fa173c436f90858467a47c0e64a671caced45f3c19e1dab1433ef6e926cfc7",
+    "assets/generated/plugin-host/plugin-pin-16.rgba": "410a8287a3aa90f5fa20047d5c9033aa4cd3625aa0900b0886762161bbc5bbad",
+    "assets/generated/plugin-host/plugin-pin-24.rgba": "3a4c246b798b0e8ae3c520f90a0ee761ce1f4f5628299eaaf4f29c406c371574",
+    "assets/generated/plugin-host/plugin-pin-32.rgba": "f8519851e6dd6dab5a13738887c7f157c2983752b9042232c64c4d1892c8ceb1",
+    "assets/generated/plugin-host/plugin-maximize-16.rgba": "33949328aeae2dc97c9f77707b7afa235eeba6b9c3195a85fabb05dbd06a97e2",
+    "assets/generated/plugin-host/plugin-maximize-24.rgba": "2a27e6b6822b43deedc0728fb35e3aa3ff08d89679e9ef78019f5815c406dbe1",
+    "assets/generated/plugin-host/plugin-maximize-32.rgba": "e6c59ab469f3b9bc47c83ea83d72962dace021fa5ca8a7d58b3120f90954fa6e",
+    "assets/generated/plugin-host/plugin-minimize-16.rgba": "e45a53247a588673efad59ae722f8aab794c01dd6ea2130123a6ab631613522a",
+    "assets/generated/plugin-host/plugin-minimize-24.rgba": "296d2cf6049eea4c0e095db4c20e4251c1bff8caedba1b9384026ade43e79c09",
+    "assets/generated/plugin-host/plugin-minimize-32.rgba": "176b3a46a9a6aeadde1afbfd2f3d808bc7057f25be185f17f30a70a544ba3343",
+    "assets/generated/plugin-host/plugin-close-16.rgba": "88caeb8f1b0cd1f706de130db32ccf9f515f8920142e8a5fd79c61b22dded00b",
+    "assets/generated/plugin-host/plugin-close-24.rgba": "b4ad84ecb6b6db260685353ad3fee703049d411df9e07fa35349b558198e7483",
+    "assets/generated/plugin-host/plugin-close-32.rgba": "248e953050945c1b3f96af66f223417e701cb1f7a6c1b699177c579c4ce093fb"
+  },
+  "generator": {
+    "tools/gen-icons/src/main.rs": "fe203248b9a47881dad102b4456234f5a26476ee6e0f488feba67f94367f17e7"
+  }
+}

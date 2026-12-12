@@ -39,7 +39,9 @@ try {
         $env:RUSTFLAGS = $previousRustFlags
     }
     $exe = ($messages | Where-Object executable).executable
-    $icon = Join-Path ($messages | Where-Object reason -eq 'build-script-executed').out_dir 'moiren.ico'
+    # The multi-size icon is pre-rendered by tools/gen-icons and committed;
+    # no need to dig it out of the build script's OUT_DIR.
+    $icon = Join-Path $root 'assets/generated/app/moiren.ico'
     New-Item -ItemType Directory -Path $output -Force | Out-Null
     & $compiler "/DAppVersion=$version" "/DAppExe=$exe" "/DAppIcon=$icon" "/DPackageDir=$output" "$PSScriptRoot/moiren.iss"
 
