@@ -623,6 +623,92 @@ pub(crate) use worker::{
 };
 pub use worker::{run_forced_plugin_scan, run_sandbox_scan};
 
+/// Library fixtures for the suites that classify a plugin's extra inputs
+/// by bus role — one copy for `ui::ports`, the canvas, the matrix, the
+/// inspector and the mixer (design 27 R-8).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::PluginLibrary;
+    use crate::service::{GraphEdit, PluginAssignment, ServiceContext};
+    use moiren_plugins::sandbox::{SandboxDescriptor, SandboxReport};
+    use moiren_plugins::spec::{
+        PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginFormat,
+    };
+
+    /// A plugin library with one stereo entry whose extra inputs carry
+    /// `roles` in declaration order; returns the library and the entry's
+    /// stable id. The classifiers read the role alone — the format is
+    /// incidental (real `Aux` inputs come from VST2, design 27 R-8).
+    pub(crate) fn role_library(roles: &[PluginBusRole]) -> (PluginLibrary, String) {
+        let descriptor = PluginDescriptor {
+            format: PluginFormat::Clap,
+            path: "/plugins/roles-fixture.clap".into(),
+            id: "org.moiren.roles-fixture".into(),
+            name: "Roles Fixture".into(),
+            vendor: "Moiren".into(),
+            version: "1.0".into(),
+            input_channels: 2,
+            output_channels: 2,
+            is_synth: false,
+            has_editor: false,
+            categories: Vec::new(),
+            buses: PluginBusLayout {
+                aux_inputs: roles
+                    .iter()
+                    .enumerate()
+                    .map(|(bus, role)| PluginAudioBus {
+                        index: bus as u32,
+                        name: format!("Aux {bus}"),
+                        channels: 2,
+                        role: *role,
+                        default_active: true,
+                    })
+                    .collect(),
+                aux_outputs: Vec::new(),
+            },
+        };
+        let key = descriptor.stable_id();
+        (
+            crate::service::PluginLibrary::from_sandbox_report(SandboxReport {
+                descriptors: vec![SandboxDescriptor {
+                    descriptor,
+                    parameters: Vec::new(),
+                    latency_frames: 0,
+                    presets: Vec::new(),
+                }],
+                failures: Vec::new(),
+            }),
+            key,
+        )
+    }
+
+    /// A service context whose graph holds one Plugin node bound to a
+    /// library entry with the given bus roles. `replace_plugins` is the
+    /// only entry point that may swap the library: it also installs it
+    /// into the graph domain the plugin edits read.
+    pub(crate) fn plugin_with_roles(
+        roles: &[PluginBusRole],
+    ) -> (ServiceContext, moiren_core::graph::NodeId) {
+        let (library, key) = role_library(roles);
+        let mut context = ServiceContext::default();
+        context.replace_plugins(library);
+        context
+            .graph
+            .edit(GraphEdit::AddPluginNode {
+                label: "FX".into(),
+                channels: 2,
+                assignment: PluginAssignment {
+                    id: key,
+                    preset: None,
+                    preset_program: None,
+                },
+            })
+            .unwrap();
+        let node = context.graph.snapshot().graph.nodes().last().unwrap().id();
+        (context, node)
+    }
+}
+
 #[cfg(test)]
 #[path = "plugins/tests.rs"]
 mod tests;

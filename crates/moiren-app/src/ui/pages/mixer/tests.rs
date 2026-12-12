@@ -1,5 +1,6 @@
 use super::super::{Page, WorkspaceView};
 use super::model::reorder;
+use crate::service::test_support::plugin_with_roles;
 use crate::ui::editors::{PAN_STEP, fader_readout_gain};
 use crate::ui::shell::StudioShell;
 use crate::ui::shell::test_harness::{
@@ -4800,55 +4801,6 @@ fn feed_compressor(
     })
 }
 
-/// A plugin library with one stereo entry whose extra inputs carry `roles`
-/// in declaration order; returns the library and the entry's stable id.
-/// The classifier reads the role alone — the format is incidental (real
-/// `Aux` inputs come from VST2, design 27 R-8).
-fn plugin_library_with(roles: &[PluginBusRole]) -> (crate::service::PluginLibrary, String) {
-    use moiren_plugins::sandbox::{SandboxDescriptor, SandboxReport};
-    use moiren_plugins::spec::{PluginAudioBus, PluginBusLayout, PluginDescriptor, PluginFormat};
-    let descriptor = PluginDescriptor {
-        format: PluginFormat::Clap,
-        path: "/plugins/roles-fixture.clap".into(),
-        id: "org.moiren.roles-fixture".into(),
-        name: "Roles Fixture".into(),
-        vendor: "Moiren".into(),
-        version: "1.0".into(),
-        input_channels: 2,
-        output_channels: 2,
-        is_synth: false,
-        has_editor: false,
-        categories: Vec::new(),
-        buses: PluginBusLayout {
-            aux_inputs: roles
-                .iter()
-                .enumerate()
-                .map(|(bus, role)| PluginAudioBus {
-                    index: bus as u32,
-                    name: format!("Aux {bus}"),
-                    channels: 2,
-                    role: *role,
-                    default_active: true,
-                })
-                .collect(),
-            aux_outputs: Vec::new(),
-        },
-    };
-    let key = descriptor.stable_id();
-    (
-        crate::service::PluginLibrary::from_sandbox_report(SandboxReport {
-            descriptors: vec![SandboxDescriptor {
-                descriptor,
-                parameters: Vec::new(),
-                latency_frames: 0,
-                presets: Vec::new(),
-            }],
-            failures: Vec::new(),
-        }),
-        key,
-    )
-}
-
 /// Without a sidechain edge the ordinary row carries no `SC` tag: a
 /// main-input-only strip reads exactly as before.
 #[gpui_kit::test]
@@ -5127,32 +5079,12 @@ fn a_send_onto_a_sidechain_input_is_tagged_sc(cx: &mut TestAppContext) {
 /// sidechain input does not earn the term (design 27 R-8).
 #[gpui_kit::test]
 fn an_unconfirmed_plugin_input_is_tagged_aux(cx: &mut TestAppContext) {
-    let (library, key) = plugin_library_with(&[PluginBusRole::Aux]);
-    let mut context = crate::service::ServiceContext::default();
-    context.replace_plugins(library);
-    context
-        .graph
-        .edit(crate::service::GraphEdit::AddPluginNode {
-            label: "FX".into(),
-            channels: 2,
-            assignment: crate::service::PluginAssignment {
-                id: key,
-                preset: None,
-                preset_program: None,
-            },
-        })
-        .unwrap();
+    let (context, plugin) = plugin_with_roles(&[PluginBusRole::Aux]);
     let (view, cx, runtime) = test_shell_with(cx, context);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
-    let (plugin, aux_in) = view.update(cx, |shell, cx| {
+    let aux_in = view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        let plugin = graph
-            .nodes()
-            .iter()
-            .find(|node| node.kind() == NodeKind::Plugin)
-            .expect("the context added the plugin node")
-            .id();
         // The fixture's premise, checked where a failure reads as one: the
         // node is bound and carries the main input plus the declared aux.
         let inputs = graph.get_node(plugin).unwrap().inputs();
@@ -5171,7 +5103,7 @@ fn an_unconfirmed_plugin_input_is_tagged_aux(cx: &mut TestAppContext) {
             .plugin
             .is_some();
         assert!(bound, "the fixture binds the node to a library entry");
-        (plugin, inputs[1].id())
+        inputs[1].id()
     });
     view.update(cx, |shell, cx| {
         shell.state.update(cx, |state, _| {
@@ -5242,32 +5174,13 @@ fn an_unconfirmed_plugin_input_is_tagged_aux(cx: &mut TestAppContext) {
 /// next press selects, so they stay `input-sc-…` across the whole walk.
 #[gpui_kit::test]
 fn pressing_the_tag_walks_the_sidechain_routes_in_port_order(cx: &mut TestAppContext) {
-    let (library, key) = plugin_library_with(&[PluginBusRole::Sidechain, PluginBusRole::Sidechain]);
-    let mut context = crate::service::ServiceContext::default();
-    context.replace_plugins(library);
-    context
-        .graph
-        .edit(crate::service::GraphEdit::AddPluginNode {
-            label: "FX".into(),
-            channels: 2,
-            assignment: crate::service::PluginAssignment {
-                id: key,
-                preset: None,
-                preset_program: None,
-            },
-        })
-        .unwrap();
+    let (context, plugin) =
+        plugin_with_roles(&[PluginBusRole::Sidechain, PluginBusRole::Sidechain]);
     let (view, cx, runtime) = test_shell_with(cx, context);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
-    let (plugin, inputs) = view.update(cx, |shell, cx| {
+    let inputs = view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph.graph;
-        let plugin = graph
-            .nodes()
-            .iter()
-            .find(|node| node.kind() == NodeKind::Plugin)
-            .expect("the context added the plugin node")
-            .id();
         let inputs = graph
             .get_node(plugin)
             .unwrap()
@@ -5291,7 +5204,7 @@ fn pressing_the_tag_walks_the_sidechain_routes_in_port_order(cx: &mut TestAppCon
             3,
             "the fixture descriptor declares one main plus two sidechains"
         );
-        (plugin, inputs)
+        inputs
     });
     view.update(cx, |shell, cx| {
         shell.state.update(cx, |state, _| {

@@ -45,6 +45,8 @@ pub use latency::AudioLatencyProfile;
 use managed::LevelRegistry;
 pub use managed::{LevelLease, LevelSource, ManagedDriver};
 pub use moiren_engine::audio_config::*;
+#[cfg(test)]
+pub(crate) use plugins::test_support;
 pub use plugins::{
     PluginAssignment, PluginAvailability, PluginEntry, PluginLibrary, PluginProbeFailure,
     PluginProbeFailureKind, PluginQuarantine, PluginScanScope, PluginUnsupported, empty_library,
