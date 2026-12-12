@@ -269,17 +269,7 @@ fn clock_startup_rejects_original_small_target_failures_at_actual_periods() {
     }
 }
 
-#[test]
-fn clock_startup_joint_queue_matrix_handles_staggered_owners() {
-    let seconds = std::env::var("MOIREN_STARTUP_SIM_SECONDS")
-        .ok()
-        .map(|value| {
-            value
-                .parse::<u32>()
-                .expect("simulation duration is an integer")
-        })
-        .unwrap_or(120);
-    assert!((120..=7_200).contains(&seconds));
+fn run_startup_matrix(start_order: StartOrder, seconds: u32) {
     let mut cases = Vec::new();
     for input_rate in [44_100, 48_000] {
         for render_period in [336, 480] {
@@ -290,21 +280,15 @@ fn clock_startup_joint_queue_matrix_handles_staggered_owners() {
             };
             for drift_ppm in [-1_000, 0, 1_000] {
                 for &phase_frames in phases {
-                    for start_order in [
-                        StartOrder::Together,
-                        StartOrder::CaptureFirst,
-                        StartOrder::RenderFirst,
-                    ] {
-                        cases.push(StartupCase {
-                            input_rate,
-                            render_period,
-                            drift_ppm,
-                            phase_frames,
-                            start_order,
-                            segment_frames: 256,
-                            prefill_capacity: false,
-                        });
-                    }
+                    cases.push(StartupCase {
+                        input_rate,
+                        render_period,
+                        drift_ppm,
+                        phase_frames,
+                        start_order,
+                        segment_frames: 256,
+                        prefill_capacity: false,
+                    });
                 }
             }
         }
@@ -336,6 +320,48 @@ fn clock_startup_joint_queue_matrix_handles_staggered_owners() {
             result.bridge.correction_ppm,
         );
     });
+}
+
+#[test]
+fn clock_startup_joint_queue_matrix_handles_staggered_owners_starting_together() {
+    let seconds = std::env::var("MOIREN_STARTUP_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7_200).contains(&seconds));
+    run_startup_matrix(StartOrder::Together, seconds);
+}
+
+#[test]
+fn clock_startup_joint_queue_matrix_handles_staggered_owners_capture_first() {
+    let seconds = std::env::var("MOIREN_STARTUP_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7_200).contains(&seconds));
+    run_startup_matrix(StartOrder::CaptureFirst, seconds);
+}
+
+#[test]
+fn clock_startup_joint_queue_matrix_handles_staggered_owners_render_first() {
+    let seconds = std::env::var("MOIREN_STARTUP_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7_200).contains(&seconds));
+    run_startup_matrix(StartOrder::RenderFirst, seconds);
 }
 
 #[test]

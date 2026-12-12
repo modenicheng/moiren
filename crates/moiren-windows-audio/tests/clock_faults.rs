@@ -241,32 +241,20 @@ fn clock_faults_reject_capture_stall_without_declared_input_reserve() {
     }
 }
 
-#[test]
-fn clock_faults_joint_queue_handles_bursts_stalls_and_pause_recovery() {
-    let seconds = std::env::var("MOIREN_FAULT_SIM_SECONDS")
-        .ok()
-        .map(|value| {
-            value
-                .parse::<u32>()
-                .expect("simulation duration is an integer")
-        })
-        .unwrap_or(120);
-    assert!((120..=7200).contains(&seconds));
+fn run_fault_matrix(fault: Fault, seconds: u32) {
     let mut cases = Vec::new();
-    for fault in [Fault::Burst, Fault::CaptureStall, Fault::RenderPause] {
-        for input_rate in [44_100, 48_000] {
-            for drift_ppm in [-1000, 0, 1000] {
-                for phase_frames in [0, 84, 168, 252] {
-                    for render_first in [false, true] {
-                        cases.push(FaultCase {
-                            fault,
-                            input_rate,
-                            drift_ppm,
-                            phase_frames,
-                            render_first,
-                            segment_frames: 256,
-                        });
-                    }
+    for input_rate in [44_100, 48_000] {
+        for drift_ppm in [-1000, 0, 1000] {
+            for phase_frames in [0, 84, 168, 252] {
+                for render_first in [false, true] {
+                    cases.push(FaultCase {
+                        fault,
+                        input_rate,
+                        drift_ppm,
+                        phase_frames,
+                        render_first,
+                        segment_frames: 256,
+                    });
                 }
             }
         }
@@ -334,4 +322,46 @@ fn clock_faults_joint_queue_handles_bursts_stalls_and_pause_recovery() {
             result.bridge.low_water_guard_frames,
         );
     });
+}
+
+#[test]
+fn clock_faults_joint_queue_survives_bursts() {
+    let seconds = std::env::var("MOIREN_FAULT_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7200).contains(&seconds));
+    run_fault_matrix(Fault::Burst, seconds);
+}
+
+#[test]
+fn clock_faults_joint_queue_survives_capture_stalls() {
+    let seconds = std::env::var("MOIREN_FAULT_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7200).contains(&seconds));
+    run_fault_matrix(Fault::CaptureStall, seconds);
+}
+
+#[test]
+fn clock_faults_joint_queue_survives_render_pause_recovery() {
+    let seconds = std::env::var("MOIREN_FAULT_SIM_SECONDS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .expect("simulation duration is an integer")
+        })
+        .unwrap_or(120);
+    assert!((120..=7200).contains(&seconds));
+    run_fault_matrix(Fault::RenderPause, seconds);
 }
