@@ -209,8 +209,10 @@ fn dist(from: (f32, f32), to: (f32, f32)) -> f32 {
     ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt()
 }
 
-/// One filled triangle in window space: the corners project through the
-/// camera — a translation only — into a closed fill path.
+/// One filled triangle in window space. The corners are canvas-space
+/// points — the camera already put the anchor and the zoom into them — so
+/// `window_rect` only shifts them by the canvas origin on the way into a
+/// closed fill path.
 fn paint_triangle(frame: &CanvasFrame, corners: [(f32, f32); 3], color: Hsla, window: &mut Window) {
     let at = |corner: (f32, f32)| {
         frame
