@@ -1121,6 +1121,9 @@ _version: 2
 "Sidechain input: %{name}":
   en: "Sidechain input: %{name}"
   zh-CN: "侧链输入：%{name}"
+"Aux input: %{name}":
+  en: "Aux input: %{name}"
+  zh-CN: "Aux 输入：%{name}"
 "Remove this input":
   en: Remove this input
   zh-CN: 移除输入
