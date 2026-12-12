@@ -12,7 +12,7 @@ use super::*;
 use crate::service::RecordingPhase;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, RecordingLayout};
 use crate::ui::shell::hot::{HotLayerView, HotSurface};
-use crate::ui::shell::panel::{ArcSnapshot, CachedPanel, PanelHost};
+use crate::ui::shell::panel::{ArcSnapshot, CachedPanel, PanelHost, PublishRef};
 use std::rc::Rc;
 
 /// The Graph page panel behind [`PanelHost`]: the canvas world, library, and
@@ -38,6 +38,14 @@ pub(crate) struct ControlsKey {
     // the page even while the graph compares equal; the ArcSnapshot keeps
     // the usual publish on the pointer fast path.
     catalog: ArcSnapshot<crate::service::DeviceCatalog>,
+    // The world also names a plugin's extra inputs by the library it was
+    // projected against (`ui::ports::input_mark` reads the assigned
+    // plugin's bus roles), so a library-only swap must rebuild the page
+    // while the graph compares equal. The library's value equality walks
+    // its records, and a fresh Arc only ever follows a real swap
+    // (`ServiceContext::replace_plugins` keeps the old Arc on a
+    // content-equal refresh), so identity keys it.
+    plugins: PublishRef<crate::service::PluginLibrary>,
     app_rows: Vec<super::virtual_apps::ApplicationLayoutKey>,
     generation: crate::service::SessionGeneration,
     phase: SessionPhase,
@@ -77,6 +85,7 @@ impl ControlsKey {
         Self {
             graph: ArcSnapshot::new(snapshot.graph.clone()),
             catalog: ArcSnapshot::new(snapshot.catalog.clone()),
+            plugins: PublishRef::new(std::sync::Arc::clone(&snapshot.plugins)),
             app_rows: super::virtual_apps::row_layouts(snapshot),
             generation: snapshot.generation,
             phase: snapshot.phase,
@@ -158,6 +167,9 @@ impl CachedPanel for GraphPanel {
 pub(crate) struct WorldCache {
     graph: ArcSnapshot<crate::service::GraphSnapshot>,
     catalog: ArcSnapshot<crate::service::DeviceCatalog>,
+    // The same input as the page key's `plugins`, for the same reason: the
+    // marks a world carries are read against this library.
+    plugins: PublishRef<crate::service::PluginLibrary>,
     app_rows: Vec<super::virtual_apps::ApplicationLayoutKey>,
     positions: std::collections::HashMap<moiren_core::graph::NodeId, (f32, f32)>,
     source_classes:
@@ -184,6 +196,7 @@ impl WorldCache {
         Self {
             graph: ArcSnapshot::new(snapshot.graph.clone()),
             catalog: ArcSnapshot::new(snapshot.catalog.clone()),
+            plugins: PublishRef::new(std::sync::Arc::clone(&snapshot.plugins)),
             app_rows: super::virtual_apps::row_layouts(snapshot),
             positions,
             source_classes,
@@ -203,11 +216,13 @@ impl WorldCache {
         >,
         detached: Option<moiren_core::graph::PortId>,
     ) -> bool {
-        // Pointer fast path on the graph and catalog; positions and source
-        // classes compare by value (an allocation-free O(n) walk) because
-        // they mutate in place — the classes key the cards' identity icons.
+        // Pointer fast path on the graph, the catalog and the plugin
+        // library; positions and source classes compare by value (an
+        // allocation-free O(n) walk) because they mutate in place — the
+        // classes key the cards' identity icons.
         self.graph == ArcSnapshot::new(snapshot.graph.clone())
             && self.catalog == ArcSnapshot::new(snapshot.catalog.clone())
+            && self.plugins == PublishRef::new(std::sync::Arc::clone(&snapshot.plugins))
             && self.app_rows == super::virtual_apps::row_layouts(snapshot)
             && self.positions == *positions
             && self.source_classes == *source_classes

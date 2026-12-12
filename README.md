@@ -45,7 +45,7 @@ cargo test --locked --workspace
 - ProfessionalBackend 支持在一张图中混用多个 WASAPI Shared/Exclusive 端点和一个立体声 ASIO 驱动，支持 f32/f64 Engine；专业路径使用预计算 windowed-sinc SRC，旧 Clock Bridge 路径仍保留原有算法。没有承诺多输出延迟补偿、物理端到端时延或长期无 XRUN。
 - ASIO 已有能力查询、原生回调诊断和有界通知恢复；FL Studio ASIO 能力查询成功，但持续 IO 与正常停止验收尚未通过，不代表原生声卡已验证。任意多通道路由、多 ASIO 驱动并用、虚拟音频驱动、CLAP/VST3、Named Pipe 和远程控制仍属后续能力。
 - EQ 支持 24 个可增删、旁通和精调的频段；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。
-- Compressor / Gate / Limiter 支持外部侧链（sidechain）检测：节点带一个侧链输入端口，检测源默认 Auto（连着外部侧链时走外部，未连线时走主输入）。侧链端口目前只在图与引擎里存在，界面还不显示、也不能从界面连接；呈现与控制面板属后续切片。
+- Compressor / Gate / Limiter 支持外部侧链（sidechain）检测：节点带一个侧链输入端口，检测源默认 Auto（连着外部侧链时走外部，未连线时走主输入）。侧链形状的输入端口已在画布、Mixer、Matrix 与 Inspector 里显示，可在画布连线、在 Matrix 建立；端口按是否声明过称 `SC` / `AUX`（设计 27 R-8）。检测源的选择与侧链控制面板属后续切片。
 - PreFader 支持 Gain 或已绑定 channel strip 的节点，并按各输出端口独立取 tap。
 
 ## 文档

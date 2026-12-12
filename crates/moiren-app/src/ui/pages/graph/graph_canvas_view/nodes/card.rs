@@ -1,6 +1,8 @@
 use gpui_kit::{
-    App, Bounds, ContentMask, FontWeight, PaintQuad, TransformationMatrix, point, px, size,
+    App, Bounds, ContentMask, FontWeight, Hsla, PaintQuad, PathBuilder, TransformationMatrix,
+    Window, point, px, size,
 };
+use moiren_core::graph::PortKind;
 use rust_i18n::t;
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout};
@@ -63,6 +65,10 @@ struct PortPaint<'a> {
     hint: Option<&'a TextLayout>,
     hint_text: String,
     hint_right: bool,
+    /// A sidechain-kind input paints as the inward triangle (design 27);
+    /// every other port keeps the ring. The `SC` and `AUX` marks share the
+    /// shape — only the hint text tells them apart.
+    sidechain: bool,
     occupied: bool,
 }
 
@@ -75,31 +81,51 @@ fn paint_port(
 ) {
     let Paint { shapes, window } = paint;
     let diameter = (theme::card::PORT_SOCKET * scale).max(4.);
-    let radius = diameter / 2.;
     let (x, y) = port.anchor;
-    let socket = frame.window_rect(Bounds {
-        origin: point(x - radius, y - radius),
-        size: size(diameter, diameter),
-    });
-    window.paint_quad(PaintQuad {
-        bounds: socket,
-        corner_radii: radius.into(),
-        background: theme::WINDOW_BG.into(),
-        border_widths: theme::card::PORT_OUTLINE.into(),
-        border_color: theme::TEXT_FAINT,
-        border_style: gpui_kit::BorderStyle::default(),
-    });
-    if port.occupied {
-        let pin = (theme::card::PORT_CONTACT * scale).max(1.);
-        rounded(
-            frame.window_rect(Bounds {
-                origin: point(x - pin / 2., y - pin / 2.),
-                size: size(pin, pin),
-            }),
-            theme::TEXT_FAINT,
-            pin / 2.,
-            window,
-        );
+    if port.sidechain {
+        // The sidechain role reads through shape, never through the main
+        // socket's ring (FRONTEND.md): an isosceles triangle pointing into
+        // the card. Unwired it wears the ring's faint edge over the window
+        // fill; wired it fills solid with the sidechain color, and the
+        // hint's `SC · nch` term carries the width.
+        let corners = sidechain_corners((x, y), diameter);
+        if port.occupied {
+            paint_triangle(frame, corners, theme::SIDECHAIN_ACTIVE, window);
+        } else {
+            paint_triangle(frame, corners, theme::TEXT_FAINT, window);
+            paint_triangle(
+                frame,
+                inset_triangle(corners, theme::card::PORT_OUTLINE),
+                theme::WINDOW_BG,
+                window,
+            );
+        }
+    } else {
+        let radius = diameter / 2.;
+        let socket = frame.window_rect(Bounds {
+            origin: point(x - radius, y - radius),
+            size: size(diameter, diameter),
+        });
+        window.paint_quad(PaintQuad {
+            bounds: socket,
+            corner_radii: radius.into(),
+            background: theme::WINDOW_BG.into(),
+            border_widths: theme::card::PORT_OUTLINE.into(),
+            border_color: theme::TEXT_FAINT,
+            border_style: gpui_kit::BorderStyle::default(),
+        });
+        if port.occupied {
+            let pin = (theme::card::PORT_CONTACT * scale).max(1.);
+            rounded(
+                frame.window_rect(Bounds {
+                    origin: point(x - pin / 2., y - pin / 2.),
+                    size: size(pin, pin),
+                }),
+                theme::TEXT_FAINT,
+                pin / 2.,
+                window,
+            );
+        }
     }
     if let Some(hint) = port.hint {
         paint_label(
@@ -118,6 +144,90 @@ fn paint_port(
             },
             cx,
         );
+    }
+}
+
+/// The sidechain port triangle's corners — apex, upper base, lower base —
+/// centered on the port anchor, so wires and hit-testing keep their point
+/// however the triangle is posed. The apex reaches 0.70 diameters into the
+/// card and the base sits 0.45 behind it (a [`theme::card::SIDECHAIN_BULK`]
+/// bounding box either way); the base's backward offset tucks the wire
+/// endpoint under the fill while the tip crosses the card edge.
+fn sidechain_corners(anchor: (f32, f32), diameter: f32) -> [(f32, f32); 3] {
+    let (x, y) = anchor;
+    let half = theme::card::SIDECHAIN_BULK * diameter / 2.;
+    [
+        (x + 0.70 * diameter, y),
+        (x - 0.45 * diameter, y - half),
+        (x - 0.45 * diameter, y + half),
+    ]
+}
+
+/// Erodes a triangle toward its incenter by `inset`: the inradius less the
+/// inset scales every corner off the incenter, keeping each edge parallel to
+/// the original — how the port outline's stroke becomes the triangle's inner
+/// face. At or past the inradius (or at zero) it returns the corners
+/// unchanged rather than a degenerate or flipped face.
+fn inset_triangle(corners: [(f32, f32); 3], inset: f32) -> [(f32, f32); 3] {
+    let [(ax, ay), (bx, by), (cx, cy)] = corners;
+    // The sides opposite each corner are the incenter's barycentric
+    // weights, and the perimeter the inradius divides (r = area / (p / 2)).
+    let ab = dist((ax, ay), (bx, by));
+    let bc = dist((bx, by), (cx, cy));
+    let ca = dist((cx, cy), (ax, ay));
+    let perimeter = ab + bc + ca;
+    if perimeter <= 0. {
+        return corners;
+    }
+    let area = ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)).abs() / 2.;
+    let r = 2. * area / perimeter;
+    if inset <= 0. || r <= 0. || inset >= r {
+        return corners;
+    }
+    let incenter = (
+        (bc * ax + ca * bx + ab * cx) / perimeter,
+        (bc * ay + ca * by + ab * cy) / perimeter,
+    );
+    let k = (r - inset) / r;
+    [
+        (
+            incenter.0 + (ax - incenter.0) * k,
+            incenter.1 + (ay - incenter.1) * k,
+        ),
+        (
+            incenter.0 + (bx - incenter.0) * k,
+            incenter.1 + (by - incenter.1) * k,
+        ),
+        (
+            incenter.0 + (cx - incenter.0) * k,
+            incenter.1 + (cy - incenter.1) * k,
+        ),
+    ]
+}
+
+fn dist(from: (f32, f32), to: (f32, f32)) -> f32 {
+    ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt()
+}
+
+/// One filled triangle in window space. The corners are canvas-space
+/// points — the camera already put the anchor and the zoom into them — so
+/// `window_rect` only shifts them by the canvas origin on the way into a
+/// closed fill path.
+fn paint_triangle(frame: &CanvasFrame, corners: [(f32, f32); 3], color: Hsla, window: &mut Window) {
+    let at = |corner: (f32, f32)| {
+        frame
+            .window_rect(Bounds {
+                origin: point(corner.0, corner.1),
+                size: size(0., 0.),
+            })
+            .origin
+    };
+    let mut fill = PathBuilder::fill();
+    fill.move_to(at(corners[0]));
+    fill.line_to(at(corners[1]));
+    fill.line_to(at(corners[2]));
+    if let Ok(path) = fill.build() {
+        window.paint_path(path, color);
     }
 }
 
@@ -369,8 +479,9 @@ pub(in crate::ui) fn paint_node(
             PortPaint {
                 anchor,
                 hint: Some(hint),
-                hint_text: format!("{}ch", port.channels),
+                hint_text: port.hint_text(),
                 hint_right: false,
+                sidechain: port.kind == PortKind::Sidechain,
                 occupied: frame
                     .world
                     .wires
@@ -398,6 +509,7 @@ pub(in crate::ui) fn paint_node(
                 } else {
                     format!("{}ch", port.map_or(node.channels, |port| port.channels))
                 },
+                sidechain: false,
                 occupied: port.is_some_and(|port| {
                     frame
                         .world
@@ -412,5 +524,127 @@ pub(in crate::ui) fn paint_node(
             },
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{inset_triangle, sidechain_corners};
+    use crate::ui::theme::card::{PORT_OUTLINE, PORT_SOCKET, SIDECHAIN_BULK};
+
+    fn dist(from: (f32, f32), to: (f32, f32)) -> f32 {
+        ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt()
+    }
+
+    /// The inradius by the same formula the drawing code derives it from.
+    fn inradius(corners: [(f32, f32); 3]) -> f32 {
+        let [(ax, ay), (bx, by), (cx, cy)] = corners;
+        let perimeter =
+            dist((ax, ay), (bx, by)) + dist((bx, by), (cx, cy)) + dist((cx, cy), (ax, ay));
+        let area = ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)).abs() / 2.;
+        2. * area / perimeter
+    }
+
+    #[test]
+    fn sidechain_triangle_points_into_the_card() {
+        let anchor = (120., 300.);
+        let [(tip_x, tip_y), (top_x, top_y), (bottom_x, bottom_y)] =
+            sidechain_corners(anchor, PORT_SOCKET);
+        assert!(
+            tip_x > top_x && tip_x > bottom_x,
+            "the apex crosses the card edge"
+        );
+        assert_eq!(top_x, bottom_x, "the base stands vertical");
+        assert!(
+            ((top_y + bottom_y) / 2. - anchor.1).abs() < 1e-4,
+            "the base centers on the anchor"
+        );
+        assert_eq!(tip_y, anchor.1, "the apex rides the anchor");
+    }
+
+    #[test]
+    fn sidechain_triangle_matches_the_socket_bulk() {
+        let diameter = PORT_SOCKET;
+        let corners = sidechain_corners((0., 0.), diameter);
+        let xs = corners.map(|(x, _)| x);
+        let ys = corners.map(|(_, y)| y);
+        let width = xs.iter().cloned().fold(f32::MIN, f32::max)
+            - xs.iter().cloned().fold(f32::MAX, f32::min);
+        let height = ys.iter().cloned().fold(f32::MIN, f32::max)
+            - ys.iter().cloned().fold(f32::MAX, f32::min);
+        assert!((width - SIDECHAIN_BULK * diameter).abs() < 1e-4);
+        assert!((height - SIDECHAIN_BULK * diameter).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sidechain_triangle_scales_with_the_socket() {
+        let anchor = (40., -80.);
+        let base = sidechain_corners(anchor, PORT_SOCKET);
+        let scaled = sidechain_corners(anchor, 2. * PORT_SOCKET);
+        for index in 0..3 {
+            let (fx, fy) = base[index];
+            let (tx, ty) = scaled[index];
+            assert!((tx - anchor.0 - 2. * (fx - anchor.0)).abs() < 1e-4);
+            assert!((ty - anchor.1 - 2. * (fy - anchor.1)).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn inset_triangle_shrinks_toward_the_incenter() {
+        let corners = sidechain_corners((0., 0.), PORT_SOCKET);
+        assert_eq!(inset_triangle(corners, 0.), corners);
+
+        let inset = PORT_OUTLINE;
+        let inner = inset_triangle(corners, inset);
+        let [(ax, ay), (bx, by), (cx, cy)] = corners;
+        let ab = dist((ax, ay), (bx, by));
+        let bc = dist((bx, by), (cx, cy));
+        let ca = dist((cx, cy), (ax, ay));
+        let perimeter = ab + bc + ca;
+        let r = inradius(corners);
+        let center = (
+            (bc * ax + ca * bx + ab * cx) / perimeter,
+            (bc * ay + ca * by + ab * cy) / perimeter,
+        );
+        // Every inner corner rides its incenter→outer-corner ray at the
+        // same share of the radius.
+        let ratio = (r - inset) / r;
+        for index in 0..3 {
+            let (ox, oy) = corners[index];
+            let (ix, iy) = inner[index];
+            assert!((center.0 + ratio * (ox - center.0) - ix).abs() < 1e-4);
+            assert!((center.1 + ratio * (oy - center.1) - iy).abs() < 1e-4);
+        }
+        // The face gives up exactly the stroke's width: the incenter stands
+        // `r - inset` from the inner base edge.
+        let to_edge = |point: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+            ((b.0 - a.0) * (a.1 - point.1) - (a.0 - point.0) * (b.1 - a.1)).abs() / dist(a, b)
+        };
+        let to_base = to_edge(center, inner[1], inner[2]);
+        assert!((to_base - (r - inset)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn inset_triangle_refuses_impossible_insets() {
+        let corners = sidechain_corners((0., 0.), PORT_SOCKET);
+        let r = inradius(corners);
+        assert_eq!(
+            inset_triangle(corners, -0.5),
+            corners,
+            "a negative inset is no inset"
+        );
+        assert_eq!(
+            inset_triangle(corners, r),
+            corners,
+            "a full-radius inset erases the face"
+        );
+        assert_eq!(
+            inset_triangle(corners, r + 1.),
+            corners,
+            "an oversized inset never flips"
+        );
+        // A collapsed triangle has no inradius: the guard keeps it NaN-free.
+        let collapsed = [(1., 1.); 3];
+        assert_eq!(inset_triangle(collapsed, 0.5), collapsed);
     }
 }

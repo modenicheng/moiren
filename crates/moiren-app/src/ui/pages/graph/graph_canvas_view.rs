@@ -477,6 +477,21 @@ pub(in crate::ui) fn paint_connection_drag(
 /// stay inside the element.
 const PREVIEW_PORT_PAD: f32 = 4.;
 
+/// A fresh template card's port shape: sources only output, the sink only
+/// inputs, and the dynamics family already declares its sidechain input
+/// (design 27) so the ghost matches the card a drop creates. Split from
+/// [`node_drag_preview`] so tests can pin the counts against the real
+/// cards' projections.
+pub(super) fn ghost_card_ports(template: super::node_catalog::NodeTemplate) -> (usize, bool) {
+    use super::node_catalog::NodeTemplate;
+    match template {
+        NodeTemplate::Input | NodeTemplate::Tone | NodeTemplate::Bus => (0, true),
+        NodeTemplate::Output => (1, false),
+        NodeTemplate::Compressor | NodeTemplate::Gate | NodeTemplate::Limiter => (2, true),
+        _ => (1, true),
+    }
+}
+
 /// Drag ghost for a library template: the exact default card the drop will
 /// create, painted by the shared node painter instead of a bare placeholder.
 pub(in crate::ui) fn node_drag_preview(
@@ -487,12 +502,7 @@ pub(in crate::ui) fn node_drag_preview(
     // that lands looks exactly like the card that was dragged.
     let icon = template.icon();
     let tint = template.tint();
-    // A fresh card's port shape: sources only output, the sink only inputs.
-    let (input_count, has_output) = match template {
-        NodeTemplate::Input | NodeTemplate::Tone | NodeTemplate::Bus => (0, true),
-        NodeTemplate::Output => (1, false),
-        _ => (1, true),
-    };
+    let (input_count, has_output) = ghost_card_ports(template);
     // The analyzer's ghost is the analyzer's shape: the wide 4:3 card with
     // its plot furniture, so the drop lands what the drag showed.
     let spectrum = template == NodeTemplate::Spectrum;
@@ -542,6 +552,7 @@ pub(in crate::ui) fn plugin_drag_preview(
     name: String,
     format_label: String,
     channels: usize,
+    sidechain_inputs: usize,
 ) -> impl IntoElement {
     let node = CanvasNode {
         node_id: None,
@@ -552,7 +563,10 @@ pub(in crate::ui) fn plugin_drag_preview(
         icon: Some("plug"),
         x: PREVIEW_PORT_PAD,
         y: PREVIEW_PORT_PAD,
-        input_count: 1,
+        // One main input plus every sidechain the descriptor declares: the
+        // ghost shows the port count the drop's port sync will create
+        // (design 27), even though a ghost carries no port ids yet.
+        input_count: 1 + sidechain_inputs,
         input_ports: Vec::new(),
         output_ports: Vec::new(),
         output_count: 1,

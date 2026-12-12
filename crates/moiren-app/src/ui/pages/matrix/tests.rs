@@ -13,7 +13,7 @@ use gpui_kit::{
     Entity, ScrollDelta, SharedString, TestAppContext, VisualTestContext, point, px, size,
 };
 
-use super::{Page, WorkspaceView};
+use super::{Page, WorkspaceView, input_columns};
 use crate::service::{AppRequest, GraphEdit};
 use crate::ui::shell::StudioShell;
 use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell, wait_until};
@@ -222,5 +222,112 @@ fn matrix_rows_follow_density_on_a_plain_notification(cx: &mut TestAppContext) {
         compact,
         "a density-neutral frame must keep the compact rows"
     );
+    finish_service(runtime);
+}
+
+/// A sidechain column wears its mark as an untruncated header chip and its
+/// cells name the destination with the " · SC" suffix, while a main input
+/// column's cells keep the bare node name — otherwise a screen reader
+/// cannot tell the columns of one node apart (design 27 R-8).
+#[gpui_kit::test]
+fn a_sidechain_column_wears_its_mark_and_names_its_cells(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                kind: moiren_core::graph::NodeKind::Compressor,
+                channels: 2,
+            }));
+        });
+        cx.notify();
+    });
+    poll(&view, cx);
+    open_matrix_page(&view, cx);
+
+    // The three indices straight off the snapshot: the Compressor's main
+    // and sidechain columns are their positions in `input_columns` (every
+    // node's inputs in order), and the Source's row is the number of output
+    // ports before it (rows unfold every node's outputs in node order).
+    // The display names come from the same snapshot the page reads.
+    let (source_row, main_column, mark_column, source, compressor) =
+        view.read_with(cx, |shell, cx| {
+            let snapshot = shell.state.read(cx).snapshot.graph.clone();
+            let graph = &snapshot.graph;
+            let compressor = graph
+                .nodes()
+                .iter()
+                .find(|node| node.kind() == moiren_core::graph::NodeKind::Compressor)
+                .unwrap()
+                .id();
+            let columns = input_columns(graph);
+            let main_column = columns
+                .iter()
+                .position(|(node, _, port)| {
+                    node.id() == compressor && port.kind() == moiren_core::graph::PortKind::Main
+                })
+                .unwrap();
+            let mark_column = columns
+                .iter()
+                .position(|(node, _, port)| {
+                    node.id() == compressor
+                        && port.kind() == moiren_core::graph::PortKind::Sidechain
+                })
+                .unwrap();
+            let mut source = None;
+            let mut source_row = 0;
+            for node in graph.nodes() {
+                if node.kind() == moiren_core::graph::NodeKind::Source {
+                    source = Some(node.id());
+                    break;
+                }
+                source_row += node.outputs().len();
+            }
+            let source = snapshot.node(source.unwrap()).unwrap().label.clone();
+            let compressor = snapshot.node(compressor).unwrap().label.clone();
+            (source_row, main_column, mark_column, source, compressor)
+        });
+    frame(cx);
+    cx.update(|window, _| {
+        let chip = window.find(SharedString::from(format!("matrix-col-sc-{mark_column}")));
+        assert!(
+            chip.visible(),
+            "the sidechain column's mark chip must be on screen"
+        );
+        let chip = chip.bounds();
+        // Inside its own header cell: the chip names the column it sits in
+        // and never leaves it, however long the node's name is.
+        let strip = window.find("matrix-column-header-strip").bounds();
+        let cell_left = strip.origin.x + px(mark_column as f32 * 112.);
+        let cell_right = strip.origin.x + px((mark_column as f32 + 1.) * 112.);
+        assert!(
+            chip.left() >= cell_left && chip.right() <= cell_right,
+            "the mark chip must stay inside its column's header cell: {chip:?} against {cell_left:?}..{cell_right:?}"
+        );
+        // The cell labels are read by their shape: the sentence around the
+        // names is localized, the mark suffix is not.
+        let marked = window
+            .find(SharedString::from(format!(
+                "route-{source_row}-{mark_column}"
+            )))
+            .label()
+            .unwrap()
+            .to_string();
+        assert!(
+            marked.starts_with(&source) && marked.contains(&format!("{compressor} · SC")),
+            "the sidechain column's cells are named by their mark: {marked}"
+        );
+        let main = window
+            .find(SharedString::from(format!(
+                "route-{source_row}-{main_column}"
+            )))
+            .label()
+            .unwrap()
+            .to_string();
+        assert!(
+            main.starts_with(&source) && main.contains(&compressor) && !main.contains("SC"),
+            "a single-main-input column keeps the bare node name: {main}"
+        );
+    });
     finish_service(runtime);
 }

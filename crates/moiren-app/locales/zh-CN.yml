@@ -446,6 +446,12 @@ _version: 2
 "Input %{index}":
   en: "Input %{index}"
   zh-CN: "输入 %{index}"
+"Sidechain input":
+  en: Sidechain input
+  zh-CN: 侧链输入
+"Aux input":
+  en: Aux input
+  zh-CN: Aux 输入
 "Output %{index}":
   en: "Output %{index}"
   zh-CN: "输出 %{index}"
@@ -689,6 +695,9 @@ _version: 2
 " · input %{index}":
   en: " · input %{index}"
   zh-CN: " · 输入 %{index}"
+" · %{mark}":
+  en: " · %{mark}"
+  zh-CN: " · %{mark}"
 "Not saved to disk":
   en: Not saved to disk
   zh-CN: 未保存到磁盘
@@ -1109,6 +1118,12 @@ _version: 2
 "Manage inputs (%{used} of %{max})":
   en: "Manage inputs (%{used} of %{max})"
   zh-CN: "管理输入（已用 %{used} / %{max}）"
+"Sidechain input: %{name}":
+  en: "Sidechain input: %{name}"
+  zh-CN: "侧链输入：%{name}"
+"Aux input: %{name}":
+  en: "Aux input: %{name}"
+  zh-CN: "Aux 输入：%{name}"
 "Remove this input":
   en: Remove this input
   zh-CN: 移除输入

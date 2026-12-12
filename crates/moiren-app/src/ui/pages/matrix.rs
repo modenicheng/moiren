@@ -12,12 +12,12 @@ use rust_i18n::t;
 use super::inspector_dials::{Dial, dial_bank};
 use super::*;
 use crate::service::GraphEdit;
-use crate::ui::ports::{main_in_edges, main_input_count, main_input_index, main_inputs};
+use crate::ui::ports::{InputMark, input_mark, main_input_count, main_input_index};
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::overlay_scrollbar::{clamped_offset, notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
-use moiren_core::graph::{LogicalGraph, Node, NodeId, Port, PortId, SendParams};
+use moiren_core::graph::{LogicalGraph, Node, NodeId, Port, PortId, PortKind, SendParams};
 
 /// The Matrix page's shell-owned state (design 20 §4): today only the
 /// grid's scroll handle; gesture and selection state join their groups in
@@ -36,12 +36,26 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot.graph;
     let graph = &snapshot.graph;
+    let plugins = &state.snapshot.plugins;
     let outputs: Vec<_> = graph
         .nodes()
         .iter()
         .flat_map(|n| n.outputs().iter().enumerate().map(move |(i, p)| (n, i, p)))
         .collect();
     let inputs = input_columns(graph);
+    // One classification per input column (design 27 R-8): the header
+    // caption, the mark chip and the cell labels all read it.
+    let marks: Vec<InputMark> = inputs
+        .iter()
+        .map(|(node, _, port)| input_mark(snapshot, plugins, node.id(), port.id()))
+        .collect();
+    // A column's name beyond the node's own name, computed once per column:
+    // every cell in the column reads the same suffix.
+    let suffixes: Vec<Option<String>> = inputs
+        .iter()
+        .zip(&marks)
+        .map(|((node, _, port), mark)| input_suffix(node, port.id(), *mark))
+        .collect();
     let row_height = if shell.chrome.density == Density::Compact {
         36.
     } else {
@@ -70,25 +84,49 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .flex()
         .w(px(width))
         .h(px(row_height));
-    for (node, i, _) in &inputs {
+    for (column, (node, i, _)) in inputs.iter().enumerate() {
+        let mark = marks[column];
         column_header = column_header.child(
             div()
+                .flex()
                 .flex_none()
                 .w(px(112.))
                 .h_full()
                 .p(px(theme::SPACE_2))
                 .bg(theme::controls::RAISED)
                 // Design 21 §2: header cells carry user node labels —
-                // ellipsized inside the fixed cell, never past it.
+                // ellipsized inside the fixed cell, never past it. A
+                // sidechain-kind column's mark rides beside the name as a
+                // chip that never truncates (design 27 R-8): the name's
+                // label eats the shrink first, so a long name drops
+                // letters, not the SC/AUX term.
                 .child(
-                    label(t!(
-                        "%{name} / in %{index}",
-                        name = name(node.id()),
-                        index = i + 1
-                    ))
-                    .min_w_0()
-                    .truncate(),
-                ),
+                    label(input_column_label(&name(node.id()), mark, *i))
+                        .min_w_0()
+                        .truncate(),
+                )
+                .when_some(mark.term(), |cell, term| {
+                    cell.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "matrix-col-{}-{column}",
+                                term.to_lowercase()
+                            )))
+                            .flex_none()
+                            .self_start()
+                            // The name row's line box, so the chip's
+                            // glyphs sit on the same line as the name.
+                            .h(px(20.))
+                            .ml(px(theme::SPACE_1))
+                            .flex()
+                            .items_center()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(theme::TEXT_TINY))
+                            .text_color(theme::TEXT_FAINT)
+                            .child(term)
+                            .gpui_test_observe(),
+                    )
+                }),
         );
     }
     let mut row_header = div()
@@ -149,13 +187,21 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                 })
                 .unwrap_or_else(|| if forbidden { "×".into() } else { "—".into() });
             let this = cx.entity();
+            // The column's name beyond the node's own name, precomputed per
+            // column: " · SC" or " · AUX" on a sidechain-kind column, " ·
+            // input N" on a multi-main-input node's columns — otherwise a
+            // screen reader cannot tell the columns of one node apart.
+            let destination_name = match &suffixes[ci] {
+                Some(suffix) => format!("{}{suffix}", name(destination.id())),
+                None => name(destination.id()),
+            };
             row = row.child(
                 base::Button::new(SharedString::from(format!("route-{ri}-{ci}")))
                     .accessibility_label(
                         t!(
                             "%{source} to %{destination}: %{value}",
                             source = name(source.id()),
-                            destination = name(destination.id()),
+                            destination = destination_name,
                             value = value
                         )
                         .to_string(),
@@ -290,11 +336,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             "%{outputs} output ports · %{inputs} input ports · %{connections} direct connections",
                             outputs = outputs.len(),
                             inputs = inputs.len(),
-                            connections = graph
-                                .nodes()
-                                .iter()
-                                .map(|node| main_in_edges(graph, node.id()).count())
-                                .sum::<usize>()
+                            connections = graph.edges().len()
                         )))),
                 ),
         )
@@ -307,7 +349,8 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     let snapshot = &state.snapshot.graph;
     let mut view = panel("matrix-inspector", &shell.inspector.scroll);
     if let Some((source, destination)) = shell.selection.route
-        && let Some((src, dst, channels)) = find_nodes(snapshot, source, destination)
+        && let Some((src, dst, channels)) =
+            find_nodes(snapshot, &state.snapshot.plugins, source, destination)
     {
         let edge = snapshot
             .graph
@@ -450,24 +493,30 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
 
 fn find_nodes(
     snapshot: &crate::service::GraphSnapshot,
+    plugins: &crate::service::PluginLibrary,
     source: PortId,
     destination: PortId,
 ) -> Option<(String, String, usize)> {
-    find_route(&snapshot.graph, source, destination, |id| {
-        snapshot.node(id).map(|node| node.label.clone())
-    })
+    find_route(
+        &snapshot.graph,
+        source,
+        destination,
+        |id| snapshot.node(id).map(|node| node.label.clone()),
+        |node, port| input_mark(snapshot, plugins, node, port),
+    )
 }
 
 /// The selected route's endpoint display names and the source's width, for
-/// the connection inspector. `label` resolves a node's user label; a port
-/// landing on a hidden (sidechain) input belongs to no node this page
-/// shows, so the route resolves to `None` and the inspector shows its
-/// empty state (design 27).
+/// the connection inspector. `label` resolves a node's user label and
+/// `mark` classifies an input port (design 27 R-8); what names the
+/// destination beyond its node's own name comes from [`input_suffix`], so
+/// the inspector reads a column the same way the grid's cell labels do.
 fn find_route(
     graph: &LogicalGraph,
     source: PortId,
     destination: PortId,
     label: impl Fn(NodeId) -> Option<String>,
+    mark: impl Fn(NodeId, PortId) -> InputMark,
 ) -> Option<(String, String, usize)> {
     let src = graph
         .nodes()
@@ -476,29 +525,70 @@ fn find_route(
     let dst = graph
         .nodes()
         .iter()
-        .find(|n| main_inputs(n).any(|p| p.id() == destination))?;
+        .find(|n| n.inputs().iter().any(|p| p.id() == destination))?;
     let mut from = label(src.id())?;
     let mut to = label(dst.id())?;
     if src.outputs().len() > 1 {
         let index = src.outputs().iter().position(|port| port.id() == source)?;
         from.push_str(&t!(" · output %{index}", index = index + 1));
     }
-    if main_input_count(dst) > 1 {
-        let index = main_input_index(dst, destination)?;
-        to.push_str(&t!(" · input %{index}", index = index + 1));
+    if let Some(suffix) = input_suffix(dst, destination, mark(dst.id(), destination)) {
+        to.push_str(&suffix);
     }
     Some((from, to, src.channels()))
 }
 
-/// The grid's input columns: every node's ordinary inputs in port order,
-/// enumerated per node. The index is the position among the main inputs —
-/// the column header's "in N" counts ordinary inputs only — and a
-/// sidechain input takes no column until the sidechain presentation lands
-/// (design 27).
+/// The grid's input columns: every node's inputs in port order, enumerated
+/// per node. The index is the position among the node's main inputs — the
+/// column header's "in N" counts main inputs only — and is 0 for a
+/// sidechain-kind column, whose header keeps the node's name alone, its
+/// mark riding beside it as a chip (design 27).
 fn input_columns(graph: &LogicalGraph) -> Vec<(&Node, usize, &Port)> {
-    graph
-        .nodes()
-        .iter()
-        .flat_map(|n| main_inputs(n).enumerate().map(move |(i, p)| (n, i, p)))
-        .collect()
+    let mut columns = Vec::new();
+    for node in graph.nodes() {
+        let mut main_index = 0;
+        for port in node.inputs() {
+            // Only a main input carries its position among the main
+            // inputs; a sidechain column has none and reads as 0.
+            let index = if port.kind() == PortKind::Main {
+                let index = main_index;
+                main_index += 1;
+                index
+            } else {
+                0
+            };
+            columns.push((node, index, port));
+        }
+    }
+    columns
+}
+
+/// One input column's header text (design 27): a main input keeps the
+/// numbered "name / in N" caption; a sidechain-kind input carries the
+/// node's name alone — its mark rides beside the name as a chip that
+/// never truncates.
+fn input_column_label(name: &str, mark: InputMark, main_index: usize) -> String {
+    match mark {
+        InputMark::Main => {
+            t!("%{name} / in %{index}", name = name, index = main_index + 1).to_string()
+        }
+        InputMark::Sidechain | InputMark::Aux => name.to_owned(),
+    }
+}
+
+/// What names an input port beyond its node's own name (design 27): the
+/// mark of a sidechain-kind input, the "input N" position of a main input
+/// on a multi-main-input node, nothing otherwise. Route names and cell
+/// labels share it, so a column reads the same in the connection
+/// inspector and to a screen reader.
+fn input_suffix(node: &Node, port: PortId, mark: InputMark) -> Option<String> {
+    match mark {
+        InputMark::Sidechain | InputMark::Aux => mark
+            .term()
+            .map(|term| t!(" · %{mark}", mark = term).to_string()),
+        // A main input is named by its position only where there are several.
+        InputMark::Main if main_input_count(node) > 1 => main_input_index(node, port)
+            .map(|index| t!(" · input %{index}", index = index + 1).to_string()),
+        InputMark::Main => None,
+    }
 }
