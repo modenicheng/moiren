@@ -1,0 +1,67 @@
+[package]
+name = "moiren-vad-protocol"
+version = "0.1.0"
+edition = "2024"
+description = "Control-side ABI v2 contract and bounded PCM bridging for the Moiren VAD driver, portable except for the cfg(windows) direct-IO owner"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[dependencies]
+moiren-engine = { path = "../../moiren-engine" }
+
+# The ABI conformance test parses the C++ driver's kernel header, so driver
+# edits re-run this crate's tests; the mapping is declared below.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# The vad_pcm_bridge contract suite also covers the process-loopback capture
+# consumption path through the shared clock bridge.
+moiren-audio-clock = { path = "../moiren-audio-clock" }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). `includes` lists repo-relative paths outside
+# this crate that this crate consumes: the C++ driver shares the VAD ABI
+# contract with the Rust-side tests, so driver edits run them. The Miri suite
+# pins the portable vad::pcm contract and the vad_pcm_bridge allocation-free
+# gates; on Linux the cfg(windows) PCM owner compiles out, so the lib half of
+# the filter matches nothing there exactly as it did before the extraction.
+[package.metadata.moiren.ci]
+tier = 46
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = true
+
+[package.metadata.moiren.ci.includes]
+paths = ["driver/vad/**"]
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "vad-pcm"
+model = "stacked"
+targets = "--lib --test tests"
+filter = "(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))"
+partition = ""
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "vad-pcm"
+model = "tree"
+targets = "--lib --test tests"
+filter = "(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))"
+partition = ""

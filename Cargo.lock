@@ -4647,6 +4647,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moiren-vad-protocol"
+version = "0.1.0"
+dependencies = [
+ "moiren-audio-clock",
+ "moiren-engine",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "moiren-windows-audio"
 version = "0.1.0"
 dependencies = [
@@ -4656,6 +4665,7 @@ dependencies = [
  "moiren-core",
  "moiren-engine",
  "moiren-signal",
+ "moiren-vad-protocol",
  "rtrb",
  "serde",
  "serde_json",
