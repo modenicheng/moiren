@@ -15,7 +15,7 @@ impl CapturePreparation {
         sample_rate: u32,
         channels: usize,
         buffer_frames: Option<u32>,
-        age_clock: Option<crate::latency::clock::QpcClock>,
+        age_clock: Option<crate::latency::QpcClock>,
     ) -> Result<(CaptureIngress, BridgeObserver), CaptureError> {
         let Self::Immediate(sender) = self;
         // Process loopback positions come from the loopback transport, not a

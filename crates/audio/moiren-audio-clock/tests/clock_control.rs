@@ -1,11 +1,11 @@
-use moiren_windows_audio::clock_bridge::{
+use moiren_audio_clock::clock_bridge::{
     BridgeSnapshot, CapturePacket, ClockBridgeConfig, capture_bridge,
 };
-use moiren_windows_audio::latency::{
+use moiren_audio_clock::latency::{
     LatencyBudgetError, LatencyBudgetPolicy, NativeStreamTiming, PreparedInputQueue,
     RenderQueuePolicy, prepare_latency_budget,
 };
-use moiren_windows_audio::stats::TIMESTAMP_ERROR;
+use moiren_audio_clock::stats::TIMESTAMP_ERROR;
 
 #[derive(Debug, Clone, Copy)]
 struct ClockCase {

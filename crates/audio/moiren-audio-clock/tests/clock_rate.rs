@@ -1,4 +1,4 @@
-use moiren_windows_audio::{
+use moiren_audio_clock::{
     clock_bridge::{CaptureIngress, CapturePacket, ClockBridgeConfig, ClockSource, capture_bridge},
     latency::PreparedInputQueue,
     stats::{DISCONTINUITY, SILENT, TIMESTAMP_ERROR},

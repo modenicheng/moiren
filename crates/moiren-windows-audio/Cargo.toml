@@ -16,6 +16,7 @@ name = "tests"
 path = "tests/tests.rs"
 
 [dependencies]
+moiren-audio-clock = { path = "../audio/moiren-audio-clock" }
 moiren-core = { path = "../moiren-core" }
 moiren-engine = { path = "../moiren-engine" }
 rtrb = { workspace = true }
