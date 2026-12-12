@@ -51,8 +51,11 @@ impl SessionDuration {
             Self::For(d) => Some(d.as_secs_f64()),
         }
     }
+    /// Native-owner seam: WASAPI waits take a u32 millisecond timeout. Not
+    /// part of the documented surface; the owner crate drives it.
+    #[doc(hidden)]
     #[cfg(windows)]
-    pub(crate) fn timeout_ms(self, elapsed: Duration) -> u32 {
+    pub fn timeout_ms(self, elapsed: Duration) -> u32 {
         // Round up so a sub-millisecond remainder never becomes a busy wait.
         self.remaining(elapsed).map_or(u32::MAX, |d| {
             d.as_millis()

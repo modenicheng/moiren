@@ -2,7 +2,7 @@
 //! `clock_*` integration tests.
 #![allow(dead_code)] // shared across test binaries; each compiles the subset it uses
 
-use moiren_windows_audio::{
+use moiren_audio_clock::{
     clock_bridge::{CaptureIngress, CapturePacket, ClockSource},
     stats::SILENT,
 };

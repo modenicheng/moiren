@@ -17,24 +17,28 @@ pub mod buffer_support;
 pub mod capture;
 #[cfg(any(windows, test))]
 pub(crate) mod capture_packet;
+pub(crate) mod codec;
+// The portable clock/SRC/servo machinery lives in moiren-audio-clock. The
+// module re-exports keep every `crate::` path inside this crate and the
+// public surface for engine/app/rt-check stable; `resample`/`servo` were
+// pub(crate) here and stay crate-private through the capped re-export.
+pub(crate) use moiren_audio_clock::NATIVE_SAMPLE_RATE;
+pub use moiren_audio_clock::clock_bridge;
+pub use moiren_audio_clock::latency;
+pub use moiren_audio_clock::stats;
+pub use moiren_audio_clock::{DurationError, SessionDuration};
+pub(crate) use moiren_audio_clock::{resample, servo};
 // Offline clock-fit analysis consumed only by the probe-tools `physical`
 // module; keeping it gated avoids exporting a probe-only analysis surface
 // from library builds.
 #[cfg(all(windows, feature = "probe-tools"))]
-pub mod clock;
-pub mod clock_bridge;
-pub(crate) mod codec;
-mod duration;
+pub use moiren_audio_clock::clock;
 #[cfg(windows)]
 pub mod engine_backend;
 pub(crate) mod format;
-pub mod latency;
 pub mod native;
 pub mod process_loopback;
-pub(crate) mod resample;
-pub(crate) mod servo;
 pub mod session_mixer;
-pub mod stats;
 #[cfg(windows)]
 pub mod usbip_playback;
 pub mod vad;
@@ -42,12 +46,6 @@ pub mod vad;
 pub mod wasapi;
 
 pub mod virtual_owner;
-pub use duration::{DurationError, SessionDuration};
-
-/// Native WASAPI/virtual-endpoint sample rate every owner in this crate
-/// targets. The engine may still run at another rate; owners adapt through
-/// the clock bridge and boundary resamplers.
-pub(crate) const NATIVE_SAMPLE_RATE: u32 = 48_000;
 
 /// Per-resource teardown deadline for native owners (issue #105): healthy
 /// stop/release/drop runs in tens of milliseconds per device (ASIO resets

@@ -1,0 +1,50 @@
+[package]
+name = "moiren-audio-clock"
+version = "0.1.0"
+edition = "2024"
+description = "Portable audio clock adaptation: bounded clock bridges, follower servos, windowed-sinc SRC, latency telemetry and capture statistics"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[dependencies]
+moiren-engine = { path = "../../moiren-engine" }
+rtrb = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+# The Windows lane reads QPC in `latency::clock`; Linux builds compile the
+# cfg-isolated stub, so nothing here is Windows-required for portable use.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_System_Performance"] }
+
+# The AUDCLNT_BUFFERFLAGS_* constants the `stats` mapping test pins against
+# are only referenced from that cfg(windows) test binary.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Media_Audio"] }
+
+[features]
+# Opt-in bulk-output and packet-feed resampler helpers for the cross-platform
+# shadow RT harness (tools/rt-check). Production owners refill and drain the
+# resampler one frame at a time, so those methods stay out of library builds.
+shadow-rt = []
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). features-test/features-lint mirror the flags
+# the CI jobs pass for this crate. `miri = false`: the crate's only unsafe is
+# the Windows-only QPC read in latency::clock, which cfg-isolates out of the
+# Linux builds Miri runs on, so no portable unsafe contract remains to check.
+[package.metadata.moiren.ci]
+tier = 45
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

@@ -1,4 +1,4 @@
-use moiren_windows_audio::{
+use moiren_audio_clock::{
     clock_bridge::{CapturePacket, ClockBridgeConfig, capture_bridge},
     latency::{
         CallbackObservation, LatencyRecorder, MeasurementMethod, TRACE_CAPACITY, TelemetryMode,
@@ -20,7 +20,7 @@ fn callback(wake: u64, duration: u64) -> CallbackObservation {
 #[test]
 fn report_snapshots_do_not_embed_full_trace_storage_in_every_owner_handoff() {
     assert!(
-        size_of::<moiren_windows_audio::latency::LatencySnapshot>() < 2048,
+        size_of::<moiren_audio_clock::latency::LatencySnapshot>() < 2048,
         "large inline traces multiply across capture/render cleanup stack frames"
     );
 }

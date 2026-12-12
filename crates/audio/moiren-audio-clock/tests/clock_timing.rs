@@ -1,4 +1,4 @@
-use moiren_windows_audio::{
+use moiren_audio_clock::{
     clock_bridge::{
         CaptureIngress, CapturePacket, ClockBridgeConfig, QueuedFrameStamp, capture_bridge,
     },

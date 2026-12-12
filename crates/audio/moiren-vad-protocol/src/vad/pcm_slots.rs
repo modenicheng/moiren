@@ -11,21 +11,21 @@ static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 /// Opaque completion ticket. Reusing a physical slot cannot revive an old ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcmTicket {
-    pub(super) slot: usize,
+    pub slot: usize,
     serial: u64,
     owner: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(any(windows, test))]
-pub(super) enum SlotError {
+pub enum SlotError {
     Full,
     Stale,
     Exhausted,
 }
 
 #[cfg(any(windows, test))]
-pub(super) struct SlotBook {
+pub struct SlotBook {
     slots: [Option<u64>; REQUEST_SLOTS],
     next_serial: u64,
     next_slot: usize,
@@ -34,7 +34,7 @@ pub(super) struct SlotBook {
 
 #[cfg(any(windows, test))]
 impl SlotBook {
-    pub(super) fn new() -> Result<Self, SlotError> {
+    pub fn new() -> Result<Self, SlotError> {
         let owner = NEXT_OWNER
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
@@ -47,7 +47,7 @@ impl SlotBook {
             owner,
         })
     }
-    pub(super) fn reserve(&mut self) -> Result<PcmTicket, SlotError> {
+    pub fn reserve(&mut self) -> Result<PcmTicket, SlotError> {
         let slot = (0..REQUEST_SLOTS)
             .map(|offset| (self.next_slot + offset) % REQUEST_SLOTS)
             .find(|&index| self.slots[index].is_none())
@@ -65,7 +65,7 @@ impl SlotBook {
             owner: self.owner,
         })
     }
-    pub(super) fn check(&self, ticket: PcmTicket) -> Result<(), SlotError> {
+    pub fn check(&self, ticket: PcmTicket) -> Result<(), SlotError> {
         if ticket.owner != self.owner
             || self.slots.get(ticket.slot).copied().flatten() != Some(ticket.serial)
         {
@@ -73,19 +73,19 @@ impl SlotBook {
         }
         Ok(())
     }
-    pub(super) fn finish(&mut self, ticket: PcmTicket) -> Result<(), SlotError> {
+    pub fn finish(&mut self, ticket: PcmTicket) -> Result<(), SlotError> {
         self.check(ticket)?;
         self.slots[ticket.slot] = None;
         Ok(())
     }
-    pub(super) fn pending(&self) -> usize {
+    pub fn pending(&self) -> usize {
         self.slots.iter().filter(|slot| slot.is_some()).count()
     }
     #[cfg(windows)]
-    pub(super) fn retire_slot(&mut self, index: usize) {
+    pub fn retire_slot(&mut self, index: usize) {
         self.slots[index] = None;
     }
-    pub(super) fn rebind(&mut self) -> Result<(), SlotError> {
+    pub fn rebind(&mut self) -> Result<(), SlotError> {
         if self.pending() != 0 {
             return Err(SlotError::Full);
         }

@@ -16,8 +16,10 @@ name = "tests"
 path = "tests/tests.rs"
 
 [dependencies]
+moiren-audio-clock = { path = "../audio/moiren-audio-clock" }
 moiren-core = { path = "../moiren-core" }
 moiren-engine = { path = "../moiren-engine" }
+moiren-vad-protocol = { path = "../audio/moiren-vad-protocol" }
 rtrb = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
@@ -100,30 +102,14 @@ windows = { workspace = true, features = [
 ] }
 
 # CI surface facts consumed by .github/scripts/detect-changes.sh (see
-# moiren-core for the schema). `includes` lists repo-relative paths outside
-# this crate that this crate consumes: the C++ driver shares the VAD ABI
-# contract with the Rust-side tests, so driver edits run them. The Miri suite
-# pins the portable vad::pcm contract.
+# moiren-core for the schema). features-test/features-lint mirror the flags
+# the CI jobs pass for this crate. The portable VAD ABI/PCM contract moved to
+# moiren-vad-protocol, which now registers `driver/vad/**` and carries the
+# vad-pcm Miri suites; this crate keeps no portable unsafe contract, so miri
+# is off.
 [package.metadata.moiren.ci]
 tier = 50
 platform = "portable"
 features-test = "vad-probe"
 features-lint = "vad-probe,probe-tools"
-miri = true
-
-[package.metadata.moiren.ci.includes]
-paths = ["driver/vad/**"]
-
-[[package.metadata.moiren.ci.miri_suites]]
-suite = "vad-pcm"
-model = "stacked"
-targets = "--lib --test tests"
-filter = "(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))"
-partition = ""
-
-[[package.metadata.moiren.ci.miri_suites]]
-suite = "vad-pcm"
-model = "tree"
-targets = "--lib --test tests"
-filter = "(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))"
-partition = ""
+miri = false
