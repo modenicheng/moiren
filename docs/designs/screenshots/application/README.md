@@ -27,13 +27,15 @@ waiting and failed output-switch states.
 
 Set `MOIREN_CAPTURE_MEDIA=1` for the media playlist card's interaction
 record — `card.png`, `card-playing.png`, `card-seek.png`,
-`card-importing.png`, `card-drag.png`, `card-drop-target.png`,
-`playlist-menu.png`, `inspector.png` and `inspector-missing.png` — into
+`card-confirm.png`, `card-importing.png`, `card-drag.png`,
+`card-drop-target.png`, `playlist-menu.png`, `inspector.png` and
+`inspector-missing.png` — into
 the directory given as the first argument (the dated capture directories
 follow this pattern, e.g.
 `docs/designs/screenshots/2026-12-11-media-playlist`). The fixture node
 carries a neutral seven-track list whose paths name the engine's bundled
 media fixtures, so the service's missing-file probe leaves the rows alone;
+five rows fit the window and the sixth peeks in as its upper half;
 the playback readings and the missing-file rows are injected the same way
 the spectrum shot seeds its curve, and the playing and seek shots ride an
 injected analysis (a neutral artist, deterministic peaks and a cover drawn
