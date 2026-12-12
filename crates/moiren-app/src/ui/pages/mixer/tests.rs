@@ -4741,6 +4741,9 @@ fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
 
 // --- The input row's sidechain tag -------------------------------------------
 
+/// One wired input of a strip under test: the edge's id and its route.
+type WiredInput = (EdgeId, (PortId, PortId));
+
 /// A fresh Compressor strip fed by the default session's Source on the
 /// inputs `main` and `sidechain` name (one output may fan out to both).
 /// The connects go straight through the candidate graph — the dropdown
@@ -4751,11 +4754,7 @@ fn feed_compressor(
     cx: &mut VisualTestContext,
     main: bool,
     sidechain: bool,
-) -> (
-    NodeId,
-    Option<(EdgeId, (PortId, PortId))>,
-    Option<(EdgeId, (PortId, PortId))>,
-) {
+) -> (NodeId, Option<WiredInput>, Option<WiredInput>) {
     let compressor = add_node(view, cx, NodeKind::Compressor, 2);
     view.update(cx, |shell, cx| {
         shell.state.update(cx, |state, _| {
@@ -4910,12 +4909,17 @@ fn the_remove_button_disconnects_the_selected_sidechain_route(cx: &mut TestAppCo
     show_mixer(&view, cx);
     let (compressor, main, side) = feed_compressor(&view, cx, true, true);
     let (_, main_route) = main.expect("the main input is wired");
-    let (_, side_route) = side.expect("the sidechain edge is wired");
+    let (side_edge, side_route) = side.expect("the sidechain edge is wired");
     view.update(cx, |shell, cx| {
         shell.selection.route = Some(side_route);
         cx.notify();
     });
     cx.update(|window, cx| {
+        window.render_frame(cx);
+        // The − rests at opacity 0 until its row is hovered, and a click
+        // on an invisible element is refused: hover the row the selected
+        // sidechain route stands for first, so the button is revealed.
+        window.hover(SharedString::from(format!("input-{side_edge:?}")), cx);
         window.render_frame(cx);
         window.click(
             SharedString::from(format!("input-remove-{compressor:?}")),
