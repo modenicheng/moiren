@@ -15,14 +15,14 @@ use crate::ui::editors::{
     start_value_edit,
 };
 use crate::ui::pages::inspector_dials::{Dial, dial_control};
-use crate::ui::ports::main_input_index;
+use crate::ui::ports::{InputMark, input_mark, main_input_index};
 use crate::ui::presentation::{db_text, dbfs_text};
 use crate::ui::widgets::{
     fader::{fader, ruler},
     meters::channel_meter_width,
 };
 use controls::*;
-use moiren_core::graph::{NodeKind, PortKind, PortRole};
+use moiren_core::graph::{NodeKind, PortRole};
 
 mod builtin_controls;
 pub(super) mod plugins;
@@ -185,7 +185,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             InspectorSection::Ports,
             t!("Ports"),
             None,
-            || node_ports(&snapshot.graph.graph, node),
+            || node_ports(&snapshot.graph, &snapshot.plugins, node),
         ))
         .child(hairline());
     view.child(groups)
@@ -261,28 +261,39 @@ fn node_properties(
     ))
 }
 
-fn node_ports(graph: &moiren_core::graph::LogicalGraph, node: &moiren_core::graph::Node) -> Div {
+fn node_ports(
+    graph: &crate::service::GraphSnapshot,
+    plugins: &crate::service::PluginLibrary,
+    node: &moiren_core::graph::Node,
+) -> Div {
     let mut ports = inspector_section_body();
-    // The node's ports in order: every input, then every output.
+    // The node's ports in order: every input, then every output. Each port
+    // is classified once (design 27 R-8) and its mark names the row.
     for port in node.inputs().iter().chain(node.outputs().iter()) {
-        let (label, value) = port_row(graph, node, port);
+        let mark = input_mark(graph, plugins, node.id(), port.id());
+        let (label, value) = port_row(&graph.graph, node, port, mark);
         ports = ports.child(detail(&label, value));
     }
     ports
 }
 
 /// One Ports-section row's (label, value) (design 27): a main input keeps
-/// the "Input N" label over its port width; a sidechain input shows the
-/// channels actually wired into it — the source port's width where an edge
-/// lands — or "Not connected" when none does, never an invented number; an
-/// output keeps "Output N" over its port width.
+/// the "Input N" label over its port width; a sidechain-kind input shows
+/// the channels actually wired into it — the source port's width where an
+/// edge lands — or "Not connected" when none does, never an invented
+/// number, named by its mark: `Sidechain input` where something declares
+/// one, `Aux input` for the unconfirmed extras (R-8); an output keeps
+/// "Output N" over its port width.
 fn port_row(
     graph: &moiren_core::graph::LogicalGraph,
     node: &moiren_core::graph::Node,
     port: &moiren_core::graph::Port,
+    mark: InputMark,
 ) -> (String, String) {
     match port.role() {
         PortRole::Output => {
+            // The row's port comes from `node.outputs()` in `node_ports`,
+            // so the position always resolves.
             let index = node
                 .outputs()
                 .iter()
@@ -293,7 +304,7 @@ fn port_row(
                 t!("%{channels} ch", channels = port.channels()).into_owned(),
             )
         }
-        PortRole::Input if port.kind() == PortKind::Sidechain => {
+        PortRole::Input if mark != InputMark::Main => {
             let wired = graph
                 .edges()
                 .iter()
@@ -304,9 +315,18 @@ fn port_row(
                 Some(channels) => t!("%{channels} ch", channels = channels).into_owned(),
                 None => t!("Not connected").into_owned(),
             };
-            (t!("Sidechain input").into_owned(), value)
+            // The mark names the row (design 27 R-8): an unconfirmed extra
+            // input wires and sounds like a sidechain input, it just is
+            // not called one.
+            let label = match mark {
+                InputMark::Sidechain => t!("Sidechain input"),
+                _ => t!("Aux input"),
+            };
+            (label.into_owned(), value)
         }
         PortRole::Input => {
+            // The arm's port is one of the main inputs `main_input_index`
+            // enumerates, so the index always resolves.
             let index = main_input_index(node, port.id()).unwrap_or_default();
             (
                 t!("Input %{index}", index = index + 1).into_owned(),
@@ -551,13 +571,14 @@ mod sidechain_tests {
     // Pure-function evidence for the Ports section's sidechain row (design
     // 27): a Compressor's sidechain input reports the channels actually
     // wired into it, says "Not connected" when none are, and never invents
-    // a number; the main-input and output rows keep today's captions.
+    // a number; an unconfirmed extra input reads "Aux input" instead
+    // (R-8); the main-input and output rows keep today's captions.
 
     // Deliberately no `use super::*`: the pages prelude re-exports gpui's
     // `test` attribute macro, so under that glob the plain `#[test]` below
     // would expand into itself until the recursion limit. Import the unit
     // under test by name.
-    use super::port_row;
+    use super::{InputMark, port_row};
     use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, SendParams};
 
     /// A bare stereo Compressor (design 27): the builtin layout is one
@@ -588,15 +609,15 @@ mod sidechain_tests {
         let node = graph.get_node(compressor).unwrap();
         assert_eq!(node.inputs().len(), 2, "main input plus the sidechain");
         assert_eq!(
-            port_row(&graph, node, &node.inputs()[0]),
+            port_row(&graph, node, &node.inputs()[0], InputMark::Main),
             ("Input 1".to_string(), "2 ch".to_string())
         );
         assert_eq!(
-            port_row(&graph, node, &node.outputs()[0]),
+            port_row(&graph, node, &node.outputs()[0], InputMark::Main),
             ("Output 1".to_string(), "2 ch".to_string())
         );
         assert_eq!(
-            port_row(&graph, node, &node.inputs()[1]),
+            port_row(&graph, node, &node.inputs()[1], InputMark::Sidechain),
             ("Sidechain input".to_string(), "Not connected".to_string())
         );
     }
@@ -607,9 +628,22 @@ mod sidechain_tests {
             let (graph, compressor) = compressor_with_sidechain_source(channels);
             let node = graph.get_node(compressor).unwrap();
             assert_eq!(
-                port_row(&graph, node, &node.inputs()[1]),
+                port_row(&graph, node, &node.inputs()[1], InputMark::Sidechain),
                 ("Sidechain input".to_string(), expected.to_string())
             );
         }
+    }
+
+    #[test]
+    fn an_unconfirmed_input_says_aux_input_and_stays_not_connected() {
+        // The same port read as an unconfirmed extra input (design 27
+        // R-8): it wires and reports like a sidechain input, it is just
+        // not called one.
+        let (graph, compressor) = compressor();
+        let node = graph.get_node(compressor).unwrap();
+        assert_eq!(
+            port_row(&graph, node, &node.inputs()[1], InputMark::Aux),
+            ("Aux input".to_string(), "Not connected".to_string())
+        );
     }
 }
