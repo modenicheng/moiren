@@ -136,7 +136,7 @@ pub(in crate::ui::pages::graph) fn pump(
         let local =
             frame.local_position((f32::from(gesture.pointer.x), f32::from(gesture.pointer.y)));
         let y = (local.1 - media.list.origin.y) / media.scale;
-        let speed = edge_scroll_speed(y, theme::card::MEDIA_ROWS as f32 * theme::card::MEDIA_ROW_H);
+        let speed = edge_scroll_speed(y, theme::card::MEDIA_LIST_H);
         if speed == 0. {
             return None;
         }
@@ -418,7 +418,7 @@ mod tests {
     // module here, and a plain `#[test]` would then resolve through it to
     // the gpui runner macro instead of the built-in.
     use super::{drop_line, edge_scroll_speed, edge_scroll_step, ghost_span};
-    use crate::ui::theme::card::{MEDIA_ROW_H, MEDIA_ROWS};
+    use crate::ui::theme::card::{MEDIA_LIST_H, MEDIA_ROW_H};
     use gpui_kit::{Bounds, point, px, size};
     use std::time::Duration;
 
@@ -492,7 +492,7 @@ mod tests {
     /// the edge band, and reaches its top at — and past — the edges.
     #[test]
     fn the_edge_speed_holds_in_the_middle_and_ramps_to_its_top_at_the_edges() {
-        let height = MEDIA_ROWS as f32 * MEDIA_ROW_H;
+        let height = MEDIA_LIST_H;
         assert_eq!(edge_scroll_speed(height / 2., height), 0.);
         assert_eq!(edge_scroll_speed(0., height), -120.);
         assert_eq!(edge_scroll_speed(height, height), 120.);

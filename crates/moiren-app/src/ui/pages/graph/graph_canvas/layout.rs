@@ -161,7 +161,8 @@ pub struct MediaLayout {
     /// base track is cached; peaks and progress are per-frame hot-layer
     /// values.
     pub wave: Bounds<f32>,
-    /// The track list window (a fixed `MEDIA_ROWS` row heights).
+    /// The track list window (`MEDIA_LIST_H` tall: `MEDIA_ROWS` whole rows
+    /// plus the peeked half-row).
     pub list: Bounds<f32>,
     /// The empty-state / importing hint text.
     pub notice: TextLayout,
@@ -253,7 +254,7 @@ impl MediaLayout {
         // constant already owns the cover-to-wave gap); the footer keeps
         // the row gap it always had.
         let list_gap = theme::SPACE_2 * scale;
-        let list_h = theme::card::MEDIA_ROWS as f32 * theme::card::MEDIA_ROW_H * scale;
+        let list_h = theme::card::MEDIA_LIST_H * scale;
         let list = Bounds::new(
             body.origin + point(0., console_h + list_gap),
             size(body.size.width, list_h),

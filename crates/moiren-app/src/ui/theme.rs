@@ -238,6 +238,16 @@ pub mod card {
     /// Track rows visible without scrolling.
     pub const MEDIA_ROWS: usize = 5;
     pub const MEDIA_ROW_H: f32 = 24.;
+    /// The fraction of one more row the window shows past its whole rows: an
+    /// overflowing list peeks the next row's upper half, so the card itself
+    /// says "there is more below — scroll" without a scrollbar.
+    pub const MEDIA_PEEK_ROWS: f32 = 0.5;
+    /// The track window's height in rows: the whole visible rows plus the
+    /// peek.
+    pub const MEDIA_WINDOW_ROWS: f32 = MEDIA_ROWS as f32 + MEDIA_PEEK_ROWS;
+    /// The track list window's height, in unscaled (world) pixels — the same
+    /// unit `MEDIA_BODY_H` is built from.
+    pub const MEDIA_LIST_H: f32 = MEDIA_WINDOW_ROWS * MEDIA_ROW_H;
     /// The six-dot drag handle column of a track row. Only
     /// `MediaLayout::row` reads it; the painters read the row rects.
     pub const MEDIA_HANDLE_W: f32 = 16.;
@@ -256,13 +266,11 @@ pub mod card {
     pub const MEDIA_CLEAR_W: f32 = 72.;
     pub const MEDIA_ROW_GAP: f32 = 4.;
     /// The media card's minimum body height: the console (cover row, one
-    /// gap, the waveform strip), one gap, the fixed track window, the row
-    /// gap and the footer — derived so the regions cannot drift apart.
-    pub const MEDIA_BODY_H: f32 = MEDIA_CONSOLE_H
-        + super::SPACE_2
-        + MEDIA_ROWS as f32 * MEDIA_ROW_H
-        + MEDIA_ROW_GAP
-        + MEDIA_FOOTER_H;
+    /// gap, the waveform strip), one gap, the track window (whole rows plus
+    /// the peek half-row), the row gap and the footer — derived so the
+    /// regions cannot drift apart.
+    pub const MEDIA_BODY_H: f32 =
+        MEDIA_CONSOLE_H + super::SPACE_2 + MEDIA_LIST_H + MEDIA_ROW_GAP + MEDIA_FOOTER_H;
     /// The media card is wider than the base card: its console (cover, title,
     /// transport, waveform) and the right strip (meters + fader) share one
     /// row without squeezing the footer.

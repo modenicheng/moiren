@@ -253,7 +253,14 @@ fn resting_the_dragged_pointer_at_the_bottom_edge_scrolls_the_list(
     let (media, tracks) = media_layout(&frame, node);
     let limit = media.scroll_limit(tracks);
     // Two px above the window's bottom edge: inside the edge band.
-    let pointer = arm_gesture(&view, cx, &frame, node, 5. * 24. - 2., 4);
+    let pointer = arm_gesture(
+        &view,
+        cx,
+        &frame,
+        node,
+        crate::ui::theme::card::MEDIA_LIST_H - 2.,
+        4,
+    );
     let local = frame.local_position((f32::from(pointer.x), f32::from(pointer.y)));
     let y = (local.1 - media.list.origin.y) / media.scale;
     // A gesture with no clock only starts it: nothing moves on that pump.
@@ -306,7 +313,14 @@ fn the_edge_scroll_covers_the_same_ground_at_every_refresh_rate(cx: &mut gpui_ki
     let (view, cx, runtime, node) = stocked_media_card(cx, 20);
     let frame = canvas_frame(&view, cx);
     // Two px inside the bottom edge band: 100 unscaled px per second.
-    arm_gesture(&view, cx, &frame, node, 5. * 24. - 2., 4);
+    arm_gesture(
+        &view,
+        cx,
+        &frame,
+        node,
+        crate::ui::theme::card::MEDIA_LIST_H - 2.,
+        4,
+    );
     // A quarter of a second is fifteen frames at 60 Hz, sixty at 240 Hz.
     let at_60hz: f32 = pump_frames(&view, cx, node, Duration::from_secs_f64(1. / 60.), 15)
         .iter()

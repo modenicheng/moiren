@@ -768,9 +768,13 @@ fn insert_index_splits_each_row_at_its_midline_and_clamps_past_the_window() {
     assert_eq!(insert_index(1., row, 7), 1);
     assert_eq!(insert_index(2.5 * row, row, 7), 3);
     assert_eq!(insert_index(2.5 * row + 6., row, 7), 4);
+    // The peeked half-row below the whole rows is still inside the window:
+    // it is row 5's upper half, so every point in it lands on boundary 5.
+    assert_eq!(insert_index(5. * row + 1., 0., 7), 5);
+    assert_eq!(insert_index(5.5 * row, 0., 7), 5);
     // Past the window's edges the value clamps.
     assert_eq!(insert_index(-1., 0., 7), 0);
-    assert_eq!(insert_index(5. * row + 1., 0., 7), 7);
+    assert_eq!(insert_index(5.5 * row + 1., 0., 7), 7);
     // An empty list has the single boundary.
     assert_eq!(insert_index(2. * row, 0., 0), 0);
     assert_eq!(insert_index(-4., 0., 0), 0);

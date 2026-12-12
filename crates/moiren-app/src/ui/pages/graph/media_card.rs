@@ -58,7 +58,7 @@ pub(in crate::ui::pages::graph) fn insert_index(
     scroll: f32,
     len: usize,
 ) -> usize {
-    let window = theme::card::MEDIA_ROWS as f32 * theme::card::MEDIA_ROW_H;
+    let window = theme::card::MEDIA_LIST_H;
     if pointer_y_in_list < 0. {
         return 0;
     }

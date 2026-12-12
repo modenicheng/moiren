@@ -347,8 +347,9 @@ fn paint_track_rows(
     let scale = layout.scale;
     let radius = theme::RADIUS_SM * scale;
     let rows = media.tracks.len();
-    // The window's bottom edge can straddle one more row; `row` clamps the
-    // scroll, the mask clips the rest.
+    // The window shows the whole rows plus the peeked half of one more, so
+    // one row past `MEDIA_ROWS` can straddle the bottom edge; `row` clamps
+    // the scroll, the mask clips the rest.
     let first = (scroll / theme::card::MEDIA_ROW_H) as usize;
     let last = (first + theme::card::MEDIA_ROWS + 1).min(rows);
     let list = frame.window_rect(layout.list);

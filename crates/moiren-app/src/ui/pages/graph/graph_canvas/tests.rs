@@ -2405,6 +2405,48 @@ fn media_card_extends_the_body_and_pushes_the_port_band_down() {
     );
 }
 
+/// The track window peeks half a row past its whole rows: the constants
+/// say 5.5 rows, the body formula still adds up and grows exactly half a
+/// row over the five-whole-row stack it replaced, and the laid-out list
+/// window matches at scale 1.
+#[test]
+fn the_media_window_peeks_half_a_row_and_the_body_formula_follows() {
+    use theme::card as c;
+    assert_eq!(c::MEDIA_ROWS, 5);
+    assert_close(
+        c::MEDIA_WINDOW_ROWS,
+        c::MEDIA_ROWS as f32 + c::MEDIA_PEEK_ROWS,
+    );
+    assert_close(c::MEDIA_LIST_H, c::MEDIA_WINDOW_ROWS * c::MEDIA_ROW_H);
+    // Half a row (12 unscaled px) taller than the five-whole-row body.
+    let five_row_body = c::MEDIA_CONSOLE_H
+        + theme::SPACE_2
+        + c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H
+        + c::MEDIA_ROW_GAP
+        + c::MEDIA_FOOTER_H;
+    assert_close(
+        c::MEDIA_BODY_H,
+        five_row_body + c::MEDIA_PEEK_ROWS * c::MEDIA_ROW_H,
+    );
+    // The laid-out regions agree with the formula at scale 1.
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    let m = layout.media.as_ref().expect("media body");
+    assert_close(m.list.size.height, c::MEDIA_LIST_H);
+    assert_close(m.footer.origin.y, m.list.bottom() + c::MEDIA_ROW_GAP);
+    assert_close(m.footer.bottom(), layout.body.bottom());
+}
+
 /// The media body is a stack of regions (console / list / footer) with
 /// disjoint action rects inside each; every rect stays inside the body and
 /// the footer children hang vertically centered on the footer row.
@@ -2428,7 +2470,7 @@ fn media_layout_regions_stay_inside_the_body_without_overlaps() {
     // The regions stack in order with exactly the gaps the body height
     // formula adds up: the console (cover row, one gap, the wave strip),
     // one gap, the list, the row gap, the footer.
-    assert_close(m.list.size.height, c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H);
+    assert_close(m.list.size.height, c::MEDIA_LIST_H);
     assert_close(m.footer.size.height, c::MEDIA_FOOTER_H);
     assert_close(m.wave.size.height, c::MEDIA_WAVE_H);
     assert_close(
@@ -2575,8 +2617,9 @@ fn media_console_stacks_cover_now_playing_transport_wave_and_list_in_the_body() 
     assert_close(m.wave.size.width, body.size.width);
     assert_close(m.wave.origin.y, m.cover.bottom() + theme::SPACE_2);
     assert_close(m.list.origin.y, m.wave.bottom() + theme::SPACE_2);
-    // The list window keeps its row count and scroll range.
-    assert_close(m.list.size.height, c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H);
+    // The list window keeps its height (whole rows plus the peek half-row)
+    // and the scroll range stays whole rows.
+    assert_close(m.list.size.height, c::MEDIA_LIST_H);
     assert_close(m.scroll_limit(c::MEDIA_ROWS + 3), 3. * c::MEDIA_ROW_H);
 }
 
@@ -2608,10 +2651,17 @@ fn media_rows_scroll_clamp_and_window_layout() {
     assert_close(first.bounds.size.height, c::MEDIA_ROW_H);
     assert_close(first.bounds.size.width, m.list.size.width);
     // Out-of-range scroll clamps to the limit: the last row rests on the
-    // window bottom.
+    // window's last whole-row slot; the empty peek strip below it says
+    // nothing further down.
     let clamped = m.row(9, 8, 999.);
-    assert_close(clamped.bounds.top(), m.list.bottom() - c::MEDIA_ROW_H);
-    assert_close(clamped.bounds.bottom(), m.list.bottom());
+    assert_close(
+        clamped.bounds.top(),
+        m.list.bottom() - (1. + c::MEDIA_PEEK_ROWS) * c::MEDIA_ROW_H,
+    );
+    assert_close(
+        clamped.bounds.bottom(),
+        m.list.bottom() - c::MEDIA_PEEK_ROWS * c::MEDIA_ROW_H,
+    );
     // A row past the window keeps its rect outside it (the caller clips).
     let beyond = m.row(9, 9, 0.);
     assert!(beyond.bounds.top() >= m.list.bottom());
@@ -2664,10 +2714,7 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
         };
         let projected = layout.project(camera);
         let m = projected.media.as_ref().expect("projected media body");
-        assert_close(
-            m.list.size.height,
-            c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H * zoom,
-        );
+        assert_close(m.list.size.height, c::MEDIA_LIST_H * zoom);
         assert_close(m.transport.size.height, c::MEDIA_BTN * zoom);
         assert_close(m.wave.size.height, c::MEDIA_WAVE_H * zoom);
         assert_close(m.footer.size.height, c::MEDIA_FOOTER_H * zoom);
@@ -2680,10 +2727,7 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
             camera.world_to_canvas((
                 layout.body.origin.x,
                 layout.body.origin.y
-                    + (c::MEDIA_CONSOLE_H
-                        + theme::SPACE_2
-                        + c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H
-                        + c::MEDIA_ROW_GAP)
+                    + (c::MEDIA_CONSOLE_H + theme::SPACE_2 + c::MEDIA_LIST_H + c::MEDIA_ROW_GAP)
                         * 1.,
             )),
         );
@@ -2695,11 +2739,15 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
         // The scroll range is the offsets' own unit at every zoom: scaled
         // with the camera it left the list short of its end when zoomed out
         // and scrolling into blank rows when zoomed in. Scrolled to the end,
-        // the last row rests on the window's bottom edge.
+        // the last row rests on the window's last whole-row slot; the peek
+        // half-row below it stays empty at every zoom.
         let range = (9 - c::MEDIA_ROWS) as f32 * c::MEDIA_ROW_H;
         assert_close(m.scroll_limit(9), range);
         let last = m.row(9, 8, m.scroll_limit(9));
-        assert_close(last.bounds.bottom(), m.list.bottom());
+        assert_close(
+            last.bounds.bottom(),
+            m.list.bottom() - c::MEDIA_PEEK_ROWS * c::MEDIA_ROW_H * zoom,
+        );
         // A drag shift equals the moved node's own projection.
         let (dx, dy) = (23., -11.);
         let mut moved = media.clone();
@@ -3088,18 +3136,19 @@ fn media_rows_hit_handle_remove_body_and_the_blank_below_the_rows() {
     );
 }
 
-/// Only the `MEDIA_ROWS` slots of the window are live: the fifth visible
-/// row still answers inside the window, the sixth's rect lies past it and
-/// can never resolve to a media control.
+/// The window's extra half-row keeps the next row's upper strip live: the
+/// peeked row answers inside the window; past the bottom edge — the rest
+/// of that row, the list/footer gap and every row after — the row walk
+/// resolves nothing.
 #[test]
-fn media_rows_past_the_fixed_window_never_hit() {
+fn media_rows_past_the_window_hit_only_within_the_peek() {
     let (frame, _) = media_hit_frame(7, 0.);
     let m = frame.nodes[0].media.as_ref().expect("media body");
     let hit = |bounds: &Bounds<f32>| {
         let center = frame.window_rect(*bounds).center();
         frame.hit_test((f32::from(center.x), f32::from(center.y)))
     };
-    // Row 4 is exactly the window's last slot.
+    // Row 4 is exactly the window's last whole slot.
     let last_visible = m.row(7, 4, 0.);
     assert_eq!(
         hit(&last_visible.bounds),
@@ -3108,23 +3157,52 @@ fn media_rows_past_the_fixed_window_never_hit() {
             control: MediaControl::Row { index: 4 }
         })
     );
-    // Row 5's rect starts at the window's bottom edge; a point just past
-    // it (in the list/footer gap) is off the window and off every control.
-    let invisible = m.row(7, 5, 0.);
+    // Row 5's upper half pokes into the window (the peek) and answers as
+    // that row — the visible sign that the list goes on below.
+    let peeked = m.row(7, 5, 0.);
+    let probe = point(peeked.bounds.origin.x + 60., peeked.bounds.origin.y + 2.);
+    assert!(m.list.contains(&probe));
+    let peek_strip = Bounds {
+        origin: probe,
+        size: size(4., 4.),
+    };
+    assert_eq!(
+        hit(&peek_strip),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 5 }
+        })
+    );
+    // Row 5's lower half lies past the window's bottom edge; a point there
+    // (in the list/footer gap) is off the window and off every control.
     let below = frame.window_rect(Bounds {
-        origin: point(
-            invisible.bounds.origin.x + 60.,
-            invisible.bounds.origin.y + 2.,
-        ),
+        origin: point(peeked.bounds.origin.x + 60., peeked.bounds.origin.y + 14.),
         size: size(4., 4.),
     });
     assert!(!m.list.contains(&point(
-        invisible.bounds.origin.x + 60.,
-        invisible.bounds.origin.y + 2.
+        peeked.bounds.origin.x + 60.,
+        peeked.bounds.origin.y + 14.
     )));
     assert!(!matches!(
         frame.hit_test((f32::from(below.origin.x), f32::from(below.origin.y))),
         Some(HitTarget::Media { .. })
+    ));
+    // Row 6's rect starts a whole half-row below the window: no point of it
+    // passes the list gate, so the row walk never reaches it. The spot
+    // answers as whatever else sits under it (the footer row here), never
+    // as a list row control.
+    let hidden = m.row(7, 6, 0.);
+    assert!(hidden.bounds.origin.y >= m.list.bottom());
+    let probe = point(hidden.bounds.origin.x + 60., hidden.bounds.origin.y + 2.);
+    assert!(!m.list.contains(&probe));
+    assert!(!matches!(
+        frame.hit_test((probe.x, probe.y)),
+        Some(HitTarget::Media {
+            control: MediaControl::Row { .. }
+                | MediaControl::Handle { .. }
+                | MediaControl::Remove { .. },
+            ..
+        })
     ));
 }
 
