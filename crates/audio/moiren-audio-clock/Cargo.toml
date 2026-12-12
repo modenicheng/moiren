@@ -36,3 +36,15 @@ windows = { workspace = true, features = ["Win32_Media_Audio"] }
 # shadow RT harness (tools/rt-check). Production owners refill and drain the
 # resampler one frame at a time, so those methods stay out of library builds.
 shadow-rt = []
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). features-test/features-lint mirror the flags
+# the CI jobs pass for this crate. `miri = false`: the crate's only unsafe is
+# the Windows-only QPC read in latency::clock, which cfg-isolates out of the
+# Linux builds Miri runs on, so no portable unsafe contract remains to check.
+[package.metadata.moiren.ci]
+tier = 45
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

@@ -23,6 +23,11 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     ("moiren-signal", 20),
     ("moiren-plugins", 30),
     ("moiren-engine", 40),
+    // Both audio crates depend on engine and are depended on by
+    // windows-audio; the vad contract suite additionally dev-depends on
+    // audio-clock, which fixes their relative order.
+    ("moiren-audio-clock", 45),
+    ("moiren-vad-protocol", 46),
     ("moiren-windows-audio", 50),
     ("moiren-app", 60),
 ];
