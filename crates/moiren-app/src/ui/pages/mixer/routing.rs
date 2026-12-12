@@ -244,9 +244,11 @@ pub(super) fn io(
 ///  - a single-input node swaps + for − once occupied, which fades in while
 ///    the pointer is anywhere over the row, not only over the icon;
 ///  - the edge shown is the selected route when it feeds the strip, else the
-///    first edge (main inputs first, sidechain inputs after); a sidechain
-///    edge shows with an `SC` tag and never counts toward the cap, the
-///    n/max chip or the dropdown (design 27).
+///    first edge (main inputs first, sidechain inputs after); sidechain
+///    edges never count toward the cap, the n/max chip or the dropdown, and
+///    the `SC` tag stays visible while any sidechain input is wired — lit
+///    when the row stands on one, faint otherwise — and clicking it walks
+///    the sidechain routes in port order (design 27).
 fn input_row(
     shell: &StudioShell,
     entry: &GraphNodeState,
@@ -261,19 +263,21 @@ fn input_row(
     let dynamic = node.is_some_and(|node| node.kind() == moiren_core::graph::NodeKind::Bus);
     let cap = node.map_or(0, main_input_count);
     let ins: Vec<_> = main_in_edges(&graph.graph, id).collect();
-    // The sidechain edges into this strip: real candidate-graph edges the row
-    // may stand for below, but nothing is managed through them — the cap,
-    // the counts and the dropdown all read `ins` alone (design 27).
-    let side_ins: Vec<_> = graph
-        .graph
-        .edges()
+    // The sidechain edges into this strip, in the node's port order: each
+    // sidechain input is single-connection, so per port there is at most one
+    // edge and an unwired port produces no entry. Real candidate-graph edges
+    // the row may stand for below, but nothing is managed through them — the
+    // cap, the counts and the dropdown all read `ins` alone (design 27).
+    let side_ins: Vec<_> = node
         .iter()
-        .filter(|edge| {
-            edge.dst() == id
-                && graph
-                    .graph
-                    .get_port(edge.dst_port())
-                    .is_ok_and(|port| port.kind() == moiren_core::graph::PortKind::Sidechain)
+        .flat_map(|node| node.inputs().iter())
+        .filter(|port| port.kind() == moiren_core::graph::PortKind::Sidechain)
+        .filter_map(|port| {
+            graph
+                .graph
+                .edges()
+                .iter()
+                .find(|edge| edge.dst_port() == port.id())
         })
         .collect();
     let this = cx.entity();
@@ -320,8 +324,9 @@ fn input_row(
     let selected =
         edge.is_some_and(|edge| shell.selection.route == Some((edge.src_port(), edge.dst_port())));
     let muted = edge.is_some_and(|edge| edge.params().mute);
-    // The representative edge lands on a sidechain input: the row tags it
-    // `SC` so the strip says which kind of input feeds the node.
+    // The representative edge lands on a sidechain input: it lights the `SC`
+    // tag, names the route line's port `SC` and makes a tag press advance to
+    // the next sidechain edge.
     let sidechain = edge.is_some_and(|edge| {
         graph
             .graph
@@ -364,10 +369,36 @@ fn input_row(
             .on_click(move |_, _, cx| open_input_popover(&this, id, &bounds, cx))
             .gpui_test_observe()
     });
-    // The `SC` tag rides the chip column styled like the n/max chip, but it
-    // is a label, not a control: no cursor, no handlers — a press falls
-    // through to the row, which selects the route.
-    let sc_chip = sidechain.then(|| {
+    // The `SC` tag rides the chip column styled like the n/max chip. It is
+    // there as long as the strip has any sidechain input — a wired sidechain
+    // input must stay reachable from the strip even while the row stands on
+    // a main edge (the review's gap) — lit when the row stands on a
+    // sidechain edge, faint otherwise. A press selects a sidechain route:
+    // the first one when the row is on a main edge, else the next in port
+    // order (wrapping), so every sidechain input of a plugin stays one press
+    // away; the press is stopped so the row's own click does not also fire.
+    let sc_chip = (!side_ins.is_empty()).then(|| {
+        // The route a press selects and the tooltip's name: the tag speaks
+        // for the edge it stands for — the row's own when it is on a
+        // sidechain edge, else the first one a press would select.
+        let side = if sidechain {
+            let at = edge
+                .and_then(|edge| side_ins.iter().position(|side| side.id() == edge.id()))
+                .map_or(0, |at| (at + 1) % side_ins.len());
+            side_ins[at]
+        } else {
+            side_ins[0]
+        };
+        let tip = if sidechain {
+            edge
+        } else {
+            side_ins.first().copied()
+        }
+        .and_then(|edge| graph.node(edge.src()))
+        .map(crate::ui::presentation::display_label)
+        .unwrap_or_else(|| t!("Unknown").into_owned());
+        let tip = t!("Sidechain input: %{name}", name = tip).into_owned();
+        let this = this.clone();
         div()
             .id(SharedString::from(format!("input-sc-{id:?}")))
             .flex_none()
@@ -377,8 +408,19 @@ fn input_row(
             .font_family(theme::FONT_MONO)
             .text_size(px(theme::TEXT_TINY))
             .line_height(px(14.))
-            .text_color(theme::TEXT_FAINT)
+            .text_color(if sidechain {
+                theme::TEXT
+            } else {
+                theme::TEXT_FAINT
+            })
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
             .child("SC")
+            .tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(route_click(this, (side.src_port(), side.dst_port())))
             .gpui_test_observe()
     });
     let button = if ins.is_empty() || multi {
@@ -717,6 +759,31 @@ fn send_slot(
                     .unwrap_or_default(),
             ),
         );
+    // A send landing on a sidechain input is tagged `SC` after the target's
+    // name, so one source feeding the same strip's main and sidechain inputs
+    // reads as two distinct rows instead of two same-named ones. A label,
+    // not a control: no cursor, no handlers — a press falls through to the
+    // row, which selects the route (design 27).
+    if graph
+        .graph
+        .get_port(edge.dst_port())
+        .is_ok_and(|port| port.kind() == moiren_core::graph::PortKind::Sidechain)
+    {
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("send-sc-{id:?}")))
+                .flex_none()
+                .h(px(14.))
+                .px(px(3.))
+                .rounded(px(2.))
+                .font_family(theme::FONT_MONO)
+                .text_size(px(theme::TEXT_TINY))
+                .line_height(px(14.))
+                .text_color(theme::TEXT_FAINT)
+                .child("SC")
+                .gpui_test_observe(),
+        );
+    }
     // The dB readout: hover-revealed (the row's width belongs to the target
     // name at rest), click-to-type through the shared underline editor.
     if editing {
