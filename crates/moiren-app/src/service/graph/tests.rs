@@ -2841,6 +2841,551 @@ fn plugin_bind_adaptation_refuses_to_strand_connected_routes() {
     assert_eq!(snapshot.graph.edges().len(), edges_before);
 }
 
+/// One-library fixture whose descriptors declare sidechain input buses:
+/// each entry is one plugin and lists the nominal widths of its
+/// `aux_inputs` in declaration order. Descriptors get distinct stable ids
+/// so a rebind between two entries is a real plugin replacement.
+fn sidechain_plugin_library_fixture(aux: &[&[u32]]) -> (PluginLibrary, Vec<String>) {
+    use moiren_plugins::spec::{
+        PluginAudioBus, PluginBusLayout, PluginBusRole, PluginDescriptor, PluginFormat,
+        PluginParameterSpec,
+    };
+    let descriptors: Vec<_> = aux
+        .iter()
+        .enumerate()
+        .map(
+            |(entry, widths)| moiren_plugins::sandbox::SandboxDescriptor {
+                descriptor: PluginDescriptor {
+                    format: PluginFormat::Clap,
+                    path: format!("/plugins/sidechain-fixture-{entry}.clap").into(),
+                    id: format!("org.moiren.sidechain-fixture-{entry}"),
+                    name: format!("Sidechain Fixture {entry}"),
+                    vendor: "Moiren".into(),
+                    version: "1.0".into(),
+                    input_channels: 2,
+                    output_channels: 2,
+                    is_synth: false,
+                    has_editor: false,
+                    categories: Vec::new(),
+                    buses: PluginBusLayout {
+                        aux_inputs: widths
+                            .iter()
+                            .enumerate()
+                            .map(|(bus, &channels)| PluginAudioBus {
+                                index: bus as u32,
+                                name: format!("Aux {bus}"),
+                                channels,
+                                role: PluginBusRole::Sidechain,
+                                default_active: true,
+                            })
+                            .collect(),
+                        aux_outputs: Vec::new(),
+                    },
+                },
+                parameters: vec![PluginParameterSpec {
+                    id: 3,
+                    name: "Amount".into(),
+                    min: 0.0,
+                    max: 1.0,
+                    default: 0.25,
+                    automatable: true,
+                    stepped: false,
+                }],
+                latency_frames: 64,
+                presets: vec!["Flat".into()],
+            },
+        )
+        .collect();
+    let keys = descriptors
+        .iter()
+        .map(|probed| probed.descriptor.stable_id())
+        .collect();
+    (
+        PluginLibrary::from_sandbox_report(moiren_plugins::sandbox::SandboxReport {
+            descriptors,
+            failures: Vec::new(),
+        }),
+        keys,
+    )
+}
+
+fn fresh_plugin_node(service: &mut ServiceGraph) -> NodeId {
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Plugin,
+            channels: 2,
+        })
+        .unwrap();
+    service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Plugin)
+        .unwrap()
+        .id()
+}
+
+/// A first bind ports the node to the resolved descriptor's bus layout:
+/// each declared aux input appears as a sidechain input port carrying the
+/// bus's nominal width, in declaration order.
+#[test]
+fn plugin_bind_syncs_sidechain_ports_from_the_descriptor() {
+    let mut service = ServiceGraph::default();
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1, 2]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    service
+        .edit(GraphEdit::BindPlugin {
+            node: plugin,
+            assignment: Some(PluginAssignment {
+                id: keys[0].clone(),
+                preset: None,
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let inputs = service
+        .snapshot()
+        .graph
+        .get_node(plugin)
+        .unwrap()
+        .inputs()
+        .to_vec();
+    assert_eq!(inputs.len(), 3, "the main input plus the two aux buses");
+    assert_eq!(inputs[0].channels(), 2, "the main input keeps its width");
+    assert_eq!(inputs[1].kind(), moiren_core::graph::PortKind::Sidechain);
+    assert_eq!(inputs[1].channels(), 1, "the first aux bus's nominal width");
+    assert_eq!(inputs[2].kind(), moiren_core::graph::PortKind::Sidechain);
+    assert_eq!(
+        inputs[2].channels(),
+        2,
+        "the second aux bus's nominal width"
+    );
+}
+
+/// Rebinding to a plugin with the same sidechain count keeps the wiring:
+/// main and sidechain ports keep their identities, and a source width
+/// different from the new nominal is not a reason to drop the wire.
+#[test]
+fn plugin_rebind_with_matching_sidechain_count_keeps_wiring_and_port_ids() {
+    let mut service = ServiceGraph::default();
+    let (source, ..) = ids(&service);
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[4]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let bind = |key: &str| GraphEdit::BindPlugin {
+        node: plugin,
+        assignment: Some(PluginAssignment {
+            id: key.to_owned(),
+            preset: None,
+            preset_program: None,
+        }),
+        adapt_channels: None,
+    };
+    service.edit(bind(&keys[0])).unwrap();
+    let snapshot = service.snapshot();
+    let inputs = snapshot.graph.get_node(plugin).unwrap().inputs();
+    let (main_before, sidechain_before) = (inputs[0].id(), inputs[1].id());
+    service
+        .edit(GraphEdit::Connect {
+            source: service.snapshot().graph.get_node(source).unwrap().outputs()[0].id(),
+            destination: sidechain_before,
+        })
+        .unwrap();
+    service.edit(bind(&keys[1])).unwrap();
+    let snapshot = service.snapshot();
+    let inputs = snapshot.graph.get_node(plugin).unwrap().inputs();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(
+        inputs[0].id(),
+        main_before,
+        "the main port keeps its identity"
+    );
+    assert_eq!(
+        inputs[1].id(),
+        sidechain_before,
+        "the sidechain port keeps its identity"
+    );
+    assert_eq!(
+        inputs[1].channels(),
+        4,
+        "the survivor adopts the new nominal"
+    );
+    let wire = snapshot
+        .graph
+        .edges()
+        .iter()
+        .find(|edge| edge.dst() == plugin)
+        .expect("the sidechain wire survives the rebind");
+    assert_eq!(wire.src(), source);
+    assert_eq!(wire.dst_port(), sidechain_before);
+}
+
+/// Rebinding to a plugin without sidechains drops the wired sidechain edge
+/// inside the bind's own edit, and one undo step restores the old
+/// assignment, the sidechain port and the wire together.
+#[test]
+fn plugin_rebind_without_sidechains_drops_the_wire_and_undo_restores_it() {
+    let mut service = ServiceGraph::default();
+    let (source, ..) = ids(&service);
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let bind = |key: &str| GraphEdit::BindPlugin {
+        node: plugin,
+        assignment: Some(PluginAssignment {
+            id: key.to_owned(),
+            preset: None,
+            preset_program: None,
+        }),
+        adapt_channels: None,
+    };
+    service.edit(bind(&keys[0])).unwrap();
+    let sidechain = service.snapshot().graph.get_node(plugin).unwrap().inputs()[1].id();
+    service
+        .edit(GraphEdit::Connect {
+            source: service.snapshot().graph.get_node(source).unwrap().outputs()[0].id(),
+            destination: sidechain,
+        })
+        .unwrap();
+    service.edit(bind(&keys[1])).unwrap();
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.graph.get_node(plugin).unwrap().inputs().len(),
+        1,
+        "the replacement has no sidechain port"
+    );
+    assert_eq!(
+        snapshot.node(plugin).unwrap().plugin.as_ref().unwrap().id,
+        keys[1]
+    );
+    assert!(
+        snapshot
+            .graph
+            .edges()
+            .iter()
+            .all(|edge| edge.dst() != plugin),
+        "the wire onto the removed port is gone"
+    );
+    assert!(service.undo());
+    let snapshot = service.snapshot();
+    let inputs = snapshot.graph.get_node(plugin).unwrap().inputs();
+    assert_eq!(inputs.len(), 2, "the old layout is restored");
+    assert_eq!(inputs[1].id(), sidechain, "the port keeps its identity");
+    assert_eq!(
+        snapshot.node(plugin).unwrap().plugin.as_ref().unwrap().id,
+        keys[0]
+    );
+    assert!(
+        snapshot
+            .graph
+            .edges()
+            .iter()
+            .any(|edge| edge.dst_port() == sidechain),
+        "the dropped wire is back"
+    );
+}
+
+/// Narrowing the sidechain count keeps the surviving prefix — first
+/// sidechain port with its identity, adopting the new nominal — and drops
+/// exactly the wires landing past it.
+#[test]
+fn plugin_rebind_with_fewer_sidechains_keeps_the_surviving_prefix() {
+    let mut service = ServiceGraph::default();
+    let (source, ..) = ids(&service);
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1, 2, 4], &[8]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let bind = |key: &str| GraphEdit::BindPlugin {
+        node: plugin,
+        assignment: Some(PluginAssignment {
+            id: key.to_owned(),
+            preset: None,
+            preset_program: None,
+        }),
+        adapt_channels: None,
+    };
+    service.edit(bind(&keys[0])).unwrap();
+    let inputs_before = service
+        .snapshot()
+        .graph
+        .get_node(plugin)
+        .unwrap()
+        .inputs()
+        .to_vec();
+    assert_eq!(inputs_before.len(), 4);
+    for slot in [2, 3] {
+        service
+            .edit(GraphEdit::Connect {
+                source: service.snapshot().graph.get_node(source).unwrap().outputs()[0].id(),
+                destination: inputs_before[slot].id(),
+            })
+            .unwrap();
+    }
+    service.edit(bind(&keys[1])).unwrap();
+    let snapshot = service.snapshot();
+    let inputs = snapshot.graph.get_node(plugin).unwrap().inputs();
+    assert_eq!(inputs.len(), 2, "the main input plus the single survivor");
+    assert_eq!(
+        inputs[1].id(),
+        inputs_before[1].id(),
+        "the first sidechain port keeps its identity"
+    );
+    assert_eq!(
+        inputs[1].channels(),
+        8,
+        "the survivor adopts the new nominal"
+    );
+    assert!(
+        snapshot
+            .graph
+            .edges()
+            .iter()
+            .all(|edge| edge.dst() != plugin),
+        "the wires sat past the surviving prefix and were dropped"
+    );
+}
+
+/// The upstream node of a sidechain wire dropped by the bind's port sync
+/// joins the bound node in the preparing set, like the neighbor of any
+/// other disconnect.
+#[test]
+fn plugin_bind_port_drop_marks_the_upstream_node_preparing() {
+    let mut service = ServiceGraph::default();
+    let (source, ..) = ids(&service);
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let bind = |key: &str| GraphEdit::BindPlugin {
+        node: plugin,
+        assignment: Some(PluginAssignment {
+            id: key.to_owned(),
+            preset: None,
+            preset_program: None,
+        }),
+        adapt_channels: None,
+    };
+    service.edit(bind(&keys[0])).unwrap();
+    let sidechain = service.snapshot().graph.get_node(plugin).unwrap().inputs()[1].id();
+    service
+        .edit(GraphEdit::Connect {
+            source: service.snapshot().graph.get_node(source).unwrap().outputs()[0].id(),
+            destination: sidechain,
+        })
+        .unwrap();
+    service.edit(bind(&keys[1])).unwrap();
+    let preparing = &service.snapshot().preparing_nodes;
+    assert!(preparing.contains(&plugin), "the bound node re-prepares");
+    assert!(
+        preparing.contains(&source),
+        "the unwired upstream re-prepares"
+    );
+}
+
+/// A plugin the library cannot resolve binds without touching ports: the
+/// assignment stays as recorded, the node keeps its port set and its
+/// existing sidechain wiring, and presentation stays with the existing
+/// `PLUGIN_*` preparation faults.
+#[test]
+fn plugin_bind_without_a_resolvable_descriptor_skips_the_port_sync() {
+    let mut service = ServiceGraph::default();
+    let (source, ..) = ids(&service);
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let bind = |key: &str| GraphEdit::BindPlugin {
+        node: plugin,
+        assignment: Some(PluginAssignment {
+            id: key.to_owned(),
+            preset: None,
+            preset_program: None,
+        }),
+        adapt_channels: None,
+    };
+    service.edit(bind(&keys[0])).unwrap();
+    let sidechain = service.snapshot().graph.get_node(plugin).unwrap().inputs()[1].id();
+    service
+        .edit(GraphEdit::Connect {
+            source: service.snapshot().graph.get_node(source).unwrap().outputs()[0].id(),
+            destination: sidechain,
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::BindPlugin {
+            node: plugin,
+            assignment: Some(PluginAssignment {
+                id: "CLAP|gone|/moved.clap".into(),
+                preset: None,
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.node(plugin).unwrap().plugin.as_ref().unwrap().id,
+        "CLAP|gone|/moved.clap",
+        "the assignment is recorded even without a descriptor"
+    );
+    let inputs = snapshot.graph.get_node(plugin).unwrap().inputs();
+    assert_eq!(inputs.len(), 2, "no descriptor means no port change");
+    assert_eq!(inputs[1].id(), sidechain);
+    assert!(
+        snapshot
+            .graph
+            .edges()
+            .iter()
+            .any(|edge| edge.dst_port() == sidechain),
+        "the sidechain wiring survives untouched"
+    );
+}
+
+/// Rapid rebinds still coalesce onto the BindPlugin undo key with each
+/// port sync folded into the merged step: one undo returns the previous
+/// assignment, its sidechain port and its wire.
+#[test]
+fn rapid_plugin_rebinds_sync_ports_inside_one_merged_undo_step() {
+    let mut service = ServiceGraph::default();
+    let (source, ..) = ids(&service);
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1], &[], &[2]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let bind = |key: &str| GraphEdit::BindPlugin {
+        node: plugin,
+        assignment: Some(PluginAssignment {
+            id: key.to_owned(),
+            preset: None,
+            preset_program: None,
+        }),
+        adapt_channels: None,
+    };
+    service.edit(bind(&keys[0])).unwrap();
+    let sidechain = service.snapshot().graph.get_node(plugin).unwrap().inputs()[1].id();
+    service
+        .edit(GraphEdit::Connect {
+            source: service.snapshot().graph.get_node(source).unwrap().outputs()[0].id(),
+            destination: sidechain,
+        })
+        .unwrap();
+    // Two rebinds inside the coalesce window, each syncing its own layout.
+    service.edit(bind(&keys[1])).unwrap();
+    service.edit(bind(&keys[2])).unwrap();
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.node(plugin).unwrap().plugin.as_ref().unwrap().id,
+        keys[2]
+    );
+    assert_eq!(
+        snapshot.graph.get_node(plugin).unwrap().inputs().len(),
+        2,
+        "the merged step ends at the last plugin's layout"
+    );
+    // One undo step covers both rebinds and both port syncs, back to the
+    // first plugin's layout and wire; the connect is the next step.
+    assert!(service.undo());
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.node(plugin).unwrap().plugin.as_ref().unwrap().id,
+        keys[0]
+    );
+    assert_eq!(snapshot.graph.get_node(plugin).unwrap().inputs().len(), 2);
+    assert!(
+        snapshot
+            .graph
+            .edges()
+            .iter()
+            .any(|edge| edge.dst_port() == sidechain),
+        "the wire survives the merged step"
+    );
+    assert!(service.undo(), "the merged step ends at the connect");
+}
+
+/// A plugin node added from the library with an assignment is born with
+/// the descriptor's port set: sidechain input ports carry the aux buses'
+/// nominal widths in declaration order, and one undo removes the node.
+#[test]
+fn plugin_node_added_from_the_library_carries_sidechain_ports() {
+    let mut service = ServiceGraph::default();
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1, 2]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    let structural = service
+        .edit(GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: keys[0].clone(),
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    assert!(structural);
+    let node = service.snapshot().graph.nodes().last().unwrap().id();
+    let snapshot = service.snapshot();
+    let topology = snapshot.graph.get_node(node).unwrap();
+    let inputs = topology.inputs();
+    assert_eq!(inputs.len(), 3, "the main input plus the two aux buses");
+    assert_eq!(inputs[0].channels(), 2, "the main input keeps its width");
+    assert_eq!(inputs[1].kind(), moiren_core::graph::PortKind::Sidechain);
+    assert_eq!(inputs[1].channels(), 1, "the first aux bus's nominal width");
+    assert_eq!(inputs[2].kind(), moiren_core::graph::PortKind::Sidechain);
+    assert_eq!(
+        inputs[2].channels(),
+        2,
+        "the second aux bus's nominal width"
+    );
+    assert_eq!(
+        topology.outputs()[0].channels(),
+        2,
+        "the main output keeps its width"
+    );
+    assert_eq!(snapshot.plugin_revisions.get(&node), Some(&1));
+    assert!(service.undo());
+    assert!(
+        !service
+            .snapshot()
+            .nodes
+            .iter()
+            .any(|entry| entry.id == node),
+        "one undo step removes the freshly added node"
+    );
+}
+
+/// Adding a node whose assignment the library cannot resolve keeps the
+/// R-cd shape on this birth path too: the node is created with its
+/// assignment and stays on the plain main input only.
+#[test]
+fn plugin_node_added_without_a_resolvable_descriptor_keeps_the_main_input_only() {
+    let mut service = ServiceGraph::default();
+    let (library, _) = sidechain_plugin_library_fixture(&[&[1]]);
+    service.set_plugin_library(std::sync::Arc::new(library));
+    service
+        .edit(GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: "CLAP|gone|/moved.clap".into(),
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    let node = service.snapshot().graph.nodes().last().unwrap().id();
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.node(node).unwrap().plugin.as_ref().unwrap().id,
+        "CLAP|gone|/moved.clap",
+        "the assignment is recorded even without a descriptor"
+    );
+    assert_eq!(
+        snapshot.graph.get_node(node).unwrap().inputs().len(),
+        1,
+        "no descriptor means no port change"
+    );
+}
+
 #[test]
 fn eq_point_edits_address_one_band_and_undo_as_one_gesture() {
     use moiren_core::protocol::ParamValue;
@@ -2907,4 +3452,137 @@ fn eq_point_edits_address_one_band_and_undo_as_one_gesture() {
             ..EqBand::default()
         }
     );
+}
+
+/// A node carrying more sidechain inputs than its bound descriptor declares
+/// cannot lower to the engine, so preparation reports the typed fault and
+/// mutes only that node while every other node still prepares. Edits can no
+/// longer produce the surplus (binding syncs the ports), so the mismatch is
+/// fabricated directly on the candidate copy.
+#[test]
+fn preparation_faults_a_node_with_more_sidechain_inputs_than_declared() {
+    use crate::service::fault_causes;
+    use crate::service::{AudioLatencyProfile, AudioSettings};
+    use moiren_engine::host::NodeConfig;
+    let mut service = ServiceGraph::default();
+    let (.., sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "render".into(),
+        })
+        .unwrap();
+    let plugin = fresh_plugin_node(&mut service);
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1]]);
+    let library = std::sync::Arc::new(library);
+    service.set_plugin_library(std::sync::Arc::clone(&library));
+    service
+        .edit(GraphEdit::BindPlugin {
+            node: plugin,
+            assignment: Some(PluginAssignment {
+                id: keys[0].clone(),
+                preset: None,
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let mut preparation = service.preparation();
+    preparation.plugins = library;
+    // The descriptor declares one aux input; give the node two sidechains.
+    preparation
+        .graph
+        .sync_plugin_ports(plugin, 2, &[1, 1])
+        .unwrap();
+    let mut faults = Vec::new();
+    let project = preparation
+        .configured_engine_project_with_faults(
+            256,
+            &AudioSettings::default(),
+            AudioLatencyProfile::Low,
+            &mut faults,
+        )
+        .unwrap();
+    assert_eq!(project.nodes[&plugin], NodeConfig::SilentPlugin);
+    assert!(
+        matches!(project.nodes[&sink], NodeConfig::Output(_)),
+        "only the faulted node is muted"
+    );
+    assert_eq!(
+        faults,
+        [GraphFault {
+            subject: GraphSubject::Node(plugin),
+            cause: fault_causes::PLUGIN_BUSES.into(),
+            hint: None,
+        }]
+    );
+}
+
+/// No surplus means no fault: the descriptor may declare sidechain inputs
+/// that only appear on the node after a rebind, and equal sidechain counts
+/// stay fine even when the nominal widths differ, because a sidechain port
+/// accepts any nonzero upstream width.
+#[test]
+fn preparation_allows_nodes_with_no_more_sidechain_inputs_than_declared() {
+    use crate::service::{AudioLatencyProfile, AudioSettings};
+    use moiren_engine::host::NodeConfig;
+    let mut service = ServiceGraph::default();
+    let (.., sink) = ids(&service);
+    service
+        .edit(GraphEdit::BindOutput {
+            node: sink,
+            endpoint_id: "render".into(),
+        })
+        .unwrap();
+    let plugin = fresh_plugin_node(&mut service);
+    // One plugin declaring two aux inputs (nominal widths 1 and 2).
+    let (library, keys) = sidechain_plugin_library_fixture(&[&[1, 2]]);
+    let library = std::sync::Arc::new(library);
+    service.set_plugin_library(std::sync::Arc::clone(&library));
+    service
+        .edit(GraphEdit::BindPlugin {
+            node: plugin,
+            assignment: Some(PluginAssignment {
+                id: keys[0].clone(),
+                preset: None,
+                preset_program: None,
+            }),
+            adapt_channels: None,
+        })
+        .unwrap();
+    let prepare_without_faults = |preparation: &GraphPreparation| {
+        let mut faults = Vec::new();
+        let project = preparation
+            .configured_engine_project_with_faults(
+                256,
+                &AudioSettings::default(),
+                AudioLatencyProfile::Low,
+                &mut faults,
+            )
+            .unwrap();
+        assert!(faults.is_empty(), "no surplus, no fault: {faults:?}");
+        assert!(matches!(project.nodes[&plugin], NodeConfig::Plugin(_)));
+        assert!(matches!(project.nodes[&sink], NodeConfig::Output(_)));
+    };
+    // Equal counts lower normally.
+    let mut preparation = service.preparation();
+    preparation.plugins = std::sync::Arc::clone(&library);
+    prepare_without_faults(&preparation);
+    // Fewer sidechains on the node than the descriptor declares: the
+    // plugin's second aux input is simply not on the node yet.
+    let mut preparation = service.preparation();
+    preparation.plugins = std::sync::Arc::clone(&library);
+    preparation
+        .graph
+        .sync_plugin_ports(plugin, 2, &[1])
+        .unwrap();
+    prepare_without_faults(&preparation);
+    // Equal counts with different nominal widths still lower normally.
+    let mut preparation = service.preparation();
+    preparation.plugins = std::sync::Arc::clone(&library);
+    preparation
+        .graph
+        .sync_plugin_ports(plugin, 2, &[1, 1])
+        .unwrap();
+    prepare_without_faults(&preparation);
 }

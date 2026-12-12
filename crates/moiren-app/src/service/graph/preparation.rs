@@ -1,5 +1,6 @@
 use super::*;
 use crate::service::fault_causes::EditFailureKind;
+use moiren_core::graph::PortKind;
 
 /// Why a project could not be prepared, and the node it points at — `None`
 /// when the failure is genuinely graph-wide (settings, exports, topology
@@ -283,7 +284,7 @@ impl GraphPreparation {
                     })?,
                 NodeKind::Bus => NodeConfig::Bus,
                 NodeKind::ChannelSplitter => NodeConfig::ChannelSplitter,
-                NodeKind::Plugin => match plugin_entry(&self.plugins, state, node.channels()) {
+                NodeKind::Plugin => match plugin_entry(&self.plugins, state, node) {
                     Ok((assignment, entry)) => {
                         NodeConfig::Plugin(moiren_engine::processor::PluginSettings {
                             descriptor: entry.descriptor.clone(),
@@ -397,7 +398,7 @@ impl GraphPreparation {
 pub(in crate::service) fn plugin_entry<'a>(
     library: &'a PluginLibrary,
     state: &'a GraphNodeState,
-    channels: usize,
+    node: &moiren_core::graph::Node,
 ) -> Result<(&'a PluginAssignment, &'a crate::service::PluginEntry), &'static str> {
     use crate::service::{PluginAvailability, fault_causes::*};
 
@@ -415,8 +416,22 @@ pub(in crate::service) fn plugin_entry<'a>(
         .descriptor
         .effect_bus_width()
         .map_err(|_| PLUGIN_UNSUPPORTED)?;
-    if width.get() as usize != channels {
+    if width.get() as usize != node.channels() {
         return Err(PLUGIN_CHANNELS);
+    }
+    // The node must not carry more sidechain inputs than the resolved
+    // descriptor declares: the surplus ports would have no bus to feed and
+    // the engine would reject the whole plan. Fewer is fine — the plugin's
+    // extra sidechains only appear on the node after a rebind — and a
+    // different nominal width is fine, because a sidechain port accepts any
+    // nonzero upstream width.
+    let sidechains = node
+        .inputs()
+        .iter()
+        .filter(|port| port.kind() == PortKind::Sidechain)
+        .count();
+    if sidechains > entry.descriptor.buses.aux_inputs.len() {
+        return Err(PLUGIN_BUSES);
     }
     Ok((assignment, entry))
 }

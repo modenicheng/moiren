@@ -34,6 +34,7 @@ pub(super) const PLUGIN_UNSUPPORTED: &str = "The assigned plugin has unsupported
 pub(super) const PLUGIN_PROBE_FAILED: &str =
     "The assigned plugin could not be verified during scanning";
 pub(super) const PLUGIN_CHANNELS: &str = "The plugin and channel require the same channel count";
+pub(super) const PLUGIN_BUSES: &str = "The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports";
 pub(super) const PLUGIN_INIT_FAILED: &str = "The assigned plugin could not be opened for playback";
 
 pub(super) fn is_plugin_preparation_cause(cause: &str) -> bool {
@@ -47,6 +48,7 @@ pub(super) fn is_plugin_preparation_cause(cause: &str) -> bool {
             | PLUGIN_UNSUPPORTED
             | PLUGIN_PROBE_FAILED
             | PLUGIN_CHANNELS
+            | PLUGIN_BUSES
     )
 }
 

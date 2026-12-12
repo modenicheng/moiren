@@ -412,6 +412,14 @@ pub struct ServiceGraph {
     snapshot: GraphSnapshot,
     journal: UndoJournal,
     pending_generation: Option<SessionGeneration>,
+    /// The plugin library a `BindPlugin` edit resolves its assignment's
+    /// descriptor against for the atomic port sync. The context stamps its
+    /// current library in on every swap (see [`Self::set_plugin_library`]),
+    /// so the edit-time view never diverges from the preparation-time one.
+    /// `ServiceContext::replace_plugins` is the only production entry that
+    /// swaps the library; assigning `ServiceContext::plugins` directly
+    /// would leave this copy stale.
+    plugin_library: std::sync::Arc<PluginLibrary>,
     /// Content token for the snapshot publisher: bumped by every mutation
     /// that can change the projected [`GraphSnapshot`]. The service loop
     /// compares this instead of rebuilding the graph projection every
@@ -487,6 +495,7 @@ impl Default for ServiceGraph {
             },
             journal: UndoJournal::default(),
             pending_generation: None,
+            plugin_library: super::plugins::empty_library(),
             state_epoch: 0,
         }
     }
@@ -554,6 +563,17 @@ impl ServiceGraph {
             plugin_revisions: self.snapshot.plugin_revisions.clone(),
             plugins: super::plugins::empty_library(),
         }
+    }
+
+    /// Stamp the current plugin library into the graph domain: `BindPlugin`
+    /// resolves the assigned plugin's descriptor against it for the atomic
+    /// port sync. The context calls this whenever it swaps its library, so
+    /// edit-time resolution and preparation-time resolution agree. Tests
+    /// that need a library reach this either through
+    /// `ServiceContext::replace_plugins` or directly when driving a bare
+    /// `ServiceGraph`.
+    pub(super) fn set_plugin_library(&mut self, library: std::sync::Arc<PluginLibrary>) {
+        self.plugin_library = library;
     }
 
     /// Persist a live plugin GUI state checkpoint without bumping

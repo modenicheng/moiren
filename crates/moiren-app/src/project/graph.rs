@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, SendParams, SendTap};
+use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortKind, SendParams, SendTap};
 use serde::{Deserialize, Serialize};
 
 use super::{PersistenceError, SourceDocument};
@@ -39,6 +39,11 @@ pub struct GraphNodeDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_channels: Option<usize>,
     pub input_count: usize,
+    /// Nominal width of each sidechain input port in port order; only a
+    /// plugin node may declare them. Absence restores the main input only,
+    /// matching documents written before sidechain ports existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidechain_inputs: Vec<usize>,
     pub label: String,
     pub gain: f64,
     pub pan: f64,
@@ -174,6 +179,15 @@ impl GraphDocument {
                     input_channels: (node.kind() == NodeKind::ChannelMapper)
                         .then(|| node.inputs()[0].channels()),
                     input_count: node.inputs().len(),
+                    // Sidechain ports carry their plugin-declared nominal in
+                    // the `Any` constraint, which `channels()` reports; the
+                    // filter stays empty for every other node kind.
+                    sidechain_inputs: node
+                        .inputs()
+                        .iter()
+                        .filter(|port| port.kind() == PortKind::Sidechain)
+                        .map(|port| port.channels())
+                        .collect(),
                     label: state.label.clone(),
                     gain: state.gain,
                     pan: state.pan,
@@ -272,6 +286,20 @@ impl GraphDocument {
                     "only a channel mapper may declare an independent input width",
                 ));
             }
+            if node.kind != GraphNodeKind::Plugin && !node.sidechain_inputs.is_empty() {
+                return Err(PersistenceError::invalid(
+                    format!("{field}.sidechain_inputs"),
+                    "only a plugin node may declare sidechain inputs",
+                ));
+            }
+            for (slot, &width) in node.sidechain_inputs.iter().enumerate() {
+                if width == 0 || width > 256 {
+                    return Err(PersistenceError::invalid(
+                        format!("{field}.sidechain_inputs[{slot}]"),
+                        "sidechain input widths must be between 1 and 256",
+                    ));
+                }
+            }
             total_ports =
                 total_ports
                     .saturating_add(node.input_count)
@@ -296,6 +324,21 @@ impl GraphDocument {
                 graph.create_node(node.kind.into(), node.channels)
             }
             .map_err(|error| PersistenceError::invalid(&field, error.to_string()))?;
+            // Restore the documented sidechain ports before the input-count
+            // check, which must count them (one main input plus sidechains).
+            // Loading never consults the plugin library: the ports and the
+            // routes onto them come back exactly as documented, so an
+            // unavailable plugin still keeps its wiring.
+            if node.kind == GraphNodeKind::Plugin && !node.sidechain_inputs.is_empty() {
+                graph
+                    .sync_plugin_ports(id, node.channels, &node.sidechain_inputs)
+                    .map_err(|error| {
+                        PersistenceError::invalid(
+                            format!("{field}.sidechain_inputs"),
+                            error.to_string(),
+                        )
+                    })?;
+            }
             if node.kind == GraphNodeKind::Bus {
                 for _ in 0..node.input_count {
                     graph
