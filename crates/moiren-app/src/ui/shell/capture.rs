@@ -581,11 +581,10 @@ async fn await_catalog(
 /// the list already holds. A shot that wants a missing row injects that
 /// reading directly. `duration_secs: None` renders the standard unknown
 /// marker.
-fn media_fixture_track(
-    index: usize,
-    title: &str,
-    duration_secs: Option<u64>,
-) -> crate::service::Track {
+/// The engine's bundled media file backing fixture row `index`; the same
+/// table `media_fixture_track` spells its rows from, exposed so the injected
+/// analysis can name the very file the console highlights.
+fn media_fixture_path(index: usize) -> std::path::PathBuf {
     const FIXTURES: [&str; 7] = [
         "tone-440-8k-2s.flac",
         "tone-440-8k-2s.m4a",
@@ -597,13 +596,104 @@ fn media_fixture_track(
         // spelling the duplicate check tells apart.
         "./tone-440-8k-2s.flac",
     ];
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("moiren-engine/tests/fixtures/media")
+        .join(FIXTURES[index])
+}
+
+fn media_fixture_track(
+    index: usize,
+    title: &str,
+    duration_secs: Option<u64>,
+) -> crate::service::Track {
     crate::service::Track {
-        path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("moiren-engine/tests/fixtures/media")
-            .join(FIXTURES[index]),
+        path: media_fixture_path(index),
         title: title.into(),
         duration_secs,
+    }
+}
+
+/// The playing shots' track analysis: a deterministic stand-in for what the
+/// service's background analysis would publish, built through the service's
+/// public `insert` (the private `id` stays inside). The path names the
+/// sounding row's own file, and the artist, the peaks and the cover are
+/// neutral generated fixtures so recaptures are byte-stable and read no
+/// external image.
+fn media_fixture_analysis() -> std::sync::Arc<crate::service::TrackAnalysis> {
+    crate::service::AnalysisCache::default().insert(
+        media_fixture_path(1),
+        Some("Quiet Harbor".into()),
+        media_fixture_peaks(),
+        Some(media_fixture_cover()),
+    )
+}
+
+/// A hand-drawn peak arrangement for the fixture track: an intro crescendo,
+/// two verse/chorus climbs around a breakdown, and an outro fade. The
+/// per-column variation is a fixed sawtooth rather than noise, so the strip
+/// reads like a song's dynamics yet recaptures byte-stable.
+fn media_fixture_peaks() -> Vec<u8> {
+    const COLUMNS: usize = crate::service::WAVE_COLUMNS;
+    let mut peaks = Vec::with_capacity(COLUMNS);
+    for column in 0..COLUMNS {
+        let t = column as f32 / (COLUMNS - 1) as f32;
+        let section = if t < 0.05 {
+            // Intro crescendo.
+            36. + (t / 0.05) * 48.
+        } else if t < 0.30 {
+            // First verse, gently rising.
+            84. + ((t - 0.05) / 0.25) * 12.
+        } else if t < 0.55 {
+            // First chorus climb.
+            96. + ((t - 0.30) / 0.25) * 66.
+        } else if t < 0.60 {
+            // Breakdown drop.
+            162. - ((t - 0.55) / 0.05) * 92.
+        } else if t < 0.85 {
+            // Second climb, the loudest passage.
+            70. + ((t - 0.60) / 0.25) * 110.
+        } else {
+            // Outro fade to near silence.
+            180. * (1. - (t - 0.85) / 0.15)
+        };
+        // A quiet passage wobbles less than a loud one.
+        let wobble = ((column * 37 + 11) % 17) as f32 - 8.;
+        let peak = section + wobble * (0.4 + section / 255.);
+        peaks.push(peak.round().clamp(6., 255.) as u8);
+    }
+    peaks
+}
+
+/// The fixture cover: a neutral diagonal gradient with a centered disc,
+/// generated in code so the capture reads no external image. The desaturated
+/// grays keep the tile readable against the card's category tint.
+fn media_fixture_cover() -> crate::service::CoverPixels {
+    const SIZE: u32 = crate::service::COVER_SIZE;
+    const TOP_LEFT: [f32; 3] = [236., 233., 228.];
+    const BOTTOM_RIGHT: [f32; 3] = [96., 99., 102.];
+    const DISC: [f32; 3] = [40., 43., 47.];
+    let center = (SIZE - 1) as f32 / 2.;
+    let radius = SIZE as f32 * 0.28;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let t = (x + y) as f32 / (2. * (SIZE - 1) as f32);
+            let mut pixel = [
+                TOP_LEFT[0] + (BOTTOM_RIGHT[0] - TOP_LEFT[0]) * t,
+                TOP_LEFT[1] + (BOTTOM_RIGHT[1] - TOP_LEFT[1]) * t,
+                TOP_LEFT[2] + (BOTTOM_RIGHT[2] - TOP_LEFT[2]) * t,
+            ];
+            if (x as f32 - center).hypot(y as f32 - center) <= radius {
+                pixel = DISC;
+            }
+            rgba.extend_from_slice(&[pixel[0] as u8, pixel[1] as u8, pixel[2] as u8, 255]);
+        }
+    }
+    crate::service::CoverPixels {
+        width: SIZE,
+        height: SIZE,
+        rgba,
     }
 }
 
@@ -725,7 +815,8 @@ async fn media_fixture(
 /// session is started), so the injections are the only source — the
 /// spectrum shot's rule: seed the state the interaction would produce, then
 /// draw without waiting, because a poll would put the service's own
-/// snapshot back.
+/// snapshot back. Shots that want the console's analysis dress add
+/// [`inject_media_analysis`] on top.
 fn inject_media_card(
     shell: &mut StudioShell,
     cx: &mut Context<StudioShell>,
@@ -761,6 +852,29 @@ fn inject_media_card(
         });
     }
     snapshot.media_imports.clear();
+    shell.state.update(cx, |state, _| {
+        state.snapshot = std::sync::Arc::new(snapshot);
+    });
+    cx.notify();
+}
+
+/// Attaches the fixture analysis to the card's injected state, on top of
+/// [`inject_media_card`]'s readings: the console reads its artist line, its
+/// peak columns and its cover off `MediaCard.analysis`, so the playing
+/// shots seed that too.
+fn inject_media_analysis(
+    shell: &mut StudioShell,
+    cx: &mut Context<StudioShell>,
+    node: moiren_core::graph::NodeId,
+    analysis: std::sync::Arc<crate::service::TrackAnalysis>,
+) {
+    let mut snapshot = (*shell.state.read(cx).snapshot).clone();
+    {
+        let graph = std::sync::Arc::make_mut(&mut snapshot.graph);
+        if let Some(card) = graph.media.iter_mut().find(|card| card.node == node) {
+            card.analysis = Some(analysis);
+        }
+    }
     shell.state.update(cx, |state, _| {
         state.snapshot = std::sync::Arc::new(snapshot);
     });
@@ -873,7 +987,10 @@ async fn media_scenes(
     capture(cx, directory.join("card.png"));
     // 2. The playing card: the second track sounding — beat bars in its
     // vacated handle slot, its highlight, and the transport clock at 0:42
-    // into a 3:05 track.
+    // into a 3:05 track. The injected analysis dresses the console: the
+    // generated cover in its tile, the artist line under the title and the
+    // peak columns in the waveform, played back in the category tint.
+    let analysis = media_fixture_analysis();
     shell.update(cx, |shell, cx| {
         clear_media_overlays(shell, cx);
         inject_media_card(
@@ -885,8 +1002,72 @@ async fn media_scenes(
             Vec::new(),
             Some((42_000, Some(185_000))),
         );
+        inject_media_analysis(shell, cx, node, std::sync::Arc::clone(&analysis));
     });
     capture(cx, directory.join("card-playing.png"));
+    // 2b. The seek preview: the same playing state with the pointer parked
+    // over the waveform strip at ~70% — the hot layer's hover time cursor
+    // and its bubble. Only a move is dispatched: with no audio session a
+    // press would send a real seek request and fail the card.
+    let seek_at = shell.read_with(cx, |shell, _| {
+        shell.graph_view.canvas_frame.read().and_then(|frame| {
+            let index = frame
+                .world
+                .nodes
+                .iter()
+                .position(|card| card.node_id == Some(node))?;
+            let layout = frame.nodes[index].media.as_ref()?;
+            let wave = frame.window_rect(layout.wave);
+            Some(point(
+                px(f32::from(wave.origin.x) + f32::from(wave.size.width) * 0.7),
+                px(f32::from(wave.center().y)),
+            ))
+        })
+    });
+    let Some(seek_at) = seek_at else {
+        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("Capture: no canvas frame for the media seek shot");
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: seek_at,
+                pressed_button: None,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    capture(cx, directory.join("card-seek.png"));
+    // Park the pointer on blank canvas beside the card so the hover preview
+    // leaks into no later shot.
+    let parked = shell.read_with(cx, |shell, _| {
+        shell.graph_view.canvas_frame.read().and_then(|frame| {
+            let index = frame
+                .world
+                .nodes
+                .iter()
+                .position(|card| card.node_id == Some(node))?;
+            let card = frame.window_rect(frame.nodes[index].card);
+            Some(point(
+                px(f32::from(card.origin.x) - 80.),
+                px(f32::from(card.origin.y) - 80.),
+            ))
+        })
+    });
+    if let Some(parked) = parked {
+        let _ = window.update(cx, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: parked,
+                    pressed_button: None,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+    }
     // 3. An import scanning into an empty list: a second, track-less media
     // node takes the center while the filled one steps out of the shot.
     let Some(empty) = media_fixture(window, shell, (-1000., -1000.), false, failed, cx).await

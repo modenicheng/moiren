@@ -26,16 +26,21 @@ shows fixture applications, stereo level samples, a latched clip and the
 waiting and failed output-switch states.
 
 Set `MOIREN_CAPTURE_MEDIA=1` for the media playlist card's interaction
-record — `card.png`, `card-playing.png`, `card-importing.png`,
-`card-drag.png`, `card-drop-target.png`, `playlist-menu.png`,
-`inspector.png` and `inspector-missing.png` — into the directory given as
-the first argument (the dated capture directories follow this pattern, e.g.
+record — `card.png`, `card-playing.png`, `card-seek.png`,
+`card-importing.png`, `card-drag.png`, `card-drop-target.png`,
+`playlist-menu.png`, `inspector.png` and `inspector-missing.png` — into
+the directory given as the first argument (the dated capture directories
+follow this pattern, e.g.
 `docs/designs/screenshots/2026-12-11-media-playlist`). The fixture node
 carries a neutral seven-track list whose paths name the engine's bundled
 media fixtures, so the service's missing-file probe leaves the rows alone;
 the playback readings and the missing-file rows are injected the same way
-the spectrum shot seeds its curve, while the reorder drag and the external
-file drag trace the real pointer paths.
+the spectrum shot seeds its curve, and the playing and seek shots ride an
+injected analysis (a neutral artist, deterministic peaks and a cover drawn
+in code) so the console shows its full dress; the seek shot parks the
+pointer over the waveform strip with a dispatched move only — with no
+audio session a press would send a real seek request — while the reorder
+drag and the external file drag trace the real pointer paths.
 
 The `mixer-*.png`, `platform-*.json` and `meter-frames.json` files are the
 2026-10-28 mixer display-cadence measurements. Regenerate with:
