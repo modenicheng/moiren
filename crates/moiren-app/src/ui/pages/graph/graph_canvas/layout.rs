@@ -238,7 +238,7 @@ impl NodeLayout {
                     port_y + index as f32 * theme::card::PORT_SPACING
                         - theme::card::HINT_SIZE / 2.
                         - 1.,
-                    48.,
+                    theme::card::PORT_HINT_W,
                     theme::card::HINT_SIZE,
                 )
             })
@@ -254,11 +254,11 @@ impl NodeLayout {
         let output_hints = (0..node.output_count)
             .map(|index| {
                 TextLayout::new(
-                    right - theme::card::PORT_HINT_INSET - 48.,
+                    right - theme::card::PORT_HINT_INSET - theme::card::PORT_HINT_W,
                     port_y + index as f32 * theme::card::PORT_SPACING
                         - theme::card::HINT_SIZE / 2.
                         - 1.,
-                    48.,
+                    theme::card::PORT_HINT_W,
                     theme::card::HINT_SIZE,
                 )
             })

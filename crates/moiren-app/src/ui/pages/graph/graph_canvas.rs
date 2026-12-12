@@ -44,8 +44,8 @@ pub struct CanvasPort {
     pub channels: usize,
     /// Source width actually wired into this input port — the wired edge's
     /// source width, not the port's own declared one. `None` while
-    /// unconnected, and always `None` on an output port. Feeds the
-    /// sidechain hint (`SC · 1ch`).
+    /// unconnected, and always `None` on an output port. Feeds the named
+    /// input's hint (`SC · 1ch`, `AUX · 2ch`).
     pub connected_channels: Option<usize>,
 }
 

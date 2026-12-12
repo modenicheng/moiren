@@ -1823,9 +1823,8 @@ fn a_bound_plugin_marks_its_extra_inputs_by_the_reported_bus_role() {
     assert_eq!(card.input_ports[0].hint_text(), "2ch");
     assert_eq!(card.input_ports[1].hint_text(), "SC");
     assert_eq!(card.input_ports[2].hint_text(), "AUX");
-    // Wiring the session source (2ch) into the aux input: the hint then
-    // reports the plugged width, while the unwired sidechain keeps its
-    // term alone.
+    // Wiring the session source (2ch) into both extras: each hint then
+    // reports the plugged width under its own term.
     let source_out = snapshot
         .graph
         .graph
@@ -1835,9 +1834,14 @@ fn a_bound_plugin_marks_its_extra_inputs_by_the_reported_bus_role() {
         .unwrap()
         .outputs()[0]
         .id();
+    let sidechain_in = card.input_ports[1].id;
     let aux_in = card.input_ports[2].id;
     {
         let candidate = Arc::make_mut(&mut snapshot.graph);
+        candidate
+            .graph
+            .connect(source_out, sidechain_in, SendParams::default())
+            .unwrap();
         candidate
             .graph
             .connect(source_out, aux_in, SendParams::default())
@@ -1850,7 +1854,15 @@ fn a_bound_plugin_marks_its_extra_inputs_by_the_reported_bus_role() {
         .find(|card| card.node_id == Some(plugin))
         .unwrap();
     assert_eq!(card.input_ports[2].hint_text(), "AUX · 2ch");
-    assert_eq!(card.input_ports[1].hint_text(), "SC");
+    assert_eq!(card.input_ports[1].hint_text(), "SC · 2ch");
+    // The hint box has room for the longest text a sidechain-kind port
+    // reads as (ten mono cells at the hint size): no truncation drops the
+    // term or the width.
+    let hint_width = NodeLayout::new(card).input_hints[2].bounds.size.width;
+    assert!(
+        hint_width >= 60.,
+        "the hint box must fit `AUX · 16ch`, got {hint_width}"
+    );
 }
 
 #[test]
