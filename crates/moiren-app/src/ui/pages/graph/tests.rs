@@ -4963,7 +4963,12 @@ fn world_projections(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> 
 /// read the new library on their own every render.
 #[gpui_kit::test]
 fn graph_panel_reprojects_the_world_on_a_library_only_swap(cx: &mut gpui_kit::TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
+    use crate::service::test_support::{plugin_with_roles, role_library};
+    use crate::ui::ports::InputMark;
+    use moiren_plugins::spec::PluginBusRole;
+
+    let (context, plugin) = plugin_with_roles(&[PluginBusRole::Sidechain]);
+    let (view, cx, runtime) = test_shell_with(cx, context);
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.update(|window, cx| window.render_frame(cx));
     settle_panels(cx);
@@ -4974,8 +4979,30 @@ fn graph_panel_reprojects_the_world_on_a_library_only_swap(cx: &mut gpui_kit::Te
     });
     let before = (controls_rebuilds(&view, cx), world_projections(&view, cx));
 
-    let (library, _key) = preset_library_fixture();
-    let swapped = Arc::new(library);
+    // Before the swap the cached world names the declared sidechain bus `SC`.
+    let world_before = view.read_with(cx, |shell, _| {
+        shell
+            .graph_view
+            .world_cache
+            .as_ref()
+            .expect("the graph page holds a cached world")
+            .world
+            .clone()
+    });
+    let card_before = world_before
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(plugin))
+        .expect("the plugin card is in the cached world");
+    assert_eq!(
+        card_before.input_ports[1].mark,
+        InputMark::Sidechain,
+        "the declared sidechain bus reads SC against the seeded library"
+    );
+    assert_eq!(card_before.input_ports[1].hint_text(), "SC");
+    let sidechain_port = card_before.input_ports[1].id;
+
+    let swapped = Arc::new(role_library(&[PluginBusRole::Aux]).0);
     publish_snapshot(&view, cx, |snapshot| {
         snapshot.plugins = Arc::clone(&swapped);
     });
@@ -4995,6 +5022,38 @@ fn graph_panel_reprojects_the_world_on_a_library_only_swap(cx: &mut gpui_kit::Te
         world_projections(&view, cx),
         before.1 + 1,
         "a library-only publish must re-project the canvas world exactly once"
+    );
+
+    // The re-projected world reads the same port — matched by port id, not
+    // by position — against the new library: the bus is now reported `Aux`.
+    let world_after = view.read_with(cx, |shell, _| {
+        shell
+            .graph_view
+            .world_cache
+            .as_ref()
+            .expect("the re-projected world is cached")
+            .world
+            .clone()
+    });
+    let card_after = world_after
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(plugin))
+        .expect("the plugin card is in the re-projected world");
+    let port_after = card_after
+        .input_ports
+        .iter()
+        .find(|port| port.id == sidechain_port)
+        .expect("the same input port id survives the library-only swap");
+    assert_eq!(
+        port_after.mark,
+        InputMark::Aux,
+        "port {sidechain_port:?} (matched by id) reads the swapped library's Aux role"
+    );
+    assert_eq!(
+        port_after.hint_text(),
+        "AUX",
+        "port {sidechain_port:?} (matched by id) presents the AUX term"
     );
 
     view.update(cx, |_, cx| cx.notify());
