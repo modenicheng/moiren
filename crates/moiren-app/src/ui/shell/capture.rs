@@ -920,35 +920,58 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         settle(window, &shell, None, &capture_failure, cx).await;
                     }
                     if mode == "wired" {
-                        // Fan the Source's output into the Compressor's
-                        // main and sidechain inputs (outputs may fan
-                        // out). The port ids come out as values first so
-                        // no graph borrow crosses the dispatch below.
+                        // Fan the Source's output into the Compressor's main
+                        // and sidechain inputs (outputs may fan out), and
+                        // feed the Gate's sidechain from the Compressor: its
+                        // Sends list is short enough to show the sidechain
+                        // mark, and the Gate's Inputs row then stands on a
+                        // sidechain edge alone. The port ids come out as
+                        // values first so no graph borrow crosses the
+                        // dispatch below.
                         let ports = shell.update(cx, |shell, cx| {
                             let state = shell.state.read(cx);
                             let graph = &state.snapshot.graph.graph;
                             let by_kind = |kind| {
                                 graph.nodes().iter().find(|node| node.kind() == kind).map(|node| node.id())
                             };
-                            by_kind(NodeKind::Source).zip(by_kind(NodeKind::Compressor)).and_then(
-                                |(source, compressor)| {
-                                    let out = graph.get_node(source).ok()?.outputs()[0].id();
-                                    let node = graph.get_node(compressor).ok()?;
-                                    Some((out, node.inputs()[0].id(), node.inputs()[1].id()))
-                                },
-                            )
+                            by_kind(NodeKind::Source)
+                                .zip(by_kind(NodeKind::Compressor))
+                                .zip(by_kind(NodeKind::Gate))
+                                .and_then(|((source, compressor), gate)| {
+                                    let output = |node: moiren_core::graph::NodeId| {
+                                        graph.get_node(node).ok().map(|node| node.outputs()[0].id())
+                                    };
+                                    let input = |node: moiren_core::graph::NodeId, index: usize| {
+                                        graph.get_node(node).ok().map(|node| node.inputs()[index].id())
+                                    };
+                                    Some((
+                                        output(source)?,
+                                        input(compressor, 0)?,
+                                        input(compressor, 1)?,
+                                        output(compressor)?,
+                                        input(gate, 1)?,
+                                    ))
+                                })
                         });
                         match ports {
-                            Some((out, main, sidechain)) => shell.update(cx, |shell, cx| {
-                                shell.state.update(cx, |state, _| {
-                                    for destination in [main, sidechain] {
-                                        state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::Connect {
-                                            source: out,
-                                            destination,
-                                        }));
-                                    }
-                                });
-                            }),
+                            Some((source_out, main, sidechain, compressor_out, gate_sidechain)) => {
+                                shell.update(cx, |shell, cx| {
+                                    shell.state.update(cx, |state, _| {
+                                        for (source, destination) in [
+                                            (source_out, main),
+                                            (source_out, sidechain),
+                                            (compressor_out, gate_sidechain),
+                                        ] {
+                                            state.dispatch(AppRequest::EditGraph(
+                                                crate::service::GraphEdit::Connect {
+                                                    source,
+                                                    destination,
+                                                },
+                                            ));
+                                        }
+                                    });
+                                })
+                            }
                             None => {
                                 capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
                                 eprintln!("Capture: the sidechain fixture lacks its nodes");
