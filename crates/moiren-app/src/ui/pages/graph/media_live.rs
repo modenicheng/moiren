@@ -1111,9 +1111,7 @@ fn paint_fading_grip(
 
 /// The armed clear action's confirm face: a solid warning fill over the
 /// clear slot that completely covers the cached button (icon plus label),
-/// with the confirmation question centered on it. The question rides the
-/// same ellipsis truncation as the other hot-layer labels, so a narrow
-/// slot or a zoomed-out card still shows where the answer goes.
+/// with the confirmation question centered on it.
 fn paint_clear_confirm(
     frame: &CanvasFrame,
     media_layout: &MediaLayout,
@@ -1130,20 +1128,7 @@ fn paint_clear_confirm(
         border_color: theme::controls::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
-    let pad = theme::SPACE_1 * scale;
-    let line = fitted_line(
-        window,
-        &t!("Clear the list?"),
-        Style {
-            size: theme::TEXT_CAPTION * scale,
-            family: theme::FONT_UI,
-            weight: FontWeight::NORMAL,
-            // The window's ink on the amber fill: white, the text color of
-            // the accent and danger skins, sinks into a warning fill.
-            color: theme::ON_WARNING,
-        },
-        media_layout.clear.size.width - 2. * pad,
-    );
+    let line = confirm_label_line(media_layout.clear.size.width, scale, window);
     // Layout and window pixels are one-to-one here (`window_rect` only
     // shifts the origin), so the local centering offsets place the line.
     let left =
@@ -1158,6 +1143,34 @@ fn paint_clear_confirm(
         window,
         cx,
     );
+}
+
+/// The confirm face's question, shaped for a clear slot `slot_width` wide
+/// at `scale`: the caption face in the window's ink, fitted to the slot
+/// minus a `SPACE_1` inset on each side.
+///
+/// The slot is only as wide as the resting "Clear list" button, so the
+/// question is one short word — cut to an ellipsis it asks nothing, and
+/// the longer phrasings all overrun the slot. The label and the room it
+/// gets meet here, where the test measures one against the other.
+pub(in crate::ui::pages::graph) fn confirm_label_line(
+    slot_width: f32,
+    scale: f32,
+    window: &Window,
+) -> ShapedLine {
+    fitted_line(
+        window,
+        &t!("Clear?"),
+        Style {
+            size: theme::TEXT_CAPTION * scale,
+            family: theme::FONT_UI,
+            weight: FontWeight::NORMAL,
+            // The window's ink on the amber fill: white, the text color of
+            // the accent and danger skins, sinks into a warning fill.
+            color: theme::ON_WARNING,
+        },
+        slot_width - 2. * theme::SPACE_1 * scale,
+    )
 }
 
 /// The slot rect a control-class hover lifts, `None` for the list window's

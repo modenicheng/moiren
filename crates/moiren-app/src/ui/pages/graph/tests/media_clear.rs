@@ -4,7 +4,8 @@
 //! retires the arming, the arming restores itself when its patience runs
 //! out (driven through the test clock, never a real sleep), an empty list
 //! arms nothing, a switched-away active list retires the arming on the
-//! next render, and the armed face renders without panicking.
+//! next render, the armed face renders without panicking, and the question
+//! it shows fits the clear slot whole at every zoom.
 
 use super::*;
 use crate::service::{AppRequest, ServiceRuntime, Track};
@@ -133,6 +134,24 @@ fn clear_at(
 
 fn click(cx: &mut VisualTestContext, position: Point<Pixels>) {
     cx.simulate_click(position, Modifiers::default());
+}
+
+/// The card's console layout in the published frame.
+fn media_of(
+    frame: &CanvasFrame,
+    node: moiren_core::graph::NodeId,
+) -> crate::ui::pages::graph::graph_canvas::MediaLayout {
+    frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .find(|(card, _)| card.node_id == Some(node))
+        .expect("the media card is projected")
+        .1
+        .media
+        .clone()
+        .expect("the media card has a console layout")
 }
 
 /// The clear edits the shell's test ledger recorded for `node`, in order.
@@ -405,5 +424,48 @@ fn the_armed_confirm_face_renders_without_panicking(cx: &mut gpui_kit::TestAppCo
             "rendering never touches the arming itself"
         );
     });
+    finish_service(runtime);
+}
+
+/// The armed face asks its question whole. The clear slot is only as wide
+/// as the resting button and the face's line is fitted to it: a label that
+/// outgrows it comes back cut to an ellipsis, which asks nothing.
+///
+/// The test text system paces every character at an `m`'s width — far
+/// wider than this label's real glyphs — so a line that fits here has a
+/// wide margin in a real window (`card-confirm.png` records that one).
+/// Measured on the painter's own line at 100% and at both ends of the zoom
+/// range, where the line and its room scale together.
+#[gpui_kit::test]
+fn the_confirm_face_shows_its_question_whole(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime, node) = media_card(cx);
+    for zoom in [0.25, 1., 2.] {
+        view.update(cx, |shell, cx| {
+            shell.graph_view.camera = Camera {
+                pan_x: 100.,
+                pan_y: 80.,
+                zoom,
+                adjusted: true,
+            };
+            cx.notify();
+        });
+        settle_panels(cx);
+        let frame = canvas_frame(&view, cx);
+        let media = media_of(&frame, node);
+        let (text, width, room) = cx.update(|window, _| {
+            let line = crate::ui::pages::graph::media_live::confirm_label_line(
+                media.clear.size.width,
+                media.scale,
+                window,
+            );
+            let width = f32::from(line.width());
+            let room = media.clear.size.width - 2. * crate::ui::theme::SPACE_1 * media.scale;
+            (line.text.to_string(), width, room)
+        });
+        assert!(
+            !text.ends_with('…'),
+            "zoom {zoom}: the question is cut to {text:?} ({width} px in {room} px)"
+        );
+    }
     finish_service(runtime);
 }
