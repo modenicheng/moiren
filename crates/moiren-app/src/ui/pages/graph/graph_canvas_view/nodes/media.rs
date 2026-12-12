@@ -142,6 +142,7 @@ fn paint_console(
     let Paint { shapes, window } = paint;
     paint_cover_tile(
         frame,
+        media,
         layout,
         tint,
         Paint {
@@ -203,35 +204,56 @@ fn paint_console(
     );
 }
 
-/// The console's cover tile: the rounded surface with the default music
-/// glyph in the card's tint. This function is the call point for a decoded
-/// cover (`CardMedia::console`'s pixels): once the canvas can paint a cached
-/// image, it replaces the glyph here.
+/// The console's cover tile: the rounded surface, the highlighted track's
+/// decoded cover over it when the analysis carries one, and the default
+/// music glyph in the card's tint otherwise — and whenever the image fails
+/// to paint, so the tile never shows bare surface where art should be.
 fn paint_cover_tile(
     frame: &CanvasFrame,
+    media: &CardMedia,
     layout: &MediaLayout,
     tint: Hsla,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
-    let Paint { shapes: _, window } = paint;
+    let Paint { shapes, window } = paint;
     let scale = layout.scale;
-    let bounds = frame.window_rect(layout.cover);
+    let tile = frame.window_rect(layout.cover);
     window.paint_quad(PaintQuad {
-        bounds,
+        bounds: tile,
         corner_radii: (theme::RADIUS_MD * scale).into(),
         background: theme::SURFACE_4.into(),
         border_widths: 0f32.into(),
         border_color: theme::controls::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
+    // The cover is clipped to the same radius the placeholder tile wears, so
+    // the tile's shape never changes with its content.
+    if let Some(image) = media
+        .console
+        .cover
+        .as_ref()
+        .and_then(|cover| shapes.cover_image(cover, window))
+        && window
+            .paint_image(
+                tile,
+                tile,
+                (theme::RADIUS_MD * scale).into(),
+                image,
+                0,
+                false,
+            )
+            .is_ok()
+    {
+        return;
+    }
     // The placeholder music glyph fills the tile.
     let glyph_px = px(theme::ICON_LG * scale);
-    let inset_x = (bounds.size.width - glyph_px) / 2.;
-    let inset_y = (bounds.size.height - glyph_px) / 2.;
+    let inset_x = (tile.size.width - glyph_px) / 2.;
+    let inset_y = (tile.size.height - glyph_px) / 2.;
     let _ = window.paint_svg(
         Bounds {
-            origin: bounds.origin + point(inset_x, inset_y),
+            origin: tile.origin + point(inset_x, inset_y),
             size: size(glyph_px, glyph_px),
         },
         "icons/music.svg".into(),

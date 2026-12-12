@@ -84,6 +84,16 @@ pub(in crate::ui) struct CanvasShapes {
     pub(in crate::ui) shapes: usize,
     pub(in crate::ui) preview_zoom: Option<f32>,
     application_icons: HashMap<usize, (std::sync::Weak<ApplicationIcon>, Arc<RenderImage>)>,
+    /// Decoded covers, keyed by the pixels' pointer; the weak source lets a
+    /// track change's next paint release the retired image (see
+    /// [`Self::cover_image`]).
+    covers: HashMap<
+        usize,
+        (
+            std::sync::Weak<crate::service::CoverPixels>,
+            Arc<RenderImage>,
+        ),
+    >,
 }
 
 impl CanvasShapes {
@@ -113,6 +123,48 @@ impl CanvasShapes {
         self.application_icons
             .insert(key, (Arc::downgrade(icon), image.clone()));
         Some(image)
+    }
+
+    /// The GPU image for a decoded cover, built once per cover and kept while
+    /// anything still holds the pixels. Entries whose source is gone are
+    /// released with `Window::drop_image` and dropped, like the application
+    /// icons above, so covers never accumulate across track changes.
+    pub(super) fn cover_image(
+        &mut self,
+        cover: &Arc<crate::service::CoverPixels>,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        let key = Arc::as_ptr(cover) as usize;
+        // A hit only counts while its source is alive. An entry whose pixels
+        // were freed waits for the next miss to be purged, and by then its
+        // address may already belong to a different cover — serving it would
+        // paint the retired cover under the new track. A dead entry at this
+        // key falls through: the sweep below retires it before the insert.
+        if let Some((source, image)) = self.covers.get(&key)
+            && source.strong_count() > 0
+        {
+            return Some(image.clone());
+        }
+        self.covers.retain(|_, (source, image)| {
+            if source.strong_count() > 0 {
+                true
+            } else {
+                let _ = window.drop_image(image.clone());
+                false
+            }
+        });
+        let pixels = image::RgbaImage::from_raw(cover.width, cover.height, cover.rgba.clone())?;
+        let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
+        self.covers
+            .insert(key, (Arc::downgrade(cover), image.clone()));
+        Some(image)
+    }
+
+    /// Test census: how many cover images the cache currently holds.
+    #[cfg(feature = "gpui-test")]
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests only
+    pub(in crate::ui) fn cover_images(&self) -> usize {
+        self.covers.len()
     }
 }
 
