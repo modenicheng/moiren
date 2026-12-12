@@ -159,10 +159,11 @@ fn media_claim_is_exclusive_until_the_endpoint_is_replaced() {
     assert_eq!(claim_error(feed.claim_feed()), ErrorKind::WouldBlock);
     let other = observer.media_feed(media).unwrap();
     assert_eq!(claim_error(other.claim_feed()), ErrorKind::WouldBlock);
-    // A claimed feed is a permanent handout for this endpoint: the SPSC ring
-    // cannot take a second producer, so no later claim can be armed while
-    // this endpoint lives — even after the returned feed is dropped. Only
-    // replacing the endpoint re-arms a claim.
+    // A claimed feed is a handout for this endpoint: the SPSC ring cannot
+    // take a second producer, so no later claim can be armed while this
+    // endpoint lives — even after the returned feed is dropped. Only an
+    // explicit `release_feed` handback or replacing the endpoint re-arms a
+    // claim; a plain drop leaves the ring without a producer for good.
     drop(first);
     assert_eq!(claim_error(feed.claim_feed()), ErrorKind::WouldBlock);
 }

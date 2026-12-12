@@ -1,16 +1,21 @@
-//! The media card's two-step clear confirmation. Clearing a playlist used
-//! to happen on the first press, so a stray double click wiped the list;
-//! now the first press arms a confirmation (which the hot layer paints as
-//! a warning face on the clear slot) and only a second press past a short
-//! dead zone dispatches the same `Clear` edit as before. The arming
-//! restores itself after [`CLEAR_PATIENCE`] of silence, and the render
-//! sync retires it when its card, its active list or the list's content
-//! goes away.
+//! The media playlist's two-step clear confirmation. Clearing a playlist used
+//! to happen on the first press, so a stray double click wiped the list; now
+//! the first press arms a confirmation (which the card's hot layer paints as
+//! a warning face on the clear slot, and which the node inspector paints as
+//! the same question on its Files button) and only a second press past a
+//! short dead zone dispatches the same `Clear` edit as before. The arming
+//! restores itself after [`CLEAR_PATIENCE`] of silence, and the render sync
+//! retires it when its card, its active list or the list's content goes away.
+//!
+//! The confirmation belongs to the shell's graph view, not to a surface: the
+//! card's footer slot and the inspector's button both answer one arming for
+//! one node and active list, so a press on either surface confirms (or
+//! re-arms) the same question.
 //!
 //! The verdict is pure — every timestamp rides a `now` parameter (the
 //! `HandleFade` shape) — so the boundaries carry their own assertions; the
-//! shell-side glue at the bottom only writes the state and schedules the
-//! one-shot restore timer.
+//! shell-side glue below only resolves the pressed target, writes the state
+//! and schedules the one-shot restore timer.
 
 use std::time::{Duration, Instant};
 
@@ -41,6 +46,13 @@ pub(in crate::ui) struct ClearConfirm {
 }
 
 impl ClearConfirm {
+    /// The target as a cached-panel key sees it: the card and the active list
+    /// it waits on. The arming time stays off the key — an expired arming
+    /// retires through the patience timer, whose `None` moves the key itself.
+    pub(in crate::ui) fn target(&self) -> (NodeId, u64) {
+        (self.node, self.playlist)
+    }
+
     /// Whether the arming has outlived [`CLEAR_PATIENCE`] at `now`: an
     /// expired arming counts as no confirmation at all.
     pub(in crate::ui::pages::graph) fn expired(&self, now: Instant) -> bool {
@@ -113,6 +125,62 @@ pub(in crate::ui) fn arm(
         });
     })
     .detach();
+}
+
+/// One press on the clear action, shared by every surface that offers it:
+/// the card's footer slot and the node inspector's Files button both land
+/// here, so one entry point runs the arming/dead-zone/confirm verdict and the
+/// two surfaces cannot drift apart. The target is resolved from the live
+/// snapshot, not from the caller's render — the active list may have moved or
+/// emptied since that frame, and an empty or vanished list keeps the old
+/// no-op (it never arms). A confirmed press dispatches exactly the plain
+/// `Clear` edit; the callers own their own repaint notification.
+pub(in crate::ui::pages::graph) fn press(
+    shell: &mut StudioShell,
+    node: NodeId,
+    cx: &mut Context<StudioShell>,
+) {
+    let target = {
+        let state = shell.state.read(cx);
+        state
+            .snapshot
+            .graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| {
+                media
+                    .active()
+                    .filter(|list| !list.tracks.is_empty())
+                    .map(|list| (media.active, list.id))
+            })
+    };
+    let Some((playlist_index, playlist_id)) = target else {
+        return;
+    };
+    match clear_press(
+        shell.graph_view.media_clear_confirm,
+        node,
+        playlist_id,
+        Instant::now(),
+    ) {
+        // The dead zone swallows the press whole: no dispatch, no re-arm —
+        // patience keeps running from the first click.
+        ClearPress::DeadZone => {}
+        ClearPress::Arm => arm(shell, node, playlist_id, cx),
+        ClearPress::Confirm => {
+            shell.graph_view.media_clear_confirm = None;
+            shell.state.update(cx, |state, _| {
+                state.dispatch(crate::service::AppRequest::EditGraph(
+                    crate::service::GraphEdit::EditMedia {
+                        node,
+                        edit: crate::service::MediaEdit::Clear {
+                            playlist: playlist_index,
+                        },
+                    },
+                ))
+            });
+        }
+    }
 }
 
 /// Render-time reconciliation: drops an arming whose card left the

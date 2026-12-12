@@ -430,56 +430,15 @@ pub(in crate::ui::pages::graph) fn press(
                 cx.notify();
                 return;
             }
-            // The clear action runs its two-step confirmation before
+            // The clear action runs its shared two-step confirmation before
             // anything is dispatched: the first press arms (the hot layer
-            // paints the warning face), a second press past the dead zone
-            // confirms. Only a non-empty active list reaches the state
-            // machine — an empty list keeps its old no-op — and the
-            // dispatched edit is exactly the plain `Clear` it used to be.
+            // paints the warning face, and the inspector's Files button
+            // wears the same question), a second press past the dead zone
+            // confirms. `press` resolves the target from the live snapshot,
+            // so an empty list keeps its old no-op, and the dispatched edit
+            // is exactly the plain `Clear` it used to be.
             if control == MediaControl::Clear {
-                let target = {
-                    let state = shell.state.read(cx);
-                    state
-                        .snapshot
-                        .graph
-                        .node(node_id)
-                        .and_then(|node| node.media.as_ref())
-                        .and_then(|media| {
-                            media
-                                .active()
-                                .filter(|list| !list.tracks.is_empty())
-                                .map(|list| (media.active, list.id))
-                        })
-                };
-                if let Some((playlist_index, playlist_id)) = target {
-                    match super::media_clear::clear_press(
-                        shell.graph_view.media_clear_confirm,
-                        node_id,
-                        playlist_id,
-                        Instant::now(),
-                    ) {
-                        // The dead zone swallows the press whole: no
-                        // dispatch, no re-arm — patience keeps running from
-                        // the first click.
-                        super::media_clear::ClearPress::DeadZone => {}
-                        super::media_clear::ClearPress::Arm => {
-                            super::media_clear::arm(shell, node_id, playlist_id, cx);
-                        }
-                        super::media_clear::ClearPress::Confirm => {
-                            shell.graph_view.media_clear_confirm = None;
-                            shell.state.update(cx, |state, _| {
-                                state.dispatch(AppRequest::EditGraph(
-                                    crate::service::GraphEdit::EditMedia {
-                                        node: node_id,
-                                        edit: crate::service::MediaEdit::Clear {
-                                            playlist: playlist_index,
-                                        },
-                                    },
-                                ))
-                            });
-                        }
-                    }
-                }
+                super::media_clear::press(shell, node_id, cx);
                 cx.notify();
                 return;
             }

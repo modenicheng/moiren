@@ -1,14 +1,20 @@
 //! The media playlist node's inspector section: playlist management, the
-//! play-mode switch and the buffer presets are clicked through the real
-//! window and asserted against the snapshot the service published back.
+//! play-mode switch, the buffer presets, the failure block's paint-time
+//! translation and the shared clear confirmation are clicked or rendered
+//! through the real window and asserted against the state the shell and the
+//! service published back.
 
 use super::*;
 
-use crate::service::{AppRequest, BuiltinState, GraphEdit, MediaEdit, PlayMode};
-use crate::ui::pages::graph::node_inspector::media_controls::buffer_preset_frames;
+use crate::service::{AppRequest, BuiltinState, GraphEdit, MediaEdit, PlayMode, Track};
+use crate::ui::pages::graph::node_inspector::media_controls::{
+    buffer_preset_frames, media_error_text_in,
+};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{App, Focusable};
 use moiren_core::graph::{NodeId, NodeKind};
 use moiren_engine::media::MediaSettings;
+use std::time::{Duration, Instant};
 
 fn open_inspector(view: &Entity<StudioShell>, cx: &mut VisualTestContext, node: NodeId) {
     cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
@@ -444,5 +450,296 @@ fn a_rename_follows_its_playlist_when_another_list_is_removed_mid_edit(
     view.update(cx, |shell, _| {
         assert_eq!(shell.inspector.media_playlist_editing, None);
     });
+    finish_service(runtime);
+}
+
+/// The failed line's cause is a `fault_causes` catalog key and the media
+/// section translates it at paint time. Pinned on the render helper: each of
+/// the four keys a `MediaSnapshot.error` can carry must render exactly like
+/// the locale-pinned lookup does (a catalog miss falls back to the English
+/// key, so the zh assertion also proves the entry exists), and the English
+/// rendering is the key itself. No zh wording is baked in here, so the
+/// catalog stays free to reword.
+#[test]
+fn the_media_failure_cause_translates_at_paint() {
+    for key in [
+        "The media file could not be opened",
+        "The media format is not supported",
+        "Start audio before playback",
+        "The media player is not available",
+    ] {
+        assert_ne!(
+            crate::i18n::zh(key),
+            key,
+            "{key:?} has no zh-CN catalog entry"
+        );
+        assert_eq!(
+            media_error_text_in(key, "zh-CN"),
+            crate::i18n::zh(key),
+            "{key:?} must translate like the locale-pinned lookup"
+        );
+        assert_eq!(
+            media_error_text_in(key, "en"),
+            key,
+            "{key:?} must render its own English sentence"
+        );
+    }
+}
+
+/// Two fake tracks land in the node's active list, so the clear action has
+/// something it may confirm.
+fn add_two_tracks(view: &Entity<StudioShell>, cx: &mut VisualTestContext, node: NodeId) {
+    let track = |name: &str| Track {
+        path: std::path::Path::new("C:/media").join(format!("{name}.wav")),
+        title: name.to_string(),
+        duration_secs: None,
+    };
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::EditMedia {
+                node,
+                edit: MediaEdit::AddTracks {
+                    playlist: 0,
+                    tracks: vec![track("alpha"), track("beta")],
+                    at: None,
+                },
+            }));
+        });
+    });
+    wait_for_graph(view, cx, |graph| {
+        graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| media.active())
+            .is_some_and(|list| list.tracks.len() == 2)
+    });
+}
+
+/// The clear edits the shell's test ledger recorded for `node`, in order.
+fn clears(view: &Entity<StudioShell>, cx: &mut VisualTestContext, node: NodeId) -> usize {
+    view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .dispatched
+            .iter()
+            .filter(|request| {
+                matches!(
+                    request,
+                    AppRequest::EditGraph(GraphEdit::EditMedia {
+                        node: cleared,
+                        edit: MediaEdit::Clear { .. },
+                    }) if *cleared == node
+                )
+            })
+            .count()
+    })
+}
+
+/// The active list's id for `node` off the published snapshot.
+fn active_playlist(view: &Entity<StudioShell>, cx: &mut VisualTestContext, node: NodeId) -> u64 {
+    view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| media.active())
+            .map(|list| list.id)
+            .expect("the node has an active list")
+    })
+}
+
+/// How many times the inspector's cached panel actually rendered.
+fn inspector_rebuilds(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |shell, cx| {
+        shell.inspector.panel.read(cx).rebuild_count()
+    })
+}
+
+/// Burns the one rebuild the sidebar host takes on the first shell
+/// notification after a window refresh (the sidebar cache tests' `burn_in`),
+/// so the counts the tests compare start from a settled cache.
+fn settle_cached(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        let stable = inspector_rebuilds(view, cx);
+        view.update(cx, |_, cx| cx.notify());
+        cached_frame(cx);
+        if inspector_rebuilds(view, cx) == stable {
+            return;
+        }
+    }
+    panic!("the inspector panel never settled onto a cached frame");
+}
+
+/// The dialog gate is a paint input of the Files entries, so it must ride the
+/// cached panel's key: opening and closing the import dialog each rebuild the
+/// inspector exactly once, while a key-neutral notification replays. (The
+/// accessibility snapshot carries no disabled fact in this stack, so the
+/// cache transition — not the disabled skin — is the observable.)
+#[gpui_kit::test]
+fn the_import_entries_follow_the_dialog_gate_through_the_cached_panel(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime) = test_shell(cx);
+    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
+    open_inspector(&view, cx, node);
+    settle_cached(&view, cx);
+    let settled = inspector_rebuilds(&view, cx);
+    let row = cx.update(|window, _| window.find("media-import").bounds());
+
+    view.update(cx, |shell, cx| {
+        shell.graph_view.media_import_dialog = true;
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        settled + 1,
+        "the dialog opening must rebuild the cached inspector: its entries read the gate"
+    );
+    assert!(cx.update(|window, _| window.find("media-import").visible()));
+    assert_eq!(
+        cx.update(|window, _| window.find("media-import").bounds()),
+        row,
+        "the gate repaint must not move the import row"
+    );
+
+    view.update(cx, |_, cx| cx.notify());
+    cached_frame(cx);
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        settled + 1,
+        "a key-neutral notification must replay the cached paint"
+    );
+
+    view.update(cx, |shell, cx| {
+        shell.graph_view.media_import_dialog = false;
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        settled + 2,
+        "the dialog closing must rebuild the cached inspector too"
+    );
+    finish_service(runtime);
+}
+
+/// The inspector's clear button runs the card's shared two-step
+/// confirmation instead of bypassing it: the first press arms the shared
+/// arming and dispatches nothing, and a press past the dead zone clears
+/// exactly once.
+#[gpui_kit::test]
+fn the_inspector_clear_arms_then_confirms_with_the_shared_confirmation(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime) = test_shell(cx);
+    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
+    add_two_tracks(&view, cx, node);
+    open_inspector(&view, cx, node);
+    let playlist = active_playlist(&view, cx, node);
+
+    cx.update(|window, cx| window.click("media-clear", cx));
+    view.read_with(cx, |shell, _| {
+        let confirm = shell
+            .graph_view
+            .media_clear_confirm
+            .expect("the first press arms the shared confirmation");
+        assert_eq!((confirm.node, confirm.playlist), (node, playlist));
+    });
+    assert_eq!(
+        clears(&view, cx, node),
+        0,
+        "the arming press dispatches nothing"
+    );
+
+    // Rewind the arming just past the 0.8 s dead zone: the deterministic
+    // move the card's test uses, so this press confirms without depending on
+    // how long the test spent between the two clicks (the pure boundaries
+    // carry their own tests).
+    view.update(cx, |shell, _| {
+        shell
+            .graph_view
+            .media_clear_confirm
+            .as_mut()
+            .expect("the arming is still live")
+            .armed_at = Instant::now() - Duration::from_millis(900);
+    });
+    cx.update(|window, cx| window.click("media-clear", cx));
+    assert_eq!(
+        clears(&view, cx, node),
+        1,
+        "the confirming press clears exactly once"
+    );
+    view.read_with(cx, |shell, _| {
+        assert!(
+            shell.graph_view.media_clear_confirm.is_none(),
+            "the confirmation retires after it confirmed"
+        );
+    });
+    wait_for_graph(&view, cx, |graph| {
+        graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| media.active())
+            .is_some_and(|list| list.tracks.is_empty())
+    });
+    finish_service(runtime);
+}
+
+/// The inspector's confirm face follows the one shared arming: arming through
+/// the card's entry point (no click, so no full test refresh) must repaint
+/// the cached panel, and the patience timer's restore must repaint it back.
+/// These are the two transitions a confirm-key miss would freeze.
+#[gpui_kit::test]
+fn the_inspector_confirm_face_follows_the_shared_arming(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
+    add_two_tracks(&view, cx, node);
+    open_inspector(&view, cx, node);
+    settle_cached(&view, cx);
+    let resting = rust_i18n::t!("Clear list").into_owned();
+    let question = rust_i18n::t!("Clear?").into_owned();
+    cx.update(|window, _| assert_eq!(window.find("media-clear").label(), Some(resting.as_str())));
+
+    let playlist = active_playlist(&view, cx, node);
+    let settled = inspector_rebuilds(&view, cx);
+    view.update(cx, |shell, cx| {
+        crate::ui::pages::graph::arm_media_clear(shell, node, playlist, cx);
+    });
+    cached_frame(cx);
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        settled + 1,
+        "the arming must rebuild the cached inspector"
+    );
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("media-clear").label(),
+            Some(question.as_str()),
+            "the armed face shows the confirmation question"
+        )
+    });
+
+    cx.executor()
+        .advance_clock(crate::ui::pages::graph::media_clear::CLEAR_PATIENCE);
+    cx.run_until_parked();
+    cached_frame(cx);
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        settled + 2,
+        "the patience restore must rebuild the cached inspector"
+    );
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("media-clear").label(),
+            Some(resting.as_str()),
+            "the resting face returns when the arming retires"
+        )
+    });
+    assert_eq!(clears(&view, cx, node), 0, "the restore dispatches nothing");
     finish_service(runtime);
 }

@@ -50,6 +50,17 @@ pub(crate) struct InspectorKey {
     /// The last rename attempt failed the service-side name check; the
     /// editor stays open with the length hint under the input.
     media_playlist_name_invalid: bool,
+    /// The clear action's shared arming for the selected card and its active
+    /// list, as `(node, playlist id)`: the media section paints the confirm
+    /// face from it, so arming (from either surface), confirming and the
+    /// patience restore each repaint the cached panel exactly once. The
+    /// arming time stays out — an expired arming retires through the
+    /// patience timer, whose `None` moves this key itself.
+    media_clear_confirm: Option<(moiren_core::graph::NodeId, u64)>,
+    /// The media import dialog is in flight: the media section's two import
+    /// entries wear their disabled skin from it, so the dialog opening and
+    /// closing must reach the cached panel.
+    media_import_dialog: bool,
     editing_dial: Option<crate::ui::pages::inspector_dials::Dial>,
     editing_value: Option<moiren_core::graph::NodeId>,
     editing_balance: Option<moiren_core::graph::NodeId>,
@@ -98,6 +109,11 @@ impl CachedPanel for InspectorPanel {
             node_name_editing: shell.inspector.node_name_editing,
             media_playlist_editing: shell.inspector.media_playlist_editing,
             media_playlist_name_invalid: shell.inspector.media_playlist_name_invalid,
+            media_clear_confirm: shell
+                .graph_view
+                .media_clear_confirm
+                .map(|confirm| confirm.target()),
+            media_import_dialog: shell.graph_view.media_import_dialog,
             editing_dial: shell.inspector.dials.editing,
             editing_value: shell.mixer.presentation.editing_value,
             editing_balance: shell.mixer.presentation.editing_balance,

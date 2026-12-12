@@ -297,6 +297,7 @@ fn every_kind_matches_its_declared_default_port_layout() {
         NodeKind::ChannelMapper,
         NodeKind::ChannelSplitter,
         NodeKind::Recorder,
+        NodeKind::MediaPlaylist,
         NodeKind::Meter,
         NodeKind::SpectrumAnalyzer,
         NodeKind::Plugin,
@@ -314,7 +315,9 @@ fn every_kind_matches_its_declared_default_port_layout() {
                 continue;
             }
             let expected_inputs = match kind {
-                NodeKind::Source | NodeKind::Bus => Vec::new(),
+                // The file-backed playlist is a source: it publishes into the
+                // graph through its single output and owns no input.
+                NodeKind::Source | NodeKind::MediaPlaylist | NodeKind::Bus => Vec::new(),
                 // The builtin dynamics nodes declare their sidechain input
                 // after the main one; `channels()` reports its nominal.
                 NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => {

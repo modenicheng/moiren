@@ -55,7 +55,8 @@ mod resize;
 mod tests;
 
 /// Strips shown in the flyout: nodes that carry audio in and out of the
-/// graph. DSP shaping stays in the main mixer.
+/// graph — the input and media-playlist sources, buses and sinks. DSP
+/// shaping stays in the main mixer.
 pub(super) fn strip_ids(snapshot: &GraphSnapshot) -> Vec<NodeId> {
     snapshot
         .nodes
@@ -64,7 +65,7 @@ pub(super) fn strip_ids(snapshot: &GraphSnapshot) -> Vec<NodeId> {
             snapshot.graph.get_node(node.id).is_ok_and(|node| {
                 matches!(
                     node.kind(),
-                    NodeKind::Source | NodeKind::Bus | NodeKind::Sink
+                    NodeKind::Source | NodeKind::MediaPlaylist | NodeKind::Bus | NodeKind::Sink
                 )
             })
         })

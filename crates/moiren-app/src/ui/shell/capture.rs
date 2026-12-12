@@ -881,29 +881,20 @@ fn inject_media_analysis(
     cx.notify();
 }
 
-/// Seeds one running import scan onto the snapshot. A graph-card entry
-/// rides along so the cached canvas re-projects: the world cache does not
-/// read `media_imports` as a key input, so without it the card would keep
-/// its stale `importing` flag and paint no progress line at all.
+/// Seeds one running import scan onto the snapshot. The import list is a
+/// graph-page cache key input (the canvas projects each media card's
+/// `importing` flag from the node set), so seeding it re-projects the card
+/// and the progress line paints from this same snapshot on every frame —
+/// no fake graph-card entry is needed to force the rebuild.
 fn inject_media_import(
     shell: &mut StudioShell,
     cx: &mut Context<StudioShell>,
     node: moiren_core::graph::NodeId,
     scanned: usize,
 ) {
-    use crate::service::{MediaCard, MediaImport, MediaPhase};
+    use crate::service::MediaImport;
     let mut snapshot = (*shell.state.read(cx).snapshot).clone();
-    {
-        let graph = std::sync::Arc::make_mut(&mut snapshot.graph);
-        graph.media.clear();
-        graph.media.push(MediaCard {
-            node,
-            phase: MediaPhase::Stopped,
-            current: None,
-            missing: Vec::new(),
-            analysis: None,
-        });
-    }
+    // The shot's base: no playback reading behind the empty-list card.
     snapshot.media.clear();
     snapshot.media_imports.clear();
     snapshot.media_imports.push(MediaImport {

@@ -438,6 +438,37 @@ pub enum ReattachError {
     Closed,
 }
 
+/// Why [`PlaybackSession::reattach`] refused a replacement feed, together
+/// with the feed itself. A refusal installs nothing, so the caller keeps the
+/// control half and can hand it to a session that matches the replacement
+/// transport (or back to its endpoint) instead of dropping the endpoint's
+/// only claim on the floor.
+pub struct ReattachRefusal {
+    reason: ReattachError,
+    feed: MediaFeed,
+}
+
+impl ReattachRefusal {
+    /// Why the feed was refused.
+    pub fn reason(&self) -> ReattachError {
+        self.reason
+    }
+
+    /// Splits the refusal into its reason and the returned feed.
+    pub fn into_parts(self) -> (ReattachError, MediaFeed) {
+        (self.reason, self.feed)
+    }
+}
+
+impl std::fmt::Debug for ReattachRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReattachRefusal")
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Owns a control-side worker thread that fills one [`MediaFeed`] from a
 /// media file. Commands are non-blocking; the worker does all decoding,
 /// resampling, channel mapping, and file IO.
@@ -540,6 +571,32 @@ impl PlaybackSession {
         self.shared.closed.load(Ordering::Acquire)
     }
 
+    /// Reclaims the endpoint's control half from a session whose worker has
+    /// exited. A dead worker never pushes into the ring again, so the owner
+    /// must hand the half to a successor session or return it to its
+    /// endpoint; otherwise the endpoint's one-shot claim outlives the only
+    /// session that could ever use it. Returns `None` while the worker is
+    /// alive: it still owns the ring.
+    pub fn reclaim_feed(&self) -> Option<MediaFeed> {
+        if !self.shared.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        // The worker publishes `closed` after its last write, so no pending
+        // replacement can be installed anymore. Prefer it over the installed
+        // feed: a reattach that landed just before the exit never swapped it
+        // in, and it is the half the replacement endpoint handed out.
+        let feed = if let Some((feed, _rate)) = self.shared.take_feed() {
+            feed
+        } else {
+            let mut core = self.shared.core();
+            core.feed.take()?
+        };
+        // The exited worker left the gate in whatever phase it died in; a
+        // handed-out ring must not keep draining a dead span into the output.
+        feed.set_gate(MediaGate::Idle);
+        Some(feed)
+    }
+
     /// Enqueues resuming from [`PlaybackState::Paused`] with the queued audio
     /// preserved. Non-blocking; the worker reopens the gate and the position
     /// continues from where the pause froze it.
@@ -635,21 +692,32 @@ impl PlaybackSession {
     /// is performed by the worker on its next iteration. A second call before
     /// the worker reacts replaces the pending one. The retired feed is
     /// dropped off the RT path (its RT half vanished with the old plan).
-    pub fn reattach(&self, feed: MediaFeed, processing_rate: u32) -> Result<(), ReattachError> {
+    ///
+    /// A refusal hands the feed back inside [`ReattachRefusal`]: the caller
+    /// still owns the control half and can spawn a session that matches the
+    /// replacement transport.
+    pub fn reattach(&self, feed: MediaFeed, processing_rate: u32) -> Result<(), ReattachRefusal> {
         if self.shared.closed.load(Ordering::Acquire) {
-            return Err(ReattachError::Closed);
+            return Err(ReattachRefusal {
+                reason: ReattachError::Closed,
+                feed,
+            });
         }
         let expected = {
             let core = self.shared.core();
             let Some(current) = core.feed.as_ref() else {
-                return Err(ReattachError::Closed);
+                return Err(ReattachRefusal {
+                    reason: ReattachError::Closed,
+                    feed,
+                });
             };
             current.channels()
         };
-        if expected != feed.channels() {
-            return Err(ReattachError::ChannelMismatch {
-                expected,
-                got: feed.channels(),
+        let got = feed.channels();
+        if expected != got {
+            return Err(ReattachRefusal {
+                reason: ReattachError::ChannelMismatch { expected, got },
+                feed,
             });
         }
         {

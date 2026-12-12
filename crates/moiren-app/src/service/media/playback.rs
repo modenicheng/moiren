@@ -97,6 +97,12 @@ impl Default for PlaybackLine {
 #[derive(Debug, Default)]
 pub struct PlaybackLines {
     lines: BTreeMap<NodeId, PlaybackLine>,
+    /// Publish token: bumped only when an observed missing set really changes
+    /// ([`Self::mark_missing`] inserts an index, [`Self::unmark_missing`]
+    /// removes one). The set rides the card projection only — [`Self::runtime`]
+    /// carries no missing field — so without this token the service loop would
+    /// swallow a row warning that appears while nothing else publishes.
+    epoch: u64,
 }
 
 impl PlaybackLines {
@@ -413,6 +419,13 @@ impl PlaybackLines {
         Some(index)
     }
 
+    /// Content token of the observed missing sets: advances exactly when a
+    /// mark or unmark really changes a line's set, never on the poll paths
+    /// that re-observe an unchanged playlist.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// The wiring observed that this track's file is missing or unreadable.
     pub fn mark_missing(&mut self, node: NodeId, index: usize) {
         let Some(line) = self.lines.get_mut(&node) else {
@@ -423,6 +436,7 @@ impl PlaybackLines {
             Err(position) => position,
         };
         line.missing.insert(position, index);
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     /// The wiring observed that this track's file is readable again.
@@ -430,7 +444,11 @@ impl PlaybackLines {
         let Some(line) = self.lines.get_mut(&node) else {
             return;
         };
+        let before = line.missing.len();
         line.missing.retain(|missing| *missing != index);
+        if line.missing.len() != before {
+            self.epoch = self.epoch.wrapping_add(1);
+        }
     }
 
     /// The wiring fed this tick's engine readings (phase, position, length,
