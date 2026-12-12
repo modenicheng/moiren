@@ -11,7 +11,7 @@ use gpui_kit::{
     AppContext, Entity, Modifiers, MouseButton, MouseMoveEvent, Pixels, PlatformInput, ScrollDelta,
     ScrollWheelEvent, SharedString, TestAppContext, VisualTestContext, point, px, size,
 };
-use moiren_core::graph::{NodeId, NodeKind};
+use moiren_core::graph::{EdgeId, NodeId, NodeKind, PortId};
 use std::time::Duration;
 
 fn poll(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
@@ -4736,5 +4736,242 @@ fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
             "the lamp must stay out on frame {frame} of a still-overloading signal"
         );
     }
+    finish_service(runtime);
+}
+
+// --- The input row's sidechain tag -------------------------------------------
+
+/// A fresh Compressor strip fed by the default session's Source on the
+/// inputs `main` and `sidechain` name (one output may fan out to both).
+/// The connects go straight through the candidate graph — the dropdown
+/// cannot reach a sidechain port. Returns the strip and, per wired input,
+/// that edge's id and route.
+fn feed_compressor(
+    view: &Entity<StudioShell>,
+    cx: &mut VisualTestContext,
+    main: bool,
+    sidechain: bool,
+) -> (
+    NodeId,
+    Option<(EdgeId, (PortId, PortId))>,
+    Option<(EdgeId, (PortId, PortId))>,
+) {
+    let compressor = add_node(view, cx, NodeKind::Compressor, 2);
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            // The port ids are read before the first edit goes out: they
+            // are plain values, so nothing borrowed from the snapshot is
+            // held across a dispatch.
+            let (out, destinations) = {
+                let graph = &state.snapshot.graph.graph;
+                let source = graph
+                    .nodes()
+                    .iter()
+                    .find(|node| node.kind() == NodeKind::Source)
+                    .expect("default session has a source");
+                let outputs = graph.get_node(source.id()).unwrap().outputs();
+                let inputs = graph.get_node(compressor).unwrap().inputs();
+                (outputs[0].id(), [inputs[0].id(), inputs[1].id()])
+            };
+            for (wanted, destination) in [main, sidechain].into_iter().zip(destinations) {
+                if wanted {
+                    state.dispatch(crate::service::AppRequest::EditGraph(
+                        crate::service::GraphEdit::Connect {
+                            source: out,
+                            destination,
+                        },
+                    ));
+                }
+            }
+        });
+    });
+    poll(view, cx);
+    view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let inputs = graph.get_node(compressor).unwrap().inputs();
+        let wired = |index: usize| {
+            graph
+                .edges()
+                .iter()
+                .find(|edge| edge.dst_port() == inputs[index].id())
+                .map(|edge| (edge.id(), (edge.src_port(), edge.dst_port())))
+        };
+        (compressor, wired(0), wired(1))
+    })
+}
+
+/// Without a sidechain edge the ordinary row carries no `SC` tag: a
+/// main-input-only strip reads exactly as before.
+#[gpui_kit::test]
+fn mixer_row_shows_no_sidechain_tag_without_a_sidechain_edge(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (compressor, main, _) = feed_compressor(&view, cx, true, false);
+    main.expect("the main input is wired");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-sc-{compressor:?}")))
+                .is_none(),
+            "no sidechain edge, no SC tag"
+        );
+        window
+            .find(SharedString::from(format!("input-remove-{compressor:?}")))
+            .bounds();
+    });
+    finish_service(runtime);
+}
+
+/// Selecting the sidechain route makes the strip show its edge with the
+/// `SC` tag. The row still reads the main input as the occupied one — the
+/// single-input node keeps its − and never grows the dropdown's +. (A
+/// single-input non-multi node carries no n/max chip at all, so the count
+/// itself has no chip to assert here; the dropdown stays main-input-only.)
+#[gpui_kit::test]
+fn selecting_the_sidechain_route_tags_the_row_sc(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (compressor, _, side) = feed_compressor(&view, cx, true, true);
+    let (_, side_route) = side.expect("the sidechain edge is wired");
+    view.update(cx, |shell, cx| {
+        shell.selection.route = Some(side_route);
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find(SharedString::from(format!("input-sc-{compressor:?}")))
+            .bounds();
+        window
+            .find(SharedString::from(format!("input-remove-{compressor:?}")))
+            .bounds();
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-add-{compressor:?}")))
+                .is_none(),
+            "the occupied main input keeps the row on the − branch"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-cap-{compressor:?}")))
+                .is_none(),
+            "a single-input non-multi node has no n/max chip"
+        );
+    });
+    finish_service(runtime);
+}
+
+/// The tag rides the representative edge: with the selection parked on the
+/// main input the row is the main edge's element again and the `SC` tag is
+/// gone, sidechain edge or not.
+#[gpui_kit::test]
+fn without_its_selection_the_row_represents_the_main_input(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (compressor, main, side) = feed_compressor(&view, cx, true, true);
+    let (main_edge, main_route) = main.expect("the main input is wired");
+    let (side_edge, _) = side.expect("the sidechain edge is wired");
+    view.update(cx, |shell, cx| {
+        shell.selection.route = Some(main_route);
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find(SharedString::from(format!("input-{main_edge:?}")))
+            .bounds();
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-{side_edge:?}")))
+                .is_none(),
+            "the row stands for the selected main edge, not the sidechain one"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-sc-{compressor:?}")))
+                .is_none(),
+            "the representative edge is a main input: no SC tag"
+        );
+    });
+    finish_service(runtime);
+}
+
+/// The single-input row's − removes the edge the row stands for: with the
+/// sidechain route selected it unhooks the sidechain edge and leaves the
+/// main input wired.
+#[gpui_kit::test]
+fn the_remove_button_disconnects_the_selected_sidechain_route(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (compressor, main, side) = feed_compressor(&view, cx, true, true);
+    let (_, main_route) = main.expect("the main input is wired");
+    let (_, side_route) = side.expect("the sidechain edge is wired");
+    view.update(cx, |shell, cx| {
+        shell.selection.route = Some(side_route);
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(
+            SharedString::from(format!("input-remove-{compressor:?}")),
+            cx,
+        );
+    });
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        assert!(
+            graph
+                .edges()
+                .iter()
+                .all(|edge| edge.dst_port() != side_route.1),
+            "the selected sidechain edge is gone"
+        );
+        assert!(
+            graph
+                .edges()
+                .iter()
+                .any(|edge| edge.dst_port() == main_route.1),
+            "the main-input edge survives"
+        );
+    });
+    finish_service(runtime);
+}
+
+/// The known boundary: with only the sidechain input wired the row shows
+/// that edge (tagged `SC`, as its element) and still offers the + for the
+/// free main input. The mixer offers no way to unhook a sidechain edge —
+/// that lives on the canvas and the matrix.
+#[gpui_kit::test]
+fn a_sidechain_only_strip_shows_the_sc_tag_and_the_add_button(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (compressor, main, side) = feed_compressor(&view, cx, false, true);
+    assert!(main.is_none(), "the main input stays free");
+    let (side_edge, _) = side.expect("the sidechain edge is wired");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find(SharedString::from(format!("input-{side_edge:?}")))
+            .bounds();
+        window
+            .find(SharedString::from(format!("input-sc-{compressor:?}")))
+            .bounds();
+        window
+            .find(SharedString::from(format!("input-add-{compressor:?}")))
+            .bounds();
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-remove-{compressor:?}")))
+                .is_none(),
+            "an empty main input keeps the +; the mixer never offers a sidechain remove"
+        );
+    });
     finish_service(runtime);
 }
