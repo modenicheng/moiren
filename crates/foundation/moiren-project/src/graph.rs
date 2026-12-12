@@ -253,7 +253,6 @@ impl GraphDocument {
         let edges = graph
             .edges()
             .iter()
-            .iter()
             .map(|edge| {
                 let source = graph
                     .get_node(edge.src())
