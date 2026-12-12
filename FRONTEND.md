@@ -457,7 +457,7 @@ Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏
 | [src/ui/monitoring.rs](crates/moiren-app/src/ui/monitoring.rs) | 按窗口、页面、滚动可见性管理独立输入/输出订阅与节点电平表 |
 | [src/ui/monitoring/display.rs](crates/moiren-app/src/ui/monitoring/display.rs) | 节点与应用行共用的电平显示通道：弹道、陈旧判定、序列栅栏与 Clip 锁存 |
 | [src/service/graph.rs](crates/moiren-app/src/service/graph.rs) | 真实 LogicalGraph 权威、事务、候选与活动 revision |
-| [src/project.rs](crates/moiren-app/src/project.rs) | 项目与偏好 JSON，原子保存、版本与结构校验 |
+| [moiren-project](crates/foundation/moiren-project/) | 项目与偏好 JSON，原子保存、版本与结构校验 |
 | [README](crates/moiren-app/README.md) | 运行、实际交互与验证命令 |
 
 未接入的 CPU、端到端延迟、XRUN 等读数保持未知。Compressor 的全部 10 项参数在所选节点 Inspector 中使用旋钮，单击数值可精确输入，按引擎参数域校验、持久化，并沿实时参数确认通道更新；时间与比率旋钮采用非线性映射以保留小值精度。切换拓扑由服务自动重建并在成功后原子切换。载入项目不启动音频，且候选节点不能因 NodeId 数值复用而控制旧活动会话。
