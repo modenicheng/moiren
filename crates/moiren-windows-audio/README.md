@@ -383,7 +383,7 @@ drift test for both native rates and both ±1000 ppm signs:
 
 ```powershell
 $env:MOIREN_CLOCK_SIM_SECONDS = '7200'
-cargo test --release --locked -p moiren-windows-audio --test clock_bridge adaptive_bridge_handles_both_drift_signs_and_packet_jitter -- --nocapture
+cargo test --release --locked -p moiren-audio-clock --test clock_bridge adaptive_bridge_handles_both_drift_signs_and_packet_jitter -- --nocapture
 Remove-Item Env:MOIREN_CLOCK_SIM_SECONDS
 ```
 
