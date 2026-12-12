@@ -139,7 +139,7 @@ fn validation_detects_corrupt_layout_and_cycle_at_the_compiler_boundary() {
     let mut graph = LogicalGraph::new();
     let node = graph.create_node(NodeKind::Gain, 2).unwrap();
     let clean = graph.clone();
-    graph.nodes[0].inputs[0].channels = 1;
+    graph.nodes[0].inputs[0].constraint = ChannelConstraint::Exact(1);
     assert_eq!(graph.validate(), Err(GraphError::InvalidNodeLayout));
     graph = clean;
     graph.edges.push(Edge {
@@ -275,4 +275,100 @@ fn set_node_channels_rejects_non_mirroring_layouts_and_invalid_widths() {
             .all(|port| port.channels() == 4)
     );
     graph.validate().unwrap();
+}
+
+/// Regression baseline for the declarative port layout: every kind's
+/// default port set — count, kind, and width per port — plus its strip
+/// width, pinned across channel counts. Sidechain work (design 27) extends
+/// these layouts; any change here must be deliberate.
+#[test]
+fn every_kind_matches_its_declared_default_port_layout() {
+    let kinds = [
+        NodeKind::Source,
+        NodeKind::Sink,
+        NodeKind::Gain,
+        NodeKind::Compressor,
+        NodeKind::Eq,
+        NodeKind::Gate,
+        NodeKind::Limiter,
+        NodeKind::Delay,
+        NodeKind::Bus,
+        NodeKind::Pan,
+        NodeKind::ChannelMapper,
+        NodeKind::ChannelSplitter,
+        NodeKind::Recorder,
+        NodeKind::Meter,
+        NodeKind::SpectrumAnalyzer,
+        NodeKind::Plugin,
+    ];
+    for kind in kinds {
+        for channels in [1, 2, 6] {
+            if kind.validate_channels(channels).is_err() {
+                // Pan is stereo-only by kind rule: other widths are
+                // rejected before any port exists.
+                let mut graph = LogicalGraph::new();
+                assert_eq!(
+                    graph.create_node(kind, channels),
+                    Err(GraphError::InvalidChannelCount)
+                );
+                continue;
+            }
+            let expected_inputs = match kind {
+                NodeKind::Source | NodeKind::Bus => Vec::new(),
+                _ => vec![(PortKind::Main, channels)],
+            };
+            let expected_outputs = match kind {
+                NodeKind::Sink => Vec::new(),
+                // One mono output per input channel.
+                NodeKind::ChannelSplitter => vec![(PortKind::Main, 1); channels],
+                _ => vec![(PortKind::Main, channels)],
+            };
+            let mut graph = LogicalGraph::new();
+            let id = graph.create_node(kind, channels).unwrap();
+            let node = graph.get_node(id).unwrap();
+            let specs = |ports: &[Port]| {
+                ports
+                    .iter()
+                    .map(|port| (port.kind(), port.channels()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                specs(node.inputs()),
+                expected_inputs,
+                "{kind:?} inputs at {channels} channels"
+            );
+            assert_eq!(
+                specs(node.outputs()),
+                expected_outputs,
+                "{kind:?} outputs at {channels} channels"
+            );
+            // Strip width follows the first output; output-less kinds fall
+            // back to the node's own channel count.
+            let expected_strip = expected_outputs
+                .first()
+                .map_or(channels, |&(_, width)| width);
+            assert_eq!(
+                node.strip_channels(),
+                expected_strip,
+                "{kind:?} strip at {channels} channels"
+            );
+            graph.validate().unwrap();
+        }
+    }
+}
+
+/// Bus is the only kind with dynamic inputs; every appended input carries
+/// the layout's appendable spec (a Main port pinned to the node width).
+#[test]
+fn bus_appends_inputs_carrying_the_declared_appendable_spec() {
+    for channels in [1, 2, 6] {
+        let mut graph = LogicalGraph::new();
+        let bus = graph.create_node(NodeKind::Bus, channels).unwrap();
+        let port = graph.add_input_port(bus, channels).unwrap();
+        let added = graph.get_port(port).unwrap();
+        assert_eq!(added.kind(), PortKind::Main);
+        assert_eq!(added.constraint(), ChannelConstraint::Exact(channels));
+        assert_eq!(added.channels(), channels);
+        graph.validate().unwrap();
+    }
 }

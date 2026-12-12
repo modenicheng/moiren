@@ -515,3 +515,192 @@ fn splitter_rejects_invalid_width_without_mutating_the_graph() {
         assert_eq!(graph, before);
     }
 }
+
+#[test]
+fn plugin_sidechain_inputs_accept_flex_widths_under_the_common_rules() {
+    let mut graph = LogicalGraph::new();
+    let plugin = graph.create_node(NodeKind::Plugin, 1).unwrap();
+    graph.sync_plugin_ports(plugin, 1, &[2]).unwrap();
+    let node = graph.get_node(plugin).unwrap();
+    assert_eq!(node.inputs().len(), 2);
+    let main_in = node.inputs()[0].id();
+    let sidechain = node.inputs()[1].id();
+    assert_eq!(node.inputs()[0].kind(), PortKind::Main);
+    assert_eq!(node.inputs()[0].constraint(), ChannelConstraint::Exact(1));
+    assert_eq!(node.inputs()[1].kind(), PortKind::Sidechain);
+    assert_eq!(
+        node.inputs()[1].constraint(),
+        ChannelConstraint::Any { nominal: 2 }
+    );
+
+    let mono = graph.create_node(NodeKind::Source, 1).unwrap();
+    let stereo = graph.create_node(NodeKind::Source, 2).unwrap();
+    let strict = graph.create_node(NodeKind::Gain, 2).unwrap();
+
+    // Any nonzero width feeds the same port; the declared nominal is a
+    // reference, not a connection limit.
+    let edge = graph
+        .connect(output(&graph, mono), sidechain, Default::default())
+        .unwrap();
+    assert_eq!(graph.incoming_channels(sidechain), Some(1));
+    graph.disconnect(edge).unwrap();
+    graph
+        .connect(output(&graph, stereo), sidechain, Default::default())
+        .unwrap();
+    assert_eq!(graph.incoming_channels(sidechain), Some(2));
+
+    // A wired sidechain input is occupied for checks and connects alike.
+    assert_eq!(
+        graph.can_connect(output(&graph, mono), sidechain),
+        Err(GraphError::InputAlreadyConnected)
+    );
+    assert_eq!(
+        graph.connect(output(&graph, mono), sidechain, Default::default()),
+        Err(GraphError::InputAlreadyConnected)
+    );
+    // The main input next to the sidechain stays strictly exact-width.
+    assert_eq!(
+        graph.can_connect(output(&graph, mono), input(&graph, strict)),
+        Err(GraphError::ChannelMismatch)
+    );
+    assert_eq!(graph.incoming_channels(main_in), None);
+    assert_eq!(graph.incoming_channels(output(&graph, mono)), None);
+    graph.validate().unwrap();
+}
+
+#[test]
+fn plugin_sidechain_edges_follow_the_cycle_rule() {
+    let mut graph = LogicalGraph::new();
+    let plugin = graph.create_node(NodeKind::Plugin, 2).unwrap();
+    graph.sync_plugin_ports(plugin, 2, &[2]).unwrap();
+    let sidechain = graph.get_node(plugin).unwrap().inputs()[1].id();
+    let source = graph.create_node(NodeKind::Source, 2).unwrap();
+    let downstream = graph.create_node(NodeKind::Gain, 2).unwrap();
+    let branch = graph.create_node(NodeKind::Source, 1).unwrap();
+    graph
+        .connect(
+            output(&graph, source),
+            input(&graph, plugin),
+            Default::default(),
+        )
+        .unwrap();
+    graph
+        .connect(
+            output(&graph, plugin),
+            input(&graph, downstream),
+            Default::default(),
+        )
+        .unwrap();
+    // Feeding the plugin's sidechain from its own downstream closes a cycle.
+    assert_eq!(
+        graph.connect(output(&graph, downstream), sidechain, Default::default()),
+        Err(GraphError::CycleDetected)
+    );
+    // A parallel branch may feed it freely.
+    graph
+        .connect(output(&graph, branch), sidechain, Default::default())
+        .unwrap();
+    assert_eq!(graph.incoming_channels(sidechain), Some(1));
+    graph.validate().unwrap();
+}
+
+#[test]
+fn sync_plugin_ports_grows_and_shrinks_the_plugin_layout_atomically() {
+    let mut graph = LogicalGraph::new();
+    let plugin = graph.create_node(NodeKind::Plugin, 2).unwrap();
+    let gone = graph.create_node(NodeKind::Source, 2).unwrap();
+    graph.remove_node(gone).unwrap();
+    let gain = graph.create_node(NodeKind::Gain, 2).unwrap();
+    let before = graph.clone();
+    assert_eq!(
+        graph.sync_plugin_ports(gain, 2, &[1]),
+        Err(GraphError::FixedPortLayout)
+    );
+    assert_eq!(
+        graph.sync_plugin_ports(gone, 2, &[]),
+        Err(GraphError::NodeNotFound)
+    );
+    assert_eq!(
+        graph.sync_plugin_ports(plugin, 0, &[]),
+        Err(GraphError::InvalidChannelCount)
+    );
+    assert_eq!(
+        graph.sync_plugin_ports(plugin, 2, &[0]),
+        Err(GraphError::InvalidChannelCount)
+    );
+    assert_eq!(graph, before, "every rejection leaves the graph untouched");
+
+    graph.sync_plugin_ports(plugin, 2, &[1, 3]).unwrap();
+    let node = graph.get_node(plugin).unwrap();
+    assert_eq!(node.channels(), 2);
+    assert_eq!(node.inputs().len(), 3);
+    let main_in = node.inputs()[0].id();
+    let main_out = node.outputs()[0].id();
+    let side0 = node.inputs()[1].id();
+    let side1 = node.inputs()[2].id();
+
+    let source2 = graph.create_node(NodeKind::Source, 2).unwrap();
+    let source1 = graph.create_node(NodeKind::Source, 1).unwrap();
+    let source3 = graph.create_node(NodeKind::Source, 3).unwrap();
+    let sink = graph.create_node(NodeKind::Sink, 2).unwrap();
+    let edge_main = graph
+        .connect(output(&graph, source2), main_in, Default::default())
+        .unwrap();
+    let edge_side0 = graph
+        .connect(output(&graph, source1), side0, Default::default())
+        .unwrap();
+    let edge_side1 = graph
+        .connect(output(&graph, source3), side1, Default::default())
+        .unwrap();
+    let edge_out = graph
+        .connect(main_out, input(&graph, sink), Default::default())
+        .unwrap();
+
+    // Shrinking past the wired sidechain strands that route...
+    let stranded = graph.clone();
+    assert_eq!(
+        graph.sync_plugin_ports(plugin, 2, &[7]),
+        Err(GraphError::StrandedEdges)
+    );
+    assert_eq!(graph, stranded);
+    // ...and widening the main pair strands the wired main routes.
+    assert_eq!(
+        graph.sync_plugin_ports(plugin, 4, &[7]),
+        Err(GraphError::StrandedEdges)
+    );
+    assert_eq!(graph, stranded);
+
+    // Disconnecting every stranded route frees the sync: the surviving
+    // sidechain edge never blocks, identities carry over, and the removed
+    // port's route is gone.
+    graph.disconnect(edge_side1).unwrap();
+    graph.disconnect(edge_main).unwrap();
+    graph.disconnect(edge_out).unwrap();
+    graph.sync_plugin_ports(plugin, 4, &[7]).unwrap();
+    let node = graph.get_node(plugin).unwrap();
+    assert_eq!(node.channels(), 4);
+    assert_eq!(node.inputs().len(), 2);
+    assert_eq!(node.inputs()[0].id(), main_in);
+    assert_eq!(node.inputs()[1].id(), side0);
+    assert_eq!(
+        node.inputs()[1].constraint(),
+        ChannelConstraint::Any { nominal: 7 }
+    );
+    assert_eq!(node.outputs()[0].id(), main_out);
+    assert_eq!(graph.get_edge(edge_side0).unwrap().dst_port(), side0);
+    assert_eq!(graph.edges().len(), 1);
+    let before = graph.clone();
+    graph.sync_plugin_ports(plugin, 4, &[7]).unwrap();
+    assert_eq!(graph, before, "an identical sync is a no-op");
+
+    // Rewired at the new width, the graph validates again.
+    graph.set_node_channels(source2, 4).unwrap();
+    graph.set_node_channels(sink, 4).unwrap();
+    graph
+        .connect(output(&graph, source2), main_in, Default::default())
+        .unwrap();
+    graph
+        .connect(main_out, input(&graph, sink), Default::default())
+        .unwrap();
+    graph.validate().unwrap();
+}
