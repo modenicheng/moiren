@@ -186,6 +186,13 @@ pub(super) fn background_move(
                 press_node_drag(shell, window, x, y, cx);
                 press_pan_grab(shell, x, y, cx);
             });
+            // The media card's tooltip rides the same pointer reports as the
+            // hover tracking: sync after the gestures had their turn (the
+            // gesture branch's borrow of `window` ends with the update
+            // above). A no-op unless the hit says something new.
+            this.update(cx, |shell, cx| {
+                super::media_tooltip::sync(shell, window, cx)
+            });
         },
     )
 }
@@ -221,6 +228,22 @@ fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<
         cx.notify();
     }
     shell.sync_drag_demand();
+}
+
+/// The pointer left the canvas, for a panel or the chrome: the canvas's
+/// hover settles as if the pointer had reported a point no control owns.
+/// The canvas only hears pointer reports while it is hovered, so without
+/// this the last hover it tracked stayed painted until the pointer came
+/// back. A running gesture keeps its frozen hover: it owns the pointer
+/// until it ends.
+pub(in crate::ui::pages::graph) fn pointer_left_canvas(
+    shell: &mut StudioShell,
+    cx: &mut Context<StudioShell>,
+) {
+    if shell.drag_active() {
+        return;
+    }
+    release_hover_tracking(shell, f32::NAN, f32::NAN, cx);
 }
 
 /// Release-side hover tracking, for the fault tooltip: tracked here,

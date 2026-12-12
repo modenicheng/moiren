@@ -830,6 +830,15 @@ pub fn graph_canvas_view(
                 .left_0()
                 .size_full()
                 .track_focus(&focus)
+                // Pointer reports stop at the canvas edge: a pointer leaving
+                // for a panel or the chrome would strand the media tooltip
+                // and the hover dress on the control it left, so the
+                // hover-out settles both.
+                .on_hover(|hovered, window, cx| {
+                    if !hovered {
+                        super::media_tooltip::leave(window, cx);
+                    }
+                })
                 .on_key_down(move |event, window, cx| {
                     match event.keystroke.key.as_str() {
                         "backspace" | "delete" => on_delete((), window, cx),
@@ -905,6 +914,9 @@ pub fn graph_canvas_view(
                     let on_badge = on_badge.clone();
                     move |event, window, cx| {
                         window.focus(&focus, cx);
+                        // A press dismisses the canvas tooltip at once, the
+                        // way the element-side triggers do.
+                        super::media_tooltip::press(window, cx);
                         let Some(frame) = prepared.read() else {
                             return;
                         };
@@ -1185,7 +1197,11 @@ pub fn graph_canvas_view(
                             && delta_y != 0.
                             && let Some((node, limit, scale)) =
                                 frame.scrollable_media_list(event.position)
-                            && on_media_scroll((node, event.position, delta_y / scale, limit), cx)
+                            && on_media_scroll(
+                                (node, event.position, delta_y / scale, limit),
+                                window,
+                                cx,
+                            )
                         {
                             cx.stop_propagation();
                             return;

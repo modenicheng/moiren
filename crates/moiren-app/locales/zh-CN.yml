@@ -2613,3 +2613,9 @@ _version: 2
 "Use 1 to 64 characters":
   en: Use 1 to 64 characters
   zh-CN: 名称需为 1 到 64 个字符
+"Volume":
+  en: Volume
+  zh-CN: 音量
+"Drag to reorder":
+  en: Drag to reorder
+  zh-CN: 拖动排序

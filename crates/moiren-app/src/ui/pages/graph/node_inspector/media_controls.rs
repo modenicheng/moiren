@@ -72,6 +72,57 @@ fn media_phase_colors(phase: MediaPhase) -> (Hsla, Hsla) {
     }
 }
 
+/// The usable width of the inspector's text column: the fixed 280px panel
+/// less its SPACE_4 padding on each side (see `controls::panel`).
+fn column_width() -> Pixels {
+    px(theme::INSPECTOR_WIDTH - 2. * theme::SPACE_4)
+}
+
+/// Whether `text` fits `width` at one text style — the measure-then-attach
+/// rule the settings path rows use for their overflow tooltips. The
+/// section renders without a `Window`, so the width comes from the app
+/// text system's line wrapper (per-character advances, the same measure
+/// the inputs' truncation uses) instead of a shaped line.
+fn exceeds_width(text: &str, cx: &App, weight: FontWeight, size: f32, width: Pixels) -> bool {
+    let mut wrapper = cx.text_system().line_wrapper(
+        Font {
+            weight,
+            ..font(theme::FONT_UI)
+        },
+        px(size),
+    );
+    wrapper
+        .should_truncate_line(text, width, "\u{2026}", TruncateFrom::End)
+        .is_some()
+}
+
+fn title_exceeds_column(title: &str, cx: &App) -> bool {
+    exceeds_width(
+        title,
+        cx,
+        FontWeight::NORMAL,
+        theme::TEXT_SM,
+        column_width(),
+    )
+}
+
+/// The width a playlist row leaves for its name button's label: the column
+/// less the row's icon buttons (each as wide as the control is tall, plus
+/// the row gap) and the name button's own padding on both sides. The label
+/// wears the action button's style.
+fn playlist_name_exceeds_row(name: &str, icon_buttons: usize, cx: &App) -> bool {
+    let metrics = crate::ui::theme::controls::ControlSize::default()
+        .metrics(crate::ui::theme::controls::Density::default());
+    let taken = icon_buttons as f32 * (metrics.height + theme::SPACE_1) + 2. * metrics.padding;
+    exceeds_width(
+        name,
+        cx,
+        FontWeight::MEDIUM,
+        metrics.font,
+        column_width() - px(taken),
+    )
+}
+
 /// One media section: a hairline rule over its caption, then the section's
 /// rows SPACE_1_5 apart. The rule keeps SPACE_3 of air above it — the
 /// column's own SPACE_2 gap plus this top padding. Mirrors the recorder's
@@ -161,6 +212,20 @@ pub(super) fn section(
     let phase = card.map_or(MediaPhase::Stopped, |card| card.phase);
     let playing = phase == MediaPhase::Playing;
     let (dot, word) = media_phase_colors(phase);
+    // The highlighted track of the active list — the playing track while
+    // one sounds, the selection otherwise. A title the 280px column cannot
+    // spell hangs its full text as a tooltip (the settings path rows'
+    // measure-then-attach rule): the same shape the card's truncated row
+    // titles use, so the two surfaces never disagree about when to help.
+    let current_title = card
+        .and_then(|card| card.current)
+        .and_then(|index| media.active().and_then(|list| list.tracks.get(index)))
+        .map(|track| track.title.clone());
+    // Owned, so the tooltip closure can capture it ('static): the element
+    // outlives this render's locals.
+    let title_overflow = current_title
+        .clone()
+        .filter(|title| title_exceeds_column(title, cx));
     let mut playback = media_group("media-group-playback", t!("Playback").as_ref())
         .child(
             div()
@@ -192,11 +257,12 @@ pub(super) fn section(
                 .gpui_test_observe()
                 .text_size(px(theme::TEXT_SM))
                 .text_color(theme::TEXT_MUTED)
-                .child(
-                    card.and_then(|card| card.current)
-                        .and_then(|index| media.active().and_then(|list| list.tracks.get(index)))
-                        .map_or_else(|| "\u{2014}".to_owned(), |track| track.title.clone()),
-                ),
+                .when_some(title_overflow, |line, title| {
+                    line.tooltip(move |window, cx| {
+                        component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                    })
+                })
+                .child(current_title.unwrap_or_else(|| "\u{2014}".to_owned())),
         );
     if let Some(error) = runtime.and_then(|entry| entry.error.as_ref()) {
         playback = playback.child(danger_block("media-error", error));
@@ -310,6 +376,11 @@ pub(super) fn section(
             // other rows keep their read-only shape.
             list_row.child(playlist_editor(shell, index, cx))
         } else {
+            // A name the row's button cannot spell in full hangs its whole
+            // text as a tooltip; the row carries one or two icon buttons.
+            let icon_buttons = if media.playlists.len() > 1 { 2 } else { 1 };
+            let name_overflow = Some(list.name.clone())
+                .filter(|name| playlist_name_exceeds_row(name, icon_buttons, cx));
             list_row
                 .child(
                     div().flex_1().child(
@@ -323,6 +394,7 @@ pub(super) fn section(
                             ButtonVariant::Ghost
                         })
                         .full_width()
+                        .when_some(name_overflow, |button, name| button.tooltip(name))
                         .on_click(edit(
                             cx.entity(),
                             GraphEdit::EditMedia {

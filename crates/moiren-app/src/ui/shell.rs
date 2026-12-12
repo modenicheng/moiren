@@ -541,6 +541,8 @@ impl StudioShell {
                 hovered_media: None,
                 media_handle_fade: None,
                 media_drop: None,
+                media_tooltip: None,
+                media_tooltip_overlay: cx.new(|_| graph::media_tooltip::overlay()),
                 spectrum_scratch: Vec::new(),
                 world_cache: None,
                 #[cfg(feature = "gpui-test")]
@@ -1278,6 +1280,13 @@ impl StudioShell {
         // drag left dragging would keep its write-back suppressed after the
         // switch (issue #81).
         self.cancel_active_gesture(cx);
+        // The canvas tooltip follows the page: nothing is pending across a
+        // switch, and the overlay's bubble (or its armed show delay)
+        // collapses at once.
+        self.graph_view.media_tooltip = None;
+        self.graph_view
+            .media_tooltip_overlay
+            .update(cx, |overlay, cx| overlay.hide(cx));
         // Selecting a tab also leaves the Settings page: the tab strip stays
         // clickable while Settings shows, and a click switches away from it.
         self.presentation.workspace = WorkspaceView::Page(page);

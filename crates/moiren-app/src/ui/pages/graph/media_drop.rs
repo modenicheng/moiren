@@ -218,7 +218,12 @@ pub(in crate::ui::pages::graph) fn drag_exit(window: &mut Window, cx: &mut App) 
 /// kit's Base Root (`open_window`); headless test windows hang the shell
 /// off the window root directly. `None` on windows that own neither (the
 /// tray flyout), where an external drop simply has no media card to reach.
-fn shell_of(window: &Window, cx: &App) -> Option<Entity<StudioShell>> {
+/// Shared with the canvas tooltip's press path, which resolves the shell
+/// the same way.
+pub(in crate::ui::pages::graph) fn shell_of(
+    window: &Window,
+    cx: &App,
+) -> Option<Entity<StudioShell>> {
     if let Some(root) = window.root::<Root>().flatten() {
         return root.read(cx).view().clone().downcast::<StudioShell>().ok();
     }

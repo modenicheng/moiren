@@ -302,8 +302,9 @@ impl MediaScroll {
     }
 }
 
-pub(in crate::ui::pages::graph) type ScrollMedia =
-    Box<dyn Fn((moiren_core::graph::NodeId, Point<Pixels>, f32, f32), &mut App) -> bool>;
+pub(in crate::ui::pages::graph) type ScrollMedia = Box<
+    dyn Fn((moiren_core::graph::NodeId, Point<Pixels>, f32, f32), &mut Window, &mut App) -> bool,
+>;
 
 /// Opens the system file dialog and dispatches one
 /// [`AppRequest::ImportMedia`] for `node` with the chosen paths.
@@ -477,7 +478,7 @@ pub(in crate::ui::pages::graph) fn press(
 /// written — a shrunk list cannot rest past its own limit.
 pub(in crate::ui::pages::graph) fn scroll(this: &Entity<StudioShell>) -> ScrollMedia {
     let this = this.clone();
-    Box::new(move |(node, position, delta, limit), cx| {
+    Box::new(move |(node, position, delta, limit), window, cx| {
         this.update(cx, |shell, cx| {
             if shell.graph_gestures.hand_tool
                 || shell.drag_active()
@@ -500,6 +501,10 @@ pub(in crate::ui::pages::graph) fn scroll(this: &Entity<StudioShell>) -> ScrollM
                 // re-resolves it.
                 shell.graph_view.hovered_media = None;
                 cx.notify();
+                // The tooltip hangs off the scrolled rows: re-derive it from
+                // where the pointer now rests — a no-op unless the hit says
+                // something new.
+                super::media_tooltip::sync(shell, window, cx);
             }
             true
         })

@@ -20,6 +20,9 @@ mod media_drop;
 mod media_hover;
 mod media_live;
 mod media_scrollbar;
+// Visible past the graph module: the shell constructor builds the page's
+// tooltip overlay (`graph::media_tooltip::overlay`).
+pub(in crate::ui) mod media_tooltip;
 pub mod node_catalog;
 mod playlist_menu;
 pub(in crate::ui) mod virtual_apps;

@@ -299,6 +299,13 @@ pub(crate) struct GraphViewState {
     /// The external file drag's hover target: the media card an OS drag
     /// currently points at, driving the hot layer's drop highlight.
     pub(in crate::ui) media_drop: Option<super::media_drop::MediaDrop>,
+    /// The most recent media-card tooltip `media_tooltip::sync` requested —
+    /// the dedup record: the same text at the same anchor must not re-run
+    /// the overlay's show/switch animation on every pointer report.
+    pub(in crate::ui) media_tooltip: Option<super::media_tooltip::MediaTooltip>,
+    /// The page's own managed-tooltip layer instance: mounted by [`mount`],
+    /// driven by `media_tooltip::sync`/`::press`, hidden by `set_page`.
+    pub(crate) media_tooltip_overlay: Entity<gpui_kit::base::TooltipOverlay>,
     pub(crate) spectrum_scratch: Vec<f32>,
     /// The canvas world from the last rebuild, reused whenever nothing it
     /// contains moved (audit A-1).
@@ -373,6 +380,10 @@ pub(crate) fn mount(shell: &StudioShell, this: &Entity<StudioShell>) -> AnyEleme
         // live row paint. Prepaint uses the just-published canvas geometry.
         .child(super::virtual_apps::scrollbars(shell, this))
         .child(super::media_scrollbar::scrollbars(shell, this))
+        // The media card's managed tooltips: an empty overlay renders an
+        // empty div, so it takes no room until a bubble is up; its deferred
+        // bubble draws at the window layer, above every card.
+        .child(shell.graph_view.media_tooltip_overlay.clone())
         .into_any_element()
 }
 

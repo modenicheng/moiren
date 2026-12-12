@@ -154,8 +154,10 @@ fn covered_by_later_card(frame: &CanvasFrame, index: usize, rects: &[&Bounds<f32
         .any(|(_, later)| rects.iter().any(|rect| later.card.intersects(rect)))
 }
 
-/// Hover highlights (row, handle, remove, control slots) and hover hints,
-/// plus a grip still fading out on a row the pointer has left.
+/// Hover highlights (row, handle, remove, control slots), plus a grip still
+/// fading out on a row the pointer has left. The hover's tooltip left this
+/// layer for the page's managed-tooltip overlay (`media_tooltip`), driven
+/// by the same hit tracking from the pointer reports.
 pub(in crate::ui::pages::graph) fn paint_interaction(
     frame: &CanvasFrame,
     shell: &StudioShell,
@@ -229,8 +231,7 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
         |window| {
             // The dress re-draws the hovered row's content above its wash
             // through the cached paint's shaping cache, so the re-drawn
-            // glyphs land exactly on the cached ones. The borrow ends with
-            // this closure; the hint below shapes through the window alone.
+            // glyphs land exactly on the cached ones.
             let mut shapes = shell.graph_view.shapes.borrow_mut();
             for piece in pieces {
                 window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
@@ -250,39 +251,6 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
             }
         },
     );
-    // One hint at most, the failure reason outranking the rest. Read the
-    // cause before painting: the snapshot borrow must not cross the
-    // painter's `cx`.
-    let failure = if media.phase == MediaPhase::Failed {
-        shell
-            .state
-            .read(cx)
-            .snapshot
-            .media
-            .iter()
-            .find(|entry| entry.node == id)
-            .and_then(|entry| entry.error)
-    } else {
-        None
-    };
-    if let Some((text, border)) = hover_hint(
-        failure,
-        media,
-        media_layout,
-        frame.media_scroll(id),
-        control,
-        window,
-    ) {
-        paint_hint(
-            frame,
-            frame.window_rect(layout.card),
-            &text,
-            border,
-            &overlays,
-            window,
-            cx,
-        );
-    }
 }
 
 /// Pure function: the transport clock's "m:ss / m:ss"; an unknown total is
@@ -889,158 +857,6 @@ fn paint_icon(
         color,
         cx,
     );
-}
-
-/// The hovered control's hint: the failure reason first, then the row's
-/// (full title when the column truncated it, the remove affordance's
-/// label, the missing-file note), then the control labels. `None` paints
-/// nothing.
-fn hover_hint(
-    failure: Option<&'static str>,
-    media: &CardMedia,
-    media_layout: &MediaLayout,
-    scroll: f32,
-    control: MediaControl,
-    window: &Window,
-) -> Option<(String, Hsla)> {
-    // A failed card's play slot names the failure; without a recorded
-    // cause there is nothing to say.
-    if media.phase == MediaPhase::Failed && control == MediaControl::PlayPause {
-        return failure.map(|cause| (t!(cause).into_owned(), theme::DANGER));
-    }
-    if let Some(index) = control.row() {
-        let track = media.tracks.get(index)?;
-        let mut text = if matches!(control, MediaControl::Remove { .. }) {
-            Some(t!("Remove from playlist").into_owned())
-        } else {
-            // The same measure the cached painter truncates by: the full
-            // title's width against the title column's width.
-            let row = media_layout.row(media.tracks.len(), index, scroll);
-            let line = shape(
-                window,
-                &track.title,
-                Style {
-                    size: row.title.font_size,
-                    family: theme::FONT_UI,
-                    weight: FontWeight::NORMAL,
-                    color: theme::TEXT,
-                },
-            );
-            (f32::from(line.width()) > row.title.bounds.size.width).then(|| track.title.clone())
-        };
-        if track.missing {
-            let note = t!("The file is missing").into_owned();
-            text = match text {
-                Some(title) => Some(format!("{title} · {note}")),
-                None => Some(note),
-            };
-        }
-        let border = if track.missing {
-            theme::WARNING
-        } else {
-            theme::TEXT_MUTED
-        };
-        return text.map(|text| (text, border));
-    }
-    let text = match control {
-        MediaControl::Mode => crate::ui::presentation::media_mode_label(media.mode),
-        MediaControl::ImportFiles => t!("Import audio files").into_owned(),
-        MediaControl::ImportFolder => t!("Import a folder of audio files").into_owned(),
-        MediaControl::Clear => t!("Clear list").into_owned(),
-        MediaControl::PlaylistChip => t!("Switch playlist").into_owned(),
-        _ => return None,
-    };
-    Some((text, theme::TEXT_MUTED))
-}
-
-/// The floating hint label: the application rows' tooltip look — a small
-/// rounded panel hung below the card, clamped inside the canvas frame.
-/// It makes way for the HUD rects: a side that would cover one is passed
-/// over for the other, and if both would the hint stays off.
-fn paint_hint(
-    frame: &CanvasFrame,
-    anchor: Bounds<Pixels>,
-    text: &str,
-    border: Hsla,
-    overlays: &[Bounds<Pixels>],
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let pad = px(theme::SPACE_2);
-    let height = px(theme::TEXT_SM + theme::SPACE_3);
-    let max_line = f32::from((frame.bounds.size.width - pad * 4.).min(px(480.)));
-    let line = fitted_line(
-        window,
-        text,
-        Style {
-            size: theme::TEXT_SM,
-            family: theme::FONT_UI,
-            weight: FontWeight::NORMAL,
-            color: theme::TEXT,
-        },
-        max_line,
-    );
-    let width = line.width() + pad * 2.;
-    let below_first = anchor.bottom() + pad + height <= frame.bounds.bottom();
-    let position = [(below_first, true), (!below_first, false)]
-        .into_iter()
-        .map(|(_, below)| hint_position(frame, anchor, width, height, below))
-        .find(|bounds| !covers_hud(*bounds, overlays));
-    let Some(bounds) = position else {
-        return;
-    };
-    window.with_content_mask(
-        Some(ContentMask {
-            bounds: frame.bounds,
-        }),
-        |window| {
-            window.paint_quad(PaintQuad {
-                bounds,
-                corner_radii: theme::RADIUS_SM.into(),
-                background: theme::SURFACE.into(),
-                border_widths: px(theme::HAIRLINE_W).into(),
-                border_color: border,
-                border_style: BorderStyle::default(),
-            });
-            let _ = line.paint(
-                point(bounds.origin.x + pad, bounds.origin.y),
-                height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        },
-    );
-}
-
-/// The hint panel's rect hung below (or above) `anchor`, clamped
-/// horizontally inside the canvas frame like the application rows' hint.
-fn hint_position(
-    frame: &CanvasFrame,
-    anchor: Bounds<Pixels>,
-    width: Pixels,
-    height: Pixels,
-    below: bool,
-) -> Bounds<Pixels> {
-    let pad = px(theme::SPACE_2);
-    let left = anchor
-        .left()
-        .min(frame.bounds.right() - width - pad)
-        .max(frame.bounds.left() + pad);
-    let top = if below {
-        anchor.bottom() + pad
-    } else {
-        anchor.top() - pad - height
-    };
-    Bounds::new(point(left, top), size(width, height))
-}
-
-/// Whether the HUD rects would be painted over: `carve` splits the panel
-/// against them, and any piece lost means an overlap.
-fn covers_hud(bounds: Bounds<Pixels>, overlays: &[Bounds<Pixels>]) -> bool {
-    let pieces = carve(bounds, overlays);
-    pieces.len() != 1 || pieces.first() != Some(&bounds)
 }
 
 /// The widest prefix of `text` — through the ellipsis — that fits
