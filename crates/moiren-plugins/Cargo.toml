@@ -12,3 +12,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rtrb = { workspace = true }
 libloading = "0.8"
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). `miri = false` because the plugin tests spawn
+# rustc and load real dylibs, which aborts Miri.
+[package.metadata.moiren.ci]
+tier = 30
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

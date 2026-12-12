@@ -28,3 +28,41 @@ rtrb = { workspace = true }
 triple_buffer = "=9.0.0"
 # The budget model must use the same cache padding as the pinned triple buffer.
 crossbeam-utils = "=0.8.23"
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). The Miri shards run the full test suite under
+# both borrows models, split by test hash so the two lanes finish in parallel.
+[package.metadata.moiren.ci]
+tier = 20
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = true
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "shard-1"
+model = "stacked"
+targets = ""
+filter = ""
+partition = "hash:1/2"
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "shard-2"
+model = "stacked"
+targets = ""
+filter = ""
+partition = "hash:2/2"
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "shard-1"
+model = "tree"
+targets = ""
+filter = ""
+partition = "hash:1/2"
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "shard-2"
+model = "tree"
+targets = ""
+filter = ""
+partition = "hash:2/2"
