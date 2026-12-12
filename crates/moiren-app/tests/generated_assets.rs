@@ -117,7 +117,14 @@ fn check_for_unpinned_files(manifest: &Value, violations: &mut Vec<String>) {
                 Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
             };
-            if !pinned.contains(&rel) {
+            // The manifest cannot pin its own bytes (chicken and egg), so it
+            // is exempt from the stray-file check; everything else on disk
+            // must appear under its repo-relative manifest key.
+            if rel == "manifest.json" {
+                continue;
+            }
+            let key = format!("assets/generated/{rel}");
+            if !pinned.contains(&key) {
                 out.push(format!(
                     "{rel:?} exists on disk but is not pinned in manifest.json"
                 ));
