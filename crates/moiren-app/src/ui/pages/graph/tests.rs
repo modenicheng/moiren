@@ -4946,6 +4946,72 @@ fn graph_panel_rebuilds_on_a_catalog_only_republish(cx: &mut gpui_kit::TestAppCo
     finish_service(runtime);
 }
 
+/// How many times the canvas world was actually re-projected. Separate from
+/// the page's rebuild count: a camera change rebuilds the page over the same
+/// world.
+fn world_projections(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |shell, _| shell.graph_view.world_builds)
+}
+
+/// The canvas world names a plugin's extra inputs by the library it was
+/// projected against (`ui::ports::input_mark` reads the assigned plugin's
+/// bus roles), so a library-only swap — a rescan that changed a descriptor
+/// while the graph, its Arc included, stayed untouched — must rebuild the
+/// page and re-project the world on that notification alone. Keyed without
+/// the library, the canvas kept the old `SC` / `AUX` terms for as long as
+/// the graph compared equal, while the matrix, the inspector and the mixer
+/// read the new library on their own every render.
+#[gpui_kit::test]
+fn graph_panel_reprojects_the_world_on_a_library_only_swap(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.update(|window, cx| window.render_frame(cx));
+    settle_panels(cx);
+    view.update(cx, |_, cx| cx.notify());
+    cached_frame(cx);
+    let graph_before = view.read_with(cx, |shell, cx| {
+        Arc::clone(&shell.state.read(cx).snapshot.graph)
+    });
+    let before = (controls_rebuilds(&view, cx), world_projections(&view, cx));
+
+    let (library, _key) = preset_library_fixture();
+    let swapped = Arc::new(library);
+    publish_snapshot(&view, cx, |snapshot| {
+        snapshot.plugins = Arc::clone(&swapped);
+    });
+    assert!(
+        view.read_with(cx, |shell, cx| {
+            let snapshot = &shell.state.read(cx).snapshot;
+            Arc::ptr_eq(&snapshot.graph, &graph_before) && Arc::ptr_eq(&snapshot.plugins, &swapped)
+        }),
+        "the publish must swap the library alone: a fresh plugins Arc behind the same graph Arc"
+    );
+    assert_eq!(
+        controls_rebuilds(&view, cx),
+        before.0 + 1,
+        "a library-only publish must rebuild the graph page exactly once"
+    );
+    assert_eq!(
+        world_projections(&view, cx),
+        before.1 + 1,
+        "a library-only publish must re-project the canvas world exactly once"
+    );
+
+    view.update(cx, |_, cx| cx.notify());
+    cached_frame(cx);
+    assert_eq!(
+        controls_rebuilds(&view, cx),
+        before.0 + 1,
+        "a notification without a publish must replay the cached page"
+    );
+    assert_eq!(
+        world_projections(&view, cx),
+        before.1 + 1,
+        "a replay must reuse the world projected against the new library"
+    );
+    finish_service(runtime);
+}
+
 /// A seeded plugin-library fixture for the inspector suites: one stereo
 /// plugin with two factory presets, under a stable id both the picker rows
 /// and the assignment key share.

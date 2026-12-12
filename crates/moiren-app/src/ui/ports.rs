@@ -88,10 +88,10 @@ impl InputMark {
 /// resolved is the least claim: a port that is not one of the node's
 /// inputs reads `Main`, a plugin without a resolvable assignment or
 /// library entry reads `Aux`. A plugin's extra inputs line up with its
-/// descriptor's `aux_inputs` in declaration order — except in the short
-/// window between a library swap and the rebind that follows it, where a
-/// port can still be read against a descriptor it was not built from (the
-/// window the width adaptation already has).
+/// descriptor's `aux_inputs` in declaration order — except between a
+/// library swap and the node's next rebind, where a port is read against a
+/// descriptor it was not built from (the window the width adaptation
+/// already has).
 pub(crate) fn input_mark(
     graph: &GraphSnapshot,
     plugins: &PluginLibrary,

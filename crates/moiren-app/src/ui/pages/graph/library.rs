@@ -39,14 +39,19 @@ pub(crate) struct PluginDragItem {
     pub(crate) name: String,
     pub(crate) format: PluginFormat,
     pub(crate) channels: usize,
-    /// Sidechain inputs the descriptor declares; the drag ghost carries the
-    /// input count the drop's port sync will create (design 27).
+    /// Extra inputs the descriptor declares — every bus in its
+    /// `aux_inputs` table, sidechain-kind on the card whichever term each
+    /// later reads; the drag ghost carries the input count the drop's port
+    /// sync will create (design 27).
     pub(crate) sidechain_inputs: usize,
 }
 
-/// Sidechain inputs a plugin drag ghost advertises: every aux input bus the
-/// descriptor declares — the same table the drop's port sync reads — so the
-/// ghost carries the input count the created card will have (design 27).
+/// Extra inputs a plugin drag ghost advertises: every bus the descriptor's
+/// `aux_inputs` table declares — the same table the drop's port sync reads
+/// — so the ghost carries the input count the created card will have
+/// (design 27). The ghost draws shapes and a count only; which of these
+/// inputs the dropped card names `SC` and which `AUX` is
+/// `ui::ports::input_mark`'s call.
 pub(super) fn ghost_sidechain_inputs(buses: &PluginBusLayout) -> usize {
     buses.aux_inputs.len()
 }

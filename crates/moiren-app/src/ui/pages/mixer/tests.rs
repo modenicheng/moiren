@@ -5237,7 +5237,9 @@ fn an_unconfirmed_plugin_input_is_tagged_aux(cx: &mut TestAppContext) {
 /// The tag walks the sidechain routes in port order: the first press takes
 /// the first wired sidechain input, the next press advances to the second
 /// one, a third wraps back to the first — every sidechain input of the
-/// plugin stays one press away (the review's suggestion).
+/// plugin stays one press away (the review's suggestion). Both buses are
+/// declared `Sidechain` on purpose: the tag's text and id name the route the
+/// next press selects, so they stay `input-sc-…` across the whole walk.
 #[gpui_kit::test]
 fn pressing_the_tag_walks_the_sidechain_routes_in_port_order(cx: &mut TestAppContext) {
     let (library, key) = plugin_library_with(&[PluginBusRole::Sidechain, PluginBusRole::Sidechain]);
