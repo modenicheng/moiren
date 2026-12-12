@@ -110,10 +110,14 @@ end (design 27 §4.4). The detector source is a three-state parameter: Auto
 follows a connected detection feed, Internal forces the main input, and
 External forces the feed, reading silence while it is absent. The feed enters
 through the processor's optional sidechain input, and any non-zero width is
-adapted to the detection width. Sidechain HPF and LPF ride the EQ kernel's
-12 dB/oct Butterworth cut shapes over the 20 Hz to 20 kHz domain (defaults
-80 Hz and 12 kHz); a disabled filter is a bit-exact pass-through. Audition
-crossfades the output toward the conditioned detection signal over 5 ms.
+adapted to the detection width. The builtin Compressor, Gate and Limiter nodes
+declare that feed as a second input port of kind `Sidechain` in the graph
+layout; its width follows the connected source, and an unwired port is an
+absent feed (`tests/compiler/dynamics_sidechain.rs`). Sidechain HPF and LPF
+ride the EQ kernel's 12 dB/oct Butterworth cut shapes over the 20 Hz to
+20 kHz domain (defaults 80 Hz and 12 kHz); a disabled filter is a bit-exact
+pass-through. Audition crossfades the output toward the conditioned detection
+signal over 5 ms.
 Stereo link blends between fully linked detection (1, the default) and
 per-channel detection (0). With default parameters all three kernels render
 bit-identical to their frozen pre-sidechain references
