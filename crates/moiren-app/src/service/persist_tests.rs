@@ -5,10 +5,11 @@
 //! halves of these cases live beside the document format in
 //! `moiren-project`.
 
-use moiren_core::graph::{NodeKind, PortKind, SendParams, SendTap};
+use moiren_core::graph::{NodeKind, SendParams, SendTap};
 use moiren_engine::{
     host::NodeConfig,
     meter::MeterSettings,
+    node::VirtualEndpointId,
     processor::{
         ChannelMapperSettings, DelaySettings, EqBand, EqSettings, GateSettings, LimiterSettings,
     },

@@ -476,7 +476,6 @@ fn eq_requires_the_multiband_document_shape() {
 /// assignment names a plugin no library contains, so every load below also
 /// pins the library-blind restore: ports and routes come back exactly as
 /// documented, without anything to resolve the assignment against.
-
 fn sidechain_document() -> serde_json::Value {
     serde_json::json!({
         "version": 2,
@@ -536,7 +535,6 @@ fn sidechain_document() -> serde_json::Value {
 
 /// The plugin node's input-port layout (kind and width, in order) and the
 /// input-port slot each route lands on, in document edge order.
-
 fn sidechain_route_slots(
     graph: &moiren_core::graph::LogicalGraph,
 ) -> (Vec<(moiren_core::graph::PortKind, usize)>, Vec<usize>) {
@@ -764,7 +762,6 @@ fn legacy_dynamics_input_counts_still_reject_with_the_unchanged_field_paths() {
 
 /// The legacy fixture with one extra route documented onto the Gate's
 /// sidechain input (slot 1) — the shape only writable after the flip.
-
 fn legacy_document_with_sidechain_route() -> serde_json::Value {
     let mut json: serde_json::Value = serde_json::from_str(LEGACY_DYNAMICS_SINGLE_INPUT).unwrap();
     json["graph"]["edges"]
