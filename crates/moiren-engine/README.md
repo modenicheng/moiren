@@ -85,9 +85,9 @@ windows-audio tests with zero output gain.
 ## Builtin nodes
 
 The host prepares Input/Output, Gain, stereo Balance/Mono/Swap, Bus, Compressor,
-EQ, Gate, Limiter, Delay, ChannelMapper, ChannelSplitter, Recorder, Meter and
-SpectrumAnalyzer. DSP and graph compilation support both f32 and f64; native Windows IO
-has its own narrower format contract.
+EQ, Gate, Limiter, Delay, ChannelMapper, ChannelSplitter, Recorder, MediaPlaylist,
+Meter and SpectrumAnalyzer. DSP and graph compilation support both f32 and f64;
+native Windows IO has its own narrower format contract.
 
 EQ runs an ordered cascade of up to 24 bands. Band IDs `0..24` are stable across edits. Each band has one frequency,
 gain, and Q parameter, including disabled bands. The frequency domain is

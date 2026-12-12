@@ -708,6 +708,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Recorder",
     "Physical input",
     "Tone generator",
+    "Media playlist",
     "Mix bus",
     "VST3/CLAP plug-in",
     "Device output",
@@ -716,6 +717,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "WASAPI capture endpoint",
     "Moiren virtual playback input",
     "Prepared sine-wave source",
+    "Play audio files from a playlist",
     "Adjust linear amplitude",
     "Stereo balance, mono and swap",
     "Linked peak dynamics",
@@ -901,6 +903,15 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The audio engine rejected the routing plan",
     "The audio engine reported an internal fault",
     "The audio session is waiting for an audio device or resource",
+    // Media playlist playback and import causes: src/service/fault_causes.rs
+    // MEDIA_* keys (`media_error` maps the engine's MediaError variants),
+    // translated at paint via t!(fault.cause.as_str()).
+    "The media file could not be opened",
+    "The media format is not supported",
+    "Start audio before playback",
+    "The media player is not available",
+    "One or more selected paths could not be read",
+    "Media import requires the managed audio service",
     // Plugin preparation, initialization, and scan failure causes:
     // src/service/fault_causes.rs PLUGIN_* keys, raised by
     // src/service/graph/preparation.rs `plugin_entry` and the plugin scan in

@@ -449,6 +449,86 @@
       "license": "MIT",
       "sha256": "34adf5ad7b5768e3b7afa90ba629190a0d2d09fdb3ce2971345326689fb41753",
       "note": "Imported from the v3.49.0 repository file and re-serialized before hashing; geometry verified identical to upstream. sha256 reflects the on-disk bytes."
+    },
+    {
+      "file": "playlist.svg",
+      "icon": "tabler:playlist",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/playlist.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "87165245c338c9ddb983cef57add13af08ef3febe2b0b0a1e8045c42d78d4749"
+    },
+    {
+      "file": "player-skip-back.svg",
+      "icon": "tabler:player-skip-back",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/player-skip-back.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "c8d966f5d2867f4918c0c680a19b6103e6fdc06fb2335d140918be03b3f60afe"
+    },
+    {
+      "file": "player-skip-forward.svg",
+      "icon": "tabler:player-skip-forward",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/player-skip-forward.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "c38c684e4e6f77b9b775a9dfbea059d82d62a7310ba1ff6cda34a5eb7870b818"
+    },
+    {
+      "file": "repeat-once.svg",
+      "icon": "tabler:repeat-once",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/repeat-once.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "e6054cfd9523434fcef087f2453c025d2df05ecd4d99391b53efcc776bc779f9"
+    },
+    {
+      "file": "arrows-shuffle.svg",
+      "icon": "tabler:arrows-shuffle",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/arrows-shuffle.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "d17d782777733bb584c28d5b29c91c643f6749c5c7261be450e45a5e8c2d72af"
+    },
+    {
+      "file": "arrow-bar-to-right.svg",
+      "icon": "tabler:arrow-bar-to-right",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/arrow-bar-to-right.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "c7e0685e70d097b5922364da11d02886da6f9ba77e18f5e42408f44c2ebfb4bc"
+    },
+    {
+      "file": "playlist-add.svg",
+      "icon": "tabler:playlist-add",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/playlist-add.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "bf98439cf60c273998bd58b994af2ecafc4ea3b47bafd187625319dfbf213f23"
+    },
+    {
+      "file": "folder-plus.svg",
+      "icon": "tabler:folder-plus",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/folder-plus.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "29cca183967b0384a48ada6638c72bc0258086b76e3ae497f12d402b2c7b36d5"
+    },
+    {
+      "file": "clear-all.svg",
+      "icon": "tabler:clear-all",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/clear-all.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "051fceeb795e7e534105b3126d0823c1761ea3e8b2ca194617f7e3069dee5e8a"
+    },
+    {
+      "file": "music.svg",
+      "icon": "tabler:music",
+      "url": "https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/music.svg",
+      "collection_version": "3.49.0",
+      "license": "MIT",
+      "sha256": "afd2fe98e580e1d4e9bf45d88165894b0e683e9141f63c312585d778b73d02c5"
     }
   ]
 }

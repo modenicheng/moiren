@@ -19,6 +19,19 @@ flacenc = { version = "0.5.1", optional = true, default-features = false }
 # because dev-dependencies cannot be, and the feature keeps it out of default
 # builds.
 claxon = { version = "0.4.3", optional = true }
+# Media playlist decoding: wav, flac, mp3, ogg (vorbis) and m4a (aac). Pure
+# Rust, MPL-2.0. Default features are off because they would add the adpcm and
+# mkv readers the playlist does not accept.
+symphonia = { version = "0.5.5", default-features = false, features = [
+    "pcm",
+    "wav",
+    "flac",
+    "mp3",
+    "ogg",
+    "vorbis",
+    "aac",
+    "isomp4",
+] }
 
 [features]
 # Lossy recording sink; bundles the LAME C sources and builds them with cc.

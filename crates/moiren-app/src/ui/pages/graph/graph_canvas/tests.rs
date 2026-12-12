@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use super::layout::MediaRowLayout;
 use super::{
     ApplicationRowLayout, Camera, CanvasFrame, CanvasWire, CanvasWorld, ConnectionTarget,
-    HitTarget, NodeLayout, WireCurve, node,
+    HitTarget, MediaControl, MediaLayout, NodeLayout, WireCurve, node,
 };
 use crate::ui::theme;
 use gpui_kit::{Bounds, Path, Pixels, point, px, size};
@@ -2369,4 +2370,1019 @@ fn plugin_drag_ghosts_advertise_the_declared_sidechain_buses() {
     };
     assert_eq!(ghost_sidechain_inputs(&declared), 2);
     assert_eq!(ghost_sidechain_inputs(&PluginBusLayout::default()), 0);
+}
+
+/// A media card reserves the whole transport/list/footer body: exactly
+/// `MEDIA_BODY_H - BODY_H` taller than a plain card, and the port band
+/// follows the body so the ports never share rows with the track window.
+#[test]
+fn media_card_extends_the_body_and_pushes_the_port_band_down() {
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = theme::card::MEDIA_BODY_H;
+    let plain = node("gain", "Gain", "L/R").at(40., 60.).ports(true, true);
+    let media_layout = NodeLayout::new(&media);
+    let plain_layout = NodeLayout::new(&plain);
+    let extra = theme::card::MEDIA_BODY_H - theme::card::BODY_H;
+    assert_close(
+        media_layout.card.size.height,
+        plain_layout.card.size.height + extra,
+    );
+    assert_close(media_layout.inputs[0].1, plain_layout.inputs[0].1 + extra);
+    assert_close(media_layout.outputs[0].1, plain_layout.outputs[0].1 + extra);
+    let list = media_layout.media.as_ref().expect("media body").list;
+    assert!(
+        list.bottom() <= media_layout.inputs[0].1,
+        "the port rail starts below the track window"
+    );
+}
+
+/// The track window peeks half a row past its whole rows: the constants
+/// say 5.5 rows, the body formula still adds up and grows exactly half a
+/// row over the five-whole-row stack it replaced, and the laid-out list
+/// window matches at scale 1.
+#[test]
+fn the_media_window_peeks_half_a_row_and_the_body_formula_follows() {
+    use theme::card as c;
+    assert_eq!(c::MEDIA_ROWS, 5);
+    assert_close(
+        c::MEDIA_WINDOW_ROWS,
+        c::MEDIA_ROWS as f32 + c::MEDIA_PEEK_ROWS,
+    );
+    assert_close(c::MEDIA_LIST_H, c::MEDIA_WINDOW_ROWS * c::MEDIA_ROW_H);
+    // Half a row (12 unscaled px) taller than the five-whole-row body.
+    let five_row_body = c::MEDIA_CONSOLE_H
+        + theme::SPACE_2
+        + c::MEDIA_ROWS as f32 * c::MEDIA_ROW_H
+        + c::MEDIA_ROW_GAP
+        + c::MEDIA_FOOTER_H;
+    assert_close(
+        c::MEDIA_BODY_H,
+        five_row_body + c::MEDIA_PEEK_ROWS * c::MEDIA_ROW_H,
+    );
+    // The laid-out regions agree with the formula at scale 1.
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    let m = layout.media.as_ref().expect("media body");
+    assert_close(m.list.size.height, c::MEDIA_LIST_H);
+    assert_close(m.footer.origin.y, m.list.bottom() + c::MEDIA_ROW_GAP);
+    assert_close(m.footer.bottom(), layout.body.bottom());
+}
+
+/// The media body is a stack of regions (console / list / footer) with
+/// disjoint action rects inside each; every rect stays inside the body and
+/// the footer children hang vertically centered on the footer row.
+#[test]
+fn media_layout_regions_stay_inside_the_body_without_overlaps() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    let body = layout.body;
+    let m: &MediaLayout = layout.media.as_ref().expect("media body");
+    // The regions stack in order with exactly the gaps the body height
+    // formula adds up: the console (cover row, one gap, the wave strip),
+    // one gap, the list, the row gap, the footer.
+    assert_close(m.list.size.height, c::MEDIA_LIST_H);
+    assert_close(m.footer.size.height, c::MEDIA_FOOTER_H);
+    assert_close(m.wave.size.height, c::MEDIA_WAVE_H);
+    assert_close(
+        m.wave.origin.y,
+        body.origin.y + c::MEDIA_CONSOLE_H - c::MEDIA_WAVE_H,
+    );
+    assert!(m.wave.bottom() + theme::SPACE_2 <= m.list.top());
+    assert!(m.list.bottom() + c::MEDIA_ROW_GAP <= m.footer.top());
+    for region in [m.cover, m.wave, m.list, m.footer] {
+        assert!(body.contains(&region.origin));
+        // Corners compare inclusively: the regions share the body's edges.
+        assert!(region.right() <= body.right() && region.bottom() <= body.bottom());
+    }
+    // The transport row is a band of the console, not a stacked region:
+    // its buttons sit above the wave and rest on the cover tile's bottom
+    // edge.
+    assert_close(m.transport.size.height, c::MEDIA_BTN);
+    assert!(m.transport.bottom() <= m.wave.top());
+    assert_close(m.transport.bottom(), m.cover.bottom());
+    // Transport slots: one size, one row, no overlaps, mode after a double
+    // gap, clock closing the row on the right.
+    let slots = [m.prev, m.play, m.next, m.mode];
+    for slot in &slots {
+        assert_eq!(slot.size, size(c::MEDIA_BTN, c::MEDIA_BTN));
+        // The row is exactly one slot tall: the slots span it fully, so
+        // corners compare inclusively via an inset point (`contains` is
+        // exclusive at the max edge).
+        assert!(m.transport.contains(&slot.origin));
+        assert!(
+            m.transport
+                .contains(&point(slot.right() - 1., slot.bottom() - 1.))
+        );
+    }
+    for (a, b) in slots.iter().zip(slots.iter().skip(1)) {
+        assert!(!a.intersects(b), "{a:?} overlaps {b:?}");
+    }
+    assert_close(
+        m.mode.origin.x - (m.next.origin.x + m.next.size.width),
+        2. * c::MEDIA_BTN_GAP,
+    );
+    assert!(m.clock.bounds.left() > m.mode.right());
+    assert!(m.transport.contains(&m.clock.bounds.origin));
+    assert_close(m.clock.bounds.right(), body.right());
+    assert!(m.notice.bounds.top() > m.list.top());
+    assert!(m.notice.bounds.bottom() < m.list.bottom());
+    // Footer children: fixed sizes, no overlaps, clear hugging the body's
+    // inner right edge, everything vertically centered on the footer row.
+    assert_eq!(
+        m.playlist_chip.size,
+        size(c::MEDIA_PLAYLIST_CHIP_W, c::MEDIA_CHIP_H)
+    );
+    assert_eq!(m.import_files.size, size(c::MEDIA_BTN, c::MEDIA_BTN));
+    assert_eq!(m.import_folder.size, size(c::MEDIA_BTN, c::MEDIA_BTN));
+    assert_eq!(m.clear.size, size(c::MEDIA_CLEAR_W, c::MEDIA_CHIP_H));
+    let footer = [m.playlist_chip, m.import_files, m.import_folder, m.clear];
+    for (a, b) in footer.iter().zip(footer.iter().skip(1)) {
+        assert!(!a.intersects(b), "{a:?} overlaps {b:?}");
+    }
+    for rect in &footer {
+        assert!(m.footer.contains(&rect.origin));
+        // The clear column shares the body's right edge, so corners compare
+        // inclusively.
+        assert!(rect.right() <= m.footer.right() && rect.bottom() <= m.footer.bottom());
+        assert_close(
+            rect.origin.y,
+            m.footer.origin.y + (m.footer.size.height - rect.size.height) / 2.,
+        );
+    }
+    assert_close(m.clear.right(), body.right());
+}
+
+/// The console's own geometry: the cover tile anchors the body's top-left,
+/// the title and artist stack in the text column right of it inside the
+/// now-playing block, the block ends where the transport row starts, and
+/// the wave strip sits between the console and the list window.
+#[test]
+fn media_console_stacks_cover_now_playing_transport_wave_and_list_in_the_body() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    let body = layout.body;
+    let m: &MediaLayout = layout.media.as_ref().expect("media body");
+    // The cover tile: square, at the body's origin, `MEDIA_COVER` on a
+    // side.
+    assert_eq!(m.cover.origin, body.origin);
+    assert_eq!(m.cover.size, size(c::MEDIA_COVER, c::MEDIA_COVER));
+    // The text column starts one SPACE_2 past the tile and runs to the
+    // body's inner edge; the title rests on the body's top and the artist
+    // follows it directly.
+    let text_left = body.origin.x + c::MEDIA_COVER + theme::SPACE_2;
+    assert_close(m.title.bounds.origin.x, text_left);
+    assert_close(m.artist.bounds.origin.x, text_left);
+    assert_close(m.title.bounds.right(), body.right());
+    assert_close(m.artist.bounds.right(), body.right());
+    assert_close(m.title.bounds.origin.y, body.origin.y);
+    assert_close(m.artist.bounds.origin.y, m.title.bounds.bottom());
+    assert!(!m.title.bounds.intersects(&m.artist.bounds));
+    // The now-playing block: the body's full width from the top down to
+    // the transport row. It covers the title and artist rows; the cover
+    // tile overlaps its left part by design (the hit test judges the tile
+    // first), so the two are not required to be disjoint.
+    assert_eq!(m.now_playing.origin, body.origin);
+    assert_close(m.now_playing.size.width, body.size.width);
+    assert_close(m.now_playing.bottom(), m.transport.top());
+    assert!(m.now_playing.contains(&m.title.bounds.origin));
+    assert!(m.now_playing.contains(&m.artist.bounds.origin));
+    // `contains` is exclusive at the max edge, so the shared right edge is
+    // probed one pixel inside.
+    assert!(m.now_playing.contains(&point(
+        m.title.bounds.right() - 1.,
+        m.title.bounds.bottom() - 1.
+    )));
+    assert!(m.now_playing.contains(&point(
+        m.artist.bounds.right() - 1.,
+        m.artist.bounds.bottom() - 1.
+    )));
+    // Transport slots hang off the text column's left edge, never over the
+    // tile, and the whole row stays within the block's band.
+    assert!(m.transport.origin.x > m.cover.right());
+    assert!(!m.transport.intersects(&m.cover));
+    assert_close(m.transport.origin.x, text_left);
+    assert_close(m.transport.right(), body.right());
+    // The clock: inside the transport row, its right edge on the body's.
+    assert!(m.clock.bounds.left() >= m.mode.right());
+    assert!(m.transport.contains(&m.clock.bounds.origin));
+    assert!(m.transport.contains(&point(
+        m.clock.bounds.right() - 1.,
+        m.clock.bounds.bottom() - 1.
+    )));
+    assert_close(m.clock.bounds.right(), body.right());
+    // The wave strip: the body's full width, one SPACE_2 under the cover
+    // row and one SPACE_2 above the list window.
+    assert_close(m.wave.origin.x, body.origin.x);
+    assert_close(m.wave.size.width, body.size.width);
+    assert_close(m.wave.origin.y, m.cover.bottom() + theme::SPACE_2);
+    assert_close(m.list.origin.y, m.wave.bottom() + theme::SPACE_2);
+    // The list window keeps its height (whole rows plus the peek half-row)
+    // and the scroll range stays whole rows.
+    assert_close(m.list.size.height, c::MEDIA_LIST_H);
+    assert_close(
+        MediaLayout::scroll_limit(c::MEDIA_ROWS + 3),
+        3. * c::MEDIA_ROW_H,
+    );
+}
+
+/// The row window is a strict grid: scroll 0 pins row 0 to the window top,
+/// out-of-range scroll clamps to the limit, rows past the window land
+/// outside it (the caller clips), and short lists cannot scroll at all.
+#[test]
+fn media_rows_scroll_clamp_and_window_layout() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let m = NodeLayout::new(&media).media.expect("media body");
+    // Unscaled limits: whole rows only, zero for short lists.
+    assert_close(MediaLayout::scroll_limit(3), 0.);
+    assert_close(MediaLayout::scroll_limit(c::MEDIA_ROWS), 0.);
+    assert_close(
+        MediaLayout::scroll_limit(c::MEDIA_ROWS + 2),
+        2. * c::MEDIA_ROW_H,
+    );
+    // Scroll 0 pins row 0 to the window top.
+    let first: &MediaRowLayout = &m.row(9, 0, 0.);
+    assert_close(first.bounds.top(), m.list.top());
+    assert_close(first.bounds.size.height, c::MEDIA_ROW_H);
+    assert_close(first.bounds.size.width, m.list.size.width);
+    // Out-of-range scroll clamps to the limit: the last row rests on the
+    // window's last whole-row slot; the empty peek strip below it says
+    // nothing further down.
+    let clamped = m.row(9, 8, 999.);
+    assert_close(
+        clamped.bounds.top(),
+        m.list.bottom() - (1. + c::MEDIA_PEEK_ROWS) * c::MEDIA_ROW_H,
+    );
+    assert_close(
+        clamped.bounds.bottom(),
+        m.list.bottom() - c::MEDIA_PEEK_ROWS * c::MEDIA_ROW_H,
+    );
+    // A row past the window keeps its rect outside it (the caller clips).
+    let beyond = m.row(9, 9, 0.);
+    assert!(beyond.bounds.top() >= m.list.bottom());
+    // Row columns: handle, title eating the middle, right-aligned duration
+    // flush before the remove column on the right edge.
+    assert_close(first.handle.size.width, c::MEDIA_HANDLE_W);
+    assert_close(first.remove.size.width, c::MEDIA_REMOVE_W);
+    assert_close(first.remove.right(), first.bounds.right());
+    assert_close(first.duration.bounds.right(), first.remove.left());
+    assert_close(first.duration.bounds.size.width, c::MEDIA_DURATION_W);
+    assert!(first.title.bounds.left() > first.handle.right());
+    assert!(first.title.bounds.right() < first.duration.bounds.left());
+    for rect in [
+        first.handle,
+        first.remove,
+        first.title.bounds,
+        first.duration.bounds,
+    ] {
+        assert!(first.bounds.contains(&rect.origin));
+        // The remove column shares the row's right edge, so corners compare
+        // inclusively.
+        assert!(rect.right() <= first.bounds.right() && rect.bottom() <= first.bounds.bottom());
+    }
+}
+
+/// The media body projects like every other card region and keeps its row
+/// math consistent in the projected space; shifting a projected layout by a
+/// drag offset equals projecting the moved node.
+#[test]
+fn media_layout_projects_with_the_camera_and_follows_drags() {
+    use theme::card as c;
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Playing,
+        mode: crate::service::PlayMode::ListLoop,
+        playlist_name: "Radio".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = c::MEDIA_BODY_H;
+    let layout = NodeLayout::new(&media);
+    for zoom in [0.25, 0.89, 2.] {
+        let camera = Camera {
+            pan_x: 31.,
+            pan_y: -17.,
+            zoom,
+            adjusted: true,
+        };
+        let projected = layout.project(camera);
+        let m = projected.media.as_ref().expect("projected media body");
+        assert_close(m.list.size.height, c::MEDIA_LIST_H * zoom);
+        assert_close(m.transport.size.height, c::MEDIA_BTN * zoom);
+        assert_close(m.wave.size.height, c::MEDIA_WAVE_H * zoom);
+        assert_close(m.footer.size.height, c::MEDIA_FOOTER_H * zoom);
+        assert_eq!(
+            m.import_files.size,
+            size(c::MEDIA_BTN * zoom, c::MEDIA_BTN * zoom)
+        );
+        assert_position(
+            (m.footer.origin.x, m.footer.origin.y),
+            camera.world_to_canvas((
+                layout.body.origin.x,
+                layout.body.origin.y
+                    + (c::MEDIA_CONSOLE_H + theme::SPACE_2 + c::MEDIA_LIST_H + c::MEDIA_ROW_GAP)
+                        * 1.,
+            )),
+        );
+        // Row math in the projected space: unscaled scroll in, scaled rects
+        // out.
+        let first = m.row(9, 0, 0.);
+        assert_close(first.bounds.top(), m.list.top());
+        assert_close(first.bounds.size.height, c::MEDIA_ROW_H * zoom);
+        // The scroll range is the offsets' own unit at every zoom: scaled
+        // with the camera it left the list short of its end when zoomed out
+        // and scrolling into blank rows when zoomed in. Scrolled to the end,
+        // the last row rests on the window's last whole-row slot; the peek
+        // half-row below it stays empty at every zoom.
+        let range = (9 - c::MEDIA_ROWS) as f32 * c::MEDIA_ROW_H;
+        assert_close(MediaLayout::scroll_limit(9), range);
+        let last = m.row(9, 8, MediaLayout::scroll_limit(9));
+        assert_close(
+            last.bounds.bottom(),
+            m.list.bottom() - c::MEDIA_PEEK_ROWS * c::MEDIA_ROW_H * zoom,
+        );
+        // A drag shift equals the moved node's own projection.
+        let (dx, dy) = (23., -11.);
+        let mut moved = media.clone();
+        moved.x += dx / zoom;
+        moved.y += dy / zoom;
+        let moved_media = NodeLayout::new(&moved)
+            .project(camera)
+            .media
+            .expect("moved media body");
+        let shifted = projected
+            .media
+            .clone()
+            .expect("media body")
+            .translated(dx, dy);
+        for (a, b) in [
+            (shifted.cover, moved_media.cover),
+            (shifted.now_playing, moved_media.now_playing),
+            (shifted.wave, moved_media.wave),
+            (shifted.transport, moved_media.transport),
+            (shifted.list, moved_media.list),
+            (shifted.footer, moved_media.footer),
+            (shifted.prev, moved_media.prev),
+            (shifted.mode, moved_media.mode),
+            (shifted.playlist_chip, moved_media.playlist_chip),
+            (shifted.clear, moved_media.clear),
+        ] {
+            assert_close(a.origin.x, b.origin.x);
+            assert_close(a.origin.y, b.origin.y);
+            assert_close(a.size.width, b.size.width);
+            assert_close(a.size.height, b.size.height);
+        }
+        assert_close(shifted.clock.bounds.left(), moved_media.clock.bounds.left());
+        assert_close(shifted.title.bounds.left(), moved_media.title.bounds.left());
+        assert_close(shifted.artist.bounds.top(), moved_media.artist.bounds.top());
+        assert_close(shifted.notice.bounds.top(), moved_media.notice.bounds.top());
+        assert_close(shifted.scale, moved_media.scale);
+    }
+}
+
+/// The world projection collects the media card: phase and highlight come
+/// from the service's `MediaCard` (the highlight falling back to the node's
+/// own selection when the card has none), the list from the node's active
+/// playlist with durations through `media_duration_text`, missing indexes
+/// merged into the rows, and imports detected per node.
+#[test]
+fn media_card_projection_carries_tracks_phase_and_mode() {
+    use crate::service::{
+        MediaCard, MediaImport, MediaPhase, MediaState, PlayMode, Playlist, Track,
+    };
+    use moiren_core::graph::NodeKind;
+
+    let mut snapshot = crate::service::snapshot(&crate::service::ServiceContext::default());
+    let media_id = {
+        let graph = Arc::make_mut(&mut snapshot.graph);
+        let id = graph
+            .graph
+            .create_node(NodeKind::MediaPlaylist, 2)
+            .expect("media node");
+        let mut state = graph.nodes[0].clone();
+        state.id = id;
+        state.media = Some(MediaState {
+            playlists: vec![Playlist {
+                id: 0,
+                name: "Radio".into(),
+                tracks: vec![
+                    Track {
+                        path: "alpha.flac".into(),
+                        title: "Alpha".into(),
+                        duration_secs: Some(125),
+                    },
+                    Track {
+                        path: "beta.mp3".into(),
+                        title: "Beta".into(),
+                        duration_secs: None,
+                    },
+                    Track {
+                        path: "gamma.wav".into(),
+                        title: "Gamma".into(),
+                        duration_secs: Some(61),
+                    },
+                ],
+            }],
+            active: 0,
+            current: Some(1),
+            mode: PlayMode::Shuffle,
+        });
+        graph.nodes.push(state);
+        graph.media = vec![MediaCard {
+            node: id,
+            phase: MediaPhase::Playing,
+            current: Some(2),
+            missing: vec![0],
+            analysis: None,
+        }];
+        id
+    };
+    snapshot.media_imports = vec![MediaImport {
+        node: media_id,
+        playlist: 0,
+        scanned: 3,
+        found: 3,
+    }];
+    let project = |snapshot: &crate::service::AppSnapshot| {
+        let positions = [(media_id, (32., 80.))].into();
+        CanvasWorld::positioned(snapshot, &positions, &Default::default())
+    };
+    let world = project(&snapshot);
+    let card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .expect("media card");
+    assert!(card.body_height >= theme::card::MEDIA_BODY_H);
+    let media = card.media.as_ref().expect("media projection");
+    assert_eq!(media.phase, MediaPhase::Playing);
+    assert_eq!(media.mode, PlayMode::Shuffle);
+    assert_eq!(media.playlist_name, "Radio");
+    assert_eq!(media.current, Some(2), "the card highlight wins");
+    assert!(media.importing, "the pending import marks the card");
+    assert_eq!(media.tracks.len(), 3);
+    assert_eq!(media.tracks[0].title, "Alpha");
+    assert_eq!(
+        media.tracks[0].duration,
+        crate::ui::presentation::media_duration_text(Some(125))
+    );
+    assert_eq!(
+        media.tracks[1].duration,
+        crate::ui::presentation::media_duration_text(None)
+    );
+    assert!(media.tracks[0].missing, "the missing index marks its row");
+    assert!(!media.tracks[1].missing);
+    assert!(!media.tracks[2].missing);
+    // Without an analysis the console rests on its defaults.
+    assert_eq!(
+        media.console,
+        crate::ui::pages::graph::graph_canvas::CardConsole::default()
+    );
+    // Nodes that are not media playlists carry no media state.
+    assert!(world.nodes.iter().any(|card| card.media.is_none()));
+
+    // With an analysis on the service card, the console carries the
+    // highlighted track's artist and peaks: the highlight (`current: 2`)
+    // resolves to a track of the active list, and the analysis rides the
+    // card, not the track.
+    let mut analyzed = snapshot.clone();
+    let analysis = crate::service::AnalysisCache::default().insert(
+        "beta.mp3".into(),
+        Some("Anonym".into()),
+        vec![9; crate::service::WAVE_COLUMNS],
+        None,
+    );
+    Arc::make_mut(&mut analyzed.graph).media[0].analysis = Some(analysis);
+    let analyzed_world = project(&analyzed);
+    let media = analyzed_world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .and_then(|card| card.media.as_ref())
+        .expect("media projection");
+    assert_eq!(media.console.artist.as_deref(), Some("Anonym"));
+    assert_eq!(
+        media.console.peaks.as_deref().map(|peaks| peaks.len()),
+        Some(crate::service::WAVE_COLUMNS)
+    );
+    assert!(media.console.cover.is_none());
+
+    // An analysis that found no peaks keeps its artist but leaves the
+    // peaks slot empty (the wave paints its bare base).
+    let mut quiet = snapshot.clone();
+    let quiet_analysis = crate::service::AnalysisCache::default().insert(
+        "beta.mp3".into(),
+        Some("Anonym".into()),
+        Vec::new(),
+        None,
+    );
+    Arc::make_mut(&mut quiet.graph).media[0].analysis = Some(quiet_analysis);
+    let quiet_world = project(&quiet);
+    let media = quiet_world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .and_then(|card| card.media.as_ref())
+        .expect("media projection");
+    assert_eq!(media.console.artist.as_deref(), Some("Anonym"));
+    assert!(media.console.peaks.is_none());
+    assert!(media.console.cover.is_none());
+
+    // Without a service card the phase rests at Stopped and the highlight
+    // falls back to the node's own selection; with no import under way the
+    // flag clears.
+    let mut idle = snapshot.clone();
+    idle.media_imports.clear();
+    Arc::make_mut(&mut idle.graph).media.clear();
+    let world = project(&idle);
+    let card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(media_id))
+        .expect("media card");
+    let media = card.media.as_ref().expect("media projection");
+    assert_eq!(media.phase, MediaPhase::Stopped);
+    assert_eq!(media.current, Some(1), "the selection is the fallback");
+    assert!(!media.importing);
+    assert_eq!(
+        media.console,
+        crate::ui::pages::graph::graph_canvas::CardConsole::default(),
+        "no service card, no console readouts"
+    );
+}
+
+/// A media card world at zoom 1 with `tracks` fake rows and a preset
+/// (unscaled) list offset; the harvest id makes the scroll map key real.
+fn media_hit_frame(tracks: usize, scroll: f32) -> (CanvasFrame, moiren_core::graph::NodeId) {
+    let ((id, _), _) = id_fixture();
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.node_id = Some(id);
+    media.body_height = theme::card::MEDIA_BODY_H;
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: (0..tracks)
+            .map(|index| super::CardTrack {
+                title: format!("Track {index}"),
+                duration: "—".into(),
+                missing: false,
+            })
+            .collect(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    let mut frame = CanvasFrame::new(
+        Arc::new(CanvasWorld::new(vec![media], Vec::new())),
+        Camera {
+            adjusted: true,
+            ..Camera::default()
+        },
+        viewport(),
+    );
+    frame.media_scroll.insert(id, scroll);
+    (frame, id)
+}
+
+/// Every media control rect answers as its own `HitTarget::Media` — inner
+/// controls own their presses, so none of them can be read as the card
+/// beneath (which would start a drag or a selection).
+#[test]
+fn media_transport_and_footer_controls_own_their_hits() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    for (bounds, control) in [
+        (&m.prev, MediaControl::Prev),
+        (&m.play, MediaControl::PlayPause),
+        (&m.next, MediaControl::Next),
+        (&m.mode, MediaControl::Mode),
+        (&m.playlist_chip, MediaControl::PlaylistChip),
+        (&m.import_files, MediaControl::ImportFiles),
+        (&m.import_folder, MediaControl::ImportFolder),
+        (&m.clear, MediaControl::Clear),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            }),
+            "{control:?} must answer for its own rect"
+        );
+    }
+}
+
+/// The console answers its own hits: the cover tile and the title rows
+/// resolve to the identity block (`NowPlaying`, the tile judged before the
+/// block it overlaps) and the waveform strip to `Seek`, ordered after the
+/// transport slots and before the footer actions.
+#[test]
+fn the_console_tile_wave_and_title_answer_their_own_hits() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    for (bounds, control) in [
+        (&m.cover, MediaControl::NowPlaying),
+        (&m.title.bounds, MediaControl::NowPlaying),
+        (&m.artist.bounds, MediaControl::NowPlaying),
+        (&m.wave, MediaControl::Seek),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            }),
+            "{control:?} must answer for its own rect"
+        );
+    }
+    // The transport slots keep priority over the wave and the identity
+    // block, so a press on a button never reads as a seek or a select.
+    for (bounds, control) in [
+        (&m.prev, MediaControl::Prev),
+        (&m.play, MediaControl::PlayPause),
+        (&m.next, MediaControl::Next),
+        (&m.mode, MediaControl::Mode),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            })
+        );
+    }
+    // The cover tile overlaps the identity block's left part; the tile is
+    // judged first, and both name the same control anyway.
+    assert!(m.cover.intersects(&m.now_playing));
+}
+
+/// A row splits into three disjoint zones (handle / body / remove) and the
+/// window's blank rest below the rows is the `List` target — the wheel and
+/// drop surface that never reads as a row.
+#[test]
+fn media_rows_hit_handle_remove_body_and_the_blank_below_the_rows() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    let row = m.row(3, 0, 0.);
+    // `MediaControl::row` names the row a hit control belongs to (F2b's
+    // reorder gesture resolves its source row through it).
+    assert_eq!(MediaControl::Handle { index: 0 }.row(), Some(0));
+    assert_eq!(MediaControl::Row { index: 2 }.row(), Some(2));
+    assert_eq!(MediaControl::Remove { index: 3 }.row(), Some(3));
+    assert_eq!(MediaControl::Clear.row(), None);
+    for (bounds, control) in [
+        (&row.handle, MediaControl::Handle { index: 0 }),
+        (&row.remove, MediaControl::Remove { index: 0 }),
+    ] {
+        assert_eq!(
+            hit(bounds),
+            Some(HitTarget::Media {
+                node: "media",
+                control
+            })
+        );
+    }
+    // The body zone: anything between the handle's right edge and the
+    // remove column answers as the row itself.
+    let body = Bounds {
+        origin: point(row.handle.right() + 1., row.bounds.origin.y + 1.),
+        size: size(
+            row.remove.left() - row.handle.right() - 2.,
+            row.bounds.size.height - 2.,
+        ),
+    };
+    assert_eq!(
+        hit(&body),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 0 }
+        })
+    );
+    // With three of five slots filled, the fourth slot's area is blank
+    // list window — the List target, not a row and not the card.
+    let blank = Bounds {
+        origin: point(
+            m.list.origin.x + 1.,
+            m.list.origin.y + 3. * theme::card::MEDIA_ROW_H + 1.,
+        ),
+        size: size(m.list.size.width - 2., theme::card::MEDIA_ROW_H - 2.),
+    };
+    assert_eq!(
+        hit(&blank),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::List
+        })
+    );
+}
+
+/// The window's extra half-row keeps the next row's upper strip live: the
+/// peeked row answers inside the window; past the bottom edge — the rest
+/// of that row, the list/footer gap and every row after — the row walk
+/// resolves nothing.
+#[test]
+fn media_rows_past_the_window_hit_only_within_the_peek() {
+    let (frame, _) = media_hit_frame(7, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    // Row 4 is exactly the window's last whole slot.
+    let last_visible = m.row(7, 4, 0.);
+    assert_eq!(
+        hit(&last_visible.bounds),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 4 }
+        })
+    );
+    // Row 5's upper half pokes into the window (the peek) and answers as
+    // that row — the visible sign that the list goes on below.
+    let peeked = m.row(7, 5, 0.);
+    let probe = point(peeked.bounds.origin.x + 60., peeked.bounds.origin.y + 2.);
+    assert!(m.list.contains(&probe));
+    let peek_strip = Bounds {
+        origin: probe,
+        size: size(4., 4.),
+    };
+    assert_eq!(
+        hit(&peek_strip),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 5 }
+        })
+    );
+    // Row 5's lower half lies past the window's bottom edge; a point there
+    // (in the list/footer gap) is off the window and off every control.
+    let below = frame.window_rect(Bounds {
+        origin: point(peeked.bounds.origin.x + 60., peeked.bounds.origin.y + 14.),
+        size: size(4., 4.),
+    });
+    assert!(!m.list.contains(&point(
+        peeked.bounds.origin.x + 60.,
+        peeked.bounds.origin.y + 14.
+    )));
+    assert!(!matches!(
+        frame.hit_test((f32::from(below.origin.x), f32::from(below.origin.y))),
+        Some(HitTarget::Media { .. })
+    ));
+    // Row 6's rect starts a whole half-row below the window: no point of it
+    // passes the list gate, so the row walk never reaches it. The spot
+    // answers as whatever else sits under it (the footer row here), never
+    // as a list row control.
+    let hidden = m.row(7, 6, 0.);
+    assert!(hidden.bounds.origin.y >= m.list.bottom());
+    let probe = point(hidden.bounds.origin.x + 60., hidden.bounds.origin.y + 2.);
+    assert!(!m.list.contains(&probe));
+    assert!(!matches!(
+        frame.hit_test((probe.x, probe.y)),
+        Some(HitTarget::Media {
+            control: MediaControl::Row { .. }
+                | MediaControl::Handle { .. }
+                | MediaControl::Remove { .. },
+            ..
+        })
+    ));
+}
+
+/// The list offset scrolls the window's contents: the window's first slot
+/// shows row 0 at rest and row 1 once one row has scrolled past.
+#[test]
+fn the_media_list_offset_scrolls_which_row_the_first_slot_hits() {
+    fn hit_slot(frame: &CanvasFrame, slot: Bounds<f32>) -> Option<HitTarget<'_>> {
+        let center = frame.window_rect(slot).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    }
+    let (rest, _) = media_hit_frame(7, 0.);
+    let (scrolled, _) = media_hit_frame(7, theme::card::MEDIA_ROW_H);
+    let m = rest.nodes[0].media.as_ref().expect("media body");
+    // The window's first slot, whatever fills it.
+    let slot = m.row(7, 0, 0.).bounds;
+    assert_eq!(
+        hit_slot(&rest, slot),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 0 }
+        })
+    );
+    assert_eq!(
+        hit_slot(&scrolled, slot),
+        Some(HitTarget::Media {
+            node: "media",
+            control: MediaControl::Row { index: 1 }
+        })
+    );
+}
+
+/// `scrollable_media_list` mirrors the application list's contract: whole
+/// rows only, `None` while everything fits or the cursor sits elsewhere on
+/// the card, and the limit in the offsets' own (unscaled) unit.
+#[test]
+fn the_media_list_scrolls_only_past_its_fixed_rows() {
+    let (frame, _) = media_hit_frame(3, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    let at = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        point(px(f32::from(center.x)), px(f32::from(center.y)))
+    };
+    // Three of five slots filled: nothing to scroll, even on the list.
+    assert_eq!(frame.scrollable_media_list(at(&m.list)), None);
+    // The transport row is never a scroll target.
+    let (frame, id) = media_hit_frame(7, 0.);
+    let m = frame.nodes[0].media.as_ref().expect("media body");
+    assert_eq!(frame.scrollable_media_list(at(&m.mode)), None);
+    // Seven tracks hold two whole rows behind the window.
+    let (node, limit, scale) = frame
+        .scrollable_media_list(at(&m.list))
+        .expect("a 7-track list scrolls");
+    assert_eq!(node, id);
+    assert_close(limit, 2. * theme::card::MEDIA_ROW_H);
+    assert_close(scale, 1.);
+}
+
+/// The media card carries the virtual input's right strip: exactly one
+/// `VirtualInputGain` knob, with the fader track and the meter tracks side
+/// by side right of the body, the readout owning the line above, each zone
+/// answering its own hit — and no other card kind grows the flag.
+#[test]
+fn media_card_projects_the_strip_fader_with_disjoint_meter_and_knob_hits() {
+    let mut media = node("media", "Media", "L/R").at(40., 60.).ports(true, true);
+    media.media = Some(super::CardMedia {
+        phase: crate::service::MediaPhase::Stopped,
+        mode: crate::service::PlayMode::Sequential,
+        playlist_name: "Playlist".into(),
+        tracks: Vec::new(),
+        current: None,
+        importing: false,
+        console: Default::default(),
+    });
+    media.body_height = theme::card::MEDIA_BODY_H;
+    media.knobs.push(super::CardKnob {
+        control: super::KnobControl::VirtualInputGain,
+        label: "Gain".into(),
+        value_text: "+0.0".into(),
+        position: 0.5,
+        origin: 0.75,
+    });
+    // A gain card keeps its horizontal fader and the bare meter gutter:
+    // only the strip-fader kinds carry the output fader.
+    let mut gain = node("gain", "Gain", "L/R").at(420., 60.).ports(true, true);
+    gain.knobs.push(super::CardKnob {
+        control: super::KnobControl::GainLevel,
+        label: "Gain".into(),
+        value_text: "0.0 dB".into(),
+        position: 0.5,
+        origin: 0.,
+    });
+    gain.body_height = theme::card::KNOB_BODY_H;
+    let frame = CanvasFrame::new(
+        Arc::new(CanvasWorld::new(vec![media, gain], Vec::new())),
+        Camera {
+            adjusted: true,
+            ..Camera::default()
+        },
+        viewport(),
+    );
+    let layout = &frame.nodes[0];
+    assert_eq!(frame.world.nodes[0].knobs.len(), 1, "one strip knob");
+    assert_eq!(
+        frame.world.nodes[0].knobs[0].control,
+        super::KnobControl::VirtualInputGain
+    );
+    assert!(layout.output_fader);
+    assert!(
+        !layout.virtual_fader,
+        "the media card must not grow the application-list flag"
+    );
+    assert!(!frame.nodes[1].output_fader, "the gain card stays bare");
+    // The wider card pays for the strip: with the base width the body would
+    // lose 20 px to the fader gutter and the footer's ends would overlap.
+    assert_close(frame.world.nodes[0].width(), theme::card::MEDIA_CARD_W);
+    let media_layout = MediaLayout::new(layout.body, 1.);
+    assert!(
+        media_layout.clear.left() >= media_layout.import_folder.right(),
+        "the footer's clear column must not run into the import buttons"
+    );
+
+    // The strip reserves the virtual input's gutter: one SPACE_2 between
+    // the body and the meter tracks.
+    let knob = &layout.knobs[0];
+    assert_close(
+        layout.body.right(),
+        layout.card.right()
+            - theme::card::PADDING
+            - (theme::card::VIRTUAL_INPUT_STRIP_W + theme::SPACE_2),
+    );
+    assert_close(layout.meter.left() - layout.body.right(), theme::SPACE_2);
+    let inside = |bounds: &Bounds<f32>| {
+        let corner = point(bounds.right(), bounds.bottom());
+        layout.card.contains(&bounds.origin) && layout.card.contains(&corner)
+    };
+    assert!(inside(&layout.meter), "the meter tracks stay in the card");
+    assert!(inside(&knob.dial), "the fader track stays in the card");
+    assert!(
+        layout.body.right() < layout.meter.left() && layout.body.right() < knob.dial.left(),
+        "strip and track sit right of the body"
+    );
+    assert!(
+        !knob.dial.intersects(&layout.meter),
+        "the fader track and the meter tracks never share pixels"
+    );
+    // The meter columns run to the body's bottom edge; the readout owns
+    // the line above the strip and aligns with the tracks' left edge.
+    assert_close(layout.meter.bottom(), layout.body.bottom());
+    // Clear of the meter's lamp reach too, so a click on the readout never
+    // lands on the meter.
+    assert!(
+        knob.value.bounds.bottom() <= layout.meter.top() - theme::card::METER_LAMP_REACH,
+        "the readout must stay out of the meter's lamp reach"
+    );
+    assert_close(knob.value.bounds.left(), layout.meter.left());
+    // The cap's travel spans exactly the meter's vertical extent, like the
+    // virtual input's fader.
+    let axis = layout.fader_axis(&frame, knob.dial);
+    let meter = frame.window_rect(layout.meter);
+    assert_close(axis.center(1.), f32::from(meter.top()));
+    assert_close(axis.center(0.), f32::from(meter.bottom()));
+
+    // The fader track answers as the knob, the meter tracks as the meter.
+    let hit = |bounds: &Bounds<f32>| {
+        let center = frame.window_rect(*bounds).center();
+        frame.hit_test((f32::from(center.x), f32::from(center.y)))
+    };
+    assert_eq!(
+        hit(&knob.dial),
+        Some(HitTarget::Knob {
+            node: "media",
+            control: super::KnobControl::VirtualInputGain
+        })
+    );
+    assert_eq!(hit(&layout.meter), Some(HitTarget::Meter { node: "media" }));
 }

@@ -82,8 +82,21 @@ pub(in crate::ui) struct CanvasShapes {
     /// Test census: real shaper runs (full lines and truncation probes).
     #[cfg(feature = "gpui-test")]
     pub(in crate::ui) shapes: usize,
+    /// Test census: track rows the cached painter drew.
+    #[cfg(feature = "gpui-test")]
+    pub(in crate::ui) rows_painted: usize,
     pub(in crate::ui) preview_zoom: Option<f32>,
     application_icons: HashMap<usize, (std::sync::Weak<ApplicationIcon>, Arc<RenderImage>)>,
+    /// Decoded covers, keyed by the pixels' pointer; the weak source lets a
+    /// track change's next paint release the retired image (see
+    /// [`Self::cover_image`]).
+    covers: HashMap<
+        usize,
+        (
+            std::sync::Weak<crate::service::CoverPixels>,
+            Arc<RenderImage>,
+        ),
+    >,
 }
 
 impl CanvasShapes {
@@ -114,6 +127,62 @@ impl CanvasShapes {
             .insert(key, (Arc::downgrade(icon), image.clone()));
         Some(image)
     }
+
+    /// The GPU image for a decoded cover, built once per cover and kept while
+    /// anything still holds the pixels. Entries whose source is gone are
+    /// released with `Window::drop_image` and dropped, like the application
+    /// icons above, so covers never accumulate across track changes.
+    pub(super) fn cover_image(
+        &mut self,
+        cover: &Arc<crate::service::CoverPixels>,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        let key = Arc::as_ptr(cover) as usize;
+        // A hit only counts while its source is alive. An entry whose pixels
+        // were freed waits for the next miss to be purged, and by then its
+        // address may already belong to a different cover — serving it would
+        // paint the retired cover under the new track. A dead entry at this
+        // key falls through: the sweep below retires it before the insert.
+        if let Some((source, image)) = self.covers.get(&key)
+            && source.strong_count() > 0
+        {
+            return Some(image.clone());
+        }
+        self.covers.retain(|_, (source, image)| {
+            if source.strong_count() > 0 {
+                true
+            } else {
+                let _ = window.drop_image(image.clone());
+                false
+            }
+        });
+        let pixels = renderer_pixels(cover)?;
+        let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
+        self.covers
+            .insert(key, (Arc::downgrade(cover), image.clone()));
+        Some(image)
+    }
+
+    /// Test census: how many cover images the cache currently holds.
+    #[cfg(feature = "gpui-test")]
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests only
+    pub(in crate::ui) fn cover_images(&self) -> usize {
+        self.covers.len()
+    }
+}
+
+/// A cover's pixels in the byte order the renderer takes. A `RenderImage`
+/// frame is BGRA: the kit's own image decoding swaps the red and blue
+/// channels before it builds one, and the application icons above arrive in
+/// that order already. The service keeps covers as plain RGBA, so the swap
+/// belongs here, at the renderer's door — fed straight through, every cover
+/// paints with red and blue exchanged.
+fn renderer_pixels(cover: &crate::service::CoverPixels) -> Option<image::RgbaImage> {
+    let mut pixels = image::RgbaImage::from_raw(cover.width, cover.height, cover.rgba.clone())?;
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(pixels)
 }
 
 /// Far above the honest (text, style) population — every card's label at
@@ -222,6 +291,26 @@ impl CanvasShapes {
             .expect("full() inserted the text");
         variants.truncated.push((key, line));
         &variants.truncated.last().expect("just pushed").1
+    }
+
+    /// Whether the label a painter would truncate: `text` set like
+    /// `paint_label` sets it (UI family, `weight`, `color`, at `line`'s
+    /// unscaled size) is wider than `line`'s column. The very test
+    /// [`Self::fitted`] applies, read off the shared cache — so a hover
+    /// hint asked here can never disagree with the ellipsis on screen, and
+    /// the asking pointer report adds no shaper run.
+    pub(in crate::ui) fn label_overflows(
+        &mut self,
+        window: &Window,
+        zoom: f32,
+        text: &str,
+        line: &TextLayout,
+        weight: FontWeight,
+        color: Hsla,
+    ) -> bool {
+        let scale = self.text_scale(zoom);
+        let style = ShapeStyle::new(line.font_size / scale, theme::FONT_UI, weight, color);
+        f32::from(self.full(window, text, style).width()) > line.bounds.size.width / scale
     }
 
     fn variants_mut(&mut self, text: &str, style: ShapeStyle) -> Option<&mut ShapeVariants> {
@@ -452,5 +541,36 @@ pub(super) fn hairline(
     builder.line_to(point(px(to.0), px(to.1)));
     if let Ok(path) = builder.build() {
         window.paint_path(path, color);
+    }
+}
+
+#[cfg(test)]
+mod cover_pixels_tests {
+    // Not `use super::*`: the glob chain would bind gpui_kit's `test`
+    // module here, and a plain `#[test]` would resolve through it to the
+    // gpui runner macro instead of the built-in.
+    use super::renderer_pixels;
+    use crate::service::CoverPixels;
+
+    /// The renderer takes BGRA while the service keeps RGBA: red and blue
+    /// trade places, green and alpha stay, and the service's own buffer is
+    /// left as it was.
+    #[test]
+    fn the_renderer_gets_bgra_and_the_service_keeps_its_rgba() {
+        let cover = CoverPixels {
+            width: 2,
+            height: 1,
+            rgba: vec![10, 20, 30, 255, 200, 100, 50, 128],
+        };
+        let rendered = renderer_pixels(&cover).expect("the buffer matches the dimensions");
+        assert_eq!(rendered.as_raw(), &[30, 20, 10, 255, 50, 100, 200, 128]);
+        assert_eq!(cover.rgba, [10, 20, 30, 255, 200, 100, 50, 128]);
+        // A buffer that does not fit the declared size builds no image.
+        let torn = CoverPixels {
+            width: 3,
+            height: 3,
+            rgba: vec![0; 8],
+        };
+        assert!(renderer_pixels(&torn).is_none());
     }
 }

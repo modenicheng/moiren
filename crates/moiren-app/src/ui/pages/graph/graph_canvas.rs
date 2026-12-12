@@ -1,5 +1,7 @@
 //! Presentation-only graph projection with shared camera, layout and wire geometry.
 
+use std::sync::Arc;
+
 use gpui_kit::*;
 use rust_i18n::t;
 
@@ -12,6 +14,7 @@ pub mod curves;
 mod frame;
 mod knob;
 mod layout;
+mod media;
 mod overlays;
 mod wire;
 
@@ -19,10 +22,12 @@ pub use camera::Camera;
 pub use curves::CurveSpec;
 pub use frame::{CanvasFrame, HitTarget, PortDirection, PortTarget};
 pub use knob::{CardKnob, FaderAxis, KnobControl};
+pub use layout::MediaLayout;
 pub(super) use layout::matrix_cell;
 pub use layout::{
     ApplicationRowLayout, ChipLayout, KnobLayout, NodeLayout, RecordingLayout, TextLayout,
 };
+pub use media::{MediaControl, MediaPaint};
 pub use overlays::{OverlayRects, carve};
 pub use wire::{WireCurve, WireGeometry};
 
@@ -150,12 +155,57 @@ pub struct CanvasNode {
     pub spectrum: bool,
     /// The recorder strip's cached phase. Clock values ride the hot layer.
     pub recording: Option<CardRecording>,
+    /// The media card's discrete cached state; `None` for every other kind.
+    /// Position and ticking clocks ride the hot layer.
+    pub media: Option<CardMedia>,
 }
 
 /// A recorder card's service phase, with `None` for a recorder that has yet to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardRecording {
     pub phase: Option<crate::service::RecordingPhase>,
+}
+
+/// One track row's discrete, cacheable display information.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardTrack {
+    pub title: String,
+    /// Preformatted as "m:ss"; `—` when unknown.
+    pub duration: String,
+    /// The file is missing or cannot be opened (an observed fact).
+    pub missing: bool,
+}
+
+/// What the media console shows about the highlighted track beyond its row:
+/// the background analysis of its file. Lives with the card projection —
+/// it is canvas state, not a theme metric.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CardConsole {
+    /// The artist tag; absent for untagged or unanalyzed files.
+    pub artist: Option<String>,
+    /// Normalized waveform peaks (0..=255), one per column; `None` until
+    /// the background analysis lands, or when it found nothing.
+    pub peaks: Option<Arc<[u8]>>,
+    /// Decoded cover pixels; `None` → the placeholder tile.
+    pub cover: Option<Arc<crate::service::CoverPixels>>,
+}
+
+/// The media card's discrete state for the cached layer; time and progress
+/// are per-frame values and belong to the hot layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardMedia {
+    pub phase: crate::service::MediaPhase,
+    pub mode: crate::service::PlayMode,
+    /// Name of the active playlist (shown by the card's chip).
+    pub playlist_name: String,
+    /// Every track of the active list (the scroll window only decides
+    /// which rows are painted).
+    pub tracks: Vec<CardTrack>,
+    pub current: Option<usize>,
+    /// An import is running (its count is read by the hot layer).
+    pub importing: bool,
+    /// The highlighted track's analysis; the defaults until it lands.
+    pub console: CardConsole,
 }
 
 /// One transport affordance on a recorder card. Which a phase offers is
@@ -216,12 +266,15 @@ pub struct CardFault {
 
 impl CanvasNode {
     /// Every card is a strip of one width except the spectrum analyzer,
-    /// whose plot earns a wider, 4:3 card.
+    /// whose plot earns a wider, 4:3 card, and the media playlist, whose
+    /// console and right strip share one row.
     pub fn width(&self) -> f32 {
         if self.vad_playback.is_some() {
             theme::NODE_WIDTH + theme::SPACE_6
         } else if self.spectrum {
             theme::card::SPECTRUM_W
+        } else if self.media.is_some() {
+            theme::card::MEDIA_CARD_W
         } else {
             theme::NODE_WIDTH
         }
@@ -277,6 +330,7 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         curve: None,
         spectrum: false,
         recording: None,
+        media: None,
     }
 }
 
@@ -353,6 +407,18 @@ pub fn detail_string(
 }
 
 impl CanvasWorld {
+    /// The card whose canvas id is `canvas_id` — the id the hit test and
+    /// the drag payloads carry.
+    pub fn node(&self, canvas_id: &str) -> Option<&CanvasNode> {
+        self.nodes.iter().find(|node| node.id == canvas_id)
+    }
+
+    /// The reverse of the render-path id conversion: the card's `NodeId`,
+    /// shared by every card-anchored gesture.
+    pub fn node_id(&self, canvas_id: &str) -> Option<moiren_core::graph::NodeId> {
+        self.node(canvas_id).and_then(|node| node.node_id)
+    }
+
     /// The service snapshot is the only topology authority. Positions and
     /// source classes are presentation only — the class table is what a
     /// source node *is* (see [`super::node_catalog::SourceClass`]); the
@@ -399,6 +465,18 @@ impl CanvasWorld {
             crate::service::RecordingCard,
         > = graph
             .recording
+            .iter()
+            .map(|card| (card.node, card.clone()))
+            .collect();
+        // Media card state is discrete by construction (phase, highlight,
+        // missing indexes and list content — no clocks); it rides the cached
+        // card so the body repaints exactly on phase or list changes, never
+        // per tick.
+        let mut media_cards: std::collections::BTreeMap<
+            moiren_core::graph::NodeId,
+            crate::service::MediaCard,
+        > = graph
+            .media
             .iter()
             .map(|card| (card.node, card.clone()))
             .collect();
@@ -529,6 +607,76 @@ impl CanvasWorld {
                     phase: state.map(|state| state.phase),
                 });
                 card.body_height = card.body_height.max(theme::card::RECORD_BODY_H);
+            }
+            if logical.kind() == NodeKind::MediaPlaylist {
+                use crate::service::{MediaPhase, PlayMode};
+                let card_state = media_cards.remove(&id);
+                // List content comes from the node's own media state (the
+                // active playlist); the card only contributes phase,
+                // highlight and the missing-file observations. A card the
+                // service has not spoken about yet is simply stopped.
+                let media_state = state.media.as_ref();
+                let active = media_state.and_then(|media| media.active());
+                let tracks = active
+                    .map(|list| {
+                        list.tracks
+                            .iter()
+                            .enumerate()
+                            .map(|(index, track)| CardTrack {
+                                title: track.title.clone(),
+                                duration: crate::ui::presentation::media_duration_text(
+                                    track.duration_secs,
+                                ),
+                                missing: card_state
+                                    .as_ref()
+                                    .is_some_and(|card| card.missing.contains(&index)),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // The highlight: the service card's current track, falling
+                // back to the node's own selection.
+                let current = card_state
+                    .as_ref()
+                    .and_then(|card| card.current)
+                    .or_else(|| media_state.and_then(|media| media.current));
+                // The console's artist, peaks and cover ride the analysis
+                // of the track `current` resolves to in the active list.
+                // Empty peaks mean the analysis found nothing to draw; a
+                // card without an analysis (or a highlight) rests on the
+                // defaults.
+                let console = current
+                    .and_then(|index| {
+                        active.and_then(|list| list.tracks.get(index))?;
+                        let analysis = card_state.as_ref()?.analysis.as_ref()?;
+                        Some(CardConsole {
+                            artist: analysis.artist.clone(),
+                            peaks: (!analysis.peaks.is_empty()).then(|| analysis.peaks.clone()),
+                            cover: analysis.cover.clone(),
+                        })
+                    })
+                    .unwrap_or_default();
+                card.media = Some(CardMedia {
+                    phase: card_state
+                        .as_ref()
+                        .map_or(MediaPhase::Stopped, |card| card.phase),
+                    mode: media_state.map_or(PlayMode::Sequential, |media| media.mode),
+                    playlist_name: active.map_or(String::new(), |list| list.name.clone()),
+                    tracks,
+                    current,
+                    importing: snapshot
+                        .media_imports
+                        .iter()
+                        .any(|import| import.node == id),
+                    console,
+                });
+                card.body_height = card.body_height.max(theme::card::MEDIA_BODY_H);
+                // The output fader rides the generic knob pipeline: it reads
+                // and writes the node's strip gain like the virtual input's
+                // does. Pushed after the body-height settle above, so the
+                // "knobs own the body height" rule never applies here.
+                card.knobs
+                    .push(knob(KnobControl::VirtualInputGain, t!("Gain").to_string()));
             }
             // IO binding chips: sources and sinks name what they are wired
             // to; tone sources show their frequency knob instead.

@@ -15,6 +15,18 @@ use crate::ui::shell::test_harness::{
 };
 use crate::ui::shell::{Camera, StudioShell};
 
+mod media_card;
+mod media_clear;
+mod media_cover;
+mod media_drag;
+mod media_drop;
+mod media_fader;
+mod media_inspector;
+mod media_live;
+mod media_playlist_menu;
+mod media_scrollbar;
+mod media_seek;
+mod media_tooltip;
 mod plugins;
 
 fn render(cx: &mut VisualTestContext) -> Bounds<Pixels> {

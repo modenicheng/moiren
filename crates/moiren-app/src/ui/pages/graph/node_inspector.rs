@@ -25,6 +25,7 @@ use controls::*;
 use moiren_core::graph::{NodeKind, PortRole};
 
 mod builtin_controls;
+pub(super) mod media_controls;
 pub(super) mod plugins;
 mod recorder_controls;
 mod sections;
@@ -250,6 +251,9 @@ fn node_properties(
     }
     if node.kind() == NodeKind::Compressor {
         properties = sections::compressor_section(properties, shell, id, cx);
+    }
+    if node.kind() == NodeKind::MediaPlaylist {
+        properties = properties.child(media_controls::section(shell, snapshot, entry, cx));
     }
     properties.child(builtin_controls::builtin_controls(
         id,

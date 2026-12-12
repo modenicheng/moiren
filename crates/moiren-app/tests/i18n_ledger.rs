@@ -64,6 +64,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Physical input",
     "Virtual device",
     "Tone generator",
+    "Media playlist",
     "Gain",
     "Balance",
     "Compressor",
@@ -93,6 +94,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "WASAPI capture endpoint",
     "Moiren virtual playback input",
     "Prepared sine-wave source",
+    "Play audio files from a playlist",
     "Adjust linear amplitude",
     "Stereo balance, mono and swap",
     "Linked peak dynamics",
@@ -272,6 +274,16 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Only Bus inputs can be added or removed independently",
     "The route's send gain or position is outside its valid range",
     "The graph layout violates the model contract",
+    // Media playlist playback and import causes: produced by
+    // src/service/fault_causes.rs MEDIA_* keys (`media_error` maps the
+    // engine's MediaError variants) and looked up at paint from the fault
+    // cause. Mirrored in src/i18n_guards.rs DYNAMIC_KEY_EXCEPTIONS.
+    "The media file could not be opened",
+    "The media format is not supported",
+    "Start audio before playback",
+    "The media player is not available",
+    "One or more selected paths could not be read",
+    "Media import requires the managed audio service",
     // Plugin preparation, initialization, and scan failure causes.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",

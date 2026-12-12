@@ -133,6 +133,303 @@ pub struct RecordingLayout {
     pub stop: Bounds<f32>,
 }
 
+/// Geometry of the media playlist card body. The cached layer, the hot layer
+/// and hit testing all read these rects.
+#[derive(Debug, Clone)]
+pub struct MediaLayout {
+    /// The console's square cover tile, at the body's top-left.
+    pub cover: Bounds<f32>,
+    /// The now-playing block: the title and artist rows from the body top
+    /// down to the transport row, the body's full width. The cover tile
+    /// overlaps its left part; the hit test judges the tile first.
+    pub now_playing: Bounds<f32>,
+    /// The console title (the highlighted track's name).
+    pub title: TextLayout,
+    /// The console artist line, right under the title.
+    pub artist: TextLayout,
+    /// The transport button row (prev / play / next / mode plus the
+    /// right-aligned clock), bottom-aligned with the cover tile.
+    pub transport: Bounds<f32>,
+    pub prev: Bounds<f32>,
+    pub play: Bounds<f32>,
+    pub next: Bounds<f32>,
+    pub mode: Bounds<f32>,
+    /// The time text on the right, "m:ss / m:ss": a per-frame value,
+    /// painted by the hot layer only.
+    pub clock: TextLayout,
+    /// The waveform strip: the body's full width under the console. Its
+    /// base track is cached; peaks and progress are per-frame hot-layer
+    /// values.
+    pub wave: Bounds<f32>,
+    /// The track list window (`MEDIA_LIST_H` tall: `MEDIA_ROWS` whole rows
+    /// plus the peeked half-row).
+    pub list: Bounds<f32>,
+    /// The empty-state / importing hint text.
+    pub notice: TextLayout,
+    pub footer: Bounds<f32>,
+    /// The active playlist chip (left: rounded background + list name +
+    /// dropdown arrow; opens the playlist menu).
+    pub playlist_chip: Bounds<f32>,
+    /// Import files (icon only, 20×20).
+    pub import_files: Bounds<f32>,
+    /// Import folder (icon only, 20×20).
+    pub import_folder: Bounds<f32>,
+    /// Clear list (icon + text, right-aligned).
+    pub clear: Bounds<f32>,
+    /// World layout carries 1, a projected layout the camera zoom — the same
+    /// convention as [`NodeLayout::scale`], which [`Self::row`] needs to
+    /// turn unscaled scroll offsets and row heights into the layout's own
+    /// space. [`Self::scroll_limit`] stays unscaled like the offsets.
+    pub scale: f32,
+}
+
+/// One track row inside the media card's list window: the six-dot drag
+/// handle, the title, the right-aligned duration and the remove column.
+/// Constructed only by [`MediaLayout::row`]; hit testing reads the rects
+/// and the cached painter the texts.
+#[derive(Debug, Clone)]
+pub struct MediaRowLayout {
+    pub bounds: Bounds<f32>,
+    pub handle: Bounds<f32>,
+    pub title: TextLayout,
+    pub duration: TextLayout,
+    pub remove: Bounds<f32>,
+}
+
+impl MediaLayout {
+    pub fn new(body: Bounds<f32>, scale: f32) -> Self {
+        // The console: the cover tile at the body's top-left, the title and
+        // artist right of it, and the waveform strip under one gap.
+        let console_h = theme::card::MEDIA_CONSOLE_H * scale;
+        let cover_size = theme::card::MEDIA_COVER * scale;
+        let cover = Bounds::new(body.origin, size(cover_size, cover_size));
+        let text_left = cover.origin.x + cover.size.width + theme::SPACE_2 * scale;
+        let text_width = (body.origin.x + body.size.width - text_left).max(0.);
+        let title = TextLayout::new(text_left, body.origin.y, text_width, theme::TEXT_SM * scale);
+        let artist = TextLayout::new(
+            text_left,
+            title.bounds.origin.y + title.line_height,
+            text_width,
+            theme::TEXT_XS * scale,
+        );
+        // The transport row rests on the cover tile's bottom edge; its
+        // slots hang left in one stride and the mode slot joins the group
+        // after a double gap so the play/pause/next cluster reads as one
+        // control and the mode toggle as the next one.
+        let btn = theme::card::MEDIA_BTN * scale;
+        let transport = Bounds::new(
+            point(text_left, cover.origin.y + cover.size.height - btn),
+            size(text_width, btn),
+        );
+        let slot =
+            |offset: f32| Bounds::new(transport.origin + point(offset * scale, 0.), size(btn, btn));
+        let stride = theme::card::MEDIA_BTN + theme::card::MEDIA_BTN_GAP;
+        let prev = slot(0.);
+        let play = slot(stride);
+        let next = slot(2. * stride);
+        let mode = slot(3. * stride + theme::card::MEDIA_BTN_GAP);
+        // The clock closes the row: right-aligned text from one gap past the
+        // mode slot to the body's inner edge.
+        let clock_font = theme::TEXT_XS * scale;
+        let clock_left = mode.origin.x + mode.size.width + theme::card::MEDIA_BTN_GAP * scale;
+        let clock = TextLayout::new(
+            clock_left,
+            transport.origin.y + (btn - clock_font - 2.) / 2.,
+            (body.origin.x + body.size.width - clock_left).max(0.),
+            clock_font,
+        );
+        // The identity block spans the body from the top down to the
+        // transport row; the cover tile covers its left part and the hit
+        // test judges the tile first, so the overlap never shows.
+        let now_playing = Bounds::new(
+            body.origin,
+            size(body.size.width, transport.origin.y - body.origin.y),
+        );
+        let wave = Bounds::new(
+            body.origin + point(0., cover_size + theme::SPACE_2 * scale),
+            size(body.size.width, theme::card::MEDIA_WAVE_H * scale),
+        );
+        let row_gap = theme::card::MEDIA_ROW_GAP * scale;
+        // The list window hangs one SPACE_2 under the console (the console
+        // constant already owns the cover-to-wave gap); the footer keeps
+        // the row gap it always had.
+        let list_gap = theme::SPACE_2 * scale;
+        let list_h = theme::card::MEDIA_LIST_H * scale;
+        let list = Bounds::new(
+            body.origin + point(0., console_h + list_gap),
+            size(body.size.width, list_h),
+        );
+        let notice = TextLayout::new(
+            list.origin.x,
+            list.origin.y + (list_h - clock_font - 2.) / 2.,
+            list.size.width,
+            clock_font,
+        );
+        let footer = Bounds::new(
+            body.origin + point(0., console_h + list_gap + list_h + row_gap),
+            size(body.size.width, theme::card::MEDIA_FOOTER_H * scale),
+        );
+        // Footer children: chip, the two import slots and the clear column,
+        // each vertically centered in the footer row.
+        let centered = |x: f32, w: f32, h: f32| {
+            Bounds::new(
+                point(x, footer.origin.y + (footer.size.height - h) / 2.),
+                size(w, h),
+            )
+        };
+        let chip_w = theme::card::MEDIA_PLAYLIST_CHIP_W * scale;
+        let chip_h = theme::card::MEDIA_CHIP_H * scale;
+        let playlist_chip = centered(body.origin.x, chip_w, chip_h);
+        let import_files = centered(
+            body.origin.x
+                + (theme::card::MEDIA_PLAYLIST_CHIP_W + theme::card::MEDIA_BTN_GAP) * scale,
+            theme::card::MEDIA_BTN * scale,
+            theme::card::MEDIA_BTN * scale,
+        );
+        let import_folder = centered(
+            import_files.origin.x + stride * scale,
+            theme::card::MEDIA_BTN * scale,
+            theme::card::MEDIA_BTN * scale,
+        );
+        let clear = centered(
+            body.origin.x + body.size.width - theme::card::MEDIA_CLEAR_W * scale,
+            theme::card::MEDIA_CLEAR_W * scale,
+            chip_h,
+        );
+        Self {
+            cover,
+            now_playing,
+            title,
+            artist,
+            transport,
+            prev,
+            play,
+            next,
+            mode,
+            clock,
+            wave,
+            list,
+            notice,
+            footer,
+            playlist_chip,
+            import_files,
+            import_folder,
+            clear,
+            scale,
+        }
+    }
+
+    /// Scroll range behind the fixed row window, in unscaled list px — the
+    /// unit of the stored offsets, so it is the same at every zoom: whole
+    /// rows only, so the window never rests between rows. The peeked
+    /// half-row lies outside the range: scrolled to the end, the last row
+    /// fills the last whole slot and the strip below it stays empty.
+    ///
+    /// An associated function, not a method: the range reads nothing off
+    /// the layout, and the one place that fits a stored offset to it —
+    /// the shell's render-time sync — has no layout at hand.
+    pub fn scroll_limit(tracks: usize) -> f32 {
+        tracks.saturating_sub(theme::card::MEDIA_ROWS) as f32 * theme::card::MEDIA_ROW_H
+    }
+
+    /// One row of the list window. `scroll` arrives unscaled (the stored
+    /// wheel offset) and is clamped here against [`Self::scroll_limit`] in
+    /// the same units; rows past the window keep their rects — the caller
+    /// clips them.
+    pub fn row(&self, tracks: usize, index: usize, scroll: f32) -> MediaRowLayout {
+        let limit = Self::scroll_limit(tracks);
+        let scroll = scroll.clamp(0., limit);
+        let h = theme::card::MEDIA_ROW_H * self.scale;
+        let bounds = Bounds::new(
+            self.list.origin
+                + point(
+                    0.,
+                    (index as f32 * theme::card::MEDIA_ROW_H - scroll) * self.scale,
+                ),
+            size(self.list.size.width, h),
+        );
+        let handle_w = theme::card::MEDIA_HANDLE_W * self.scale;
+        let remove_w = theme::card::MEDIA_REMOVE_W * self.scale;
+        let duration_w = theme::card::MEDIA_DURATION_W * self.scale;
+        let font = theme::TEXT_XS * self.scale;
+        // Column plan mirrors `ApplicationRowLayout::new`: the handle column,
+        // one SPACE_2 of indent, the title taking everything between, then
+        // the duration flush before the remove column at the right edge.
+        let title_left = bounds.origin.x + handle_w + theme::SPACE_2 * self.scale;
+        let duration_left = bounds.origin.x + bounds.size.width - remove_w - duration_w;
+        MediaRowLayout {
+            bounds,
+            handle: Bounds::new(bounds.origin, size(handle_w, h)),
+            title: TextLayout::new(
+                title_left,
+                bounds.origin.y + (h - font - 2.) / 2.,
+                duration_left - theme::SPACE_2 * self.scale - title_left,
+                font,
+            ),
+            duration: TextLayout::new(
+                duration_left,
+                bounds.origin.y + (h - font - 2.) / 2.,
+                duration_w,
+                font,
+            ),
+            remove: Bounds::new(
+                point(
+                    bounds.origin.x + bounds.size.width - remove_w,
+                    bounds.origin.y,
+                ),
+                size(remove_w, h),
+            ),
+        }
+    }
+
+    pub(in crate::ui) fn project(&self, camera: Camera) -> Self {
+        Self {
+            cover: camera.project_rect(self.cover),
+            now_playing: camera.project_rect(self.now_playing),
+            title: self.title.project(camera),
+            artist: self.artist.project(camera),
+            transport: camera.project_rect(self.transport),
+            prev: camera.project_rect(self.prev),
+            play: camera.project_rect(self.play),
+            next: camera.project_rect(self.next),
+            mode: camera.project_rect(self.mode),
+            clock: self.clock.project(camera),
+            wave: camera.project_rect(self.wave),
+            list: camera.project_rect(self.list),
+            notice: self.notice.project(camera),
+            footer: camera.project_rect(self.footer),
+            playlist_chip: camera.project_rect(self.playlist_chip),
+            import_files: camera.project_rect(self.import_files),
+            import_folder: camera.project_rect(self.import_folder),
+            clear: camera.project_rect(self.clear),
+            scale: camera.zoom,
+        }
+    }
+
+    pub(in crate::ui) fn translated(mut self, dx: f32, dy: f32) -> Self {
+        let shift = |bounds: &mut Bounds<f32>| bounds.origin += point(dx, dy);
+        shift(&mut self.cover);
+        shift(&mut self.now_playing);
+        self.title = self.title.translated(dx, dy);
+        self.artist = self.artist.translated(dx, dy);
+        shift(&mut self.transport);
+        shift(&mut self.prev);
+        shift(&mut self.play);
+        shift(&mut self.next);
+        shift(&mut self.mode);
+        self.clock = self.clock.translated(dx, dy);
+        shift(&mut self.wave);
+        shift(&mut self.list);
+        self.notice = self.notice.translated(dx, dy);
+        shift(&mut self.footer);
+        shift(&mut self.playlist_chip);
+        shift(&mut self.import_files);
+        shift(&mut self.import_folder);
+        shift(&mut self.clear);
+        self
+    }
+}
+
 /// Card geometry shared by the cached and hot paint layers and hit testing.
 #[derive(Debug, Clone)]
 pub struct NodeLayout {
@@ -146,10 +443,16 @@ pub struct NodeLayout {
     pub detail: TextLayout,
     pub meter: Bounds<f32>,
     pub virtual_fader: bool,
+    /// The card carries the vertical strip fader at its right edge, next to
+    /// the meter tracks: the virtual input (application rows above) and the
+    /// media playlist (console above). Orthogonal to `virtual_fader`, which
+    /// also means "this card lists applications".
+    pub output_fader: bool,
     pub reduction: Option<Bounds<f32>>,
     pub knobs: Vec<KnobLayout>,
     pub chip: Option<ChipLayout>,
     pub recording: Option<RecordingLayout>,
+    pub media: Option<MediaLayout>,
     pub matrix: Option<Bounds<f32>>,
     pub curve: Option<Bounds<f32>>,
     /// The spectrum analyzer's plot, laid out like a curve thumbnail: the
@@ -199,7 +502,9 @@ impl NodeLayout {
         dial: Bounds<f32>,
     ) -> super::FaderAxis {
         let dial = frame.window_rect(dial);
-        if self.virtual_fader {
+        // Both strip-fader cards sweep vertically beside their meter
+        // tracks; every other fader runs horizontally along the body.
+        if self.virtual_fader || self.output_fader {
             super::FaderAxis::vertical(
                 f32::from(dial.top()),
                 f32::from(dial.size.height),
@@ -222,7 +527,15 @@ impl NodeLayout {
         let left = node.x + padding;
         let right = node.x + width - padding;
         let virtual_fader = node.vad_playback.is_some();
-        let meter_gutter = if virtual_fader {
+        // Both strip-fader cards reserve the virtual input's right strip
+        // (meter tracks plus the fader rail); every other card keeps the
+        // bare meter gutter.
+        let output_fader = node
+            .knobs
+            .first()
+            .is_some_and(|knob| knob.control == super::KnobControl::VirtualInputGain);
+        let media_fader = output_fader && !virtual_fader;
+        let meter_gutter = if output_fader {
             theme::card::VIRTUAL_INPUT_STRIP_W + theme::SPACE_2
         } else {
             theme::card::METER_GUTTER
@@ -276,7 +589,14 @@ impl NodeLayout {
             .collect();
         let chip_top = body_top + (theme::card::CHIP_BODY_H - theme::card::CHIP_H) / 2.;
         let fader_inset = theme::card::VIRTUAL_INPUT_FADER_GRAB / 2.;
-        let meter_top = body_top + theme::card::CHIP_BODY_H - theme::SPACE_1;
+        // The strip's tracks start below the card's top row: the virtual
+        // input keeps its binding-chip line clear, the media card leaves
+        // that line to the fader's value readout.
+        let meter_top = if media_fader {
+            body_top + theme::card::MEDIA_STRIP_TOP
+        } else {
+            body_top + theme::card::CHIP_BODY_H - theme::SPACE_1
+        };
         let vertical_dial = Bounds::new(
             point(
                 right - theme::card::VIRTUAL_INPUT_FADER_W,
@@ -287,7 +607,7 @@ impl NodeLayout {
                 body.bottom() - meter_top + 2. * fader_inset,
             ),
         );
-        let meter = if virtual_fader {
+        let meter = if output_fader {
             Bounds::new(
                 point(right - theme::card::VIRTUAL_INPUT_STRIP_W, meter_top),
                 size(theme::card::METER_SPAN, body.bottom() - meter_top),
@@ -327,9 +647,12 @@ impl NodeLayout {
                     return KnobLayout {
                         dial: vertical_dial,
                         label: TextLayout::new(0., 0., 0., 0.),
+                        // The virtual input's readout shares the binding
+                        // chip's line; the media card has no chip, so its
+                        // readout hugs the body top above the strip.
                         value: TextLayout::new(
                             right - theme::card::VIRTUAL_INPUT_STRIP_W,
-                            chip_top,
+                            if media_fader { body_top } else { chip_top },
                             theme::card::VIRTUAL_INPUT_STRIP_W,
                             theme::TEXT_XS,
                         ),
@@ -492,6 +815,7 @@ impl NodeLayout {
                 stop,
             }
         });
+        let media = node.media.as_ref().map(|_| MediaLayout::new(body, 1.));
         let curve = node.curve.is_some().then_some(Bounds {
             size: size(
                 body.size.width,
@@ -556,10 +880,12 @@ impl NodeLayout {
             ),
             meter,
             virtual_fader,
+            output_fader,
             reduction,
             knobs,
             chip,
             recording,
+            media,
             matrix,
             curve,
             spectrum,
@@ -583,6 +909,7 @@ impl NodeLayout {
             detail: self.detail.project(camera),
             meter: camera.project_rect(self.meter),
             virtual_fader: self.virtual_fader,
+            output_fader: self.output_fader,
             reduction: self.reduction.map(|bounds| camera.project_rect(bounds)),
             knobs: self
                 .knobs
@@ -611,6 +938,7 @@ impl NodeLayout {
                 pause: camera.project_rect(strip.pause),
                 stop: camera.project_rect(strip.stop),
             }),
+            media: self.media.as_ref().map(|media| media.project(camera)),
             matrix: self.matrix.map(|bounds| camera.project_rect(bounds)),
             curve: self.curve.map(|bounds| camera.project_rect(bounds)),
             spectrum: self.spectrum.map(|bounds| camera.project_rect(bounds)),
@@ -678,6 +1006,7 @@ impl NodeLayout {
             detail: text(&self.detail),
             meter: self.meter + point(dx, dy),
             virtual_fader: self.virtual_fader,
+            output_fader: self.output_fader,
             reduction: self.reduction.map(|bounds| bounds + point(dx, dy)),
             knobs: self
                 .knobs
@@ -742,6 +1071,7 @@ impl NodeLayout {
                     stop
                 },
             }),
+            media: self.media.clone().map(|media| media.translated(dx, dy)),
             matrix: self.matrix.map(|mut bounds| {
                 shift(&mut bounds);
                 bounds

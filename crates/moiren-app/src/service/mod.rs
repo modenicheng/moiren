@@ -13,6 +13,7 @@ mod jobs_tests;
 mod latency;
 mod mailbox;
 mod managed;
+mod media;
 mod model;
 mod plugin_cache;
 mod plugins;
@@ -45,6 +46,7 @@ pub use graph::{
 pub use latency::AudioLatencyProfile;
 use managed::LevelRegistry;
 pub use managed::{LevelLease, LevelSource, ManagedDriver};
+pub use media::*;
 pub use moiren_engine::audio_config::*;
 #[cfg(test)]
 pub(crate) use plugins::test_support;
@@ -141,6 +143,6 @@ use std::{
     thread,
     time::Duration,
 };
-// Test-only service modules reach these through `use super::*`.
+// Test-only service modules reach this through `use super::*`.
 #[cfg(test)]
-use std::sync::{atomic::AtomicUsize, mpsc};
+use std::sync::mpsc;

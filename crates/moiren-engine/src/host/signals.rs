@@ -13,6 +13,7 @@ use crate::recorder::FlacRecording;
 #[cfg(feature = "mp3")]
 use crate::recorder::Mp3Recording;
 use crate::{
+    media::{MediaFeed, MediaGate},
     meter::signal::{AudioWindow, ChannelLevel, SignalLevelMeter},
     processor::EffectiveSource,
     recorder::{
@@ -522,11 +523,129 @@ impl ManagedRecorderReader {
     }
 }
 
+/// Control-side handle to a media endpoint, tied to the owner generation that
+/// prepared its SPSC ring.
+pub struct ManagedMediaFeed {
+    owner_generation: u64,
+    slot: ReaderSlot<MediaEndpoint>,
+    /// Identity of the endpoint this handle was created against. A structural
+    /// rebuild replaces the endpoint within the same owner generation, so the
+    /// flag retires handles that a generation check alone would silently
+    /// re-target at the replacement's ring.
+    alive: Arc<AtomicBool>,
+}
+
+struct MediaEndpoint {
+    feed: Option<MediaFeed>,
+    alive: Arc<AtomicBool>,
+}
+
+impl From<MediaFeed> for MediaEndpoint {
+    fn from(feed: MediaFeed) -> Self {
+        Self {
+            feed: Some(feed),
+            alive: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl Drop for MediaEndpoint {
+    fn drop(&mut self) {
+        // A playback session owns the control half while claimed. Revocation
+        // never waits for the session; the session observes the dead ring
+        // (pushes stop draining, `played_frames` stalls) and reconnects
+        // through a later owner generation on its own.
+        self.alive.store(false, Ordering::Release);
+    }
+}
+
+impl ManagedMediaFeed {
+    pub fn owner_generation(&self) -> u64 {
+        self.owner_generation
+    }
+
+    /// Read-only queries. A replaced endpoint, a later owner generation or a
+    /// claim in flight all read as `None` instead of the replacement's data.
+    pub fn channels(&self) -> Option<usize> {
+        self.with_feed(|feed| feed.channels())
+    }
+
+    pub fn capacity_frames(&self) -> Option<usize> {
+        self.with_feed(|feed| feed.capacity_frames())
+    }
+
+    pub fn gate(&self) -> Option<MediaGate> {
+        self.with_feed(|feed| feed.gate())
+    }
+
+    pub fn free_frames(&self) -> Option<usize> {
+        self.with_feed(|feed| feed.free_frames())
+    }
+
+    pub fn played_frames(&self) -> Option<u64> {
+        self.with_feed(|feed| feed.played_frames())
+    }
+
+    pub fn underruns(&self) -> Option<u64> {
+        self.with_feed(|feed| feed.underruns())
+    }
+
+    /// Lease the control half out exclusively (a playback session consumes
+    /// it, the way `claim_reader` hands the recorder consumer to a rebindable
+    /// session). A replaced endpoint or a generation mismatch fails with
+    /// `NotConnected`; an already claimed endpoint with `WouldBlock`.
+    ///
+    /// The slot stays marked claimed for this endpoint's whole life: an SPSC
+    /// ring cannot take a second producer, so dropping the returned feed
+    /// cannot re-arm the claim — only replacing the endpoint (structural
+    /// rebuild, owner change, node removal) does.
+    pub fn claim_feed(&self) -> io::Result<MediaFeed> {
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "media feed is not active",
+            ));
+        }
+        let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
+        let (_, endpoint) = slot
+            .as_mut()
+            .filter(|(generation, _)| *generation == self.owner_generation)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotConnected, "media feed is not active")
+            })?;
+        // An endpoint inspected under the slot lock is always live: its Drop
+        // only runs inside the critical section that replaces or clears it.
+        debug_assert!(endpoint.alive.load(Ordering::Acquire));
+        endpoint.feed.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::WouldBlock, "media feed is already claimed")
+        })
+    }
+
+    fn with_feed<T>(&self, f: impl FnOnce(&mut MediaFeed) -> T) -> Option<T> {
+        if !self.alive.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (generation, endpoint) = slot.as_mut()?;
+        if *generation != self.owner_generation {
+            return None;
+        }
+        endpoint.feed.as_mut().map(f)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PreparedReaders {
     // None explicitly retains an existing endpoint after validated observer
     // reuse; absence removes it. Never replace a retained recording queue.
     pub recorders: BTreeMap<NodeId, Option<RecorderReader>>,
+    // Same protocol for media feeds. A reused playlist node keeps its hub
+    // endpoint (None): the update compiler transfers the original RT source,
+    // so a freshly allocated ring here would orphan the queued audio.
+    pub media: BTreeMap<NodeId, Option<MediaFeed>>,
 }
 
 struct Directory {
@@ -543,6 +662,7 @@ struct Directory {
     spectra: BTreeMap<(NodeId, usize, usize), Topic<ManagedSpectrumTopic>>,
     active_spectra: BTreeMap<NodeId, Topic<ManagedSpectrumTopic>>,
     recorders: BTreeMap<NodeId, ReaderSlot<RecorderEndpoint>>,
+    media: BTreeMap<NodeId, ReaderSlot<MediaEndpoint>>,
 }
 pub(crate) struct SignalHub {
     directory: Mutex<Directory>,
@@ -567,6 +687,7 @@ impl SignalHub {
                 spectra: BTreeMap::new(),
                 active_spectra: BTreeMap::new(),
                 recorders: BTreeMap::new(),
+                media: BTreeMap::new(),
             }),
         })
     }
@@ -596,6 +717,7 @@ impl SignalHub {
         unregister_topics(&mut directory.bus, std::mem::take(&mut directory.levels))?;
         unregister_topics(&mut directory.bus, std::mem::take(&mut directory.spectra))?;
         clear_slots(&mut directory.recorders);
+        clear_slots(&mut directory.media);
         directory.bus.create_host(capacity).map_err(failed)
     }
     pub(crate) fn prepare_levels<S: crate::sample::ProcessingSample>(
@@ -731,6 +853,12 @@ impl SignalHub {
             .map(|(node, reader)| (node, reader.map(RecorderEndpoint::from)))
             .collect();
         install_slots(&mut directory.recorders, generation, &mut recorders);
+        let mut media = readers
+            .media
+            .into_iter()
+            .map(|(node, feed)| (node, feed.map(MediaEndpoint::from)))
+            .collect();
+        install_slots(&mut directory.media, generation, &mut media);
     }
 
     pub(crate) fn activate(self: &Arc<Self>, generation: u64, project: &EngineProject) {
@@ -791,6 +919,7 @@ impl SignalHub {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         clear_generation(&mut directory.recorders, generation);
+        clear_generation(&mut directory.media, generation);
         if directory.generation == generation {
             directory.active_levels.clear();
             directory.active_spectra.clear();
@@ -817,6 +946,31 @@ impl SignalHub {
         Ok(ManagedRecorderReader {
             owner_generation,
             slot,
+        })
+    }
+    pub(crate) fn media_feed(&self, node: NodeId) -> Result<ManagedMediaFeed, String> {
+        let directory = self
+            .directory
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (owner_generation, slot) = reader_handle(
+            &directory.media,
+            node,
+            "media feed is not prepared",
+            "media feed is not active",
+        )?;
+        // `reader_handle` only returns slots that currently hold an endpoint,
+        // so its identity flag is always present here.
+        let alive = slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+            .map(|(_, endpoint)| Arc::clone(&endpoint.alive))
+            .expect("reader_handle validated the slot");
+        Ok(ManagedMediaFeed {
+            owner_generation,
+            slot,
+            alive,
         })
     }
     pub(crate) fn subscribe_level(&self, node: NodeId) -> Result<ManagedLevelSubscription, String> {
@@ -992,6 +1146,7 @@ impl SignalHub {
             spectra,
             active_spectra,
             recorders,
+            media,
             ..
         } = &mut *directory;
         unregister_stale(bus, reductions, |(node, _), topic| {
@@ -1012,6 +1167,9 @@ impl SignalHub {
         if let Some(project) = project {
             prune_slots(recorders, &project.nodes, |config| {
                 matches!(config, NodeConfig::Recorder(_))
+            });
+            prune_slots(media, &project.nodes, |config| {
+                matches!(config, NodeConfig::MediaPlaylist(_))
             });
         }
     }

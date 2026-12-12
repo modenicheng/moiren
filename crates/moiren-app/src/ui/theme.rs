@@ -41,6 +41,10 @@ pub const TEXT_FAINT: Hsla = hsla(0.602564, 0.127451, 0.6, 1.0); // #8c96a6
 
 // --- Semantic status -------------------------------------------------------
 pub const WARNING: Hsla = hsla(0.120155, 0.964126, 0.562745, 1.0);
+/// Text on a solid `WARNING` fill: the window's own ink. The warning color
+/// is a bright amber, and the white the accent and danger skins set on
+/// their fills sinks into it; dark text on it reads at a glance.
+pub const ON_WARNING: Hsla = WINDOW_BG;
 pub const DANGER: Hsla = hsla(0.0, 0.90604, 0.707843, 1.0); // #f87171
 /// Faint red wash layered over a faulted object's own surface (graph card
 /// body, mixer strip): DANGER at low alpha so the underlying surface keeps
@@ -224,6 +228,62 @@ pub mod card {
     pub const REC_TRANSPORT_W: f32 = 2. * REC_BAR_INSET + 3. * REC_BTN + 2. * REC_BTN_GAP;
     /// The transport bar's face-to-slot inset (recorder strip redesign).
     pub const REC_BAR_INSET: f32 = 1.;
+    /// The media card's console: a square cover tile at the body's top-left,
+    /// the now-playing text beside it, the transport row bottom-aligned with
+    /// the tile, and the waveform strip under one gap.
+    pub const MEDIA_COVER: f32 = 54.;
+    /// The waveform strip's height.
+    pub const MEDIA_WAVE_H: f32 = 26.;
+    /// The console block: cover row, one gap, the waveform strip.
+    pub const MEDIA_CONSOLE_H: f32 = MEDIA_COVER + super::SPACE_2 + MEDIA_WAVE_H;
+    /// One transport/mode button slot.
+    pub const MEDIA_BTN: f32 = 20.;
+    pub const MEDIA_BTN_GAP: f32 = 4.;
+    /// Track rows visible without scrolling.
+    pub const MEDIA_ROWS: usize = 5;
+    pub const MEDIA_ROW_H: f32 = 24.;
+    /// The fraction of one more row the window shows past its whole rows: an
+    /// overflowing list peeks the next row's upper half, so the card itself
+    /// says "there is more below — scroll" without a scrollbar.
+    pub const MEDIA_PEEK_ROWS: f32 = 0.5;
+    /// The track window's height in rows: the whole visible rows plus the
+    /// peek.
+    pub const MEDIA_WINDOW_ROWS: f32 = MEDIA_ROWS as f32 + MEDIA_PEEK_ROWS;
+    /// The track list window's height, in unscaled (world) pixels — the same
+    /// unit `MEDIA_BODY_H` is built from.
+    pub const MEDIA_LIST_H: f32 = MEDIA_WINDOW_ROWS * MEDIA_ROW_H;
+    /// The six-dot drag handle column of a track row. Only
+    /// `MediaLayout::row` reads it; the painters read the row rects.
+    pub const MEDIA_HANDLE_W: f32 = 16.;
+    /// The per-row remove button column (hover affordance). Only
+    /// `MediaLayout::row` reads it; the painters read the row rects.
+    pub const MEDIA_REMOVE_W: f32 = 20.;
+    /// Right-aligned duration column. Only `MediaLayout::row` reads it; the
+    /// painters read the row rects.
+    pub const MEDIA_DURATION_W: f32 = 44.;
+    pub const MEDIA_FOOTER_H: f32 = 24.;
+    /// Footer chip: text button height.
+    pub const MEDIA_CHIP_H: f32 = 20.;
+    /// The footer's active-playlist chip (name + chevron; opens the playlist menu).
+    pub const MEDIA_PLAYLIST_CHIP_W: f32 = 96.;
+    /// The footer's clear button column (icon + label), right-aligned.
+    pub const MEDIA_CLEAR_W: f32 = 72.;
+    pub const MEDIA_ROW_GAP: f32 = 4.;
+    /// The media card's minimum body height: the console (cover row, one
+    /// gap, the waveform strip), one gap, the track window (whole rows plus
+    /// the peek half-row), the row gap and the footer — derived so the
+    /// regions cannot drift apart.
+    pub const MEDIA_BODY_H: f32 =
+        MEDIA_CONSOLE_H + super::SPACE_2 + MEDIA_LIST_H + MEDIA_ROW_GAP + MEDIA_FOOTER_H;
+    /// The media card is wider than the base card: its console (cover, title,
+    /// transport, waveform) and the right strip (meters + fader) share one
+    /// row without squeezing the footer.
+    pub const MEDIA_CARD_W: f32 = 320.;
+    /// The media card's right strip (fader + meters) starts this far below
+    /// the body top: the fader's value readout owns the line above it, clear
+    /// of the meter's lamp reach so a click on the readout never lands on
+    /// the meter.
+    pub const MEDIA_STRIP_TOP: f32 = 18.;
     /// Base distance from the card top to the first port anchor; taller
     /// bodies push the port rail down instead of overlapping the meter.
     pub const PORT_GAP: f32 = 14.;

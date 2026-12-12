@@ -180,6 +180,48 @@ pub(crate) fn recording_clock_text(secs: Option<u64>) -> String {
     )
 }
 
+/// A media playlist node's playback phase as the card, inspector, and hot
+/// layer all spell it — one vocabulary for every media surface, the way
+/// [`recording_phase_text`] is the one vocabulary for recorders.
+pub fn media_phase_text(phase: crate::service::MediaPhase) -> String {
+    use crate::service::MediaPhase;
+    match phase {
+        MediaPhase::Stopped => t!("Stopped"),
+        MediaPhase::Playing => t!("Playing"),
+        MediaPhase::Paused => t!("Paused"),
+        MediaPhase::Failed => t!("Failed"),
+    }
+    .to_string()
+}
+
+/// A play mode as the card's mode button and the inspector's mode control
+/// spell it — the two surfaces must never disagree about one mode's name.
+pub fn media_mode_label(mode: crate::service::PlayMode) -> String {
+    use crate::service::PlayMode;
+    match mode {
+        PlayMode::Sequential => t!("Sequential"),
+        PlayMode::SingleLoop => t!("Repeat one"),
+        PlayMode::ListLoop => t!("Repeat all"),
+        PlayMode::Shuffle => t!("Shuffle"),
+    }
+    .to_string()
+}
+
+/// A track length as card and inspector spell it: "m:ss" below one hour
+/// ("0:00" … "59:59"), "h:mm:ss" from one hour on. `None` (the duration is
+/// unknown until probed) is the standard unknown marker, like
+/// [`recording_clock_text`].
+pub fn media_duration_text(secs: Option<u64>) -> String {
+    let Some(secs) = secs else {
+        return "\u{2014}".into();
+    };
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs % 3600 / 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
 /// One buffer period as the bar spells it: frames and their duration.
 pub(crate) fn buffer_text(frames: u32, sample_rate: u32) -> String {
     if frames == 0 || sample_rate == 0 {
@@ -887,5 +929,64 @@ mod tests {
             .to_string(),
             "正在启动音频（2/3）"
         );
+    }
+
+    #[test]
+    fn media_duration_text_spells_minute_second_and_hour_clocks() {
+        assert_eq!(super::media_duration_text(None), "—");
+        assert_eq!(super::media_duration_text(Some(0)), "0:00");
+        assert_eq!(super::media_duration_text(Some(59)), "0:59");
+        assert_eq!(super::media_duration_text(Some(60)), "1:00");
+        assert_eq!(super::media_duration_text(Some(3599)), "59:59");
+        assert_eq!(super::media_duration_text(Some(3600)), "1:00:00");
+        assert_eq!(super::media_duration_text(Some(3661)), "1:01:01");
+    }
+
+    // The media labels share one vocabulary across card, inspector, and hot
+    // layer; the assertions hold under any locale, and the zh-CN spellings
+    // are the ledger guards' business.
+
+    #[test]
+    fn media_phase_text_gives_each_phase_its_own_nonempty_label() {
+        use crate::service::MediaPhase;
+        let labels: Vec<String> = [
+            MediaPhase::Stopped,
+            MediaPhase::Playing,
+            MediaPhase::Paused,
+            MediaPhase::Failed,
+        ]
+        .into_iter()
+        .map(super::media_phase_text)
+        .collect();
+        for label in &labels {
+            assert!(!label.is_empty());
+        }
+        for (i, first) in labels.iter().enumerate() {
+            for second in labels.iter().skip(i + 1) {
+                assert_ne!(first, second);
+            }
+        }
+    }
+
+    #[test]
+    fn media_mode_label_gives_each_mode_its_own_nonempty_label() {
+        use crate::service::PlayMode;
+        let labels: Vec<String> = [
+            PlayMode::Sequential,
+            PlayMode::SingleLoop,
+            PlayMode::ListLoop,
+            PlayMode::Shuffle,
+        ]
+        .into_iter()
+        .map(super::media_mode_label)
+        .collect();
+        for label in &labels {
+            assert!(!label.is_empty());
+        }
+        for (i, first) in labels.iter().enumerate() {
+            for second in labels.iter().skip(i + 1) {
+                assert_ne!(first, second);
+            }
+        }
     }
 }

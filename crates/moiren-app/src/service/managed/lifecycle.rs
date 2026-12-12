@@ -34,10 +34,15 @@ impl ManagedDriver {
         // Recording workers keep running without the host. An owner swap
         // parks every session on its open file for the rebind poll; only
         // the exit path asks them to finalize and polls for the result.
+        // Playback sessions do the same on their media feeds: an owner swap
+        // parks them for the rebind poll, the exit path stops them so the
+        // drain can finish.
         if self.exiting {
             self.retire_recordings(c);
+            self.retire_playbacks(c);
         } else {
             self.detach_recordings(c);
+            self.detach_playbacks(c);
         }
         if let Some(owner) = self.owner.take() {
             let Owner {

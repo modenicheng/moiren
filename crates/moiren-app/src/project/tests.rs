@@ -327,6 +327,7 @@ fn builtin_settings_persist_and_reach_engine_project_without_loss() {
             BuiltinState::Recorder(settings) => NodeConfig::Recorder(settings),
             BuiltinState::Meter(settings) => NodeConfig::Meter(settings),
             BuiltinState::SpectrumAnalyzer(settings) => NodeConfig::SpectrumAnalyzer(settings),
+            BuiltinState::MediaPlaylist(settings) => NodeConfig::MediaPlaylist(settings),
             BuiltinState::None => unreachable!("fixture has explicit settings"),
         };
         assert_eq!(project.nodes[&node], expected_config);
@@ -2278,4 +2279,130 @@ fn builtin_dynamics_sidechain_ports_are_not_documented() {
         restored_again.graph, graph,
         "the documented shape restores to the graph it came from"
     );
+}
+
+/// Playlists, play mode, and the selected track survive a save and an open
+/// unchanged; documents written before the `media` field existed still load
+/// and gain an empty seeded state for the Media Playlist node.
+#[test]
+fn media_playlist_documents_round_trip_and_default_missing_state_to_empty() {
+    use crate::service::{MediaState, PlayMode, Track};
+
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .unwrap();
+    let track = |name: &str| Track {
+        path: PathBuf::from(format!("C:/music/{name}.flac")),
+        title: name.into(),
+        duration_secs: None,
+    };
+    let mut media = MediaState::empty();
+    media.playlists[0].name = "Music".into();
+    media.playlists[0].tracks = vec![track("one"), track("two")];
+    media.mode = PlayMode::ListLoop;
+    media.current = Some(1);
+
+    let mut project = ProjectDocument::from_graph("Media", &service.snapshot()).unwrap();
+    project
+        .graph
+        .as_mut()
+        .unwrap()
+        .nodes
+        .iter_mut()
+        .find(|node| node.kind == GraphNodeKind::MediaPlaylist)
+        .unwrap()
+        .media = Some(media.clone());
+
+    let directory = TestDirectory::new();
+    let path = directory.file("media.moiren");
+    save_project(&path, &project).unwrap();
+    let loaded = load_project(&path).unwrap();
+    assert_eq!(loaded, project);
+
+    let (graph, nodes) = loaded.graph.unwrap().restore().unwrap();
+    let media_id = graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::MediaPlaylist)
+        .unwrap()
+        .id();
+    assert_eq!(
+        nodes
+            .iter()
+            .find(|state| state.id == media_id)
+            .unwrap()
+            .media,
+        Some(media)
+    );
+
+    // Older documents carry no media field at all; the Media Playlist node
+    // still loads with an empty playlist state.
+    let legacy = ProjectDocument::from_graph("Media", &service.snapshot()).unwrap();
+    let mut legacy = serde_json::to_value(legacy).unwrap();
+    for node in legacy["graph"]["nodes"].as_array_mut().unwrap() {
+        node.as_object_mut().unwrap().remove("media");
+    }
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let loaded = load_project(&path).unwrap();
+    let (graph, nodes) = loaded.graph.unwrap().restore().unwrap();
+    let media_id = graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::MediaPlaylist)
+        .unwrap()
+        .id();
+    assert_eq!(
+        nodes
+            .iter()
+            .find(|state| state.id == media_id)
+            .unwrap()
+            .media,
+        Some(MediaState::empty())
+    );
+}
+
+#[test]
+fn a_non_media_node_with_a_playlist_field_is_rejected_on_load() {
+    use crate::service::MediaState;
+
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Recorder,
+            channels: 2,
+        })
+        .unwrap();
+    let mut document = GraphDocument::from_snapshot(&service.snapshot()).unwrap();
+    document
+        .nodes
+        .iter_mut()
+        .find(|node| node.kind == GraphNodeKind::Recorder)
+        .unwrap()
+        .media = Some(MediaState::empty());
+    assert!(
+        document
+            .restore()
+            .unwrap_err()
+            .to_string()
+            .contains("Only Media Playlist nodes can carry a playlist")
+    );
+}
+
+#[test]
+fn media_playlist_builtin_settings_round_trip_through_json() {
+    use moiren_engine::media::MediaSettings;
+
+    let state = BuiltinState::MediaPlaylist(MediaSettings {
+        buffer_frames: 96_000,
+    });
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"kind": "media_playlist", "buffer_frames": 96_000})
+    );
+    assert_eq!(serde_json::from_value::<BuiltinState>(json).unwrap(), state);
 }

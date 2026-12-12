@@ -309,6 +309,18 @@ impl GraphPreparation {
                 }
                 NodeKind::Gain => NodeConfig::Gain { initial: 1.0 },
                 NodeKind::Pan => NodeConfig::Pan { initial: 0.0 },
+                // The playlist node carries no live parameters; the ring size
+                // comes from the node's builtin settings like the recorder's.
+                NodeKind::MediaPlaylist => state
+                    .builtin
+                    .node_config(node.kind())
+                    .map_err(|error| PreparationFailure::at(node.id(), error))?
+                    .ok_or_else(|| {
+                        PreparationFailure::at(
+                            node.id(),
+                            format!("missing settings for {:?} node", node.kind()),
+                        )
+                    })?,
                 // Compressor, Gate and Limiter values are live parameters
                 // (design 27, S3b-2). Keep the prepared processors' static
                 // shapes at their defaults so editing a dynamics field does

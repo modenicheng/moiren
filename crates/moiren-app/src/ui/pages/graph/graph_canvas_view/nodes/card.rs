@@ -12,6 +12,7 @@ use super::super::NodeLive;
 use super::chips::paint_binding_chip;
 use super::curve_thumb::paint_curve_thumb;
 use super::dial::paint_knob;
+use super::media::paint_media;
 use super::meters::paint_meter_bars;
 use super::previews::paint_matrix_preview;
 use super::recording::paint_recording_strip;
@@ -323,7 +324,7 @@ pub(in crate::ui) fn paint_node(
         // preparing card keeps every control usable under its outline.
         if !node.knobs.is_empty() {
             for (knob, knob_layout) in node.knobs.iter().zip(&layout.knobs) {
-                if layout.virtual_fader {
+                if layout.output_fader {
                     let readout = &knob_layout.value;
                     let bounds = frame.window_rect(readout.bounds);
                     let scale = shapes.text_scale(frame.camera.zoom);
@@ -416,6 +417,19 @@ pub(in crate::ui) fn paint_node(
                 },
                 cx,
             );
+        } else if let (Some(media), Some(media_layout)) = (&node.media, &layout.media) {
+            paint_media(
+                frame,
+                media,
+                media_layout,
+                live.media,
+                tint,
+                Paint {
+                    shapes: &mut *shapes,
+                    window: &mut *window,
+                },
+                cx,
+            );
         } else if node.is_bus && node.input_count == 0 {
             paint_label(
                 frame,
@@ -448,7 +462,7 @@ pub(in crate::ui) fn paint_node(
                 cx,
             );
         }
-        if layout.virtual_fader {
+        if layout.output_fader {
             super::paint_virtual_fader(frame, node, layout, live.meters, window);
         } else {
             paint_meter_bars(frame, layout, live.meters, window);

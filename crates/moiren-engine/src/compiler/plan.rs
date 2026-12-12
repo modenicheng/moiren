@@ -160,7 +160,7 @@ impl<S: ProcessingSample> Builder<S> {
         binding: Option<Binding<S>>,
     ) -> Result<ProcessorId, CompileError> {
         Ok(match kind {
-            NodeKind::Source | NodeKind::Sink => match binding {
+            NodeKind::Source | NodeKind::Sink | NodeKind::MediaPlaylist => match binding {
                 Some(Binding::Io(processor)) => self.processor(BoundIo(processor))?,
                 Some(Binding::ReusedIo(basis, previous)) => {
                     self.reuse_processor(node, &basis, previous, &[])?

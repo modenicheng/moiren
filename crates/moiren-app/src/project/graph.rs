@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{PersistenceError, SourceDocument};
 use crate::service::{
-    BuiltinState, CompressorState, GraphNodeState, GraphSnapshot, MixerState, PluginAssignment,
-    validate_node_state,
+    BuiltinState, CompressorState, GraphNodeState, GraphSnapshot, MediaState, MixerState,
+    PluginAssignment, validate_node_state,
 };
 
 const MAX_PROJECT_NODES: usize = 4096;
@@ -61,6 +61,10 @@ pub struct GraphNodeDocument {
     /// The Plugin node's assignment; absence keeps the node unassigned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginAssignment>,
+    /// The Media Playlist node's playlists; absence keeps the node without
+    /// playlist state (older documents never contained this node kind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +82,7 @@ pub enum GraphNodeKind {
     Pan,
     ChannelMapper,
     Recorder,
+    MediaPlaylist,
     Meter,
     SpectrumAnalyzer,
     ChannelSplitter,
@@ -99,6 +104,7 @@ impl From<NodeKind> for GraphNodeKind {
             NodeKind::Pan => Self::Pan,
             NodeKind::ChannelMapper => Self::ChannelMapper,
             NodeKind::Recorder => Self::Recorder,
+            NodeKind::MediaPlaylist => Self::MediaPlaylist,
             NodeKind::Meter => Self::Meter,
             NodeKind::SpectrumAnalyzer => Self::SpectrumAnalyzer,
             NodeKind::ChannelSplitter => Self::ChannelSplitter,
@@ -122,11 +128,23 @@ impl From<GraphNodeKind> for NodeKind {
             GraphNodeKind::Pan => Self::Pan,
             GraphNodeKind::ChannelMapper => Self::ChannelMapper,
             GraphNodeKind::Recorder => Self::Recorder,
+            GraphNodeKind::MediaPlaylist => Self::MediaPlaylist,
             GraphNodeKind::Meter => Self::Meter,
             GraphNodeKind::SpectrumAnalyzer => Self::SpectrumAnalyzer,
             GraphNodeKind::ChannelSplitter => Self::ChannelSplitter,
             GraphNodeKind::Plugin => Self::Plugin,
         }
+    }
+}
+
+impl GraphNodeDocument {
+    /// The playlist state as loaded: the document value, or an empty seeded
+    /// state for a Media Playlist node whose document predates the field —
+    /// the same "absence resolves against the kind" rule as `builtin`.
+    fn media_state(&self) -> Option<MediaState> {
+        self.media
+            .clone()
+            .or_else(|| (self.kind == GraphNodeKind::MediaPlaylist).then(MediaState::empty))
     }
 }
 
@@ -221,6 +239,7 @@ impl GraphDocument {
                     source: state.source.as_ref().map(Into::into),
                     output_endpoint_id: state.output_endpoint_id.clone(),
                     plugin: state.plugin.clone(),
+                    media: state.media.clone(),
                 })
             })
             .collect::<Result<Vec<_>, PersistenceError>>()?;
@@ -397,6 +416,7 @@ impl GraphDocument {
                 source: node.source.as_ref().map(SourceDocument::to_selection),
                 output_endpoint_id: node.output_endpoint_id.clone(),
                 plugin: node.plugin.clone(),
+                media: node.media_state(),
             };
             validate_node_state(&state, node.kind.into(), input_channels, node.channels)
                 .map_err(|error| PersistenceError::invalid(&field, error))?;
@@ -476,6 +496,7 @@ impl GraphDocument {
                 source: node.source.as_ref().map(SourceDocument::to_selection),
                 output_endpoint_id: node.output_endpoint_id.clone(),
                 plugin: node.plugin.clone(),
+                media: node.media_state(),
             })
             .collect();
         Ok((restored, nodes))

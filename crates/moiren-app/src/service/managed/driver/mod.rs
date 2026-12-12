@@ -20,7 +20,7 @@ impl ServiceDriver for ManagedDriver {
         let _ = thread;
     }
 
-    fn request(&mut self, c: &mut ServiceContext, _: &mut JobPool, request: AppRequest) {
+    fn request(&mut self, c: &mut ServiceContext, pool: &mut JobPool, request: AppRequest) {
         match request {
             AppRequest::CreateVirtualDevice(intent) => {
                 // Publish the device without applying the audio graph.
@@ -73,6 +73,14 @@ impl ServiceDriver for ManagedDriver {
                     self.clear_parameters(c);
                     self.edits.clear();
                     c.graph.clear_pending();
+                    // A new document owns none of the previous import story:
+                    // queued requests are dropped and a scan still in flight
+                    // is discarded on arrival (node ids may repeat across
+                    // documents).
+                    self.media_imports.active = None;
+                    self.media_imports.pending.clear();
+                    c.media_imports.clear();
+                    c.media_import_summary = None;
                     self.apply = false;
                     self.retry_failed_streams = false;
                     self.apply_configuration = None;
@@ -92,6 +100,10 @@ impl ServiceDriver for ManagedDriver {
             AppRequest::ImportPluginPaths { kind, paths } => {
                 self.queue_plugin_scan(c, PluginScanWork::Import { kind, paths });
             }
+            AppRequest::ImportMedia { node, paths } => {
+                self.queue_media_import(c, pool, node, paths);
+            }
+            AppRequest::MediaTransport { node, action } => self.media_transport(c, node, action),
             AppRequest::CancelPluginScan => self.cancel_plugin_scan(c),
             AppRequest::RetryPluginModule { module } => {
                 self.queue_plugin_scan(
@@ -175,6 +187,12 @@ impl ServiceDriver for ManagedDriver {
                     self.clear_parameters(c);
                     self.edits.clear();
                     c.graph.clear_pending();
+                    // The replaced graph owns none of the previous import
+                    // story: same reasoning as a project load.
+                    self.media_imports.active = None;
+                    self.media_imports.pending.clear();
+                    c.media_imports.clear();
+                    c.media_import_summary = None;
                 }
             }
             AppRequest::EditGraph(edit) => {
@@ -302,6 +320,10 @@ impl ServiceDriver for ManagedDriver {
         self.poll_completions(c, budget);
         self.poll_catalog(pool);
         self.poll_plugin_scan(c, pool);
+        self.poll_media_imports(c, pool);
+        // Console analysis follows the imports: another single-slot lane
+        // polled once per round, reading only settled candidate state.
+        self.poll_media_analysis(c, pool);
         if let Some(deadline) = self.auto_apply_deadline
             && deadline <= Instant::now()
         {
@@ -318,6 +340,7 @@ impl ServiceDriver for ManagedDriver {
             self.poll_observations(c, &snapshot, owner.generation);
             self.poll_execution(c, &snapshot);
             self.poll_recording_rebinds(c, &snapshot);
+            self.poll_playback_rebinds(c, &snapshot);
             self.poll_edits(c);
             self.poll_parameters(c);
             self.pump_parameters(c, budget);
@@ -330,6 +353,10 @@ impl ServiceDriver for ManagedDriver {
         // Recording workers finalize on their own threads; this folds their
         // statuses into the domain and queues terminal sessions for cleanup.
         self.poll_recordings(c);
+        // Playback workers decode on their own threads; this folds their
+        // statuses into the media lines and retires sessions whose nodes
+        // are gone.
+        self.poll_playback(c);
         // One catalog reconciliation per poll, after every input it reads has
         // settled: the second of the former two calls ran after `poll_exports`
         // and saw the same resource/name evidence, so a single trailing call
@@ -371,6 +398,7 @@ impl ServiceDriver for ManagedDriver {
         self.auto_apply_deadline.is_none()
             && self.owner.is_none()
             && self.recording_sessions.is_empty()
+            && self.playback_sessions.is_empty()
             && self.cleaning == 0
             && !self.catalog.is_running()
             && self.plugin_scan.is_drained()

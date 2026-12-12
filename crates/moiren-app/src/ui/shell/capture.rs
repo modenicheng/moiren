@@ -573,6 +573,749 @@ async fn await_catalog(
     }
 }
 
+/// One media fixture track: a neutral title over a file the repository
+/// really carries, so a shot never shows the developer's own file layout.
+/// The path has to exist — the service's missing-file probe re-checks one
+/// row at a time and would otherwise flag the whole list two seconds into
+/// the session — and no two may match, because adding tracks skips a path
+/// the list already holds. A shot that wants a missing row injects that
+/// reading directly. `duration_secs: None` renders the standard unknown
+/// marker.
+/// The engine's bundled media file backing fixture row `index`; the same
+/// table `media_fixture_track` spells its rows from, exposed so the injected
+/// analysis can name the very file the console highlights.
+fn media_fixture_path(index: usize) -> std::path::PathBuf {
+    const FIXTURES: [&str; 7] = [
+        "tone-440-8k-2s.flac",
+        "tone-440-8k-2s.m4a",
+        "tone-440-8k-2s.mp3",
+        "tone-440-8k-2s.ogg",
+        "tone-440-8k-2s.wav",
+        "truncated-440-8k.mp3",
+        // Seven rows over six audio files: the first file again, under a
+        // spelling the duplicate check tells apart.
+        "./tone-440-8k-2s.flac",
+    ];
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("moiren-engine/tests/fixtures/media")
+        .join(FIXTURES[index])
+}
+
+fn media_fixture_track(
+    index: usize,
+    title: &str,
+    duration_secs: Option<u64>,
+) -> crate::service::Track {
+    crate::service::Track {
+        path: media_fixture_path(index),
+        title: title.into(),
+        duration_secs,
+    }
+}
+
+/// The playing shots' track analysis: a deterministic stand-in for what the
+/// service's background analysis would publish, built through the service's
+/// public `insert` (the private `id` stays inside). The path names the
+/// sounding row's own file, and the artist, the peaks and the cover are
+/// neutral generated fixtures so recaptures are byte-stable and read no
+/// external image.
+fn media_fixture_analysis() -> std::sync::Arc<crate::service::TrackAnalysis> {
+    crate::service::AnalysisCache::default().insert(
+        media_fixture_path(1),
+        Some("Quiet Harbor".into()),
+        media_fixture_peaks(),
+        Some(media_fixture_cover()),
+    )
+}
+
+/// A hand-drawn peak arrangement for the fixture track: an intro crescendo,
+/// two verse/chorus climbs around a breakdown, and an outro fade. The
+/// per-column variation is a fixed sawtooth rather than noise, so the strip
+/// reads like a song's dynamics yet recaptures byte-stable.
+fn media_fixture_peaks() -> Vec<u8> {
+    const COLUMNS: usize = crate::service::WAVE_COLUMNS;
+    let mut peaks = Vec::with_capacity(COLUMNS);
+    for column in 0..COLUMNS {
+        let t = column as f32 / (COLUMNS - 1) as f32;
+        let section = if t < 0.05 {
+            // Intro crescendo.
+            36. + (t / 0.05) * 48.
+        } else if t < 0.30 {
+            // First verse, gently rising.
+            84. + ((t - 0.05) / 0.25) * 12.
+        } else if t < 0.55 {
+            // First chorus climb.
+            96. + ((t - 0.30) / 0.25) * 66.
+        } else if t < 0.60 {
+            // Breakdown drop.
+            162. - ((t - 0.55) / 0.05) * 92.
+        } else if t < 0.85 {
+            // Second climb, the loudest passage.
+            70. + ((t - 0.60) / 0.25) * 110.
+        } else {
+            // Outro fade to near silence.
+            180. * (1. - (t - 0.85) / 0.15)
+        };
+        // A quiet passage wobbles less than a loud one.
+        let wobble = ((column * 37 + 11) % 17) as f32 - 8.;
+        let peak = section + wobble * (0.4 + section / 255.);
+        peaks.push(peak.round().clamp(6., 255.) as u8);
+    }
+    peaks
+}
+
+/// The fixture cover: a neutral diagonal gradient with a centered disc,
+/// generated in code so the capture reads no external image. The desaturated
+/// grays keep the tile readable against the card's category tint.
+fn media_fixture_cover() -> crate::service::CoverPixels {
+    const SIZE: u32 = crate::service::COVER_SIZE;
+    const TOP_LEFT: [f32; 3] = [236., 233., 228.];
+    const BOTTOM_RIGHT: [f32; 3] = [96., 99., 102.];
+    const DISC: [f32; 3] = [40., 43., 47.];
+    let center = (SIZE - 1) as f32 / 2.;
+    let radius = SIZE as f32 * 0.28;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let t = (x + y) as f32 / (2. * (SIZE - 1) as f32);
+            let mut pixel = [
+                TOP_LEFT[0] + (BOTTOM_RIGHT[0] - TOP_LEFT[0]) * t,
+                TOP_LEFT[1] + (BOTTOM_RIGHT[1] - TOP_LEFT[1]) * t,
+                TOP_LEFT[2] + (BOTTOM_RIGHT[2] - TOP_LEFT[2]) * t,
+            ];
+            if (x as f32 - center).hypot(y as f32 - center) <= radius {
+                pixel = DISC;
+            }
+            rgba.extend_from_slice(&[pixel[0] as u8, pixel[1] as u8, pixel[2] as u8, 255]);
+        }
+    }
+    crate::service::CoverPixels {
+        width: SIZE,
+        height: SIZE,
+        rgba,
+    }
+}
+
+/// The media scenes' shared fixture: adds one media node through the real
+/// request path, fills its first list with seven tracks when `with_tracks`
+/// is on (one long title so a row shows the ellipsis, one unknown duration,
+/// the list overflowing the five-row window) plus two named lists, and
+/// parks the node at `position`. Returns the node id — the last media node
+/// in the graph, so a second fixture call names the node it just added, not
+/// an earlier one. A fixture that did not take flags the run.
+async fn media_fixture(
+    window: AnyWindowHandle,
+    shell: &Entity<StudioShell>,
+    position: (f32, f32),
+    with_tracks: bool,
+    failed: &std::sync::atomic::AtomicBool,
+    cx: &mut AsyncApp,
+) -> Option<moiren_core::graph::NodeId> {
+    use moiren_core::graph::NodeKind;
+    shell.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::AddNode {
+                kind: NodeKind::MediaPlaylist,
+                channels: 2,
+            }));
+        });
+    });
+    settle(window, shell, None, failed, cx).await;
+    let node = shell.read_with(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .rev()
+            .find(|node| node.kind() == NodeKind::MediaPlaylist)
+            .map(|node| node.id())
+    });
+    let Some(node) = node else {
+        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("Capture: the media fixture node did not appear");
+        return None;
+    };
+    shell.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            if with_tracks {
+                let tracks: Vec<crate::service::Track> = [
+                    ("Ambient Sketch No 4 (Long Outro Version)", Some(254)),
+                    ("Blue Hour", Some(187)),
+                    ("Cassette Sunrise", None),
+                    ("Deep Focus Loop", Some(301)),
+                    ("Evening Rush", Some(224)),
+                    ("Field Recording 12", Some(412)),
+                    ("Golden Hour", Some(198)),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (title, secs))| media_fixture_track(index, title, secs))
+                .collect();
+                state.dispatch(AppRequest::EditGraph(
+                    crate::service::GraphEdit::EditMedia {
+                        node,
+                        edit: crate::service::MediaEdit::AddTracks {
+                            playlist: 0,
+                            tracks,
+                            at: None,
+                        },
+                    },
+                ));
+            }
+            state.dispatch(AppRequest::EditGraph(
+                crate::service::GraphEdit::EditMedia {
+                    node,
+                    edit: crate::service::MediaEdit::AddPlaylist {
+                        name: "Road trip".into(),
+                    },
+                },
+            ));
+            state.dispatch(AppRequest::EditGraph(
+                crate::service::GraphEdit::EditMedia {
+                    node,
+                    edit: crate::service::MediaEdit::AddPlaylist {
+                        name: "Archive".into(),
+                    },
+                },
+            ));
+        });
+    });
+    settle(window, shell, None, failed, cx).await;
+    let filled = shell.read_with(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| media.active())
+            .map(|list| list.tracks.len())
+    });
+    let expected = if with_tracks { Some(7) } else { Some(0) };
+    if filled != expected {
+        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("Capture: the media fixture holds {filled:?} tracks, expected {expected:?}");
+    }
+    shell.update(cx, |shell, cx| {
+        shell.graph_view.node_positions.insert(node, position);
+        cx.notify();
+    });
+    Some(node)
+}
+
+/// Seeds the readings one media card shot reviews, off a clone of the
+/// current snapshot: the discrete card state and, while a track plays, the
+/// slow runtime reading. The service publishes neither in this capture (no
+/// session is started), so the injections are the only source — the
+/// spectrum shot's rule: seed the state the interaction would produce, then
+/// draw without waiting, because a poll would put the service's own
+/// snapshot back. Shots that want the console's analysis dress add
+/// [`inject_media_analysis`] on top.
+fn inject_media_card(
+    shell: &mut StudioShell,
+    cx: &mut Context<StudioShell>,
+    node: moiren_core::graph::NodeId,
+    phase: crate::service::MediaPhase,
+    current: Option<usize>,
+    missing: Vec<usize>,
+    runtime: Option<(u32, Option<u32>)>,
+) {
+    use crate::service::{MediaCard, MediaSnapshot};
+    let mut snapshot = (*shell.state.read(cx).snapshot).clone();
+    {
+        let graph = std::sync::Arc::make_mut(&mut snapshot.graph);
+        graph.media.clear();
+        graph.media.push(MediaCard {
+            node,
+            phase,
+            current,
+            missing,
+            analysis: None,
+        });
+    }
+    snapshot.media.clear();
+    if let Some((position_ms, duration_ms)) = runtime {
+        snapshot.media.push(MediaSnapshot {
+            node,
+            phase,
+            current,
+            position_ms,
+            duration_ms,
+            underruns: 0,
+            error: None,
+        });
+    }
+    snapshot.media_imports.clear();
+    shell.state.update(cx, |state, _| {
+        state.snapshot = std::sync::Arc::new(snapshot);
+    });
+    cx.notify();
+}
+
+/// Attaches the fixture analysis to the card's injected state, on top of
+/// [`inject_media_card`]'s readings: the console reads its artist line, its
+/// peak columns and its cover off `MediaCard.analysis`, so the playing
+/// shots seed that too.
+fn inject_media_analysis(
+    shell: &mut StudioShell,
+    cx: &mut Context<StudioShell>,
+    node: moiren_core::graph::NodeId,
+    analysis: std::sync::Arc<crate::service::TrackAnalysis>,
+) {
+    let mut snapshot = (*shell.state.read(cx).snapshot).clone();
+    {
+        let graph = std::sync::Arc::make_mut(&mut snapshot.graph);
+        if let Some(card) = graph.media.iter_mut().find(|card| card.node == node) {
+            card.analysis = Some(analysis);
+        }
+    }
+    shell.state.update(cx, |state, _| {
+        state.snapshot = std::sync::Arc::new(snapshot);
+    });
+    cx.notify();
+}
+
+/// Seeds one running import scan onto the snapshot. A graph-card entry
+/// rides along so the cached canvas re-projects: the world cache does not
+/// read `media_imports` as a key input, so without it the card would keep
+/// its stale `importing` flag and paint no progress line at all.
+fn inject_media_import(
+    shell: &mut StudioShell,
+    cx: &mut Context<StudioShell>,
+    node: moiren_core::graph::NodeId,
+    scanned: usize,
+) {
+    use crate::service::{MediaCard, MediaImport, MediaPhase};
+    let mut snapshot = (*shell.state.read(cx).snapshot).clone();
+    {
+        let graph = std::sync::Arc::make_mut(&mut snapshot.graph);
+        graph.media.clear();
+        graph.media.push(MediaCard {
+            node,
+            phase: MediaPhase::Stopped,
+            current: None,
+            missing: Vec::new(),
+            analysis: None,
+        });
+    }
+    snapshot.media.clear();
+    snapshot.media_imports.clear();
+    snapshot.media_imports.push(MediaImport {
+        node,
+        playlist: 0,
+        scanned,
+        found: scanned - 4,
+    });
+    shell.state.update(cx, |state, _| {
+        state.snapshot = std::sync::Arc::new(snapshot);
+    });
+    cx.notify();
+}
+
+/// Wipes every overlay one media shot may have left behind — the injected
+/// readings, the playlist menu, the drop highlight and the drag gesture —
+/// so the next shot starts from the same base state.
+fn clear_media_overlays(shell: &mut StudioShell, cx: &mut Context<StudioShell>) {
+    shell.graph_view.playlist_menu = None;
+    shell.graph_view.media_drop = None;
+    shell.graph_view.media_clear_confirm = None;
+    if shell.graph_gestures.media.take().is_some() {
+        shell.sync_drag_demand();
+    }
+    let mut snapshot = (*shell.state.read(cx).snapshot).clone();
+    let readings_dirty = !snapshot.graph.media.is_empty()
+        || !snapshot.media.is_empty()
+        || !snapshot.media_imports.is_empty();
+    if readings_dirty {
+        let graph = std::sync::Arc::make_mut(&mut snapshot.graph);
+        graph.media.clear();
+        snapshot.media.clear();
+        snapshot.media_imports.clear();
+        shell.state.update(cx, |state, _| {
+            state.snapshot = std::sync::Arc::new(snapshot);
+        });
+    }
+    cx.notify();
+}
+
+/// Moves the capture session's pointer to a blank spot of canvas. A shot
+/// that clicked or dragged leaves the pointer over a row title, and the
+/// managed tooltip it raised hangs over every later shot; the move ends
+/// the hover, and with it the bubble.
+fn park_pointer(window: AnyWindowHandle, parked: Option<Point<Pixels>>, cx: &mut AsyncApp) {
+    let Some(parked) = parked else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: parked,
+                pressed_button: None,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+}
+
+/// `MOIREN_CAPTURE_MEDIA`: the media playlist card's interaction record,
+/// one shot per state, the fixture node centered on the canvas. The card
+/// states ride injected snapshot readings (see `inject_media_card`); the
+/// reorder drag and the external file drag trace the real pointer paths so
+/// the ghost row, the drop line and the vacated slot are the production
+/// gestures' own geometry.
+async fn media_scenes(
+    window: AnyWindowHandle,
+    shell: &Entity<StudioShell>,
+    directory: &std::path::Path,
+    failed: &std::sync::atomic::AtomicBool,
+    capture: &impl Fn(&mut AsyncApp, std::path::PathBuf),
+    cx: &mut AsyncApp,
+) {
+    use crate::service::MediaPhase;
+    // The desk: Graph page, no sidebars, a fixed 1:1 camera.
+    shell.update(cx, |shell, cx| {
+        shell.set_page(Page::Graph, cx);
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        shell.selection.node = None;
+        shell.selection.route = None;
+        shell.selection.nodes.clear();
+        shell.graph_view.camera = Camera {
+            zoom: 1.,
+            pan_x: 0.,
+            pan_y: 0.,
+            adjusted: true,
+        };
+        cx.notify();
+    });
+    let Some(node) = media_fixture(window, shell, (585., 300.), true, failed, cx).await else {
+        return;
+    };
+    // 1. The resting card: seven tracks (five visible, overlay scrollbar),
+    // the third file missing — a row inside the window, so the warning
+    // reads without scrolling — and the first track selected.
+    shell.update(cx, |shell, cx| {
+        clear_media_overlays(shell, cx);
+        inject_media_card(shell, cx, node, MediaPhase::Stopped, Some(0), vec![2], None);
+    });
+    capture(cx, directory.join("card.png"));
+    // 2. The playing card: the second track sounding — beat bars in its
+    // vacated handle slot, its highlight, and the transport clock at 0:42
+    // into a 3:05 track. The injected analysis dresses the console: the
+    // generated cover in its tile, the artist line under the title and the
+    // peak columns in the waveform, played back in the category tint.
+    let analysis = media_fixture_analysis();
+    shell.update(cx, |shell, cx| {
+        clear_media_overlays(shell, cx);
+        inject_media_card(
+            shell,
+            cx,
+            node,
+            MediaPhase::Playing,
+            Some(1),
+            Vec::new(),
+            Some((42_000, Some(185_000))),
+        );
+        inject_media_analysis(shell, cx, node, std::sync::Arc::clone(&analysis));
+    });
+    capture(cx, directory.join("card-playing.png"));
+    // 2b. The seek preview: the same playing state with the pointer parked
+    // over the waveform strip at ~70% — the hot layer's hover time cursor
+    // and its bubble. Only a move is dispatched: with no audio session a
+    // press would send a real seek request and fail the card.
+    let seek_at = shell.read_with(cx, |shell, _| {
+        shell.graph_view.canvas_frame.read().and_then(|frame| {
+            let index = frame
+                .world
+                .nodes
+                .iter()
+                .position(|card| card.node_id == Some(node))?;
+            let layout = frame.nodes[index].media.as_ref()?;
+            let wave = frame.window_rect(layout.wave);
+            Some(point(
+                px(f32::from(wave.origin.x) + f32::from(wave.size.width) * 0.7),
+                px(f32::from(wave.center().y)),
+            ))
+        })
+    });
+    let Some(seek_at) = seek_at else {
+        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("Capture: no canvas frame for the media seek shot");
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: seek_at,
+                pressed_button: None,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    capture(cx, directory.join("card-seek.png"));
+    // Park the pointer on blank canvas beside the card so the hover preview
+    // leaks into no later shot.
+    let parked = shell.read_with(cx, |shell, _| {
+        shell.graph_view.canvas_frame.read().and_then(|frame| {
+            let index = frame
+                .world
+                .nodes
+                .iter()
+                .position(|card| card.node_id == Some(node))?;
+            let card = frame.window_rect(frame.nodes[index].card);
+            Some(point(
+                px(f32::from(card.origin.x) - 80.),
+                px(f32::from(card.origin.y) - 80.),
+            ))
+        })
+    });
+    park_pointer(window, parked, cx);
+    // 2c. The clear action's armed confirmation — the warning face that
+    // asks before the list goes. Armed directly: a real press would also
+    // select the card, and no second press follows to clear anything.
+    shell.update(cx, |shell, cx| {
+        let playlist = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| media.active())
+            .map(|list| list.id);
+        if let Some(playlist) = playlist {
+            graph::arm_media_clear(shell, node, playlist, cx);
+        }
+    });
+    capture(cx, directory.join("card-confirm.png"));
+    // 3. An import scanning into an empty list: a second, track-less media
+    // node takes the center while the filled one steps out of the shot.
+    let Some(empty) = media_fixture(window, shell, (-1000., -1000.), false, failed, cx).await
+    else {
+        return;
+    };
+    shell.update(cx, |shell, cx| {
+        clear_media_overlays(shell, cx);
+        inject_media_import(shell, cx, empty, 37);
+        shell.graph_view.node_positions.insert(empty, (585., 300.));
+        shell
+            .graph_view
+            .node_positions
+            .insert(node, (-1000., -1000.));
+        cx.notify();
+    });
+    capture(cx, directory.join("card-importing.png"));
+    // 4. A reorder drag in flight, traced through the production pointer
+    // path — press the first row's handle, move to the boundary between the
+    // third and fourth rows — so the vacated source slot, the ghost row and
+    // the drop line are the gesture's own geometry and `insert_at` comes
+    // from the same hit math a user's drag resolves.
+    shell.update(cx, |shell, cx| {
+        clear_media_overlays(shell, cx);
+        shell.graph_view.node_positions.insert(node, (585., 300.));
+        shell
+            .graph_view
+            .node_positions
+            .insert(empty, (-1000., -1000.));
+        cx.notify();
+    });
+    settle(window, shell, None, failed, cx).await;
+    let drag_points = shell.read_with(cx, |shell, _| {
+        shell.graph_view.canvas_frame.read().and_then(|frame| {
+            let index = frame
+                .world
+                .nodes
+                .iter()
+                .position(|card| card.node_id == Some(node))?;
+            let layout = frame.nodes[index].media.as_ref()?;
+            let card = frame.world.nodes[index].media.as_ref()?;
+            let press = frame
+                .window_rect(layout.row(card.tracks.len(), 0, 0.).handle)
+                .center();
+            let list = frame.window_rect(layout.list);
+            let boundary = list.top() + px(3. * crate::ui::theme::card::MEDIA_ROW_H * layout.scale);
+            Some((press, point(list.center().x, boundary)))
+        })
+    });
+    let Some((press_at, drop_at)) = drag_points else {
+        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("Capture: no canvas frame for the media drag shot");
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: press_at,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: drop_at,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    capture(cx, directory.join("card-drag.png"));
+    // The drag left the pointer over a row title: once the overlays reset,
+    // park it — left there, its tooltip rides along into the menu shot.
+    shell.update(cx, clear_media_overlays);
+    park_pointer(window, parked, cx);
+    // 5. An OS file drag hovering the card: the hot layer's drop ring. The
+    // highlight cannot be seeded directly (`MediaDrop` is module-private),
+    // so the shot dispatches the event the platform itself delivers on a
+    // drag enter, with a neutral path that is never submitted.
+    let hovered = shell.read_with(cx, |shell, _| {
+        shell.graph_view.canvas_frame.read().and_then(|frame| {
+            let index = frame
+                .world
+                .nodes
+                .iter()
+                .position(|card| card.node_id == Some(node))?;
+            Some(frame.window_rect(frame.nodes[index].card).center())
+        })
+    });
+    let Some(hovered) = hovered else {
+        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("Capture: no canvas frame for the media drop-target shot");
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::FileDrop(gpui_kit::FileDropEvent::Entered {
+                position: hovered,
+                paths: gpui_kit::ExternalPaths(
+                    [std::path::PathBuf::from(
+                        "C:/Music/Ambient Sketch No 4.flac",
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            }),
+            cx,
+        );
+    });
+    capture(cx, directory.join("card-drop-target.png"));
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_event(PlatformInput::FileDrop(gpui_kit::FileDropEvent::Exited), cx);
+    });
+    // 6. The playlist chip's menu: three lists, the second active.
+    shell.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(
+                crate::service::GraphEdit::EditMedia {
+                    node,
+                    edit: crate::service::MediaEdit::SetActivePlaylist { playlist: 1 },
+                },
+            ));
+        });
+    });
+    settle(window, shell, None, failed, cx).await;
+    let anchor = shell.read_with(cx, |shell, _| {
+        shell.graph_view.canvas_frame.read().and_then(|frame| {
+            let index = frame
+                .world
+                .nodes
+                .iter()
+                .position(|card| card.node_id == Some(node))?;
+            let layout = frame.nodes[index].media.as_ref()?;
+            Some(frame.window_rect(layout.playlist_chip))
+        })
+    });
+    let Some(anchor) = anchor else {
+        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("Capture: no playlist chip in the canvas frame");
+        return;
+    };
+    shell.update(cx, |shell, cx| {
+        shell.graph_view.playlist_menu = Some(graph::PlaylistMenu { node, anchor });
+        cx.notify();
+    });
+    capture(cx, directory.join("playlist-menu.png"));
+    shell.update(cx, |shell, cx| {
+        clear_media_overlays(shell, cx);
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(
+                crate::service::GraphEdit::EditMedia {
+                    node,
+                    edit: crate::service::MediaEdit::SetActivePlaylist { playlist: 0 },
+                },
+            ));
+        });
+    });
+    settle(window, shell, None, failed, cx).await;
+    // 7. and 8. The inspector on the media node, sized so the media groups
+    // and the playback buffer fit without scrolling; the second shot adds
+    // the missing-files group.
+    let inspector_viewport = cx.update(|cx| {
+        let height = cx
+            .displays()
+            .iter()
+            .map(|display| f32::from(display.bounds().size.height))
+            .fold(900., f32::max)
+            - 80.;
+        size(px(1440.), px(height.clamp(900., 1180.)))
+    });
+    let _ = window.update(cx, |_, window, _| window.resize(inspector_viewport));
+    shell.update(cx, |shell, cx| {
+        // The filled node takes the center again, the empty import fixture
+        // steps out: the shot reviews the inspector on a card the canvas
+        // actually shows.
+        shell.graph_view.node_positions.insert(node, (585., 300.));
+        shell
+            .graph_view
+            .node_positions
+            .insert(empty, (-1000., -1000.));
+        shell.selection.nodes.insert(node);
+        shell.selection.node = Some(node);
+        shell.selection.route = None;
+        shell.open_inspector();
+        cx.notify();
+    });
+    settle(window, shell, None, failed, cx).await;
+    shell.update(cx, |shell, cx| {
+        clear_media_overlays(shell, cx);
+        inject_media_card(
+            shell,
+            cx,
+            node,
+            MediaPhase::Stopped,
+            Some(0),
+            Vec::new(),
+            None,
+        );
+    });
+    capture(cx, directory.join("inspector.png"));
+    shell.update(cx, |shell, cx| {
+        inject_media_card(
+            shell,
+            cx,
+            node,
+            MediaPhase::Stopped,
+            Some(0),
+            vec![2, 5],
+            None,
+        );
+    });
+    capture(cx, directory.join("inspector-missing.png"));
+    shell.update(cx, |shell, cx| {
+        clear_media_overlays(shell, cx);
+    });
+}
+
 pub fn run_ui_capture() -> anyhow::Result<()> {
     let directory = std::env::args()
         .nth(1)
@@ -581,6 +1324,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
     std::fs::create_dir_all(&directory)?;
     let meter_capture = std::env::var_os("MOIREN_CAPTURE_METERS").is_some();
     let live_cards = std::env::var_os("MOIREN_CAPTURE_GRAPH_LIVE").is_some();
+    let media_capture = std::env::var_os("MOIREN_CAPTURE_MEDIA").is_some();
     let recovery_capture =
         cfg!(windows) && std::env::var_os("MOIREN_CAPTURE_AUDIO_RECOVERY").is_some();
     #[cfg(feature = "ui-profiler")]
@@ -763,6 +1507,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             "Meter" => NodeKind::Meter,
                             "SpectrumAnalyzer" => NodeKind::SpectrumAnalyzer,
                             "ChannelSplitter" => NodeKind::ChannelSplitter,
+                            "MediaPlaylist" => NodeKind::MediaPlaylist,
                             "Plugin" => NodeKind::Plugin,
                             _ => {
                                 eprintln!("Unknown graph card: {requested}");
@@ -1022,6 +1767,11 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                     shell.update(cx, |s, cx| s.set_page(Page::Mixer, cx));
                     settle(window, &shell, None, &capture_failure, cx).await;
                     capture(cx, directory.join(format!("mixer-sidechain-{mode}.png")));
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+                if media_capture {
+                    media_scenes(window, &shell, &directory, &capture_failure, &capture, cx).await;
                     cx.update(|cx| cx.quit());
                     return;
                 }
@@ -1399,6 +2149,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         output_endpoint_id: None,
                         plugin: None,
                         tint: None,
+                        media: None,
                     });
                     shell.graph_view.node_positions.insert(id, (420., 230.));
                     let curve = demo_spectrum_curve();

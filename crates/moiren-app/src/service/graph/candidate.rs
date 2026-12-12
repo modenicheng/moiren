@@ -137,6 +137,7 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
         | GraphEdit::SetMixer { node: id, .. }
         | GraphEdit::RemoveNode(id)
         | GraphEdit::SetLabel { node: id, .. }
+        | GraphEdit::EditMedia { node: id, .. }
         | GraphEdit::SetNodeTint { node: id, .. }
         | GraphEdit::SetGain { node: id, .. }
         | GraphEdit::SetPan { node: id, .. }
@@ -229,6 +230,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         | GraphEdit::SetMono { .. }
         | GraphEdit::SetSwap { .. }
         | GraphEdit::SetLabel { .. }
+        | GraphEdit::EditMedia { .. }
         | GraphEdit::SetNodeTint { .. } => false,
     }
 }
@@ -298,6 +300,14 @@ pub fn validate_node_state(
                     .into(),
             );
         }
+    }
+    if let Some(media) = &state.media {
+        if kind != NodeKind::MediaPlaylist {
+            return Err("Only Media Playlist nodes can carry a playlist".into());
+        }
+        media.validate()?;
+    } else if kind == NodeKind::MediaPlaylist {
+        return Err("The Media Playlist node is missing its playlist state".into());
     }
     Ok(())
 }

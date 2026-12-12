@@ -3,6 +3,7 @@
 use moiren_core::graph::{LogicalGraph, NodeKind};
 use moiren_engine::{
     host::{EngineProject, NodeConfig},
+    media::MediaSettings,
     meter::MeterSettings,
     processor::{ChannelMapperSettings, DelaySettings, EqSettings, GateSettings, LimiterSettings},
     recorder::RecorderSettings,
@@ -23,6 +24,7 @@ pub enum BuiltinState {
     Recorder(RecorderSettings),
     Meter(MeterSettings),
     SpectrumAnalyzer(SpectrumSettings),
+    MediaPlaylist(MediaSettings),
 }
 
 /// Materialize the candidate routing as one row per output and column per input.
@@ -55,6 +57,7 @@ impl BuiltinState {
             NodeKind::Recorder => Self::Recorder(RecorderSettings::default()),
             NodeKind::Meter => Self::Meter(MeterSettings::default()),
             NodeKind::SpectrumAnalyzer => Self::SpectrumAnalyzer(SpectrumSettings::default()),
+            NodeKind::MediaPlaylist => Self::MediaPlaylist(MediaSettings::default()),
             _ => Self::None,
         }
     }
@@ -128,6 +131,13 @@ impl BuiltinState {
         }
     }
 
+    pub fn media_playlist(&self) -> Option<&MediaSettings> {
+        match self {
+            Self::MediaPlaylist(settings) => Some(settings),
+            _ => None,
+        }
+    }
+
     /// The settings as one engine `NodeConfig`. For Gate and Limiter (like
     /// Compressor) preparation no longer calls this since design 27's S3b-2:
     /// it keeps them prepared from their default static shape and ships the
@@ -152,6 +162,9 @@ impl BuiltinState {
                 NodeKind::SpectrumAnalyzer,
                 NodeConfig::SpectrumAnalyzer(settings),
             ),
+            Self::MediaPlaylist(settings) => {
+                (NodeKind::MediaPlaylist, NodeConfig::MediaPlaylist(settings))
+            }
         };
         if kind != expected {
             return Err(format!(

@@ -6,6 +6,7 @@ pub mod buffer;
 pub mod compiler;
 pub mod control;
 pub mod host;
+pub mod media;
 pub mod meter;
 pub mod node;
 pub mod processor;

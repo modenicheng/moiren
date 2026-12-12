@@ -22,7 +22,14 @@ pub(super) fn zoom(this: &Entity<StudioShell>) -> Rc<ZoomFn> {
     Rc::new(
         move |(factor, anchor, input), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
-                if shell.graph_gestures.application.is_some() {
+                if shell.graph_gestures.application.is_some()
+                    || shell.graph_gestures.media_seek.is_some()
+                    || shell
+                        .graph_gestures
+                        .media
+                        .as_ref()
+                        .is_some_and(|gesture| gesture.moved)
+                {
                     return;
                 }
                 use gpui_kit::TouchPhase;
@@ -166,7 +173,17 @@ pub(super) fn background_move(
                     return;
                 }
                 if pressed == Some(MouseButton::Left)
+                    && super::media_seek::pointer_move(shell, position, cx)
+                {
+                    return;
+                }
+                if pressed == Some(MouseButton::Left)
                     && super::virtual_apps::pointer_move(shell, position, cx)
+                {
+                    return;
+                }
+                if pressed == Some(MouseButton::Left)
+                    && super::media_card::pointer_move(shell, position, cx)
                 {
                     return;
                 }
@@ -174,6 +191,13 @@ pub(super) fn background_move(
                 press_selection_drag(shell, x, y, cx);
                 press_node_drag(shell, window, x, y, cx);
                 press_pan_grab(shell, x, y, cx);
+            });
+            // The media card's tooltip rides the same pointer reports as the
+            // hover tracking: sync after the gestures had their turn (the
+            // gesture branch's borrow of `window` ends with the update
+            // above). A no-op unless the hit says something new.
+            this.update(cx, |shell, cx| {
+                super::media_tooltip::sync(shell, window, cx)
             });
         },
     )
@@ -191,6 +215,14 @@ fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<
     shell.graph_gestures.pan_grab = None;
     shell.graph_gestures.knob_drag = None;
     let application_ended = shell.graph_gestures.application.take().is_some();
+    // The reorder gesture ends here too when its release
+    // went missing: dropped without a dispatch, exactly
+    // like the application rows above.
+    let media_ended = shell.graph_gestures.media.take().is_some();
+    // The waveform scrub likewise: its own release path has normally
+    // already taken it (and dispatched), so this is the belt for the
+    // releases the window dropped — dropped without a seek.
+    let seek_ended = shell.graph_gestures.media_seek.take().is_some();
     // The card drag commits here, at release: positions
     // were frozen during the gesture, so this is the one
     // place they move (audit A-1).
@@ -202,10 +234,26 @@ fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<
     // The drag end must reach the screen: the cached canvas
     // un-hides the dragged entities and paints their
     // committed positions.
-    if drag_ended || application_ended {
+    if drag_ended || application_ended || media_ended || seek_ended {
         cx.notify();
     }
     shell.sync_drag_demand();
+}
+
+/// The pointer left the canvas, for a panel or the chrome: the canvas's
+/// hover settles as if the pointer had reported a point no control owns.
+/// The canvas only hears pointer reports while it is hovered, so without
+/// this the last hover it tracked stayed painted until the pointer came
+/// back. A running gesture keeps its frozen hover: it owns the pointer
+/// until it ends.
+pub(in crate::ui::pages::graph) fn pointer_left_canvas(
+    shell: &mut StudioShell,
+    cx: &mut Context<StudioShell>,
+) {
+    if shell.drag_active() {
+        return;
+    }
+    release_hover_tracking(shell, f32::NAN, f32::NAN, cx);
 }
 
 /// Release-side hover tracking, for the fault tooltip: tracked here,
@@ -228,6 +276,7 @@ fn release_hover_tracking(
             | HitTarget::Application { node: id, .. }
             | HitTarget::MatrixCell { node: id, .. }
             | HitTarget::CardAction { node: id, .. }
+            | HitTarget::Media { node: id, .. }
             | HitTarget::Meter { node: id }
             | HitTarget::Badge { node: id } => id.to_owned(),
             HitTarget::Port(port) => return frame.world.node_of_port(port),
@@ -251,13 +300,64 @@ fn release_hover_tracking(
             return None;
         };
         Some(super::virtual_apps::HoveredApplication {
-            node: resolve_node(&frame.world, node)?,
+            node: frame.world.node_id(node)?,
             row: index,
             control,
         })
     });
     if shell.graph_view.hovered_application != application {
         shell.graph_view.hovered_application = application;
+        cx.notify();
+    }
+    // The media card's hovered control: the same story as the application
+    // row above — a change costs one frame, never a rebuild. A reorder
+    // gesture owns the pointer while it runs, so nothing moves under it.
+    let media = shell.graph_view.canvas_frame.read().and_then(|frame| {
+        let HitTarget::Media { node, control } = frame.hit_test((x, y))? else {
+            return None;
+        };
+        Some((frame.world.node_id(node)?, control))
+    });
+    if !shell.drag_active() && shell.graph_view.hovered_media != media {
+        // The handle slot crossfades when the hover moves between slots:
+        // the slot that changed is the row just entered, or — when the
+        // pointer left every row — the row just left, whose grip then
+        // fades out while nothing is hovered. A fade running on another
+        // slot is simply replaced; one on this very slot reverses from
+        // where it stands.
+        let old_slot = shell.graph_view.hovered_media.and_then(|(node, control)| {
+            control
+                .row()
+                .map(|row| super::media_hover::HandleSlot { node, row })
+        });
+        let new_slot = media.and_then(|(node, control)| {
+            control
+                .row()
+                .map(|row| super::media_hover::HandleSlot { node, row })
+        });
+        if old_slot != new_slot {
+            let slot = new_slot
+                .or(old_slot)
+                .expect("the slots differ, so one of them is set");
+            shell.graph_view.media_handle_fade = Some(super::media_hover::HandleFade::begin(
+                shell.graph_view.media_handle_fade,
+                slot,
+                new_slot.is_some(),
+                Instant::now(),
+            ));
+        }
+        shell.graph_view.hovered_media = media;
+        cx.notify();
+    }
+    // The waveform strip's hover preview follows the pointer itself, not
+    // only its control: a report inside the strip costs one frame (never a
+    // rebuild), so the time cursor tracks the pointer while the session is
+    // otherwise idle — nothing else would ask for a frame.
+    if !shell.drag_active()
+        && media.is_some_and(|(_, control)| {
+            control == crate::ui::pages::graph::graph_canvas::MediaControl::Seek
+        })
+    {
         cx.notify();
     }
     if shell.graph_view.hovered_node != hovered {
@@ -480,7 +580,7 @@ pub(super) fn background_down(
                 if event.button == MouseButton::Left
                     && let Some(frame) = shell.graph_view.canvas_frame.read()
                     && let Some(HitTarget::Meter { node }) = frame.hit_test(anchor)
-                    && let Some(node_id) = resolve_node(&frame.world, node)
+                    && let Some(node_id) = frame.world.node_id(node)
                 {
                     if shell.begin_pointer_session(window) {
                         return;
@@ -495,6 +595,8 @@ pub(super) fn background_down(
                 if event.button != MouseButton::Left {
                     shell.graph_gestures.connection_drag = None;
                     shell.graph_gestures.application = None;
+                    shell.graph_gestures.media = None;
+                    shell.graph_gestures.media_seek = None;
                     shell.graph_gestures.knob_drag = None;
                 }
                 match event.button {
@@ -536,7 +638,14 @@ pub(super) fn scroll_pan(this: &Entity<StudioShell>) -> WindowAppFn<(f32, f32)> 
     Box::new(
         move |(dx, dy): (f32, f32), _window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
-                if shell.graph_gestures.application.is_some() {
+                if shell.graph_gestures.application.is_some()
+                    || shell.graph_gestures.media_seek.is_some()
+                    || shell
+                        .graph_gestures
+                        .media
+                        .as_ref()
+                        .is_some_and(|gesture| gesture.moved)
+                {
                     return;
                 }
                 shell.graph_view.camera.pan_by(dx, dy);
@@ -598,17 +707,6 @@ pub(super) fn camera_fit(
             });
         },
     )
-}
-
-/// Resolves a canvas node id back to its `NodeId` through the projected
-/// world — the reverse of the render-path id conversion, shared by every
-/// card-anchored gesture.
-fn resolve_node(world: &CanvasWorld, id: &str) -> Option<moiren_core::graph::NodeId> {
-    world
-        .nodes
-        .iter()
-        .find(|node| node.id == id)
-        .and_then(|node| node.node_id)
 }
 
 /// The 6 screen-px snap threshold, in world units at the frame's zoom.
@@ -891,7 +989,7 @@ pub(super) fn knob_down(
                 if shell.begin_pointer_session(window) {
                     return;
                 }
-                let Some(node_id) = resolve_node(&nodes, &id) else {
+                let Some(node_id) = nodes.node_id(&id) else {
                     return;
                 };
                 let current = shell
@@ -967,7 +1065,7 @@ pub(super) fn chip(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // The chip selects its card like a press anywhere on it, then
@@ -1040,7 +1138,7 @@ pub(super) fn matrix_cell(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            if let Some(node) = resolve_node(&nodes, &id) {
+            if let Some(node) = nodes.node_id(&id) {
                 shell.select_single_node(node);
                 shell.state.update(cx, |state, _| {
                     state.dispatch(AppRequest::EditGraph(
@@ -1071,7 +1169,7 @@ pub(super) fn record(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // Like the chip, a transport press selects its card; the
@@ -1109,7 +1207,7 @@ pub(super) fn badge(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // The badge opens the fault popover on the card's fault group;
@@ -1138,7 +1236,7 @@ pub(super) fn knob_wheel(
     let nodes = world.clone();
     Rc::new(move |(id, control, notches), _, cx| {
         this.update(cx, |shell, cx| {
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             let edit = {
@@ -1172,7 +1270,7 @@ pub(super) fn expand(
             if shell.begin_pointer_session(window) {
                 return;
             }
-            let Some(node_id) = resolve_node(&nodes, &id) else {
+            let Some(node_id) = nodes.node_id(&id) else {
                 return;
             };
             // The card's three-dot glyph opens the same node context menu a

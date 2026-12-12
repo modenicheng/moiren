@@ -14,6 +14,11 @@ pub enum JobPriority {
     Prepare,
     Cleanup,
     PluginScan,
+    /// Whole-file console analysis of the highlighted media track (peaks,
+    /// tags, cover). Its own single-slot lane: one analysis decodes a whole
+    /// file and can run for seconds, so it must neither block nor be blocked
+    /// by imports and plugin scans.
+    MediaAnalysis,
 }
 struct Lane {
     sender: Option<SyncSender<Job>>,
@@ -81,13 +86,14 @@ impl Drop for Lane {
     }
 }
 
-/// Preparation, cleanup, and plugin scans have independent single-slot lanes.
-/// Never put owned sessions into the convenience API: use `try_submit_owned`
-/// and retain refusals instead.
+/// Preparation, cleanup, plugin scans, and media analyses have independent
+/// single-slot lanes. Never put owned sessions into the convenience API: use
+/// `try_submit_owned` and retain refusals instead.
 pub struct JobPool {
     prepare: Lane,
     cleanup: Lane,
     plugin_scan: Lane,
+    media_analysis: Lane,
 }
 impl JobPool {
     pub fn new() -> io::Result<Self> {
@@ -95,6 +101,7 @@ impl JobPool {
             prepare: Lane::new("app-prepare")?,
             cleanup: Lane::new("app-cleanup")?,
             plugin_scan: Lane::new("app-plugin-scan")?,
+            media_analysis: Lane::new("app-media-analysis")?,
         })
     }
     pub fn try_submit(&mut self, priority: JobPriority, job: Job) -> Result<(), DispatchError> {
@@ -110,17 +117,28 @@ impl JobPool {
             JobPriority::Prepare => &self.prepare,
             JobPriority::Cleanup => &self.cleanup,
             JobPriority::PluginScan => &self.plugin_scan,
+            JobPriority::MediaAnalysis => &self.media_analysis,
         }
         .submit(job)
     }
     pub fn is_idle(&self) -> bool {
-        [&self.prepare, &self.cleanup, &self.plugin_scan]
-            .iter()
-            .all(|lane| !lane.busy.load(Ordering::Acquire))
+        [
+            &self.prepare,
+            &self.cleanup,
+            &self.plugin_scan,
+            &self.media_analysis,
+        ]
+        .iter()
+        .all(|lane| !lane.busy.load(Ordering::Acquire))
     }
     /// Close and join fixed workers after all submitted jobs have drained.
     pub fn shutdown(&mut self) {
-        let mut lanes = [&mut self.prepare, &mut self.cleanup, &mut self.plugin_scan];
+        let mut lanes = [
+            &mut self.prepare,
+            &mut self.cleanup,
+            &mut self.plugin_scan,
+            &mut self.media_analysis,
+        ];
         for lane in &mut lanes {
             lane.sender.take();
         }
@@ -129,7 +147,12 @@ impl JobPool {
         }
     }
     pub fn reap_finished(&mut self) {
-        for lane in [&mut self.prepare, &mut self.cleanup, &mut self.plugin_scan] {
+        for lane in [
+            &mut self.prepare,
+            &mut self.cleanup,
+            &mut self.plugin_scan,
+            &mut self.media_analysis,
+        ] {
             if lane
                 .thread
                 .as_ref()

@@ -14,10 +14,31 @@ pub mod graph_canvas_view;
 mod headline;
 mod interactions;
 mod library;
+mod media_card;
+mod media_clear;
+mod media_drag;
+mod media_drop;
+mod media_hover;
+mod media_live;
+mod media_scrollbar;
+mod media_seek;
+// Visible past the graph module: the shell constructor builds the page's
+// tooltip overlay (`graph::media_tooltip::overlay`).
+pub(in crate::ui) mod media_tooltip;
 pub mod node_catalog;
+mod playlist_menu;
 pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
+};
+pub(in crate::ui) use media_card::sync_media_scroll;
+// Only the screenshot scenes arm the confirmation directly; they exist
+// under the test feature alone.
+#[cfg(feature = "gpui-test")]
+pub(in crate::ui) use media_clear::arm as arm_media_clear;
+pub(in crate::ui) use media_clear::sync as sync_media_clear;
+pub(crate) use playlist_menu::{
+    PlaylistMenu, overlay as playlist_menu_overlay, sync as sync_playlist_menu,
 };
 mod node_inspector;
 pub(super) mod vad_sessions;
@@ -54,6 +75,14 @@ pub(crate) struct GraphInteractionState {
     pub(crate) connection_drag: Option<ConnectionDrag>,
     pub(crate) knob_drag: Option<KnobDrag>,
     pub(in crate::ui) application: Option<virtual_apps::Gesture>,
+    /// The media card's in-flight track-row reorder drag; its `moved` flag
+    /// drives the same frame demand and canvas yield as the gestures above.
+    pub(in crate::ui) media: Option<media_card::Gesture>,
+    /// The media card's in-flight waveform scrub: armed by a press on the
+    /// strip, it paces seeks while the pointer drags and settles one final
+    /// seek at release. Armed counts as a drag for the frame demand and the
+    /// canvas yield, like every other card gesture.
+    pub(in crate::ui) media_seek: Option<media_seek::Gesture>,
     pub(crate) pan_grab: Option<(f32, f32)>,
     background_click: Option<(f32, f32)>,
     right_press: Option<(f32, f32)>,
@@ -202,6 +231,12 @@ impl StudioShell {
         self.graph_gestures.connection_drag = None;
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
+        self.graph_gestures.media = None;
+        self.graph_gestures.media_seek = None;
+        // A fresh pointer session folds the playlist menu too. The
+        // occluding layer normally eats presses outside it first; this is
+        // the belt for paths that bypass the layer.
+        self.graph_view.playlist_menu = None;
         self.sync_drag_demand();
         if self.graph_gestures.hand_tool {
             let position = window.mouse_position();
@@ -233,6 +268,7 @@ impl StudioShell {
         let cancelled = self.drag_active()
             || committed
             || self.graph_gestures.background_click.is_some()
+            || self.graph_gestures.media.is_some()
             || self.cancel_active_drags();
         self.graph_gestures.connection_drag = None;
         self.graph_gestures.pan_grab = None;
@@ -240,12 +276,15 @@ impl StudioShell {
         self.graph_gestures.selection_drag = None;
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
+        self.graph_gestures.media = None;
+        self.graph_gestures.media_seek = None;
         // Keyboard focus stays on the canvas while the page's popovers are
         // open, so Escape lands here: it dismisses them too. The session
         // popover and the context menu ride along — they can be open on
         // any page, and on the graph page this is the Escape path that
         // reaches them.
         let dismissed = self.graph_view.binding_menu.take().is_some()
+            | std::mem::take(&mut self.graph_view.playlist_menu).is_some()
             | std::mem::take(&mut self.graph_view.context_menu).is_some()
             | std::mem::take(&mut self.graph_gestures.right_press).is_some()
             | std::mem::take(&mut self.chrome.project_menu);
@@ -580,6 +619,17 @@ pub(crate) fn page(
             guides,
             drag_hidden,
             application_scroll: shell.graph_view.application_scroll.snapshot(),
+            media_scroll: shell.graph_view.media_scroll.snapshot(),
+            // A track drag-sort past its threshold empties the dragged
+            // row's slot in the cached paint; the hot layer paints the
+            // ghost. The key carries the gesture's identity, so the capture
+            // refreshes exactly at its start and end.
+            media_drag: shell
+                .graph_gestures
+                .media
+                .as_ref()
+                .filter(|gesture| gesture.moved)
+                .map(|gesture| (gesture.node, gesture.from)),
         },
         crate::ui::pages::graph::graph_canvas_view::CanvasCallbacks {
             focus: shell.graph_view.focus.clone(),
@@ -601,6 +651,11 @@ pub(crate) fn page(
             on_app_row: virtual_apps::press(&this),
             on_app_release: virtual_apps::release(&this),
             on_record: interactions::record(&this, &world),
+            on_media_control: media_card::press(&this, &world),
+            on_media_handle: media_card::handle_press(&this),
+            on_media_release: media_card::release(&this),
+            on_media_seek_press: media_seek::press(&this),
+            on_media_seek_release: media_seek::release(&this),
             on_badge: interactions::badge(&this, &world),
             on_knob_wheel: interactions::knob_wheel(&this, &world),
             on_expand: interactions::expand(&this, &world),
@@ -613,6 +668,7 @@ pub(crate) fn page(
             on_zoom: interactions::zoom(&this),
             on_pan: interactions::scroll_pan(&this),
             on_application_scroll: virtual_apps::scroll(&this),
+            on_media_scroll: media_card::scroll(&this),
             on_select_node: interactions::select_node(&this, &world),
             on_select_wire: interactions::select_wire(&this),
             on_camera_fit: interactions::camera_fit(&this, &world),

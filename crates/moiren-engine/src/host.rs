@@ -15,8 +15,9 @@ pub use model::*;
 pub use project::*;
 pub use signals::{
     ManagedEffectiveSource, ManagedEffectiveSourceSubscription, ManagedLevelSubscription,
-    ManagedLevelTopic, ManagedRecorderReader, ManagedReductionSource, ManagedReductionSubscription,
-    ManagedSignalSubscription, ManagedSpectrumSubscription, ManagedSpectrumTopic,
+    ManagedLevelTopic, ManagedMediaFeed, ManagedRecorderReader, ManagedReductionSource,
+    ManagedReductionSubscription, ManagedSignalSubscription, ManagedSpectrumSubscription,
+    ManagedSpectrumTopic,
 };
 pub use snapshot::*;
 
@@ -243,6 +244,11 @@ impl<S: ProcessingSample> EngineHost<S> {
             shared: Arc::clone(&self.shared),
         }
     }
+    /// Managed media endpoint of a playlist node; see
+    /// [`EngineObserver::media_feed`].
+    pub fn media_feed(&self, node: moiren_core::graph::NodeId) -> Result<ManagedMediaFeed, String> {
+        self.observer().media_feed(node)
+    }
 }
 impl<S: ProcessingSample> Drop for EngineHost<S> {
     fn drop(&mut self) {
@@ -388,5 +394,8 @@ impl EngineObserver {
         node: moiren_core::graph::NodeId,
     ) -> Result<ManagedRecorderReader, String> {
         self.shared.signals.recorder_reader(node)
+    }
+    pub fn media_feed(&self, node: moiren_core::graph::NodeId) -> Result<ManagedMediaFeed, String> {
+        self.shared.signals.media_feed(node)
     }
 }

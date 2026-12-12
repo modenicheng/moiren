@@ -68,7 +68,13 @@ pub fn compile_update_with_reuse<S: ProcessingSample>(
     let observer_reuse = std::mem::take(&mut bindings.observer_reuse);
     for &(node, previous) in reuse.nodes {
         let kind = graph.get_node(node).map_err(CompileError::from)?.kind();
-        if matches!(kind, NodeKind::Source | NodeKind::Sink) {
+        // A media playlist carries a prepared IO source like a device node:
+        // reusing it keeps the queued audio and its control-side feed alive
+        // across updates that do not rebuild the node.
+        if matches!(
+            kind,
+            NodeKind::Source | NodeKind::Sink | NodeKind::MediaPlaylist
+        ) {
             bindings.bind_reused_io(node, basis.clone(), previous)?;
         }
     }

@@ -10,7 +10,9 @@ use super::graph_canvas_view::{
 };
 use super::*;
 use crate::service::RecordingPhase;
-use crate::ui::pages::graph::graph_canvas::{CanvasFrame, RecordingLayout};
+use crate::ui::pages::graph::graph_canvas::{
+    CanvasFrame, MediaControl, MediaPaint, RecordingLayout,
+};
 use crate::ui::shell::hot::{HotLayerView, HotSurface};
 use crate::ui::shell::panel::{ArcSnapshot, CachedPanel, PanelHost, PublishRef};
 use std::rc::Rc;
@@ -56,6 +58,7 @@ pub(crate) struct ControlsKey {
     canvas: Option<(f32, f32)>,
     selected_nodes: Vec<moiren_core::graph::NodeId>,
     application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    media_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
     // The connection drag's identity: which port it pulls from and — when
     // it picked an edge up off its input — that input. The cursor moves per
@@ -69,6 +72,11 @@ pub(crate) struct ControlsKey {
     // through the hot layer at the live offset), so the flag must flip the
     // key exactly at drag start and end.
     node_drag: bool,
+    // A track drag-sort is past its threshold: the cached canvas paints the
+    // dragged row's slot empty for the gesture's whole duration (the hot
+    // layer paints the ghost), so the gesture's identity — card and row —
+    // must flip the key exactly at drag start and end.
+    media_drag: Option<(moiren_core::graph::NodeId, usize)>,
     // Snap alignment guides: their world coordinate changes only when the
     // snap target does, so each transition costs one rebuild — not one per
     // pointer report.
@@ -96,12 +104,19 @@ impl ControlsKey {
             canvas: shell.graph_view.canvas_size,
             selected_nodes: shell.selection.nodes.iter().copied().collect(),
             application_scroll: shell.graph_view.application_scroll.snapshot(),
+            media_scroll: shell.graph_view.media_scroll.snapshot(),
             selected_route: shell.selection.route,
             connection_drag: shell
                 .graph_gestures
                 .connection_drag
                 .map(|drag| (drag.port, drag.detached.map(|picked| picked.destination))),
             node_drag: shell.graph_gestures.node_drag.is_some(),
+            media_drag: shell
+                .graph_gestures
+                .media
+                .as_ref()
+                .filter(|gesture| gesture.moved)
+                .map(|gesture| (gesture.node, gesture.from)),
             guides: shell.graph_gestures.drag_guides.unwrap_or_default(),
             hand_tool: shell.graph_gestures.hand_tool,
             sidebar_open: shell.chrome.sidebar_open,
@@ -253,6 +268,10 @@ pub(crate) struct GraphViewState {
     pub(crate) context_menu: Option<super::ContextMenu>,
     pub(crate) binding_menu: Option<super::BindingMenu>,
     pub(crate) binding_menu_scroll: ScrollHandle,
+    /// The playlist chip's open dropdown, anchored under the chip that
+    /// opened it (the binding menu's twin for the media card).
+    pub(crate) playlist_menu: Option<super::PlaylistMenu>,
+    pub(crate) playlist_menu_scroll: ScrollHandle,
     pub(crate) pending_node_spawn: Option<super::PendingNodeSpawn>,
     pub(crate) node_search: Entity<component::input::InputState>,
     pub(crate) controls: Entity<GraphPanelHost>,
@@ -261,8 +280,37 @@ pub(crate) struct GraphViewState {
     pub(crate) overlays: crate::ui::pages::graph::graph_canvas::OverlayRects,
     pub(crate) canvas_size: Option<(f32, f32)>,
     pub(in crate::ui) application_scroll: super::virtual_apps::ApplicationScroll,
+    /// Media card list offsets (unscaled), the same shape as the
+    /// application rows': shared between the wheel handler and the cached
+    /// canvas frame, snapshotted into the cache key.
+    pub(in crate::ui) media_scroll: super::media_card::MediaScroll,
     pub(crate) hovered_node: Option<moiren_core::graph::NodeId>,
     pub(in crate::ui) hovered_application: Option<super::virtual_apps::HoveredApplication>,
+    /// The media card control under the pointer, maintained by
+    /// `interactions::background_move` (a change costs one notify, never a
+    /// rebuild) and consumed by the media paint bundle.
+    pub(in crate::ui) hovered_media: Option<(moiren_core::graph::NodeId, MediaControl)>,
+    /// The media row handle slot's in-flight crossfade between the drag
+    /// grip and the playing bars, named by the slot (card and row) it
+    /// animates so a grip keeps fading after the pointer left its row;
+    /// `None` means at rest (it is dropped once the fade settles, by
+    /// `StudioShell::expire_handle_fade`).
+    pub(in crate::ui) media_handle_fade: Option<super::media_hover::HandleFade>,
+    /// The clear action's armed confirmation (`media_clear`): the card and
+    /// active playlist it waits on plus when it armed; `None` is at rest.
+    /// Retired by its one-shot patience timer, by the render sync, or by
+    /// the confirming press.
+    pub(in crate::ui) media_clear_confirm: Option<super::media_clear::ClearConfirm>,
+    /// The external file drag's hover target: the media card an OS drag
+    /// currently points at, driving the hot layer's drop highlight.
+    pub(in crate::ui) media_drop: Option<super::media_drop::MediaDrop>,
+    /// The most recent media-card tooltip `media_tooltip::sync` requested —
+    /// the dedup record: the same text at the same anchor must not re-run
+    /// the overlay's show/switch animation on every pointer report.
+    pub(in crate::ui) media_tooltip: Option<super::media_tooltip::MediaTooltip>,
+    /// The page's own managed-tooltip layer instance: mounted by [`mount`],
+    /// driven by `media_tooltip::sync`/`::press`, hidden by `set_page`.
+    pub(crate) media_tooltip_overlay: Entity<gpui_kit::base::TooltipOverlay>,
     pub(crate) spectrum_scratch: Vec<f32>,
     /// The canvas world from the last rebuild, reused whenever nothing it
     /// contains moved (audit A-1).
@@ -287,6 +335,10 @@ pub(crate) struct GraphViewState {
     /// The canvas painters' text shaping cache, shared by the cached paint
     /// and the hot layer (audit A-1).
     pub(in crate::ui) shapes: crate::ui::pages::graph::graph_canvas_view::CanvasShapesHandle,
+    /// The media import file dialog is in flight; re-entry while its async
+    /// answer is pending would stack dialogs (the same guard as the plugin
+    /// import's `import_dialog_open`).
+    pub(crate) media_import_dialog: bool,
 }
 
 impl GraphViewState {
@@ -332,6 +384,11 @@ pub(crate) fn mount(shell: &StudioShell, this: &Entity<StudioShell>) -> AnyEleme
         // Keep interactive scrollbars outside the cached canvas and above its
         // live row paint. Prepaint uses the just-published canvas geometry.
         .child(super::virtual_apps::scrollbars(shell, this))
+        .child(super::media_scrollbar::scrollbars(shell, this))
+        // The media card's managed tooltips: an empty overlay renders an
+        // empty div, so it takes no room until a bubble is up; its deferred
+        // bubble draws at the window layer, above every card.
+        .child(shell.graph_view.media_tooltip_overlay.clone())
         .into_any_element()
 }
 
@@ -368,6 +425,8 @@ impl HotSurface for GraphMeters {
             #[cfg(feature = "gpui-test")]
             let began = std::time::Instant::now();
             shell.pump_meters(cx);
+            super::media_drag::pump(shell, cx);
+            shell.expire_handle_fade();
             #[cfg(feature = "gpui-test")]
             {
                 let mut trace = shell.trace.borrow_mut();
@@ -396,11 +455,15 @@ impl HotSurface for GraphMeters {
         shell.update(cx, |shell, cx| {
             paint_graph_meter_frame(frame, shell, window, cx);
             paint_recorder_readouts(frame, shell, window, cx);
+            super::media_live::paint_readouts(frame, shell, window, cx);
             paint_dragged_entities(frame, shell, window, cx);
             paint_connection_ghost(frame, shell, window, cx);
             paint_box_select_band(frame, shell, window, cx);
             paint_fault_tooltip(frame, shell, window, cx);
             paint_app_interaction(frame, shell, window, cx);
+            super::media_live::paint_interaction(frame, shell, window, cx);
+            super::media_drag::paint(frame, shell, window, cx);
+            super::media_drop::paint(frame, shell, window, cx);
         });
     }
 }
@@ -515,6 +578,12 @@ fn paint_dragged_entities(
                     crate::ui::pages::graph::graph_canvas_view::NodeLive {
                         meters: reading.as_ref(),
                         spectrum,
+                        media: MediaPaint {
+                            scroll: frame.media_scroll(id),
+                            // A card drag and a track drag are separate
+                            // gestures: the rows ride the card whole here.
+                            dragging: None,
+                        },
                     },
                     crate::ui::pages::graph::graph_canvas_view::Paint {
                         shapes: &mut shapes,
@@ -551,6 +620,24 @@ fn paint_dragged_entities(
                             shapes: &mut shapes,
                             window,
                         },
+                        cx,
+                    );
+                }
+                drop(shapes);
+                // The media console's live content rides the drag with its
+                // card — clock, waveform and progress, playing bars — read
+                // every frame like at rest, at the card's live position.
+                if node.media.is_some() {
+                    super::media_live::paint_card_readouts(
+                        frame,
+                        super::media_live::CardReadouts {
+                            node,
+                            layout: &layout,
+                            resting: None,
+                            overlays: &[],
+                        },
+                        shell,
+                        window,
                         cx,
                     );
                 }

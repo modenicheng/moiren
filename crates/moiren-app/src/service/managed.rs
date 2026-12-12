@@ -10,13 +10,19 @@ use moiren_engine::host::{
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Mutex, atomic::AtomicBool},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize},
+    },
     time::{Duration, Instant},
 };
+mod analysis;
 mod driver;
+mod imports;
 mod lifecycle;
 mod meters;
 mod parameters;
+mod playback;
 mod recordings;
 #[cfg(test)]
 mod tests;
@@ -98,6 +104,15 @@ enum Completion {
         token: PluginScanToken,
         result: Result<PluginScanConfig, BackendError>,
     },
+    MediaImport {
+        token: u64,
+        node: NodeId,
+        playlist: usize,
+        outcome: ScanOutcome<Track>,
+    },
+    MediaAnalysis {
+        outcome: AnalysisOutcome,
+    },
     Exports(Result<super::exports::runtime::Batch, String>),
 }
 
@@ -148,6 +163,29 @@ struct PluginScanState {
     active: Option<ActivePluginScan>,
     cache_to_save: Option<Arc<plugin_cache::ScanCache>>,
 }
+
+/// Media import bookkeeping: at most one in-flight scan at a time; requests
+/// that arrive while the single-slot scan lane is busy queue in arrival
+/// order, and a completion whose token no longer matches the active entry
+/// is dropped without touching context or graph (`imports`).
+#[derive(Default)]
+struct MediaImportState {
+    next_token: u64,
+    active: Option<ActiveMediaImport>,
+    /// Requests waiting for the scan lane, oldest first. Plain data only —
+    /// no job, permit, or completion credit is held, so draining and exit
+    /// never wait on these.
+    pending: VecDeque<(NodeId, Vec<PathBuf>)>,
+}
+
+struct ActiveMediaImport {
+    token: u64,
+    node: NodeId,
+    playlist: usize,
+    /// `(scanned, found)` progress written by the scan worker and read once
+    /// per service tick (`imports::poll_media_imports`).
+    progress: Arc<(AtomicUsize, AtomicUsize)>,
+}
 /// Delay before a structure edit automatically applies; consecutive edits
 /// within the window coalesce into one rebuild.
 const AUTO_APPLY_DELAY: Duration = Duration::from_millis(200);
@@ -165,6 +203,12 @@ pub struct ManagedDriver {
     /// Live recording sessions, one per recorder node at most; each reserves
     /// its cleanup slot upfront (see `recordings::OwnedRecording`).
     recording_sessions: BTreeMap<NodeId, recordings::OwnedRecording>,
+    /// Live media playback sessions, one per media playlist node at most;
+    /// each reserves its cleanup slot upfront (see `playback::OwnedPlayback`).
+    playback_sessions: BTreeMap<NodeId, playback::OwnedPlayback>,
+    /// Round-robin cursor of the per-tick missing-file probe
+    /// (`playback::MissingProbe`).
+    playback_probe: playback::MissingProbe,
     completions: Option<CompletionQueue<Completion>>,
     edits: Vec<PendingEdit>,
     parameters: Vec<PendingParameter>,
@@ -175,6 +219,12 @@ pub struct ManagedDriver {
     cleaning: usize,
     catalog: CatalogRefresher,
     plugin_scan: PluginScanState,
+    media_imports: MediaImportState,
+    /// The one in-flight console-analysis job's track path; `None` when the
+    /// single-slot analysis lane is free. Never queued: the poll re-decides
+    /// every tick which console track is worth analyzing, so a queue could
+    /// only hold stale work (`analysis`).
+    media_analysis: Option<PathBuf>,
     automatic_startup: bool,
     /// Startup with a restored project: once the first catalog arrives the
     /// restored graph starts as saved. IO nodes whose devices are absent
@@ -239,6 +289,8 @@ impl ManagedDriver {
             },
             owner: None,
             recording_sessions: BTreeMap::new(),
+            playback_sessions: BTreeMap::new(),
+            playback_probe: playback::MissingProbe::default(),
             completions: None,
             edits: Vec::with_capacity(16),
             parameters: Vec::with_capacity(64),
@@ -251,6 +303,8 @@ impl ManagedDriver {
             cleaning: 0,
             catalog: CatalogRefresher::new(false),
             plugin_scan: PluginScanState::default(),
+            media_imports: MediaImportState::default(),
+            media_analysis: None,
             automatic_startup: false,
             automatic_resume: false,
             exiting: false,

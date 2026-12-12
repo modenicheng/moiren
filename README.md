@@ -26,7 +26,7 @@ Windows 管理系统默认输入和输出。应用拖放只请求更改该应用
 
 Settings 中的 Compatible、Balanced、Low 保存期望的延迟档位，保存后下次启动生效。档位映射为设备 buffer 请求（Balanced ≈ 512 帧、Low ≈ 256 帧 @ 48 kHz，无显式配置时），不是队列模型；实际设备周期和初始化 fallback 来自原生观测，请求值不代表实测延迟。档位语义的 canonical 描述见[托管路由与低延迟](docs/designs/14-managed-routing-low-latency.md)。
 
-后端节点覆盖 Input/Output、Gain、Balance/Mono/Swap、Bus、Compressor、EQ、Gate、Limiter、Delay、Channel Mapper、Channel Splitter、Recorder、Meter 和 Spectrum Analyzer。Channel Splitter 将输入各声道拆成可独立连接的单声道输出；Routing 节点库同时提供 Channel Mapper。当前能力边界见[引擎说明](crates/moiren-engine/README.md#builtin-nodes)。
+后端节点覆盖 Input/Output、Gain、Balance/Mono/Swap、Bus、Compressor、EQ、Gate、Limiter、Delay、Channel Mapper、Channel Splitter、Recorder、Media Playlist、Meter 和 Spectrum Analyzer。Channel Splitter 将输入各声道拆成可独立连接的单声道输出；Routing 节点库同时提供 Channel Mapper。当前能力边界见[引擎说明](crates/moiren-engine/README.md#builtin-nodes)。
 
 原生图 IO 为双声道；中间 DSP 的端口宽度独立于设备限制。WASAPI Shared 采用 48 kHz 客户端输出，Windows 转换保留支持的单声道或双声道布局，多声道与非常规 mask 明确拒绝。完整边界见 [Windows 音频后端说明](crates/moiren-windows-audio/README.md)。
 
@@ -44,7 +44,7 @@ cargo test --locked --workspace
 - 应用推子调节该设备上 Windows 共享模式会话的音量。节点内的应用电平来自各应用的 WASAPI 进程回环，无法归属的读数显示为空。节点通过 USB/IP 接收混合后的 PCM，使用 48 kHz，支持单声道和双声道。见 [虚拟播放设备与应用音量验收](docs/validation/vad-application-mixer.md)。
 - ProfessionalBackend 支持在一张图中混用多个 WASAPI Shared/Exclusive 端点和一个立体声 ASIO 驱动，支持 f32/f64 Engine；专业路径使用预计算 windowed-sinc SRC，旧 Clock Bridge 路径仍保留原有算法。没有承诺多输出延迟补偿、物理端到端时延或长期无 XRUN。
 - ASIO 已有能力查询、原生回调诊断和有界通知恢复；FL Studio ASIO 能力查询成功，但持续 IO 与正常停止验收尚未通过，不代表原生声卡已验证。任意多通道路由、多 ASIO 驱动并用、虚拟音频驱动、CLAP/VST3、Named Pipe 和远程控制仍属后续能力。
-- EQ 支持 24 个可增删、旁通和精调的频段；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。
+- EQ 支持 24 个可增删、旁通和精调的频段；Limiter 为零前视 sample-peak；Meter 提供 Sample Peak/RMS，标准 LUFS/True Peak 尚未实现。Recorder 使用有界队列，托管文件线程自动排空和 finalize；慢磁盘造成的整块丢帧、写入失败和最终完成状态可查询。Media Playlist 支持 wav/flac/mp3/ogg/m4a，解码在控制侧、重采样到处理采样率。
 - Compressor / Gate / Limiter 支持外部侧链（sidechain）检测：节点带一个侧链输入端口，检测源默认 Auto（连着外部侧链时走外部，未连线时走主输入）。侧链形状的输入端口已在画布、Mixer、Matrix 与 Inspector 里显示，可在画布连线、在 Matrix 建立；端口按是否声明过称 `SC` / `AUX`（设计 27 R-8）。检测源的选择与侧链控制面板属后续切片。
 - PreFader 支持 Gain 或已绑定 channel strip 的节点，并按各输出端口独立取 tap。
 
@@ -58,4 +58,4 @@ cargo test --locked --workspace
 - [Windows 音频后端、探针与硬件边界](crates/moiren-windows-audio/README.md)
 - [桌面应用与 CLI](crates/moiren-app/README.md)
 - [产品与路线图](docs/Moiren-PRD-Roadmap.md)（早期进度段落以当前实现和本轮验收记录为准）
-- [Graph Compiler](docs/designs/05-graph-compiler.md)、[IO 节点](docs/designs/03-io-nodes.md)、[Compressor 与 Plan swap](docs/designs/06-compressor-plan-swap.md)
+- [Graph Compiler](docs/designs/05-graph-compiler.md)、[IO 节点](docs/designs/03-io-nodes.md)、[Compressor 与 Plan swap](docs/designs/06-compressor-plan-swap.md)、[媒体播放列表](docs/designs/28-media-playlist.md)

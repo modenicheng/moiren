@@ -370,6 +370,16 @@ pub struct StudioShell {
     pub(crate) touchpad: super::touchpad::TouchpadRegistration,
 }
 
+/// The shell's text inputs, assembled together with their subscriptions by
+/// [`StudioShell::input_states`].
+struct ShellInputs {
+    node_search: Entity<component::input::InputState>,
+    settings_plugin_search: Entity<component::input::InputState>,
+    library_plugin_search: Entity<component::input::InputState>,
+    node_name: Entity<component::input::InputState>,
+    media_playlist_name: Entity<component::input::InputState>,
+}
+
 impl StudioShell {
     pub(crate) fn new(
         state: Entity<UiState>,
@@ -401,10 +411,9 @@ impl StudioShell {
             }
             registration
         };
-        // Input-state assembly: the four text inputs and their
+        // Input-state assembly: the five text inputs and their
         // subscriptions (see `input_states` below).
-        let (node_search, settings_plugin_search, library_plugin_search, node_name) =
-            Self::input_states(window, cx);
+        let inputs = Self::input_states(window, cx);
         let meters = MeterSubscriptions::new();
         let startup = startup.unwrap_or_else(|| crate::project::DesktopPreferences {
             preferences: crate::project::load_preferences().unwrap_or_default(),
@@ -480,7 +489,7 @@ impl StudioShell {
                 menu: None,
                 scroll: ScrollHandle::new(),
                 panel: settings_panel,
-                plugins: settings::PluginSettingsState::new(settings_plugin_search),
+                plugins: settings::PluginSettingsState::new(inputs.settings_plugin_search),
             },
             plugin_actions: Default::default(),
             preferences,
@@ -516,8 +525,10 @@ impl StudioShell {
                 context_menu: None,
                 binding_menu: None,
                 binding_menu_scroll: ScrollHandle::new(),
+                playlist_menu: None,
+                playlist_menu_scroll: ScrollHandle::new(),
                 pending_node_spawn: None,
-                node_search,
+                node_search: inputs.node_search,
                 controls: graph_controls,
                 meter_frame: graph_meter_frame,
                 canvas_frame: graph_canvas_frame,
@@ -526,6 +537,13 @@ impl StudioShell {
                 hovered_node: None,
                 application_scroll: Default::default(),
                 hovered_application: None,
+                media_scroll: Default::default(),
+                hovered_media: None,
+                media_handle_fade: None,
+                media_clear_confirm: None,
+                media_drop: None,
+                media_tooltip: None,
+                media_tooltip_overlay: cx.new(|_| graph::media_tooltip::overlay()),
                 spectrum_scratch: Vec::new(),
                 world_cache: None,
                 #[cfg(feature = "gpui-test")]
@@ -534,6 +552,7 @@ impl StudioShell {
                 selected_wire: None,
                 live_readers: None,
                 shapes: Default::default(),
+                media_import_dialog: false,
             },
             matrix: matrix::MatrixPageState::default(),
             mixer: mixer::MixerPageState {
@@ -548,9 +567,12 @@ impl StudioShell {
             #[cfg(feature = "gpui-test")]
             trace: Default::default(),
             inspector: sidebar::InspectorState {
-                node_name,
+                node_name: inputs.node_name,
                 rename_focus: cx.focus_handle(),
                 node_name_editing: None,
+                media_playlist_name: inputs.media_playlist_name,
+                media_playlist_editing: None,
+                media_playlist_name_invalid: false,
                 dials: pages::inspector_dials::InspectorDials::new(window, cx),
                 meters: inspector_meters,
                 meter_layer: inspector_meter_layer,
@@ -568,7 +590,7 @@ impl StudioShell {
                 rail_panel: library_rail_panel,
                 width: theme::LIBRARY_WIDTH,
                 tab: sidebar::LibraryTab::default(),
-                plugin_search: library_plugin_search,
+                plugin_search: inputs.library_plugin_search,
                 plugin_format: None,
                 plugin_group: sidebar::PluginGroupMode::default(),
                 collapsed_groups: Default::default(),
@@ -661,18 +683,10 @@ impl StudioShell {
         shell
     }
 
-    /// The four shell text inputs and their subscriptions, in the order the
-    /// struct literal consumes them (extraction only: same constructions,
-    /// same subscription side effects, same entity order).
-    fn input_states(
-        window: &mut Window,
-        cx: &mut Context<StudioShell>,
-    ) -> (
-        Entity<component::input::InputState>,
-        Entity<component::input::InputState>,
-        Entity<component::input::InputState>,
-        Entity<component::input::InputState>,
-    ) {
+    /// The five shell text inputs and their subscriptions (see
+    /// [`ShellInputs`]; extraction only: same constructions, same
+    /// subscription side effects, same entity order).
+    fn input_states(window: &mut Window, cx: &mut Context<StudioShell>) -> ShellInputs {
         let node_search = cx.new(|cx| {
             component::input::InputState::new(window, cx).placeholder(t!("Search nodes"))
         });
@@ -716,12 +730,31 @@ impl StudioShell {
             },
         )
         .detach();
-        (
+        let media_playlist_name = cx.new(|cx| component::input::InputState::new(window, cx));
+        cx.subscribe(
+            &media_playlist_name,
+            |shell, _, event: &component::input::InputEvent, cx| {
+                match event {
+                    component::input::InputEvent::PressEnter { .. } => {
+                        shell.confirm_media_playlist_rename(cx);
+                    }
+                    // Clicking elsewhere commits the edit like the node
+                    // rename; explicit cancel is the ✗ button or Escape.
+                    component::input::InputEvent::Blur => {
+                        shell.confirm_media_playlist_rename(cx);
+                    }
+                    _ => {}
+                }
+            },
+        )
+        .detach();
+        ShellInputs {
             node_search,
             settings_plugin_search,
             library_plugin_search,
             node_name,
-        )
+            media_playlist_name,
+        }
     }
 
     /// The meter layers shared with the mixer, graph canvas, and inspector
@@ -931,10 +964,39 @@ impl StudioShell {
             // (which requires Running) and outside `meters_in_motion`
             // (which is only read inside that gate).
             || (self.application_meters_visible() && self.metering.application_motion)
+            // The media row handle's crossfade owns a few frames of its own:
+            // the swap between the grip and the playing bars must finish
+            // even while the session is stopped and every meter rests, so
+            // this arm deliberately sits outside `frames_eligible` too.
+            || self.handle_fading()
+    }
+
+    /// Whether a media row's handle crossfade is still running: the frame
+    /// loop must keep running until it settles, whatever the meters and the
+    /// session do. The page check stands in for the hot layer mounting, the
+    /// same way the gesture arm above speaks for the canvas.
+    fn handle_fading(&self) -> bool {
+        self.presentation.page() == Page::Graph
+            && self
+                .graph_view
+                .media_handle_fade
+                .is_some_and(|fade| !fade.settled(Instant::now()))
+    }
+
+    /// Drops a settled handle crossfade so the frame loop stands down.
+    pub(crate) fn expire_handle_fade(&mut self) {
+        if self
+            .graph_view
+            .media_handle_fade
+            .is_some_and(|fade| fade.settled(Instant::now()))
+        {
+            self.graph_view.media_handle_fade = None;
+        }
     }
 
     /// Whether a graph canvas gesture is in flight (rubber band, pan, node
-    /// or connection drag).
+    /// or connection drag, knob drag, or a media-card gesture: a track-row
+    /// reorder past its threshold or an armed waveform scrub).
     pub(crate) fn drag_active(&self) -> bool {
         self.graph_gestures.selection_drag.is_some()
             || self.graph_gestures.pan_grab.is_some()
@@ -942,6 +1004,12 @@ impl StudioShell {
             || self.graph_gestures.connection_drag.is_some()
             || self.graph_gestures.knob_drag.is_some()
             || self.graph_gestures.application.is_some()
+            || self.graph_gestures.media_seek.is_some()
+            || self
+                .graph_gestures
+                .media
+                .as_ref()
+                .is_some_and(|gesture| gesture.moved)
     }
 
     /// Whether any observed meter still moves: decaying ballistics, a held
@@ -1215,6 +1283,13 @@ impl StudioShell {
         // drag left dragging would keep its write-back suppressed after the
         // switch (issue #81).
         self.cancel_active_gesture(cx);
+        // The canvas tooltip follows the page: nothing is pending across a
+        // switch, and the overlay's bubble (or its armed show delay)
+        // collapses at once.
+        self.graph_view.media_tooltip = None;
+        self.graph_view
+            .media_tooltip_overlay
+            .update(cx, |overlay, cx| overlay.hide(cx));
         // Selecting a tab also leaves the Settings page: the tab strip stays
         // clickable while Settings shows, and a click switches away from it.
         self.presentation.workspace = WorkspaceView::Page(page);
@@ -1322,9 +1397,13 @@ impl StudioShell {
         self.keep_settings_focus(window, cx);
         self.finish_node_spawn(cx);
         graph::sync_binding_menu(self, cx);
+        graph::sync_playlist_menu(self, cx);
+        graph::sync_media_clear(self, cx);
+        graph::sync_media_scroll(self, cx);
         fault_popover::sync(self, cx);
         status::sync(self, window);
         self.sync_node_name(window, cx);
+        self.sync_media_playlist_edit(cx);
         self.keep_graph_focus(window, cx);
         self.sync_export_controls(window, cx);
         self.sync_mixer_controls(window, cx);
@@ -1461,6 +1540,9 @@ impl Render for StudioShell {
             .when(self.graph_view.binding_menu.is_some(), |v| {
                 v.child(graph::binding_menu_overlay(self, window, cx))
             })
+            .when(self.graph_view.playlist_menu.is_some(), |v| {
+                v.child(graph::playlist_menu_overlay(self, window, cx))
+            })
             .when(self.settings.menu.is_some(), |v| {
                 v.child(settings::menu_overlay(self, window, cx))
             })
@@ -1535,6 +1617,7 @@ impl StudioShell {
     pub(crate) fn text_input_entities(&self) -> Vec<Entity<component::input::InputState>> {
         let mut inputs = vec![
             self.inspector.node_name.clone(),
+            self.inspector.media_playlist_name.clone(),
             self.library.plugin_search.clone(),
             self.settings.plugins.search.clone(),
         ];

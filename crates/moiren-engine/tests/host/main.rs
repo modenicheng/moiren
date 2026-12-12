@@ -1,5 +1,6 @@
 mod edits;
 mod lifecycle;
+mod media;
 mod parameters;
 mod plugin;
 mod project;

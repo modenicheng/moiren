@@ -9,8 +9,8 @@ use rust_i18n::t;
 
 use super::graph_canvas::{
     Camera, CanvasFrame, CanvasNode, CanvasWire, CanvasWorld, ConnectionCandidate,
-    ConnectionTarget, DragGuides, HitTarget, KnobControl, OverlayRects, PortDirection, PortTarget,
-    RecordAction, WireCurve, WireGeometry,
+    ConnectionTarget, DragGuides, HitTarget, KnobControl, MediaControl, MediaPaint, OverlayRects,
+    PortDirection, PortTarget, RecordAction, WireCurve, WireGeometry,
 };
 use crate::ui::monitoring::{DisplayLevel, SpectrumCurve};
 use crate::ui::observe::TestObserve;
@@ -20,9 +20,10 @@ use crate::ui::theme;
 use super::virtual_apps::{self, RowPress};
 mod nodes;
 pub(in crate::ui::pages::graph) use nodes::{
-    ApplicationsPaint, paint_app_drag, paint_application_status, paint_applications,
+    ApplicationsPaint, MediaRowContext, paint_app_drag, paint_application_status,
+    paint_applications, paint_media_row_content, warning_lead,
 };
-pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds};
+pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, media_mode_icon};
 
 /// The transport-look decision, re-exported for the canvas
 /// layout tests.
@@ -83,13 +84,16 @@ impl NodeSpectrumReading {
 pub(in crate::ui) type NodeSpectrumFn =
     dyn Fn(moiren_core::graph::NodeId, &App) -> Option<NodeSpectrumReading>;
 
-/// What a card's live surfaces show in one paint: the meter reading and
-/// the analyzer curve, both read at paint time, neither part of the
-/// projection.
+/// What a card's live surfaces show in one paint: the meter reading, the
+/// analyzer curve and the media card's scroll/drag bundle, all read (or
+/// assembled) at paint time, none part of the projection.
 #[derive(Clone, Copy, Default)]
 pub(in crate::ui) struct NodeLive<'a> {
     pub meters: Option<&'a NodeMeterReading>,
     pub spectrum: Option<SpectrumCurve<'a>>,
+    /// A media card's paint state; [`MediaPaint::default`] for every other
+    /// kind.
+    pub media: MediaPaint,
 }
 
 /// The shell's readers for those surfaces, consulted per visible card.
@@ -143,6 +147,21 @@ pub struct CanvasCallbacks {
     /// A recorder card's transport slot was pressed, carrying the affordance
     /// the phase offered at that position.
     pub on_record: Rc<WindowAppCallback<(String, RecordAction)>>,
+    /// A media card's inner control was pressed: canvas node id plus the
+    /// control. Transport, mode, row select/remove and import dispatch here.
+    pub(super) on_media_control: Rc<WindowAppCallback<(String, MediaControl)>>,
+    /// A track row's drag handle was pressed: the resolved node id plus the
+    /// row index. Starts the track reorder gesture.
+    pub(super) on_media_handle: Rc<WindowAppCallback<super::media_card::HandlePress>>,
+    /// The left button came up (or was lost outside the window): commits
+    /// or cancels the track reorder gesture.
+    pub(super) on_media_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
+    /// A waveform scrub press on a media card: the resolved node id. Arms
+    /// the seek gesture; the release dispatches.
+    pub(super) on_media_seek_press: Rc<WindowAppCallback<super::media_seek::SeekPress>>,
+    /// The left button came up (or was lost outside the window): settles
+    /// the waveform scrub — one final seek, or a cancel when lost.
+    pub(super) on_media_seek_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
     /// A faulted card's "!" badge was pressed: canvas node id plus the
     /// badge's window rect, which anchors the fault detail popover.
     pub on_badge: Rc<WindowAppCallback<(String, Bounds<Pixels>)>>,
@@ -157,6 +176,8 @@ pub struct CanvasCallbacks {
     pub on_zoom: Rc<ZoomFn>,
     pub on_pan: WindowAppFn<(f32, f32)>,
     pub(super) on_application_scroll: virtual_apps::ScrollApplications,
+    /// Wheel over a media card's list window: `(node, position, delta, limit)`.
+    pub(super) on_media_scroll: super::media_card::ScrollMedia,
     pub on_select_node: Rc<SelectFn>,
     pub on_select_wire: Rc<SelectFn>,
     pub on_camera_fit: Rc<CameraFitFn>,
@@ -284,6 +305,12 @@ pub struct CanvasPaintState {
     pub guides: DragGuides,
     pub drag_hidden: Vec<moiren_core::graph::NodeId>,
     pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    pub media_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
+    /// The track drag-sort past its threshold: the card and the row it
+    /// picked up. The cached canvas paints that row's slot empty for the
+    /// gesture's whole duration (the hot layer's ghost stands in for it),
+    /// so the key flips exactly at the gesture's start and end.
+    pub media_drag: Option<(moiren_core::graph::NodeId, usize)>,
 }
 
 fn paint_canvas_layer(
@@ -298,6 +325,7 @@ fn paint_canvas_layer(
         selected_wire,
         guides,
         drag_hidden,
+        media_drag,
         ..
     } = state;
     let Paint { shapes, window } = paint;
@@ -352,6 +380,17 @@ fn paint_canvas_layer(
                         NodeLive {
                             meters: meters.as_ref(),
                             spectrum: spectrum.as_ref().map(NodeSpectrumReading::curve),
+                            // The cached canvas cannot reach the shell, so
+                            // the hover highlight rides the hot layer (the
+                            // application rows' rule); the scroll offset
+                            // rides the prepaint frame and the dragged row
+                            // the rebuild capture.
+                            media: MediaPaint {
+                                scroll: node.node_id.map_or(0., |id| frame.media_scroll(id)),
+                                dragging: media_drag
+                                    .filter(|(id, _)| Some(*id) == node.node_id)
+                                    .map(|(_, from)| from),
+                            },
                         },
                         Paint {
                             shapes: &mut *shapes,
@@ -545,6 +584,7 @@ pub(in crate::ui) fn node_drag_preview(
         curve: None,
         spectrum,
         recording: None,
+        media: None,
     };
     drag_preview_canvas(node)
 }
@@ -588,6 +628,7 @@ pub(in crate::ui) fn plugin_drag_preview(
         curve: None,
         spectrum: false,
         recording: None,
+        media: None,
     };
     drag_preview_canvas(node)
 }
@@ -727,10 +768,16 @@ pub fn graph_canvas_view(
         on_app_row,
         on_app_release,
         on_record,
+        on_media_control,
+        on_media_handle,
+        on_media_release,
+        on_media_seek_press,
+        on_media_seek_release,
         on_badge,
         on_connection_move,
         on_delete,
         on_cancel,
+        on_media_scroll,
     } = callbacks;
     // The painter and the release path only need the head and the port it
     // pulls from; the picked-up input already shaped the world. The ghost
@@ -741,6 +788,7 @@ pub fn graph_canvas_view(
     // which must also focus the canvas so right-button drags keep keys alive.
     let right_focus = focus.clone();
     let application_scroll = state.application_scroll.clone();
+    let media_scroll = state.media_scroll.clone();
     let input_move: Rc<WindowAppCallback<(Point<Pixels>, Option<MouseButton>)>> =
         Rc::from(on_canvas_mouse_move);
     div()
@@ -756,6 +804,7 @@ pub fn graph_canvas_view(
                     move |bounds, window, cx| {
                         let mut frame = CanvasFrame::new(world.clone(), camera, bounds);
                         frame.application_scroll.clone_from(&application_scroll);
+                        frame.media_scroll.clone_from(&media_scroll);
                         let frame = Rc::new(frame);
                         prepared.publish(Rc::clone(&frame));
                         on_camera_fit(&frame.camera, bounds.size, window, cx);
@@ -789,6 +838,15 @@ pub fn graph_canvas_view(
                 .left_0()
                 .size_full()
                 .track_focus(&focus)
+                // Pointer reports stop at the canvas edge: a pointer leaving
+                // for a panel or the chrome would strand the media tooltip
+                // and the hover dress on the control it left, so the
+                // hover-out settles both.
+                .on_hover(|hovered, window, cx| {
+                    if !hovered {
+                        super::media_tooltip::leave(window, cx);
+                    }
+                })
                 .on_key_down(move |event, window, cx| {
                     match event.keystroke.key.as_str() {
                         "backspace" | "delete" => on_delete((), window, cx),
@@ -837,6 +895,22 @@ pub fn graph_canvas_view(
                         }
                     }
                 })
+                // External file drags arrive translated into an internal
+                // `ExternalPaths` drag, so the same listener kinds the node
+                // templates use answer them. The adapters resolve the shell
+                // off the window root; the drop never spawns a node, it
+                // only imports into the media card under the pointer.
+                .on_drag_move::<ExternalPaths>(move |event, window, cx| {
+                    super::media_drop::drag_move(event.event.position, window, cx);
+                })
+                .on_drop::<ExternalPaths>(move |paths: &ExternalPaths, window, cx| {
+                    super::media_drop::dropped(paths.paths(), window, cx);
+                })
+                // The OS drag left the window without dropping: kill the
+                // hover highlight so it cannot outlive the drag.
+                .on_file_drop_exit(move |_, window, cx| {
+                    super::media_drop::drag_exit(window, cx);
+                })
                 .on_mouse_down(MouseButton::Left, {
                     let prepared = prepared.clone();
                     let on_background_down = on_background_down.clone();
@@ -848,6 +922,9 @@ pub fn graph_canvas_view(
                     let on_badge = on_badge.clone();
                     move |event, window, cx| {
                         window.focus(&focus, cx);
+                        // A press dismisses the canvas tooltip at once, the
+                        // way the element-side triggers do.
+                        super::media_tooltip::press(window, cx);
                         let Some(frame) = prepared.read() else {
                             return;
                         };
@@ -955,6 +1032,46 @@ pub fn graph_canvas_view(
                             Some(HitTarget::CardAction { node, action }) => {
                                 on_record((node.to_string(), action), window, cx)
                             }
+                            Some(HitTarget::Media { node, control }) => {
+                                // The row handle starts the reorder drag and
+                                // the waveform strip the seek scrub; every
+                                // other control rides the card's click
+                                // dispatch. The handle's row number comes
+                                // off the control itself.
+                                if let MediaControl::Handle { .. } = control
+                                    && let Some(node_id) = frame
+                                        .world
+                                        .nodes
+                                        .iter()
+                                        .find(|card| card.id == node)
+                                        .and_then(|card| card.node_id)
+                                    && let Some(index) = control.row()
+                                {
+                                    on_media_handle(
+                                        super::media_card::HandlePress {
+                                            node: node_id,
+                                            index,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                } else if control == MediaControl::Seek
+                                    && let Some(node_id) = frame
+                                        .world
+                                        .nodes
+                                        .iter()
+                                        .find(|card| card.id == node)
+                                        .and_then(|card| card.node_id)
+                                {
+                                    on_media_seek_press(
+                                        super::media_seek::SeekPress { node: node_id },
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    on_media_control((node.to_string(), control), window, cx);
+                                }
+                            }
                             Some(HitTarget::Badge { node }) => {
                                 let anchor = frame
                                     .world
@@ -1018,6 +1135,8 @@ pub fn graph_canvas_view(
                     let prepared = prepared.clone();
                     let on_port_up = on_port_up.clone();
                     let on_app_release = on_app_release.clone();
+                    let on_media_release = on_media_release.clone();
+                    let on_media_seek_release = on_media_seek_release.clone();
                     let drag_port = connection.map(|(port, _)| port);
                     move |event, window, cx| {
                         let candidate = prepared.read().and_then(|frame| {
@@ -1029,14 +1148,20 @@ pub fn graph_canvas_view(
                             })
                         });
                         on_app_release(Some(event.position), window, cx);
+                        on_media_release(Some(event.position), window, cx);
+                        on_media_seek_release(Some(event.position), window, cx);
                         on_port_up(candidate, window, cx);
                         input_move((event.position, None), window, cx);
                     }
                 })
                 .on_mouse_up_out(MouseButton::Left, {
                     let input_move = input_move.clone();
+                    let on_media_release = on_media_release.clone();
+                    let on_media_seek_release = on_media_seek_release.clone();
                     move |event, window, cx| {
                         on_app_release(None, window, cx);
+                        on_media_release(None, window, cx);
+                        on_media_seek_release(None, window, cx);
                         on_port_up(None, window, cx);
                         input_move((event.position, None), window, cx);
                     }
@@ -1089,6 +1214,24 @@ pub fn graph_canvas_view(
                             }
                             ScrollDelta::Lines(lines) => (lines.x * 60., lines.y * 60., false),
                         };
+                        // A media card's list window consumes its wheel the
+                        // same way the application list does: scrolling rows
+                        // never pans or zooms the canvas.
+                        if !control
+                            && !event.modifiers.shift
+                            && delta_y.abs() >= delta_x.abs()
+                            && delta_y != 0.
+                            && let Some((node, limit, scale)) =
+                                frame.scrollable_media_list(event.position)
+                            && on_media_scroll(
+                                (node, event.position, delta_y / scale, limit),
+                                window,
+                                cx,
+                            )
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
                         if !control
                             && !event.modifiers.shift
                             && delta_y.abs() >= delta_x.abs()

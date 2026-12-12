@@ -11,6 +11,20 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
     // domain: cards repaint on phase transitions only, and the ticking
     // duration stays out of it entirely (graph-page keys must stay 1 Hz-free).
     graph.recording = c.recordings.cards();
+    graph.media = c.media_playback.cards(&graph);
+    // The console's analysis of each highlighted track (artist, peaks, cover)
+    // rides the card, so cover and artist rebuild only when a result lands;
+    // the equality walks ids only, never the peak and pixel arrays.
+    for card in &mut graph.media {
+        let media = graph
+            .nodes
+            .iter()
+            .find(|state| state.id == card.node)
+            .and_then(|state| state.media.as_ref());
+        if let Some(path) = media.and_then(|media| console_path(media, card.current)) {
+            card.analysis = c.media_analysis.get(path);
+        }
+    }
     AppSnapshot {
         #[cfg(windows)]
         vad_sessions: c.vad_sessions.clone(),
@@ -42,6 +56,9 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
         starting_progress: c.starting_progress.clone(),
         recordings: c.recordings.snapshots(),
         recording_preview: c.recordings.preview.clone(),
+        media: c.media_playback.runtime(),
+        media_imports: c.media_imports.clone(),
+        media_import_summary: c.media_import_summary.clone(),
         catalog: c.catalog.clone(),
         catalog_error: c.catalog_error.clone(),
         plugins: c.plugins.clone(),
@@ -60,11 +77,12 @@ pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
 
 /// Content tokens for everything [`snapshot`] projects whose construction or
 /// comparison is expensive: the graph deep copy, the export statuses/plan
-/// projections, the session core fields, the device catalog, and the plugin
-/// library. Each token is advanced by the domain's own mutation paths
-/// (graph.rs, core.rs, exports.rs/runtime.rs, and `replace_catalog` /
-/// `replace_plugins` here), so a change in any of them is guaranteed to be
-/// reflected in the next published snapshot.
+/// projections, the session core fields, the device catalog, the plugin
+/// library, and the console-analysis cache. Each token is advanced by the
+/// domain's own mutation paths (graph.rs, core.rs, exports.rs/runtime.rs,
+/// `replace_catalog` / `replace_plugins` here, and `AnalysisCache::insert`),
+/// so a change in any of them is guaranteed to be reflected in the next
+/// published snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SnapshotRevision {
     graph: u64,
@@ -73,6 +91,9 @@ pub(crate) struct SnapshotRevision {
     catalog: u64,
     plugins: u64,
     recordings: u64,
+    /// Insert counter of the console-analysis cache: every landed analysis
+    /// must reach the published media cards exactly once.
+    media_analysis: u64,
     /// Whole seconds of the session clock: the only snapshot input that
     /// advances on its own (the published elapsed is quantized to seconds,
     /// so the published content moves at 1 Hz at most).
@@ -88,6 +109,7 @@ pub(crate) fn snapshot_revision(c: &ServiceContext) -> SnapshotRevision {
         catalog: c.catalog_epoch,
         plugins: c.plugins_epoch,
         recordings: c.recordings.state_epoch(),
+        media_analysis: c.media_analysis.epoch(),
         elapsed_secs: c.core.elapsed().as_secs(),
     }
 }
@@ -146,6 +168,9 @@ pub(crate) fn small_snapshot_inputs_match(c: &ServiceContext, last: &AppSnapshot
         && last.plugin_live == c.plugin_live
         && last.control == c.control
         && last.stream_open_failures == c.stream_open_failures
+        && last.media == c.media_playback.runtime()
+        && last.media_imports == c.media_imports
+        && last.media_import_summary == c.media_import_summary
         && last.starting_progress == c.starting_progress
         && last.waiting
             == (c.active_execution

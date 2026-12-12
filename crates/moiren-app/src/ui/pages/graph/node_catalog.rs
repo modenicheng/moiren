@@ -9,6 +9,7 @@ pub enum NodeTemplate {
     Input,
     VirtualDevice,
     Tone,
+    MediaPlaylist,
     Gain,
     Balance,
     Compressor,
@@ -71,7 +72,9 @@ impl From<crate::project::SourceClassDocument> for SourceClass {
 pub(crate) fn kind_tint(kind: NodeKind) -> Hsla {
     use moiren_core::graph::NodeKind::*;
     match kind {
-        Source => theme::NODE_SOURCE,
+        // MediaPlaylist is an audio source like Source itself, so it wears
+        // the same source hue.
+        Source | MediaPlaylist => theme::NODE_SOURCE,
         Sink => theme::NODE_SINK,
         Bus | ChannelMapper | ChannelSplitter => theme::TEXT_FAINT,
         Recorder | Meter | SpectrumAnalyzer => theme::SIGNAL_DEVICE,
@@ -106,6 +109,7 @@ pub(crate) fn kind_title(kind: NodeKind) -> &'static str {
         Delay => "Delay",
         ChannelMapper => "Channel mapper",
         Recorder => "Recorder",
+        MediaPlaylist => "Media playlist",
         Meter => "Level meter",
         SpectrumAnalyzer => "Spectrum analyzer",
         ChannelSplitter => "Channel Splitter",
@@ -133,6 +137,7 @@ pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'
         Sink => "speaker",
         Bus => "git-merge",
         Recorder => "radio",
+        MediaPlaylist => "playlist",
         Meter => "activity",
         SpectrumAnalyzer => "chart-histogram",
         Delay => "clock",
@@ -153,10 +158,11 @@ pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'
 pub(crate) const VIRTUAL_DEVICE_ICON: &str = "repeat";
 
 impl NodeTemplate {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Input,
         Self::VirtualDevice,
         Self::Tone,
+        Self::MediaPlaylist,
         Self::Gain,
         Self::Balance,
         Self::Compressor,
@@ -179,6 +185,7 @@ impl NodeTemplate {
             Self::Input => "Physical input",
             Self::VirtualDevice => "Virtual device",
             Self::Tone => "Tone generator",
+            Self::MediaPlaylist => "Media playlist",
             Self::Gain => "Gain",
             Self::Balance => "Balance",
             Self::Compressor => "Compressor",
@@ -210,7 +217,7 @@ impl NodeTemplate {
 
     pub fn group(self) -> &'static str {
         match self {
-            Self::Input | Self::VirtualDevice | Self::Tone => "SOURCES",
+            Self::Input | Self::VirtualDevice | Self::Tone | Self::MediaPlaylist => "SOURCES",
             Self::Gain
             | Self::Balance
             | Self::Compressor
@@ -230,6 +237,7 @@ impl NodeTemplate {
             Self::Input => "WASAPI capture endpoint",
             Self::VirtualDevice => "Moiren virtual playback input",
             Self::Tone => "Prepared sine-wave source",
+            Self::MediaPlaylist => "Play audio files from a playlist",
             Self::Gain => "Adjust linear amplitude",
             Self::Balance => "Stereo balance, mono and swap",
             Self::Compressor => "Linked peak dynamics",
@@ -251,6 +259,7 @@ impl NodeTemplate {
     pub fn kind(self) -> Option<NodeKind> {
         Some(match self {
             Self::Input | Self::VirtualDevice | Self::Tone => NodeKind::Source,
+            Self::MediaPlaylist => NodeKind::MediaPlaylist,
             Self::Gain => NodeKind::Gain,
             Self::Balance => NodeKind::Pan,
             Self::Compressor => NodeKind::Compressor,
@@ -274,6 +283,7 @@ impl NodeTemplate {
             Self::Input => "mic",
             Self::VirtualDevice => "repeat",
             Self::Tone => "wave",
+            Self::MediaPlaylist => "playlist",
             Self::Recorder => "radio",
             Self::Meter => "activity",
             Self::Spectrum => "chart-histogram",
