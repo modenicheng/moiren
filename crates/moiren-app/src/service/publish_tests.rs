@@ -1,6 +1,8 @@
 //! Tests for the token-gated snapshot publisher.
 use super::*;
 
+use moiren_core::graph::NodeKind;
+
 fn running_context() -> ServiceContext {
     let mut c = ServiceContext::default();
     let spec = SessionSpec {
@@ -49,6 +51,75 @@ fn probe_session() -> SessionSpec {
         pan: 0.0,
         max_block_frames: 256,
     }
+}
+
+/// A landed analysis must bump the publish revision exactly once (so the
+/// loop rebuilds while the result is fresh) and ride the next snapshot's
+/// media card for the highlighted track.
+#[test]
+fn a_landed_analysis_bumps_the_revision_and_rides_the_media_card() {
+    let mut c = ServiceContext::default();
+    // One media node with one track, and the console highlight on it (the
+    // way a stopped line does through Select).
+    c.graph
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .expect("the media node is accepted");
+    let node = c
+        .graph
+        .snapshot_ref()
+        .nodes
+        .iter()
+        .find(|state| state.media.is_some())
+        .expect("the media node published")
+        .id;
+    let path = std::path::PathBuf::from("C:/music/tone.mp3");
+    c.graph
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![Track {
+                    path: path.clone(),
+                    title: "tone".into(),
+                    duration_secs: None,
+                }],
+                at: None,
+            },
+        })
+        .expect("the track edit is accepted");
+    c.media_playback
+        .action(node, MediaAction::Select(0), c.graph.snapshot_ref(), false);
+
+    let published = snapshot(&c);
+    assert!(
+        published.graph.media[0].analysis.is_none(),
+        "nothing is analyzed yet"
+    );
+
+    let before = snapshot_revision(&c);
+    c.media_analysis.insert(
+        path.clone(),
+        Some("artist".into()),
+        vec![7; WAVE_COLUMNS],
+        None,
+    );
+    assert_ne!(
+        snapshot_revision(&c),
+        before,
+        "a landed analysis must bump the revision"
+    );
+    let published = snapshot(&c);
+    let analysis = published.graph.media[0]
+        .analysis
+        .as_ref()
+        .expect("the card carries the analysis");
+    assert_eq!(analysis.artist.as_deref(), Some("artist"));
+    assert_eq!(analysis.peaks.len(), WAVE_COLUMNS);
+    assert_eq!(analysis.peaks[0], 7);
+    assert_eq!(analysis.cover, None);
 }
 
 /// Reports the context's snapshot-build counter every service round.

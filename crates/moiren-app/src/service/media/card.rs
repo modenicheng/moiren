@@ -4,7 +4,11 @@
 //! [`super::PlaybackLines`]; both are plain data so the UI can compare and
 //! cache them without service involvement.
 
+use std::sync::Arc;
+
 use moiren_core::graph::NodeId;
+
+use super::TrackAnalysis;
 
 /// Discrete lifecycle of one media node's playback line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +60,11 @@ pub struct MediaCard {
     /// opened, ascending. An observed fact from the engine wiring, never
     /// persisted.
     pub missing: Vec<usize>,
+    /// The console's analysis of the highlighted track (artist, waveform
+    /// peaks, cover). `None` until the background analysis lands, for tracks
+    /// without one, and on the core (non-managed) service, which owns no
+    /// worker lanes.
+    pub analysis: Option<Arc<TrackAnalysis>>,
 }
 
 /// An import scan in progress: rides `AppSnapshot.media_imports` and is

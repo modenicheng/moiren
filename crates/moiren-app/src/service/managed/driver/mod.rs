@@ -321,6 +321,9 @@ impl ServiceDriver for ManagedDriver {
         self.poll_catalog(pool);
         self.poll_plugin_scan(c, pool);
         self.poll_media_imports(c, pool);
+        // Console analysis follows the imports: another single-slot lane
+        // polled once per round, reading only settled candidate state.
+        self.poll_media_analysis(c, pool);
         if let Some(deadline) = self.auto_apply_deadline
             && deadline <= Instant::now()
         {

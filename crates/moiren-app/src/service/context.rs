@@ -40,6 +40,9 @@ pub struct ServiceContext {
     /// One-shot result of the last completed import; cleared by the next
     /// import or a project load.
     pub(crate) media_import_summary: Option<MediaImportSummary>,
+    /// Bounded LRU cache of finished console analyses (peaks, artist, cover)
+    /// per track path; the publisher attaches its hits to the media cards.
+    pub(crate) media_analysis: AnalysisCache,
     pub catalog: Arc<DeviceCatalog>,
     pub catalog_error: Option<String>,
     /// Content token for the snapshot publisher: bumped whenever the catalog
@@ -142,6 +145,7 @@ impl Default for ServiceContext {
             media_playback: PlaybackLines::default(),
             media_imports: Vec::new(),
             media_import_summary: None,
+            media_analysis: AnalysisCache::default(),
             catalog: Arc::new(DeviceCatalog::default()),
             catalog_error: None,
             catalog_epoch: 0,

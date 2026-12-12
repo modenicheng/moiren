@@ -11,12 +11,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+mod analysis;
 mod card;
 mod import;
 mod playback;
 mod scan;
 mod sequencer;
 
+pub use analysis::{
+    AnalysisCache, AnalysisOutcome, COVER_SIZE, CoverPixels, TrackAnalysis, WAVE_COLUMNS,
+    console_path, decode_cover,
+};
 pub use card::{
     MediaAction, MediaCard, MediaImport, MediaImportSummary, MediaPhase, MediaSnapshot,
 };

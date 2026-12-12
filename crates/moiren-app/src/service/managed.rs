@@ -16,6 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod analysis;
 mod driver;
 mod imports;
 mod lifecycle;
@@ -108,6 +109,9 @@ enum Completion {
         node: NodeId,
         playlist: usize,
         outcome: ScanOutcome<Track>,
+    },
+    MediaAnalysis {
+        outcome: AnalysisOutcome,
     },
     Exports(Result<super::exports::runtime::Batch, String>),
 }
@@ -216,6 +220,11 @@ pub struct ManagedDriver {
     catalog: CatalogRefresher,
     plugin_scan: PluginScanState,
     media_imports: MediaImportState,
+    /// The one in-flight console-analysis job's track path; `None` when the
+    /// single-slot analysis lane is free. Never queued: the poll re-decides
+    /// every tick which console track is worth analyzing, so a queue could
+    /// only hold stale work (`analysis`).
+    media_analysis: Option<PathBuf>,
     automatic_startup: bool,
     /// Startup with a restored project: once the first catalog arrives the
     /// restored graph starts as saved. IO nodes whose devices are absent
@@ -295,6 +304,7 @@ impl ManagedDriver {
             catalog: CatalogRefresher::new(false),
             plugin_scan: PluginScanState::default(),
             media_imports: MediaImportState::default(),
+            media_analysis: None,
             automatic_startup: false,
             automatic_resume: false,
             exiting: false,

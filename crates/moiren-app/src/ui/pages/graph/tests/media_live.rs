@@ -84,6 +84,9 @@ fn craft_playback(
                 phase,
                 current: Some(2),
                 missing: vec![1],
+                // This fixture speaks for the transport clocks and the hot
+                // layer's dress; the console analysis is not its subject.
+                analysis: None,
             });
             snapshot.media.retain(|entry| entry.node != node);
             snapshot.media.push(MediaSnapshot {

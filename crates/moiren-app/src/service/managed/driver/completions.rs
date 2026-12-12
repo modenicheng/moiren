@@ -36,6 +36,7 @@ impl ManagedDriver {
                     playlist,
                     outcome,
                 } => self.complete_media_import(c, token, node, playlist, outcome),
+                Completion::MediaAnalysis { outcome } => self.finish_media_analysis(c, outcome),
                 Completion::Catalog(result) => {
                     self.catalog.finished();
                     match result {

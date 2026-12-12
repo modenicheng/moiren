@@ -164,6 +164,9 @@ impl PlaybackLines {
                 phase,
                 current,
                 missing,
+                // The analysis is attached by the publisher from the service
+                // context's cache; the line state machine knows nothing of it.
+                analysis: None,
             });
         }
         cards

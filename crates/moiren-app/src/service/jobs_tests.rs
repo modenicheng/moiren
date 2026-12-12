@@ -42,3 +42,28 @@ fn reserved_cleanup_survives_full_service_storage() {
         .unwrap_or_else(|_| panic!("reserved space"));
     assert_eq!(c.pending_jobs(), 16);
 }
+
+#[test]
+fn a_blocked_media_analysis_lane_does_not_hold_back_plugin_scans() {
+    let mut pool = JobPool::new().unwrap();
+    // Occupy the analysis lane with a job that returns only once the test
+    // releases it; the scan lane must stay usable meanwhile.
+    let (release, gate) = mpsc::channel::<()>();
+    pool.try_submit(
+        JobPriority::MediaAnalysis,
+        Box::new(move || {
+            let _ = gate.recv();
+        }),
+    )
+    .unwrap_or_else(|_| panic!("the idle analysis lane admits the blocker"));
+    let (done_tx, done_rx) = mpsc::channel();
+    pool.try_submit(
+        JobPriority::PluginScan,
+        Box::new(move || done_tx.send(()).unwrap()),
+    )
+    .unwrap_or_else(|_| panic!("the scan lane is independent of the analysis lane"));
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the scan job finished while the analysis lane was blocked");
+    drop(release);
+}

@@ -2685,6 +2685,7 @@ fn media_card_projection_carries_tracks_phase_and_mode() {
             phase: MediaPhase::Playing,
             current: Some(2),
             missing: vec![0],
+            analysis: None,
         }];
         id
     };

@@ -745,6 +745,7 @@ fn inject_media_card(
             phase,
             current,
             missing,
+            analysis: None,
         });
     }
     snapshot.media.clear();
@@ -786,6 +787,7 @@ fn inject_media_import(
             phase: MediaPhase::Stopped,
             current: None,
             missing: Vec::new(),
+            analysis: None,
         });
     }
     snapshot.media.clear();
