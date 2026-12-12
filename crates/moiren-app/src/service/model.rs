@@ -122,7 +122,7 @@ pub struct PluginScanSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppRequest {
-    LoadProject(crate::project::ProjectDocument),
+    LoadProject(moiren_project::ProjectDocument),
     SetExportAuthorizations(Vec<super::ExportAuthorization>),
     SetLatencyProfile(super::AudioLatencyProfile),
     SetAudioSettings(super::AudioSettings),
@@ -272,7 +272,7 @@ pub struct AppSnapshot {
     #[cfg(windows)]
     pub vad_sessions: Option<super::vad_sessions::SessionSnapshot>,
     pub vad_application_moves: Arc<VadApplicationMoves>,
-    pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
+    pub loaded_project: Option<Arc<moiren_project::ProjectDocument>>,
     pub exports: Vec<super::ExportStatus>,
     pub export_plan: super::ExportReconcilePlan,
     #[cfg(windows)]

@@ -4,7 +4,12 @@ use moiren_engine::audio_config::{AudioSettings, ProcessingSettings};
 use serde::{Deserialize, Serialize};
 
 use super::{ExportDocument, GraphDocument, PersistenceError};
-use crate::service::{AudioLatencyProfile, InputSelection, PluginScanConfig, SessionSpec};
+use moiren_app_model::{
+    AudioLatencyProfile, ExportAuthorization, ExportIntent, InputSelection, PluginScanConfig,
+    RecordingFormat, SessionSpec,
+};
+use moiren_core::graph::LogicalGraph;
+use moiren_i18n::UiLanguage;
 
 pub const PROJECT_VERSION: u32 = 2;
 pub const PREFERENCES_VERSION: u32 = 2;
@@ -43,16 +48,21 @@ impl ProjectDocument {
 
     /// A partially configured candidate remains a valid project. Its unbound
     /// resources are checked when starting audio, not when saving the graph.
-    pub fn from_graph(
+    /// Document projection of the requested candidate: exports, topology
+    /// and node states as pure values. The caller decomposes the service
+    /// snapshot; the runtime snapshot type never crosses into this crate.
+    pub fn from_parts(
         name: impl Into<String>,
-        graph: &crate::service::GraphSnapshot,
+        exports: &[ExportIntent],
+        graph: &LogicalGraph,
+        states: &[GraphNodeState],
     ) -> Result<Self, PersistenceError> {
         let document = Self {
-            exports: ExportDocument::from_snapshot(graph)?,
+            exports: ExportDocument::from_parts(exports, graph)?,
             version: PROJECT_VERSION,
             name: name.into(),
             session: None,
-            graph: Some(GraphDocument::from_snapshot(graph)?),
+            graph: Some(GraphDocument::from_parts(graph, states)?),
             processing: None,
             layout: ProjectLayout::default(),
         };
@@ -403,12 +413,12 @@ pub const RECENT_PROJECT_LIMIT: usize = 8;
 #[serde(default, deny_unknown_fields)]
 pub struct AppPreferences {
     pub meters: super::MeterDisplayPreferences,
-    pub export_authorizations: Vec<crate::service::ExportAuthorization>,
+    pub export_authorizations: Vec<ExportAuthorization>,
     pub version: u32,
     pub density: UiDensity,
     #[serde(skip_serializing)]
     pub appearance: Appearance,
-    pub language: crate::i18n::UiLanguage,
+    pub language: UiLanguage,
     /// Requested for the next audio apply/start, not a measured device result.
     pub latency_profile: AudioLatencyProfile,
     pub audio: AudioSettings,
@@ -417,7 +427,7 @@ pub struct AppPreferences {
     /// Default recording output directory; `None` resolves to the user's
     /// Music folder at start time.
     pub recording_directory: Option<std::path::PathBuf>,
-    pub recording_format: crate::service::RecordingFormat,
+    pub recording_format: RecordingFormat,
     pub recording_mp3: moiren_engine::recorder::Mp3Encoding,
     pub recording_flac: moiren_engine::recorder::FlacEncoding,
     /// Recently opened project files, most recent first, for the session
@@ -436,7 +446,7 @@ impl Default for AppPreferences {
             version: PREFERENCES_VERSION,
             density: UiDensity::Comfortable,
             appearance: Appearance::Dark,
-            language: crate::i18n::UiLanguage::default(),
+            language: UiLanguage::default(),
             latency_profile: AudioLatencyProfile::Compatible,
             audio: AudioSettings::default(),
             restore_last_project: false,
@@ -489,7 +499,7 @@ impl AppPreferences {
                 version: self.version,
             });
         }
-        crate::service::validate_export_authorizations(&self.export_authorizations)
+        moiren_app_model::validate_export_authorizations(&self.export_authorizations)
             .map_err(|error| PersistenceError::invalid("export_authorizations", error))?;
         self.audio
             .validate()
@@ -534,7 +544,7 @@ impl AppPreferences {
         ] {
             if paths
                 .iter()
-                .any(|path| !crate::service::valid_plugin_path(path))
+                .any(|path| !moiren_app_model::valid_plugin_path(path))
             {
                 return Err(PersistenceError::invalid(
                     field,

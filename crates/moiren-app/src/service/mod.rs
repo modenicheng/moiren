@@ -14,6 +14,8 @@ mod mailbox;
 mod managed;
 mod media;
 mod model;
+#[cfg(test)]
+mod persist_tests;
 mod plugin_cache;
 mod plugins;
 mod publish;
@@ -75,7 +77,7 @@ pub use windows::WindowsBackend;
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceStartError {
     #[error(transparent)]
-    Persistence(#[from] crate::project::PersistenceError),
+    Persistence(#[from] moiren_project::PersistenceError),
     #[error("invalid startup intent: {0}")]
     InvalidStartup(String),
     #[error("service or worker spawn failed: {0}")]
@@ -88,10 +90,10 @@ pub fn start_service() -> Result<ServiceRuntime, ServiceStartError> {
 }
 
 pub(crate) fn start_desktop_service()
--> Result<(ServiceRuntime, crate::project::DesktopPreferences), ServiceStartError> {
+-> Result<(ServiceRuntime, moiren_project::DesktopPreferences), ServiceStartError> {
     #[cfg(windows)]
     {
-        let (context, startup) = load_desktop_preferences(crate::project::preferences_path());
+        let (context, startup) = load_desktop_preferences(moiren_project::preferences_path());
         let runtime = spawn_desktop_runtime(
             ManagedDriver::windows(),
             context,

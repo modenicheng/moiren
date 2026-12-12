@@ -17,7 +17,7 @@ pub struct ServiceContext {
     #[cfg(windows)]
     pub(super) vad_route_control: vad_sessions::RouteControl,
     pub exports: ExportService,
-    pub loaded_project: Option<Arc<crate::project::ProjectDocument>>,
+    pub loaded_project: Option<Arc<moiren_project::ProjectDocument>>,
     #[cfg(windows)]
     pub professional_observations: Option<ProfessionalSessionObservations>,
     pub latency_profile: AudioLatencyProfile,
@@ -237,7 +237,7 @@ impl ServiceContext {
     /// it. Project imports never change the machine-local export authorization.
     pub fn load_project(
         &mut self,
-        document: crate::project::ProjectDocument,
+        document: moiren_project::ProjectDocument,
     ) -> Result<(), String> {
         document.validate().map_err(|error| error.to_string())?;
         let mut audio = self.audio_settings.clone();
@@ -252,12 +252,14 @@ impl ServiceContext {
         }
         audio.validate().map_err(|error| error.to_string())?;
         if let Some(graph) = &document.graph {
-            let restored = document
+            // The document layer restores pure values; assembling them into
+            // the runtime preparation (revisions, plugin library) stays on
+            // the service side of the moiren-project boundary.
+            let (restored, nodes, exports) = document
                 .restore_graph()
                 .map_err(|error| error.to_string())?;
-            debug_assert_eq!(restored.graph.nodes().len(), graph.nodes.len());
-            self.graph
-                .replace_with_exports(restored.graph, restored.nodes, restored.exports)?;
+            debug_assert_eq!(restored.nodes().len(), graph.nodes.len());
+            self.graph.replace_with_exports(restored, nodes, exports)?;
         } else if let Some(spec) = document.session_spec().map_err(|error| error.to_string())? {
             let mut candidate = ServiceGraph::default();
             candidate.configure_session(&spec)?;

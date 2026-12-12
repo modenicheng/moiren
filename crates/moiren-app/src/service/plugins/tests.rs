@@ -226,11 +226,11 @@ fn disk_startup_restores_only_in_scope_matching_binaries_without_probing() {
     fs::write(&stale, b"updated binary").unwrap();
     fs::remove_file(&missing).unwrap();
     let config = custom_root(&scope_root);
-    let mut preferences = crate::project::AppPreferences::default();
+    let mut preferences = moiren_project::AppPreferences::default();
     preferences.set_plugin_scan_config(&config);
-    crate::project::save_preferences_at(&preferences_path, &preferences).unwrap();
+    moiren_project::save_preferences_at(&preferences_path, &preferences).unwrap();
     let context = crate::service::context_from_startup_documents(
-        crate::project::StartupDocuments::load_at(preferences_path).unwrap(),
+        moiren_project::StartupDocuments::load_at(preferences_path).unwrap(),
     )
     .unwrap();
     let library = context.plugins;
@@ -455,9 +455,9 @@ fn obsolete_cache_versions_are_discarded_before_scan() {
         }),
     );
     cache.save(&cache_path);
-    let mut raw: serde_json::Value = crate::project::read_json(&cache_path).unwrap();
+    let mut raw: serde_json::Value = moiren_project::read_json(&cache_path).unwrap();
     raw["version"] = 3.into();
-    crate::project::write_json(&cache_path, &raw).unwrap();
+    moiren_project::write_json(&cache_path, &raw).unwrap();
     assert_eq!(ScanCache::load_at(&cache_path).modules().count(), 0);
 }
 

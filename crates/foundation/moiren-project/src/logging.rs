@@ -34,7 +34,7 @@ pub fn initialize() -> io::Result<&'static Path> {
         return Ok(path);
     }
 
-    let preferences_path = match crate::project::preferences_path() {
+    let preferences_path = match crate::preferences_path() {
         Ok(path) => path,
         Err(error) => {
             install_stdout_fallback()?;

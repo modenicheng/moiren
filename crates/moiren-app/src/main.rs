@@ -9,9 +9,9 @@ fn main() -> anyhow::Result<()> {
     }
 
     moiren_app::scanner::use_current_executable();
-    if let Err(error) = moiren_app::logging::initialize() {
+    if let Err(error) = moiren_project::logging::initialize() {
         eprintln!("Moiren file logging unavailable: {error}");
-    } else if let Some(path) = moiren_app::logging::log_path() {
+    } else if let Some(path) = moiren_project::logging::log_path() {
         log::info!(target: "moiren::app", "file logging initialized: {}", path.display());
     }
     let result = run();
