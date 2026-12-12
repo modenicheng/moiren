@@ -1533,7 +1533,7 @@ fn transport_hits_follow_the_phase_availability() {
     );
 }
 
-/// Real identities for the sidechain guard tests: the default session
+/// Real identities for the sidechain port tests: the default session
 /// (source -> gain -> pan -> sink) plus one unbound Plugin node, published
 /// as a service snapshot before any sidechain port exists —
 /// [`sync_sidechains`] declares them, keeping every id here stable.
@@ -1550,6 +1550,16 @@ struct SidechainIds {
 }
 
 fn sidechain_fixture() -> (crate::service::AppSnapshot, SidechainIds) {
+    sidechain_fixture_with(|_| {})
+}
+
+/// [`sidechain_fixture`] on a service the caller extends first. A node
+/// has to be created through the service: a raw `create_node` on the
+/// published snapshot's graph leaves it without a service node state,
+/// and the canvas projection stops on the first node without one.
+fn sidechain_fixture_with(
+    extend: impl FnOnce(&mut crate::service::ServiceGraph),
+) -> (crate::service::AppSnapshot, SidechainIds) {
     use crate::service::{GraphEdit, ServiceContext};
     use moiren_core::graph::NodeKind;
 
@@ -1560,6 +1570,7 @@ fn sidechain_fixture() -> (crate::service::AppSnapshot, SidechainIds) {
             channels: 2,
         })
         .unwrap();
+    extend(&mut service);
     let snapshot = service.snapshot();
     let logical = &snapshot.graph;
     let id_of = |kind| {
@@ -1968,17 +1979,31 @@ fn a_compressor_card_counts_its_sidechain_input() {
 #[test]
 fn a_sidechain_input_accepts_any_wired_width() {
     use super::{CandidateStatus, PortDirection, PortTarget};
+    use crate::service::GraphEdit;
     use moiren_core::graph::{NodeKind, SendParams};
 
-    let (mut snapshot, ids) = sidechain_fixture();
-    let sidechain = sync_sidechains(&mut snapshot, ids.plugin);
     // A mono gain node gives the drag a 1-channel source next to the
-    // session's 2-channel outputs.
-    let mono_gain = {
-        let candidate = Arc::make_mut(&mut snapshot.graph);
-        candidate.graph.create_node(NodeKind::Gain, 1).unwrap()
-    };
-    let mono_out = snapshot.graph.graph.get_node(mono_gain).unwrap().outputs()[0].id();
+    // session's 2-channel outputs. It comes from the service like every
+    // node the canvas projects: ids are opaque, so it is told apart by its
+    // width — the session's own gain carries two channels.
+    let (mut snapshot, ids) = sidechain_fixture_with(|service| {
+        service
+            .edit(GraphEdit::AddNode {
+                kind: NodeKind::Gain,
+                channels: 1,
+            })
+            .unwrap();
+    });
+    let sidechain = sync_sidechains(&mut snapshot, ids.plugin);
+    let mono_out = snapshot
+        .graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Gain && node.channels() == 1)
+        .unwrap()
+        .outputs()[0]
+        .id();
     let world = CanvasWorld::positioned(&snapshot, &sidechain_positions(&ids), &Default::default());
     let drag = |id: moiren_core::graph::PortId| PortTarget {
         id,
