@@ -16,6 +16,7 @@ name = "tests"
 path = "tests/tests.rs"
 
 [dependencies]
+log = { workspace = true }
 moiren-engine = { path = "../../moiren-engine" }
 
 # The ABI conformance test parses the C++ driver's kernel header, so driver
