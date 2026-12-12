@@ -315,6 +315,11 @@ fn every_kind_matches_its_declared_default_port_layout() {
             }
             let expected_inputs = match kind {
                 NodeKind::Source | NodeKind::Bus => Vec::new(),
+                // The builtin dynamics nodes declare their sidechain input
+                // after the main one; `channels()` reports its nominal.
+                NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => {
+                    vec![(PortKind::Main, channels), (PortKind::Sidechain, channels)]
+                }
                 _ => vec![(PortKind::Main, channels)],
             };
             let expected_outputs = match kind {
@@ -371,4 +376,83 @@ fn bus_appends_inputs_carrying_the_declared_appendable_spec() {
         assert_eq!(added.channels(), channels);
         graph.validate().unwrap();
     }
+}
+
+/// The builtin dynamics nodes' declared layout, port by port (design 27):
+/// a `Main` input pinned to the strip width, then a `Sidechain` input whose
+/// `Any` constraint nominally follows it, and one exact-width main output.
+#[test]
+fn builtin_dynamics_declare_main_plus_sidechain_input_layouts() {
+    for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
+        for channels in [1, 2, 6] {
+            let mut graph = LogicalGraph::new();
+            let id = graph.create_node(kind, channels).unwrap();
+            let node = graph.get_node(id).unwrap();
+            let inputs = node.inputs();
+            assert_eq!(inputs.len(), 2, "{kind:?} at {channels} channels");
+            assert_eq!(inputs[0].kind(), PortKind::Main);
+            assert_eq!(inputs[0].constraint(), ChannelConstraint::Exact(channels));
+            assert_eq!(inputs[1].kind(), PortKind::Sidechain);
+            assert_eq!(
+                inputs[1].constraint(),
+                ChannelConstraint::Any { nominal: channels }
+            );
+            let outputs = node.outputs();
+            assert_eq!(outputs.len(), 1, "{kind:?} at {channels} channels");
+            assert_eq!(outputs[0].kind(), PortKind::Main);
+            assert_eq!(outputs[0].constraint(), ChannelConstraint::Exact(channels));
+            graph.validate().unwrap();
+        }
+    }
+}
+
+/// Resizing a dynamics node's strip follows its sidechain port: both input
+/// ports keep their identities, the main input re-pins to the new width,
+/// and the sidechain nominal follows the strip.
+#[test]
+fn set_node_channels_moves_the_dynamics_sidechain_nominal_in_place() {
+    let mut graph = LogicalGraph::new();
+    let compressor = graph.create_node(NodeKind::Compressor, 2).unwrap();
+    let inputs = graph.get_node(compressor).unwrap().inputs();
+    let (main, sidechain) = (inputs[0].id(), inputs[1].id());
+    graph.set_node_channels(compressor, 6).unwrap();
+    let inputs = graph.get_node(compressor).unwrap().inputs();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].id(), main, "port identities survive the resize");
+    assert_eq!(inputs[1].id(), sidechain);
+    assert_eq!(inputs[0].constraint(), ChannelConstraint::Exact(6));
+    assert_eq!(
+        inputs[1].constraint(),
+        ChannelConstraint::Any { nominal: 6 }
+    );
+    graph.validate().unwrap();
+}
+
+/// The declared sidechain port is a real input: a route onto it closes a
+/// cycle just like a main-input route, while a route from another node is
+/// accepted by `connect` and passes validation — the flip makes the port
+/// wireable.
+#[test]
+fn dynamics_sidechain_ports_reject_cycles_and_accept_cross_node_routes() {
+    let mut graph = LogicalGraph::new();
+    let gate = graph.create_node(NodeKind::Gate, 2).unwrap();
+    let source = graph.create_node(NodeKind::Source, 2).unwrap();
+    let gate_out = graph.get_node(gate).unwrap().outputs()[0].id();
+    let sidechain = graph.get_node(gate).unwrap().inputs()[1].id();
+    assert_eq!(
+        graph.connect(gate_out, sidechain, SendParams::default()),
+        Err(GraphError::CycleDetected),
+        "a gate feeding its own sidechain closes a cycle"
+    );
+    let source_out = graph.get_node(source).unwrap().outputs()[0].id();
+    graph
+        .connect(source_out, sidechain, SendParams::default())
+        .unwrap();
+    let edge = graph.edges().last().unwrap();
+    assert_eq!(
+        edge.dst_port(),
+        sidechain,
+        "the route lands on the sidechain"
+    );
+    graph.validate().unwrap();
 }

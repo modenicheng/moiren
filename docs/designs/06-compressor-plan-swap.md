@@ -2,7 +2,7 @@
 
 > 状态：现行行为记录（已实现）。
 
-> 修订注记（2026-12，设计 27 S3a）：Compressor 已接入共享的侧链检测前端，参数表追加 ID 10–16（见下表）。下文「不提供外部 sidechain、lookahead 或独立声道压缩」中，lookahead 仍成立；外部 sidechain 与独立声道压缩两条已被取代——外部检测信号经处理器的可选侧链输入接入（内置节点的端口布局尚未暴露该输入，由设计 27 S3c-1 翻转），`stereo_link < 1` 时逐声道检测。现行行为说明见[设计 27 §4.4](27-processing-node-modeling-and-sidechain.md)与 engine README 的 Builtin nodes。
+> 修订注记（2026-12，设计 27 S3a / S3c-1）：Compressor 已接入共享的侧链检测前端，参数表追加 ID 10–16（见下表）。下文「不提供外部 sidechain、lookahead 或独立声道压缩」中，lookahead 仍成立；外部 sidechain 与独立声道压缩两条已被取代——外部检测信号经处理器的可选侧链输入接入（该输入当时尚未出现在内置节点的端口布局里，后由设计 27 S3c-1 在 `NodeKind::port_layout` 声明），`stereo_link < 1` 时逐声道检测。现行行为说明见[设计 27 §4.4](27-processing-node-modeling-and-sidechain.md)与 engine README 的 Builtin nodes。
 
 日期：2026-10-09。两项能力均位于 engine；编译、准备、失败清理和资源最终析构由控制侧完成，RT 在音频块边界移动拥有权。
 

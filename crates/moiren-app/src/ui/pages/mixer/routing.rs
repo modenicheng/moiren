@@ -12,6 +12,7 @@
 use super::*;
 use crate::service::GraphEdit;
 use crate::ui::editors::send_readout_gain;
+use crate::ui::ports::{main_in_edges, main_input_count, main_input_index, main_inputs};
 use crate::ui::widgets::anchored_popover;
 use crate::ui::widgets::fader::{SEND_BAR_H, send_bar};
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
@@ -249,17 +250,13 @@ fn input_row(
 ) -> impl IntoElement {
     let graph = &shell.state.read(cx).snapshot.graph;
     let id = entry.id;
-    // The node's own input ports are the cap: each port is single-connection,
-    // so "n/max" is how many of them are wired.
+    // The ordinary input ports are the cap: each port is single-connection,
+    // so "n/max" is how many of them are wired. A sidechain input does not
+    // count here until the sidechain presentation lands (design 27).
     let node = graph.graph.get_node(id).ok();
     let dynamic = node.is_some_and(|node| node.kind() == moiren_core::graph::NodeKind::Bus);
-    let cap = node.map_or(0, |node| node.inputs().len());
-    let ins: Vec<_> = graph
-        .graph
-        .edges()
-        .iter()
-        .filter(|edge| edge.dst() == id)
-        .collect();
+    let cap = node.map_or(0, main_input_count);
+    let ins: Vec<_> = main_in_edges(&graph.graph, id).collect();
     let this = cx.entity();
     // The row's window rect, registered at paint: the dropdown hangs from it.
     let row_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -425,11 +422,7 @@ fn input_row(
             .graph
             .get_node(id)
             .ok()
-            .and_then(|node| {
-                node.inputs()
-                    .iter()
-                    .position(|port| port.id() == edge.dst_port())
-            })
+            .and_then(|node| main_input_index(node, edge.dst_port()))
             .unwrap_or(0)
             + 1;
         let source_port = graph
@@ -790,14 +783,9 @@ pub(crate) fn input_popover_overlay(
     let Ok(node) = graph.graph.get_node(pop.node) else {
         return div().into_any_element();
     };
-    let cap = node.inputs().len();
+    let cap = main_input_count(node);
     let dynamic = node.kind() == moiren_core::graph::NodeKind::Bus;
-    let ins: Vec<_> = graph
-        .graph
-        .edges()
-        .iter()
-        .filter(|edge| edge.dst() == pop.node)
-        .collect();
+    let ins: Vec<_> = main_in_edges(&graph.graph, pop.node).collect();
     // The input the next check connects to: every row is judged against the
     // exact connection its check would make.
     // Validate every row against the same prospective Bus input without
@@ -924,17 +912,14 @@ enum Blocked {
     Refused,
 }
 
-/// The node's lowest unwired input port: where the dropdown's next check
-/// connects. Each input port takes one connection.
+/// The node's lowest unwired ordinary input port: where the dropdown's next
+/// check connects. Each input port takes one connection; a sidechain input
+/// is never offered as the free port (design 27).
 fn lowest_free_input(
     graph: &moiren_core::graph::LogicalGraph,
     node: NodeId,
 ) -> Option<moiren_core::graph::PortId> {
-    graph
-        .get_node(node)
-        .ok()?
-        .inputs()
-        .iter()
+    main_inputs(graph.get_node(node).ok()?)
         .map(|port| port.id())
         .find(|port| graph.edges().iter().all(|edge| edge.dst_port() != *port))
 }
@@ -996,11 +981,8 @@ fn pop_row(
     cx: &Context<StudioShell>,
 ) -> impl IntoElement {
     let this = cx.entity();
-    let existing: Vec<_> = graph
-        .graph
-        .edges()
-        .iter()
-        .filter(|edge| edge.src() == candidate && edge.dst() == node)
+    let existing: Vec<_> = main_in_edges(&graph.graph, node)
+        .filter(|edge| edge.src() == candidate)
         .collect();
     let connected = !existing.is_empty();
     // A checked row always works (unchecking releases its input); an
@@ -1021,12 +1003,7 @@ fn pop_row(
             .graph
             .get_node(node)
             .ok()
-            .and_then(|target| {
-                target
-                    .inputs()
-                    .iter()
-                    .position(|port| port.id() == edge.dst_port())
-            })
+            .and_then(|target| main_input_index(target, edge.dst_port()))
             .map(|at| at + 1)
     });
     let tip = if connected {
@@ -1124,16 +1101,14 @@ fn pop_row(
 }
 
 /// One checkbox toggle on the dropdown: connect to the lowest free input
-/// port, or disconnect every edge this candidate feeds the node with. The
-/// list stays open for the next pick.
+/// port, or disconnect every edge this candidate feeds the node's ordinary
+/// inputs with (an edge onto a sidechain input is neither shown as connected
+/// nor released here, design 27). The list stays open for the next pick.
 fn toggle_connect(this: &Entity<StudioShell>, node: NodeId, candidate: NodeId, cx: &mut App) {
     this.update(cx, |shell, cx| {
         let graph = shell.state.read(cx).snapshot.graph.clone();
-        let removed: Vec<_> = graph
-            .graph
-            .edges()
-            .iter()
-            .filter(|edge| edge.src() == candidate && edge.dst() == node)
+        let removed: Vec<_> = main_in_edges(&graph.graph, node)
+            .filter(|edge| edge.src() == candidate)
             .map(|edge| ((edge.src_port(), edge.dst_port()), edge.id()))
             .collect();
         if !removed.is_empty() {
@@ -1187,4 +1162,68 @@ fn toggle_connect(this: &Entity<StudioShell>, node: NodeId, candidate: NodeId, c
         // render re-reads the graph and repaints the checkboxes.
         cx.notify();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    // No `use super::*` here: it would bring gpui's `test` attribute macro
+    // into scope, and the plain `#[test]` below would expand into itself.
+    use super::lowest_free_input;
+    use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, SendParams};
+
+    /// A Source upstream of a plugin whose layout carries one sidechain
+    /// input (design 27): the fixture the dropdown's free-input judgments
+    /// are evidenced against.
+    struct Fixture {
+        graph: LogicalGraph,
+        plugin: NodeId,
+        out: PortId,
+        main_in: PortId,
+        sidechain: PortId,
+    }
+
+    fn fixture() -> Fixture {
+        let mut graph = LogicalGraph::new();
+        let source = graph.create_node(NodeKind::Source, 2).unwrap();
+        let plugin = graph.create_node(NodeKind::Plugin, 2).unwrap();
+        graph.sync_plugin_ports(plugin, 2, &[2, 1]).unwrap();
+        let out = graph.get_node(source).unwrap().outputs()[0].id();
+        let main_in = graph.get_node(plugin).unwrap().inputs()[0].id();
+        let sidechain = graph.get_node(plugin).unwrap().inputs()[1].id();
+        Fixture {
+            graph,
+            plugin,
+            out,
+            main_in,
+            sidechain,
+        }
+    }
+
+    #[test]
+    fn an_occupied_sidechain_keeps_the_main_input_free() {
+        let mut f = fixture();
+        f.graph
+            .connect(f.out, f.sidechain, SendParams::default())
+            .unwrap();
+        // Only the hidden port is wired; the next check still connects at
+        // the main input.
+        assert_eq!(lowest_free_input(&f.graph, f.plugin), Some(f.main_in));
+    }
+
+    #[test]
+    fn an_occupied_main_input_leaves_no_free_input() {
+        let mut f = fixture();
+        f.graph
+            .connect(f.out, f.main_in, SendParams::default())
+            .unwrap();
+        // The core evidence: the idle sidechain is not offered as the free
+        // input — before this change the dropdown connected there.
+        assert_eq!(lowest_free_input(&f.graph, f.plugin), None);
+    }
+
+    #[test]
+    fn an_unwired_node_connects_at_its_main_input() {
+        let f = fixture();
+        assert_eq!(lowest_free_input(&f.graph, f.plugin), Some(f.main_in));
+    }
 }

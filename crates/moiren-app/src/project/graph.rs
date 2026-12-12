@@ -40,8 +40,10 @@ pub struct GraphNodeDocument {
     pub input_channels: Option<usize>,
     pub input_count: usize,
     /// Nominal width of each sidechain input port in port order; only a
-    /// plugin node may declare them. Absence restores the main input only,
-    /// matching documents written before sidechain ports existed.
+    /// plugin node may declare them. An absent field restores a plugin
+    /// node's main input only, matching documents written before sidechain
+    /// ports existed; the builtin dynamics kinds declare their sidechain
+    /// port in `port_layout` and are never documented here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sidechain_inputs: Vec<usize>,
     pub label: String,
@@ -155,6 +157,20 @@ pub struct RestoredGraph {
     pub node_ids: BTreeMap<u64, NodeId>,
 }
 
+/// Whether a document's `input_count` can still describe `kind`'s ports.
+/// The builtin dynamics nodes gained a sidechain input (design 27): a
+/// document written before that declares a single input for them, and that
+/// older value still restores — every edge it records lands on the main
+/// input, which is where all of them were. Every other kind keeps the
+/// exact match.
+pub(super) fn input_count_matches(kind: GraphNodeKind, declared: usize, actual: usize) -> bool {
+    declared == actual
+        || (matches!(
+            kind,
+            GraphNodeKind::Compressor | GraphNodeKind::Gate | GraphNodeKind::Limiter
+        ) && declared == 1)
+}
+
 impl GraphDocument {
     pub fn from_snapshot(snapshot: &GraphSnapshot) -> Result<Self, PersistenceError> {
         let ids: BTreeMap<_, _> = snapshot
@@ -179,13 +195,18 @@ impl GraphDocument {
                     input_channels: (node.kind() == NodeKind::ChannelMapper)
                         .then(|| node.inputs()[0].channels()),
                     input_count: node.inputs().len(),
-                    // Sidechain ports carry their plugin-declared nominal in
-                    // the `Any` constraint, which `channels()` reports; the
-                    // filter stays empty for every other node kind.
+                    // `sidechain_inputs` records only plugin-declared ports:
+                    // their nominal lives in the `Any` constraint, which
+                    // `channels()` reports. The builtin dynamics nodes'
+                    // sidechain input comes from the declarative layout and
+                    // restores with the node, so it stays out of the
+                    // document; the filter stays empty for them.
                     sidechain_inputs: node
                         .inputs()
                         .iter()
-                        .filter(|port| port.kind() == PortKind::Sidechain)
+                        .filter(|port| {
+                            node.kind() == NodeKind::Plugin && port.kind() == PortKind::Sidechain
+                        })
                         .map(|port| port.channels())
                         .collect(),
                     label: state.label.clone(),
@@ -300,6 +321,11 @@ impl GraphDocument {
                     ));
                 }
             }
+            // The budget counts the documented inputs. A pre-sidechain
+            // document declares one input for the dynamics kinds where the
+            // restored node carries two, so those documents read one port
+            // short per dynamics node here; the node limit at the top of
+            // this pass bounds the graph independently.
             total_ports =
                 total_ports
                     .saturating_add(node.input_count)
@@ -345,7 +371,11 @@ impl GraphDocument {
                         .add_input_port(id, node.channels)
                         .map_err(|error| PersistenceError::invalid(&field, error.to_string()))?;
                 }
-            } else if graph.get_node(id).expect("just created").inputs().len() != node.input_count {
+            } else if !input_count_matches(
+                node.kind,
+                node.input_count,
+                graph.get_node(id).expect("just created").inputs().len(),
+            ) {
                 return Err(PersistenceError::invalid(
                     &field,
                     "input count does not match the node kind",

@@ -53,7 +53,9 @@ impl DynamicsSignals {
 
     /// The single-publisher shape of the pre-existing `with_signal` entries:
     /// gain reduction only, no effective-source topic. The host's preparation
-    /// path keeps this shape until it prepares the second topic.
+    /// pairs both topics; this shape remains for the public reduction-only
+    /// entry (`bind_compressor_with_signal`, used by examples and tests) and
+    /// the processor-level tests.
     pub(super) fn reduction_only(publisher: PreparedPublisher<LatestValue<f32>>) -> Self {
         Self {
             reduction: Some(publisher.handle()),
@@ -208,9 +210,9 @@ pub(crate) fn validate_float_domains(
     Ok(())
 }
 
-/// Shared IO contract of the linked mono-width kernels (gate, limiter, EQ):
-/// one input and one output of the same nonzero width within the fixed
-/// built-in channel budget.
+/// IO contract of the linked mono-width EQ kernel: one input and one output
+/// of the same nonzero width within the fixed built-in channel budget. The
+/// dynamics kernels take the feed-aware `validate_sidechain_io` below.
 pub(crate) fn validate_linked_io(io: &PreparedIo) -> Result<(), ProcessorError> {
     let channels = io.input_channels(0).ok_or(ProcessorError::InvalidIo)?;
     if io.input_count() != 1

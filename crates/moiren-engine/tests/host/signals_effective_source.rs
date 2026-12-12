@@ -99,8 +99,8 @@ fn effective_sources_list_exactly_the_confirmed_dynamics_nodes() {
     assert_eq!(sources[&compressor].kind(), NodeKind::Compressor);
     assert_eq!(sources[&gate].kind(), NodeKind::Gate);
     assert_eq!(sources[&limiter].kind(), NodeKind::Limiter);
-    // No sidechain port exists on builtin nodes yet, so every kernel detects
-    // internally — including the chained middle nodes.
+    // Nothing is wired into the builtin nodes' declared sidechain ports, so
+    // every kernel detects internally — including the chained middle nodes.
     for node in [compressor, gate, limiter] {
         let mut reading = sources[&node].subscribe().unwrap();
         let source = wait_until("effective source did not publish", TIMEOUT, || {
@@ -111,7 +111,7 @@ fn effective_sources_list_exactly_the_confirmed_dynamics_nodes() {
 }
 
 #[test]
-fn external_requested_without_a_sidechain_port_reads_external_silent() {
+fn external_requested_without_a_wired_sidechain_reads_external_silent() {
     let external = SidechainSettings {
         source: SidechainSource::External,
         ..Default::default()
@@ -176,7 +176,8 @@ fn the_effective_source_follows_a_parameter_edit_without_resubscribing() {
     });
     assert_eq!(source, EffectiveSource::Internal);
     // Request the external sidechain through the existing parameter path:
-    // the node has no sidechain port, so the detector observes silence.
+    // the node's sidechain port is declared but unwired, so the detector
+    // observes silence.
     let requested = host
         .control()
         .parameter(

@@ -1571,3 +1571,324 @@ fn transport_hits_follow_the_phase_availability() {
         })
     );
 }
+
+/// Real identities for the sidechain guard tests: the default session
+/// (source -> gain -> pan -> sink) plus one unbound Plugin node, published
+/// as a service snapshot before any sidechain port exists —
+/// [`sync_sidechains`] declares them, keeping every id here stable.
+struct SidechainIds {
+    plugin: moiren_core::graph::NodeId,
+    plugin_main_in: moiren_core::graph::PortId,
+    plugin_out: moiren_core::graph::PortId,
+    source_out: moiren_core::graph::PortId,
+    gain: moiren_core::graph::NodeId,
+    gain_in: moiren_core::graph::PortId,
+    gain_out: moiren_core::graph::PortId,
+    pan: moiren_core::graph::NodeId,
+    pan_out: moiren_core::graph::PortId,
+}
+
+fn sidechain_fixture() -> (crate::service::AppSnapshot, SidechainIds) {
+    use crate::service::{GraphEdit, ServiceContext};
+    use moiren_core::graph::NodeKind;
+
+    let mut service = crate::service::ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Plugin,
+            channels: 2,
+        })
+        .unwrap();
+    let snapshot = service.snapshot();
+    let logical = &snapshot.graph;
+    let id_of = |kind| {
+        logical
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap()
+            .id()
+    };
+    let plugin = id_of(NodeKind::Plugin);
+    let gain = id_of(NodeKind::Gain);
+    let pan = id_of(NodeKind::Pan);
+    let ids = SidechainIds {
+        plugin,
+        plugin_main_in: logical.get_node(plugin).unwrap().inputs()[0].id(),
+        plugin_out: logical.get_node(plugin).unwrap().outputs()[0].id(),
+        source_out: logical.get_node(id_of(NodeKind::Source)).unwrap().outputs()[0].id(),
+        gain,
+        gain_in: logical.get_node(gain).unwrap().inputs()[0].id(),
+        gain_out: logical.get_node(gain).unwrap().outputs()[0].id(),
+        pan,
+        pan_out: logical.get_node(pan).unwrap().outputs()[0].id(),
+    };
+    let mut context = ServiceContext::default();
+    context.graph = service;
+    (crate::service::snapshot(&context), ids)
+}
+
+/// Declares the plugin's two sidechain inputs on the snapshot (the main
+/// port keeps its id) and returns the first sidechain port id.
+fn sync_sidechains(
+    snapshot: &mut crate::service::AppSnapshot,
+    plugin: moiren_core::graph::NodeId,
+) -> moiren_core::graph::PortId {
+    let candidate = Arc::make_mut(&mut snapshot.graph);
+    candidate
+        .graph
+        .sync_plugin_ports(plugin, 2, &[2, 1])
+        .unwrap();
+    candidate.graph.get_node(plugin).unwrap().inputs()[1].id()
+}
+
+/// The plugin card must not share the source card's default slot (both are
+/// roots of the graph, so the fallback layout stacks them); every hit and
+/// drop test pins it lower on its own.
+fn sidechain_positions(
+    ids: &SidechainIds,
+) -> std::collections::HashMap<moiren_core::graph::NodeId, (f32, f32)> {
+    [(ids.plugin, (32., 420.))].into()
+}
+
+#[test]
+fn plugin_sidechain_inputs_are_not_canvas_inputs() {
+    let (mut snapshot, ids) = sidechain_fixture();
+    let positions = sidechain_positions(&ids);
+    let before = CanvasWorld::positioned(&snapshot, &positions, &Default::default());
+    sync_sidechains(&mut snapshot, ids.plugin);
+    let after = CanvasWorld::positioned(&snapshot, &positions, &Default::default());
+    // An index, not a reference: a closure cannot return a reference tied
+    // to one of its arguments.
+    let card_index = |world: &CanvasWorld| {
+        world
+            .nodes
+            .iter()
+            .position(|card| card.node_id == Some(ids.plugin))
+            .unwrap()
+    };
+    let after_card = &after.nodes[card_index(&after)];
+    let logical = snapshot.graph.graph.get_node(ids.plugin).unwrap();
+    assert_eq!(after_card.input_count, 1);
+    assert_eq!(after_card.input_ports.len(), 1);
+    assert_eq!(
+        NodeLayout::new(after_card).inputs.len(),
+        1,
+        "anchors follow the visible count"
+    );
+    assert_eq!(after_card.input_ports[0].id, logical.inputs()[0].id());
+    // Declaring sidechain ports changes the graph, never the visible card:
+    // the projection before and after the sync agrees on everything the
+    // canvas can see.
+    let before_card = &before.nodes[card_index(&before)];
+    assert_eq!(before_card.input_count, after_card.input_count);
+    assert_eq!(before_card.input_ports, after_card.input_ports);
+    assert_close(before_card.height(), after_card.height());
+    assert_close(before_card.port_offset(), after_card.port_offset());
+    assert_eq!(
+        NodeLayout::new(before_card).inputs,
+        NodeLayout::new(after_card).inputs
+    );
+}
+
+#[test]
+fn wires_follow_visible_inputs_and_skip_hidden_ones() {
+    use moiren_core::graph::SendParams;
+
+    let (mut snapshot, ids) = sidechain_fixture();
+    let sidechain = sync_sidechains(&mut snapshot, ids.plugin);
+    {
+        let candidate = Arc::make_mut(&mut snapshot.graph);
+        candidate
+            .graph
+            .connect(ids.source_out, ids.plugin_main_in, SendParams::default())
+            .unwrap();
+        candidate
+            .graph
+            .connect(ids.source_out, sidechain, SendParams::default())
+            .unwrap();
+    }
+    let world = CanvasWorld::positioned(&snapshot, &sidechain_positions(&ids), &Default::default());
+    let plugin_card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(ids.plugin))
+        .unwrap();
+    let wire = world
+        .wires
+        .iter()
+        .find(|wire| wire.dst_port == ids.plugin_main_in)
+        .expect("the main-input edge paints a wire");
+    assert_eq!(wire.dst, ids.plugin);
+    assert_eq!(wire.to, NodeLayout::new(plugin_card).inputs[0]);
+    assert_eq!(
+        world
+            .wires
+            .iter()
+            .filter(|wire| wire.dst == ids.plugin)
+            .count(),
+        1,
+        "the sidechain edge paints no second wire"
+    );
+    assert!(world.wires.iter().all(|wire| wire.dst_port != sidechain));
+}
+
+#[test]
+fn hidden_wires_still_close_cycles() {
+    use super::{CandidateStatus, PortDirection, PortTarget};
+    use moiren_core::graph::SendParams;
+
+    let (mut snapshot, ids) = sidechain_fixture();
+    let sidechain = sync_sidechains(&mut snapshot, ids.plugin);
+    Arc::make_mut(&mut snapshot.graph)
+        .graph
+        .connect(ids.pan_out, sidechain, SendParams::default())
+        .unwrap();
+    let world = CanvasWorld::positioned(&snapshot, &sidechain_positions(&ids), &Default::default());
+    assert!(
+        world.wires.iter().all(|wire| wire.dst != ids.plugin),
+        "the pan -> sidechain edge paints no wire"
+    );
+    assert!(
+        world
+            .wires
+            .iter()
+            .any(|wire| wire.src == ids.gain && wire.dst == ids.pan),
+        "the session's own gain -> pan edge still paints"
+    );
+    // plugin -> gain closes the loop over gain -> pan -> (hidden) plugin.
+    assert!(world.would_cycle(ids.plugin, ids.gain));
+    assert!(!world.would_cycle(ids.gain, ids.plugin));
+    assert_eq!(
+        world
+            .resolve_candidate(
+                PortTarget {
+                    id: ids.plugin_out,
+                    direction: PortDirection::Output,
+                },
+                PortTarget {
+                    id: ids.gain_in,
+                    direction: PortDirection::Input,
+                },
+                ids.gain,
+                false,
+            )
+            .status,
+        CandidateStatus::Cycles
+    );
+}
+
+#[test]
+fn body_drops_only_propose_the_main_input() {
+    use super::{CandidateStatus, PortDirection, PortTarget};
+    use moiren_core::graph::SendParams;
+
+    let (mut snapshot, ids) = sidechain_fixture();
+    sync_sidechains(&mut snapshot, ids.plugin);
+    let drag = PortTarget {
+        id: ids.gain_out,
+        direction: PortDirection::Output,
+    };
+    let verdict = |world: CanvasWorld| {
+        let frame = CanvasFrame::new(
+            Arc::new(world),
+            Camera {
+                adjusted: true,
+                ..Camera::default()
+            },
+            Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(1200.), px(600.)),
+            },
+        );
+        let index = frame
+            .world
+            .nodes
+            .iter()
+            .position(|card| card.node_id == Some(ids.plugin))
+            .unwrap();
+        let card = frame.nodes[index].card;
+        let center = (
+            card.origin.x + card.size.width / 2.,
+            card.origin.y + card.size.height / 2.,
+        );
+        frame.connection_candidate(center, drag).unwrap()
+    };
+    let free = verdict(CanvasWorld::positioned(
+        &snapshot,
+        &sidechain_positions(&ids),
+        &Default::default(),
+    ));
+    assert!(free.from_body);
+    assert_eq!(
+        free.target,
+        ConnectionTarget::Port(PortTarget {
+            id: ids.plugin_main_in,
+            direction: PortDirection::Input,
+        })
+    );
+    assert_eq!(free.status, CandidateStatus::Valid);
+    Arc::make_mut(&mut snapshot.graph)
+        .graph
+        .connect(ids.source_out, ids.plugin_main_in, SendParams::default())
+        .unwrap();
+    let occupied = verdict(CanvasWorld::positioned(
+        &snapshot,
+        &sidechain_positions(&ids),
+        &Default::default(),
+    ));
+    assert_eq!(
+        occupied.target,
+        ConnectionTarget::Port(PortTarget {
+            id: ids.plugin_main_in,
+            direction: PortDirection::Input,
+        }),
+        "a body drop never lands on the hidden sidechain input"
+    );
+    assert_eq!(occupied.status, CandidateStatus::Displacing);
+}
+
+#[test]
+fn the_hidden_sidechain_slot_answers_no_port_hit() {
+    use super::{PortDirection, PortTarget};
+
+    let (mut snapshot, ids) = sidechain_fixture();
+    sync_sidechains(&mut snapshot, ids.plugin);
+    let world = Arc::new(CanvasWorld::positioned(
+        &snapshot,
+        &sidechain_positions(&ids),
+        &Default::default(),
+    ));
+    let frame = CanvasFrame::new(world, Camera::default(), viewport());
+    let index = frame
+        .world
+        .nodes
+        .iter()
+        .position(|card| card.node_id == Some(ids.plugin))
+        .unwrap();
+    let card = &frame.world.nodes[index];
+    let window = |world_point: (f32, f32)| {
+        let canvas = frame.camera.world_to_canvas(world_point);
+        (
+            canvas.0 + f32::from(frame.bounds.origin.x),
+            canvas.1 + f32::from(frame.bounds.origin.y),
+        )
+    };
+    assert_eq!(
+        frame.hit_test(window((card.x, card.y + card.port_offset()))),
+        Some(HitTarget::Port(PortTarget {
+            id: ids.plugin_main_in,
+            direction: PortDirection::Input,
+        })),
+        "the main input keeps its own hit target"
+    );
+    // Where a second input would sit if the sidechain were an ordinary
+    // input, no port answers.
+    assert!(!matches!(
+        frame.hit_test(window((
+            card.x,
+            card.y + card.port_offset() + theme::card::PORT_SPACING
+        ))),
+        Some(HitTarget::Port(_))
+    ));
+}

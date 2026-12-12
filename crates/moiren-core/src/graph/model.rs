@@ -50,7 +50,8 @@ pub enum NodeKind {
     Source,
     Sink,
     Gain,
-    /// Linked peak compressor with one input and output of matching width.
+    /// Linked peak compressor with main and sidechain inputs plus one
+    /// output of matching nominal width.
     Compressor,
     /// Parametric equalizer.
     Eq,
@@ -122,12 +123,21 @@ impl NodeKind {
                 outputs: vec![PortSpec::main(ChannelConstraint::Exact(1)); channels],
                 appendable_input: None,
             },
+            // The builtin dynamics nodes carry a dedicated sidechain input
+            // (design 27): its nominal width follows the shared channel
+            // strip, and plugin nodes get theirs from `sync_plugin_ports`
+            // instead.
+            Self::Compressor | Self::Gate | Self::Limiter => PortLayout {
+                inputs: vec![
+                    PortSpec::main(ChannelConstraint::Exact(channels)),
+                    PortSpec::sidechain(ChannelConstraint::Any { nominal: channels }),
+                ],
+                outputs: vec![PortSpec::main(ChannelConstraint::Exact(channels))],
+                appendable_input: None,
+            },
             Self::Gain
             | Self::Pan
-            | Self::Compressor
             | Self::Eq
-            | Self::Gate
-            | Self::Limiter
             | Self::Delay
             | Self::ChannelMapper
             | Self::Recorder
@@ -148,15 +158,15 @@ pub enum PortRole {
     Output,
 }
 
-/// Semantic class of a port. Declarative layouts only contain `Main`
-/// ports; `Sidechain` appears only on `Plugin` node inputs, created by
-/// `LogicalGraph::sync_plugin_ports` (design 27).
+/// Semantic class of a port. Declarative layouts contain `Main` ports plus
+/// the builtin dynamics nodes' sidechain input; plugin node sidechains are
+/// created by `LogicalGraph::sync_plugin_ports` (design 27).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PortKind {
     #[default]
     Main,
-    /// Dedicated sidechain input, created only by
-    /// `LogicalGraph::sync_plugin_ports`.
+    /// Dedicated sidechain input: declared on the builtin dynamics nodes,
+    /// created on plugin nodes by `LogicalGraph::sync_plugin_ports`.
     Sidechain,
 }
 
@@ -189,11 +199,20 @@ pub(super) struct PortSpec {
     pub(super) constraint: ChannelConstraint,
 }
 impl PortSpec {
-    /// Declared layout positions are always `Main`; sidechain inputs are
-    /// not declared by layouts — `sync_plugin_ports` creates them.
+    /// A declared `Main` position; sidechain positions use
+    /// [`Self::sidechain`].
     const fn main(constraint: ChannelConstraint) -> Self {
         Self {
             kind: PortKind::Main,
+            constraint,
+        }
+    }
+    /// A declared sidechain position; today only the builtin dynamics
+    /// layouts carry one. `sync_plugin_ports` builds plugin sidechain inputs
+    /// the same way.
+    const fn sidechain(constraint: ChannelConstraint) -> Self {
+        Self {
+            kind: PortKind::Sidechain,
             constraint,
         }
     }
@@ -226,8 +245,9 @@ impl Port {
     pub fn role(&self) -> PortRole {
         self.role
     }
-    /// Semantic class of this port; `Sidechain` only on `Plugin` input
-    /// ports created by `sync_plugin_ports`.
+    /// Semantic class of this port; `Sidechain` on the builtin dynamics
+    /// nodes' declared layout and on plugin input ports created by
+    /// `sync_plugin_ports`.
     pub fn kind(&self) -> PortKind {
         self.kind
     }

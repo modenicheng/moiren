@@ -1,0 +1,367 @@
+{
+  "exports": [],
+  "version": 2,
+  "name": "Legacy dynamics",
+  "session": null,
+  "graph": {
+    "nodes": [
+      {
+        "builtin": {
+          "kind": "none"
+        },
+        "compressor": {
+          "input_gain_db": 0.0,
+          "threshold_db": -18.0,
+          "ratio": 4.0,
+          "attack_ms": 10.0,
+          "release_ms": 100.0,
+          "hold_ms": 0.0,
+          "knee_db": 6.0,
+          "makeup_gain_db": 0.0,
+          "output_gain_db": 0.0,
+          "mix": 1.0
+        },
+        "mixer": {
+          "gain": 1.0,
+          "balance": 0.0,
+          "muted": false,
+          "dimmed": false,
+          "solo": false,
+          "channel_mode": 0
+        },
+        "id": 0,
+        "kind": "source",
+        "channels": 2,
+        "input_count": 0,
+        "label": "Input",
+        "gain": 1.0,
+        "pan": 0.0,
+        "mono": false,
+        "swap": false,
+        "source": {
+          "kind": "tone",
+          "frequency_hz": 440.0
+        },
+        "output_endpoint_id": null
+      },
+      {
+        "builtin": {
+          "kind": "none"
+        },
+        "compressor": {
+          "input_gain_db": 0.0,
+          "threshold_db": -18.0,
+          "ratio": 4.0,
+          "attack_ms": 10.0,
+          "release_ms": 100.0,
+          "hold_ms": 0.0,
+          "knee_db": 6.0,
+          "makeup_gain_db": 0.0,
+          "output_gain_db": 0.0,
+          "mix": 1.0
+        },
+        "mixer": {
+          "gain": 1.0,
+          "balance": 0.0,
+          "muted": false,
+          "dimmed": false,
+          "solo": false,
+          "channel_mode": 0
+        },
+        "id": 1,
+        "kind": "gain",
+        "channels": 2,
+        "input_count": 1,
+        "label": "Gain",
+        "gain": 0.0,
+        "pan": 0.0,
+        "mono": false,
+        "swap": false,
+        "source": null,
+        "output_endpoint_id": null
+      },
+      {
+        "builtin": {
+          "kind": "none"
+        },
+        "compressor": {
+          "input_gain_db": 0.0,
+          "threshold_db": -18.0,
+          "ratio": 4.0,
+          "attack_ms": 10.0,
+          "release_ms": 100.0,
+          "hold_ms": 0.0,
+          "knee_db": 6.0,
+          "makeup_gain_db": 0.0,
+          "output_gain_db": 0.0,
+          "mix": 1.0
+        },
+        "mixer": {
+          "gain": 1.0,
+          "balance": 0.0,
+          "muted": false,
+          "dimmed": false,
+          "solo": false,
+          "channel_mode": 0
+        },
+        "id": 2,
+        "kind": "pan",
+        "channels": 2,
+        "input_count": 1,
+        "label": "Balance",
+        "gain": 1.0,
+        "pan": 0.0,
+        "mono": false,
+        "swap": false,
+        "source": null,
+        "output_endpoint_id": null
+      },
+      {
+        "builtin": {
+          "kind": "none"
+        },
+        "compressor": {
+          "input_gain_db": 0.0,
+          "threshold_db": -18.0,
+          "ratio": 4.0,
+          "attack_ms": 10.0,
+          "release_ms": 100.0,
+          "hold_ms": 0.0,
+          "knee_db": 6.0,
+          "makeup_gain_db": 0.0,
+          "output_gain_db": 0.0,
+          "mix": 1.0
+        },
+        "mixer": {
+          "gain": 1.0,
+          "balance": 0.0,
+          "muted": false,
+          "dimmed": false,
+          "solo": false,
+          "channel_mode": 0
+        },
+        "id": 3,
+        "kind": "sink",
+        "channels": 2,
+        "input_count": 1,
+        "label": "Output",
+        "gain": 1.0,
+        "pan": 0.0,
+        "mono": false,
+        "swap": false,
+        "source": null,
+        "output_endpoint_id": null
+      },
+      {
+        "builtin": {
+          "kind": "none"
+        },
+        "compressor": {
+          "input_gain_db": 0.0,
+          "threshold_db": -18.0,
+          "ratio": 4.0,
+          "attack_ms": 10.0,
+          "release_ms": 100.0,
+          "hold_ms": 0.0,
+          "knee_db": 6.0,
+          "makeup_gain_db": 0.0,
+          "output_gain_db": 0.0,
+          "mix": 1.0
+        },
+        "mixer": {
+          "gain": 1.0,
+          "balance": 0.0,
+          "muted": false,
+          "dimmed": false,
+          "solo": false,
+          "channel_mode": 0
+        },
+        "id": 4,
+        "kind": "compressor",
+        "channels": 2,
+        "input_count": 1,
+        "label": "Compressor",
+        "gain": 1.0,
+        "pan": 0.0,
+        "mono": false,
+        "swap": false,
+        "source": null,
+        "output_endpoint_id": null
+      },
+      {
+        "builtin": {
+          "kind": "gate",
+          "threshold_db": -40.0,
+          "attack_ms": 1.0,
+          "release_ms": 100.0,
+          "hold_ms": 10.0,
+          "range_db": -80.0,
+          "ratio": 100.0,
+          "knee_db": 0.0,
+          "duck": false,
+          "sidechain": {
+            "source": "auto",
+            "audition": false,
+            "hpf_enabled": false,
+            "hpf_freq_hz": 80.0,
+            "lpf_enabled": false,
+            "lpf_freq_hz": 12000.0,
+            "stereo_link": 1.0
+          }
+        },
+        "compressor": {
+          "input_gain_db": 0.0,
+          "threshold_db": -18.0,
+          "ratio": 4.0,
+          "attack_ms": 10.0,
+          "release_ms": 100.0,
+          "hold_ms": 0.0,
+          "knee_db": 6.0,
+          "makeup_gain_db": 0.0,
+          "output_gain_db": 0.0,
+          "mix": 1.0
+        },
+        "mixer": {
+          "gain": 1.0,
+          "balance": 0.0,
+          "muted": false,
+          "dimmed": false,
+          "solo": false,
+          "channel_mode": 0
+        },
+        "id": 5,
+        "kind": "gate",
+        "channels": 2,
+        "input_count": 1,
+        "label": "Gate",
+        "gain": 1.0,
+        "pan": 0.0,
+        "mono": false,
+        "swap": false,
+        "source": null,
+        "output_endpoint_id": null
+      },
+      {
+        "builtin": {
+          "kind": "limiter",
+          "threshold_db": -1.0,
+          "release_ms": 50.0,
+          "input_gain_db": 0.0,
+          "sidechain": {
+            "source": "auto",
+            "audition": false,
+            "hpf_enabled": false,
+            "hpf_freq_hz": 80.0,
+            "lpf_enabled": false,
+            "lpf_freq_hz": 12000.0,
+            "stereo_link": 1.0
+          }
+        },
+        "compressor": {
+          "input_gain_db": 0.0,
+          "threshold_db": -18.0,
+          "ratio": 4.0,
+          "attack_ms": 10.0,
+          "release_ms": 100.0,
+          "hold_ms": 0.0,
+          "knee_db": 6.0,
+          "makeup_gain_db": 0.0,
+          "output_gain_db": 0.0,
+          "mix": 1.0
+        },
+        "mixer": {
+          "gain": 1.0,
+          "balance": 0.0,
+          "muted": false,
+          "dimmed": false,
+          "solo": false,
+          "channel_mode": 0
+        },
+        "id": 6,
+        "kind": "limiter",
+        "channels": 2,
+        "input_count": 1,
+        "label": "Limiter",
+        "gain": 1.0,
+        "pan": 0.0,
+        "mono": false,
+        "swap": false,
+        "source": null,
+        "output_endpoint_id": null
+      }
+    ],
+    "edges": [
+      {
+        "source_node": 0,
+        "source_output": 0,
+        "destination_node": 1,
+        "destination_input": 0,
+        "gain": 1.0,
+        "pan": 0.0,
+        "mute": false,
+        "tap": "post_fader"
+      },
+      {
+        "source_node": 1,
+        "source_output": 0,
+        "destination_node": 2,
+        "destination_input": 0,
+        "gain": 1.0,
+        "pan": 0.0,
+        "mute": false,
+        "tap": "post_fader"
+      },
+      {
+        "source_node": 2,
+        "source_output": 0,
+        "destination_node": 3,
+        "destination_input": 0,
+        "gain": 1.0,
+        "pan": 0.0,
+        "mute": false,
+        "tap": "post_fader"
+      },
+      {
+        "source_node": 0,
+        "source_output": 0,
+        "destination_node": 4,
+        "destination_input": 0,
+        "gain": 1.0,
+        "pan": 0.0,
+        "mute": false,
+        "tap": "post_fader"
+      },
+      {
+        "source_node": 0,
+        "source_output": 0,
+        "destination_node": 5,
+        "destination_input": 0,
+        "gain": 1.0,
+        "pan": 0.0,
+        "mute": false,
+        "tap": "post_fader"
+      },
+      {
+        "source_node": 0,
+        "source_output": 0,
+        "destination_node": 6,
+        "destination_input": 0,
+        "gain": 1.0,
+        "pan": 0.0,
+        "mute": false,
+        "tap": "post_fader"
+      }
+    ]
+  },
+  "layout": {
+    "mixer_order": [],
+    "mixer_width": 160.0,
+    "mixer_dock_width": 360.0,
+    "library_width": 248.0,
+    "workspace": "graph",
+    "camera_x": 0.0,
+    "camera_y": 0.0,
+    "zoom": 1.0,
+    "nodes": []
+  }
+}

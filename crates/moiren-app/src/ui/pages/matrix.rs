@@ -12,11 +12,12 @@ use rust_i18n::t;
 use super::inspector_dials::{Dial, dial_bank};
 use super::*;
 use crate::service::GraphEdit;
+use crate::ui::ports::{main_in_edges, main_input_count, main_input_index, main_inputs};
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::overlay_scrollbar::{clamped_offset, notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
-use moiren_core::graph::{PortId, SendParams};
+use moiren_core::graph::{LogicalGraph, Node, NodeId, Port, PortId, SendParams};
 
 /// The Matrix page's shell-owned state (design 20 §4): today only the
 /// grid's scroll handle; gesture and selection state join their groups in
@@ -26,6 +27,8 @@ pub(crate) struct MatrixPageState {
     pub(crate) scroll: ScrollHandle,
 }
 
+#[cfg(test)]
+mod sidechain_tests;
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests;
 
@@ -38,11 +41,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .iter()
         .flat_map(|n| n.outputs().iter().enumerate().map(move |(i, p)| (n, i, p)))
         .collect();
-    let inputs: Vec<_> = graph
-        .nodes()
-        .iter()
-        .flat_map(|n| n.inputs().iter().enumerate().map(move |(i, p)| (n, i, p)))
-        .collect();
+    let inputs = input_columns(graph);
     let row_height = if shell.chrome.density == Density::Compact {
         36.
     } else {
@@ -291,7 +290,11 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             "%{outputs} output ports · %{inputs} input ports · %{connections} direct connections",
                             outputs = outputs.len(),
                             inputs = inputs.len(),
-                            connections = graph.edges().len()
+                            connections = graph
+                                .nodes()
+                                .iter()
+                                .map(|node| main_in_edges(graph, node.id()).count())
+                                .sum::<usize>()
                         )))),
                 ),
         )
@@ -450,28 +453,52 @@ fn find_nodes(
     source: PortId,
     destination: PortId,
 ) -> Option<(String, String, usize)> {
-    let src = snapshot
-        .graph
+    find_route(&snapshot.graph, source, destination, |id| {
+        snapshot.node(id).map(|node| node.label.clone())
+    })
+}
+
+/// The selected route's endpoint display names and the source's width, for
+/// the connection inspector. `label` resolves a node's user label; a port
+/// landing on a hidden (sidechain) input belongs to no node this page
+/// shows, so the route resolves to `None` and the inspector shows its
+/// empty state (design 27).
+fn find_route(
+    graph: &LogicalGraph,
+    source: PortId,
+    destination: PortId,
+    label: impl Fn(NodeId) -> Option<String>,
+) -> Option<(String, String, usize)> {
+    let src = graph
         .nodes()
         .iter()
         .find(|n| n.outputs().iter().any(|p| p.id() == source))?;
-    let dst = snapshot
-        .graph
+    let dst = graph
         .nodes()
         .iter()
-        .find(|n| n.inputs().iter().any(|p| p.id() == destination))?;
-    let mut from = snapshot.node(src.id())?.label.clone();
-    let mut to = snapshot.node(dst.id())?.label.clone();
+        .find(|n| main_inputs(n).any(|p| p.id() == destination))?;
+    let mut from = label(src.id())?;
+    let mut to = label(dst.id())?;
     if src.outputs().len() > 1 {
         let index = src.outputs().iter().position(|port| port.id() == source)?;
         from.push_str(&t!(" · output %{index}", index = index + 1));
     }
-    if dst.inputs().len() > 1 {
-        let index = dst
-            .inputs()
-            .iter()
-            .position(|port| port.id() == destination)?;
+    if main_input_count(dst) > 1 {
+        let index = main_input_index(dst, destination)?;
         to.push_str(&t!(" · input %{index}", index = index + 1));
     }
     Some((from, to, src.channels()))
+}
+
+/// The grid's input columns: every node's ordinary inputs in port order,
+/// enumerated per node. The index is the position among the main inputs —
+/// the column header's "in N" counts ordinary inputs only — and a
+/// sidechain input takes no column until the sidechain presentation lands
+/// (design 27).
+fn input_columns(graph: &LogicalGraph) -> Vec<(&Node, usize, &Port)> {
+    graph
+        .nodes()
+        .iter()
+        .flat_map(|n| main_inputs(n).enumerate().map(move |(i, p)| (n, i, p)))
+        .collect()
 }

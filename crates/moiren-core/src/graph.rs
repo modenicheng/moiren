@@ -230,7 +230,7 @@ impl LogicalGraph {
 
     /// Width of the edge landing on an input port; `None` when the port is
     /// unwired, not an input, or unknown. Sidechain presentation uses it to
-    /// show what actually feeds a plugin-declared reference width.
+    /// show what actually feeds a sidechain port's reference width.
     pub fn incoming_channels(&self, port_id: PortId) -> Option<usize> {
         let port = self.get_port(port_id).ok()?;
         if port.role != PortRole::Input {
