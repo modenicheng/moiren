@@ -3,7 +3,7 @@ use moiren_app::{
         AppPreferences, ExportDocument, GraphEdgeDocument, GraphNodeKind, ProjectDocument,
         SendTapDocument, StartupDocuments, save_preferences_at, save_project,
     },
-    service::{ExportDirection, ServiceGraph},
+    service::{ExportDirection, GraphPreparation, ServiceGraph, empty_library},
 };
 use moiren_engine::node::VirtualEndpointId;
 use std::path::Path;
@@ -138,14 +138,21 @@ mod tests {
             .find(|node| node.kind == GraphNodeKind::Gain)
             .unwrap();
         assert_eq!(gain_document.gain, 0.5);
-        let restored = document.restore_graph().unwrap();
-        let engine = restored
-            .configured_engine_project(
-                256,
-                &AudioSettings::default(),
-                moiren_app::service::AudioLatencyProfile::default(),
-            )
-            .unwrap();
+        let (graph, nodes, exports) = document.restore_graph().unwrap();
+        let engine = GraphPreparation {
+            graph,
+            nodes,
+            exports,
+            revision: 0,
+            plugin_revisions: Default::default(),
+            plugins: empty_library(),
+        }
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            moiren_app::service::AudioLatencyProfile::default(),
+        )
+        .unwrap();
         let mut source = None;
         let mut gain = None;
         let mut sink = None;
