@@ -2,7 +2,7 @@ use super::*;
 use crate::ui::shell::settings::{Direction, Editor};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 /// The inspected device's configuration and monitoring (design 23 §3.3). The
 /// chrome is the shared inspector column's flush panel — the same `panel()`

@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::{MediaAction, MediaEdit, MediaPhase, PlayMode};

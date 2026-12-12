@@ -2,7 +2,7 @@ use gpui_kit::{
     App, Bounds, ContentMask, FontWeight, PaintQuad, Pixels, ShapedLine, TextAlign,
     TransformationMatrix, point, px, size,
 };
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CardFault};
 use crate::ui::theme;

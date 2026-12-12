@@ -3,7 +3,7 @@
 //! [`builtin_controls`]. The channel-mapper's matrix helpers travel with
 //! their section. Continuous controls use the common inspector dial bank.
 
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::GraphEdit;

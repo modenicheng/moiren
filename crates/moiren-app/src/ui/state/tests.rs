@@ -406,7 +406,7 @@ fn dispatch_failure_text_translates_at_paint_per_locale() {
     // parallel tests independent of global state).
     let failure = UiFailure::Dispatch(crate::service::DispatchError::Busy);
     let english = crate::ui::presentation::failure_text(&failure);
-    let chinese = rust_i18n::t!(
+    let chinese = moiren_i18n::t!(
         "The audio service is busy; try again in a moment.",
         locale = crate::i18n::SIMPLIFIED_CHINESE
     )

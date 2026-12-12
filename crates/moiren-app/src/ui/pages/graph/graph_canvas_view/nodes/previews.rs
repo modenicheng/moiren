@@ -2,7 +2,7 @@ use gpui_kit::{App, Bounds, FontWeight, Hsla};
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, TextLayout, matrix_cell};
 use crate::ui::theme;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::shared::{Label, Paint, paint_label, rounded};
 

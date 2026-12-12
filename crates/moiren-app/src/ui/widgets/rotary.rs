@@ -2,7 +2,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::scroll_step::{ScrollGesture, scroll_gesture};
 use crate::ui::{editors::SliderSlot, observe::TestObserve, theme};

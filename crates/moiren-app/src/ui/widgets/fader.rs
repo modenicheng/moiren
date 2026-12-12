@@ -4,7 +4,7 @@ use crate::ui::theme;
 use crate::ui::widgets::scroll_step::{ScrollGesture, scroll_gesture};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use rust_i18n::t;
+use moiren_i18n::t;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;

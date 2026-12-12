@@ -6,7 +6,7 @@ use crate::ui::pages::graph::graph_canvas::{
     CanvasFrame, CardRecording, RecordAction, RecordingLayout,
 };
 use crate::ui::theme;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::shared::{Label, Paint, paint_label, rounded};
 

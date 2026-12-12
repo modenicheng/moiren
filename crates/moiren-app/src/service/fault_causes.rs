@@ -332,7 +332,7 @@ mod tests {
     fn hits_catalog(key: &str) {
         assert!(!key.is_empty(), "empty cause key");
         assert_ne!(
-            crate::i18n::zh(key),
+            crate::i18n_test_support::zh(key),
             key,
             "no zh-CN catalog entry for cause key {key:?}"
         );

@@ -3,7 +3,7 @@
 use super::*;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use controls::*;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 /// The session popover: an occluding shell-root overlay (same dismissal
 /// chrome as the settings menu and the fault popover) with the project

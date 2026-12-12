@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 
 const SRC_DIR: &str = "src";
 const UI_DIR: &str = "src/ui";
-const CATALOG_YML: &str = "locales/zh-CN.yml";
+// The catalog lives beside the moiren-i18n crate since the S2 split.
+const CATALOG_YML: &str = "../foundation/moiren-i18n/locales/zh-CN.yml";
 
 // ---------------------------------------------------------------------------
 // source plumbing
@@ -998,13 +999,13 @@ fn placeholders_agree_between_call_sites_and_the_catalog() {
 // guard self-checks
 // ---------------------------------------------------------------------------
 
-/// The migration-PR helper (`i18n::zh`) pinned here so it stays exercised:
-/// keys are English source strings, zh-CN comes from the catalog.
+/// The locale-pinned helper (`i18n_test_support::zh`) pinned here so it stays
+/// exercised: keys are English source strings, zh-CN comes from the catalog.
 #[test]
 fn zh_helper_pins_the_catalog_locale() {
-    assert_eq!(crate::i18n::zh("Settings"), "设置");
+    assert_eq!(crate::i18n_test_support::zh("Settings"), "设置");
     assert_eq!(
-        crate::i18n::zh("Meter subscription: %{error}"),
+        crate::i18n_test_support::zh("Meter subscription: %{error}"),
         "电平表订阅：%{error}"
     );
 }

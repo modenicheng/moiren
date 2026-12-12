@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use moiren_core::graph::NodeId;
 use moiren_engine::meter::signal::{AudioWindow, ChannelLevel};
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::service::{
     AppHandle, AppSnapshot, InputSelection, LevelLease, LevelSource, SessionGeneration,

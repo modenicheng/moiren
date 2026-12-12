@@ -3,7 +3,8 @@
 
 use super::messages::{PersistedFailure, message_text_in};
 use super::{Duration, ProjectDocument, ProjectMessage};
-use crate::i18n::{ENGLISH, SIMPLIFIED_CHINESE, zh};
+use crate::i18n::{ENGLISH, SIMPLIFIED_CHINESE};
+use crate::i18n_test_support::zh;
 use crate::service::SessionPhase;
 use crate::ui::shell::test_harness::{
     finish_service, initial_projection, shell_with_state, spawn_service, test_shell, wait_until,

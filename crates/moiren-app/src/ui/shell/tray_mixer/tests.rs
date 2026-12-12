@@ -166,7 +166,7 @@ fn tray_subtitles_use_configured_device_and_virtual_export_names() {
     sink.output_endpoint_id = None;
     assert_eq!(
         binding_subtitle(&snapshot, &sink, NodeKind::Sink),
-        rust_i18n::t!("Not bound")
+        moiren_i18n::t!("Not bound")
     );
     assert!(binding_subtitle(&snapshot, &sink, NodeKind::Bus).is_empty());
 }

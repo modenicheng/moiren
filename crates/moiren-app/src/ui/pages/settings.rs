@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::AudioLatencyProfile;

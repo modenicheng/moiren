@@ -2,12 +2,12 @@
 
 use std::{borrow::Cow, io, path::Path};
 
+use moiren_i18n::t;
 use moiren_plugins::{
     sandbox::{PluginClassIdentity, ProbeFailureKind, SandboxError},
     scan::DiscoveryFailureKind,
     spec::{PluginDescriptor, PluginFormat, PluginSupportError},
 };
-use rust_i18n::t;
 
 use crate::service::{PluginProbeFailureKind, PluginScanPhase};
 

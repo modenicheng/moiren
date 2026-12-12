@@ -4,7 +4,7 @@
 //! to the inspector column and hands it back, so [`super::inspector`] stays
 //! a linear assembly dispatching by kind.
 
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::InputSelection;

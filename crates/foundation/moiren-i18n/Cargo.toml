@@ -1,0 +1,22 @@
+[package]
+name = "moiren-i18n"
+version = "0.1.0"
+edition = "2024"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[dependencies]
+# Compile-time embedded translations; the direct dependency stays in every
+# consumer crate too, because the `t!` expansion resolves `rust_i18n::` paths
+# in the calling crate (see the lib.rs header note).
+rust-i18n = "4.2"
+serde = { workspace = true }
