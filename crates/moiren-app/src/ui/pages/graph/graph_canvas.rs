@@ -891,12 +891,15 @@ impl CanvasWorld {
     /// source on this world, a main input still requires equal widths. A
     /// port missing from the world stays incompatible, as before.
     fn width_compatible(&self, drag: PortTarget, target: PortTarget) -> bool {
-        let destination = match drag.direction {
-            PortDirection::Output => target,
-            PortDirection::Input => drag,
+        // Whichever end was picked up, the input is the destination and the
+        // output across the drag is the source whose width is judged: an
+        // input-started drag must not be measured against itself.
+        let (source, destination) = match drag.direction {
+            PortDirection::Output => (drag, target),
+            PortDirection::Input => (target, drag),
         };
         let (Some(source_width), Some(input)) = (
-            self.port_of(drag).map(|port| port.channels),
+            self.port_of(source).map(|port| port.channels),
             self.port_of(destination),
         ) else {
             return false;

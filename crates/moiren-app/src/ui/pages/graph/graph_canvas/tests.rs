@@ -1600,6 +1600,37 @@ fn sidechain_fixture_with(
     (crate::service::snapshot(&context), ids)
 }
 
+/// [`sidechain_fixture`] plus a mono gain node: a 1-channel source next to
+/// the session's 2-channel nodes. It comes from the service like every
+/// node the canvas projects; ids are opaque, so it is told apart by its
+/// width — the session's own gain carries two channels.
+fn sidechain_fixture_with_mono() -> (
+    crate::service::AppSnapshot,
+    SidechainIds,
+    moiren_core::graph::NodeId,
+) {
+    use crate::service::GraphEdit;
+    use moiren_core::graph::NodeKind;
+
+    let (snapshot, ids) = sidechain_fixture_with(|service| {
+        service
+            .edit(GraphEdit::AddNode {
+                kind: NodeKind::Gain,
+                channels: 1,
+            })
+            .unwrap();
+    });
+    let mono = snapshot
+        .graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Gain && node.channels() == 1)
+        .map(|node| node.id())
+        .expect("the service created the mono gain");
+    (snapshot, ids, mono)
+}
+
 /// Declares the plugin's two sidechain inputs on the snapshot (the main
 /// port keeps its id) and returns the first sidechain port id.
 fn sync_sidechains(
@@ -1902,10 +1933,13 @@ fn the_sidechain_slot_answers_its_own_hit_at_every_zoom() {
         &Default::default(),
     ));
     for zoom in [0.25, 0.73, 1.0] {
+        // `adjusted` keeps the frame from fitting the camera over the
+        // graph, so each pass runs at the zoom it names.
         let frame = CanvasFrame::new(
             world.clone(),
             Camera {
                 zoom,
+                adjusted: true,
                 ..Camera::default()
             },
             viewport(),
@@ -1979,31 +2013,11 @@ fn a_compressor_card_counts_its_sidechain_input() {
 #[test]
 fn a_sidechain_input_accepts_any_wired_width() {
     use super::{CandidateStatus, PortDirection, PortTarget};
-    use crate::service::GraphEdit;
-    use moiren_core::graph::{NodeKind, SendParams};
+    use moiren_core::graph::SendParams;
 
-    // A mono gain node gives the drag a 1-channel source next to the
-    // session's 2-channel outputs. It comes from the service like every
-    // node the canvas projects: ids are opaque, so it is told apart by its
-    // width — the session's own gain carries two channels.
-    let (mut snapshot, ids) = sidechain_fixture_with(|service| {
-        service
-            .edit(GraphEdit::AddNode {
-                kind: NodeKind::Gain,
-                channels: 1,
-            })
-            .unwrap();
-    });
+    let (mut snapshot, ids, mono) = sidechain_fixture_with_mono();
     let sidechain = sync_sidechains(&mut snapshot, ids.plugin);
-    let mono_out = snapshot
-        .graph
-        .graph
-        .nodes()
-        .iter()
-        .find(|node| node.kind() == NodeKind::Gain && node.channels() == 1)
-        .unwrap()
-        .outputs()[0]
-        .id();
+    let mono_out = snapshot.graph.graph.get_node(mono).unwrap().outputs()[0].id();
     let world = CanvasWorld::positioned(&snapshot, &sidechain_positions(&ids), &Default::default());
     let drag = |id: moiren_core::graph::PortId| PortTarget {
         id,
@@ -2071,6 +2085,62 @@ fn a_sidechain_input_accepts_any_wired_width() {
             .resolve_candidate(drag(ids.source_out), main_target, ids.plugin, false)
             .status,
         CandidateStatus::Displacing
+    );
+}
+
+#[test]
+fn an_input_started_drag_is_judged_against_the_output_it_lands_on() {
+    use super::{CandidateStatus, PortDirection, PortTarget};
+    use moiren_core::graph::PortId;
+
+    let (mut snapshot, ids, mono) = sidechain_fixture_with_mono();
+    let sidechain = sync_sidechains(&mut snapshot, ids.plugin);
+    let mono_node = snapshot.graph.graph.get_node(mono).unwrap();
+    let mono_in = mono_node.inputs()[0].id();
+    let mono_out = mono_node.outputs()[0].id();
+    let world = CanvasWorld::positioned(&snapshot, &sidechain_positions(&ids), &Default::default());
+    let from_input = |id: PortId| PortTarget {
+        id,
+        direction: PortDirection::Input,
+    };
+    let to_output = |id: PortId| PortTarget {
+        id,
+        direction: PortDirection::Output,
+    };
+    // Picking up an input reverses the roles: the output the pointer
+    // lands on is the source, and its width is what the dragged input
+    // judges. A main input never fits by being compared with itself.
+    assert_eq!(
+        world
+            .resolve_candidate(from_input(mono_in), to_output(ids.source_out), mono, false)
+            .status,
+        CandidateStatus::Incompatible
+    );
+    assert_eq!(
+        world
+            .resolve_candidate(from_input(ids.gain_in), to_output(mono_out), mono, false)
+            .status,
+        CandidateStatus::Incompatible
+    );
+    // Equal widths still connect — the session's gain input is wired, so
+    // that drop displaces — and a sidechain takes any source from either
+    // end.
+    assert_eq!(
+        world
+            .resolve_candidate(
+                from_input(ids.gain_in),
+                to_output(ids.source_out),
+                mono,
+                false
+            )
+            .status,
+        CandidateStatus::Displacing
+    );
+    assert_eq!(
+        world
+            .resolve_candidate(from_input(sidechain), to_output(mono_out), mono, false)
+            .status,
+        CandidateStatus::Valid
     );
 }
 
