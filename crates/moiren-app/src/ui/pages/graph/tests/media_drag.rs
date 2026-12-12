@@ -251,7 +251,7 @@ fn resting_the_dragged_pointer_at_the_bottom_edge_scrolls_the_list(
     let (view, cx, runtime, node) = media_card(cx);
     let frame = canvas_frame(&view, cx);
     let (media, tracks) = media_layout(&frame, node);
-    let limit = media.scroll_limit(tracks);
+    let limit = MediaLayout::scroll_limit(tracks);
     // Two px above the window's bottom edge: inside the edge band.
     let pointer = arm_gesture(
         &view,

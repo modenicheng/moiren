@@ -140,7 +140,8 @@ pub(in crate::ui::pages::graph) fn pump(
         if speed == 0. {
             return None;
         }
-        let limit = media.scroll_limit(card.media.as_ref().map_or(0, |media| media.tracks.len()));
+        let limit =
+            MediaLayout::scroll_limit(card.media.as_ref().map_or(0, |media| media.tracks.len()));
         Some((speed, limit))
     });
     let now = Instant::now();

@@ -82,6 +82,9 @@ pub(in crate::ui) struct CanvasShapes {
     /// Test census: real shaper runs (full lines and truncation probes).
     #[cfg(feature = "gpui-test")]
     pub(in crate::ui) shapes: usize,
+    /// Test census: track rows the cached painter drew.
+    #[cfg(feature = "gpui-test")]
+    pub(in crate::ui) rows_painted: usize,
     pub(in crate::ui) preview_zoom: Option<f32>,
     application_icons: HashMap<usize, (std::sync::Weak<ApplicationIcon>, Arc<RenderImage>)>,
     /// Decoded covers, keyed by the pixels' pointer; the weak source lets a

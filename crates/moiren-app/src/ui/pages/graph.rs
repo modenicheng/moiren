@@ -30,6 +30,7 @@ pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
+pub(in crate::ui) use media_card::sync_media_scroll;
 pub(crate) use playlist_menu::{
     PlaylistMenu, overlay as playlist_menu_overlay, sync as sync_playlist_menu,
 };

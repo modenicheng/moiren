@@ -2620,7 +2620,10 @@ fn media_console_stacks_cover_now_playing_transport_wave_and_list_in_the_body() 
     // The list window keeps its height (whole rows plus the peek half-row)
     // and the scroll range stays whole rows.
     assert_close(m.list.size.height, c::MEDIA_LIST_H);
-    assert_close(m.scroll_limit(c::MEDIA_ROWS + 3), 3. * c::MEDIA_ROW_H);
+    assert_close(
+        MediaLayout::scroll_limit(c::MEDIA_ROWS + 3),
+        3. * c::MEDIA_ROW_H,
+    );
 }
 
 /// The row window is a strict grid: scroll 0 pins row 0 to the window top,
@@ -2642,9 +2645,12 @@ fn media_rows_scroll_clamp_and_window_layout() {
     media.body_height = c::MEDIA_BODY_H;
     let m = NodeLayout::new(&media).media.expect("media body");
     // Unscaled limits: whole rows only, zero for short lists.
-    assert_close(m.scroll_limit(3), 0.);
-    assert_close(m.scroll_limit(c::MEDIA_ROWS), 0.);
-    assert_close(m.scroll_limit(c::MEDIA_ROWS + 2), 2. * c::MEDIA_ROW_H);
+    assert_close(MediaLayout::scroll_limit(3), 0.);
+    assert_close(MediaLayout::scroll_limit(c::MEDIA_ROWS), 0.);
+    assert_close(
+        MediaLayout::scroll_limit(c::MEDIA_ROWS + 2),
+        2. * c::MEDIA_ROW_H,
+    );
     // Scroll 0 pins row 0 to the window top.
     let first: &MediaRowLayout = &m.row(9, 0, 0.);
     assert_close(first.bounds.top(), m.list.top());
@@ -2742,8 +2748,8 @@ fn media_layout_projects_with_the_camera_and_follows_drags() {
         // the last row rests on the window's last whole-row slot; the peek
         // half-row below it stays empty at every zoom.
         let range = (9 - c::MEDIA_ROWS) as f32 * c::MEDIA_ROW_H;
-        assert_close(m.scroll_limit(9), range);
-        let last = m.row(9, 8, m.scroll_limit(9));
+        assert_close(MediaLayout::scroll_limit(9), range);
+        let last = m.row(9, 8, MediaLayout::scroll_limit(9));
         assert_close(
             last.bounds.bottom(),
             m.list.bottom() - c::MEDIA_PEEK_ROWS * c::MEDIA_ROW_H * zoom,

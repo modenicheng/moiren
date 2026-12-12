@@ -321,8 +321,14 @@ impl MediaLayout {
 
     /// Scroll range behind the fixed row window, in unscaled list px — the
     /// unit of the stored offsets, so it is the same at every zoom: whole
-    /// rows only, so the window never rests between rows.
-    pub fn scroll_limit(&self, tracks: usize) -> f32 {
+    /// rows only, so the window never rests between rows. The peeked
+    /// half-row lies outside the range: scrolled to the end, the last row
+    /// fills the last whole slot and the strip below it stays empty.
+    ///
+    /// An associated function, not a method: the range reads nothing off
+    /// the layout, and the one place that fits a stored offset to it —
+    /// the shell's render-time sync — has no layout at hand.
+    pub fn scroll_limit(tracks: usize) -> f32 {
         tracks.saturating_sub(theme::card::MEDIA_ROWS) as f32 * theme::card::MEDIA_ROW_H
     }
 
@@ -331,7 +337,7 @@ impl MediaLayout {
     /// the same units; rows past the window keep their rects — the caller
     /// clips them.
     pub fn row(&self, tracks: usize, index: usize, scroll: f32) -> MediaRowLayout {
-        let limit = self.scroll_limit(tracks);
+        let limit = Self::scroll_limit(tracks);
         let scroll = scroll.clamp(0., limit);
         let h = theme::card::MEDIA_ROW_H * self.scale;
         let bounds = Bounds::new(

@@ -6,7 +6,7 @@
 
 use super::*;
 
-use crate::service::{AppRequest, GraphEdit, MediaEdit, ServiceRuntime};
+use crate::service::{AppRequest, GraphEdit, MediaEdit, ServiceRuntime, Track};
 use moiren_core::graph::NodeKind;
 
 /// A media card with a second playlist ("Second"), alone on a clear
@@ -266,6 +266,104 @@ fn the_card_chip_shows_the_newly_active_playlist_name(cx: &mut gpui_kit::TestApp
             .as_ref()
             .map(|media| media.playlist_name.as_str()),
         Some("Second")
+    );
+    finish_service(runtime);
+}
+
+/// How many track rows the cached painter has drawn since the test thread
+/// started (the shaping cache's census).
+fn rows_painted(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usize {
+    view.update(cx, |shell, _| shell.graph_view.shapes.borrow().rows_painted)
+}
+
+/// Switching to a playlist short enough to fit the window keeps the rows on
+/// screen. The long list was scrolled down, and its stored offset reaches
+/// past the short list's end: the cached painter picks its first row by the
+/// raw offset and would find no row to draw, leaving the window blank over
+/// the hot layer's playing bars. The render-time sync fits the offset to
+/// the new list before anything reads it.
+#[gpui_kit::test]
+fn switching_to_a_shorter_playlist_keeps_the_rows_on_screen(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime, node) = menu_fixture(cx);
+    place_at(&view, cx, node, 700., 400.);
+    let track = |name: &str| Track {
+        path: std::path::Path::new("C:/media").join(format!("{name}.wav")),
+        title: name.to_owned(),
+        duration_secs: None,
+    };
+    let tracks = |count: usize| {
+        (0..count)
+            .map(|index| track(&format!("track-{index}")))
+            .collect()
+    };
+    edit_media(
+        &view,
+        cx,
+        node,
+        MediaEdit::AddTracks {
+            playlist: 0,
+            tracks: tracks(9),
+            at: None,
+        },
+    );
+    // The second list is a subset of the first: the same leading tracks.
+    edit_media(
+        &view,
+        cx,
+        node,
+        MediaEdit::AddTracks {
+            playlist: 1,
+            tracks: tracks(3),
+            at: None,
+        },
+    );
+    wait_for_graph(&view, cx, |graph| {
+        graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .is_some_and(|media| {
+                media.playlists.len() == 2
+                    && media.playlists[0].tracks.len() == 9
+                    && media.playlists[1].tracks.len() == 3
+            })
+    });
+    // The long list, scrolled four rows down — inside its own range.
+    let scrolled = 4. * crate::ui::theme::card::MEDIA_ROW_H;
+    view.update(cx, |shell, cx| {
+        shell.graph_view.media_scroll.set(node, scrolled);
+        cx.notify();
+    });
+    render(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.graph_view.media_scroll.get(node), scrolled);
+    });
+    edit_media(
+        &view,
+        cx,
+        node,
+        MediaEdit::SetActivePlaylist { playlist: 1 },
+    );
+    wait_for_graph(&view, cx, |graph| {
+        graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .is_some_and(|media| {
+                media.active == 1 && media.active().is_some_and(|list| list.tracks.len() == 3)
+            })
+    });
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.graph_view.media_scroll.get(node),
+            0.,
+            "the offset is fitted to the short list before anything reads it"
+        );
+    });
+    let before = rows_painted(&view, cx);
+    render(cx);
+    let after = rows_painted(&view, cx);
+    assert!(
+        after >= before + 3,
+        "the short list's three rows are drawn: {before} -> {after}"
     );
     finish_service(runtime);
 }

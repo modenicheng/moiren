@@ -119,7 +119,7 @@ fn dragging_the_media_thumb_scrolls_the_list_and_leaves_the_camera_alone(
     let (view, cx, runtime, node) = media_card(cx, 8);
     let frame = canvas_frame(&view, cx);
     let (media, tracks) = media_layout(&frame, node);
-    let limit = media.scroll_limit(tracks);
+    let limit = crate::ui::pages::graph::graph_canvas::MediaLayout::scroll_limit(tracks);
     assert!(limit > 0., "eight tracks must overflow the row window");
     let bar = bar_id(&frame, node);
     let track = cx.update(|window, _| {

@@ -170,7 +170,7 @@ impl CanvasFrame {
         if !media.list.contains(&cursor) {
             return None;
         }
-        let limit = media.scroll_limit(node.media.as_ref()?.tracks.len());
+        let limit = super::MediaLayout::scroll_limit(node.media.as_ref()?.tracks.len());
         (limit > 0.).then_some((node.node_id?, limit, media.scale))
     }
     pub fn local_position(&self, window: (f32, f32)) -> (f32, f32) {

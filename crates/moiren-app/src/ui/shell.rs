@@ -1397,6 +1397,7 @@ impl StudioShell {
         self.finish_node_spawn(cx);
         graph::sync_binding_menu(self, cx);
         graph::sync_playlist_menu(self, cx);
+        graph::sync_media_scroll(self, cx);
         fault_popover::sync(self, cx);
         status::sync(self, window);
         self.sync_node_name(window, cx);

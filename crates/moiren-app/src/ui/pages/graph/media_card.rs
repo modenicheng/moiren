@@ -302,6 +302,35 @@ impl MediaScroll {
     }
 }
 
+/// Fits every media list's stored offset to its own range before anything
+/// reads it. The wheel clamps what it writes, but a list can also shrink
+/// under an offset that was valid a moment ago — a shorter playlist
+/// switched in, tracks removed, the list cleared — and the readers take
+/// the stored value as it is. The cached painter picks its first row by
+/// the raw offset: starting past the list, it drew no row at all, and only
+/// the hot layer's playing bars (clamped inside `MediaLayout::row`) were
+/// left on screen.
+///
+/// One of the shell's render-time sync steps: it runs before the page
+/// snapshots the offsets, so no reader meets the stale value and the frame
+/// being rendered already shows the fitted list.
+pub(in crate::ui) fn sync_media_scroll(shell: &StudioShell, cx: &App) {
+    let snapshot = &shell.state.read(cx).snapshot;
+    let offsets = &shell.graph_view.media_scroll;
+    for node in &snapshot.graph.nodes {
+        let Some(list) = node.media.as_ref().and_then(|media| media.active()) else {
+            continue;
+        };
+        let offset = offsets.get(node.id);
+        let fitted = offset.min(
+            crate::ui::pages::graph::graph_canvas::MediaLayout::scroll_limit(list.tracks.len()),
+        );
+        if fitted != offset {
+            offsets.set(node.id, fitted);
+        }
+    }
+}
+
 pub(in crate::ui::pages::graph) type ScrollMedia = Box<
     dyn Fn((moiren_core::graph::NodeId, Point<Pixels>, f32, f32), &mut Window, &mut App) -> bool,
 >;

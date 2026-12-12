@@ -80,7 +80,9 @@ pub(in crate::ui::pages::graph) fn scrollbars(
                 let Some(media) = layout.media.as_ref() else {
                     continue;
                 };
-                let limit = media.scroll_limit(card.tracks.len());
+                let limit = crate::ui::pages::graph::graph_canvas::MediaLayout::scroll_limit(
+                    card.tracks.len(),
+                );
                 if limit <= 0. {
                     continue;
                 }

@@ -348,8 +348,11 @@ fn paint_track_rows(
     let radius = theme::RADIUS_SM * scale;
     let rows = media.tracks.len();
     // The window shows the whole rows plus the peeked half of one more, so
-    // one row past `MEDIA_ROWS` can straddle the bottom edge; `row` clamps
-    // the scroll, the mask clips the rest.
+    // one row past `MEDIA_ROWS` can straddle the bottom edge; the mask
+    // clips the rest. `scroll` is the stored offset, which the shell's
+    // render-time sync (`media_card::sync_media_scroll`) keeps inside this
+    // list's range — a range starting past the list would paint no row at
+    // all.
     let first = (scroll / theme::card::MEDIA_ROW_H) as usize;
     let last = (first + theme::card::MEDIA_ROWS + 1).min(rows);
     let list = frame.window_rect(layout.list);
@@ -377,6 +380,10 @@ fn paint_track_rows(
                     radius,
                     window,
                 );
+            }
+            #[cfg(feature = "gpui-test")]
+            {
+                shapes.rows_painted += 1;
             }
             paint_media_row_content(
                 context,
