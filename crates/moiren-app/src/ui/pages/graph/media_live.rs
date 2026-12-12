@@ -102,12 +102,18 @@ pub(in crate::ui::pages::graph) struct CardReadouts<'a> {
     pub(in crate::ui::pages::graph) overlays: &'a [Bounds<Pixels>],
 }
 
-// Test census: frames in which a dragged media card's readouts were painted
-// at the card's live position (a plain comment: rustdoc cannot document a
-// macro invocation).
+// Test censuses: frames in which a dragged media card's readouts were painted
+// at the card's live position, and in which a strip painted on although a
+// later card covered the rest of its card (plain comments: rustdoc cannot
+// document a macro invocation).
 #[cfg(feature = "gpui-test")]
 thread_local! {
     static DRAGGED_READOUT_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "gpui-test")]
+thread_local! {
+    static COVERED_WAVE_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many frames painted a dragged media card's readouts (test census).
@@ -115,6 +121,14 @@ thread_local! {
 #[cfg_attr(not(test), allow(dead_code))] // read by tests only
 pub(in crate::ui::pages::graph) fn dragged_readout_frames() -> usize {
     DRAGGED_READOUT_FRAMES.with(std::cell::Cell::get)
+}
+
+/// How many frames painted a strip a later card left uncovered while it
+/// covered the card's clock and list (test census).
+#[cfg(feature = "gpui-test")]
+#[cfg_attr(not(test), allow(dead_code))] // read by tests only
+pub(in crate::ui::pages::graph) fn covered_wave_frames() -> usize {
+    COVERED_WAVE_FRAMES.with(std::cell::Cell::get)
 }
 
 /// One media card's clock, waveform strip (fill and time cursors), playing
@@ -147,27 +161,24 @@ pub(in crate::ui::pages::graph) fn paint_card_readouts(
     if !layout.card.intersects(&frame.viewport()) {
         return;
     }
-    if let Some(index) = resting {
-        // Same rule as the meter tracks: a later card overlapping the live
-        // rects would be cut into by this overlay's paint.
-        let covered = covered_by_later_card(
-            frame,
-            index,
-            &[
-                &media_layout.clock.bounds,
-                &media_layout.list,
-                &media_layout.notice.bounds,
-            ],
-        );
-        if covered {
-            return;
-        }
+    // Same rule as the meter tracks: a resting card a later card overlaps
+    // stays silent, since its paint would show through the card covering
+    // it. Judged per area, because the strip paints inside its own rect
+    // and the readouts inside theirs: a later card covering only the strip
+    // must not blank the clock, and one covering the clock and list must
+    // not blank the strip.
+    let covered = |rects: &[&Bounds<f32>]| {
+        resting.is_some_and(|index| covered_by_later_card(frame, index, rects))
+    };
+    let readout_covered = covered(&[
+        &media_layout.clock.bounds,
+        &media_layout.list,
+        &media_layout.notice.bounds,
+    ]);
+    let wave_covered = covered(&[&media_layout.wave]);
+    if readout_covered && wave_covered {
+        return;
     }
-    // The waveform strip carries its own covered check: a later card
-    // covering only the strip must not blank the clock this card still
-    // shows (and vice versa).
-    let wave_covered =
-        resting.is_some_and(|index| covered_by_later_card(frame, index, &[&media_layout.wave]));
     // Copy the readings out before the masked closures take `cx`: the
     // snapshot borrow must not reach into them.
     let snapshot = &shell.state.read(cx).snapshot;
@@ -223,8 +234,24 @@ pub(in crate::ui::pages::graph) fn paint_card_readouts(
     };
     for piece in pieces {
         window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
-            paint_readout(frame, media, media_layout, reading, scanned, window, cx);
+            if !readout_covered {
+                paint_readout(frame, media, media_layout, reading, scanned, window, cx);
+                if let Some(tint) = bars_tint {
+                    paint_playing_bars(
+                        frame,
+                        media,
+                        media_layout,
+                        frame.media_scroll(id),
+                        tint,
+                        window,
+                    );
+                }
+            }
             if !wave_covered {
+                #[cfg(feature = "gpui-test")]
+                if readout_covered {
+                    COVERED_WAVE_FRAMES.with(|frames| frames.set(frames.get() + 1));
+                }
                 paint_wave(
                     frame,
                     media,
@@ -237,16 +264,6 @@ pub(in crate::ui::pages::graph) fn paint_card_readouts(
                 if let Some(gesture) = scrub {
                     paint_seek_cursor(frame, media_layout, gesture.target_ms, window, cx);
                 }
-            }
-            if let Some(tint) = bars_tint {
-                paint_playing_bars(
-                    frame,
-                    media,
-                    media_layout,
-                    frame.media_scroll(id),
-                    tint,
-                    window,
-                );
             }
         });
     }
@@ -560,7 +577,9 @@ fn paint_wave(
 /// pointer with a small bubble naming the position it stands for. The
 /// hovered strip and the scrub drag share it — only the spelled time
 /// differs. The line clamps into the strip; the bubble hangs inside its
-/// top edge, clamped horizontally like the line.
+/// top edge, clamped horizontally like the line. Its text and padding
+/// scale with the card, like every other label on it, so the bubble keeps
+/// its place inside the strip at every zoom.
 fn paint_seek_cursor(
     frame: &CanvasFrame,
     media_layout: &MediaLayout,
@@ -571,7 +590,7 @@ fn paint_seek_cursor(
     let wave = frame.window_rect(media_layout.wave);
     let left_edge = f32::from(wave.origin.x);
     let right_edge = left_edge + f32::from(wave.size.width);
-    let x = f32::from(window.mouse_position().x).clamp(left_edge, right_edge);
+    let x = f32::from(window.mouse_position().x).clamp(left_edge, (right_edge - 1.).max(left_edge));
     window.paint_quad(PaintQuad {
         bounds: Bounds::new(point(px(x), wave.origin.y), size(px(1.), wave.size.height)),
         corner_radii: 0f32.into(),
@@ -580,29 +599,32 @@ fn paint_seek_cursor(
         border_color: theme::controls::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
+    let scale = media_layout.scale;
+    let font = theme::TEXT_XS * scale;
+    let line_h = (theme::TEXT_XS + 2.) * scale;
     let text = minute_second(time_ms / 1000);
     let line = shape(
         window,
         &text,
         Style {
-            size: theme::TEXT_XS,
+            size: font,
             family: theme::FONT_MONO,
             weight: FontWeight::NORMAL,
             color: theme::TEXT,
         },
     );
-    let pad_x = 4.;
-    let pad_y = 2.;
+    let pad_x = 4. * scale;
+    let pad_y = 2. * scale;
     let bubble_w = f32::from(line.width()) + 2. * pad_x;
-    let bubble_h = theme::TEXT_XS + 2. + 2. * pad_y;
+    let bubble_h = line_h + 2. * pad_y;
     let bubble_left = (x - bubble_w / 2.).clamp(left_edge, (right_edge - bubble_w).max(left_edge));
-    let top = f32::from(wave.origin.y) + 2.;
+    let top = f32::from(wave.origin.y) + pad_y;
     window.paint_quad(PaintQuad {
         bounds: Bounds::new(
             point(px(bubble_left), px(top)),
             size(px(bubble_w), px(bubble_h)),
         ),
-        corner_radii: (theme::RADIUS_SM * media_layout.scale).into(),
+        corner_radii: (theme::RADIUS_SM * scale).into(),
         background: theme::SURFACE.into(),
         border_widths: theme::HAIRLINE_W.into(),
         border_color: theme::GRIP,
@@ -610,7 +632,7 @@ fn paint_seek_cursor(
     });
     let _ = line.paint(
         point(px(bubble_left + pad_x), px(top + pad_y)),
-        px(theme::TEXT_XS + 2.),
+        px(line_h),
         TextAlign::Left,
         None,
         window,

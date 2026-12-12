@@ -2,8 +2,9 @@
 //! position, a drag scrubs with the throttle pacing the seeks and the
 //! release settling the final one, Escape cancels without seeking, a
 //! missing track length arms nothing, and the strip's hot-layer states
-//! (fill with and without a reading or peaks, hover cursor, drag preview)
-//! render without panicking.
+//! (fill with and without a reading or peaks, hover cursor, drag preview,
+//! fill under a later card that covers the list alone) render without
+//! panicking.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -138,6 +139,47 @@ fn crafted_card(
     (view, cx, node)
 }
 
+/// A fresh gain card, told apart from any gain the shell's starting graph
+/// already holds: `tests::add_node` looks a node up by kind and would
+/// return that one.
+fn add_gain_card(
+    view: &Entity<StudioShell>,
+    cx: &mut VisualTestContext,
+) -> moiren_core::graph::NodeId {
+    let ids = |cx: &mut VisualTestContext| {
+        view.update(cx, |shell, cx| {
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .nodes()
+                .iter()
+                .map(|node| node.id())
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = ids(cx);
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::AddNode {
+                kind: NodeKind::Gain,
+                channels: 2,
+            }));
+        });
+    });
+    wait_for_graph(view, cx, |snapshot| {
+        snapshot.graph.nodes().len() == before.len() + 1
+    });
+    let after = ids(cx);
+    after
+        .iter()
+        .find(|id| !before.contains(id))
+        .copied()
+        .expect("the new gain card")
+}
+
 /// The seek positions the shell's test ledger recorded, in dispatch order.
 fn seeks(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> Vec<u32> {
     view.update(cx, |shell, cx| {
@@ -182,6 +224,18 @@ fn wave_at(
         px(f32::from(wave.origin.x) + f32::from(wave.size.width) * fraction),
         wave.center().y,
     )
+}
+
+/// The card's projected console layout in a published frame.
+fn console_in(frame: &CanvasFrame, node: moiren_core::graph::NodeId) -> MediaLayout {
+    frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .find(|(card, _)| card.node_id == Some(node))
+        .and_then(|(_, layout)| layout.media.clone())
+        .expect("the media card is projected with a console layout")
 }
 
 /// The window point at the center of one of the card's console rects, read
@@ -565,4 +619,136 @@ fn a_card_drag_keeps_painting_the_console_readouts(cx: &mut gpui_kit::TestAppCon
     view.read_with(cx, |shell, _| {
         assert!(shell.graph_gestures.node_drag.is_none(), "the drag ended");
     });
+}
+
+/// A later card lying over a media card's list window, but not over its
+/// waveform strip, blanks only what it covers: the strip keeps painting its
+/// fill down to the later card's top edge. The covering footprint is pinned
+/// first, so the test cannot pass by missing the geometry it means to
+/// exercise.
+#[gpui_kit::test]
+fn a_later_card_over_the_list_alone_keeps_the_wave_painting(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime, node) = media_card(cx);
+    let later = add_gain_card(&view, cx);
+    // Wired after the media card: the frame orders cards topologically, and
+    // a successor is always the later card.
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let candidate = &state.snapshot.graph.graph;
+            let source = candidate
+                .get_node(node)
+                .expect("the media card is in the candidate")
+                .outputs()[0]
+                .id();
+            let destination = candidate
+                .get_node(later)
+                .expect("the gain card is in the candidate")
+                .inputs()[0]
+                .id();
+            state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::Connect {
+                source,
+                destination,
+            }));
+        });
+    });
+    wait_for_graph(&view, cx, |snapshot| {
+        snapshot
+            .graph
+            .edges()
+            .iter()
+            .any(|edge| edge.src() == node && edge.dst() == later)
+    });
+    // Parked across the list window, in world units: its top edge inside
+    // the gap under the strip, which is one SPACE_2 (8) tall, so it misses
+    // the strip by 2.
+    let frame = canvas_frame(&view, cx);
+    let list = console_in(&frame, node).list.origin;
+    let (list_x, list_y) = frame.camera.canvas_to_world((list.x, list.y));
+    place_at(&view, cx, later, list_x + 40., list_y - 6.);
+    let frame = canvas_frame(&view, cx);
+    let media = console_in(&frame, node);
+    let index_of = |id| {
+        frame
+            .world
+            .nodes
+            .iter()
+            .position(|card| card.node_id == Some(id))
+            .expect("both cards are projected")
+    };
+    let (first, second) = (index_of(node), index_of(later));
+    assert!(
+        second > first,
+        "the gain card is the later card: {first} vs {second}"
+    );
+    let covering = frame.nodes[second].card;
+    assert!(
+        covering.intersects(&media.list),
+        "the later card covers the list window: {covering:?}"
+    );
+    assert!(
+        !covering.intersects(&media.wave),
+        "the later card leaves the strip clear: {covering:?}"
+    );
+    // Last, and unpollued: the running service's own publishes would
+    // replace the reading with one that has no length.
+    finish_service(runtime);
+    craft_duration(&view, cx, node, Some(180_000));
+    let at_rest = media_live::covered_wave_frames();
+    render(cx);
+    render(cx);
+    let during = media_live::covered_wave_frames();
+    assert!(
+        during > at_rest,
+        "the strip the later card left clear keeps painting: {at_rest} -> {during}"
+    );
+}
+
+/// A release outside the canvas cancels the scrub: the gesture ends there
+/// and the final position is never sent — only the seeks the throttle
+/// already dispatched stand. Another button's press while the scrub holds
+/// cancels it the same way, and the left release that follows seeks
+/// nowhere.
+#[gpui_kit::test]
+fn a_release_outside_the_canvas_or_another_buttons_press_cancels_the_scrub(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime, node) = media_card(cx);
+    craft_duration(&view, cx, node, Some(180_000));
+    let start = wave_at(&view, cx, node, 0.1);
+    let stop = wave_at(&view, cx, node, 0.5);
+    press(cx, start);
+    drag_to(cx, stop);
+    assert_eq!(seeks(&view, cx), [90_000]);
+    let outside = canvas_frame(&view, cx).bounds.origin - point(px(10.), px(10.));
+    up(cx, outside);
+    view.read_with(cx, |shell, _| {
+        assert!(
+            shell.graph_gestures.media_seek.is_none(),
+            "the release outside the canvas ends the scrub"
+        );
+    });
+    assert_eq!(
+        seeks(&view, cx),
+        [90_000],
+        "a cancelled scrub sends no final seek"
+    );
+
+    press(cx, start);
+    drag_to(cx, stop);
+    assert_eq!(seeks(&view, cx), [90_000, 90_000]);
+    cx.simulate_mouse_down(stop, MouseButton::Middle, Modifiers::default());
+    view.read_with(cx, |shell, _| {
+        assert!(
+            shell.graph_gestures.media_seek.is_none(),
+            "another button's press cancels the scrub"
+        );
+    });
+    cx.simulate_mouse_up(stop, MouseButton::Middle, Modifiers::default());
+    up(cx, stop);
+    assert_eq!(
+        seeks(&view, cx),
+        [90_000, 90_000],
+        "the left release after the cancel seeks nowhere"
+    );
+    finish_service(runtime);
 }
