@@ -15,7 +15,7 @@ use crate::ui::state::UiFailure;
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
 use moiren_core::graph::{NodeId, NodeKind};
-use moiren_plugins::spec::PluginFormat;
+use moiren_plugins::spec::{PluginBusLayout, PluginFormat};
 
 const PLUGIN_ROW_HEIGHT: f32 = 26.;
 
@@ -39,6 +39,16 @@ pub(crate) struct PluginDragItem {
     pub(crate) name: String,
     pub(crate) format: PluginFormat,
     pub(crate) channels: usize,
+    /// Sidechain inputs the descriptor declares; the drag ghost carries the
+    /// input count the drop's port sync will create (design 27).
+    pub(crate) sidechain_inputs: usize,
+}
+
+/// Sidechain inputs a plugin drag ghost advertises: every aux input bus the
+/// descriptor declares — the same table the drop's port sync reads — so the
+/// ghost carries the input count the created card will have (design 27).
+pub(super) fn ghost_sidechain_inputs(buses: &PluginBusLayout) -> usize {
+    buses.aux_inputs.len()
 }
 
 impl Render for NodeTemplate {
@@ -53,6 +63,7 @@ impl Render for PluginDragItem {
             self.name.clone(),
             format_name(self.format).into_owned(),
             self.channels,
+            self.sidechain_inputs,
         )
     }
 }
@@ -745,6 +756,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             name: descriptor.name.clone(),
                             format: descriptor.format,
                             channels: descriptor.channels().clamp(1, 256) as usize,
+                            sidechain_inputs: ghost_sidechain_inputs(&descriptor.buses),
                         };
                         let click_id = id.clone();
                         let this = list_this.clone();

@@ -369,7 +369,16 @@ pub(in crate::ui) fn paint_node(
             PortPaint {
                 anchor,
                 hint: Some(hint),
-                hint_text: format!("{}ch", port.channels),
+                // A sidechain's declared width is only a nominal (design 27):
+                // the term alone until a wire lands, then the width actually
+                // plugged in. `SC` stays English on purpose.
+                hint_text: match port.kind {
+                    moiren_core::graph::PortKind::Main => format!("{}ch", port.channels),
+                    moiren_core::graph::PortKind::Sidechain => match port.connected_channels {
+                        Some(channels) => format!("SC · {channels}ch"),
+                        None => "SC".into(),
+                    },
+                },
                 hint_right: false,
                 occupied: frame
                     .world

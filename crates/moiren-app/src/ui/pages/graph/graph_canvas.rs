@@ -4,7 +4,6 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::service::AppSnapshot;
-use crate::ui::ports::{main_input_count, main_inputs};
 use crate::ui::theme;
 
 mod camera;
@@ -29,12 +28,21 @@ pub use wire::{WireCurve, WireGeometry};
 #[cfg(test)]
 mod tests;
 
-/// One port on a canvas node: identity plus the channel count connection
-/// compatibility is judged against.
+/// One port on a canvas node: identity, its semantic class, and the channel
+/// count connection compatibility is judged against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanvasPort {
     pub id: moiren_core::graph::PortId,
+    /// Main or sidechain (design 27): body drops only ever propose main
+    /// inputs, and the compatibility verdict forks on the destination
+    /// input's width policy.
+    pub kind: moiren_core::graph::PortKind,
     pub channels: usize,
+    /// Source width actually wired into this input port — the wired edge's
+    /// source width, not the port's own declared one. `None` while
+    /// unconnected, and always `None` on an output port. Feeds the
+    /// sidechain hint (`SC · 1ch`).
+    pub connected_channels: Option<usize>,
 }
 
 /// Where a connection drag would land, with the app-side compatibility
@@ -62,7 +70,9 @@ pub enum CandidateStatus {
     Valid,
     /// The destination input already has an edge: the drop displaces it.
     Displacing,
-    /// Same-direction target or channel mismatch.
+    /// Same-direction target, or a width the destination input's policy
+    /// rejects (a main input keeps strict equality; a sidechain accepts any
+    /// source on this world, design 27).
     Incompatible,
     /// The edge would close a cycle, including self-connection.
     Cycles,
@@ -273,11 +283,6 @@ pub struct CanvasWire {
 pub struct CanvasWorld {
     pub nodes: Vec<CanvasNode>,
     pub wires: Vec<CanvasWire>,
-    /// Edges no wire was painted for because a painted end is missing (a
-    /// hidden sidechain input, today): they stay out of the paint, but
-    /// cycle checks still walk them so a drop that would close a loop
-    /// through an unpainted wire is still rejected.
-    hidden_edges: Vec<(moiren_core::graph::NodeId, moiren_core::graph::NodeId)>,
     pub graph_bounds: Bounds<f32>,
 }
 
@@ -421,9 +426,9 @@ impl CanvasWorld {
             let mut card = node(&key, &crate::ui::presentation::display_label(state), detail)
                 .at(position.0, position.1)
                 .icon(icon)
-                .ports(main_input_count(logical) > 0, !logical.outputs().is_empty())
+                .ports(!logical.inputs().is_empty(), !logical.outputs().is_empty())
                 .with_tint(state.tint.and_then(theme::node_tint).unwrap_or(tint));
-            card.input_count = main_input_count(logical);
+            card.input_count = logical.inputs().len();
             card.node_id = Some(id);
             card.is_bus = logical.kind() == NodeKind::Bus;
             card.gain_reduction = matches!(
@@ -678,10 +683,33 @@ impl CanvasWorld {
                     card.body_height += theme::card::CHIP_BODY_H;
                 }
             }
-            card.input_ports = main_inputs(logical)
+            // Source widths wired into this node's inputs: one input port
+            // carries at most one edge, so the width of whichever edge lands
+            // on it is the port's connected width (a sidechain hint shows it,
+            // not the port's declared nominal).
+            let connected: std::collections::HashMap<moiren_core::graph::PortId, usize> = graph
+                .graph
+                .edges()
+                .iter()
+                .filter(|edge| edge.dst() == id)
+                .filter_map(|edge| {
+                    let source = graph.graph.get_node(edge.src()).ok()?;
+                    let width = source
+                        .outputs()
+                        .iter()
+                        .find(|port| port.id() == edge.src_port())?
+                        .channels();
+                    Some((edge.dst_port(), width))
+                })
+                .collect();
+            card.input_ports = logical
+                .inputs()
+                .iter()
                 .map(|port| CanvasPort {
                     id: port.id(),
+                    kind: port.kind(),
                     channels: port.channels(),
+                    connected_channels: connected.get(&port.id()).copied(),
                 })
                 .collect();
             card.output_count = logical.outputs().len();
@@ -690,7 +718,9 @@ impl CanvasWorld {
                 .iter()
                 .map(|port| CanvasPort {
                     id: port.id(),
+                    kind: moiren_core::graph::PortKind::Main,
                     channels: port.channels(),
+                    connected_channels: None,
                 })
                 .collect();
             *row += if card.vad_playback.is_some() {
@@ -700,7 +730,6 @@ impl CanvasWorld {
             };
             nodes.push(card);
         }
-        let mut hidden_edges = Vec::new();
         let wires = graph
             .graph
             .edges()
@@ -708,24 +737,16 @@ impl CanvasWorld {
             .filter_map(|edge| {
                 let a = nodes.iter().find(|n| n.node_id == Some(edge.src()))?;
                 let b = nodes.iter().find(|n| n.node_id == Some(edge.dst()))?;
+                // Every graph port projects a canvas port, so each edge end
+                // resolves; an unmatched id would drop the edge entirely.
                 let input = b
                     .input_ports
                     .iter()
-                    .position(|port| port.id == edge.dst_port());
+                    .position(|port| port.id == edge.dst_port())?;
                 let output = a
                     .output_ports
                     .iter()
-                    .position(|port| port.id == edge.src_port());
-                let (input, output) = match (input, output) {
-                    // Both ends need a visible anchor. An edge landing on a
-                    // hidden sidechain input paints no wire, but cycle
-                    // checks still walk it — the graph itself is untouched.
-                    (Some(input), Some(output)) => (input, output),
-                    _ => {
-                        hidden_edges.push((edge.src(), edge.dst()));
-                        return None;
-                    }
-                };
+                    .position(|port| port.id == edge.src_port())?;
                 Some(CanvasWire {
                     id: format!("{:?}", edge.id()),
                     source: a.id.clone(),
@@ -744,9 +765,7 @@ impl CanvasWorld {
                 })
             })
             .collect();
-        let mut world = Self::new(nodes, wires);
-        world.hidden_edges = hidden_edges;
-        world
+        Self::new(nodes, wires)
     }
 
     pub fn new(nodes: Vec<CanvasNode>, wires: Vec<CanvasWire>) -> Self {
@@ -766,7 +785,6 @@ impl CanvasWorld {
         Self {
             nodes,
             wires,
-            hidden_edges: Vec::new(),
             graph_bounds: Bounds {
                 origin: graph_bounds.origin - point(8., 8.),
                 size: graph_bounds.size + size(16., 16.),
@@ -785,27 +803,23 @@ impl CanvasWorld {
             .and_then(|node| node.node_id)
     }
 
-    /// The channel count of a port on this world's nodes.
-    fn channels_of(&self, port: PortTarget) -> Option<usize> {
+    /// The port record for a direction-aware identity.
+    fn port_of(&self, port: PortTarget) -> Option<&CanvasPort> {
         self.nodes.iter().find_map(|node| match port.direction {
-            PortDirection::Input => node
-                .input_ports
-                .iter()
-                .find(|p| p.id == port.id)
-                .map(|p| p.channels),
-            PortDirection::Output => node
-                .output_ports
-                .iter()
-                .find(|p| p.id == port.id)
-                .map(|p| p.channels),
+            PortDirection::Input => node.input_ports.iter().find(|p| p.id == port.id),
+            PortDirection::Output => node.output_ports.iter().find(|p| p.id == port.id),
         })
     }
 
+    /// The channel count of a port on this world's nodes.
+    fn channels_of(&self, port: PortTarget) -> Option<usize> {
+        self.port_of(port).map(|found| found.channels)
+    }
+
     /// Whether an edge `src -> dst` would close a cycle over this world's
-    /// wires — the painted ones plus the edges hidden from the paint (a
-    /// sidechain input, today): it does when `src` is already reachable
-    /// from `dst`. Mirrors the core's `would_cycle` (private there) for
-    /// hover feedback only; commit-side validation stays authoritative.
+    /// wires: it does when `src` is already reachable from `dst`. Mirrors
+    /// the core's `would_cycle` (private there) for hover feedback only;
+    /// commit-side validation stays authoritative.
     pub fn would_cycle(
         &self,
         src: moiren_core::graph::NodeId,
@@ -820,14 +834,9 @@ impl CanvasWorld {
             if current == src {
                 return true;
             }
-            for (from, to) in self
-                .wires
-                .iter()
-                .map(|wire| (wire.src, wire.dst))
-                .chain(self.hidden_edges.iter().copied())
-            {
-                if from == current {
-                    stack.push(to);
+            for wire in &self.wires {
+                if wire.src == current {
+                    stack.push(wire.dst);
                 }
             }
         }
@@ -862,12 +871,7 @@ impl CanvasWorld {
             match (source_node, destination_node) {
                 (Some(src), Some(dst)) if src == dst => CandidateStatus::Cycles,
                 (Some(src), Some(dst)) if self.would_cycle(src, dst) => CandidateStatus::Cycles,
-                _ if self.channels_of(drag).is_none()
-                    || self.channels_of(target).is_none()
-                    || self.channels_of(drag) != self.channels_of(target) =>
-                {
-                    CandidateStatus::Incompatible
-                }
+                _ if !self.width_compatible(drag, target) => CandidateStatus::Incompatible,
                 _ if self.wires.iter().any(|wire| wire.dst_port == destination) => {
                     CandidateStatus::Displacing
                 }
@@ -879,6 +883,27 @@ impl CanvasWorld {
             from_body,
             node,
             status,
+        }
+    }
+
+    /// Whether the drag's width fits the destination input, judged by that
+    /// port's own width policy (design 27): a sidechain input accepts any
+    /// source on this world, a main input still requires equal widths. A
+    /// port missing from the world stays incompatible, as before.
+    fn width_compatible(&self, drag: PortTarget, target: PortTarget) -> bool {
+        let destination = match drag.direction {
+            PortDirection::Output => target,
+            PortDirection::Input => drag,
+        };
+        let (Some(source_width), Some(input)) = (
+            self.port_of(drag).map(|port| port.channels),
+            self.port_of(destination),
+        ) else {
+            return false;
+        };
+        match input.kind {
+            moiren_core::graph::PortKind::Sidechain => true,
+            moiren_core::graph::PortKind::Main => input.channels == source_width,
         }
     }
 
