@@ -289,27 +289,44 @@ fn a_sidechain_column_wears_its_mark_and_names_its_cells(cx: &mut TestAppContext
         });
     frame(cx);
     cx.update(|window, _| {
+        let chip = window.find(SharedString::from(format!("matrix-col-sc-{mark_column}")));
         assert!(
-            window
-                .find(SharedString::from(format!("matrix-col-sc-{mark_column}")))
-                .visible(),
+            chip.visible(),
             "the sidechain column's mark chip must be on screen"
         );
-        assert_eq!(
-            window
-                .find(SharedString::from(format!(
-                    "route-{source_row}-{mark_column}"
-                )))
-                .label(),
-            Some(format!("{source} to {compressor} · SC: —").as_str()),
+        let chip = chip.bounds();
+        // Inside its own header cell: the chip names the column it sits in
+        // and never leaves it, however long the node's name is.
+        let strip = window.find("matrix-column-header-strip").bounds();
+        let cell_left = strip.origin.x + px(mark_column as f32 * 112.);
+        let cell_right = strip.origin.x + px((mark_column as f32 + 1.) * 112.);
+        assert!(
+            chip.left() >= cell_left && chip.right() <= cell_right,
+            "the mark chip must stay inside its column's header cell: {chip:?} against {cell_left:?}..{cell_right:?}"
         );
-        assert_eq!(
-            window
-                .find(SharedString::from(format!(
-                    "route-{source_row}-{main_column}"
-                )))
-                .label(),
-            Some(format!("{source} to {compressor}: —").as_str()),
+        // The cell labels are read by their shape: the sentence around the
+        // names is localized, the mark suffix is not.
+        let marked = window
+            .find(SharedString::from(format!(
+                "route-{source_row}-{mark_column}"
+            )))
+            .label()
+            .unwrap()
+            .to_string();
+        assert!(
+            marked.starts_with(&source) && marked.contains(&format!("{compressor} · SC")),
+            "the sidechain column's cells are named by their mark: {marked}"
+        );
+        let main = window
+            .find(SharedString::from(format!(
+                "route-{source_row}-{main_column}"
+            )))
+            .label()
+            .unwrap()
+            .to_string();
+        assert!(
+            main.starts_with(&source) && main.contains(&compressor) && !main.contains("SC"),
+            "a single-main-input column keeps the bare node name: {main}"
         );
     });
     finish_service(runtime);

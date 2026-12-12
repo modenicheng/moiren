@@ -1,12 +1,12 @@
 //! Port-kind helpers over the candidate graph's nodes (design 27).
 //!
 //! `Sidechain` inputs are real ports: the canvas connects them, the matrix
-//! grids them and the node inspector reports what is wired into them, each
-//! under the mark described below. What still treats main inputs as the
-//! ordinary ones is the mixer — its `n/max` cap, free-slot check and
-//! add-input popup — plus the numbered captions the matrix and the
-//! inspector keep for main inputs. Hiding or showing a port never edits the
-//! graph.
+//! grids them, the mixer tags the edges that land on them and the node
+//! inspector reports what is wired into them, each under the mark described
+//! below. What still treats main inputs as the ordinary ones is the mixer's
+//! bookkeeping — its `n/max` cap, free-slot check and add-input popup — plus
+//! the numbered captions the matrix and the inspector keep for main inputs.
+//! Hiding or showing a port never edits the graph.
 //!
 //! How a sidechain-kind input may be *called* is a second question
 //! (design 27 R-8). Only something that declares one — a built-in node's
@@ -41,8 +41,9 @@ pub(crate) fn main_input_count(node: &Node) -> usize {
 }
 
 /// The node's incoming edges that land on ordinary inputs. An edge into a
-/// `Sidechain` input is real in the candidate graph; the mixer's Inputs
-/// list — the only reader — leaves it to the canvas and the matrix.
+/// sidechain-kind input is real in the candidate graph — the mixer's
+/// Inputs row finds those itself and only ever manages these: this is the
+/// list behind its cap, its counts and its add-input popup.
 pub(crate) fn main_in_edges(graph: &LogicalGraph, node: NodeId) -> impl Iterator<Item = &Edge> {
     graph.edges().iter().filter(move |edge| {
         edge.dst() == node

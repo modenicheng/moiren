@@ -227,7 +227,8 @@ pub mod card {
     /// A port hint's box, in card pixels. Wide enough for the longest text
     /// a sidechain-kind port reads as — `AUX · 16ch`, ten cells of the mono
     /// hint face at the hint size — so a truncation never drops the term or
-    /// the width; the port rail is the hint's alone.
+    /// the width; the port rail is laid out for the sockets and the hints
+    /// alone.
     pub const PORT_HINT_W: f32 = 64.;
     pub const PORT_BOTTOM: f32 = 14.;
 }
