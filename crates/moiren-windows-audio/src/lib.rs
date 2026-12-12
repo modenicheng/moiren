@@ -17,6 +17,10 @@ pub mod buffer_support;
 pub mod capture;
 #[cfg(any(windows, test))]
 pub(crate) mod capture_packet;
+// Sample codecs serve the Windows capture paths and the round-trip unit
+// tests; the portable consumer (resample) moved to moiren-audio-clock, so a
+// Linux library build has no remaining user for the module.
+#[cfg(any(windows, test))]
 pub(crate) mod codec;
 // The portable clock/SRC/servo machinery lives in moiren-audio-clock. The
 // module re-exports keep every `crate::` path inside this crate and the
