@@ -212,3 +212,73 @@ fn removing_an_eq_band_clears_only_its_saved_parameter_intent() {
     assert!(project.target_exists(desired(6).target));
     assert_eq!(project.parameters, [desired(6)]);
 }
+
+/// Sidechain wiring is not structural for the reservation condition: two
+/// plugin graphs differing only in a sidechain edge keep equal nodes and
+/// structurally equal configs, while a changed sidechain nominal is an
+/// existing structural change the host must keep treating as a rebuild.
+#[test]
+fn sidechain_wiring_keeps_plugin_identity_while_nominal_change_breaks_it() {
+    use std::path::PathBuf;
+
+    use moiren_core::graph::NodeId;
+    use moiren_engine::processor::PluginSettings;
+    use moiren_plugins::spec::{PluginDescriptor, PluginFormat};
+
+    fn settings() -> PluginSettings {
+        PluginSettings {
+            descriptor: PluginDescriptor {
+                format: PluginFormat::Clap,
+                path: PathBuf::new(),
+                id: "org.moiren.test.gain".into(),
+                name: "Moiren Test Gain".into(),
+                vendor: "Moiren".into(),
+                version: "1.0.0".into(),
+                input_channels: 2,
+                output_channels: 2,
+                is_synth: false,
+                has_editor: false,
+                categories: Vec::new(),
+            },
+            parameters: Vec::new(),
+            preset: None,
+            preset_program: None,
+            state_revision: 1,
+        }
+    }
+
+    fn plugin_graph(nominal: usize, feed_sidechain: bool) -> (LogicalGraph, NodeId) {
+        let mut graph = LogicalGraph::new();
+        let plugin = graph.create_node(NodeKind::Plugin, 2).unwrap();
+        graph.sync_plugin_ports(plugin, 2, &[nominal]).unwrap();
+        let source = graph.create_node(NodeKind::Source, 1).unwrap();
+        if feed_sidechain {
+            let side = graph.get_node(plugin).unwrap().inputs()[1].id();
+            let out = graph.get_node(source).unwrap().outputs()[0].id();
+            graph.connect(out, side, Default::default()).unwrap();
+        }
+        (graph, plugin)
+    }
+
+    let (plain, plugin_a) = plugin_graph(2, false);
+    let (fed, plugin_b) = plugin_graph(2, true);
+    assert_eq!(
+        plain.get_node(plugin_a).unwrap(),
+        fed.get_node(plugin_b).unwrap()
+    );
+    // Non-structural checkpoint bytes differ, yet the configs stay the same
+    // instance: this is what lets a sidechain replug keep the reservation
+    // path instead of re-instantiating the plugin.
+    let config_a = NodeConfig::Plugin(settings());
+    let mut checkpointed = settings();
+    checkpointed.preset = Some(vec![1, 2, 3].into());
+    let config_b = NodeConfig::Plugin(checkpointed);
+    assert_ne!(config_a, config_b);
+    assert!(config_a.same_structure(&config_b));
+
+    let (widened, plugin_c) = plugin_graph(4, true);
+    assert_ne!(
+        fed.get_node(plugin_b).unwrap(),
+        widened.get_node(plugin_c).unwrap()
+    );
+}

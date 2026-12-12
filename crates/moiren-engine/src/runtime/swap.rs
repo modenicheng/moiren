@@ -56,6 +56,57 @@ pub enum PlanSwapError {
 #[cfg(test)]
 mod signal_tests;
 
+#[cfg(test)]
+mod main_io_tests {
+    use super::*;
+
+    fn schema(mode: IoMode, inputs: &[(u16, usize)], outputs: &[(u16, usize)]) -> IoSchema {
+        IoSchema {
+            mode,
+            inputs: inputs.iter().copied().collect(),
+            outputs: outputs.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn aux_input_plug_unplug_and_resize_do_not_affect_main_io_equality() {
+        let bare = schema(IoMode::Separate, &[(0, 1)], &[(0, 1)]);
+        let plugged = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
+        let stacked = schema(IoMode::Separate, &[(0, 1), (1, 5), (2, 3)], &[(0, 1)]);
+        assert!(IoSchema::main_io_eq(Some(&bare), Some(&plugged)));
+        assert!(IoSchema::main_io_eq(Some(&plugged), Some(&bare)));
+        assert!(IoSchema::main_io_eq(Some(&plugged), Some(&stacked)));
+    }
+
+    #[test]
+    fn main_input_width_output_table_and_mode_changes_are_still_rejected() {
+        let base = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
+        let main_width = schema(IoMode::Separate, &[(0, 2), (1, 2)], &[(0, 1)]);
+        let output_width = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 2)]);
+        let output_count = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1), (1, 1)]);
+        let mode = schema(IoMode::InPlace, &[(0, 1), (1, 2)], &[(0, 1)]);
+        for changed in [&main_width, &output_width, &output_count, &mode] {
+            assert!(!IoSchema::main_io_eq(Some(&base), Some(changed)));
+            assert!(!IoSchema::main_io_eq(Some(changed), Some(&base)));
+        }
+    }
+
+    #[test]
+    fn a_missing_main_input_never_compares_equal() {
+        let side_only = schema(IoMode::Separate, &[(1, 2)], &[(0, 1)]);
+        let other_side_only = schema(IoMode::Separate, &[(1, 3)], &[(0, 1)]);
+        let with_main = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
+        assert!(!IoSchema::main_io_eq(Some(&side_only), Some(&with_main)));
+        assert!(!IoSchema::main_io_eq(
+            Some(&side_only),
+            Some(&other_side_only)
+        ));
+        assert!(!IoSchema::main_io_eq(Some(&side_only), None));
+        assert!(!IoSchema::main_io_eq(None, Some(&with_main)));
+        assert!(IoSchema::main_io_eq(None, None));
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct IoSchema {
     mode: IoMode,
@@ -103,6 +154,39 @@ impl IoSchema {
             outputs: outputs.into_boxed_slice(),
         }
     }
+
+    /// Main-port projection for dynamic-sidechain reuse: transport mode, the
+    /// full output table, and input port 0. Auxiliary inputs (port >= 1,
+    /// e.g. sidechain feeds) drop out, so plugging, unplugging or resizing
+    /// them cannot force a processor rebuild. `None` when input port 0 is
+    /// absent, which never compares equal.
+    fn main_io(&self) -> Option<Self> {
+        let main = self
+            .inputs
+            .iter()
+            .find(|&&(port, _)| port == 0)
+            .map(|&(_, channels)| (0, channels))?;
+        Some(Self {
+            mode: self.mode,
+            inputs: Box::new([main]),
+            outputs: self.outputs.clone(),
+        })
+    }
+
+    /// Equality of two optional schemas under the main-port projection.
+    /// `None` equals only `None` — the exact shape of the unprojected
+    /// `a.io == b.io` check for processors outside any op — and a missing
+    /// input port 0 on either side is rejected.
+    fn main_io_eq(a: Option<&Self>, b: Option<&Self>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => matches!(
+                (a.main_io(), b.main_io()),
+                (Some(a), Some(b)) if a == b
+            ),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 #[derive(Clone)]
 struct ProcessorSchema {
@@ -112,6 +196,9 @@ struct ProcessorSchema {
     role: ProcessorRole,
     latency: u32,
     io: Option<IoSchema>,
+    /// Whether this kernel opted into aux-input-agnostic reuse; see
+    /// [`RtProcessor::supports_dynamic_sidechain_io`].
+    dynamic_sidechain: bool,
     signals: Box<[moiren_signal::ErasedBinding]>,
 }
 #[derive(Clone)]
@@ -169,6 +256,9 @@ impl PlanSnapshot {
                             // Omitted silence is a physical optimization. Bus
                             // reuse still compares the full logical port list,
                             // including when an observer disables fusion.
+                            // Fusion only ever happens for a Bus, whose inputs
+                            // are all Main ports, so fabricating the full port
+                            // table stays safe under dynamic-sidechain reuse.
                             let channels = op.io.output_channels(0).unwrap();
                             IoSchema {
                                 mode: IoMode::Separate,
@@ -198,6 +288,7 @@ impl PlanSnapshot {
                     role: instance.processor.role(),
                     latency: instance.processor.latency_frames(),
                     io,
+                    dynamic_sidechain: instance.processor.supports_dynamic_sidechain_io(),
                     signals: op_index
                         .map(|op_index| plan.signal_bindings[op_index].clone())
                         .unwrap_or_else(|| {
@@ -361,11 +452,19 @@ impl<S: ProcessingSample> PreparedPlan<S> {
             }
             let a = &basis.0.processors[old];
             let b = &target.processors[new];
+            let io_compatible = if a.dynamic_sidechain && b.dynamic_sidechain {
+                // Both kernels opted into dynamic sidechain IO: only the main
+                // port layout gates the migration. Every other comparison
+                // below is unchanged.
+                IoSchema::main_io_eq(a.io.as_ref(), b.io.as_ref())
+            } else {
+                a.io == b.io
+            };
             if a.state_type != b.state_type
                 || a.state_layout != b.state_layout
                 || a.role != b.role
                 || a.latency != b.latency
-                || a.io != b.io
+                || !io_compatible
             {
                 return Err(PlanSwapError::IncompatibleProcessor);
             }
