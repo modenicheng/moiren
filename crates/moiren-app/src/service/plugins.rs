@@ -21,7 +21,6 @@ use moiren_plugins::{
     scan::{self, PluginCandidate},
     spec::{PluginDescriptor, PluginFormat, PluginParameterSpec},
 };
-use serde::{Deserialize, Serialize};
 
 use super::{
     BackendError, PluginScanConfig, PluginScanProgress,
