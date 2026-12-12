@@ -242,7 +242,11 @@ pub(super) fn io(
 ///  - a multi-input node keeps the + plus an `n/max` chip, and the dropdown
 ///    manages every input;
 ///  - a single-input node swaps + for − once occupied, which fades in while
-///    the pointer is anywhere over the row, not only over the icon.
+///    the pointer is anywhere over the row, not only over the icon;
+///  - the edge shown is the selected route when it feeds the strip, else the
+///    first edge (main inputs first, sidechain inputs after); a sidechain
+///    edge shows with an `SC` tag and never counts toward the cap, the
+///    n/max chip or the dropdown (design 27).
 fn input_row(
     shell: &StudioShell,
     entry: &GraphNodeState,
@@ -257,6 +261,21 @@ fn input_row(
     let dynamic = node.is_some_and(|node| node.kind() == moiren_core::graph::NodeKind::Bus);
     let cap = node.map_or(0, main_input_count);
     let ins: Vec<_> = main_in_edges(&graph.graph, id).collect();
+    // The sidechain edges into this strip: real candidate-graph edges the row
+    // may stand for below, but nothing is managed through them — the cap,
+    // the counts and the dropdown all read `ins` alone (design 27).
+    let side_ins: Vec<_> = graph
+        .graph
+        .edges()
+        .iter()
+        .filter(|edge| {
+            edge.dst() == id
+                && graph
+                    .graph
+                    .get_port(edge.dst_port())
+                    .is_ok_and(|port| port.kind() == moiren_core::graph::PortKind::Sidechain)
+        })
+        .collect();
     let this = cx.entity();
     // The row's window rect, registered at paint: the dropdown hangs from it.
     let row_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -288,16 +307,27 @@ fn input_row(
     }
 
     // The edge the row stands for: the selected route when it feeds this
-    // strip, otherwise the first input.
+    // strip, otherwise the first edge — main inputs first, sidechain inputs
+    // after, so a sidechain route can represent the strip while every count
+    // and button below stays main-input-only (design 27).
     let edge = ins
         .iter()
+        .chain(side_ins.iter())
         .find(|edge| shell.selection.route == Some((edge.src_port(), edge.dst_port())))
-        .or_else(|| ins.first())
+        .or_else(|| ins.first().or_else(|| side_ins.first()))
         .copied();
 
     let selected =
         edge.is_some_and(|edge| shell.selection.route == Some((edge.src_port(), edge.dst_port())));
     let muted = edge.is_some_and(|edge| edge.params().mute);
+    // The representative edge lands on a sidechain input: the row tags it
+    // `SC` so the strip says which kind of input feeds the node.
+    let sidechain = edge.is_some_and(|edge| {
+        graph
+            .graph
+            .get_port(edge.dst_port())
+            .is_ok_and(|port| port.kind() == moiren_core::graph::PortKind::Sidechain)
+    });
     let name = edge
         .and_then(|edge| graph.node(edge.src()))
         .map(crate::ui::presentation::display_label)
@@ -332,6 +362,23 @@ fn input_row(
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| open_input_popover(&this, id, &bounds, cx))
+            .gpui_test_observe()
+    });
+    // The `SC` tag rides the chip column styled like the n/max chip, but it
+    // is a label, not a control: no cursor, no handlers — a press falls
+    // through to the row, which selects the route.
+    let sc_chip = sidechain.then(|| {
+        div()
+            .id(SharedString::from(format!("input-sc-{id:?}")))
+            .flex_none()
+            .h(px(14.))
+            .px(px(3.))
+            .rounded(px(2.))
+            .font_family(theme::FONT_MONO)
+            .text_size(px(theme::TEXT_TINY))
+            .line_height(px(14.))
+            .text_color(theme::TEXT_FAINT)
+            .child("SC")
             .gpui_test_observe()
     });
     let button = if ins.is_empty() || multi {
@@ -412,19 +459,29 @@ fn input_row(
                 .when(edge.is_none(), |name| name.text_color(theme::TEXT_FAINT))
                 .child(name),
         );
+    if let Some(sc_chip) = sc_chip {
+        row = row.child(sc_chip);
+    }
     if let Some(chip) = chip {
         row = row.child(chip);
     }
     row = row.child(button);
     if let Some(edge) = edge {
-        // The ports' display positions, off the nodes' own port lists.
-        let input_port = graph
-            .graph
-            .get_node(id)
-            .ok()
-            .and_then(|node| main_input_index(node, edge.dst_port()))
-            .unwrap_or(0)
-            + 1;
+        // The ports' display positions, off the nodes' own port lists. A
+        // sidechain destination has no ordinary-input position: the route
+        // line names it `SC` instead of a number.
+        let input_port = if sidechain {
+            "SC".to_owned()
+        } else {
+            (graph
+                .graph
+                .get_node(id)
+                .ok()
+                .and_then(|node| main_input_index(node, edge.dst_port()))
+                .unwrap_or(0)
+                + 1)
+            .to_string()
+        };
         let source_port = graph
             .graph
             .get_node(edge.src())
