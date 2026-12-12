@@ -47,6 +47,14 @@ pub const DANGER: Hsla = hsla(0.0, 0.90604, 0.707843, 1.0); // #f87171
 /// its depth. The red border carries the strong signal; this only tints.
 pub const DANGER_WASH: Hsla = Hsla { a: 0.12, ..DANGER };
 
+// --- Sidechain ---------------------------------------------------------------
+/// A fed sidechain input's own semantic color (FRONTEND.md §5.1
+/// `sidechain/active`): the sidechain port's wired face, shared with the
+/// coming audition badge. Deliberately its own hue — not the amber a
+/// candidate or a reduction bar wears, not the signal cyan, not danger red —
+/// so a live sidechain never reads as any of those.
+pub const SIDECHAIN_ACTIVE: Hsla = hsla(0.229755, 0.779736, 0.554902, 1.0); // #a3e635
+
 // --- Level meters ----------------------------------------------------------
 /// Translucent overlay that darkens the transient zone between the bright
 /// RMS body and the peak reading.
@@ -223,6 +231,11 @@ pub mod card {
     pub const PORT_SOCKET: f32 = 9.;
     pub const PORT_OUTLINE: f32 = 0.85;
     pub const PORT_CONTACT: f32 = 2.5;
+    /// The sidechain port triangle's bulk as a multiple of the socket
+    /// diameter, bounding box both ways, so the triangle reads at the main
+    /// ring's mass (design 27): the base sits 0.45 diameters behind the
+    /// anchor and the apex reaches 0.70 into the card.
+    pub const SIDECHAIN_BULK: f32 = 1.15;
     pub const PORT_HINT_INSET: f32 = 6.;
     /// A port hint's box, in card pixels. Wide enough for the longest text
     /// a sidechain-kind port reads as — `AUX · 16ch`, ten cells of the mono
