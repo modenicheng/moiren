@@ -6,9 +6,7 @@ use moiren_windows_audio::{
     stats::{DISCONTINUITY, SILENT, TIMESTAMP_ERROR},
 };
 
-mod common;
-
-use common::clock::ORIGIN;
+use crate::common::clock::ORIGIN;
 
 fn config(capacity: usize) -> ClockBridgeConfig {
     ClockBridgeConfig {
@@ -22,11 +20,11 @@ fn config(capacity: usize) -> ClockBridgeConfig {
 
 // Local 48 kHz wrappers over the shared rate-parameterized constructors.
 fn packet(frames: usize, position: u64) -> CapturePacket {
-    common::clock::packet(frames, position, 48_000)
+    crate::common::clock::packet(frames, position, 48_000)
 }
 
 fn push(ingress: &mut CaptureIngress, frames: usize, position: u64) -> usize {
-    common::clock::push(ingress, frames, position, 48_000)
+    crate::common::clock::push(ingress, frames, position, 48_000)
 }
 
 fn stamp(generation: u64, position: u64, accepted: u64, offset: u64) -> QueuedFrameStamp {

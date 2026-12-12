@@ -7,8 +7,6 @@ use moiren_windows_audio::{
     stats::SILENT,
 };
 
-mod common;
-
 fn callback(wake: u64, duration: u64) -> CallbackObservation {
     CallbackObservation {
         wake_qpc_100ns: Some(wake),
@@ -160,7 +158,7 @@ fn trace_overflow_keeps_audio_complete_without_allocation_or_deallocation() {
         .unwrap();
     let mut recorder = LatencyRecorder::new(TelemetryMode::Trace);
     let mut output = [0.0f32; 8];
-    common::assert_allocates_nothing(|| {
+    crate::common::assert_allocates_nothing(|| {
         for index in 0..TRACE_CAPACITY + 17 {
             assert_eq!(
                 ingress

@@ -6,9 +6,7 @@ use moiren_windows_audio::latency::{
     RenderQueuePolicy, prepare_latency_budget,
 };
 
-mod common;
-
-use common::OUTPUT_RATE;
+use crate::common::OUTPUT_RATE;
 
 const CAPACITY: u32 = 1_056;
 const LATE_FRAMES: u32 = 96;
@@ -108,7 +106,7 @@ struct StartupResult {
 }
 
 fn burst_delay(event: u64) -> u64 {
-    u64::from(common::burst_delay(event, LATE_FRAMES))
+    u64::from(crate::common::burst_delay(event, LATE_FRAMES))
 }
 
 fn simulate(case: StartupCase, seconds: u32) -> StartupResult {
@@ -118,7 +116,7 @@ fn simulate(case: StartupCase, seconds: u32) -> StartupResult {
     )
     .unwrap();
     let (capture_start, render_start) = case.starts();
-    let capture_interval = common::capture_interval(
+    let capture_interval = crate::common::capture_interval(
         f64::from(case.capture_period()),
         case.input_rate,
         f64::from(case.drift_ppm),
@@ -152,7 +150,7 @@ fn simulate(case: StartupCase, seconds: u32) -> StartupResult {
     let end = u64::from(seconds) * u64::from(OUTPUT_RATE);
     while capture_at.min(render_at as f64) <= end as f64 {
         if capture_at <= render_at as f64 {
-            let qpc = common::capture_stamp(nominal_capture_at, capture_interval);
+            let qpc = crate::common::capture_stamp(nominal_capture_at, capture_interval);
             ingress
                 .push_packet(
                     payload.as_flattened(),
@@ -311,7 +309,7 @@ fn clock_startup_joint_queue_matrix_handles_staggered_owners() {
             }
         }
     }
-    common::for_each_parallel(&cases, |&case| {
+    crate::common::for_each_parallel(&cases, |&case| {
         let result = simulate(case, seconds);
         assert_stable(case, &result);
         println!(
@@ -358,7 +356,7 @@ fn clock_startup_capacity_prefill_and_segments_preserve_real_startup_accounting(
             }
         }
     }
-    common::for_each_parallel(&cases, |&case| {
+    crate::common::for_each_parallel(&cases, |&case| {
         let result = simulate(case, 120);
         assert_stable(case, &result);
         assert!(result.zero_demand_callbacks > 0, "{case:?}: {result:?}");

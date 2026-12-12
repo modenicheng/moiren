@@ -10,7 +10,6 @@ use moiren_windows_audio::{
     clock_bridge::{CapturePacket, ClockBridgeConfig, capture_bridge},
     vad::{Channels, PcmMicrophoneBridge, PcmPlaybackBridge, SampleFormat},
 };
-mod common;
 
 /// One stereo f32 frame pair for a Pcm16 mono packet (2 frames, 4 bytes).
 const MONO_PACKET: [u8; 4] = [0x00, 0x40, 0x00, 0xc0];
@@ -28,7 +27,7 @@ fn playback_decode_and_engine_carrier_publish_allocate_nothing() {
     let mut engine_frame = [0.0f32; 4];
     // Repeated decode/publish pairs cross the SPSC ring write cursor several
     // times; the carrier consumer drains on the Engine render side each pass.
-    common::assert_allocates_nothing(|| {
+    crate::common::assert_allocates_nothing(|| {
         for _ in 0..16 {
             assert!(bridge.decode_packet(&packet).unwrap());
             assert_eq!(
@@ -57,7 +56,7 @@ fn microphone_encode_and_carrier_drain_allocate_nothing() {
     let graph_frame = [0.25f32, -0.5, 0.5, -0.25];
     // The graph producer writes the prepared carrier; the worker-side encode
     // drains exactly one packet per pass across ring wraparound.
-    common::assert_allocates_nothing(|| {
+    crate::common::assert_allocates_nothing(|| {
         for _ in 0..16 {
             engine_writer.write_interleaved(&graph_frame).unwrap();
             let packet = bridge.encode_packet().unwrap();
@@ -83,7 +82,7 @@ fn loopback_playback_to_engine_consumption_chain_allocates_nothing() {
     .unwrap();
     let packet = STEREO_PACKET;
     let mut engine_frame = [0.0f32; 4];
-    common::assert_allocates_nothing(|| {
+    crate::common::assert_allocates_nothing(|| {
         for _ in 0..8 {
             assert!(bridge.decode_packet(&packet).unwrap());
             carrier_reader.read_interleaved(&mut engine_frame).unwrap();
@@ -133,7 +132,7 @@ fn process_loopback_capture_consumption_allocates_nothing() {
     }
     let mut out = [0.0f32; 512];
     source.read_interleaved(&mut out).unwrap();
-    common::assert_allocates_nothing(|| {
+    crate::common::assert_allocates_nothing(|| {
         for index in 0..16u64 {
             ingress
                 .push_packet(

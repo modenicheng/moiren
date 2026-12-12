@@ -3,8 +3,6 @@ use moiren_windows_audio::{
     stats::{DISCONTINUITY, SILENT, TIMESTAMP_ERROR},
 };
 
-mod common;
-
 #[test]
 fn virtual_zero_positions_do_not_create_gaps_but_native_flags_still_reset() {
     let (mut ingress, _source, observer) = capture_bridge(ClockBridgeConfig {
@@ -446,7 +444,7 @@ fn ingress_resampling_underrun_and_reset_allocate_and_free_nothing() {
     let (mut input, mut source, observer) = capture_bridge(config()).unwrap();
     let payload = bytes(&[0.25; 64]);
     let mut out = [99.0; 64];
-    let snapshot = common::assert_allocates_nothing(|| {
+    let snapshot = crate::common::assert_allocates_nothing(|| {
         input.push_packet(&payload, packet(32, 0, 0)).unwrap();
         source.read_interleaved(&mut out).unwrap();
         source.read_interleaved(&mut out).unwrap();
@@ -695,7 +693,7 @@ fn running_backlog_recovery_and_fade_allocate_and_free_nothing() {
     let (mut input, mut source, observer) = running_recovery_bridge(recovery_config(true, 128));
     let payload = ramp_bytes(64, 256);
     let mut output = [0.0; 64];
-    let (report, snapshot) = common::assert_allocates_nothing(|| {
+    let (report, snapshot) = crate::common::assert_allocates_nothing(|| {
         input.push_packet(&payload, packet(192, 64, 0)).unwrap();
         (
             source.read_interleaved(&mut output).unwrap(),
@@ -750,7 +748,7 @@ fn running_age_recovery_and_query_allocate_and_free_nothing() {
         .unwrap();
     source.read_interleaved(&mut [0.0; 2]).unwrap();
     let mut output = [0.0; 2];
-    let (report, snapshot) = common::assert_allocates_nothing(|| {
+    let (report, snapshot) = crate::common::assert_allocates_nothing(|| {
         let report = source
             .read_interleaved_at_qpc(&mut output, Some(1_033_333))
             .unwrap();
@@ -902,7 +900,7 @@ fn low_water_controller_guard_allocates_and_frees_nothing() {
     let (mut input, mut source, observer) = running_recovery_bridge(config);
     let payload = ramp_bytes(64, 192);
     let mut output = [0.0; 320];
-    let (report, snapshot) = common::assert_allocates_nothing(|| {
+    let (report, snapshot) = crate::common::assert_allocates_nothing(|| {
         input.push_packet(&payload, packet(128, 64, 0)).unwrap();
         (
             source.read_interleaved(&mut output).unwrap(),
@@ -930,24 +928,25 @@ fn queued_packet_stamp_acceptance_and_query_allocate_and_free_nothing() {
         )
         .unwrap();
     let mut output = [0.0; 16];
-    let (report, stamp, age, unavailable_age, snapshot) = common::assert_allocates_nothing(|| {
-        input
-            .push_packet(
-                &[],
-                CapturePacket {
-                    frames: 8,
-                    flags: SILENT,
-                    device_position_frames: 8,
-                    qpc_100ns: 1_001_667,
-                },
-            )
-            .unwrap();
-        let report = source.read_interleaved(&mut output).unwrap();
-        let stamp = source.oldest_frame_stamp().unwrap();
-        let age = source.oldest_frame_age(1_010_000).unwrap();
-        let unavailable_age = source.oldest_frame_age(0);
-        (report, stamp, age, unavailable_age, observer.snapshot())
-    });
+    let (report, stamp, age, unavailable_age, snapshot) =
+        crate::common::assert_allocates_nothing(|| {
+            input
+                .push_packet(
+                    &[],
+                    CapturePacket {
+                        frames: 8,
+                        flags: SILENT,
+                        device_position_frames: 8,
+                        qpc_100ns: 1_001_667,
+                    },
+                )
+                .unwrap();
+            let report = source.read_interleaved(&mut output).unwrap();
+            let stamp = source.oldest_frame_stamp().unwrap();
+            let age = source.oldest_frame_age(1_010_000).unwrap();
+            let unavailable_age = source.oldest_frame_age(0);
+            (report, stamp, age, unavailable_age, observer.snapshot())
+        });
     assert_eq!(report.transferred_frames, 8);
     assert_eq!(report.xruns, 0);
     assert_eq!(stamp.packet_position_frames, 8);
@@ -978,7 +977,7 @@ fn rate_clock_windows_and_feed_forward_allocate_and_free_nothing() {
     let mut output = [0.0; 960];
     let mut estimate = None;
     let mut xruns = 0;
-    common::assert_allocates_nothing(|| {
+    crate::common::assert_allocates_nothing(|| {
         for index in 0..440 {
             input
                 .push_packet(
