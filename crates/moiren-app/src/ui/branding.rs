@@ -100,11 +100,11 @@ mod tests {
 
     #[test]
     fn application_icon_has_pale_rounded_background_and_purple_logo() {
-        let rgba = include_bytes!(concat!(env!("OUT_DIR"), "/app-32.rgba"));
+        let rgba = include_bytes!("../../../../assets/generated/app/app-32.rgba");
         assert_eq!(rgba[3], 0);
         assert!(rgba.as_chunks::<4>().0.contains(&[245, 243, 238, 255]));
         assert!(rgba.as_chunks::<4>().0.contains(&[112, 84, 179, 255]));
-        let ico = include_bytes!(concat!(env!("OUT_DIR"), "/moiren.ico"));
+        let ico = include_bytes!("../../../../assets/generated/app/moiren.ico");
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 9, 0]);
     }
 }
