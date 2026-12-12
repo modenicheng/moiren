@@ -4,6 +4,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::service::AppSnapshot;
+use crate::ui::ports::{InputMark, input_mark};
 use crate::ui::theme;
 
 mod camera;
@@ -37,12 +38,31 @@ pub struct CanvasPort {
     /// inputs, and the compatibility verdict forks on the destination
     /// input's width policy.
     pub kind: moiren_core::graph::PortKind,
+    /// How the input presents itself (`SC` / `AUX`, design 27 R-8). The
+    /// mark only names the port in hints; wiring rules still read `kind`.
+    pub mark: InputMark,
     pub channels: usize,
     /// Source width actually wired into this input port — the wired edge's
     /// source width, not the port's own declared one. `None` while
     /// unconnected, and always `None` on an output port. Feeds the
     /// sidechain hint (`SC · 1ch`).
     pub connected_channels: Option<usize>,
+}
+
+impl CanvasPort {
+    /// The hint under the port dot. A main input and every output read as
+    /// their width. A sidechain-kind input's declared width is only a nominal
+    /// (design 27): it reads as its term alone until a wire lands, then as
+    /// the term and the width actually plugged in.
+    pub fn hint_text(&self) -> String {
+        match self.mark.term() {
+            None => format!("{}ch", self.channels),
+            Some(term) => match self.connected_channels {
+                None => term.to_string(),
+                Some(channels) => format!("{term} · {channels}ch"),
+            },
+        }
+    }
 }
 
 /// Where a connection drag would land, with the app-side compatibility
@@ -708,6 +728,7 @@ impl CanvasWorld {
                 .map(|port| CanvasPort {
                     id: port.id(),
                     kind: port.kind(),
+                    mark: input_mark(graph, &snapshot.plugins, id, port.id()),
                     channels: port.channels(),
                     connected_channels: connected.get(&port.id()).copied(),
                 })
@@ -719,6 +740,7 @@ impl CanvasWorld {
                 .map(|port| CanvasPort {
                     id: port.id(),
                     kind: moiren_core::graph::PortKind::Main,
+                    mark: InputMark::Main,
                     channels: port.channels(),
                     connected_channels: None,
                 })

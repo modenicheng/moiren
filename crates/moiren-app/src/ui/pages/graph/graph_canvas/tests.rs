@@ -241,6 +241,7 @@ fn world() -> Arc<CanvasWorld> {
     sink.input_ports = vec![super::CanvasPort {
         id: dst_port,
         kind: moiren_core::graph::PortKind::Main,
+        mark: crate::ui::ports::InputMark::Main,
         channels: 2,
         connected_channels: None,
     }];
@@ -575,6 +576,7 @@ fn second_output_is_visible_and_has_its_own_hit_target_at_fit_zoom() {
         .map(|port| CanvasPort {
             id: port.id(),
             kind: port.kind(),
+            mark: crate::ui::ports::InputMark::Main,
             channels: port.channels(),
             connected_channels: None,
         })
@@ -888,6 +890,7 @@ fn chain_world() -> ChainWorld {
             .map(|port| CanvasPort {
                 id: port.id(),
                 kind: port.kind(),
+                mark: crate::ui::ports::InputMark::Main,
                 channels: port.channels(),
                 connected_channels: None,
             })
@@ -898,6 +901,7 @@ fn chain_world() -> ChainWorld {
             .map(|port| CanvasPort {
                 id: port.id(),
                 kind: port.kind(),
+                mark: crate::ui::ports::InputMark::Main,
                 channels: port.channels(),
                 connected_channels: None,
             })
@@ -1701,6 +1705,82 @@ fn sidechain_positions(
     [(ids.plugin, (32., 420.))].into()
 }
 
+/// A plugin library with one stereo entry whose aux inputs carry `roles`
+/// in declaration order; returns the library and the entry's stable id.
+fn role_library(
+    roles: &[moiren_plugins::spec::PluginBusRole],
+) -> (crate::service::PluginLibrary, String) {
+    use moiren_plugins::sandbox::{SandboxDescriptor, SandboxReport};
+    use moiren_plugins::spec::{PluginAudioBus, PluginBusLayout, PluginDescriptor, PluginFormat};
+    let descriptor = PluginDescriptor {
+        format: PluginFormat::Clap,
+        path: "/plugins/roles-fixture.clap".into(),
+        id: "org.moiren.roles-fixture".into(),
+        name: "Roles Fixture".into(),
+        vendor: "Moiren".into(),
+        version: "1.0".into(),
+        input_channels: 2,
+        output_channels: 2,
+        is_synth: false,
+        has_editor: false,
+        categories: Vec::new(),
+        buses: PluginBusLayout {
+            aux_inputs: roles
+                .iter()
+                .enumerate()
+                .map(|(bus, role)| PluginAudioBus {
+                    index: bus as u32,
+                    name: format!("Aux {bus}"),
+                    channels: 2,
+                    role: *role,
+                    default_active: true,
+                })
+                .collect(),
+            aux_outputs: Vec::new(),
+        },
+    };
+    let key = descriptor.stable_id();
+    (
+        crate::service::PluginLibrary::from_sandbox_report(SandboxReport {
+            descriptors: vec![SandboxDescriptor {
+                descriptor,
+                parameters: Vec::new(),
+                latency_frames: 0,
+                presets: Vec::new(),
+            }],
+            failures: Vec::new(),
+        }),
+        key,
+    )
+}
+
+/// A service context whose graph holds one Plugin node bound to a library
+/// entry with the given bus roles. `replace_plugins` is the only entry
+/// point that may swap the library: it also installs it into the graph
+/// domain the plugin edits read.
+fn plugin_with_roles(
+    roles: &[moiren_plugins::spec::PluginBusRole],
+) -> (crate::service::ServiceContext, moiren_core::graph::NodeId) {
+    use crate::service::{GraphEdit, PluginAssignment, ServiceContext};
+    let (library, key) = role_library(roles);
+    let mut context = ServiceContext::default();
+    context.replace_plugins(library);
+    context
+        .graph
+        .edit(GraphEdit::AddPluginNode {
+            label: "FX".into(),
+            channels: 2,
+            assignment: PluginAssignment {
+                id: key,
+                preset: None,
+                preset_program: None,
+            },
+        })
+        .unwrap();
+    let node = context.graph.snapshot().graph.nodes().last().unwrap().id();
+    (context, node)
+}
+
 #[test]
 fn plugin_sidechain_inputs_are_canvas_inputs() {
     let (mut snapshot, ids) = sidechain_fixture();
@@ -1751,6 +1831,111 @@ fn plugin_sidechain_inputs_are_canvas_inputs() {
         after_card.height() > before_card.height(),
         "the extra input extends the card"
     );
+    // The fixture's plugin carries no assignment and the snapshot library
+    // is empty: nothing declares these extras a sidechain, so they read
+    // `AUX` (design 27 R-8) even though their kind is `Sidechain`.
+    assert_eq!(
+        after_card.input_ports[1].mark,
+        crate::ui::ports::InputMark::Aux
+    );
+    assert_eq!(after_card.input_ports[1].hint_text(), "AUX");
+}
+
+#[test]
+fn a_bound_plugin_marks_its_extra_inputs_by_the_reported_bus_role() {
+    use moiren_core::graph::NodeKind;
+    use moiren_core::graph::SendParams;
+
+    let (context, plugin) = plugin_with_roles(&[
+        moiren_plugins::spec::PluginBusRole::Sidechain,
+        moiren_plugins::spec::PluginBusRole::Aux,
+    ]);
+    let mut snapshot = crate::service::snapshot(&context);
+    let world = CanvasWorld::positioned(&snapshot, &Default::default(), &Default::default());
+    let card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(plugin))
+        .unwrap();
+    // The declared order drives both the marks and the hints: the main
+    // input reads its width, the declared sidechain reads `SC`, and the
+    // unconfirmed aux bus reads `AUX` while unwired.
+    assert_eq!(card.input_ports.len(), 3);
+    assert_eq!(card.input_ports[0].mark, crate::ui::ports::InputMark::Main);
+    assert_eq!(
+        card.input_ports[1].mark,
+        crate::ui::ports::InputMark::Sidechain
+    );
+    assert_eq!(card.input_ports[2].mark, crate::ui::ports::InputMark::Aux);
+    assert_eq!(card.input_ports[0].hint_text(), "2ch");
+    assert_eq!(card.input_ports[1].hint_text(), "SC");
+    assert_eq!(card.input_ports[2].hint_text(), "AUX");
+    // Wiring the session source (2ch) into the aux input: the hint then
+    // reports the plugged width, while the unwired sidechain keeps its
+    // term alone.
+    let source_out = snapshot
+        .graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Source)
+        .unwrap()
+        .outputs()[0]
+        .id();
+    let aux_in = card.input_ports[2].id;
+    {
+        let candidate = Arc::make_mut(&mut snapshot.graph);
+        candidate
+            .graph
+            .connect(source_out, aux_in, SendParams::default())
+            .unwrap();
+    }
+    let world = CanvasWorld::positioned(&snapshot, &Default::default(), &Default::default());
+    let card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(plugin))
+        .unwrap();
+    assert_eq!(card.input_ports[2].hint_text(), "AUX · 2ch");
+    assert_eq!(card.input_ports[1].hint_text(), "SC");
+}
+
+#[test]
+fn a_builtin_sidechain_input_is_declared_by_its_port_layout() {
+    use crate::service::GraphEdit;
+    use moiren_core::graph::NodeKind;
+
+    let (snapshot, _ids) = sidechain_fixture_with(|service| {
+        service
+            .edit(GraphEdit::AddNode {
+                kind: NodeKind::Compressor,
+                channels: 2,
+            })
+            .unwrap();
+    });
+    let compressor = snapshot
+        .graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Compressor)
+        .unwrap()
+        .id();
+    let world = CanvasWorld::positioned(&snapshot, &Default::default(), &Default::default());
+    let card = world
+        .nodes
+        .iter()
+        .find(|card| card.node_id == Some(compressor))
+        .unwrap();
+    // No bus table involved: the builtin layout itself declares the second
+    // input a sidechain, so the card presents it as `SC`.
+    assert_eq!(card.input_ports.len(), 2);
+    assert_eq!(card.input_ports[0].hint_text(), "2ch");
+    assert_eq!(
+        card.input_ports[1].mark,
+        crate::ui::ports::InputMark::Sidechain
+    );
+    assert_eq!(card.input_ports[1].hint_text(), "SC");
 }
 
 #[test]
