@@ -5,8 +5,6 @@
 //! [`super::PlaybackLines`] and are plain data so the UI can compare and
 //! cache them without service involvement.
 
-use std::sync::Arc;
-
 use moiren_core::graph::NodeId;
 
 use moiren_app_model::MediaPhase;

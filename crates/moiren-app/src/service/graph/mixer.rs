@@ -7,7 +7,7 @@ use super::{GraphPreparation, NodeId};
 // The persisted strip state and its mode label moved to moiren-app-model;
 // the graph-side re-export keeps `super::MixerState` and the service facade
 // stable. Preparation lowers it through `MixerState::config`.
-use moiren_app_model::{MixerModeLabel, MixerState};
+use moiren_app_model::MixerState;
 
 impl GraphPreparation {
     pub(crate) fn mixer_configs(&self) -> Vec<(NodeId, StripConfig)> {

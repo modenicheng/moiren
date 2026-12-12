@@ -8,7 +8,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use moiren_app_model::{COVER_SIZE, CoverPixels, TrackAnalysis, WAVE_COLUMNS};
+use moiren_app_model::{COVER_SIZE, CoverPixels, TrackAnalysis};
 
 use super::{MediaState, same_track_path};
 
