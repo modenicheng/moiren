@@ -2,6 +2,8 @@ use moiren_signal::{
     BlockInit, Bus, BusConfig, PublishOutcome, PumpBudget, SubscriptionOptions, WriteError,
 };
 
+// Standalone test binary (see Cargo.toml): this file compiles its own copy of
+// the shared scaffolding, so `crate::common::` paths below resolve here.
 mod common;
 
 // The counting allocator is shared verbatim with the library's unit-test
@@ -123,7 +125,7 @@ fn rt_publication_and_activation_paths_do_not_allocate() {
         }),
         Counts::default()
     );
-    common::pump_until_settled(&mut bus, budget());
+    crate::common::pump_until_settled(&mut bus, budget());
     assert_eq!(latest_reader.read_latest().unwrap().value, 2);
     assert_eq!(block_reader.read_latest().unwrap().elements(), &[9, 9]);
     assert_eq!(stream_reader.next().unwrap().elements(), &[17]);
@@ -189,6 +191,6 @@ fn rt_publication_and_activation_paths_do_not_allocate() {
         }),
         Counts::default()
     );
-    common::pump_until_settled(&mut bus, budget());
+    crate::common::pump_until_settled(&mut bus, budget());
     assert_eq!(latest_reader.read_latest().unwrap().value, 4);
 }
