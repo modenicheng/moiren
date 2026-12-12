@@ -176,7 +176,12 @@ pub(in crate::ui::pages::graph) fn paint_card_readouts(
         &media_layout.notice.bounds,
     ]);
     let wave_covered = covered(&[&media_layout.wave]);
-    if readout_covered && wave_covered {
+    // The clear confirm face is judged on its own slot: a later card over
+    // the clock and list must not blank a confirm face it leaves
+    // uncovered, and one over the clear slot alone must not blank the
+    // readouts.
+    let clear_covered = covered(&[&media_layout.clear]);
+    if readout_covered && wave_covered && clear_covered {
         return;
     }
     // Copy the readings out before the masked closures take `cx`: the
@@ -200,6 +205,14 @@ pub(in crate::ui::pages::graph) fn paint_card_readouts(
     // fade only while the hover rests on the row or the row's own fade is
     // still on screen.
     let now = Instant::now();
+    // The clear confirmation is armed on this very card: the warning face
+    // then covers the cached clear button. An expired arming paints
+    // nothing — its restore timer is on its way, and until it lands the
+    // state is already a no-op for presses.
+    let clear_armed = shell
+        .graph_view
+        .media_clear_confirm
+        .is_some_and(|confirm| confirm.node == id && !confirm.expired(now));
     let fade = shell.graph_view.media_handle_fade;
     let hovered_row = shell
         .graph_view
@@ -264,6 +277,9 @@ pub(in crate::ui::pages::graph) fn paint_card_readouts(
                 if let Some(gesture) = scrub {
                     paint_seek_cursor(frame, media_layout, gesture.target_ms, window, cx);
                 }
+            }
+            if clear_armed && !clear_covered {
+                paint_clear_confirm(frame, media_layout, window, cx);
             }
         });
     }
@@ -368,6 +384,17 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
                 }
             },
         );
+        return;
+    }
+    // An armed clear confirmation replaces the clear slot's hover dress
+    // (lift plus brightened glyphs): the warning face *is* the highlight,
+    // and the translucent gray over it would read as two states at once.
+    if control == MediaControl::Clear
+        && shell
+            .graph_view
+            .media_clear_confirm
+            .is_some_and(|confirm| confirm.node == id && !confirm.expired(now))
+    {
         return;
     }
     // The grip's alpha rides the handle crossfade: this painter only runs
@@ -1079,6 +1106,57 @@ fn paint_fading_grip(
                 });
             }
         },
+    );
+}
+
+/// The armed clear action's confirm face: a solid warning fill over the
+/// clear slot that completely covers the cached button (icon plus label),
+/// with the confirmation question centered on it. The question rides the
+/// same ellipsis truncation as the other hot-layer labels, so a narrow
+/// slot or a zoomed-out card still shows where the answer goes.
+fn paint_clear_confirm(
+    frame: &CanvasFrame,
+    media_layout: &MediaLayout,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = media_layout.scale;
+    let slot = frame.window_rect(media_layout.clear);
+    window.paint_quad(PaintQuad {
+        bounds: slot,
+        corner_radii: (theme::RADIUS_SM * scale).into(),
+        background: theme::WARNING.into(),
+        border_widths: 0f32.into(),
+        border_color: theme::controls::TRANSPARENT,
+        border_style: BorderStyle::default(),
+    });
+    let pad = theme::SPACE_1 * scale;
+    let line = fitted_line(
+        window,
+        &t!("Clear the list?"),
+        Style {
+            size: theme::TEXT_CAPTION * scale,
+            family: theme::FONT_UI,
+            weight: FontWeight::NORMAL,
+            // The window's ink on the amber fill: white, the text color of
+            // the accent and danger skins, sinks into a warning fill.
+            color: theme::ON_WARNING,
+        },
+        media_layout.clear.size.width - 2. * pad,
+    );
+    // Layout and window pixels are one-to-one here (`window_rect` only
+    // shifts the origin), so the local centering offsets place the line.
+    let left =
+        f32::from(slot.origin.x) + (media_layout.clear.size.width - f32::from(line.width())) / 2.;
+    let top = f32::from(slot.origin.y)
+        + (media_layout.clear.size.height - (theme::TEXT_CAPTION * scale + 2.)) / 2.;
+    let _ = line.paint(
+        point(px(left), px(top)),
+        px(theme::TEXT_CAPTION * scale + 2.),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
     );
 }
 

@@ -2619,3 +2619,6 @@ _version: 2
 "Drag to reorder":
   en: Drag to reorder
   zh-CN: 拖动排序
+"Clear the list?":
+  en: Clear the list?
+  zh-CN: 确认清空？

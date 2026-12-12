@@ -15,6 +15,7 @@ mod headline;
 mod interactions;
 mod library;
 mod media_card;
+mod media_clear;
 mod media_drag;
 mod media_drop;
 mod media_hover;
@@ -31,6 +32,11 @@ pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
 pub(in crate::ui) use media_card::sync_media_scroll;
+// Only the screenshot scenes arm the confirmation directly; they exist
+// under the test feature alone.
+#[cfg(feature = "gpui-test")]
+pub(in crate::ui) use media_clear::arm as arm_media_clear;
+pub(in crate::ui) use media_clear::sync as sync_media_clear;
 pub(crate) use playlist_menu::{
     PlaylistMenu, overlay as playlist_menu_overlay, sync as sync_playlist_menu,
 };

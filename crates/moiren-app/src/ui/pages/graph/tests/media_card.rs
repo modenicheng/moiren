@@ -152,9 +152,23 @@ fn hovered_media(
     view.update(cx, |shell, _| shell.graph_view.hovered_media)
 }
 
+/// Clearing takes the two-step confirmation end to end: the first press
+/// only arms (the list stands), and a press past the dead zone — the
+/// arming time rewound, the seek throttle test's move — empties the list.
 #[gpui_kit::test]
-fn clicking_clear_empties_the_media_list(cx: &mut gpui_kit::TestAppContext) {
+fn confirming_the_clear_empties_the_media_list(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, runtime, node) = media_card(cx, add_two_tracks);
+    let frame = canvas_frame(&view, cx);
+    let (media, _) = media_layout(&frame, node);
+    click(&frame, &media.clear, cx);
+    view.update(cx, |shell, _| {
+        let confirm = shell
+            .graph_view
+            .media_clear_confirm
+            .as_mut()
+            .expect("the first press arms the confirmation");
+        confirm.armed_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    });
     let frame = canvas_frame(&view, cx);
     let (media, _) = media_layout(&frame, node);
     click(&frame, &media.clear, cx);

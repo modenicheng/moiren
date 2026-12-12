@@ -296,6 +296,11 @@ pub(crate) struct GraphViewState {
     /// `None` means at rest (it is dropped once the fade settles, by
     /// `StudioShell::expire_handle_fade`).
     pub(in crate::ui) media_handle_fade: Option<super::media_hover::HandleFade>,
+    /// The clear action's armed confirmation (`media_clear`): the card and
+    /// active playlist it waits on plus when it armed; `None` is at rest.
+    /// Retired by its one-shot patience timer, by the render sync, or by
+    /// the confirming press.
+    pub(in crate::ui) media_clear_confirm: Option<super::media_clear::ClearConfirm>,
     /// The external file drag's hover target: the media card an OS drag
     /// currently points at, driving the hot layer's drop highlight.
     pub(in crate::ui) media_drop: Option<super::media_drop::MediaDrop>,

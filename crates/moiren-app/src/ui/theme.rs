@@ -41,6 +41,10 @@ pub const TEXT_FAINT: Hsla = hsla(0.602564, 0.127451, 0.6, 1.0); // #8c96a6
 
 // --- Semantic status -------------------------------------------------------
 pub const WARNING: Hsla = hsla(0.120155, 0.964126, 0.562745, 1.0);
+/// Text on a solid `WARNING` fill: the window's own ink. The warning color
+/// is a bright amber, and the white the accent and danger skins set on
+/// their fills sinks into it; dark text on it reads at a glance.
+pub const ON_WARNING: Hsla = WINDOW_BG;
 pub const DANGER: Hsla = hsla(0.0, 0.90604, 0.707843, 1.0); // #f87171
 /// Faint red wash layered over a faulted object's own surface (graph card
 /// body, mixer strip): DANGER at low alpha so the underlying surface keeps

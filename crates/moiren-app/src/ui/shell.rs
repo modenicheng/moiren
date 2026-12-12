@@ -540,6 +540,7 @@ impl StudioShell {
                 media_scroll: Default::default(),
                 hovered_media: None,
                 media_handle_fade: None,
+                media_clear_confirm: None,
                 media_drop: None,
                 media_tooltip: None,
                 media_tooltip_overlay: cx.new(|_| graph::media_tooltip::overlay()),
@@ -1397,6 +1398,7 @@ impl StudioShell {
         self.finish_node_spawn(cx);
         graph::sync_binding_menu(self, cx);
         graph::sync_playlist_menu(self, cx);
+        graph::sync_media_clear(self, cx);
         graph::sync_media_scroll(self, cx);
         fault_popover::sync(self, cx);
         status::sync(self, window);
