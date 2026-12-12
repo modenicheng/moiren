@@ -4876,7 +4876,9 @@ fn controls_rebuilds(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> 
 /// Delivers a snapshot the way the service does — a fresh Arc behind a shell
 /// notification — without a full-window refresh, which rebuilds every panel
 /// regardless of the caches. The graph Arc is shared with the clone, so the
-/// caller's change is the only `ControlsKey` input that moves.
+/// caller's change is the only `ControlsKey` input that moves. The seeded
+/// service thread stays parked and nothing on this path polls it, so no
+/// later publish overwrites what was delivered here.
 fn publish_snapshot(
     view: &Entity<StudioShell>,
     cx: &mut VisualTestContext,
