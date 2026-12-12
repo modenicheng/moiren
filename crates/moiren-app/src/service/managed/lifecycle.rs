@@ -16,6 +16,7 @@ impl ManagedDriver {
         c.levels.retire(&mut c.signals.topics);
         c.signals.clear_node_spectra();
         c.signals.topics.node_reductions = Arc::default();
+        c.signals.topics.node_effective_sources = Arc::default();
         c.active_latency_profile = None;
         c.active_audio_settings = None;
         c.stream_open_failures = Arc::default();

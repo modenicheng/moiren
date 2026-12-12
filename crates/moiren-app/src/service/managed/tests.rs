@@ -1,6 +1,8 @@
 use super::*;
 use crate::service::test_backend::{FakeBackend, State};
 use moiren_core::graph::NodeKind;
+use moiren_engine::host::{ManagedEffectiveSource, ManagedEffectiveSourceSubscription};
+use moiren_engine::processor::EffectiveSource;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Rig {
@@ -1212,6 +1214,109 @@ fn graph_reduction_monitor_follows_confirmed_visible_nodes_and_expires() {
     }
     assert!(reductions.update(&live, []));
     assert_eq!(reductions.reading_db(limiter), None);
+}
+
+/// Holds one effective-source subscription across ticks and follows the
+/// topic the service advertises for the node: each subscription only reads
+/// publications made after it (the engine's watermark excludes replay), so
+/// it must survive a poll, and a replaced topic forces a fresh subscription.
+struct EffectiveSourceProbe {
+    node: NodeId,
+    source: Option<ManagedEffectiveSource>,
+    subscription: Option<ManagedEffectiveSourceSubscription>,
+}
+
+impl EffectiveSourceProbe {
+    fn new(node: NodeId) -> Self {
+        Self {
+            node,
+            source: None,
+            subscription: None,
+        }
+    }
+
+    /// `None` while the node has no topic, its topic is being replaced, or
+    /// nothing was published since the subscription.
+    fn poll(
+        &mut self,
+        topics: &BTreeMap<NodeId, ManagedEffectiveSource>,
+    ) -> Option<EffectiveSource> {
+        let source = topics.get(&self.node)?;
+        if self.source.as_ref() != Some(source) {
+            // A retired handle is rejected; the next tick advertises its
+            // replacement.
+            self.subscription = source.subscribe().ok();
+            self.source = self.subscription.as_ref().map(|_| source.clone());
+        }
+        self.subscription.as_mut()?.read_latest()
+    }
+}
+
+#[test]
+fn effective_source_topics_follow_the_confirmed_dynamics_nodes() {
+    let mut rig = Rig::new();
+    rig.start();
+    // The default graph carries no dynamics node, so there is nothing to
+    // observe yet.
+    assert!(rig.c.signals.topics.node_effective_sources.is_empty());
+
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Limiter,
+        channels: 2,
+    }));
+    let limiter = rig.node(NodeKind::Limiter);
+    let graph = rig.c.graph.snapshot().graph;
+    let pan = rig.node(NodeKind::Pan);
+    let sink = rig.node(NodeKind::Sink);
+    let edge = graph
+        .edges()
+        .iter()
+        .find(|edge| edge.dst() == sink)
+        .unwrap();
+    rig.request(AppRequest::EditGraph(GraphEdit::Disconnect(edge.id())));
+    for (from, to) in [(pan, limiter), (limiter, sink)] {
+        rig.request(AppRequest::EditGraph(GraphEdit::Connect {
+            source: graph.get_node(from).unwrap().outputs()[0].id(),
+            destination: graph.get_node(to).unwrap().inputs()[0].id(),
+        }));
+    }
+    rig.request(AppRequest::ApplyGraph);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut probe = EffectiveSourceProbe::new(limiter);
+    // The default Auto request without a sidechain input observes Internal.
+    while probe.poll(&rig.c.signals.topics.node_effective_sources)
+        != Some(EffectiveSource::Internal)
+    {
+        rig.tick();
+        assert!(
+            Instant::now() < deadline,
+            "limiter effective source never arrived: {:?}",
+            rig.c.graph.snapshot().last_error
+        );
+    }
+    let sources = &rig.c.signals.topics.node_effective_sources;
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[&limiter].kind(), NodeKind::Limiter);
+
+    // A sidechain feed from the graph's source flips the observation to
+    // External: the Auto request follows the connected input.
+    let source = rig.node(NodeKind::Source);
+    let graph = rig.c.graph.snapshot().graph;
+    rig.request(AppRequest::EditGraph(GraphEdit::Connect {
+        source: graph.get_node(source).unwrap().outputs()[0].id(),
+        destination: graph.get_node(limiter).unwrap().inputs()[1].id(),
+    }));
+    rig.request(AppRequest::ApplyGraph);
+    while probe.poll(&rig.c.signals.topics.node_effective_sources)
+        != Some(EffectiveSource::External)
+    {
+        rig.tick();
+        assert!(
+            Instant::now() < deadline,
+            "external effective source never arrived: {:?}",
+            rig.c.graph.snapshot().last_error
+        );
+    }
 }
 
 #[test]

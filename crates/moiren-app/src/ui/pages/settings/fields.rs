@@ -2,44 +2,7 @@ use rust_i18n::t;
 
 use super::menu::ValueField;
 use super::*;
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// A connected segmented group: the shell carries the inset well and its
-/// border, the segments stay square so the selected fill reads as one
-/// control rather than a row of separate buttons.
-fn segmented_group(
-    shell: &StudioShell,
-    id: &str,
-    disabled: bool,
-    items: Vec<(String, bool, ClickHandler)>,
-) -> Div {
-    let mut group = div()
-        .flex()
-        .items_stretch()
-        .max_w_full()
-        .self_start()
-        .rounded(px(theme::RADIUS_SM))
-        .border_1()
-        .border_color(theme::BORDER)
-        .bg(theme::WINDOW_BG)
-        .overflow_hidden();
-    for (index, (title, selected, handler)) in items.into_iter().enumerate() {
-        group = group.child(
-            button(SharedString::from(format!("{id}-{index}")), title)
-                .density(shell.chrome.density)
-                .variant(if selected {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .square()
-                .disabled(disabled)
-                .on_click(handler),
-        );
-    }
-    group
-}
+use crate::ui::widgets::segmented::SegmentedControl;
 
 /// Draft-backed segmented group for the audio transaction: clicks land in the
 /// draft and stay there until Save.
@@ -51,30 +14,29 @@ pub(crate) fn choices<T: Copy + PartialEq + 'static>(
     options: impl IntoIterator<Item = (T, String)>,
     set: impl Fn(&mut Draft, T) + 'static,
     cx: &Context<StudioShell>,
-) -> Div {
+) -> SegmentedControl {
     let set = std::rc::Rc::new(set);
-    let items = options
-        .into_iter()
-        .map(|(value, title)| {
-            let this = cx.entity();
-            let set = set.clone();
-            (
-                title,
-                value == selected,
-                Box::new(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    this.update(cx, |shell, cx| {
-                        let draft = shell.settings.editor.draft_mut(editor);
-                        if draft.pending.is_none() {
-                            set(draft, value);
-                            draft.changed();
-                        }
-                        cx.notify();
-                    });
-                }) as ClickHandler,
-            )
-        })
-        .collect::<Vec<_>>();
-    segmented_group(shell, id, shell.settings.editor.busy(), items)
+    let mut group = SegmentedControl::new(id.to_owned(), shell.chrome.density)
+        .disabled(shell.settings.editor.busy());
+    for (value, title) in options {
+        let this = cx.entity();
+        let set = set.clone();
+        group = group.segment(
+            title,
+            value == selected,
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                this.update(cx, |shell, cx| {
+                    let draft = shell.settings.editor.draft_mut(editor);
+                    if draft.pending.is_none() {
+                        set(draft, value);
+                        draft.changed();
+                    }
+                    cx.notify();
+                });
+            },
+        );
+    }
+    group
 }
 
 /// Preference-backed segmented group: clicks apply immediately (and persist
@@ -86,23 +48,22 @@ pub(crate) fn pref_choices<T: Copy + PartialEq + 'static>(
     options: impl IntoIterator<Item = (T, String)>,
     set: impl Fn(&mut StudioShell, T, &mut Window, &mut Context<StudioShell>) + 'static,
     cx: &Context<StudioShell>,
-) -> Div {
+) -> SegmentedControl {
     let set = std::rc::Rc::new(set);
-    let items = options
-        .into_iter()
-        .map(|(value, title)| {
-            let this = cx.entity();
-            let set = set.clone();
-            (
-                title,
-                value == selected,
-                Box::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    this.update(cx, |shell, cx| set(shell, value, window, cx));
-                }) as ClickHandler,
-            )
-        })
-        .collect::<Vec<_>>();
-    segmented_group(shell, id, shell.settings.editor.busy(), items)
+    let mut group = SegmentedControl::new(id.to_owned(), shell.chrome.density)
+        .disabled(shell.settings.editor.busy());
+    for (value, title) in options {
+        let this = cx.entity();
+        let set = set.clone();
+        group = group.segment(
+            title,
+            value == selected,
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                this.update(cx, |shell, cx| set(shell, value, window, cx));
+            },
+        );
+    }
+    group
 }
 
 pub(crate) fn field(title: &str, value: impl IntoElement) -> Div {
