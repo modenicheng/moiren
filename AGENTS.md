@@ -26,7 +26,7 @@ Moiren is a Rust 2024 workspace for Windows real-time audio. This file holds onl
 
 ## Repository at a glance
 
-`core` + `signal` + `plugins` are leaves → `engine` → `windows-audio` → `app` (gpui-kit UI). The C++ VAD driver lives in `driver/`, the rt-check harness and audio-hack-lab in `tools/`, support scripts in `scripts/`, shared logos in `assets/`. Detailed layout: [repository.md](docs/development/repository.md).
+`core` + `signal` + `plugins` are leaves → `engine` → the portable audio crates under `crates/audio/` (`audio-clock`, `vad-protocol`) → `windows-audio` → `app` (gpui-kit UI). The C++ VAD driver lives in `driver/`, the rt-check harness and audio-hack-lab in `tools/`, support scripts in `scripts/`, shared logos in `assets/`. Detailed layout: [repository.md](docs/development/repository.md).
 
 ## Change flow
 
