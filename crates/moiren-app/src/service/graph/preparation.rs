@@ -1,6 +1,8 @@
 use super::*;
 use crate::service::fault_causes::EditFailureKind;
 use moiren_core::graph::PortKind;
+use moiren_core::protocol::{ParamValue, ParameterId};
+use moiren_engine::processor::{GateSettings, LimiterSettings};
 
 /// Why a project could not be prepared, and the node it points at — `None`
 /// when the failure is genuinely graph-wide (settings, exports, topology
@@ -59,6 +61,53 @@ pub fn clock_master(
         .min()
 }
 
+/// The live initial values one Gate node ships as `DesiredParameter`s
+/// (design 27, S3b-2): the kernel's own named constants in table order,
+/// then the shared sidechain front resolved against `DynamicsProcessor::Gate`.
+fn gate_values(settings: &GateSettings) -> Vec<(ParameterId, ParamValue)> {
+    use moiren_engine::processor::Gate;
+    [
+        (Gate::THRESHOLD, ParamValue::Float(settings.threshold_db)),
+        (Gate::ATTACK, ParamValue::Float(settings.attack_ms)),
+        (Gate::RELEASE, ParamValue::Float(settings.release_ms)),
+        (Gate::HOLD, ParamValue::Float(settings.hold_ms)),
+        (Gate::RANGE, ParamValue::Float(settings.range_db)),
+        (Gate::RATIO, ParamValue::Float(settings.ratio)),
+        (Gate::KNEE, ParamValue::Float(settings.knee_db)),
+        (Gate::DUCK, ParamValue::Bool(settings.duck)),
+    ]
+    .into_iter()
+    .chain(SidechainParameter::ALL.into_iter().map(|parameter| {
+        (
+            parameter.id(DynamicsProcessor::Gate),
+            parameter.get(&settings.sidechain).param_value(),
+        )
+    }))
+    .collect()
+}
+
+/// The live initial values one Limiter node ships as `DesiredParameter`s,
+/// the same pattern as [`gate_values`] against `DynamicsProcessor::Limiter`.
+fn limiter_values(settings: &LimiterSettings) -> Vec<(ParameterId, ParamValue)> {
+    use moiren_engine::processor::Limiter;
+    [
+        (Limiter::THRESHOLD, ParamValue::Float(settings.threshold_db)),
+        (Limiter::RELEASE, ParamValue::Float(settings.release_ms)),
+        (
+            Limiter::INPUT_GAIN,
+            ParamValue::Float(settings.input_gain_db),
+        ),
+    ]
+    .into_iter()
+    .chain(SidechainParameter::ALL.into_iter().map(|parameter| {
+        (
+            parameter.id(DynamicsProcessor::Limiter),
+            parameter.get(&settings.sidechain).param_value(),
+        )
+    }))
+    .collect()
+}
+
 impl GraphPreparation {
     /// Default-settings translation used only by the tests; production always
     /// carries the effective audio settings through
@@ -97,7 +146,6 @@ impl GraphPreparation {
         profile: crate::service::AudioLatencyProfile,
         plugin_faults: &mut Vec<GraphFault>,
     ) -> Result<moiren_engine::host::EngineProject, PreparationFailure> {
-        use moiren_core::protocol::ParamValue;
         use moiren_engine::{
             boundary::ClockRole,
             host::{DesiredParameter, EngineProject, NodeConfig, ParameterTarget},
@@ -261,13 +309,15 @@ impl GraphPreparation {
                 }
                 NodeKind::Gain => NodeConfig::Gain { initial: 1.0 },
                 NodeKind::Pan => NodeConfig::Pan { initial: 0.0 },
-                // Compressor values are live parameters. Keep the prepared
-                // processor's static shape at its default so editing a
-                // compressor field does not force a topology rebuild.
+                // Compressor, Gate and Limiter values are live parameters
+                // (design 27, S3b-2). Keep the prepared processors' static
+                // shapes at their defaults so editing a dynamics field does
+                // not force a topology rebuild; the real values ride the
+                // `DesiredParameter` initial values below.
                 NodeKind::Compressor => NodeConfig::Compressor(Default::default()),
+                NodeKind::Gate => NodeConfig::Gate(GateSettings::default()),
+                NodeKind::Limiter => NodeConfig::Limiter(LimiterSettings::default()),
                 NodeKind::Eq
-                | NodeKind::Gate
-                | NodeKind::Limiter
                 | NodeKind::Delay
                 | NodeKind::ChannelMapper
                 | NodeKind::Recorder
@@ -319,7 +369,27 @@ impl GraphPreparation {
                 NodeKind::Compressor => CompressorParameter::ALL
                     .into_iter()
                     .map(|parameter| parameter.desired(state.compressor))
+                    .chain(SidechainParameter::ALL.into_iter().map(|parameter| {
+                        (
+                            parameter.id(DynamicsProcessor::Compressor),
+                            parameter.get(&state.compressor.sidechain).param_value(),
+                        )
+                    }))
                     .collect(),
+                NodeKind::Gate => {
+                    let resolved = state.builtin.resolved(node.kind());
+                    let settings = resolved.gate().ok_or_else(|| {
+                        PreparationFailure::at(node.id(), "missing settings for Gate node")
+                    })?;
+                    gate_values(settings)
+                }
+                NodeKind::Limiter => {
+                    let resolved = state.builtin.resolved(node.kind());
+                    let settings = resolved.limiter().ok_or_else(|| {
+                        PreparationFailure::at(node.id(), "missing settings for Limiter node")
+                    })?;
+                    limiter_values(settings)
+                }
                 _ => Vec::new(),
             };
             project

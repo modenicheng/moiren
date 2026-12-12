@@ -36,9 +36,10 @@ pub use context::{DeferredPermit, MAX_PENDING_JOBS, ServiceContext};
 pub use exports::*;
 use graph::primary_node_of;
 pub use graph::{
-    BuiltinParameter, BuiltinState, CompressorParameter, CompressorState, EqBandEdit, GraphEdit,
-    GraphFault, GraphNodeState, GraphPreparation, GraphSnapshot, GraphSubject, MixerModeLabel,
-    MixerState, NODE_TINT_COUNT, ServiceGraph, channel_weights, clock_master, default_label,
+    BuiltinParameter, BuiltinState, BuiltinValue, CompressorParameter, CompressorState,
+    DynamicsProcessor, EqBandEdit, GraphEdit, GraphFault, GraphNodeState, GraphPreparation,
+    GraphSnapshot, GraphSubject, MixerModeLabel, MixerState, NODE_TINT_COUNT, ServiceGraph,
+    SidechainParameter, SidechainValueError, channel_weights, clock_master, default_label,
     validate_node_state,
 };
 pub use latency::AudioLatencyProfile;

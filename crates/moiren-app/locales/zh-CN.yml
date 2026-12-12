@@ -1341,6 +1341,18 @@ _version: 2
 "Compressor parameters only apply to Compressor nodes":
   en: "Compressor parameters only apply to Compressor nodes"
   zh-CN: "Compressor 参数只能用于 Compressor 节点"
+"Sidechain parameters only apply to Compressor, Gate and Limiter nodes":
+  en: "Sidechain parameters only apply to Compressor, Gate and Limiter nodes"
+  zh-CN: "侧链参数只能用于 Compressor、Gate 和 Limiter 节点"
+"Duck only applies to Gate nodes":
+  en: "Duck only applies to Gate nodes"
+  zh-CN: "Duck 只能用于 Gate 节点"
+"The value kind does not match the sidechain parameter":
+  en: "The value kind does not match the sidechain parameter"
+  zh-CN: "值的类型与该侧链参数不符"
+"The detector source must be Auto, Internal or External":
+  en: "The detector source must be Auto, Internal or External"
+  zh-CN: "检测源必须是自动、内部或外部"
 "The graph is limited to 4096 nodes with at most 256 channels each":
   en: "The graph is limited to 4096 nodes with at most 256 channels each"
   zh-CN: "图最多包含 4096 个节点，每节点最多 256 声道"

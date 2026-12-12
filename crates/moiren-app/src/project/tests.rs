@@ -248,6 +248,11 @@ fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
 
 #[test]
 fn builtin_settings_persist_and_reach_engine_project_without_loss() {
+    use crate::service::{DynamicsProcessor, SidechainParameter};
+    use moiren_core::protocol::{ParamValue, ParameterId};
+    use moiren_engine::host::ParameterTarget;
+    use moiren_engine::processor::{Gate, Limiter};
+
     let mut service = ServiceGraph::default();
     for (kind, state) in builtin_settings_cases() {
         service
@@ -283,18 +288,40 @@ fn builtin_settings_persist_and_reach_engine_project_without_loss() {
 
     let snapshot = restored.snapshot();
     let project = restored.preparation().engine_project(256).unwrap();
-    for (kind, expected_state) in builtin_settings_cases() {
-        let node = snapshot
+    let node_of = |kind: NodeKind| {
+        snapshot
             .graph
             .nodes()
             .iter()
             .find(|node| node.kind() == kind)
-            .unwrap();
-        assert_eq!(snapshot.node(node.id()).unwrap().builtin, expected_state);
+            .unwrap()
+            .id()
+    };
+    let prepared = |node| {
+        let mut pairs: Vec<(ParameterId, ParamValue)> = project
+            .parameters
+            .iter()
+            .filter_map(|desired| match desired.target {
+                ParameterTarget::Node {
+                    node: target,
+                    parameter,
+                } if target == node => Some((parameter, desired.value)),
+                _ => None,
+            })
+            .collect();
+        pairs.sort_by_key(|(parameter, _)| parameter.0);
+        pairs
+    };
+    for (kind, expected_state) in builtin_settings_cases() {
+        let node = node_of(kind);
+        assert_eq!(snapshot.node(node).unwrap().builtin, expected_state);
+        // Gate and Limiter prepare from the static default (design 27,
+        // S3b-2); the real settings reach the engine losslessly as initial
+        // parameters, asserted against the fixture values below.
         let expected_config = match expected_state {
             BuiltinState::Eq(settings) => NodeConfig::Eq(settings),
-            BuiltinState::Gate(settings) => NodeConfig::Gate(settings),
-            BuiltinState::Limiter(settings) => NodeConfig::Limiter(settings),
+            BuiltinState::Gate(_) => NodeConfig::Gate(GateSettings::default()),
+            BuiltinState::Limiter(_) => NodeConfig::Limiter(LimiterSettings::default()),
             BuiltinState::Delay(settings) => NodeConfig::Delay(settings),
             BuiltinState::ChannelMapper(settings) => NodeConfig::ChannelMapper(settings),
             BuiltinState::Recorder(settings) => NodeConfig::Recorder(settings),
@@ -302,8 +329,70 @@ fn builtin_settings_persist_and_reach_engine_project_without_loss() {
             BuiltinState::SpectrumAnalyzer(settings) => NodeConfig::SpectrumAnalyzer(settings),
             BuiltinState::None => unreachable!("fixture has explicit settings"),
         };
-        assert_eq!(project.nodes[&node.id()], expected_config);
+        assert_eq!(project.nodes[&node], expected_config);
     }
+    let fixture_gate = match builtin_settings_cases()
+        .into_iter()
+        .find(|(fixture_kind, _)| *fixture_kind == NodeKind::Gate)
+    {
+        Some((_, BuiltinState::Gate(settings))) => settings,
+        _ => unreachable!("fixture has Gate settings"),
+    };
+    let fixture_limiter = match builtin_settings_cases()
+        .into_iter()
+        .find(|(fixture_kind, _)| *fixture_kind == NodeKind::Limiter)
+    {
+        Some((_, BuiltinState::Limiter(settings))) => settings,
+        _ => unreachable!("fixture has Limiter settings"),
+    };
+    // Every kernel parameter, listed item by item from the fixture's
+    // settings (never via the production value tables): eight direct Gate
+    // fields plus the sidechain front, three Limiter fields plus the same
+    // front. Both sides are sorted by parameter id, so only the id/value
+    // pairing can differ, not the order.
+    let mut expected_gate: Vec<(ParameterId, ParamValue)> = vec![
+        (
+            Gate::THRESHOLD,
+            ParamValue::Float(fixture_gate.threshold_db),
+        ),
+        (Gate::ATTACK, ParamValue::Float(fixture_gate.attack_ms)),
+        (Gate::RELEASE, ParamValue::Float(fixture_gate.release_ms)),
+        (Gate::HOLD, ParamValue::Float(fixture_gate.hold_ms)),
+        (Gate::RANGE, ParamValue::Float(fixture_gate.range_db)),
+        (Gate::RATIO, ParamValue::Float(fixture_gate.ratio)),
+        (Gate::KNEE, ParamValue::Float(fixture_gate.knee_db)),
+        (Gate::DUCK, ParamValue::Bool(fixture_gate.duck)),
+    ];
+    expected_gate.extend(SidechainParameter::ALL.into_iter().map(|parameter| {
+        (
+            parameter.id(DynamicsProcessor::Gate),
+            parameter.get(&fixture_gate.sidechain).param_value(),
+        )
+    }));
+    expected_gate.sort_by_key(|(parameter, _)| parameter.0);
+    let mut expected_limiter: Vec<(ParameterId, ParamValue)> = vec![
+        (
+            Limiter::THRESHOLD,
+            ParamValue::Float(fixture_limiter.threshold_db),
+        ),
+        (
+            Limiter::RELEASE,
+            ParamValue::Float(fixture_limiter.release_ms),
+        ),
+        (
+            Limiter::INPUT_GAIN,
+            ParamValue::Float(fixture_limiter.input_gain_db),
+        ),
+    ];
+    expected_limiter.extend(SidechainParameter::ALL.into_iter().map(|parameter| {
+        (
+            parameter.id(DynamicsProcessor::Limiter),
+            parameter.get(&fixture_limiter.sidechain).param_value(),
+        )
+    }));
+    expected_limiter.sort_by_key(|(parameter, _)| parameter.0);
+    assert_eq!(prepared(node_of(NodeKind::Gate)), expected_gate);
+    assert_eq!(prepared(node_of(NodeKind::Limiter)), expected_limiter);
 }
 
 #[test]
@@ -506,6 +595,228 @@ fn compressor_properties_restore_and_prepare_the_saved_values() {
         serde_json::to_value(&restored).unwrap()["graph"]["nodes"][4]["compressor"]["ratio"],
         3.0
     );
+}
+
+#[test]
+fn sidechain_settings_persist_and_older_documents_default_and_stay_strict() {
+    use crate::service::{BuiltinValue, DynamicsProcessor, SidechainParameter};
+    use moiren_engine::processor::{SidechainSettings, SidechainSource};
+
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Compressor,
+            channels: 2,
+        })
+        .unwrap();
+    let compressor = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Compressor)
+        .unwrap()
+        .id();
+    for (parameter, value) in [
+        (SidechainParameter::Source, BuiltinValue::Int(2)),
+        (SidechainParameter::Audition, BuiltinValue::Bool(true)),
+        (SidechainParameter::HpfFreq, BuiltinValue::Float(150.0)),
+        (SidechainParameter::Link, BuiltinValue::Float(0.5)),
+    ] {
+        service
+            .edit(GraphEdit::SetSidechainParameter {
+                node: compressor,
+                processor: DynamicsProcessor::Compressor,
+                parameter,
+                value,
+            })
+            .unwrap();
+    }
+    // The non-default settings survive the document round trip field by
+    // field; untouched fields keep their defaults.
+    let document = ProjectDocument::from_graph("Sidechain", &service.snapshot()).unwrap();
+    let restored: ProjectDocument =
+        serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+    restored.validate().unwrap();
+    let sidechain = restored.graph.as_ref().unwrap().restore().unwrap().1[4]
+        .compressor
+        .sidechain;
+    let expected = SidechainSettings {
+        source: SidechainSource::External,
+        audition: true,
+        hpf_freq_hz: 150.0,
+        stereo_link: 0.5,
+        ..Default::default()
+    };
+    assert_eq!(sidechain, expected);
+    // Documents from before the sidechain field carry no such key: they
+    // load and take the engine defaults.
+    let mut legacy = serde_json::to_value(&document).unwrap();
+    legacy["graph"]["nodes"][4]["compressor"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sidechain");
+    let compatible: ProjectDocument = serde_json::from_value(legacy).unwrap();
+    compatible.validate().unwrap();
+    assert_eq!(
+        compatible.graph.unwrap().restore().unwrap().1[4]
+            .compressor
+            .sidechain,
+        SidechainSettings::default()
+    );
+    // The embedded engine struct keeps `deny_unknown_fields`; an unknown key
+    // inside `sidechain` is a corrupt document, not a silent extra.
+    let mut unknown = serde_json::to_value(&document).unwrap();
+    unknown["graph"]["nodes"][4]["compressor"]["sidechain"]["mystery"] = 1.into();
+    assert!(serde_json::from_value::<ProjectDocument>(unknown).is_err());
+}
+
+#[test]
+fn gate_ratio_knee_and_duck_persist_and_older_documents_default_and_stay_strict() {
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gate,
+            channels: 2,
+        })
+        .unwrap();
+    let gate = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Gate)
+        .unwrap()
+        .id();
+    service
+        .edit(GraphEdit::SetBuiltinParameter {
+            node: gate,
+            parameter: crate::service::BuiltinParameter::GateRatio,
+            value: 4.0,
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::SetBuiltinParameter {
+            node: gate,
+            parameter: crate::service::BuiltinParameter::GateKnee,
+            value: 12.0,
+        })
+        .unwrap();
+    service
+        .edit(GraphEdit::SetGateDuck {
+            node: gate,
+            enabled: true,
+        })
+        .unwrap();
+    // The non-default settings survive the document round trip field by
+    // field; untouched fields keep their defaults.
+    let document = ProjectDocument::from_graph("Gate", &service.snapshot()).unwrap();
+    let restored: ProjectDocument =
+        serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(
+        *restored.graph.as_ref().unwrap().restore().unwrap().1[4]
+            .builtin
+            .gate()
+            .unwrap(),
+        GateSettings {
+            ratio: 4.0,
+            knee_db: 12.0,
+            duck: true,
+            ..Default::default()
+        }
+    );
+    // Documents from before the expander parameters carry only the original
+    // five gate fields: they load and take the engine defaults (container
+    // level serde default on `GateSettings`).
+    let mut legacy = serde_json::to_value(&document).unwrap();
+    let builtin = legacy["graph"]["nodes"][4]["builtin"]
+        .as_object_mut()
+        .unwrap();
+    for field in ["ratio", "knee_db", "duck", "sidechain"] {
+        assert!(builtin.remove(field).is_some(), "{field} was present");
+    }
+    let compatible: ProjectDocument = serde_json::from_value(legacy).unwrap();
+    compatible.validate().unwrap();
+    assert_eq!(
+        *compatible.graph.unwrap().restore().unwrap().1[4]
+            .builtin
+            .gate()
+            .unwrap(),
+        GateSettings::default()
+    );
+    // The embedded engine struct keeps `deny_unknown_fields`; an unknown key
+    // inside the gate settings is a corrupt document, not a silent extra.
+    let mut unknown = serde_json::to_value(&document).unwrap();
+    unknown["graph"]["nodes"][4]["builtin"]["mystery"] = 1.into();
+    assert!(serde_json::from_value::<ProjectDocument>(unknown).is_err());
+}
+
+#[test]
+fn older_documents_prepare_the_default_sidechain_initial_values() {
+    use crate::service::{DynamicsProcessor, SidechainParameter};
+    use moiren_engine::host::ParameterTarget;
+    use moiren_engine::processor::SidechainSettings;
+
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Compressor,
+            channels: 2,
+        })
+        .unwrap();
+    let mut legacy =
+        serde_json::to_value(ProjectDocument::from_graph("Legacy", &service.snapshot()).unwrap())
+            .unwrap();
+    legacy["graph"]["nodes"][4]["compressor"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sidechain");
+    let restored: ProjectDocument = serde_json::from_value(legacy).unwrap();
+    restored.validate().unwrap();
+    let (graph, nodes) = restored.graph.as_ref().unwrap().restore().unwrap();
+    let mut project_graph = crate::service::GraphPreparation {
+        exports: Vec::new(),
+        graph,
+        nodes,
+        revision: 1,
+        plugin_revisions: Default::default(),
+        plugins: crate::service::empty_library(),
+    };
+    let sink_id = project_graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Sink)
+        .unwrap()
+        .id();
+    project_graph
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == sink_id)
+        .unwrap()
+        .output_endpoint_id = Some("output".into());
+    let project = project_graph.engine_project(256).unwrap();
+    let compressor_id = project_graph
+        .graph
+        .nodes()
+        .iter()
+        .find(|node| node.kind() == NodeKind::Compressor)
+        .unwrap()
+        .id();
+    // Every sidechain parameter prepares with the default settings' value.
+    let defaults = SidechainSettings::default();
+    for parameter in SidechainParameter::ALL {
+        assert!(
+            project.parameters.iter().any(|desired| desired.target
+                == ParameterTarget::Node {
+                    node: compressor_id,
+                    parameter: parameter.id(DynamicsProcessor::Compressor),
+                }
+                && desired.value == parameter.get(&defaults).param_value()),
+            "{parameter:?} prepares its default"
+        );
+    }
 }
 
 #[test]
