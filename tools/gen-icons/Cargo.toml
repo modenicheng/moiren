@@ -1,0 +1,18 @@
+[package]
+name = "gen-icons"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Pre-rasterizes the app branding and plugin-host strip icons into assets/generated/"
+
+# Standalone tool workspace: intentionally NOT a member of the root workspace
+# (the root lists its members explicitly), so the ~80 build-only crates of
+# resvg never enter the root Cargo.lock. It keeps its own Cargo.lock.
+[workspace]
+
+[dependencies]
+# Same version and feature set the former moiren-app build.rs used, so the
+# rasterized bytes stay identical to what the build script produced.
+resvg = { version = "0.46", default-features = false }
+# Manifest SHA-256 pinning (inputs, outputs, generator source).
+sha2 = "0.11"
