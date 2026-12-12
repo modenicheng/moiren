@@ -1,0 +1,25 @@
+[package]
+name = "moiren-app-model"
+version = "0.1.0"
+edition = "2024"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[dependencies]
+moiren-core = { path = "../../moiren-core" }
+# Plain engine value/shape types only (node settings, channel strip config,
+# endpoint identities); no codec features and nothing runtime.
+moiren-engine = { path = "../../moiren-engine" }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

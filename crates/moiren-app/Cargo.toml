@@ -20,6 +20,7 @@ flexi_logger = { workspace = true }
 log = { workspace = true }
 gpui-kit = "0.7.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+moiren-app-model = { path = "../foundation/moiren-app-model" }
 moiren-core = { path = "../moiren-core" }
 moiren-engine = { path = "../moiren-engine", features = ["mp3", "flac"] }
 moiren-i18n = { path = "../foundation/moiren-i18n" }

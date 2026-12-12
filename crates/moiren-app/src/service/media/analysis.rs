@@ -8,40 +8,9 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use moiren_app_model::{COVER_SIZE, CoverPixels, TrackAnalysis, WAVE_COLUMNS};
+
 use super::{MediaState, same_track_path};
-
-/// Waveform columns the card paints; one analysis peak per column.
-pub const WAVE_COLUMNS: usize = 240;
-/// The longer side of a decoded cover, in pixels.
-pub const COVER_SIZE: u32 = 128;
-
-/// Decoded cover pixels: square, `COVER_SIZE × COVER_SIZE`, RGBA8 row-major.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoverPixels {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-/// Everything the console shows about one track beyond its list row.
-/// Immutable once published; equality is by `id`, so snapshot comparisons
-/// never walk the peak and pixel arrays.
-#[derive(Debug)]
-pub struct TrackAnalysis {
-    id: u64,
-    /// The artist tag (album artist as the fallback), absent for untagged files.
-    pub artist: Option<String>,
-    /// Normalized peaks (0..=255); empty when the file could not be analyzed.
-    pub peaks: Arc<[u8]>,
-    pub cover: Option<Arc<CoverPixels>>,
-}
-
-impl PartialEq for TrackAnalysis {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-impl Eq for TrackAnalysis {}
 
 /// One finished job's cargo, crossing from the job thread to the service loop.
 #[derive(Debug)]
@@ -87,12 +56,12 @@ impl AnalysisCache {
         peaks: Vec<u8>,
         cover: Option<CoverPixels>,
     ) -> Arc<TrackAnalysis> {
-        let analysis = Arc::new(TrackAnalysis {
-            id: self.next_id,
+        let analysis = Arc::new(TrackAnalysis::new(
+            self.next_id,
             artist,
-            peaks: peaks.into(),
-            cover: cover.map(Arc::new),
-        });
+            peaks.into(),
+            cover.map(Arc::new),
+        ));
         self.next_id = self.next_id.wrapping_add(1);
         self.epoch = self.epoch.wrapping_add(1);
         self.entries

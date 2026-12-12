@@ -4,56 +4,18 @@
 //! journal. The clocks are quantized to whole seconds to limit UI updates.
 use moiren_core::graph::NodeId;
 use moiren_engine::recorder::{RecordingState, RecordingStatus};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
+// The saved format preference and the discrete card domain moved to
+// moiren-app-model; these re-exports keep the `crate::service::` and
+// `super::` paths stable for the service and the UI.
+pub use moiren_app_model::{RecordingCard, RecordingFormat, RecordingPhase};
+
 mod space;
 pub(super) use space::{DiskProbe, DiskWorker, RecordingRate};
-
-/// Encoded-output preference. WAV and FLAC are lossless; MP3 is mono or
-/// stereo only. The format is resolved when a recording starts,
-/// so changing it never disturbs a running session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum RecordingFormat {
-    #[default]
-    Wav,
-    Mp3,
-    Flac,
-}
-
-impl RecordingFormat {
-    /// Extension of the generated recording file name.
-    pub fn extension(self) -> &'static str {
-        match self {
-            RecordingFormat::Wav => "wav",
-            RecordingFormat::Mp3 => "mp3",
-            RecordingFormat::Flac => "flac",
-        }
-    }
-}
-
-/// Discrete lifecycle of one node's recording. Terminal phases keep their
-/// entry until the next start replaces it, preserving the result and elapsed audio.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordingPhase {
-    Recording,
-    Paused,
-    /// The engine owner that fed this session went away; the file stays
-    /// open and continues automatically once the replacement owner runs.
-    Rebinding,
-    Stopping,
-    Finished,
-    Failed,
-}
-
-impl RecordingPhase {
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Finished | Self::Failed)
-    }
-}
 
 /// Per-node projection for detail surfaces (inspector): the card variant is
 /// [`RecordingCard`] because graph-page keys may only carry discrete values.
@@ -77,14 +39,6 @@ impl RecordingSnapshot {
     pub fn elapsed_secs(&self) -> Option<u64> {
         (self.sample_rate != 0).then_some(self.recorded_secs)
     }
-}
-
-/// Discrete per-node projection for the graph canvas. Clock values travel
-/// separately so they do not invalidate the cached card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordingCard {
-    pub node: NodeId,
-    pub phase: RecordingPhase,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
