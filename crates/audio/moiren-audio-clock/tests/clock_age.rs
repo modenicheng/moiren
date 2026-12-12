@@ -1,4 +1,4 @@
-use moiren_windows_audio::{
+use moiren_audio_clock::{
     clock_bridge::{CapturePacket, ClockBridgeConfig, capture_bridge},
     stats::{DISCONTINUITY, SILENT, TIMESTAMP_ERROR},
 };
@@ -284,7 +284,7 @@ fn age_recovery_discards_one_snapshot_and_does_not_repeat_without_new_stale_fill
     let mut config = ClockBridgeConfig::with_prepared_input(
         48_000,
         2,
-        moiren_windows_audio::latency::PreparedInputQueue {
+        moiren_audio_clock::latency::PreparedInputQueue {
             capacity_frames: 256,
             prime_frames: 64,
             servo_reference_frames: 64,
@@ -339,7 +339,7 @@ fn age_limit_is_inclusive_and_empty_demand_does_not_move_the_queue() {
     let mut config = ClockBridgeConfig::with_prepared_input(
         48_000,
         2,
-        moiren_windows_audio::latency::PreparedInputQueue {
+        moiren_audio_clock::latency::PreparedInputQueue {
             capacity_frames: 64,
             prime_frames: 8,
             servo_reference_frames: 8,
@@ -399,7 +399,7 @@ fn high_water_recovery_wins_once_and_age_recovery_stays_separate() {
     let mut config = ClockBridgeConfig::with_prepared_input(
         48_000,
         2,
-        moiren_windows_audio::latency::PreparedInputQueue {
+        moiren_audio_clock::latency::PreparedInputQueue {
             capacity_frames: 128,
             prime_frames: 16,
             servo_reference_frames: 16,

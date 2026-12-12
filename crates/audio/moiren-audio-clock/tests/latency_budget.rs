@@ -1,4 +1,4 @@
-use moiren_windows_audio::latency::{
+use moiren_audio_clock::latency::{
     LatencyBudgetError, LatencyBudgetPolicy, NativeStreamTiming, RenderQueuePolicy,
     prepare_latency_budget, prepare_render_queue, target_demand,
 };

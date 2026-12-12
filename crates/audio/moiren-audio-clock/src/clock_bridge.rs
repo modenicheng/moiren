@@ -147,7 +147,10 @@ pub fn capture_bridge(
     capture_bridge_with_clock(config, None)
 }
 
-pub(crate) fn capture_bridge_with_clock(
+/// Owner-crate seam: only the WASAPI preparation path has a real QPC age
+/// clock to inject. Not part of the documented surface.
+#[doc(hidden)]
+pub fn capture_bridge_with_clock(
     config: ClockBridgeConfig,
     age_clock: Option<QpcClock>,
 ) -> Result<(CaptureIngress, ClockSource, BridgeObserver), ClockBridgeError> {
