@@ -859,6 +859,27 @@ impl Worker {
                     resume.autoplay = Some(true);
                     return;
                 }
+                // A finish drain holds the track's last frames, and a pause
+                // during it closed the gate on them: resuming reopens it so
+                // the tail still plays out and the drain runs to `Finished`.
+                // The drain's deadline restarts with it — the paused span
+                // must not be charged against the tail's time, or a long
+                // enough pause would cut the tail off mid-play when the
+                // original deadline expired.
+                let drain_deadline = self.drain_deadline();
+                if let Some(wait) = self.wait.as_mut()
+                    && matches!(&wait.next, DrainNext::Finish)
+                {
+                    let mut core = self.shared.core();
+                    if core.state == PlaybackState::Paused
+                        && let Some(feed) = core.feed.as_ref()
+                    {
+                        feed.set_gate(MediaGate::Playing);
+                        core.state = PlaybackState::Playing;
+                        wait.deadline = drain_deadline;
+                    }
+                    return;
+                }
                 let mut core = self.shared.core();
                 // Only a paused track resumes; a switch or drain in flight,
                 // or a parked owner swap or seek, keeps its own schedule.

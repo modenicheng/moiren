@@ -1364,6 +1364,102 @@ fn a_play_folded_into_a_pending_seek_lands_playing_at_the_target() {
     );
 }
 
+/// A track shorter than the ring's high watermark (`7 / 10` of 4 096
+/// frames): the whole of it queues in the prefill, so the worker arms the
+/// finish drain the moment the play verdict opens the gate — no consumer
+/// needed to get there. Its bounded wait is the ring's audio time (half a
+/// second at the fixture rate) plus 250 ms.
+const SHORT_TRACK_SECONDS: f64 = 0.25;
+const SHORT_TRACK_FRAMES: u64 = 2_000;
+/// Long enough for the worker's next iteration to reach EOF and arm the
+/// finish drain, a fraction of the wait it arms.
+const FINISH_ARMED: Duration = Duration::from_millis(50);
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_play_right_after_a_pause_during_the_finish_drain_resumes_the_tail() {
+    let short = sine_wav_bytes(440., SHORT_TRACK_SECONDS);
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(&short), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    std::thread::sleep(FINISH_ARMED);
+
+    // The pause closes the gate on the unheard tail while the finish drain
+    // is in flight, and the play lands right behind it — inside the drain's
+    // bounded wait. The drain must take the resume, not swallow it.
+    rig.session.pause();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Paused);
+    assert_eq!(rig.gate(), MediaGate::Paused);
+    rig.session.play();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    assert_eq!(rig.gate(), MediaGate::Playing);
+
+    // The whole tail plays out and the track finishes on it.
+    let read = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(status.state, PlaybackState::Finished, "{status:?}");
+    assert_eq!(status.error, None);
+    assert_eq!(rig.gate(), MediaGate::Idle);
+    assert!(
+        (read.len() as u64).abs_diff(SHORT_TRACK_FRAMES) <= 2 * BLOCK as u64,
+        "the whole unheard tail plays out after the resume: served {}",
+        read.len()
+    );
+    assert!(
+        rms(last_block(&read)) > 0.01,
+        "the tail sounds after the resume"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
+)]
+fn a_tail_resumed_after_a_long_pause_keeps_its_whole_drain_time() {
+    let short = sine_wav_bytes(440., SHORT_TRACK_SECONDS);
+    let mut rig = Rig::new(RATE);
+    rig.session.load_source(box_cursor(&short), true);
+    let deadline = test_deadline();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    std::thread::sleep(FINISH_ARMED);
+
+    // Paused for longer than the drain's grace but inside its bounded wait:
+    // the deadline armed before the pause would expire with 144 ms of the
+    // tail still queued.
+    rig.session.pause();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Paused);
+    std::thread::sleep(Duration::from_millis(600));
+    rig.session.play();
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+
+    // Real time from here: 32 ms per block, so the tail needs its full
+    // 250 ms of audio time.
+    rig.pace = Some(Duration::from_millis(32));
+    let read = rig.pump_while(BLOCK, deadline, |status, _| {
+        status.state != PlaybackState::Playing
+    });
+    let status = rig.session.status();
+    assert_eq!(
+        status.state,
+        PlaybackState::Finished,
+        "the resumed tail must not be cut off when the pre-pause deadline expires: {status:?}"
+    );
+    assert_eq!(status.error, None);
+    assert!(
+        (read.len() as u64).abs_diff(SHORT_TRACK_FRAMES) <= 2 * BLOCK as u64,
+        "the whole tail plays out: served {}",
+        read.len()
+    );
+    assert!(rms(last_block(&read)) > 0.01, "the tail sounds to its end");
+}
+
 #[test]
 #[cfg_attr(
     miri,
