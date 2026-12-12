@@ -5042,7 +5042,7 @@ fn a_send_onto_a_sidechain_input_is_tagged_sc(cx: &mut TestAppContext) {
         assert_eq!(graph.get_edge(main_edge).unwrap().src(), source);
         assert_eq!(graph.get_edge(side_edge).unwrap().src(), source);
     });
-    cx.update(|window, cx| {
+    cx.update(|window, _| {
         assert!(
             window
                 .try_find(SharedString::from(format!("send-sc-{side_edge:?}")))
