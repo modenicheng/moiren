@@ -1,4 +1,6 @@
-use super::{FLYOUT_HEIGHT, NodeKind, ServiceRuntime, TrayMixer, UiState, binding_subtitle};
+use super::{
+    FLYOUT_HEIGHT, NodeKind, ServiceRuntime, TrayMixer, UiState, binding_subtitle, strip_ids,
+};
 use crate::ui::widgets::fader::FaderScale;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
@@ -216,6 +218,68 @@ fn tray_mixer_lists_audio_strips_and_applies_mute_immediately(cx: &mut TestAppCo
     });
     handle.request_exit();
     runtime.join().unwrap();
+}
+
+/// The flyout's strip filter keeps every audio-bearing strip and only those:
+/// the input and media-playlist sources, buses and sinks. The media playlist
+/// node is a source like the input node — it owns the same channel-strip gain
+/// the card's right fader and the Mixer strip edit — so the tray must list it;
+/// DSP shaping (the fixed chain's Gain here) stays in the main mixer.
+#[test]
+fn strip_ids_lists_the_media_playlist_source_and_leaves_dsp_out() {
+    use crate::service::{GraphEdit, ServiceContext};
+
+    let mut context = ServiceContext::default();
+    context
+        .graph
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .expect("the media playlist node is accepted");
+    let published = crate::service::snapshot(&context);
+    let graph = &published.graph;
+    let id_of = |kind| {
+        graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == kind)
+            .unwrap()
+            .id()
+    };
+    let media = id_of(NodeKind::MediaPlaylist);
+    assert!(
+        published
+            .graph
+            .node(media)
+            .is_some_and(|state| state.media.is_some()),
+        "the media node carries playlist state and a channel strip"
+    );
+    let strips = strip_ids(graph);
+    assert!(
+        strips.contains(&media),
+        "the media playlist source belongs in the flyout"
+    );
+    assert!(strips.contains(&id_of(NodeKind::Source)));
+    assert!(strips.contains(&id_of(NodeKind::Sink)));
+    assert!(
+        !strips.contains(&id_of(NodeKind::Gain)),
+        "DSP shaping stays in the main mixer"
+    );
+    // No DSP kind may leak into the flyout through the filter.
+    for node in &graph.nodes {
+        if strips.contains(&node.id) {
+            let kind = graph.graph.get_node(node.id).unwrap().kind();
+            assert!(
+                matches!(
+                    kind,
+                    NodeKind::Source | NodeKind::MediaPlaylist | NodeKind::Bus | NodeKind::Sink
+                ),
+                "unexpected flyout strip kind {kind:?}"
+            );
+        }
+    }
 }
 
 #[gpui_kit::test]
