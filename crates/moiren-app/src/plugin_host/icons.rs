@@ -23,44 +23,44 @@ pub(super) struct IconPixels {
 }
 
 fn embedded(icon: StripIcon, size: u32) -> &'static [u8] {
-    // Paths resolve relative to this file; three `..` steps reach the
+    // Paths resolve relative to this file; four `..` steps reach the
     // workspace root where tools/gen-icons commits the artifacts.
     match (icon, size) {
         (StripIcon::Pin, 16) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-pin-16.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-pin-16.rgba")
         }
         (StripIcon::Pin, 24) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-pin-24.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-pin-24.rgba")
         }
         (StripIcon::Pin, 32) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-pin-32.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-pin-32.rgba")
         }
         (StripIcon::Maximize, 16) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-maximize-16.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-maximize-16.rgba")
         }
         (StripIcon::Maximize, 24) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-maximize-24.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-maximize-24.rgba")
         }
         (StripIcon::Maximize, 32) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-maximize-32.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-maximize-32.rgba")
         }
         (StripIcon::Restore, 16) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-minimize-16.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-minimize-16.rgba")
         }
         (StripIcon::Restore, 24) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-minimize-24.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-minimize-24.rgba")
         }
         (StripIcon::Restore, 32) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-minimize-32.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-minimize-32.rgba")
         }
         (StripIcon::Close, 16) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-close-16.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-close-16.rgba")
         }
         (StripIcon::Close, 24) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-close-24.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-close-24.rgba")
         }
         (StripIcon::Close, 32) => {
-            include_bytes!("../../../assets/generated/plugin-host/plugin-close-32.rgba")
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-close-32.rgba")
         }
         _ => unreachable!("size is one of SIZES"),
     }
