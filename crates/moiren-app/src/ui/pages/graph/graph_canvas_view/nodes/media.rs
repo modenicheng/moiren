@@ -380,7 +380,6 @@ fn paint_track_rows(
             paint_media_row_content(
                 context,
                 index,
-                tint,
                 Paint {
                     shapes: &mut *shapes,
                     window: &mut *window,
@@ -404,19 +403,19 @@ pub(in crate::ui::pages::graph) struct MediaRowContext<'a> {
     pub(in crate::ui::pages::graph) scroll: f32,
 }
 
-/// One track row's content above its background — the current track's
-/// accent bar, the missing-file warning, the title and the duration — in
-/// that order. The cached painter calls it right after the row's tint wash;
-/// the hot layer calls it right after its translucent hover wash, so the
-/// hover dress always sits under everything the row shows. Both share the
-/// same shaping cache, so the re-drawn text lands pixel-identical on the
-/// cached one and no ghost bleeds through the wash. The playing row's beat
-/// bars live in the row's handle slot (`MediaRowLayout::handle`), so every
-/// title starts at one left edge and playback never shifts the text.
+/// One track row's content above its background — the missing-file warning,
+/// the title and the duration — in that order. The cached painter calls it
+/// right after the row's tint wash; the hot layer calls it right after its
+/// translucent hover wash, so the hover dress always sits under everything
+/// the row shows. Both share the same shaping cache, so the re-drawn text
+/// lands pixel-identical on the cached one and no ghost bleeds through the
+/// wash. The playing row's beat bars live in the row's handle slot
+/// (`MediaRowLayout::handle`), so every title starts at one left edge and
+/// playback never shifts the text — and the current track is marked by its
+/// wash alone: a bar at the row's left edge would sit under those bars.
 pub(in crate::ui::pages::graph) fn paint_media_row_content(
     context: MediaRowContext<'_>,
     index: usize,
-    tint: Hsla,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
@@ -429,17 +428,6 @@ pub(in crate::ui::pages::graph) fn paint_media_row_content(
     let Paint { shapes, window } = paint;
     let row = layout.row(media.tracks.len(), index, scroll);
     let scale = layout.scale;
-    // The category bar marks the playing track the way an accent bar marks
-    // an active tab elsewhere.
-    if media.current == Some(index) {
-        window.paint_quad(gpui_kit::fill(
-            frame.window_rect(Bounds {
-                origin: row.bounds.origin,
-                size: size(theme::ACCENT_BAR_W * scale, row.bounds.size.height),
-            }),
-            tint,
-        ));
-    }
     let track = &media.tracks[index];
     let mut title = row.title;
     if track.missing {
