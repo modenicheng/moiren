@@ -1,7 +1,7 @@
 //! Tests for the token-gated snapshot publisher.
 use super::*;
 
-use moiren_core::graph::NodeKind;
+use moiren_core::graph::{NodeId, NodeKind};
 
 fn running_context() -> ServiceContext {
     let mut c = ServiceContext::default();
@@ -239,6 +239,107 @@ fn service_loop_skips_snapshot_rebuilds_while_inputs_unchanged() {
     crate::ui::finish_service(runtime);
 }
 
+/// Drives one missing-file observation into an otherwise idle loop. The setup
+/// round seeds a media node with one track (published along with the graph
+/// edit); a later round only marks that track missing, so every other snapshot
+/// input is unchanged and only the playback-line token can make the loop
+/// publish the row warning.
+struct MissingProbeDriver {
+    /// The media node, once the setup round created it.
+    node: Option<NodeId>,
+    /// Whether the one missing observation has been fed.
+    fed: bool,
+    exiting: bool,
+}
+impl ServiceDriver for MissingProbeDriver {
+    fn request(&mut self, _: &mut ServiceContext, _: &mut JobPool, _: AppRequest) {}
+    fn poll(&mut self, c: &mut ServiceContext, _: &mut JobPool, _: RoundBudget) {
+        let Some(node) = self.node else {
+            c.graph
+                .edit(GraphEdit::AddNode {
+                    kind: NodeKind::MediaPlaylist,
+                    channels: 2,
+                })
+                .expect("the media node is accepted");
+            let node = c
+                .graph
+                .snapshot_ref()
+                .nodes
+                .iter()
+                .find(|state| state.media.is_some())
+                .expect("the media node published")
+                .id;
+            c.graph
+                .edit(GraphEdit::EditMedia {
+                    node,
+                    edit: MediaEdit::AddTracks {
+                        playlist: 0,
+                        tracks: vec![Track {
+                            path: std::path::PathBuf::from("C:/music/probe.mp3"),
+                            title: "probe".into(),
+                            duration_secs: None,
+                        }],
+                        at: None,
+                    },
+                })
+                .expect("the track edit is accepted");
+            // A line must exist before the card can project a missing set; the
+            // snapshot at the end of this round publishes it.
+            c.media_playback.sync_graph(c.graph.snapshot_ref());
+            self.node = Some(node);
+            return;
+        };
+        if self.fed {
+            return;
+        }
+        self.fed = true;
+        c.media_playback.mark_missing(node, 0);
+    }
+    fn begin_exit(&mut self, _: &mut ServiceContext, _: &mut JobPool) {
+        self.exiting = true;
+    }
+    fn is_drained(&self) -> bool {
+        // Undrained keeps the loop cycling on its 10 ms cadence without
+        // demand, so the feeding round runs with nothing pending; exit must
+        // still be able to retire the service.
+        self.exiting
+    }
+}
+
+/// Regression: the missing-file set is card-only state (`runtime()` has no
+/// missing field), so without the playback-line token the publish gate sees an
+/// unchanged round and the row warning would stay stale until an unrelated
+/// event forced a publication.
+#[test]
+fn the_service_loop_publishes_a_missing_observation_while_otherwise_idle() {
+    let runtime = ServiceRuntime::spawn_with_driver(MissingProbeDriver {
+        node: None,
+        fed: false,
+        exiting: false,
+    })
+    .unwrap();
+    let handle = runtime.handle();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the missing observation never reached the published snapshot"
+        );
+        let published = handle.try_snapshot().is_some_and(|snapshot| {
+            snapshot
+                .graph
+                .media
+                .first()
+                .is_some_and(|card| card.missing == vec![0])
+        });
+        if published {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    crate::ui::finish_service(runtime);
+}
+
 /// Every tokened domain must move the revision exactly when its content
 /// can change the published snapshot; idempotent re-projections must not
 /// churn it (the hot per-round paths depend on that).
@@ -334,6 +435,88 @@ fn snapshot_revision_tracks_every_tokened_domain() {
         snapshot_revision(&c),
         before,
         "catalog content change must bump"
+    );
+}
+
+/// A missing-file observation changes only the media cards: the runtime
+/// reading has no missing field, so the playback-line token is the only thing
+/// that can make the publish gate see the warning. Locks the token movement
+/// and proves the card projection carries the set.
+#[test]
+fn a_missing_observation_bumps_the_revision_and_rides_the_media_cards() {
+    let mut c = ServiceContext::default();
+    c.graph
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::MediaPlaylist,
+            channels: 2,
+        })
+        .expect("the media node is accepted");
+    let node = c
+        .graph
+        .snapshot_ref()
+        .nodes
+        .iter()
+        .find(|state| state.media.is_some())
+        .expect("the media node published")
+        .id;
+    c.graph
+        .edit(GraphEdit::EditMedia {
+            node,
+            edit: MediaEdit::AddTracks {
+                playlist: 0,
+                tracks: vec![Track {
+                    path: std::path::PathBuf::from("C:/music/probe.mp3"),
+                    title: "probe".into(),
+                    duration_secs: None,
+                }],
+                at: None,
+            },
+        })
+        .expect("the track edit is accepted");
+    c.media_playback.sync_graph(c.graph.snapshot_ref());
+
+    let published = snapshot(&c);
+    assert!(
+        published.graph.media[0].missing.is_empty(),
+        "nothing is missing yet"
+    );
+    let before = snapshot_revision(&c);
+
+    c.media_playback.mark_missing(node, 0);
+    assert_ne!(
+        snapshot_revision(&c),
+        before,
+        "a newly missing track must bump the revision"
+    );
+    // The cheap directly compared inputs still match, so only the token can
+    // trigger the publication: `runtime()` has no missing field to compare.
+    assert!(
+        small_snapshot_inputs_match(&c, &published),
+        "the missing set is invisible to the directly compared inputs"
+    );
+    let republished = snapshot(&c);
+    assert_eq!(republished.graph.media[0].missing, vec![0]);
+
+    // Re-observing the same set is the row probe's steady path: it must not
+    // churn the token.
+    let marked = snapshot_revision(&c);
+    c.media_playback.mark_missing(node, 0);
+    assert_eq!(
+        snapshot_revision(&c),
+        marked,
+        "re-marking a missing track must not churn"
+    );
+
+    // A readable-again observation must publish the warning removal too.
+    c.media_playback.unmark_missing(node, 0);
+    assert_ne!(
+        snapshot_revision(&c),
+        marked,
+        "clearing the warning must bump the revision"
+    );
+    assert!(
+        snapshot(&c).graph.media[0].missing.is_empty(),
+        "the warning left the published card"
     );
 }
 

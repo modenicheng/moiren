@@ -1033,6 +1033,85 @@ fn mark_missing_stays_ascending_and_deduplicated_and_unmark_removes() {
     assert_eq!(card_of(&lines, &snapshot, node).missing, vec![0, 3]);
 }
 
+/// The card projection is the only snapshot field carrying the missing set,
+/// so the publish token must move exactly when the set does: the row probe
+/// re-observes an unchanged list on every tick and a churning token would
+/// rebuild the snapshot for nothing.
+#[test]
+fn missing_epoch_advances_only_when_the_missing_set_changes() {
+    let (snapshot, node) = snapshot_with_tracks(3);
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    let start = lines.epoch();
+
+    lines.mark_missing(node, 1);
+    assert_ne!(
+        lines.epoch(),
+        start,
+        "a newly missing track must move the token"
+    );
+    let marked = lines.epoch();
+    lines.mark_missing(node, 1);
+    assert_eq!(
+        lines.epoch(),
+        marked,
+        "re-marking an already missing index is inert"
+    );
+    lines.unmark_missing(node, 2);
+    assert_eq!(
+        lines.epoch(),
+        marked,
+        "unmarking an index that was not missing is inert"
+    );
+
+    lines.unmark_missing(node, 1);
+    assert_ne!(
+        lines.epoch(),
+        marked,
+        "a readable track again must move the token"
+    );
+    let cleared = lines.epoch();
+    lines.unmark_missing(node, 1);
+    assert_eq!(lines.epoch(), cleared, "a repeated unmark is inert");
+
+    // The poll path only folds engine readings, and a node without a line has
+    // no missing state at all: neither may churn the token.
+    lines.observe(node, MediaPhase::Playing, 250, Some(1_000), 0);
+    assert_eq!(
+        lines.epoch(),
+        cleared,
+        "engine observations must not move the token"
+    );
+    let bystander = snapshot.nodes[0].id;
+    lines.mark_missing(bystander, 0);
+    lines.unmark_missing(bystander, 0);
+    assert_eq!(
+        lines.epoch(),
+        cleared,
+        "a node without a playback line has no state to change"
+    );
+
+    // The engine-refusal path records the held track as missing through the
+    // same mutation, so the skip itself arms the next publication.
+    let mut lines = PlaybackLines::default();
+    lines.sync_graph(&snapshot);
+    let before_failure = lines.epoch();
+    assert_eq!(
+        lines.action(node, MediaAction::Play, &snapshot, true),
+        Some(PlayerCommand::Start { index: 0 })
+    );
+    assert_eq!(
+        lines.failed(node, &snapshot, MEDIA_FILE_UNREADABLE),
+        Some(1),
+        "the failed track is skipped"
+    );
+    assert_ne!(
+        lines.epoch(),
+        before_failure,
+        "a failed open must move the missing token"
+    );
+}
+
 #[test]
 fn cards_cover_lineless_media_nodes_and_skip_non_media_nodes_in_node_order() {
     let (mut snapshot, first, second) = snapshot_with_two_media_nodes();
