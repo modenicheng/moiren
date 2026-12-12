@@ -30,6 +30,10 @@ jobs:
       app: ${{ steps.surfaces.outputs.app }}
       any: ${{ steps.surfaces.outputs.any }}
       linux_any: ${{ steps.surfaces.outputs.linux_any }}
+      linux_test_features: ${{ steps.surfaces.outputs.linux_test_features }}
+      linux_lint_features: ${{ steps.surfaces.outputs.linux_lint_features }}
+      windows_lint_features: ${{ steps.surfaces.outputs.windows_lint_features }}
+      windows_test_features: ${{ steps.surfaces.outputs.windows_test_features }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -98,29 +102,26 @@ jobs:
         run: python3 .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Run portable workspace tests and examples
         if: needs.changes.outputs.linux_pkgs != ''
+        env:
+          # pkg/feature csv derived from the crates'
+          # [package.metadata.moiren.ci] tables by detect-changes.sh.
+          FEATURES: ${{ needs.changes.outputs.linux_test_features }}
         run: |
           rm -rf target/tmp
           mkdir -p target/tmp
           pkgs=()
-          features=()
           has_engine=false
           has_audio=false
           for pkg in $LINUX_PKGS; do
             pkgs+=(-p "$pkg")
             case "$pkg" in
-              moiren-engine)
-                has_engine=true
-                features+=(moiren-engine/mp3,moiren-engine/flac)
-                ;;
-              moiren-windows-audio)
-                has_audio=true
-                features+=(moiren-windows-audio/vad-probe)
-                ;;
+              moiren-engine) has_engine=true ;;
+              moiren-windows-audio) has_audio=true ;;
             esac
           done
           feature_flags=()
-          if [ "${#features[@]}" -gt 0 ]; then
-            feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
+          if [ -n "$FEATURES" ]; then
+            feature_flags+=(--features "$FEATURES")
           fi
           cargo +stable nextest run --locked --no-tests=fail "${feature_flags[@]}" "${pkgs[@]}"
           if $has_audio; then
@@ -183,29 +184,26 @@ jobs:
         run: python .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Run Windows core workspace tests and examples
         if: needs.changes.outputs.linux_pkgs != ''
+        env:
+          # pkg/feature csv derived from the crates'
+          # [package.metadata.moiren.ci] tables by detect-changes.sh.
+          FEATURES: ${{ needs.changes.outputs.linux_test_features }}
         run: |
           rm -rf target/tmp
           mkdir -p target/tmp
           pkgs=()
-          features=()
           has_engine=false
           has_audio=false
           for pkg in $LINUX_PKGS; do
             pkgs+=(-p "$pkg")
             case "$pkg" in
-              moiren-engine)
-                has_engine=true
-                features+=(moiren-engine/mp3,moiren-engine/flac)
-                ;;
-              moiren-windows-audio)
-                has_audio=true
-                features+=(moiren-windows-audio/vad-probe)
-                ;;
+              moiren-engine) has_engine=true ;;
+              moiren-windows-audio) has_audio=true ;;
             esac
           done
           feature_flags=()
-          if [ "${#features[@]}" -gt 0 ]; then
-            feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
+          if [ -n "$FEATURES" ]; then
+            feature_flags+=(--features "$FEATURES")
           fi
           cargo +stable nextest run --locked --no-tests=fail "${feature_flags[@]}" "${pkgs[@]}"
           if $has_audio; then
@@ -265,13 +263,16 @@ jobs:
       - name: Sync source mtimes with restored Cargo cache
         run: python .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Run moiren-app tests and headless checks
+        env:
+          # From moiren-app's [package.metadata.moiren.ci] features-test.
+          FEATURES: ${{ needs.changes.outputs.windows_test_features }}
         run: |
           rm -rf target/tmp
           mkdir -p target/tmp
-          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features gpui-test,vad-integration-probe
-          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features gpui-test,vad-integration-probe --example vad_integration
-          cargo +stable test --locked --doc -p moiren-app --features gpui-test,vad-integration-probe
-          cargo +stable run --locked -p moiren-app --features gpui-test,vad-integration-probe -- --gain 0.25
+          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features "$FEATURES"
+          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features "$FEATURES" --example vad_integration
+          cargo +stable test --locked --doc -p moiren-app --features "$FEATURES"
+          cargo +stable run --locked -p moiren-app --features "$FEATURES" -- --gain 0.25
 
   clippy-linux:
     needs: changes
@@ -295,19 +296,18 @@ jobs:
       - name: Sync source mtimes with restored Cargo cache
         run: python3 .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Lint changed portable crates
+        env:
+          # pkg/feature csv derived from the crates'
+          # [package.metadata.moiren.ci] tables by detect-changes.sh.
+          FEATURES: ${{ needs.changes.outputs.linux_lint_features }}
         run: |
-          features=()
           pkgs=()
           for pkg in $LINT_PKGS; do
             pkgs+=(-p "$pkg")
-            case "$pkg" in
-              moiren-engine) features+=(moiren-engine/mp3,moiren-engine/flac) ;;
-              moiren-windows-audio) features+=(moiren-windows-audio/vad-probe,moiren-windows-audio/probe-tools) ;;
-            esac
           done
           feature_flags=()
-          if [ "${#features[@]}" -gt 0 ]; then
-            feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
+          if [ -n "$FEATURES" ]; then
+            feature_flags+=(--features "$FEATURES")
           fi
           cargo +stable clippy --locked --all-targets "${feature_flags[@]}" "${pkgs[@]}" -- -D warnings
 
@@ -341,20 +341,18 @@ jobs:
       - name: Sync source mtimes with restored Cargo cache
         run: python .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
       - name: Lint changed crates
+        env:
+          # pkg/feature csv derived from the crates'
+          # [package.metadata.moiren.ci] tables by detect-changes.sh.
+          FEATURES: ${{ needs.changes.outputs.windows_lint_features }}
         run: |
-          features=()
           pkgs=()
           for pkg in $LINT_PKGS; do
             pkgs+=(-p "$pkg")
-            case "$pkg" in
-              moiren-engine) features+=(moiren-engine/mp3,moiren-engine/flac) ;;
-              moiren-windows-audio) features+=(moiren-windows-audio/vad-probe,moiren-windows-audio/probe-tools) ;;
-              moiren-app) features+=(moiren-app/vad-integration-probe,moiren-app/ui-profiler,moiren-app/component-gallery) ;;
-            esac
           done
           feature_flags=()
-          if [ "${#features[@]}" -gt 0 ]; then
-            feature_flags+=(--features "$(IFS=,; echo "${features[*]}")")
+          if [ -n "$FEATURES" ]; then
+            feature_flags+=(--features "$FEATURES")
           fi
           cargo +stable clippy --locked --all-targets "${feature_flags[@]}" "${pkgs[@]}" -- -D warnings
 

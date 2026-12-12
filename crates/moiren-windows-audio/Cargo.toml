@@ -98,3 +98,32 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). `includes` lists repo-relative paths outside
+# this crate that this crate consumes: the C++ driver shares the VAD ABI
+# contract with the Rust-side tests, so driver edits run them. The Miri suite
+# pins the portable vad::pcm contract.
+[package.metadata.moiren.ci]
+tier = 50
+platform = "portable"
+features-test = "vad-probe"
+features-lint = "vad-probe,probe-tools"
+miri = true
+
+[package.metadata.moiren.ci.includes]
+paths = ["driver/vad/**"]
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "vad-pcm"
+model = "stacked"
+targets = "--lib --test tests"
+filter = "(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))"
+partition = ""
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "vad-pcm"
+model = "tree"
+targets = "--lib --test tests"
+filter = "(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))"
+partition = ""

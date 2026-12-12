@@ -69,3 +69,17 @@ required-features = ["component-gallery"]
 [target."cfg(windows)".dependencies]
 windows-registry = "0.6"
 windows = { workspace = true, features = ["Wdk_System_SystemInformation", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). `platform = "windows"` keeps the desktop GPUI
+# shell off the Linux lanes and out of Miri; `miri = false` follows from it.
+[package.metadata.moiren.ci]
+tier = 60
+platform = "windows"
+features-test = "gpui-test,vad-integration-probe"
+features-lint = "vad-integration-probe,ui-profiler,component-gallery"
+miri = false
+
+[[test]]
+name = "architecture"
+path = "tests/architecture.rs"
