@@ -26,6 +26,14 @@
 - 同日实机反馈的第二轮：曲目窗口加高半行（列表溢出时露出下一行的上半截，滚动范围不变）；「清空列表」改成两段式确认（警示色填充的确认文案、0.8 秒防连点死区、3 秒无动作自动复原）；修复长列表滚动过之后切到短列表时曲目窗口空白（滚动偏移越界）。
 - 便携测试已进 CI 门禁；真机验收待做，清单见设计 28 §7.2。
 
+### 2026-12-12：侧链（设计 27）部分落地，收口遗留
+
+- 设计 27 的 S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已随 #250/#251/#252/#254/#256/#257/#261/#264/#265/#267/#271 并入 main；S3c-3（#272）只落了公共分段控件与「有效检测源」观测的应用层接入。切片与合并记录见[设计 27](designs/27-processing-node-modeling-and-sidechain.md)。
+- **Inspector 侧链控制面板未做**：检测源三态（Auto / Int / Ext）、Audition 试听、HPF / LPF、Stereo Link 与 Gate 的 Duck 都没有界面入口；`GraphEdit::SetSidechainParameter` 与 `GraphEdit::SetGateDuck` 当前只有服务层处理与测试调用方，`crates/moiren-app/src/ui/` 内没有发起方。这些参数只随工程文件保存与加载，用户暂时无法在界面里调节；Gate 的 Ratio / Knee 两个拨盘已随 #265 落地。
+- **S3c-3 验收未达成**：退出条件是「全部新增参数可在 Inspector 调节并经实时通道生效；有效来源只读显示」。有效检测源观测已到服务层的 `SignalTopics::node_effective_sources`，但 UI 没有消费者；试听徽标也没有。
+- **S5 文档收口未完成**：本轮补了设计 27 的实施状态、设计索引的 27 行与本节；仍欠 §6.2 真机验收矩阵移入 `docs/validation/`、验收结果记录，以及 `docs/validation/backend-nodes.md` 里 Compressor / Gate 仍写「No external sidechain bus」的过期行与 design 25 的侧链修订。
+- 真机验收待做：设计 27 §6.2 的内置动力学与 FabFilter 插件矩阵需用户实机执行。
+
 ### 2026-12-08：ASIO 与 WASAPI 按节点混合接入（真机待验）
 
 - 第一阶段用一个 ASIO 驱动和多个 WASAPI 输入、输出。长期目标是在同一张图上混用多个 ASIO 驱动和多个 WASAPI 端点，按设备组合验收，不承诺任意硬件并用。见[混合路由设计](designs/14-managed-routing-low-latency.md#asio-与-wasapi-混合路由)。
