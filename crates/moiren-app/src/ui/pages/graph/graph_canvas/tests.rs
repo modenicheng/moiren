@@ -1986,6 +1986,7 @@ fn a_compressor_card_counts_its_sidechain_input() {
     let snapshot = crate::service::snapshot(&context);
     let compressor = snapshot
         .graph
+        .graph
         .nodes()
         .iter()
         .find(|node| node.kind() == NodeKind::Compressor)
@@ -2024,7 +2025,7 @@ fn a_sidechain_input_accepts_any_wired_width() {
         let candidate = Arc::make_mut(&mut snapshot.graph);
         candidate.graph.create_node(NodeKind::Gain, 1).unwrap()
     };
-    let mono_out = snapshot.graph.get_node(mono_gain).unwrap().outputs()[0].id();
+    let mono_out = snapshot.graph.graph.get_node(mono_gain).unwrap().outputs()[0].id();
     let world = CanvasWorld::positioned(&snapshot, &sidechain_positions(&ids), &Default::default());
     let drag = |id: moiren_core::graph::PortId| PortTarget {
         id,
