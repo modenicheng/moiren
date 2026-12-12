@@ -6,20 +6,32 @@
 //! 440 Hz sine through it, reports per-channel output statistics, and
 //! round-trips a state save/load. Scan failures are reported per file.
 //!
+//! With `--buses` as the first argument the per-descriptor work is swapped
+//! for read-only bus diagnostics (design 27 S0): VST3 audio-bus tables
+//! around one `setBusArrangements` negotiation attempt (S0-a), CLAP audio
+//! port tables read from `clap.audio-ports` (S0-b), and VST2 pin properties
+//! read from `effGetInputProperties` / `effGetOutputProperties` (S0-b) —
+//! no render, no state round-trip.
+//!
 //! Usage:
 //!
 //! ```text
 //! cargo run -p moiren-plugins --example probe -- [directory...]
+//! cargo run -p moiren-plugins --example probe -- --buses <directory...>
 //! ```
 //!
 //! This crate has no crash isolation, so a misbehaving plugin can crash or
 //! hang the probe; that is part of what the probe reveals.
 
-use std::{io::Write as _, path::PathBuf, time::Instant};
+use std::{collections::HashMap, io::Write as _, path::PathBuf, time::Instant};
 
 use moiren_plugins::{
-    PluginDescriptor, PluginInstance, instantiate,
+    PluginDescriptor, PluginFormat, PluginInstance,
+    clap::ports,
+    instantiate,
     scan::{default_directories, scan_directories},
+    vst2::pins,
+    vst3::{abi, buses},
 };
 
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -30,7 +42,13 @@ const TEST_AMPLITUDE: f32 = 0.25;
 const MAX_LISTED_PARAMETERS: usize = 16;
 
 fn main() {
-    let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let buses_mode = arguments
+        .first()
+        .is_some_and(|argument| argument.as_os_str() == "--buses");
+    if buses_mode {
+        arguments.remove(0);
+    }
     let directories = if arguments.is_empty() {
         default_directories()
     } else {
@@ -49,9 +67,18 @@ fn main() {
         outcome.descriptors.len(),
         outcome.failures.len()
     );
+    // CLAP factories serve one plugin per index; the scan yields the
+    // non-null factory descriptors in order, so a running count per path
+    // reproduces each scanned descriptor's scan-order index (the probe
+    // resolves that index the same way).
+    let mut clap_factory_indexes: HashMap<PathBuf, usize> = HashMap::new();
     for (index, descriptor) in outcome.descriptors.iter().enumerate() {
         println!();
-        probe(index, descriptor);
+        if buses_mode {
+            probe_buses(index, descriptor, &mut clap_factory_indexes);
+        } else {
+            probe(index, descriptor);
+        }
     }
 }
 
@@ -114,6 +141,232 @@ fn probe(index: usize, descriptor: &PluginDescriptor) {
 
     render_sine(&mut *instance);
     round_trip_state(&mut *instance);
+}
+
+/// Prints the read-only bus diagnostic for one scanned descriptor
+/// (design 27 S0): the format-specific tables from the probe modules.
+/// Skips instantiation for render and the state round-trip.
+fn probe_buses(
+    index: usize,
+    descriptor: &PluginDescriptor,
+    clap_factory_indexes: &mut HashMap<PathBuf, usize>,
+) {
+    println!(
+        "=== [{index}] {} {} ===",
+        descriptor.format.label(),
+        descriptor.name
+    );
+    println!("  id: {}", descriptor.id);
+    println!(
+        "  vendor: {}, version: {}",
+        descriptor.vendor, descriptor.version
+    );
+    println!("  path: {}", descriptor.path.display());
+    match descriptor.format {
+        PluginFormat::Vst3 => probe_vst3_buses(descriptor),
+        PluginFormat::Clap => probe_clap_ports(descriptor, clap_factory_indexes),
+        PluginFormat::Vst2 => probe_vst2_pins(descriptor),
+    }
+}
+
+/// Prints the read-only VST3 bus report (design 27 S0-a): the bus tables
+/// around the one-shot `setBusArrangements` experiment.
+fn probe_vst3_buses(descriptor: &PluginDescriptor) {
+    // Flush before the plugin runs: if it hangs or crashes, this line is
+    // the only clue about which plugin was at fault.
+    print!("  probing component buses... ");
+    std::io::stdout().flush().expect("stdout flush");
+    let report = match buses::probe_component_buses(&descriptor.path, &descriptor.id) {
+        Ok(report) => report,
+        Err(error) => {
+            println!("FAILED: {error}");
+            return;
+        }
+    };
+    println!("ok");
+
+    println!("  buses before negotiation:");
+    for bus in &report.before {
+        println!("    {}", bus_line(bus));
+    }
+    match report.negotiation_result {
+        buses::NEGOTIATION_NOT_ATTEMPTED => println!("  negotiation: not attempted"),
+        result => println!("  negotiation: tresult 0x{result:08X}"),
+    }
+    println!("  buses after negotiation:");
+    for bus in &report.after {
+        println!("    {}", bus_line(bus));
+    }
+}
+
+/// Prints the read-only CLAP port report for one scanned descriptor
+/// (design 27 S0-b): the `clap.audio-ports` tables plus the main-flag
+/// position (hypothesis A-3). No activation; a plugin without the
+/// extension falls back to the spec-default stereo 2/2 note.
+fn probe_clap_ports(
+    descriptor: &PluginDescriptor,
+    clap_factory_indexes: &mut HashMap<PathBuf, usize>,
+) {
+    // The scan serves the factory's non-null descriptors in order, so the
+    // running per-path count is this descriptor's scan-order index (the
+    // probe resolves that index the same way).
+    let slot = clap_factory_indexes
+        .entry(descriptor.path.clone())
+        .or_default();
+    let plugin_index = *slot;
+    *slot += 1;
+
+    // Flush before the plugin runs: if it hangs or crashes, this line is
+    // the only clue about which plugin was at fault.
+    print!("  probing plugin ports... ");
+    std::io::stdout().flush().expect("stdout flush");
+    let report = match ports::probe_plugin_ports(&descriptor.path, plugin_index) {
+        Ok(report) => report,
+        Err(error) => {
+            println!("FAILED: {error}");
+            return;
+        }
+    };
+    println!("ok");
+
+    println!(
+        "  audio-ports extension: {}",
+        if report.has_audio_ports_ext {
+            "yes"
+        } else {
+            "no (spec default: stereo 2 in / 2 out)"
+        }
+    );
+    println!(
+        "  audio-ports-activation extension: {}",
+        if report.has_activation_ext {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    for port in report.inputs.iter().chain(&report.outputs) {
+        println!("    {}", port_line(port));
+    }
+    let format_index =
+        |index: Option<u32>| index.map_or_else(|| "none".to_owned(), |value| value.to_string());
+    println!(
+        "  main flag index: in {}, out {}",
+        format_index(report.main_flag_index_in),
+        format_index(report.main_flag_index_out),
+    );
+}
+
+/// One grep-able line per port.
+fn port_line(port: &ports::PortReport) -> String {
+    format!(
+        "port {}[{}] id={} main={} name=\"{}\" ch={} type={} in_place_pair={} flags=0x{:x}",
+        port.direction,
+        port.index,
+        port.id,
+        port.is_main,
+        port.name,
+        port.channel_count,
+        if port.port_type.is_empty() {
+            "<unspecified>"
+        } else {
+            port.port_type.as_str()
+        },
+        port.in_place_pair,
+        port.flags,
+    )
+}
+
+/// Prints the read-only VST2 pin report for one scanned descriptor
+/// (design 27 S0-b): header pin counts plus per-pin properties from
+/// `effGetInputProperties` / `effGetOutputProperties` (hypothesis A-2).
+/// No activation, no rendering.
+fn probe_vst2_pins(descriptor: &PluginDescriptor) {
+    // Flush before the plugin runs: if it hangs or crashes, this line is
+    // the only clue about which plugin was at fault.
+    print!("  probing effect pins... ");
+    std::io::stdout().flush().expect("stdout flush");
+    let report = match pins::probe_effect_pins(&descriptor.path) {
+        Ok(report) => report,
+        Err(error) => {
+            println!("FAILED: {error}");
+            return;
+        }
+    };
+    println!("ok");
+
+    println!(
+        "  pins: num_inputs={} num_outputs={} flags=0x{:x} initial_delay={}",
+        report.num_inputs, report.num_outputs, report.flags, report.initial_delay
+    );
+    for pin in report.inputs.iter().chain(&report.outputs) {
+        println!("    {}", pin_line(pin));
+    }
+}
+
+/// One grep-able line per pin.
+fn pin_line(pin: &pins::PinReport) -> String {
+    format!(
+        "pin {}[{}] query={} label=\"{}\" short=\"{}\" active={} stereo={} arrangement=0x{:x}",
+        pin.direction,
+        pin.index,
+        pin.query_result,
+        pin.label,
+        pin.short_label,
+        pin.is_active,
+        pin.is_stereo,
+        pin.arrangement_type,
+    )
+}
+
+/// One grep-able line per bus.
+fn bus_line(bus: &buses::BusReport) -> String {
+    format!(
+        "bus {}[{}] type={} name=\"{}\" ch={} default_active={} arrangement=0x{:x} ({})",
+        bus.direction,
+        bus.index,
+        bus.bus_type,
+        bus.name,
+        bus.channel_count,
+        bus.default_active,
+        bus.arrangement,
+        arrangement_label(bus.arrangement),
+    )
+}
+
+/// Names a speaker arrangement matching a combination the VST3 SDK defines
+/// (`abi::K_SPEAKER_*`, transcribed from vstspeaker.h); unknown masks fall
+/// back to the channel count (popcount).
+fn arrangement_label(arrangement: u64) -> String {
+    let name = match arrangement {
+        abi::K_SPEAKER_EMPTY => "empty",
+        abi::K_SPEAKER_MONO => "mono",
+        abi::K_SPEAKER_STEREO => "stereo",
+        abi::K_SPEAKER_STEREO_SURROUND => "stereo surround",
+        abi::K_SPEAKER_STEREO_CENTER => "stereo center",
+        abi::K_SPEAKER_STEREO_SIDE => "stereo side",
+        abi::K_SPEAKER_STEREO_CLFE => "stereo C+Lfe",
+        abi::K_SPEAKER_30_CINE => "3.0",
+        abi::K_SPEAKER_31_CINE => "3.1",
+        abi::K_SPEAKER_30_MUSIC => "3.0 music",
+        abi::K_SPEAKER_31_MUSIC => "3.1 music",
+        abi::K_SPEAKER_40_CINE => "4.0",
+        abi::K_SPEAKER_41_CINE => "4.1",
+        abi::K_SPEAKER_40_MUSIC => "quadro",
+        abi::K_SPEAKER_41_MUSIC => "quadro+lfe",
+        abi::K_SPEAKER_50 => "5.0",
+        abi::K_SPEAKER_51 => "5.1",
+        abi::K_SPEAKER_60_CINE => "6.0 cine",
+        abi::K_SPEAKER_61_CINE => "6.1 cine",
+        abi::K_SPEAKER_60_MUSIC => "6.0 music",
+        abi::K_SPEAKER_61_MUSIC => "6.1 music",
+        abi::K_SPEAKER_70_CINE => "7.0 cine",
+        abi::K_SPEAKER_71_CINE => "7.1 cine",
+        abi::K_SPEAKER_70_MUSIC => "7.0 music",
+        abi::K_SPEAKER_71_MUSIC => "7.1 music",
+        _ => return format!("unknown, {} ch", arrangement.count_ones()),
+    };
+    name.to_owned()
 }
 
 /// Renders sine blocks through the instance and reports output statistics.

@@ -25,6 +25,7 @@ use libloading::Library;
 use rtrb::{Consumer, RingBuffer};
 
 pub mod abi;
+pub mod buses;
 mod controller;
 mod host_objects;
 mod message;

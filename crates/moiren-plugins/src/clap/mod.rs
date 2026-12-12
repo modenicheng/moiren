@@ -21,6 +21,7 @@ use libloading::Library;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 pub mod abi;
+pub mod ports;
 
 use crate::{
     editor::{

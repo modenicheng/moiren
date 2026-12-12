@@ -30,6 +30,19 @@ pub const CLAP_PARAM_IS_BYPASS: u32 = 1 << 4;
 pub const CLAP_PARAM_IS_AUTOMATABLE: u32 = 1 << 5;
 
 pub const CLAP_AUDIO_PORT_IS_MAIN: u32 = 1 << 0;
+/// Port flags below are transcribed from the official
+/// `clap/ext/audio-ports.h` (tag 1.2.10).
+pub const CLAP_AUDIO_PORT_SUPPORTS_64BITS: u32 = 1 << 1;
+pub const CLAP_AUDIO_PORT_PREFERS_64BITS: u32 = 1 << 2;
+pub const CLAP_AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE: u32 = 1 << 3;
+
+/// Audio-port activation id queried by the S0 port probe, transcribed from
+/// the official `clap/ext/audio-ports-activation.h` (tag 1.2.10):
+/// `CLAP_EXT_AUDIO_PORTS_ACTIVATION = "clap.audio-ports-activation/2"`.
+/// The same header also defines a `clap.audio-ports-activation/draft-2`
+/// compat alias (the header notes it may be removed in 2026); a plugin
+/// answering only the alias reports null here.
+pub const CLAP_EXT_AUDIO_PORTS_ACTIVATION: &[u8] = b"clap.audio-ports-activation/2\0";
 
 pub const CLAP_NAME_SIZE: usize = 256;
 pub const CLAP_PATH_SIZE: usize = 1024;
