@@ -924,6 +924,7 @@ fn inject_media_import(
 fn clear_media_overlays(shell: &mut StudioShell, cx: &mut Context<StudioShell>) {
     shell.graph_view.playlist_menu = None;
     shell.graph_view.media_drop = None;
+    shell.graph_view.media_clear_confirm = None;
     if shell.graph_gestures.media.take().is_some() {
         shell.sync_drag_demand();
     }
@@ -941,6 +942,26 @@ fn clear_media_overlays(shell: &mut StudioShell, cx: &mut Context<StudioShell>) 
         });
     }
     cx.notify();
+}
+
+/// Moves the capture session's pointer to a blank spot of canvas. A shot
+/// that clicked or dragged leaves the pointer over a row title, and the
+/// managed tooltip it raised hangs over every later shot; the move ends
+/// the hover, and with it the bubble.
+fn park_pointer(window: AnyWindowHandle, parked: Option<Point<Pixels>>, cx: &mut AsyncApp) {
+    let Some(parked) = parked else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: parked,
+                pressed_button: None,
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
 }
 
 /// `MOIREN_CAPTURE_MEDIA`: the media playlist card's interaction record,
@@ -1056,18 +1077,25 @@ async fn media_scenes(
             ))
         })
     });
-    if let Some(parked) = parked {
-        let _ = window.update(cx, |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: parked,
-                    pressed_button: None,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        });
-    }
+    park_pointer(window, parked, cx);
+    // 2c. The clear action's armed confirmation — the warning face that
+    // asks before the list goes. Armed directly: a real press would also
+    // select the card, and no second press follows to clear anything.
+    shell.update(cx, |shell, cx| {
+        let playlist = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(node)
+            .and_then(|entry| entry.media.as_ref())
+            .and_then(|media| media.active())
+            .map(|list| list.id);
+        if let Some(playlist) = playlist {
+            graph::arm_media_clear(shell, node, playlist, cx);
+        }
+    });
+    capture(cx, directory.join("card-confirm.png"));
     // 3. An import scanning into an empty list: a second, track-less media
     // node takes the center while the filled one steps out of the shot.
     let Some(empty) = media_fixture(window, shell, (-1000., -1000.), false, failed, cx).await
@@ -1142,11 +1170,14 @@ async fn media_scenes(
         );
     });
     capture(cx, directory.join("card-drag.png"));
+    // The drag left the pointer over a row title: once the overlays reset,
+    // park it — left there, its tooltip rides along into the menu shot.
+    shell.update(cx, clear_media_overlays);
+    park_pointer(window, parked, cx);
     // 5. An OS file drag hovering the card: the hot layer's drop ring. The
     // highlight cannot be seeded directly (`MediaDrop` is module-private),
     // so the shot dispatches the event the platform itself delivers on a
     // drag enter, with a neutral path that is never submitted.
-    shell.update(cx, clear_media_overlays);
     let hovered = shell.read_with(cx, |shell, _| {
         shell.graph_view.canvas_frame.read().and_then(|frame| {
             let index = frame
