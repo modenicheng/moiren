@@ -15,7 +15,7 @@ Realtime execution, non-RT compilation, and managed hosts. Transports live in `m
 - `src/recorder.rs`, `src/meter.rs`, `src/spectrum.rs`: recorder sinks/queue and observation taps.
 - `src/media/` (`source.rs`, `probe.rs`, `decode.rs`, `resample.rs`, `mix.rs`, `session.rs`): media playlist playback — the control-allocated SPSC ring with its audio-thread source, the control-side probe/decode/resample/channel-mix pipeline, and the per-session playback worker.
 - `src/threads.rs`: process-wide thread registry (`register_thread` parent-side, `ThreadGuard::enter` on the spawned thread); register every new spawn site.
-- `tests/` is split into `compiler/`, `host/`, `runtime/`, `common/`, plus `audio_config.rs`, `buffer.rs`, `io.rs`; `examples/` has the offline, logical-graph, managed-graph, plan-swap, compiler-optimization, and signal-state demos.
+- `tests/` is one merged entry point (`tests/tests.rs`) whose modules are `compiler/`, `host/`, `runtime/`, `common/`, plus `audio_config.rs`, `buffer.rs`, `io.rs`; `examples/` has the offline, logical-graph, managed-graph, plan-swap, compiler-optimization, and signal-state demos.
 
 ## Contracts
 

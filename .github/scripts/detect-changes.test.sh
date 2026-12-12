@@ -66,6 +66,9 @@ assert engine linux_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" li
 assert engine lint_pkgs 'moiren-engine' "$(value "$out" lint_pkgs)"
 assert engine linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 assert engine miri_pkgs 'moiren-engine moiren-windows-audio' "$(value "$out" miri_pkgs)"
+engine_matrix=$(value "$out" miri_matrix)
+assert engine engine-unsafe-stacked true "$(case "$engine_matrix" in *'{"package":"moiren-engine","suite":"unsafe-contracts","model":"stacked","targets":"--test tests","filter":"binary(=tests) & (test(buffer::) | test(runtime::allocation::) | test(runtime::plugin_reuse::) | test(runtime::plugin_sidechain::) | test(runtime::sidechain_alloc::))","partition":""}'* ) echo true ;; *) echo false ;; esac)"
+assert engine engine-unsafe-tree true "$(case "$engine_matrix" in *'{"package":"moiren-engine","suite":"unsafe-contracts","model":"tree","targets":"--test tests","filter":"binary(=tests) & (test(buffer::) | test(runtime::allocation::) | test(runtime::plugin_reuse::) | test(runtime::plugin_sidechain::) | test(runtime::sidechain_alloc::))","partition":""}'* ) echo true ;; *) echo false ;; esac)"
 assert engine rtcheck true "$(value "$out" rtcheck)"
 assert engine vad false "$(value "$out" vad)"
 assert engine app true "$(value "$out" app)"
@@ -104,7 +107,7 @@ out=$(surfaces 'crates/moiren-windows-audio/src/vad/provider.rs')
 assert audio pkgs 'moiren-windows-audio moiren-app' "$(value "$out" pkgs)"
 assert audio linux_pkgs 'moiren-windows-audio' "$(value "$out" linux_pkgs)"
 assert audio miri_pkgs 'moiren-windows-audio' "$(value "$out" miri_pkgs)"
-assert audio miri_matrix '[{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""},{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test vad_pcm_bridge","filter":"(kind(lib) & test(vad::pcm)) | binary(=vad_pcm_bridge)","partition":""}]' "$(value "$out" miri_matrix)"
+assert audio miri_matrix '[{"package":"moiren-windows-audio","suite":"vad-pcm","model":"stacked","targets":"--lib --test tests","filter":"(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))","partition":""},{"package":"moiren-windows-audio","suite":"vad-pcm","model":"tree","targets":"--lib --test tests","filter":"(kind(lib) & test(vad::pcm)) | (binary(=tests) & test(vad_pcm_bridge::))","partition":""}]' "$(value "$out" miri_matrix)"
 assert audio rtcheck true "$(value "$out" rtcheck)"
 
 # Driver edit: C++ host suites plus the Rust-side VAD contract tests.

@@ -17,7 +17,7 @@ The desktop application: application service (candidate graph, `EngineHost` driv
 - `src/ui/pages/graph/media_card.rs` with `media_live.rs`, `media_drag.rs`, `media_drop.rs`, `media_scrollbar.rs`, and `playlist_menu.rs`, plus `node_inspector/media_controls.rs`: the canvas-drawn media playlist card and its inspector section — draw and hit testing share one set of layout constants, per-frame values (clock, hover, drag, drop highlight) stay in the hot layer, and the playlist chip menu lives beside the card.
 - `src/i18n.rs`, `src/i18n_guards.rs`, `locales/zh-CN.yml`: localization runtime and guard tests.
 - `src/console.rs`, `src/logging.rs`, `src/plugin_host/`, `src/system.rs`: console/IPC, logging, dedicated `moiren-plugin-ui` Win32 STA plugin GUI host (implementing `PluginLifecycleHost` with unowned dark wrapper `HWND`s, icon-only pin toggle strip, modal message guard, non-blocking `ReleaseAudio`, and debounced dirty state checkpoints), and OS helpers.
-- `tests/`: `service*.rs`, `ui_acceptance.rs`, `ui_lifecycle.rs`, `i18n_ledger.rs`, `icons_ledger.rs`, `automatic_startup.rs`, `offline.rs`; `examples/` has `ui_capture`, `vad_integration`, and `component_preview`.
+- `tests/` is one merged entry point (`tests/tests.rs`) with the `service*.rs`, `ui_acceptance.rs`, `ui_lifecycle.rs`, `i18n_ledger.rs`, `icons_ledger.rs`, `automatic_startup.rs`, `offline.rs` modules; `examples/` has `ui_capture`, `vad_integration`, and `component_preview`.
 
 ## Contracts
 
