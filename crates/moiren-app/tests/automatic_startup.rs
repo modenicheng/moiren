@@ -1,5 +1,3 @@
-mod common;
-
 #[cfg(windows)]
 #[test]
 #[ignore = "requires live default capture/output devices; automatic startup must be muted"]
@@ -11,7 +9,7 @@ fn desktop_service_starts_without_a_ui_start_request() {
     let handle = runtime.handle();
     // Deadline-tolerant poll: on timeout it yields the latest snapshot so the
     // phase assertion below reports why startup stalled, which a panicking
-    // common::wait_until would discard.
+    // crate::common::wait_until would discard.
     let deadline = Instant::now() + Duration::from_secs(10);
     let snapshot = loop {
         if let Some(snapshot) = handle.try_snapshot()
@@ -22,7 +20,7 @@ fn desktop_service_starts_without_a_ui_start_request() {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    common::finish(runtime);
+    crate::common::finish(runtime);
     assert_eq!(
         snapshot.phase,
         SessionPhase::Running,
