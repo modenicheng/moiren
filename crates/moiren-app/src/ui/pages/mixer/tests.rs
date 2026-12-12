@@ -4739,7 +4739,7 @@ fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
     finish_service(runtime);
 }
 
-// --- The input row's sidechain tag -------------------------------------------
+// --- The sidechain `SC` tags --------------------------------------------------
 
 /// One wired input of a strip under test: the edge's id and its route.
 type WiredInput = (EdgeId, (PortId, PortId));
@@ -4823,51 +4823,76 @@ fn mixer_row_shows_no_sidechain_tag_without_a_sidechain_edge(cx: &mut TestAppCon
     finish_service(runtime);
 }
 
-/// Selecting the sidechain route makes the strip show its edge with the
-/// `SC` tag. The row still reads the main input as the occupied one — the
-/// single-input node keeps its − and never grows the dropdown's +. (A
-/// single-input non-multi node carries no n/max chip at all, so the count
-/// itself has no chip to assert here; the dropdown stays main-input-only.)
+/// The tag is not tied to the representative edge: with both inputs wired
+/// and nothing selected the row still stands for the main edge, and the
+/// `SC` tag is already there — a wired sidechain input must stay reachable
+/// from the strip even while the row reads the main one.
 #[gpui_kit::test]
-fn selecting_the_sidechain_route_tags_the_row_sc(cx: &mut TestAppContext) {
+fn the_sidechain_tag_is_there_without_a_selection(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
-    let (compressor, _, side) = feed_compressor(&view, cx, true, true);
-    let (_, side_route) = side.expect("the sidechain edge is wired");
-    view.update(cx, |shell, cx| {
-        shell.selection.route = Some(side_route);
-        cx.notify();
-    });
+    let (compressor, main, _) = feed_compressor(&view, cx, true, true);
+    let (main_edge, _) = main.expect("the main input is wired");
     cx.update(|window, cx| {
         window.render_frame(cx);
+        window
+            .find(SharedString::from(format!("input-{main_edge:?}")))
+            .bounds();
         window
             .find(SharedString::from(format!("input-sc-{compressor:?}")))
             .bounds();
         window
             .find(SharedString::from(format!("input-remove-{compressor:?}")))
             .bounds();
-        assert!(
-            window
-                .try_find(SharedString::from(format!("input-add-{compressor:?}")))
-                .is_none(),
-            "the occupied main input keeps the row on the − branch"
+    });
+    finish_service(runtime);
+}
+
+/// A tag press behaves like a row press: it selects the sidechain route,
+/// opens the Inspector, and the row re-renders as that edge's element.
+#[gpui_kit::test]
+fn clicking_the_sidechain_tag_selects_the_sidechain_route(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (compressor, main, side) = feed_compressor(&view, cx, true, true);
+    let (main_edge, _) = main.expect("the main input is wired");
+    let (side_edge, side_route) = side.expect("the sidechain edge is wired");
+    cx.update(|window, cx| {
+        window.click(SharedString::from(format!("input-sc-{compressor:?}")), cx);
+    });
+    view.update(cx, |shell, _| {
+        assert_eq!(
+            shell.selection.route,
+            Some(side_route),
+            "the tag press selected the sidechain route"
         );
         assert!(
+            shell.chrome.inspector_open,
+            "the press opens the Inspector like a row press"
+        );
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find(SharedString::from(format!("input-{side_edge:?}")))
+            .bounds();
+        assert!(
             window
-                .try_find(SharedString::from(format!("input-cap-{compressor:?}")))
+                .try_find(SharedString::from(format!("input-{main_edge:?}")))
                 .is_none(),
-            "a single-input non-multi node has no n/max chip"
+            "the row now stands for the sidechain edge"
         );
     });
     finish_service(runtime);
 }
 
-/// The tag rides the representative edge: with the selection parked on the
-/// main input the row is the main edge's element again and the `SC` tag is
-/// gone, sidechain edge or not.
+/// The tag follows the row wherever the representative edge goes: with the
+/// selection parked on the main input the row is the main edge's element
+/// again and the `SC` tag stays, resting.
 #[gpui_kit::test]
-fn without_its_selection_the_row_represents_the_main_input(cx: &mut TestAppContext) {
+fn with_the_main_route_selected_the_tag_stays(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     show_mixer(&view, cx);
@@ -4889,19 +4914,17 @@ fn without_its_selection_the_row_represents_the_main_input(cx: &mut TestAppConte
                 .is_none(),
             "the row stands for the selected main edge, not the sidechain one"
         );
-        assert!(
-            window
-                .try_find(SharedString::from(format!("input-sc-{compressor:?}")))
-                .is_none(),
-            "the representative edge is a main input: no SC tag"
-        );
+        window
+            .find(SharedString::from(format!("input-sc-{compressor:?}")))
+            .bounds();
     });
     finish_service(runtime);
 }
 
-/// The single-input row's − removes the edge the row stands for: with the
-/// sidechain route selected it unhooks the sidechain edge and leaves the
-/// main input wired.
+/// The single-input row's − removes the edge the row stands for: selecting
+/// the sidechain route through the tag, hovering the re-rendered row and
+/// pressing − unhooks the sidechain edge, leaves the main input wired and
+/// clears the removed route's selection.
 #[gpui_kit::test]
 fn the_remove_button_disconnects_the_selected_sidechain_route(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
@@ -4910,9 +4933,15 @@ fn the_remove_button_disconnects_the_selected_sidechain_route(cx: &mut TestAppCo
     let (compressor, main, side) = feed_compressor(&view, cx, true, true);
     let (_, main_route) = main.expect("the main input is wired");
     let (side_edge, side_route) = side.expect("the sidechain edge is wired");
-    view.update(cx, |shell, cx| {
-        shell.selection.route = Some(side_route);
-        cx.notify();
+    cx.update(|window, cx| {
+        window.click(SharedString::from(format!("input-sc-{compressor:?}")), cx);
+    });
+    view.update(cx, |shell, _| {
+        assert_eq!(
+            shell.selection.route,
+            Some(side_route),
+            "the tag press selected the sidechain route"
+        );
     });
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -4943,14 +4972,17 @@ fn the_remove_button_disconnects_the_selected_sidechain_route(cx: &mut TestAppCo
                 .any(|edge| edge.dst_port() == main_route.1),
             "the main-input edge survives"
         );
+        assert_eq!(
+            shell.selection.route, None,
+            "the removed route's selection is cleared"
+        );
     });
     finish_service(runtime);
 }
 
 /// The known boundary: with only the sidechain input wired the row shows
-/// that edge (tagged `SC`, as its element) and still offers the + for the
-/// free main input. The mixer offers no way to unhook a sidechain edge —
-/// that lives on the canvas and the matrix.
+/// that edge — tagged `SC`, as its element, never the empty state — and
+/// still offers the + for the free main input.
 #[gpui_kit::test]
 fn a_sidechain_only_strip_shows_the_sc_tag_and_the_add_button(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
@@ -4975,6 +5007,53 @@ fn a_sidechain_only_strip_shows_the_sc_tag_and_the_add_button(cx: &mut TestAppCo
                 .try_find(SharedString::from(format!("input-remove-{compressor:?}")))
                 .is_none(),
             "an empty main input keeps the +; the mixer never offers a sidechain remove"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("input-empty-{compressor:?}")))
+                .is_none(),
+            "the sidechain edge represents the strip; the row is not the empty state"
+        );
+    });
+    finish_service(runtime);
+}
+
+/// A send landing on a sidechain input is tagged `SC` in the source's Sends
+/// list: one source feeding a strip's main and sidechain inputs reads as
+/// two distinct rows instead of two same-named ones.
+#[gpui_kit::test]
+fn a_send_onto_a_sidechain_input_is_tagged_sc(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let (_, main, side) = feed_compressor(&view, cx, true, true);
+    let (main_edge, _) = main.expect("the main input is wired");
+    let (side_edge, _) = side.expect("the sidechain edge is wired");
+    view.update(cx, |shell, cx| {
+        // The tags hang off the edges' ids in the source strip's send list:
+        // both edges under test leave the source.
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let source = graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Source)
+            .expect("default session has a source")
+            .id();
+        assert_eq!(graph.get_edge(main_edge).unwrap().src(), source);
+        assert_eq!(graph.get_edge(side_edge).unwrap().src(), source);
+    });
+    cx.update(|window, cx| {
+        assert!(
+            window
+                .try_find(SharedString::from(format!("send-sc-{side_edge:?}")))
+                .is_some(),
+            "the send onto the sidechain input is tagged SC"
+        );
+        assert!(
+            window
+                .try_find(SharedString::from(format!("send-sc-{main_edge:?}")))
+                .is_none(),
+            "the send onto the main input is not tagged"
         );
     });
     finish_service(runtime);
