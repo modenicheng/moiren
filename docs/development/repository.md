@@ -13,7 +13,10 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/moiren-signal` | 有界 Latest/Stream 信号存储与发布所有权 | [moiren-signal](crates/moiren-signal.md) |
 | `crates/moiren-plugins` | CLAP/VST2/VST3 ABI、扫描、实时实例（叶子 crate） | [moiren-plugins](crates/moiren-plugins.md) |
 | `crates/moiren-windows-audio` | 专业音频后端：WASAPI Shared/Exclusive、ASIO、引擎侧 capture/render、VAD、时钟适配、探针 | [moiren-windows-audio](crates/moiren-windows-audio.md) |
-| `crates/moiren-app` | 应用服务、CLI、gpui 桌面 UI、项目持久化与 i18n | [moiren-app](crates/moiren-app.md) |
+| `crates/foundation/moiren-i18n` | 共享 zh-CN/en 目录、`UiLanguage` 与全仓 `t!` 入口 | [moiren-i18n](crates/moiren-i18n.md) |
+| `crates/foundation/moiren-app-model` | 服务/文档/UI 共用的纯值域（会话、导出、节点状态、播放列表、卡片投影） | [moiren-app-model](crates/moiren-app-model.md) |
+| `crates/foundation/moiren-project` | 项目/偏好文档格式、版本迁移、磁盘存储、启动文档与日志路径约定 | [moiren-project](crates/moiren-project.md) |
+| `crates/moiren-app` | 应用服务、CLI、gpui 桌面 UI | [moiren-app](crates/moiren-app.md) |
 | `driver/vad` | 独立的 C++ ACX/KMDF 虚拟音频驱动（x64，VS + WDK） | `driver/README.md`、`driver/vad/STATUS.md` |
 | `tools/rt-check` | 独立 Cargo workspace，用 `#[path]` 影子编译原生 RT 契约测试 | `tools/rt-check` |
 | `tools/audio-hack-lab` | 实验脚本与结论报告；日志不上库 | `tools/audio-hack-lab` |
@@ -28,12 +31,13 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 ```
 core ─┐
 signal┼─→ engine ─→ windows-audio ─→ app
-plugins┘
+plugins┘      └─→ i18n ─→ app-model ─→ project ─→ app
 ```
 
 - `moiren-core` 是叶子，仅依赖 `thiserror`；不得引入 engine、平台或 UI 依赖。
 - `moiren-signal`、`moiren-plugins` 也是叶子；`plugins` 不得依赖任何 `moiren-*` crate，由 engine 适配。
 - `moiren-windows-audio` 不依赖 app；`moiren-app` 是栈顶，可依赖所有库 crate。
+- `crates/foundation/` 下的 `moiren-i18n`、`moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`project` 只能单向依赖 `app-model` 与 `i18n`，service 对 `project` 保持单向引用。
 - 新增跨 crate 依赖前，先确认方向没有反向、没有把平台细节带进 core/engine。
 
 ## 代码放置

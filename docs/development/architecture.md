@@ -36,7 +36,7 @@
    无可配置参数的原生节点可直接从拓扑准备，不需要专用绑定，例如 Channel Splitter。
 3. `moiren-engine`：`NodeKind` lowering match，在 `crates/moiren-engine/src/compiler/plan.rs`。
 4. `moiren-engine`：并行的 `NodeConfig` 枚举，在 `crates/moiren-engine/src/host/project.rs`。
-5. `moiren-app`：`GraphNodeKind` 与双向 `From` 实现，在 `crates/moiren-app/src/project/graph.rs`。
+5. `moiren-project`：`GraphNodeKind` 与双向 `From` 实现，在 `crates/foundation/moiren-project/src/graph.rs`。
 
 以上只是**编译下限**。可用的节点还需要非编译强制接线：engine 的 processor/kernel 与 processor 测试；app 的节点 catalog、service preparation/builtin、export/persistence、locale 条目；需要观测时再加 render/hot-layer。Plugin 与 Recorder 是完整接线的参考——只加 enum 分支不算功能。
 
