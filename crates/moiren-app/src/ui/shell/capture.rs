@@ -230,7 +230,11 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
                 frequency_hz: tone_hz as f64,
             },
             output_endpoint_id: "capture-output".into(),
-            gain: 0.75,
+            gain: if graph_cards && std::env::var_os("MOIREN_CAPTURE_GRAPH_QUIET").is_some() {
+                0.06
+            } else {
+                0.75
+            },
             pan: 0.,
             max_block_frames: 256,
         }))
@@ -1538,7 +1542,23 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         .filter(|zoom| zoom.is_finite() && (0.1..=2.).contains(zoom)).unwrap_or(1.);
                     let show_inspector = std::env::var_os("MOIREN_CAPTURE_GRAPH_INSPECTOR").is_some();
                     if std::env::var_os("MOIREN_CAPTURE_GRAPH_COMPACT").is_some() {
-                        let _ = window.update(cx, |_, window, _| window.resize(size(px(1024.), px(720.))));
+                        let viewport = size(px(1024.), px(720.));
+                        let _ = window.update(cx, |_, window, _| window.resize(viewport));
+                        // Entering compact mode collapses the inspector once. Wait
+                        // for that render before explicitly reopening the fixture.
+                        let deadline = Instant::now() + WAIT_DEADLINE;
+                        while !window.update(cx, |_, window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                            fits(window.viewport_size(), viewport) && shell.read(cx).chrome.compact
+                        }).unwrap_or(false) {
+                            if Instant::now() >= deadline {
+                                capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                                eprintln!("Capture: compact graph viewport not applied");
+                                break;
+                            }
+                            cx.background_executor().timer(PROBE_INTERVAL).await;
+                        }
                     }
                     for requested in cards.split(',') {
                         let kind = match requested {
@@ -1622,6 +1642,13 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 pan_y: 0.,
                                 adjusted: true,
                             };
+                            let expanded = std::env::var_os("MOIREN_CAPTURE_GRAPH_WIDE_EQ").is_some();
+                            if expanded {
+                                shell.state.update(cx, |state,_| state.node_spectra.set_options(crate::ui::monitoring::SpectrumViewOptions {
+                                    smoothing:crate::ui::monitoring::SpectrumSmoothing::Light,
+                                    peak_hold:crate::ui::monitoring::SpectrumPeakHold::On,
+                                }));
+                            }
                             let graph = &shell.state.read(cx).snapshot.graph.graph;
                             let comparison_gain = if kind == NodeKind::Bus {
                                 graph.nodes().iter().find(|node| node.kind() == NodeKind::Gain)
@@ -1636,6 +1663,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 if focused && show_inspector {
                                     shell.selection.node = Some(node.id());
                                     shell.chrome.inspector_open = true;
+                                    if expanded && kind == NodeKind::Eq {shell.inspector.dials.eq_expanded = Some(node.id());}
                                 }
                                 let position = if focused {
                                     let x = if comparison_gain.is_some() { 540. } else { 160. };
@@ -1654,13 +1682,25 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             cx.notify();
                         });
                         if live_cards {
+                            // Audio never goes idle. Require stable panel geometry as well
+                            // as the current observation, not identical meter pixels.
                             let deadline = Instant::now() + WAIT_DEADLINE;
+                            let mut bounds = None;
+                            let mut steady_since = Instant::now();
+                            let quiet = std::env::var_os("MOIREN_CAPTURE_GRAPH_QUIET").is_some();
                             loop {
                                 let confirmed = shell.update(cx, |shell, cx| {
+                                    let current = shell.graph_view.canvas_frame.read().map(|frame| frame.bounds);
+                                    if bounds != current {
+                                        bounds = current;
+                                        steady_since = Instant::now();
+                                    }
+                                    if bounds.is_none() || steady_since.elapsed() < REST_WINDOW { return false; }
                                     let state = shell.state.read(cx);
                                     state.snapshot.graph.graph.nodes().iter().filter(|node| node.kind() == kind).any(|node| {
                                         if matches!(kind, NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Expander | NodeKind::Limiter) {
-                                            state.node_reductions.reading_db(node.id()).is_some_and(|db| db > 0.)
+                                            state.node_reductions.point(node.id()).is_some()
+                                                && state.node_reductions.reading_db(node.id()).is_some_and(|db| db > 0. || quiet)
                                                 && (kind != NodeKind::Ducker || !show_inspector || state.detector_levels.amplitude(node.id()).is_some())
                                         } else if kind == NodeKind::SpectrumAnalyzer || (kind == NodeKind::Eq && show_inspector) {
                                             state.node_spectra.curve(node.id()).is_some_and(|curve| curve.points.iter().any(|db| *db > crate::ui::monitoring::SPECTRUM_FLOOR_DB))

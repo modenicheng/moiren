@@ -25,6 +25,21 @@ Set `MOIREN_CAPTURE_VIRTUAL_INPUTS=1` on Windows for
 shows fixture applications, stereo level samples, a latched clip and the
 waiting and failed output-switch states.
 
+For live graph captures set `MOIREN_CAPTURE_GRAPH_LIVE=1` and
+`MOIREN_CAPTURE_GRAPH_INSPECTOR=1`. These use the running engine with a
+fixture audio backend, not injected plot points or physical devices:
+
+- `dynamics-workpoints.png` juxtaposes unscaled card and inspector crops
+  from two `MOIREN_CAPTURE_GRAPH_CARDS=Compressor` runs at 440 Hz. Left:
+  `MOIREN_CAPTURE_GRAPH_QUIET=1` (gain 0.06); right: unset (gain 0.75).
+  Both use the same −18 dB threshold and 4:1 ratio.
+- `eq-expanded.png` and `spectrum-peak-hold.png` use
+  `MOIREN_CAPTURE_GRAPH_CARDS=Eq,SpectrumAnalyzer`,
+  `MOIREN_CAPTURE_GRAPH_BROADBAND=1` and `MOIREN_CAPTURE_GRAPH_WIDE_EQ=1`
+  (100 ms averaging, peak hold). The analyzer shot additionally sets
+  `MOIREN_CAPTURE_GRAPH_COMPACT=1`. Live captures wait for settled panel
+  bounds and an actual reading, not pixel-identical audio frames.
+
 Set `MOIREN_CAPTURE_MEDIA=1` for the media playlist card's interaction
 record — `card.png`, `card-playing.png`, `card-seek.png`,
 `card-confirm.png`, `card-importing.png`, `card-drag.png`,
