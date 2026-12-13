@@ -169,7 +169,7 @@ oversampling. Meter reports Sample Peak/RMS, not LUFS or True Peak. See
 and [backend acceptance](../../docs/validation/backend-nodes.md) for the historical record.
 
 `EngineObserver::gain_reduction_sources` exposes passive topics for confirmed
-Compressor, Gate, Ducker and Limiter nodes. Subscribers receive fresh, positive dB attenuation
+Compressor, Gate, Expander, Ducker and Limiter nodes. Subscribers receive fresh, positive dB attenuation
 from the end of each processed block. Compressor reports its smoothed wet-path
 reduction before makeup gain and wet/dry mixing. Gate reports the attenuation
 of its applied gate gain. Limiter reports its applied gain after input trim and
@@ -181,3 +181,11 @@ Ducker reports the largest applied attenuation across channels and has a third
 binding: `ManagedReductionSource::subscribe_detector_level()` reads the block
 peak after detector conditioning (linear amplitude). Each topic publishes only
 while subscribed and subscribes independently through its own exit.
+
+`ManagedReductionSource::subscribe_work_point()` independently observes the
+strongest conditioned detector sample of each block together with its own
+channel's attenuation and wet trims **at that sample**. Gate and Expander
+use the detector envelope that drives the threshold. The level is referred
+to the pre-trim input axis, not the main signal when externally keyed. An
+empty point clears the marker on silence, missing external input or Ducker
+bypass. The existing block-end reduction and Ducker peak meters are unchanged.

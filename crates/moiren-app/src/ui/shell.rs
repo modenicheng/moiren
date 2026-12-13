@@ -1036,6 +1036,24 @@ impl StudioShell {
                 .is_some_and(|gesture| gesture.moved)
     }
 
+    /// Escape reaches the focused graph canvas before it bubbles to the
+    /// shell. Both routes restore the same editor, but a gesture, text field
+    /// or open menu gets first refusal. Focus loss alone is not Escape.
+    pub(crate) fn restore_eq_view(&mut self, cx: &mut Context<Self>) {
+        if self.inspector.dials.eq_expanded.is_some()
+            && self.inspector.dials.editing.is_none()
+            && self.inspector.dials.eq_drag.is_none()
+            && !self.drag_active()
+            && !self.chrome.project_menu
+            && self.graph_view.context_menu.is_none()
+            && self.graph_view.binding_menu.is_none()
+            && self.graph_view.playlist_menu.is_none()
+        {
+            self.inspector.dials.eq_expanded = None;
+            cx.notify();
+        }
+    }
+
     /// Whether any observed meter still moves: decaying ballistics, a held
     /// peak marker, fresh readings above the scale bottom, or a spectrum
     /// curve still falling toward its floor all keep the display short of
@@ -1475,6 +1493,22 @@ impl Render for StudioShell {
             self.chrome.inspector_open = false;
         }
         self.chrome.compact = compact;
+        // A wide EQ is temporary, never a persistent mixer/layout preference.
+        if let Some(id) = self.inspector.dials.eq_expanded
+            && (!self.chrome.inspector_open
+                || self.selection.node != Some(id)
+                || !matches!(
+                    self.presentation.workspace,
+                    WorkspaceView::Page(Page::Graph | Page::Mixer)
+                )
+                || !self
+                    .inspector
+                    .section_open(sidebar::InspectorSection::NodeParameters)
+                || self.state.read(cx).snapshot.graph.kind_of(id)
+                    != Some(moiren_core::graph::NodeKind::Eq))
+        {
+            self.inspector.dials.eq_expanded = None;
+        }
         self.sync_buffer_editor(window, cx);
         let visible =
             window.is_visible() && matches!(self.presentation.page(), Page::Graph | Page::Mixer);
@@ -1501,6 +1535,13 @@ impl Render for StudioShell {
         div()
             .id("studio-shell")
             .key_context(SHELL_KEY_CONTEXT)
+            .when(self.inspector.dials.eq_expanded.is_some(), |root| {
+                root.on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        shell.restore_eq_view(cx);
+                    }
+                }))
+            })
             .relative()
             .size_full()
             .flex()

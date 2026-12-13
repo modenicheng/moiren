@@ -31,6 +31,7 @@ pub(in crate::ui) mod media_tooltip;
 pub mod node_catalog;
 mod playlist_menu;
 mod scroll;
+mod spectrum_controls;
 pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,

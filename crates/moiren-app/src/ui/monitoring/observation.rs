@@ -123,19 +123,9 @@ impl StudioShell {
                     points.iter().copied().chain(inspector_selected),
                 );
                 let cards = points.iter().copied().filter(|_| graph_visible);
-                let detectors = state.detector_levels.update(
-                    &state.snapshot,
-                    cards
-                        .clone()
-                        .filter(|id| {
-                            state
-                                .snapshot
-                                .graph
-                                .node(*id)
-                                .is_some_and(|n| n.builtin.ducker().is_some())
-                        })
-                        .chain(ducker),
-                );
+                // The Ducker numeric peak is a separate meter. Card dots only
+                // use the atomic work point, not this block maximum.
+                let detectors = state.detector_levels.update(&state.snapshot, ducker);
                 let spectra = state.node_spectra.update(
                     &state.snapshot,
                     spectrum_points

@@ -304,9 +304,14 @@ fn bind_host_processors<S: ProcessingSample>(
             }
             NodeConfig::Compressor(settings) => {
                 let settings = Compressor::resolve_settings(*settings, initial);
-                let publishers =
-                    prepare_dynamics_publishers(shared, node, ReductionKind::Compressor, signals)
-                        .map_err(Diagnostic::Backend)?;
+                let publishers = prepare_dynamics_publishers(
+                    shared,
+                    bindings,
+                    node,
+                    ReductionKind::Compressor,
+                    signals,
+                )
+                .map_err(Diagnostic::Backend)?;
                 bindings.bind_compressor_with_signals(node, settings, publishers)
             }
             NodeConfig::Eq(settings) => {
@@ -319,9 +324,14 @@ fn bind_host_processors<S: ProcessingSample>(
             }
             NodeConfig::Ducker(settings) => {
                 let settings = Ducker::resolve_settings(*settings, initial);
-                let publishers =
-                    prepare_dynamics_publishers(shared, node, ReductionKind::Ducker, signals)
-                        .map_err(Diagnostic::Backend)?;
+                let publishers = prepare_dynamics_publishers(
+                    shared,
+                    bindings,
+                    node,
+                    ReductionKind::Ducker,
+                    signals,
+                )
+                .map_err(Diagnostic::Backend)?;
                 let detector_level = shared
                     .signals
                     .prepare_detector_level(node, publishers.reduction.erase().key(), signals)
@@ -330,23 +340,38 @@ fn bind_host_processors<S: ProcessingSample>(
             }
             NodeConfig::Gate(settings) => {
                 let settings = Gate::resolve_settings(*settings, initial);
-                let publishers =
-                    prepare_dynamics_publishers(shared, node, ReductionKind::Gate, signals)
-                        .map_err(Diagnostic::Backend)?;
+                let publishers = prepare_dynamics_publishers(
+                    shared,
+                    bindings,
+                    node,
+                    ReductionKind::Gate,
+                    signals,
+                )
+                .map_err(Diagnostic::Backend)?;
                 bindings.bind_gate_with_signals(node, settings, publishers)
             }
             NodeConfig::Expander(settings) => {
                 let settings = Expander::resolve_settings(*settings, initial);
-                let publishers =
-                    prepare_dynamics_publishers(shared, node, ReductionKind::Expander, signals)
-                        .map_err(Diagnostic::Backend)?;
+                let publishers = prepare_dynamics_publishers(
+                    shared,
+                    bindings,
+                    node,
+                    ReductionKind::Expander,
+                    signals,
+                )
+                .map_err(Diagnostic::Backend)?;
                 bindings.bind_expander_with_signals(node, settings, publishers)
             }
             NodeConfig::Limiter(settings) => {
                 let settings = Limiter::resolve_settings(*settings, initial);
-                let publishers =
-                    prepare_dynamics_publishers(shared, node, ReductionKind::Limiter, signals)
-                        .map_err(Diagnostic::Backend)?;
+                let publishers = prepare_dynamics_publishers(
+                    shared,
+                    bindings,
+                    node,
+                    ReductionKind::Limiter,
+                    signals,
+                )
+                .map_err(Diagnostic::Backend)?;
                 bindings.bind_limiter_with_signals(node, settings, publishers)
             }
             NodeConfig::Delay(settings) => {
@@ -496,8 +521,9 @@ fn bind_host_processors<S: ProcessingSample>(
 /// The effective-source publisher attaches to the reduction publisher's
 /// binding key because the lowering binds one operation's publishers under
 /// exactly one key, and the frozen reduction entry is the sole key source.
-fn prepare_dynamics_publishers(
+fn prepare_dynamics_publishers<S: ProcessingSample>(
     shared: &Shared,
+    bindings: &mut NodeBindings<S>,
     node: NodeId,
     kind: ReductionKind,
     signals: &moiren_signal::HostControl,
@@ -507,6 +533,12 @@ fn prepare_dynamics_publishers(
     let effective_source = shared
         .signals
         .prepare_effective_source(node, kind, key, signals)?;
+    bindings.work_points.insert(
+        node,
+        shared
+            .signals
+            .prepare_work_point(node, kind, key, signals)?,
+    );
     Ok(DynamicsPublishers {
         reduction,
         effective_source,

@@ -156,7 +156,7 @@ impl<S: ProcessingSample> Builder<S> {
         kind: NodeKind,
         channels: usize,
         input_channels: usize,
-        processing_sr: f64,
+        work_point: Option<crate::processor::builtin::PointPublisher>,
         binding: Option<Binding<S>>,
     ) -> Result<ProcessorId, CompileError> {
         Ok(match kind {
@@ -219,7 +219,7 @@ impl<S: ProcessingSample> Builder<S> {
                     }) => Compressor::with_signal(channels, reduction),
                     None => kernel,
                 };
-                self.prepared(kernel, specs)?
+                self.prepared(kernel.with_point(work_point), specs)?
             }
             NodeKind::Eq => {
                 let settings = match binding {
@@ -243,7 +243,7 @@ impl<S: ProcessingSample> Builder<S> {
                     }
                     None => kernel,
                 };
-                self.prepared(kernel, specs)?
+                self.prepared(kernel.with_point(work_point), specs)?
             }
             NodeKind::Expander => {
                 let (settings, signals) = match binding {
@@ -256,7 +256,7 @@ impl<S: ProcessingSample> Builder<S> {
                     Some(publishers) => Expander::with_signals(channels, publishers),
                     None => kernel,
                 };
-                self.prepared(kernel, specs)?
+                self.prepared(kernel.with_point(work_point), specs)?
             }
             NodeKind::Gate => {
                 let (settings, signals) = match binding {
@@ -282,7 +282,7 @@ impl<S: ProcessingSample> Builder<S> {
                     }) => Gate::with_signal(channels, reduction),
                     None => kernel,
                 };
-                self.prepared(kernel, specs)?
+                self.prepared(kernel.with_point(work_point), specs)?
             }
             NodeKind::Limiter => {
                 let (settings, signals) = match binding {
@@ -308,7 +308,7 @@ impl<S: ProcessingSample> Builder<S> {
                     }) => Limiter::with_signal(channels, reduction),
                     None => kernel,
                 };
-                self.prepared(kernel, specs)?
+                self.prepared(kernel.with_point(work_point), specs)?
             }
             NodeKind::Delay => {
                 let settings = match binding {
@@ -316,7 +316,7 @@ impl<S: ProcessingSample> Builder<S> {
                     _ => Default::default(),
                 };
                 let (kernel, specs) =
-                    Delay::prepare(channels, settings, processing_sr, self.reserved_id()?)
+                    Delay::prepare(channels, settings, self.processing_sr, self.reserved_id()?)
                         .map_err(|_| CompileError::BindingKind { node })?;
                 self.prepared(kernel, specs)?
             }
@@ -500,7 +500,7 @@ pub(super) fn build<S: ProcessingSample>(
             node.kind(),
             node.channels(),
             node.inputs().first().map_or(0, |port| port.channels()),
-            builder.processing_sr,
+            bindings.work_points.remove(&id),
             binding,
         )?;
         if node.kind() == NodeKind::Gain {

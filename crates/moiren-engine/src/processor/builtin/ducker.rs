@@ -3,8 +3,8 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, db_to_gain, float_specs, resolve_bool, resolve_float,
-    sanitize_sample_rate, validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
+    resolve_bool, resolve_float, sanitize_sample_rate, validate_sidechain_io,
 };
 use super::sidechain::{
     FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainSettings, SidechainSource,
@@ -114,6 +114,11 @@ pub struct Ducker {
 }
 
 impl Ducker {
+    pub(crate) fn with_point(mut self, publisher: Option<PointPublisher>) -> Self {
+        DynamicsSignals::attach_point(&mut self.signal, publisher);
+        self
+    }
+
     pub const THRESHOLD: ParameterId = ParameterId(0);
     pub const DEPTH: ParameterId = ParameterId(1);
     pub const ATTACK: ParameterId = ParameterId(2);
@@ -275,6 +280,7 @@ impl Ducker {
         let [bypass, audition, hpf_enabled, lpf_enabled] = switches;
         self.block_peak = 0.0;
         self.conditioner.set_sample_rate(rate);
+        let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
         let channels = io.channel_count();
         let width = feed.as_ref().map_or(0, |block| block.channel_count());
         let dry = bypass || feed.is_none();
@@ -333,6 +339,9 @@ impl Ducker {
                 if !self.linked || channel == 0 {
                     let level = linked_amplitude(sample.abs(), peak, link);
                     let reduction = self.envelopes[channel].advance(level, &timing) * depth;
+                    if let Some(point) = point.as_deref_mut() {
+                        point.observe(level, reduction, 0., 0.);
+                    }
                     self.reduction_db = self.reduction_db.max(reduction);
                     gain = db_to_gain(-reduction);
                 }
@@ -408,6 +417,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Ducker {
             Self::SC_LPF_ENABLED,
         ]
         .map(|id| matches!(params.discrete(id), Some(ParamValue::Bool(true))));
+        DynamicsSignals::begin_point(&mut self.signal, &mut signals);
         linked_io!(
             io,
             self,
@@ -421,7 +431,9 @@ impl<S: ProcessingSample> RtProcessor<S> for Ducker {
             && let Some(signal) = &self.signal
         {
             signal.publish_reduction(&mut signals, || self.reduction_db as f32);
-            signal.publish_effective_source(&mut signals, self.conditioner.effective_source());
+            let source = self.conditioner.effective_source();
+            signal.publish_effective_source(&mut signals, source);
+            signal.publish_point(&mut signals, PointDomain::Ducker, source);
             if let Some(detector) = &self.detector
                 && signals.demand(detector).is_ok_and(|demand| demand.active)
             {

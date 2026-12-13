@@ -87,7 +87,8 @@ pub use delay::{Delay, DelaySettings};
 pub use ducker::{Ducker, DuckerSettings};
 // The paired dynamics observation topics (design 27, S3a-7a), re-exported so
 // the compiler bindings and the host can name them.
-pub use dynamics::DynamicsPublishers;
+pub(crate) use dynamics::PointPublisher;
+pub use dynamics::{DynamicsPoint, DynamicsPublishers};
 pub use eq::{Eq, EqBand, EqSettings, EqShape, EqSlope};
 pub use expander::{Expander, ExpanderSettings};
 pub use gain::Gain;

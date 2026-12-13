@@ -6,6 +6,7 @@ use crate::ui::theme;
 use crate::ui::widgets::plot::{self, Plot, XAxis};
 use gpui_kit::{AnyElement, Bounds, Hsla, Pixels, Window, canvas, point, px, size};
 use moiren_core::graph::NodeId;
+use moiren_engine::processor::{DynamicsPoint, EffectiveSource};
 
 pub(crate) const DYNAMICS_INSPECTOR_HEIGHT: f32 = 180.;
 
@@ -23,7 +24,7 @@ pub(crate) fn dynamics_section(
     let curve = dynamics_curve(kind, entry);
     let tint = super::node_catalog::kind_tint(kind);
     plot_section(height, node, plots, move |bounds, window| {
-        paint_dynamics_plot(bounds, curve, tint, theme::RADIUS_MD, None, 1., window)
+        paint_dynamics_plot(bounds, curve, tint, theme::RADIUS_MD, 1., window)
     })
 }
 
@@ -109,54 +110,70 @@ pub(super) fn transfer_plot(bounds: Bounds<Pixels>, scale: f32) -> Option<Plot> 
     })
 }
 
-/// The attenuation marker's window point: the threshold column, the
-/// published reduction below the 1:1 line, pinned to the plot's floor when
-/// the reading runs past the axis. Shared by the inspector paint and the
-/// card's hot-layer dot so both place it identically.
-pub(super) fn attenuation_marker(
-    curve: &DynamicsCurve,
-    reduction_db: f32,
-    plot: &Plot,
-) -> (f32, f32) {
-    let (min, max) = curve.plot_range();
-    let (x, y) = curve.attenuation_point_db(f64::from(reduction_db));
-    (
-        plot.x_of(x, min, max),
-        plot.y_of(y.clamp(min, max), min, max),
-    )
+/// The two plots share one work-point transport, but Ducker's vertical
+/// axis is gain rather than wet transfer. An external key is never a main
+/// input meter: use the same sidechain tint on both surfaces.
+#[derive(Clone, Copy)]
+pub(super) enum WorkPlot {
+    Transfer(DynamicsCurve),
+    Ducker,
 }
 
-/// Both live layers draw over the cached transfer curve. A missing reading
-/// means no point at all — never a substituted 0 dB.
-pub(super) fn paint_dynamics_point(
-    bounds: Bounds<Pixels>,
-    curve: DynamicsCurve,
-    reduction_db: f32,
-    tint: Hsla,
-    scale: f32,
-    window: &mut Window,
-) {
-    let Some(plot) = transfer_plot(bounds, scale) else {
-        return;
-    };
-    let marker = attenuation_marker(&curve, reduction_db, &plot);
-    plot::clip(&plot, window, |window| {
-        plot::work_point(marker, tint, scale, window);
-    });
+impl WorkPlot {
+    fn marker(self, point: DynamicsPoint, plot: &Plot) -> Option<(f32, f32)> {
+        let ((min, max), (x, y)) = match self {
+            Self::Transfer(curve) => (curve.plot_range(), DynamicsCurve::work_point_db(point)),
+            Self::Ducker => (
+                DUCKER_RANGE,
+                (f64::from(point.input_db), -f64::from(point.reduction_db)),
+            ),
+        };
+        if !x.is_finite()
+            || !y.is_finite()
+            || x < min
+            || point.source == EffectiveSource::ExternalSilent
+        {
+            return None;
+        }
+        Some((
+            plot.x_of(x, min, max),
+            plot.y_of(y.clamp(min, max), min, max),
+        ))
+    }
+
+    pub(super) fn paint(
+        self,
+        bounds: Bounds<Pixels>,
+        point: DynamicsPoint,
+        tint: Hsla,
+        scale: f32,
+        window: &mut Window,
+    ) {
+        let Some(plot) = transfer_plot(bounds, scale) else {
+            return;
+        };
+        let Some(center) = self.marker(point, &plot) else {
+            return;
+        };
+        let tint = if point.source == EffectiveSource::External {
+            theme::SIDECHAIN_ACTIVE
+        } else {
+            tint
+        };
+        plot::clip(&plot, window, |window| {
+            plot::work_point(center, tint, scale, window)
+        });
+    }
 }
 
 /// The static transfer curve at detail scale, painted through the shared
 /// plotting language: the plate, unity reference, threshold rule and the
-/// transfer stroke in the kind's tint. `reduction_db` is the node's fresh
-/// published attenuation; `None` paints the curve alone (no invented dot).
-/// A cached canvas must always pass `None`: the live dot belongs to the
-/// inspector's plot layer, which repaints it every frame.
+/// transfer stroke in the kind's tint. Only the hot layer paints a dot.
 pub(super) fn paint_dynamics_plot(
     bounds: Bounds<Pixels>,
     curve: DynamicsCurve,
     tint: Hsla,
     radius: f32,
-    reduction_db: Option<f32>,
     scale: f32,
     window: &mut Window,
 ) {
@@ -183,10 +200,6 @@ pub(super) fn paint_dynamics_plot(
             plot::curve_width(scale),
             window,
         );
-        if let Some(reduction_db) = reduction_db {
-            let marker = attenuation_marker(&curve, reduction_db, &plot);
-            plot::work_point(marker, tint, scale, window);
-        }
     });
 }
 
@@ -206,34 +219,6 @@ fn ducker_step(settings: &moiren_engine::processor::DuckerSettings) -> [(f64, f6
 // Fixed axes leave a little headroom on both sides of the -80..0 dBFS
 // threshold domain. Changing a parameter never rescales the plot.
 const DUCKER_RANGE: (f64, f64) = (-86., 6.);
-
-/// The Ducker publishes both axes: sidechain peak and actual gain reduction.
-pub(super) fn ducker_point_db(
-    amplitude: Option<f32>,
-    reduction: Option<f32>,
-) -> Option<(f64, f64)> {
-    let (min, max) = DUCKER_RANGE;
-    Some((
-        (20. * f64::from(amplitude?).log10()).clamp(min, max),
-        -f64::from(reduction?).clamp(0., -min),
-    ))
-}
-
-pub(super) fn paint_ducker_point(
-    bounds: Bounds<Pixels>,
-    (db, gain): (f64, f64),
-    scale: f32,
-    window: &mut Window,
-) {
-    let Some(plot) = transfer_plot(bounds, scale) else {
-        return;
-    };
-    let (min, max) = DUCKER_RANGE;
-    let center = (plot.x_of(db, min, max), plot.y_of(gain, min, max));
-    plot::clip(&plot, window, |window| {
-        plot::work_point(center, theme::SIDECHAIN_ACTIVE, scale, window)
-    });
-}
 
 pub(super) fn paint_ducker_plot(
     bounds: Bounds<Pixels>,
@@ -276,7 +261,7 @@ pub(super) fn paint_ducker_plot(
 mod tests {
     // Explicit imports: the pages prelude re-exports gpui's test macro, so a
     // plain `#[test]` under the module glob would expand into itself.
-    use super::{attenuation_marker, transfer_plot};
+    use super::{DynamicsPoint, EffectiveSource, WorkPlot, transfer_plot};
     use crate::service::{AppRequest, GraphEdit};
     use crate::ui::pages::graph::graph_canvas::curves::DynamicsCurve;
     use crate::ui::pages::{Page, WorkspaceView};
@@ -286,22 +271,29 @@ mod tests {
     use moiren_core::graph::NodeKind;
     use std::time::Duration;
 
-    /// The live work point keeps the threshold column and descends by the
-    /// reading, so the inspector dot is the published attenuation and not a
-    /// substituted level.
     #[test]
-    fn the_work_point_follows_the_reading_and_keeps_the_threshold_column() {
+    fn detector_moves_the_dot_horizontally_and_attenuation_moves_it_down() {
         let curve = DynamicsCurve::compressor(&Default::default());
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(200.)));
-        let plot = transfer_plot(bounds, 1.0).expect("a non-empty plate");
-        let light = attenuation_marker(&curve, 3.0, &plot);
-        let heavy = attenuation_marker(&curve, 9.0, &plot);
-        assert_eq!(light.0, heavy.0, "the marker keeps the threshold column");
-        assert!(heavy.1 > light.1, "more attenuation paints lower");
-        assert!(
-            light.1 >= plot.top() && heavy.1 <= plot.top() + plot.height(),
-            "the marker stays on the plate"
-        );
+        let plot = transfer_plot(bounds, 1.0).unwrap();
+        let marker = |input_db, reduction_db| {
+            WorkPlot::Transfer(curve).marker(
+                DynamicsPoint {
+                    input_db,
+                    reduction_db,
+                    trim_db: 0.,
+                    source: EffectiveSource::Internal,
+                },
+                &plot,
+            )
+        };
+        let light = marker(-20., 3.).unwrap();
+        let heavy = marker(-20., 9.).unwrap();
+        assert!(marker(-10., 3.).unwrap().0 > light.0);
+        assert_eq!(light.0, heavy.0);
+        assert!(heavy.1 > light.1);
+        assert!(marker(-120., 0.).is_none());
+        assert_eq!(marker(-50., 80.).unwrap().1, plot.top() + plot.height());
     }
 
     /// The dynamics inspector crosses the same cached/hot boundary as the EQ
@@ -376,16 +368,35 @@ mod ducker_tests {
     use moiren_engine::processor::DuckerSettings;
 
     #[test]
-    fn ducker_dot_requires_both_observations() {
-        use super::ducker_point_db;
-        assert!(ducker_point_db(None, Some(1.)).is_none());
-        assert!(ducker_point_db(Some(0.1), None).is_none());
-        let (x, y) = ducker_point_db(Some(0.1), Some(7.)).unwrap();
-        assert!((x + 20.).abs() < 1e-5);
-        assert_eq!(y, -7.);
+    fn ducker_maps_the_paired_sidechain_key_to_actual_gain() {
+        use super::{DynamicsPoint, EffectiveSource, WorkPlot, transfer_plot};
+        use gpui_kit::{Bounds, point, px, size};
+        let plot = transfer_plot(
+            Bounds::new(point(px(0.), px(0.)), size(px(202.), px(102.))),
+            1.,
+        )
+        .unwrap();
+        let key = DynamicsPoint {
+            input_db: -20.,
+            reduction_db: 7.,
+            trim_db: 0.,
+            source: EffectiveSource::External,
+        };
+        let (min, max) = DUCKER_RANGE;
         assert_eq!(
-            ducker_point_db(Some(0.), Some(0.)),
-            Some((DUCKER_RANGE.0, 0.))
+            WorkPlot::Ducker.marker(key, &plot),
+            Some((plot.x_of(-20., min, max), plot.y_of(-7., min, max)))
+        );
+        assert!(
+            WorkPlot::Ducker
+                .marker(
+                    DynamicsPoint {
+                        source: EffectiveSource::ExternalSilent,
+                        ..key
+                    },
+                    &plot
+                )
+                .is_none()
         );
     }
 

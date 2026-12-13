@@ -15,9 +15,9 @@ pub use model::*;
 pub use project::*;
 pub use signals::{
     ManagedEffectiveSource, ManagedEffectiveSourceSubscription, ManagedLevelSubscription,
-    ManagedLevelTopic, ManagedMediaFeed, ManagedRecorderReader, ManagedReductionSource,
-    ManagedReductionSubscription, ManagedSignalSubscription, ManagedSpectrumSubscription,
-    ManagedSpectrumTopic,
+    ManagedLevelTopic, ManagedMediaFeed, ManagedPointSubscription, ManagedRecorderReader,
+    ManagedReductionSource, ManagedReductionSubscription, ManagedSignalSubscription,
+    ManagedSpectrumSubscription, ManagedSpectrumTopic,
 };
 pub use snapshot::*;
 

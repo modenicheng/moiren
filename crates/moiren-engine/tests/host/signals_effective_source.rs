@@ -111,6 +111,46 @@ fn effective_sources_list_exactly_the_confirmed_dynamics_nodes() {
 }
 
 #[test]
+fn expander_point_uses_the_conditioned_external_key_not_the_main_level() {
+    let (mut project, input, node, _) = dynamics_project(
+        NodeKind::Expander,
+        NodeConfig::Expander(moiren_engine::processor::ExpanderSettings {
+            threshold_db: -12.,
+            ratio: 2.,
+            knee_db: 0.,
+            attack_ms: 0.,
+            release_ms: 0.,
+            hold_ms: 0.,
+            ..Default::default()
+        }),
+    );
+    let from = project.graph.get_node(input).unwrap().outputs()[0].id();
+    let to = project.graph.get_node(node).unwrap().inputs()[1].id();
+    project
+        .graph
+        .connect(
+            from,
+            to,
+            SendParams {
+                gain: 0.1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let host =
+        EngineHost::<f64>::open(HostConfig::default(), project, FakeBackend::default()).unwrap();
+    let observer = host.observer();
+    wait(&observer, |s| s.execution == ExecutionState::Running);
+    let mut points = observer.gain_reduction_sources()[&node]
+        .subscribe_work_point()
+        .unwrap();
+    let point = wait_until("missing expander point", TIMEOUT, || points.read_latest()).unwrap();
+    assert_eq!(point.source, EffectiveSource::External);
+    assert!((point.input_db + 20.).abs() < 1e-4);
+    assert!((point.reduction_db - 8.).abs() < 1e-4);
+}
+
+#[test]
 fn ducker_reports_the_external_peak_separately_from_fixed_depth() {
     for key_gain in [None, Some(0.125), Some(0.75)] {
         let (mut project, input, node, _) = dynamics_project(
@@ -151,6 +191,18 @@ fn ducker_reports_the_external_peak_separately_from_fixed_depth() {
             reduction.read_latest()
         });
         let observed = wait_until("missing ducker source", TIMEOUT, || effective.read_latest());
+        let mut points = source.subscribe_work_point().unwrap();
+        let point = wait_until("missing ducker work point", TIMEOUT, || {
+            points.read_latest()
+        });
+        if let Some(gain) = key_gain {
+            let point = point.unwrap();
+            assert_eq!(point.source, EffectiveSource::External);
+            assert!((f64::from(point.input_db) - 20. * gain.log10()).abs() < 1e-4);
+            assert_eq!(point.reduction_db, 12.);
+        } else {
+            assert_eq!(point, None);
+        }
         assert!((f64::from(level) - key_gain.unwrap_or_default()).abs() < 1e-5);
         if key_gain.is_some() {
             assert_eq!(observed, EffectiveSource::External);

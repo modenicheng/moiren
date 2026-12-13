@@ -2355,6 +2355,24 @@ _version: 2
 "Tilt shelf":
   en: Tilt shelf
   zh-CN: 倾斜
+"Expand EQ view":
+  en: Expand EQ view
+  zh-CN: 展开均衡器视图
+"Restore EQ view":
+  en: Restore EQ view
+  zh-CN: 还原均衡器视图
+"Fast":
+  en: Fast
+  zh-CN: 快速
+"300 ms":
+  en: 300 ms
+  zh-CN: 300 ms
+"Spectrum averaging for EQ and analyzers":
+  en: Spectrum averaging for EQ and analyzers
+  zh-CN: 均衡器和分析仪共用的频谱平滑时间
+"Hold spectrum peaks for 500 ms in EQ and analyzers":
+  en: Hold spectrum peaks for 500 ms in EQ and analyzers
+  zh-CN: 在均衡器和分析仪中保持频谱峰值 500 ms
 "Add band":
   en: Add band
   zh-CN: 新增频段

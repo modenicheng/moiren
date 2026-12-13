@@ -30,7 +30,6 @@ pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, me
 #[cfg(test)]
 pub(in crate::ui) use nodes::transport_look;
 pub(in crate::ui) use nodes::{CanvasShapesHandle, Paint};
-pub(in crate::ui) use nodes::{dynamics_attenuation, paint_dynamics_attenuation};
 pub(in crate::ui) use nodes::{
     paint_fader_track, paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
     paint_recording_clocks, paint_spectrum_body, paint_virtual_fader,
@@ -68,6 +67,7 @@ pub(in crate::ui) type NodeLevelsFn =
 /// subscription table (the hot layer reads that table directly).
 pub(in crate::ui) struct NodeSpectrumReading {
     pub points: Box<[f32]>,
+    pub peaks: Option<Box<[f32]>>,
     pub lo_hz: f64,
     pub hi_hz: f64,
 }
@@ -76,6 +76,7 @@ impl NodeSpectrumReading {
     pub fn curve(&self) -> SpectrumCurve<'_> {
         SpectrumCurve {
             points: &self.points,
+            peaks: self.peaks.as_deref(),
             lo_hz: self.lo_hz,
             hi_hz: self.hi_hz,
         }

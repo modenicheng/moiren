@@ -585,31 +585,14 @@ fn paint_dragged_entities(
                 } else {
                     (None, None)
                 };
-                // The curve borrows the subscription table, which the paint
-                // below cannot hold across its `cx`: copy it into the
-                // shell's scratch buffer, exactly as the meter frame does
-                // for the analyzer cards it paints. The shaping cache borrows
-                // the graph view too, so it is taken after the scratch, per
-                // card.
-                let axis = if node.spectrum {
-                    let state = shell.state.read(cx);
-                    let curve = state.node_spectra.curve(id);
-                    shell.graph_view.spectrum_scratch.clear();
-                    if let Some(curve) = curve {
-                        shell
-                            .graph_view
-                            .spectrum_scratch
-                            .extend_from_slice(curve.points);
-                    }
-                    curve.map(|curve| (curve.lo_hz, curve.hi_hz))
+                let spectrum = if node.spectrum {
+                    copy_spectrum(
+                        &mut shell.graph_view.spectrum_scratch,
+                        shell.state.read(cx).node_spectra.curve(id),
+                    )
                 } else {
                     None
                 };
-                let spectrum = axis.map(|(lo_hz, hi_hz)| crate::ui::monitoring::SpectrumCurve {
-                    points: &shell.graph_view.spectrum_scratch,
-                    lo_hz,
-                    hi_hz,
-                });
                 let mut shapes = shell.graph_view.shapes.borrow_mut();
                 crate::ui::pages::graph::graph_canvas_view::paint_node(
                     frame,
@@ -632,6 +615,18 @@ fn paint_dragged_entities(
                     },
                     cx,
                 );
+                if let Some(bounds) = layout.curve
+                    && let Some((plot, point)) =
+                        read_work_point(shell.state.read(cx), id, node.curve.as_ref())
+                {
+                    plot.paint(
+                        frame.window_rect(bounds),
+                        point,
+                        node.tint(),
+                        layout.scale,
+                        window,
+                    );
+                }
                 if layout.virtual_fader {
                     let snapshot = shell.state.read(cx).snapshot.clone();
                     paint_applications(
@@ -1078,22 +1073,7 @@ fn paint_graph_meter_frame(
                     continue;
                 }
                 let reading = read_card_meters(shell.state.read(cx), id);
-                // A dynamics card's attenuation dot rides the hot layer: the
-                // cached canvas strips the reduction before it paints, so only
-                // this frame's real reading may place the dot.
-                let attenuation = crate::ui::pages::graph::graph_canvas_view::dynamics_attenuation(
-                    node.curve.as_ref(),
-                    reading.as_ref().and_then(|reading| reading.reduction_db),
-                );
-                let ducker_point =
-                    if matches!(node.curve, Some(super::graph_canvas::CurveSpec::Ducker(_))) {
-                        super::headline::ducker_point_db(
-                            shell.state.read(cx).detector_levels.amplitude(id),
-                            reading.as_ref().and_then(|r| r.reduction_db),
-                        )
-                    } else {
-                        None
-                    };
+                let work_point = read_work_point(shell.state.read(cx), id, node.curve.as_ref());
                 // The canvas paints cards in frame order, later ones on
                 // top. A later card overlapping this node's meter tracks
                 // (or its spectrum plot) would be cut into by the overlay's
@@ -1116,7 +1096,7 @@ fn paint_graph_meter_frame(
                             || layout
                                 .spectrum
                                 .is_some_and(|plot| later.card.intersects(&plot))
-                            || ((attenuation.is_some() || ducker_point.is_some())
+                            || (work_point.is_some()
                                 && layout
                                     .curve
                                     .is_some_and(|curve| later.card.intersects(&curve)))
@@ -1124,21 +1104,11 @@ fn paint_graph_meter_frame(
                 if covered {
                     continue;
                 }
-                // The curve borrows the subscription table, which the paint
-                // below cannot hold across its `cx`: copy it into the
-                // shell's scratch buffer (sized once, never reallocated at
-                // steady state).
-                let axis = if layout.spectrum.is_some() {
-                    let state = shell.state.read(cx);
-                    let curve = state.node_spectra.curve(id);
-                    shell.graph_view.spectrum_scratch.clear();
-                    if let Some(curve) = curve {
-                        shell
-                            .graph_view
-                            .spectrum_scratch
-                            .extend_from_slice(curve.points);
-                    }
-                    curve.map(|curve| (curve.lo_hz, curve.hi_hz))
+                let curve = if layout.spectrum.is_some() {
+                    copy_spectrum(
+                        &mut shell.graph_view.spectrum_scratch,
+                        shell.state.read(cx).node_spectra.curve(id),
+                    )
                 } else {
                     None
                 };
@@ -1149,12 +1119,6 @@ fn paint_graph_meter_frame(
                 for piece in pieces {
                     window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
                         if layout.spectrum.is_some() {
-                            let curve =
-                                axis.map(|(lo_hz, hi_hz)| crate::ui::monitoring::SpectrumCurve {
-                                    points: &shell.graph_view.spectrum_scratch,
-                                    lo_hz,
-                                    hi_hz,
-                                });
                             let mut shapes = shell.graph_view.shapes.borrow_mut();
                             crate::ui::pages::graph::graph_canvas_view::paint_spectrum_body(
                                 frame,
@@ -1169,21 +1133,12 @@ fn paint_graph_meter_frame(
                                 cx,
                             );
                         }
-                        if let (Some(point), Some(bounds)) = (ducker_point, layout.curve) {
-                            super::headline::paint_ducker_point(
+                        if let (Some((plot, point)), Some(bounds)) = (work_point, layout.curve) {
+                            plot.paint(
                                 frame.window_rect(bounds),
                                 point,
-                                layout.scale,
-                                window,
-                            );
-                        }
-                        if let Some((curve, reduction_db)) = attenuation {
-                            crate::ui::pages::graph::graph_canvas_view::paint_dynamics_attenuation(
-                                frame,
-                                layout,
-                                curve,
-                                reduction_db,
                                 node.tint(),
+                                layout.scale,
                                 window,
                             );
                         }
@@ -1228,6 +1183,7 @@ pub(in crate::ui) fn node_spectrum(
         state.node_spectra.curve(id).map(|curve| {
             crate::ui::pages::graph::graph_canvas_view::NodeSpectrumReading {
                 points: curve.points.into(),
+                peaks: curve.peaks.map(Into::into),
                 lo_hz: curve.lo_hz,
                 hi_hz: curve.hi_hz,
             }
@@ -1250,6 +1206,44 @@ pub(in crate::ui) fn node_levels(
         let state = this.read(cx).state.read(cx);
         read_card_meters(state, id)
     })
+}
+
+/// Release the app borrow before painting both traces; drag and hot paint
+/// reuse one contiguous buffer rather than allocating two arrays per frame.
+fn copy_spectrum<'a>(
+    scratch: &'a mut Vec<f32>,
+    curve: Option<crate::ui::monitoring::SpectrumCurve<'_>>,
+) -> Option<crate::ui::monitoring::SpectrumCurve<'a>> {
+    let curve = curve?;
+    scratch.clear();
+    scratch.extend_from_slice(curve.points);
+    if let Some(peaks) = curve.peaks {
+        scratch.extend_from_slice(peaks);
+    }
+    let (points, peaks) = scratch.split_at(curve.points.len());
+    Some(crate::ui::monitoring::SpectrumCurve {
+        points,
+        peaks: (!peaks.is_empty()).then_some(peaks),
+        lo_hz: curve.lo_hz,
+        hi_hz: curve.hi_hz,
+    })
+}
+
+fn read_work_point(
+    state: &crate::ui::state::UiState,
+    id: moiren_core::graph::NodeId,
+    spec: Option<&super::graph_canvas::CurveSpec>,
+) -> Option<(
+    super::headline::WorkPlot,
+    moiren_engine::processor::DynamicsPoint,
+)> {
+    use super::{graph_canvas::CurveSpec, headline::WorkPlot};
+    let plot = match spec? {
+        CurveSpec::Dynamics(curve) => WorkPlot::Transfer(*curve),
+        CurveSpec::Ducker(_) => WorkPlot::Ducker,
+        CurveSpec::Eq { .. } => return None,
+    };
+    Some((plot, state.node_reductions.point(id)?))
 }
 
 fn read_card_meters(

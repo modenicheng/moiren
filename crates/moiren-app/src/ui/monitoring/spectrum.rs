@@ -3,10 +3,14 @@
 //! subscribed here, projected onto an ISO 266 fractional-octave grid in
 //! dBFS, and decayed in the dB domain — so an idle card parks at the floor
 //! exactly like the meters do, and silence stands the frame loop down.
+//!
+//! The session-wide [`SpectrumViewOptions`] may swap that default ballistics
+//! for a wall-clock power average and add an independent max-hold line; both
+//! are display treatment, never a change to the measured projection.
 
 #[cfg(any(test, feature = "gpui-test"))]
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use moiren_core::graph::NodeId;
 use moiren_engine::spectrum::{SpectrumSettings, SpectrumWindow};
@@ -73,6 +77,65 @@ const SPECTRUM_STREAM_DEPTH: usize = 4;
 
 /// Motion under this many dB is sub-pixel on a 200 px body: not a change.
 const CHANGED_EPSILON_DB: f32 = 0.05;
+
+/// Averaging time constants for the optional smoothed traces, applied to
+/// elapsed wall clock in the power domain.
+const LIGHT_SMOOTHING: Duration = Duration::from_millis(100);
+const STEADY_SMOOTHING: Duration = Duration::from_millis(300);
+
+/// How long the optional peak line holds a fresh maximum before releasing
+/// at [`RELEASE_DB_PER_SEC`].
+const PEAK_HOLD: Duration = Duration::from_millis(500);
+
+/// Session-wide temporal treatment of the measured trace. Every spectrum in
+/// the session shares one choice; it is display ballistics only and never
+/// touches the FFT projection or a band's measured level.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpectrumSmoothing {
+    /// No averaging: rise instantly to every window and fall at 30 dB/s
+    /// between windows. The shipping default.
+    #[default]
+    Instant,
+    /// A 100 ms wall-clock power average.
+    Light,
+    /// A 300 ms wall-clock power average.
+    Steady,
+}
+
+impl SpectrumSmoothing {
+    /// Every choice, in presentation order.
+    pub const ALL: [Self; 3] = [Self::Instant, Self::Light, Self::Steady];
+
+    /// The averaging constant, or `None` for the unsmoothed trace.
+    pub fn time_constant(self) -> Option<Duration> {
+        match self {
+            Self::Instant => None,
+            Self::Light => Some(LIGHT_SMOOTHING),
+            Self::Steady => Some(STEADY_SMOOTHING),
+        }
+    }
+}
+
+/// Whether the analyzer paints its independent max-hold line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpectrumPeakHold {
+    /// No peak line. The shipping default.
+    #[default]
+    Off,
+    /// Hold each point's recent maximum for 500 ms, then release it at
+    /// 30 dB/s. The line never sits under the displayed measurement, so it
+    /// cannot show a peak weaker than the curve.
+    On,
+}
+
+/// The analyzer's session-wide view options. [`NodeSpectra`] owns one copy
+/// and applies it to every node's subscription on the next pump; these are
+/// display treatment, not measurement parameters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpectrumViewOptions {
+    pub smoothing: SpectrumSmoothing,
+    pub peak_hold: SpectrumPeakHold,
+}
 
 /// The analyzer's frequency axis: ISO 266 base-2 centers at 1/12-octave
 /// spacing anchored on 1 kHz, kept only up to the running sample rate's
@@ -145,6 +208,8 @@ impl OctaveGrid {
 #[derive(Debug, Clone, Copy)]
 pub struct SpectrumCurve<'a> {
     pub points: &'a [f32],
+    /// Optional max-hold trace, sampled on exactly the same axis.
+    pub peaks: Option<&'a [f32]>,
     pub lo_hz: f64,
     pub hi_hz: f64,
 }
@@ -255,14 +320,104 @@ fn integrated_power(prefix: &[f64], amplitudes: &[f32], bin_hz: f64, hz: f64) ->
     prefix[bin] + fraction * f64::from(amplitudes[bin]).powi(2)
 }
 
+/// One wall-clock step of a smoothed trace: a one-pole average toward the
+/// target in the power domain, weighted by elapsed time rather than frames.
+/// A step within one display epsilon snaps to the target, so silence parks
+/// exactly on the floor instead of approaching it asymptotically.
+fn smooth_step(current_db: f32, target_db: f32, fraction: f64) -> f32 {
+    if current_db == target_db {
+        return target_db;
+    }
+    let current = 10f64.powf(f64::from(current_db) / 10.);
+    let target = 10f64.powf(f64::from(target_db) / 10.);
+    let next = current + (target - current) * fraction;
+    let next_db = (10. * next.log10()) as f32;
+    if (next_db - target_db).abs() <= CHANGED_EPSILON_DB {
+        target_db
+    } else {
+        next_db
+    }
+}
+
+/// Step the measured trace by `elapsed` wall-clock seconds. The default
+/// [`SpectrumSmoothing::Instant`] keeps the original ballistics: fall toward
+/// the newest projection at [`RELEASE_DB_PER_SEC`], with the elapsed span
+/// capped so one stalled frame cannot swallow the whole curve.
+fn step_curve(points: &mut [f32], targets: &[f32], smoothing: SpectrumSmoothing, elapsed: f32) {
+    match smoothing.time_constant() {
+        None => {
+            let release = RELEASE_DB_PER_SEC * elapsed.min(0.25);
+            for (point, target) in points.iter_mut().zip(targets) {
+                *point = (*point - release).max(*target);
+            }
+        }
+        Some(tau) => {
+            let fraction = 1. - (-f64::from(elapsed) / tau.as_secs_f64()).exp();
+            for (point, target) in points.iter_mut().zip(targets) {
+                *point = smooth_step(*point, *target, fraction);
+            }
+        }
+    }
+}
+
+/// Fold one projection into the peak line: a new or equal maximum resets
+/// that point's hold; a quieter window leaves the held value and its
+/// countdown alone.
+fn observe_peaks(peaks: &mut [f32], hold_left: &mut [f32], projected: &[f32]) {
+    for ((peak, held), target) in peaks.iter_mut().zip(hold_left.iter_mut()).zip(projected) {
+        if *target >= *peak {
+            *peak = *target;
+            *held = PEAK_HOLD.as_secs_f32();
+        }
+    }
+}
+
+/// Step the peak line by `elapsed` wall-clock seconds: wait out each point's
+/// remaining hold, then release at [`RELEASE_DB_PER_SEC`]. The line may
+/// never fall under the live measurement (`targets`) or the displayed curve
+/// (`curve`), so it cannot paint a peak below the trace it summarizes.
+fn step_peaks(
+    peaks: &mut [f32],
+    hold_left: &mut [f32],
+    targets: &[f32],
+    curve: &[f32],
+    elapsed: f32,
+) {
+    for (((peak, held), target), shown) in peaks
+        .iter_mut()
+        .zip(hold_left.iter_mut())
+        .zip(targets)
+        .zip(curve)
+    {
+        let floor = target.max(*shown);
+        let released_for = (elapsed - *held).max(0.);
+        *held = (*held - elapsed).max(0.);
+        let next = (*peak - RELEASE_DB_PER_SEC * released_for).max(floor);
+        *peak = if (next - floor).abs() <= CHANGED_EPSILON_DB {
+            floor
+        } else {
+            next
+        };
+    }
+}
+
+/// The per-tick context every spectrum subscription reads: the projection
+/// knobs plus the session-wide view options.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SpectrumContext {
+    params: SpectrumParams,
+    options: SpectrumViewOptions,
+}
+
 /// The per-node spectrum table: one [`SpectrumSubscription`] per visible
 /// node (outliving visibility by the shared grace window), plus the payload
-/// state the lifecycle does not own — the projection parameters, and the
-/// capture/test curve injections.
+/// state the lifecycle does not own — the projection parameters, the
+/// session-wide view options, and the capture/test curve injections.
 pub struct NodeSpectra {
     /// The projection's knobs — today the shipping defaults, tomorrow the
-    /// seam parameter wiring sets (the UI does not expose them yet).
-    params: SpectrumParams,
+    /// seam parameter wiring sets — and the view options the analyzer
+    /// controls share across every node.
+    context: SpectrumContext,
     table: SubscriptionTable<SpectrumSubscription>,
     /// Curves placed without a session, for captures and tests.
     #[cfg(any(test, feature = "gpui-test"))]
@@ -272,6 +427,7 @@ pub struct NodeSpectra {
 struct SpectrumSubscription {
     topic: Topic<SpectrumTopic>,
     params: SpectrumParams,
+    options: SpectrumViewOptions,
     ticket: Option<crate::service::SubscriptionTicket<SpectrumTopic>>,
     subscriber: Option<Subscriber<SpectrumTopic>>,
     sequence_fence: u64,
@@ -288,18 +444,40 @@ struct SpectrumSubscription {
     prefix: Vec<f64>,
     /// Decayed presentation reading, what the card paints.
     points: Option<Box<[f32]>>,
+    /// The optional max-hold line and each point's remaining hold, both
+    /// allocated only while [`SpectrumPeakHold::On`] and reused across
+    /// windows.
+    peaks: Option<Box<[f32]>>,
+    hold_left: Option<Box<[f32]>>,
     decayed_at: Option<Instant>,
+    /// Whether a view-option change has not woken the interface yet.
+    options_changed: bool,
     status: MeterStatus,
 }
 
 impl NodeSpectra {
     pub fn new(handle: AppHandle) -> Self {
         Self {
-            params: SpectrumParams::default(),
+            context: SpectrumContext {
+                params: SpectrumParams::default(),
+                options: SpectrumViewOptions::default(),
+            },
             table: SubscriptionTable::new(handle),
             #[cfg(any(test, feature = "gpui-test"))]
             injected: Default::default(),
         }
+    }
+
+    /// Choose the session's smoothing and peak-line treatment. Every node's
+    /// subscription picks it up on the next pump; changing it wakes the
+    /// interface once.
+    pub fn set_options(&mut self, options: SpectrumViewOptions) {
+        self.context.options = options;
+    }
+
+    /// The session's current view options, for the analyzer controls.
+    pub fn options(&self) -> SpectrumViewOptions {
+        self.context.options
     }
 
     pub fn update(
@@ -316,18 +494,19 @@ impl NodeSpectra {
         visible: impl IntoIterator<Item = NodeId>,
         now: Instant,
     ) -> bool {
-        let (params, table) = (&self.params, &mut self.table);
+        let (context, table) = (&self.context, &mut self.table);
         table.update_at(
             snapshot,
             visible,
-            params,
+            context,
             |id| snapshot.signal_topics.node_spectra.get(&id).cloned(),
             now,
         )
     }
 
     /// Whether every observed curve has decayed to the floor, so the
-    /// animation loop can stand down until fresh data lifts a band.
+    /// animation loop can stand down until fresh data lifts a band. A peak
+    /// line still releasing holds frames; one parked at the floor does not.
     pub fn at_rest(&self) -> bool {
         self.table.values().all(SpectrumSubscription::at_rest)
     }
@@ -338,6 +517,7 @@ impl NodeSpectra {
             let grid = OctaveGrid::twelfth(48_000.);
             return Some(SpectrumCurve {
                 points,
+                peaks: None,
                 lo_hz: grid.lo_hz(),
                 hi_hz: grid.hi_hz(),
             });
@@ -347,6 +527,10 @@ impl NodeSpectra {
         let (_, grid) = subscription.grid.as_ref()?;
         Some(SpectrumCurve {
             points,
+            peaks: subscription
+                .peaks
+                .as_deref()
+                .filter(|_| self.context.options.peak_hold == SpectrumPeakHold::On),
             lo_hz: grid.lo_hz(),
             hi_hz: grid.hi_hz(),
         })
@@ -371,36 +555,46 @@ impl TopicSubscription for SpectrumSubscription {
     /// The analyzer topic: a shape change (an FFT size change) arrives as a
     /// new topic instead of a new header.
     type Topic = Topic<SpectrumTopic>;
-    /// The projection's parameters, baked into the subscription at build
-    /// time.
-    type Context = SpectrumParams;
+    /// The projection parameters and the session-wide view options, applied
+    /// to every subscription before it polls.
+    type Context = SpectrumContext;
 
-    fn build(handle: AppHandle, topic: &Self::Topic, params: &SpectrumParams) -> Self {
-        Self::new(handle, topic.clone(), *params)
+    fn build(handle: AppHandle, topic: &Self::Topic, context: &SpectrumContext) -> Self {
+        Self::new(handle, topic.clone(), context.params, context.options)
     }
 
     fn reads(&self, topic: &Self::Topic) -> bool {
         self.topic == *topic
     }
 
-    fn prepare(&mut self, _: &SpectrumParams) {}
+    fn prepare(&mut self, context: &SpectrumContext) {
+        self.set_options(context.options);
+    }
 
     /// Drain the queue, continue the fall, and report the payload's wake
-    /// rule: only the projected curve moving, or a status change, may wake
-    /// the interface — a publication alone must not, the rule the level
-    /// path applies (the decay alone never counts as a change either).
+    /// rule: only the projected curve moving, a status change, or a view
+    /// option toggle may wake the interface — a publication alone must not,
+    /// the rule the level path applies (the decay alone never counts as a
+    /// change either).
     fn poll(&mut self, now: Instant) -> bool {
         let status = self.status.clone();
+        let options_changed = std::mem::take(&mut self.options_changed);
         let raw_changed = self.poll_windows(now);
         self.advance(now);
-        self.status != status || raw_changed
+        self.status != status || raw_changed || options_changed
     }
 }
 
 impl SpectrumSubscription {
-    fn new(handle: AppHandle, topic: Topic<SpectrumTopic>, params: SpectrumParams) -> Self {
+    fn new(
+        handle: AppHandle,
+        topic: Topic<SpectrumTopic>,
+        params: SpectrumParams,
+        options: SpectrumViewOptions,
+    ) -> Self {
         let mut this = Self::unsubscribed(topic);
         this.params = params;
+        this.options = options;
         match handle.subscribe_topic(
             this.topic.clone(),
             SubscriptionOptions {
@@ -419,6 +613,7 @@ impl SpectrumSubscription {
         Self {
             sequence_fence: topic.stats().attempts,
             params: SpectrumParams::default(),
+            options: SpectrumViewOptions::default(),
             ticket: None,
             subscriber: None,
             topic,
@@ -429,15 +624,43 @@ impl SpectrumSubscription {
             scratch: None,
             prefix: Vec::new(),
             points: None,
+            peaks: None,
+            hold_left: None,
             decayed_at: None,
+            options_changed: false,
             status: MeterStatus::Waiting,
         }
     }
 
+    /// Apply the session's view options. Turning the peak line off drops
+    /// its buffers at once; turning it on starts a fresh line at the next
+    /// window.
+    fn set_options(&mut self, options: SpectrumViewOptions) {
+        if self.options == options {
+            return;
+        }
+        self.options = options;
+        self.options_changed = true;
+        if options.peak_hold == SpectrumPeakHold::Off {
+            self.peaks = None;
+            self.hold_left = None;
+        }
+    }
+
+    /// Drop every presentation buffer — the measured curve, the peak line,
+    /// and their clocks — so the next window starts over.
+    fn clear_presentation(&mut self) {
+        self.targets = None;
+        self.points = None;
+        self.peaks = None;
+        self.hold_left = None;
+        self.decayed_at = None;
+    }
+
     fn at_rest(&self) -> bool {
-        self.points
-            .as_deref()
-            .is_none_or(|points| points.iter().all(|point| *point <= SPECTRUM_FLOOR_DB))
+        let below_floor = |values: &[f32]| values.iter().all(|value| *value <= SPECTRUM_FLOOR_DB);
+        self.points.as_deref().is_none_or(below_floor)
+            && self.peaks.as_deref().is_none_or(below_floor)
     }
 
     /// Drain the queue; reports whether the projected curve moved (the
@@ -448,9 +671,8 @@ impl SpectrumSubscription {
         if status.lifecycle == TopicLifecycle::Closed
             || status.publisher == PublisherStatus::NoPublisher
         {
-            raw_changed |= self.targets.is_some();
-            self.targets = None;
-            self.points = None;
+            raw_changed |= self.points.is_some() || self.peaks.is_some();
+            self.clear_presentation();
             self.last_delivery = None;
             self.sequence_fence = self.topic.stats().attempts;
             self.last_window = None;
@@ -466,9 +688,8 @@ impl SpectrumSubscription {
                 Ok(None) => {}
                 Err(error) => {
                     self.ticket = None;
-                    raw_changed |= self.targets.is_some();
-                    self.targets = None;
-                    self.points = None;
+                    raw_changed |= self.points.is_some() || self.peaks.is_some();
+                    self.clear_presentation();
                     self.status = MeterStatus::Error(MeterFault::TakeFailed(error.to_string()));
                     return raw_changed;
                 }
@@ -510,8 +731,11 @@ impl SpectrumSubscription {
                     header.sample_rate,
                     OctaveGrid::new(self.params, header.sample_rate),
                 ));
+                // The queue is borrowed while this window is leased.
                 self.targets = None;
                 self.points = None;
+                self.peaks = None;
+                self.hold_left = None;
                 self.decayed_at = None;
             }
             let grid = &self.grid.as_ref().expect("grid built above").1;
@@ -535,13 +759,31 @@ impl SpectrumSubscription {
                     .zip(&projected)
                     .any(|(previous, target)| (previous - target).abs() > CHANGED_EPSILON_DB)
             });
-            // Rise instantly to the new projection; the fall continues in
-            // `advance`.
+            // The first window after a fresh subscription or a shape change
+            // snaps the trace to it instead of averaging up from the floor.
+            // The default mode then keeps rising instantly to every window;
+            // a smoothed mode leaves the movement to `advance`, which
+            // weights it by elapsed wall clock. The fall always continues
+            // there.
+            let first = self.points.is_none();
             let points = self
                 .points
                 .get_or_insert_with(|| vec![SPECTRUM_FLOOR_DB; len].into_boxed_slice());
-            for (point, target) in points.iter_mut().zip(&projected) {
-                *point = (*point).max(*target);
+            if first {
+                points.copy_from_slice(&projected[..]);
+            } else if self.options.smoothing == SpectrumSmoothing::Instant {
+                for (point, target) in points.iter_mut().zip(&projected) {
+                    *point = (*point).max(*target);
+                }
+            }
+            if self.options.peak_hold == SpectrumPeakHold::On {
+                let peaks = self
+                    .peaks
+                    .get_or_insert_with(|| vec![SPECTRUM_FLOOR_DB; len].into_boxed_slice());
+                let hold_left = self
+                    .hold_left
+                    .get_or_insert_with(|| vec![0.; len].into_boxed_slice());
+                observe_peaks(&mut peaks[..], &mut hold_left[..], &projected[..]);
             }
             self.scratch = self.targets.replace(projected);
         }
@@ -552,9 +794,8 @@ impl SpectrumSubscription {
             .last_delivery
             .is_some_and(|last| now.saturating_duration_since(last) >= STALE_AFTER)
         {
-            raw_changed |= self.targets.is_some();
-            self.targets = None;
-            self.points = None;
+            raw_changed |= self.points.is_some() || self.peaks.is_some();
+            self.clear_presentation();
             self.status = MeterStatus::Stale;
         } else if self.last_delivery.is_none() {
             self.status = MeterStatus::Waiting;
@@ -562,27 +803,27 @@ impl SpectrumSubscription {
         raw_changed
     }
 
-    /// Continue the dB-domain fall. Runs on every pump; a poll that drained
-    /// no window just keeps the curve falling toward the floor.
+    /// Continue the measured trace and the peak line. Runs on every pump; a
+    /// poll that drained no window just keeps both moving toward the floor.
     fn advance(&mut self, now: Instant) {
+        let smoothing = self.options.smoothing;
         let Some(points) = self.points.as_deref_mut() else {
             self.decayed_at = None;
             return;
         };
-        let elapsed = self
-            .decayed_at
-            .map_or(0., |previous| {
-                now.saturating_duration_since(previous).as_secs_f32()
-            })
-            .min(0.25);
+        let elapsed = self.decayed_at.map_or(0., |previous| {
+            now.saturating_duration_since(previous).as_secs_f32()
+        });
         self.decayed_at = Some(now);
-        let release = RELEASE_DB_PER_SEC * elapsed;
         let targets = self
             .targets
             .as_deref()
             .expect("a displayed curve has targets");
-        for (point, target) in points.iter_mut().zip(targets) {
-            *point = (*point - release).max(*target);
+        step_curve(points, targets, smoothing, elapsed);
+        if let (Some(peaks), Some(hold_left)) =
+            (self.peaks.as_deref_mut(), self.hold_left.as_deref_mut())
+        {
+            step_peaks(peaks, hold_left, targets, &*points, elapsed);
         }
     }
 }
@@ -948,6 +1189,151 @@ mod tests {
     }
 
     #[test]
+    fn view_defaults_are_instant_and_no_peak_line() {
+        let options = SpectrumViewOptions::default();
+        assert_eq!(options.smoothing, SpectrumSmoothing::Instant);
+        assert_eq!(options.peak_hold, SpectrumPeakHold::Off);
+        assert_eq!(SpectrumSmoothing::Instant.time_constant(), None);
+        assert_eq!(
+            SpectrumSmoothing::Light.time_constant(),
+            Some(LIGHT_SMOOTHING)
+        );
+        assert_eq!(
+            SpectrumSmoothing::Steady.time_constant(),
+            Some(STEADY_SMOOTHING)
+        );
+        assert_eq!(
+            SpectrumSmoothing::ALL,
+            [
+                SpectrumSmoothing::Instant,
+                SpectrumSmoothing::Light,
+                SpectrumSmoothing::Steady
+            ]
+        );
+    }
+
+    #[test]
+    fn default_release_falls_thirty_db_per_second_and_caps_a_stalled_frame() {
+        let mut points = [-6.0206];
+        step_curve(
+            &mut points,
+            &[SPECTRUM_FLOOR_DB],
+            SpectrumSmoothing::Instant,
+            0.1,
+        );
+        assert!((points[0] - (-9.0206)).abs() < 1e-3, "{}", points[0]);
+        // A stalled pump applies one capped span, not the whole outage.
+        let mut stalled = [0.];
+        step_curve(
+            &mut stalled,
+            &[SPECTRUM_FLOOR_DB],
+            SpectrumSmoothing::Instant,
+            4.,
+        );
+        assert!((stalled[0] - (-7.5)).abs() < 1e-3, "{}", stalled[0]);
+    }
+
+    #[test]
+    fn smoothing_averages_power_over_wall_clock_not_frames() {
+        let target = [0.];
+        let mut one = [SPECTRUM_FLOOR_DB];
+        step_curve(&mut one, &target, SpectrumSmoothing::Light, 0.1);
+        let mut many = [SPECTRUM_FLOOR_DB];
+        for _ in 0..10 {
+            step_curve(&mut many, &target, SpectrumSmoothing::Light, 0.01);
+        }
+        assert!(
+            (one[0] - many[0]).abs() < 1e-3,
+            "one 100 ms frame and ten 10 ms frames must agree: {} vs {}",
+            one[0],
+            many[0]
+        );
+        // One Light time constant covers 1 - 1/e of the power step.
+        let expected = 10. * (1. - std::f64::consts::E.recip()).log10();
+        assert!(
+            (f64::from(one[0]) - expected).abs() < 0.01,
+            "{} vs {expected}",
+            one[0]
+        );
+        // Steady averages over three times the constant, so it moves less.
+        let mut steady = [SPECTRUM_FLOOR_DB];
+        step_curve(&mut steady, &target, SpectrumSmoothing::Steady, 0.1);
+        assert!(steady[0] < one[0], "{} vs {}", steady[0], one[0]);
+        // Ten constants settle exactly on the target, so silence parks.
+        let mut settled = [SPECTRUM_FLOOR_DB];
+        for _ in 0..10 {
+            step_curve(
+                &mut settled,
+                &target,
+                SpectrumSmoothing::Light,
+                LIGHT_SMOOTHING.as_secs_f32(),
+            );
+        }
+        assert_eq!(settled[0], 0.);
+    }
+
+    #[test]
+    fn peak_line_holds_then_releases_at_the_default_rate_and_parks() {
+        let floor = SPECTRUM_FLOOR_DB;
+        let targets = [floor];
+        let curve = [floor];
+        let mut peaks = [0.];
+        let mut hold_left = [PEAK_HOLD.as_secs_f32()];
+        // Inside the hold the line stays put and only the countdown moves.
+        step_peaks(&mut peaks, &mut hold_left, &targets, &curve, 0.25);
+        assert_eq!(peaks[0], 0.);
+        assert!((hold_left[0] - 0.25).abs() < 1e-6);
+        // Past the hold, only the excess time releases.
+        step_peaks(&mut peaks, &mut hold_left, &targets, &curve, 0.35);
+        assert!((peaks[0] - (-3.)).abs() < 1e-3, "{}", peaks[0]);
+        assert_eq!(hold_left[0], 0.);
+        for _ in 0..400 {
+            step_peaks(&mut peaks, &mut hold_left, &targets, &curve, 0.033);
+        }
+        assert_eq!(
+            peaks[0], floor,
+            "the peak line must reach the floor, not animate forever"
+        );
+    }
+
+    #[test]
+    fn a_new_maximum_renews_the_hold_and_a_quieter_window_does_not() {
+        let floor = SPECTRUM_FLOOR_DB;
+        let mut peaks = [floor; 2];
+        let mut hold_left = [0.; 2];
+        observe_peaks(&mut peaks, &mut hold_left, &[-10., -20.]);
+        assert_eq!(peaks, [-10., -20.]);
+        assert_eq!(hold_left, [0.5, 0.5]);
+        step_peaks(&mut peaks, &mut hold_left, &[floor; 2], &[floor; 2], 0.3);
+        assert!((hold_left[0] - 0.2).abs() < 1e-6);
+        observe_peaks(&mut peaks, &mut hold_left, &[-5., -25.]);
+        assert_eq!(peaks, [-5., -20.]);
+        assert!(
+            (hold_left[0] - 0.5).abs() < 1e-6,
+            "a louder point starts a fresh hold"
+        );
+        assert!(
+            (hold_left[1] - 0.2).abs() < 1e-6,
+            "a quieter point keeps its countdown"
+        );
+    }
+
+    #[test]
+    fn peak_line_never_sits_below_the_measurement_or_the_displayed_curve() {
+        // A smoothed trace can sit above a quieter instant; the peak line
+        // may not paint under it (no fake peak below the measurement).
+        let mut peaks = [-6.];
+        let mut hold_left = [0.];
+        step_peaks(&mut peaks, &mut hold_left, &[-30.], &[-10.], 10.);
+        assert_eq!(peaks[0], -10.);
+        // A measurement louder than the held peak raises the line at once.
+        let mut peaks = [-30.];
+        let mut hold_left = [0.];
+        step_peaks(&mut peaks, &mut hold_left, &[-3.], &[-30.], 10.);
+        assert_eq!(peaks[0], -3.);
+    }
+
+    #[test]
     fn subscription_wakes_on_curve_changes_only_and_parks_at_the_floor() {
         let mut bus = Bus::new(BusConfig::default()).unwrap();
         let topic = bus
@@ -1014,6 +1400,11 @@ mod tests {
         now += Duration::from_millis(20);
         assert!(subscription.poll(now), "the first curve wakes");
         assert_eq!(subscription.status, MeterStatus::Live);
+        let curve_buffer = subscription
+            .points
+            .as_ref()
+            .expect("the first curve")
+            .as_ptr();
         // Republishing the same tone must not: the curve already says this,
         // even while the decay keeps the pump busy between windows.
         for index in 1..=24 {
@@ -1023,6 +1414,11 @@ mod tests {
             assert_eq!(subscription.last_window, Some((1, 1024 + index * 512)));
         }
         assert!(!subscription.at_rest(), "a live tone is not at rest");
+        assert_eq!(
+            subscription.points.as_ref().expect("still live").as_ptr(),
+            curve_buffer,
+            "steady-state windows must reuse the curve buffer"
+        );
         // The display sits at the tone's band level — the band is narrower
         // than the transform's resolution, so it integrates the resolution
         // bandwidth around the nearest live point, holding most of the
@@ -1071,5 +1467,54 @@ mod tests {
         }
         // -6 dB to -96 dB at 30 dB/s is three seconds: ~91 polls of 33 ms.
         assert!((80..=100).contains(&polls), "{polls} polls to the floor");
+
+        // The optional peak line: it appears only once enabled, reuses its
+        // buffer, never sits under the measured curve, and still releases to
+        // the floor so silence can come to rest.
+        subscription.set_options(SpectrumViewOptions {
+            peak_hold: SpectrumPeakHold::On,
+            ..Default::default()
+        });
+        publish(&mut bus, true);
+        now += Duration::from_millis(20);
+        subscription.poll(now);
+        let peaks = subscription.peaks.as_deref().expect("peak line on");
+        let points = subscription.points.as_deref().expect("measured curve");
+        assert!(
+            peaks
+                .iter()
+                .zip(points)
+                .all(|(peak, point)| *peak >= *point),
+            "the peak line may not paint under the measured curve"
+        );
+        let peak_buffer = peaks.as_ptr();
+        publish(&mut bus, true);
+        now += Duration::from_millis(20);
+        subscription.poll(now);
+        assert_eq!(
+            subscription.peaks.as_ref().expect("peak line on").as_ptr(),
+            peak_buffer,
+            "steady-state windows must reuse the peak buffer"
+        );
+        publish(&mut bus, false);
+        now += Duration::from_millis(20);
+        subscription.poll(now);
+        let mut peak_polls = 0;
+        while !subscription.at_rest() {
+            publish(&mut bus, false);
+            now += Duration::from_millis(33);
+            subscription.poll(now);
+            peak_polls += 1;
+            assert!(peak_polls < 600, "the peak line must reach the floor");
+        }
+        assert!(
+            subscription
+                .peaks
+                .as_deref()
+                .expect("peak line on")
+                .iter()
+                .all(|peak| *peak <= SPECTRUM_FLOOR_DB),
+            "a silent peak line must park at the floor"
+        );
     }
 }

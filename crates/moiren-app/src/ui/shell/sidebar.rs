@@ -1,5 +1,5 @@
 //! Global side panels. The inspector host on the right is shared by every
-//! page at one fixed width; the node-library host on the left belongs to the
+//! page, with a temporary wide EQ view; the node-library host on the left belongs to the
 //! graph page. Both collapse to a protruding edge handle that flips its
 //! chevron, and both animate their width with a spring so pages never see the
 //! panel jump between widths.
@@ -20,6 +20,10 @@ pub(crate) struct InspectorPanel;
 pub(crate) struct InspectorKey {
     snapshot: PublishRef<crate::service::AppSnapshot>,
     selected_node: Option<moiren_core::graph::NodeId>,
+    eq_selection: Option<(moiren_core::graph::NodeId, u8)>,
+    eq_shape_menu: Option<moiren_core::graph::NodeId>,
+    eq_expanded: Option<moiren_core::graph::NodeId>,
+    spectrum_options: crate::ui::monitoring::SpectrumViewOptions,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
     // `page_inspector` switches its whole tree on the active page (graph/mixer
     // node editors vs the matrix router vs the device inspector), so a page
@@ -103,6 +107,10 @@ impl CachedPanel for InspectorPanel {
         Self::Key {
             snapshot: PublishRef::new(std::sync::Arc::clone(&state.snapshot)),
             selected_node: shell.selection.node,
+            eq_selection: shell.inspector.dials.eq_selection,
+            eq_shape_menu: shell.inspector.dials.eq_shape_menu,
+            eq_expanded: shell.inspector.dials.eq_expanded,
+            spectrum_options: state.node_spectra.options(),
             selected_route: shell.selection.route,
             page: shell.presentation.page(),
             device_tab: shell.devices.device_tab,
@@ -490,7 +498,11 @@ pub(super) fn inspector_host(
         .child(panel(
             "inspector-panel-width",
             shell.chrome.inspector_open,
-            theme::INSPECTOR_WIDTH,
+            if shell.inspector.dials.eq_expanded.is_some() {
+                (f32::from(window.viewport_size().width) * 0.48).clamp(theme::INSPECTOR_WIDTH, 760.)
+            } else {
+                theme::INSPECTOR_WIDTH
+            },
             inspector_panel_for(shell, window),
         ))
         .child(shell.inspector.meter_layer.clone())

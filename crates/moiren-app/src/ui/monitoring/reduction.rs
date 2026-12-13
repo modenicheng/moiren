@@ -2,7 +2,10 @@
 use std::{collections::BTreeMap, time::Instant};
 
 use moiren_core::graph::NodeId;
-use moiren_engine::host::{ManagedReductionSource, ManagedReductionSubscription};
+use moiren_engine::host::{
+    ManagedPointSubscription, ManagedReductionSource, ManagedReductionSubscription,
+};
+use moiren_engine::processor::DynamicsPoint;
 
 use super::STALE_AFTER;
 use crate::service::{AppSnapshot, SessionGeneration, SessionPhase};
@@ -11,7 +14,7 @@ use crate::service::{AppSnapshot, SessionGeneration, SessionPhase};
 #[derive(Default)]
 pub struct NodeReductions(Readings);
 
-/// Detector peak amplitude, demanded by visible Ducker plots.
+/// Detector peak amplitude, demanded by the Ducker numeric readout.
 #[derive(Default)]
 pub struct DetectorLevels(Readings);
 
@@ -26,6 +29,8 @@ struct NodeReading {
     source: ManagedReductionSource,
     subscription: ManagedReductionSubscription,
     observed: Option<(f32, Instant)>,
+    points: Option<ManagedPointSubscription>,
+    point: Option<(DynamicsPoint, Instant)>,
     visible: bool,
 }
 
@@ -40,7 +45,14 @@ impl NodeReductions {
         visible: impl IntoIterator<Item = NodeId>,
     ) -> bool {
         self.0
-            .update(snapshot, visible, ManagedReductionSource::subscribe)
+            .update(snapshot, visible, ManagedReductionSource::subscribe, true)
+    }
+
+    /// Never construct a work point from two independently polled meters.
+    pub fn point(&self, id: NodeId) -> Option<DynamicsPoint> {
+        let node = self.0.nodes.get(&id)?;
+        let (point, at) = node.point?;
+        (at.elapsed() < STALE_AFTER && node.points.as_ref()?.publisher_present()).then_some(point)
     }
 
     /// Positive attenuation in dB. `Some(0.0)` is a measured block with
@@ -60,6 +72,7 @@ impl DetectorLevels {
             snapshot,
             visible,
             ManagedReductionSource::subscribe_detector_level,
+            false,
         )
     }
 
@@ -74,6 +87,7 @@ impl Readings {
         snapshot: &AppSnapshot,
         visible: impl IntoIterator<Item = NodeId>,
         subscribe: fn(&ManagedReductionSource) -> Result<ManagedReductionSubscription, String>,
+        with_point: bool,
     ) -> bool {
         let now = Instant::now();
         let running = snapshot.phase == SessionPhase::Running
@@ -87,7 +101,10 @@ impl Readings {
         // Reopen demand so the reader waits for a publication past this poll.
         let mut changed = false;
         if !running || missed_poll || self.generation != Some(snapshot.generation) {
-            changed = self.nodes.values().any(|node| node.observed.is_some());
+            changed = self
+                .nodes
+                .values()
+                .any(|node| node.observed.is_some() || node.point.is_some());
             self.nodes.clear();
             self.generation = Some(snapshot.generation);
         }
@@ -115,7 +132,7 @@ impl Readings {
                 changed |= self
                     .nodes
                     .remove(&id)
-                    .is_some_and(|node| node.observed.is_some());
+                    .is_some_and(|node| node.observed.is_some() || node.point.is_some());
             }
             if let std::collections::btree_map::Entry::Vacant(entry) = self.nodes.entry(id)
                 && let Ok(subscription) = subscribe(source)
@@ -124,17 +141,35 @@ impl Readings {
                     source: source.clone(),
                     subscription,
                     observed: None,
+                    points: None,
+                    point: None,
                     visible: false,
                 });
             }
             if let Some(node) = self.nodes.get_mut(&id) {
+                if with_point && node.points.is_none() {
+                    node.points = source.subscribe_work_point().ok();
+                }
                 node.visible = true;
             }
         }
         self.nodes.retain(|_, node| {
             let keep = std::mem::take(&mut node.visible);
             let before = node.observed.map(|(value, _)| value);
+            let old_point = node.point.map(|(point, _)| point);
             if keep {
+                if let Some(reader) = &mut node.points {
+                    if let Some(sample) = reader.read_latest() {
+                        node.point = sample.map(|value| (value, now));
+                    } else if !reader.publisher_present()
+                        || node
+                            .point
+                            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= STALE_AFTER)
+                    {
+                        node.point = None;
+                    }
+                    changed |= old_point != node.point.map(|(point, _)| point);
+                }
                 if let Some(value) = node.subscription.read_latest() {
                     node.observed = Some((value, now));
                 } else if node.fresh(now).is_none() {
@@ -142,7 +177,7 @@ impl Readings {
                 }
                 changed |= before != node.observed.map(|(value, _)| value);
             } else {
-                changed |= before.is_some();
+                changed |= before.is_some() || old_point.is_some();
             }
             keep
         });

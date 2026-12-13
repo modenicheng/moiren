@@ -15,7 +15,7 @@ use crate::recorder::Mp3Recording;
 use crate::{
     media::{MediaFeed, MediaGate},
     meter::signal::{AudioWindow, ChannelLevel, SignalLevelMeter},
-    processor::EffectiveSource,
+    processor::{DynamicsPoint, EffectiveSource},
     recorder::{
         RecorderReader, RecorderState, RecorderStats, RecordingSession, RecordingSource,
         WavRecording, spawn_recording,
@@ -56,6 +56,16 @@ pub(crate) enum ReductionKind {
 }
 
 impl ReductionKind {
+    fn family(self) -> &'static str {
+        match self {
+            Self::Compressor => "compressor",
+            Self::Gate => "gate",
+            Self::Expander => "expander",
+            Self::Ducker => "ducker",
+            Self::Limiter => "limiter",
+        }
+    }
+
     fn of(config: &NodeConfig) -> Option<Self> {
         match config {
             NodeConfig::Compressor(_) => Some(Self::Compressor),
@@ -110,6 +120,29 @@ impl ManagedReductionSource {
         self.subscribe_reading(true)
     }
 
+    /// Demand atomic detector/attenuation pairs independently of the legacy
+    /// block-end meter. Do not replay a point from before this subscription.
+    pub fn subscribe_work_point(&self) -> Result<ManagedPointSubscription, String> {
+        let hub = self.hub.upgrade().ok_or("dynamics owner is closed")?;
+        let mut guard = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = &mut *guard;
+        if dir.active_reductions.get(&self.node) != Some(self) {
+            return Err("dynamics signal is not active".into());
+        }
+        let topic = dir
+            .work_points
+            .get(&(self.node, self.kind))
+            .ok_or("work point is not active")?;
+        let subscriber = dir
+            .bus
+            .subscribe(topic, Default::default())
+            .map_err(|e| e.to_string())?;
+        Ok(ManagedPointSubscription {
+            subscriber,
+            after_sequence: topic.stats().attempts,
+        })
+    }
+
     fn subscribe_reading(&self, detector: bool) -> Result<ManagedReductionSubscription, String> {
         let hub = self.hub.upgrade().ok_or("gain reduction owner is closed")?;
         let mut dir = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
@@ -135,6 +168,27 @@ impl ManagedReductionSource {
             subscriber,
             after_sequence,
         })
+    }
+}
+
+type PointSignal = LatestValue<Option<DynamicsPoint>>;
+
+pub struct ManagedPointSubscription {
+    subscriber: Subscriber<PointSignal>,
+    after_sequence: u64,
+}
+
+impl ManagedPointSubscription {
+    pub fn publisher_present(&self) -> bool {
+        self.subscriber.status().publisher == PublisherStatus::Bound
+    }
+
+    /// No message leaves a still-fresh point alone. A published `None` clears
+    /// it immediately (silence, disconnected external key, or bypass).
+    pub fn read_latest(&mut self) -> Option<Option<DynamicsPoint>> {
+        let message = self.subscriber.read_latest()?;
+        (self.publisher_present() && message.meta.sequence > self.after_sequence)
+            .then_some(message.value)
     }
 }
 
@@ -721,6 +775,7 @@ struct Directory {
     bus: Bus,
     generation: u64,
     reductions: BTreeMap<(NodeId, ReductionKind), Topic<LatestValue<f32>>>,
+    work_points: BTreeMap<(NodeId, ReductionKind), Topic<PointSignal>>,
     detector_levels: BTreeMap<NodeId, Topic<LatestValue<f32>>>,
     active_reductions: Arc<BTreeMap<NodeId, ManagedReductionSource>>,
     effective_sources: BTreeMap<(NodeId, ReductionKind), Topic<LatestValue<EffectiveSource>>>,
@@ -749,6 +804,7 @@ impl SignalHub {
                 bus: Bus::new(config).map_err(|error| error.to_string())?,
                 generation: 0,
                 reductions: BTreeMap::new(),
+                work_points: BTreeMap::new(),
                 detector_levels: BTreeMap::new(),
                 active_reductions: Arc::default(),
                 effective_sources: BTreeMap::new(),
@@ -787,6 +843,10 @@ impl SignalHub {
         unregister_topics(
             &mut directory.bus,
             std::mem::take(&mut directory.detector_levels),
+        )?;
+        unregister_topics(
+            &mut directory.bus,
+            std::mem::take(&mut directory.work_points),
         )?;
         directory.generation = generation;
         unregister_topics(&mut directory.bus, std::mem::take(&mut directory.levels))?;
@@ -1078,13 +1138,7 @@ impl SignalHub {
             .unwrap_or_else(|poison| poison.into_inner());
         let directory = &mut *guard;
         let generation = directory.generation;
-        let family = match kind {
-            ReductionKind::Compressor => "compressor",
-            ReductionKind::Gate => "gate",
-            ReductionKind::Expander => "expander",
-            ReductionKind::Ducker => "ducker",
-            ReductionKind::Limiter => "limiter",
-        };
+        let family = kind.family();
         let topic = topic_or_register(
             &mut directory.bus,
             &mut directory.reductions,
@@ -1122,13 +1176,7 @@ impl SignalHub {
             .unwrap_or_else(|poison| poison.into_inner());
         let directory = &mut *guard;
         let generation = directory.generation;
-        let family = match kind {
-            ReductionKind::Compressor => "compressor",
-            ReductionKind::Gate => "gate",
-            ReductionKind::Expander => "expander",
-            ReductionKind::Ducker => "ducker",
-            ReductionKind::Limiter => "limiter",
-        };
+        let family = kind.family();
         let topic = topic_or_register(
             &mut directory.bus,
             &mut directory.effective_sources,
@@ -1142,6 +1190,31 @@ impl SignalHub {
         )?;
         host.prepare(&topic, key).map_err(failed)
     }
+    pub(crate) fn prepare_work_point(
+        &self,
+        node: NodeId,
+        kind: ReductionKind,
+        key: moiren_signal::BindingKey,
+        host: &HostControl,
+    ) -> Result<PreparedPublisher<PointSignal>, BackendError> {
+        let mut guard = self.directory.lock().unwrap_or_else(|p| p.into_inner());
+        let directory = &mut *guard;
+        let generation = directory.generation;
+        let family = kind.family();
+        let topic = topic_or_register(
+            &mut directory.bus,
+            &mut directory.work_points,
+            (node, kind),
+            |bus| {
+                bus.register_latest_value(
+                    &format!("owner/{generation}/node/{node:?}/{family}/work-point"),
+                    None,
+                )
+            },
+        )?;
+        host.prepare(&topic, key).map_err(failed)
+    }
+
     pub(crate) fn prepare_detector_level(
         &self,
         node: NodeId,
@@ -1245,6 +1318,7 @@ impl SignalHub {
             bus,
             reductions,
             detector_levels,
+            work_points,
             active_reductions,
             effective_sources,
             active_effective_sources,
@@ -1258,6 +1332,11 @@ impl SignalHub {
         } = &mut *directory;
         unregister_stale(bus, reductions, |(node, _), topic| {
             active_reductions.get(node).map(|source| &source.topic) != Some(topic)
+        });
+        unregister_stale(bus, work_points, |(node, kind), _| {
+            active_reductions
+                .get(node)
+                .is_none_or(|source| source.kind != *kind)
         });
         unregister_stale(bus, detector_levels, |node, _| {
             active_reductions

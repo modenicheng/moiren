@@ -1,8 +1,9 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, db_to_gain, float_specs, resolve_bool, resolve_float,
-    resolve_int, smooth, validate_float_domains, validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
+    resolve_bool, resolve_float, resolve_int, smooth, validate_float_domains,
+    validate_sidechain_io,
 };
 use super::sidechain::{
     FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
@@ -102,6 +103,11 @@ impl std::fmt::Debug for Compressor {
 }
 
 impl Compressor {
+    pub(crate) fn with_point(mut self, publisher: Option<PointPublisher>) -> Self {
+        DynamicsSignals::attach_point(&mut self.signal, publisher);
+        self
+    }
+
     pub const INPUT_GAIN: ParameterId = ParameterId(0);
     pub const THRESHOLD: ParameterId = ParameterId(1);
     pub const RATIO: ParameterId = ParameterId(2);
@@ -330,12 +336,7 @@ impl Compressor {
     /// (design 27, S3a-5c, R-ai/R-bc): the gate passes its overshoot as the
     /// first two arguments, in whichever order expresses "how far past the
     /// threshold" (downward) or "how far above it" (duck). Body untouched.
-    pub(in crate::processor) fn target_reduction(
-        level_db: f64,
-        threshold: f64,
-        ratio: f64,
-        knee: f64,
-    ) -> f64 {
+    pub fn target_reduction(level_db: f64, threshold: f64, ratio: f64, knee: f64) -> f64 {
         let above = level_db - threshold;
         let slope = 1.0 - 1.0 / ratio;
         if above <= -knee * 0.5 {
@@ -422,6 +423,7 @@ impl Compressor {
         // The kernel learns its rate from the context every block (as before);
         // stationary rates hit the conditioner's coefficient caches.
         self.conditioner.set_sample_rate(sample_rate);
+        let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
         let channels = io.channel_count();
         for frame in 0..io.frames() {
             // Complete detection before overwriting any linked channel.
@@ -458,12 +460,16 @@ impl Compressor {
                 // once.
                 let peak = (0..channels)
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
-                let gain = Self::envelope_gain(
-                    &mut self.envelopes[0],
-                    Self::detector_level_db(peak, values),
-                    values,
-                    sample_rate,
-                );
+                let level = Self::detector_level_db(peak, values);
+                let gain = Self::envelope_gain(&mut self.envelopes[0], level, values, sample_rate);
+                if let Some(point) = point.as_deref_mut() {
+                    point.observe(
+                        level,
+                        self.envelopes[0].reduction_db,
+                        values[0],
+                        values[7] + values[8],
+                    );
+                }
                 self.gains[..channels].fill(gain);
                 self.was_linked = true;
             } else {
@@ -489,6 +495,14 @@ impl Compressor {
                         values,
                         sample_rate,
                     );
+                    if let Some(point) = point.as_deref_mut() {
+                        point.observe(
+                            blended,
+                            self.envelopes[channel].reduction_db,
+                            values[0],
+                            values[7] + values[8],
+                        );
+                    }
                 }
             }
             for channel in 0..channels {
@@ -617,6 +631,8 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
             hpf_enabled,
             lpf_enabled,
         };
+        let mut signals = signals;
+        DynamicsSignals::begin_point(&mut self.signal, &mut signals);
         linked_io!(
             io,
             self,
@@ -630,12 +646,13 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
         if ctx.frames != 0
             && let Some(signal) = &self.signal
         {
-            let mut signals = signals;
             signal.publish_reduction(&mut signals, || self.published_reduction_db() as f32);
             // R-cy: the conditioner remembers the frame's observed source, so
             // this is one field read beside the reduction — no re-derived
             // selection match (design 27, S3a-7a, R-cy).
-            signal.publish_effective_source(&mut signals, self.conditioner.effective_source());
+            let source = self.conditioner.effective_source();
+            signal.publish_effective_source(&mut signals, source);
+            signal.publish_point(&mut signals, PointDomain::Compressor, source);
         }
     }
 }
@@ -688,6 +705,104 @@ mod signal_tests {
                 },
             ])
             .unwrap()
+    }
+
+    #[test]
+    fn work_point_pairs_the_peak_with_its_own_channel_and_frame_not_the_block_end() {
+        let mut bus = Bus::new(Default::default()).unwrap();
+        let topic = bus.register_latest_value("work/point", None).unwrap();
+        let meter = bus.register_latest_value("work/meter", 0_f32).unwrap();
+        let (control, mut host) = bus.create_host(2).unwrap();
+        let key = control.new_binding().unwrap();
+        let point = control.prepare(&topic, key).unwrap();
+        let reduction = control.prepare(&meter, key).unwrap();
+        let update = control
+            .prepare_update(&[reduction.erase(), point.erase()])
+            .unwrap();
+        let op = update.op_bindings(key).unwrap();
+        drop(host.activate(update).unwrap());
+        let mut kernel = Compressor::with_signal(2, reduction).with_point(Some(point));
+        let settings = CompressorSettings {
+            threshold_db: -12.,
+            knee_db: 0.,
+            ratio: 2.,
+            attack_ms: 0.,
+            release_ms: 0.,
+            hold_ms: 0.,
+            input_gain_db: 3.,
+            makeup_gain_db: 2.,
+            output_gain_db: -1.,
+            sidechain: SidechainSettings {
+                stereo_link: 0.,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (_, params) = parameter_channel(
+            Compressor::parameters(ProcessorId(1), settings).to_vec(),
+            1,
+            1,
+            4,
+            64,
+        )
+        .unwrap();
+        let bindings = params.bindings(ProcessorId(1));
+        let mut arena = BufferArena::<f64>::new(
+            &[BufferSlotLayout {
+                channels: 2,
+                capacity_frames: 4,
+            }; 2],
+            4096,
+        )
+        .unwrap();
+        let input = arena.slot(0).unwrap();
+        let seed = arena
+            .prepare_io(&[PortAccess::Write {
+                port: 0,
+                slot: input,
+            }])
+            .unwrap();
+        let io = two_channel_io(&mut arena);
+        let mut reader = bus.subscribe(&topic, Default::default()).unwrap();
+        let mut end = bus.subscribe(&meter, Default::default()).unwrap();
+        for (block, peak) in [1., 0.5, 0.].into_iter().enumerate() {
+            arena
+                .with_io(&seed, 0..4, |io| {
+                    let ProcessIo::Separate { mut outputs, .. } = io else {
+                        unreachable!()
+                    };
+                    for (index, channel) in outputs.get_mut(0).unwrap().channels_mut().enumerate() {
+                        channel.fill(0.);
+                        channel[1] = if index == 0 { peak * 0.1 } else { peak };
+                    }
+                })
+                .unwrap();
+            host.begin_block();
+            let ctx = ProcessContext {
+                timeline_epoch: 1,
+                timeline_start: block as u64 * 4,
+                frames: 4,
+                processing_sr: 48_000.,
+            };
+            arena
+                .with_io(&io, 0..4, |io| {
+                    kernel.process(&ctx, io, params.view(&bindings), host.scope(&op).into())
+                })
+                .unwrap();
+            crate::test_support::pump(&mut bus);
+            let measured = reader.read_latest().unwrap().value;
+            assert_eq!(end.read_latest().unwrap().value, 0.);
+            if peak == 0. {
+                assert!(measured.is_none());
+                continue;
+            }
+            let point = measured.unwrap();
+            let db = 20. * peak.log10();
+            assert!((f64::from(point.input_db) - db).abs() < 1e-5);
+            assert!((f64::from(point.reduction_db) - (db + 15.) / 2.).abs() < 1e-5);
+            assert_eq!(point.trim_db, 4.);
+            assert_eq!(point.source, EffectiveSource::Internal);
+        }
     }
 
     #[test]

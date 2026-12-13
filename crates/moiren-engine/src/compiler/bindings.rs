@@ -91,6 +91,7 @@ pub(super) enum Binding<S: ProcessingSample> {
 /// Prepared backend ownership and initial DSP values, separate from editable
 /// topology. All methods and all destruction are control-side operations.
 pub struct NodeBindings<S: ProcessingSample> {
+    pub(crate) work_points: BTreeMap<NodeId, crate::processor::builtin::PointPublisher>,
     pub(super) strips: BTreeMap<NodeId, crate::processor::StripConfig>,
     pub(super) observer_reuse: BTreeMap<NodeId, moiren_core::protocol::ProcessorId>,
     nodes: BTreeMap<NodeId, Binding<S>>,
@@ -105,6 +106,7 @@ impl<S: ProcessingSample> Default for NodeBindings<S> {
 impl<S: ProcessingSample> NodeBindings<S> {
     pub fn new() -> Self {
         Self {
+            work_points: BTreeMap::new(),
             strips: BTreeMap::new(),
             observer_reuse: BTreeMap::new(),
             nodes: BTreeMap::new(),

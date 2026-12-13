@@ -6,14 +6,15 @@
 //!
 use crate::service::CompressorState;
 use moiren_engine::processor::{
-    EqSettings, Expander, ExpanderSettings, GateSettings, LimiterSettings,
+    Compressor, DynamicsPoint, EqSettings, Expander, ExpanderSettings, GateSettings,
+    LimiterSettings,
 };
 
 /// Static input-to-output level transfer, in dB, for the compressor family.
 ///
 /// This is the wet path only (`mix` = 1): attack, release, and hold shape
 /// time, not the steady state. The detector level is the input plus the
-/// input gain; [`reduction_db`] is subtracted from it; makeup and output
+/// input gain; the measured attenuation is subtracted from it; makeup and output
 /// gains are applied last.
 #[derive(Debug, Clone, Copy)]
 pub struct DynamicsCurve {
@@ -30,7 +31,7 @@ pub struct DynamicsCurve {
     /// Final output gain in dB.
     pub output_gain_db: f64,
     /// A hard gate jumps at threshold; an expander instead follows its knee.
-    gate_range_db: Option<f64>,
+    gate: Option<(f64, bool)>,
     expander_range_db: Option<f64>,
 }
 
@@ -45,7 +46,7 @@ impl DynamicsCurve {
             input_gain_db: state.input_gain_db,
             makeup_db: state.makeup_gain_db,
             output_gain_db: state.output_gain_db,
-            gate_range_db: None,
+            gate: None,
             expander_range_db: None,
         }
     }
@@ -62,7 +63,7 @@ impl DynamicsCurve {
             input_gain_db: settings.input_gain_db,
             makeup_db: 0.0,
             output_gain_db: 0.0,
-            gate_range_db: None,
+            gate: None,
             expander_range_db: None,
         }
     }
@@ -71,12 +72,12 @@ impl DynamicsCurve {
     pub fn gate(settings: &GateSettings) -> Self {
         Self {
             threshold_db: settings.threshold_db,
-            ratio: 1.0,
-            knee_db: 0.0,
+            ratio: settings.ratio,
+            knee_db: settings.knee_db,
             input_gain_db: 0.0,
             makeup_db: 0.0,
             output_gain_db: 0.0,
-            gate_range_db: Some(settings.range_db),
+            gate: Some((settings.range_db, settings.duck)),
             expander_range_db: None,
         }
     }
@@ -89,7 +90,7 @@ impl DynamicsCurve {
             input_gain_db: 0.,
             makeup_db: 0.,
             output_gain_db: 0.,
-            gate_range_db: None,
+            gate: None,
             expander_range_db: Some(settings.range_db),
         }
     }
@@ -106,15 +107,26 @@ impl DynamicsCurve {
                     range_db,
                 );
         }
-        if let Some(range_db) = self.gate_range_db {
-            return if input_db < self.threshold_db {
-                input_db + range_db
+        if let Some((range_db, duck)) = self.gate {
+            if self.hard_gate() {
+                return if input_db < self.threshold_db {
+                    input_db + range_db
+                } else {
+                    input_db
+                };
+            }
+            let (level, threshold) = if duck {
+                (input_db, self.threshold_db)
             } else {
-                input_db
+                (self.threshold_db, input_db)
             };
+            return input_db
+                - Compressor::target_reduction(level, threshold, self.ratio, self.knee_db)
+                    .min(-range_db);
         }
         let level_db = input_db + self.input_gain_db;
-        let reduction = reduction_db(level_db, self.threshold_db, self.ratio, self.knee_db);
+        let reduction =
+            Compressor::target_reduction(level_db, self.threshold_db, self.ratio, self.knee_db);
         input_db + self.input_gain_db - reduction + self.makeup_db + self.output_gain_db
     }
 
@@ -122,20 +134,18 @@ impl DynamicsCurve {
         self.threshold_db - self.input_gain_db
     }
 
-    /// The attenuation indicator a published reduction places on this
-    /// curve: the threshold's input column, `measured_reduction_db` below
-    /// the 1:1 line. The x is the threshold, not a measured input — the
-    /// vertical distance to unity is the engine's own attenuation reading.
-    ///
-    /// This geometry works for every dynamics kind and through a
-    /// sidechain: attenuation is what the engine publishes, while a
-    /// detector level would belong to whichever signal fed the detector.
-    /// Callers draw the point only when a fresh reading exists (never a
-    /// substituted zero) and pin it to the plot's bottom edge when the
-    /// attenuation runs past the axis.
-    pub fn attenuation_point_db(&self, measured_reduction_db: f64) -> (f64, f64) {
-        let input = self.input_threshold_db();
-        (input, input - measured_reduction_db.max(0.0))
+    fn hard_gate(&self) -> bool {
+        matches!(self.gate, Some((_, false))) && self.ratio >= 100. && self.knee_db == 0.
+    }
+
+    /// The wet transfer at the *observed* settings. Do not use a pending
+    /// edit or force a transient to follow the static target curve.
+    pub fn work_point_db(point: DynamicsPoint) -> (f64, f64) {
+        let input = f64::from(point.input_db);
+        (
+            input,
+            input + f64::from(point.trim_db) - f64::from(point.reduction_db),
+        )
     }
 
     /// Share axes between the card and inspector. Leave only a little
@@ -151,7 +161,9 @@ impl DynamicsCurve {
 
     pub fn plot_points(&self, min: f64, max: f64, samples: usize) -> Vec<(f64, f64)> {
         let threshold = self.input_threshold_db();
-        if let Some(range_db) = self.gate_range_db {
+        if let Some((range_db, _)) = self.gate
+            && self.hard_gate()
+        {
             return vec![
                 (min, min + range_db),
                 (threshold, threshold + range_db),
@@ -173,24 +185,6 @@ impl DynamicsCurve {
             }
         }
         points
-    }
-}
-
-/// Detector-side gain reduction of the compressor family: Giannoulis /
-/// Massberg / Reiss, JAES 2012, Eq. (4), mirrored from
-/// `Compressor::target_reduction` (private to the engine crate); keep the
-/// two in sync. Below the knee the reduction is zero; inside the knee a
-/// quadratic in `level − threshold` makes value and slope continuous at
-/// both edges; above it the reduction line has slope `1 − 1/ratio`.
-fn reduction_db(level_db: f64, threshold_db: f64, ratio: f64, knee_db: f64) -> f64 {
-    let above = level_db - threshold_db;
-    let slope = 1.0 - 1.0 / ratio;
-    if above <= -knee_db * 0.5 {
-        0.0
-    } else if knee_db > 0.0 && above < knee_db * 0.5 {
-        slope * (above + knee_db * 0.5).powi(2) / (2.0 * knee_db)
-    } else {
-        slope * above
     }
 }
 
@@ -472,72 +466,70 @@ mod tests {
         assert_eq!(single, vec![(-60.0, -59.0)]);
     }
 
-    /// The indicator hangs below the 1:1 line at the threshold column by
-    /// exactly the published attenuation — never at an inferred input.
+    fn point(input_db: f32, reduction_db: f32, trim_db: f32) -> (f64, f64) {
+        DynamicsCurve::work_point_db(DynamicsPoint {
+            input_db,
+            reduction_db,
+            trim_db,
+            source: moiren_engine::processor::EffectiveSource::Internal,
+        })
+    }
+
     #[test]
-    fn the_attenuation_indicator_sits_one_reduction_below_unity_at_the_threshold() {
+    fn steady_levels_follow_the_transfer_but_transients_keep_the_measured_gain() {
         let curve = DynamicsCurve::compressor(&CompressorState {
-            threshold_db: -18.0,
-            ratio: 4.0,
-            knee_db: 0.0,
+            threshold_db: -18.,
+            ratio: 4.,
+            knee_db: 0.,
+            input_gain_db: 6.,
+            makeup_gain_db: 3.,
             ..Default::default()
         });
-        let (input, output) = curve.attenuation_point_db(6.0);
-        assert_eq!(input, -18.0, "the threshold column, not a measured input");
-        assert_eq!(output, -24.0, "unity at the threshold minus 6 dB");
-        assert!((input - output - 6.0).abs() < 1e-12);
-    }
-
-    /// Input gain moves the threshold column; the vertical distance stays
-    /// the measured reduction, so makeup and output gain never shift it.
-    #[test]
-    fn attenuation_geometry_follows_the_threshold_and_the_reading_only() {
-        let curve = DynamicsCurve::compressor(&CompressorState {
-            threshold_db: -18.0,
-            ratio: 4.0,
-            knee_db: 0.0,
-            input_gain_db: 6.0,
-            makeup_gain_db: 3.0,
-            ..Default::default()
-        });
-        let (input, output) = curve.attenuation_point_db(6.0);
-        assert_eq!(input, -24.0, "threshold minus input gain");
-        assert_eq!(output, -30.0);
-        assert!((input - output - 6.0).abs() < 1e-12);
+        for (input, reduction) in [(-30., 0.), (-16., 6.), (-8., 12.)] {
+            let (x, y) = point(input, reduction, 9.);
+            assert_eq!(x, f64::from(input));
+            assert_eq!(y, curve.transfer_db(x));
+        }
+        assert_eq!(
+            point(-8., 3., 9.),
+            (-8., -2.),
+            "attack is not the static target"
+        );
+        assert_eq!(
+            point(-30., 3., 9.),
+            (-30., -24.),
+            "release can still attenuate below threshold"
+        );
     }
 
     #[test]
-    fn a_limiter_indicator_uses_the_same_threshold_column() {
-        let curve = DynamicsCurve::limiter(&LimiterSettings {
-            threshold_db: -6.0,
-            ..Default::default()
-        });
-        assert_eq!(curve.attenuation_point_db(3.0), (-6.0, -9.0));
-    }
-
-    /// The gate's reduction is attenuation like any other kind's, so the
-    /// indicator covers it instead of needing a detector level.
-    #[test]
-    fn a_closed_gates_reduction_is_expressed_as_depth_below_unity() {
-        let curve = DynamicsCurve::gate(&GateSettings {
-            threshold_db: -40.0,
-            range_db: -80.0,
-            ..Default::default()
-        });
-        let (input, output) = curve.attenuation_point_db(80.0);
-        assert_eq!(input, -40.0);
-        assert_eq!(output, -120.0);
-        assert!((input - output - 80.0).abs() < 1e-12);
+    fn a_limiter_crest_moves_across_the_ceiling() {
+        for x in [-5., -2., 0.] {
+            assert_eq!(point(x, x + 6., 0.), (f64::from(x), -6.));
+        }
     }
 
     #[test]
-    fn a_negative_reading_never_raises_the_indicator_above_unity() {
-        let curve = DynamicsCurve::compressor(&CompressorState {
-            threshold_db: -18.0,
-            ratio: 0.5,
-            ..Default::default()
-        });
-        let (input, output) = curve.attenuation_point_db(-3.0);
-        assert_eq!(input, output, "no negative attenuation is invented");
+    fn a_closed_gate_tracks_the_key_instead_of_the_threshold() {
+        assert_eq!(point(-50., 80., 0.), (-50., -130.));
+        assert_eq!(point(-42., 80., 0.), (-42., -122.));
+    }
+
+    #[test]
+    fn gate_ratio_knee_and_duck_use_the_continuous_kernel_law() {
+        for duck in [false, true] {
+            let curve = DynamicsCurve::gate(&GateSettings {
+                threshold_db: -30.,
+                range_db: -20.,
+                ratio: 2.,
+                knee_db: 8.,
+                duck,
+                ..Default::default()
+            });
+            let input = if duck { -20. } else { -40. };
+            assert_eq!(curve.transfer_db(input), input - 5.);
+            assert_eq!(curve.transfer_db(-30.), -30.5);
+            assert!(curve.plot_points(-60., 6., 64).len() > 4);
+        }
     }
 }
