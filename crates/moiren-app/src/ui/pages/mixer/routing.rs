@@ -217,12 +217,18 @@ fn ghost_button(
                 .text_color(theme::controls::FOCUS)
                 .bg(theme::soft(theme::controls::FOCUS))
         })
-        // The row underneath selects on click; the button owns its own press
-        // so a +/− press never selects or jumps the row's edge.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        // The row underneath selects on click; the button owns its own click
+        // so a +/− press never selects or jumps the row's edge. The stop has
+        // to ride the click, not the press: a bubble-phase mouse-down stop on
+        // this element runs before the shared button's own focus transfer
+        // (listeners dispatch in reverse registration order) and would leave
+        // the control unreachable from the keyboard.
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            on_click(event, window, cx);
+        })
         .child(glyph)
         .tooltip(move |window, cx| component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .on_click(on_click)
         .into_any_element()
 }
 
@@ -783,12 +789,14 @@ fn send_slot(
                         .text_color(theme::controls::FOCUS)
                         .bg(theme::soft(theme::controls::FOCUS))
                 })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(icon("icons/arrow-right.svg"))
                 .tooltip(move |window, cx| {
                     component::tooltip::Tooltip::new(arrow_tip.clone()).build(window, cx)
                 })
-                .on_click(mute),
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    mute(event, window, cx);
+                }),
         )
         .child(
             div().flex_1().min_w_0().truncate().child(
