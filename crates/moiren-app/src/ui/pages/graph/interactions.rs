@@ -689,22 +689,28 @@ pub(super) fn camera_fit(
                 // their ballistics advancing for a view nobody sees
                 // (audit HC-9).
                 let mut points = shell.metering.node_meter_points.borrow_mut();
+                let mut spectra = shell.metering.node_spectrum_points.borrow_mut();
                 points.clear();
-                points.extend(
-                    nodes
-                        .nodes
-                        .iter()
-                        .filter(|node| {
-                            fitted
-                                .project_rect(
-                                    crate::ui::pages::graph::graph_canvas::NodeLayout::new(node)
-                                        .card,
-                                )
-                                .intersects(&viewport)
-                        })
-                        .filter_map(|node| node.node_id),
-                );
+                spectra.clear();
+                for node in nodes.nodes.iter() {
+                    let layout = crate::ui::pages::graph::graph_canvas::NodeLayout::new(node);
+                    if !fitted.project_rect(layout.card).intersects(&viewport) {
+                        continue;
+                    }
+                    let Some(id) = node.node_id else {
+                        continue;
+                    };
+                    points.insert(id);
+                    // A visible header alone does not need a transform.
+                    if layout
+                        .spectrum
+                        .is_some_and(|plot| fitted.project_rect(plot).intersects(&viewport))
+                    {
+                        spectra.insert(id);
+                    }
+                }
                 drop(points);
+                drop(spectra);
                 let canvas_size = Some((f32::from(canvas.width), f32::from(canvas.height)));
                 let changed = shell.graph_view.canvas_size != canvas_size
                     || (!shell.graph_view.camera.adjusted && shell.graph_view.camera != *fitted);

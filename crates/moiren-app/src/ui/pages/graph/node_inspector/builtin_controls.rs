@@ -96,7 +96,9 @@ pub(super) fn builtin_controls(
     }
     // The recorder's observation is the session itself, shown above; meters
     // and analyzers still become available only with a live graph.
-    if matches!(node.kind(), NodeKind::Meter | NodeKind::SpectrumAnalyzer) {
+    if matches!(node.kind(), NodeKind::Meter | NodeKind::SpectrumAnalyzer)
+        && snapshot.phase != crate::service::SessionPhase::Running
+    {
         view = view.child(label(t!(
             "Managed observation becomes available once the graph runs live."
         )));

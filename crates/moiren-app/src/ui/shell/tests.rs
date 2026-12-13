@@ -2098,6 +2098,82 @@ fn inspector_hot_layer_paints_the_registered_meter_tracks(cx: &mut gpui_kit::Tes
     finish_service(runtime);
 }
 
+/// The EQ editor's live plot crosses the same cached/hot boundary as the
+/// inspector meters: the cached panel freezes per-frame paint, so the plate
+/// is registered there and painted by the sidebar's EQ plot layer. A layer
+/// assembled with a different frame compiles and paints nothing forever, so
+/// the surface censuses what it registers and what it paints — and the
+/// analyzer trace is injected on the real observation path (the capture
+/// fixture) to prove the paint path reads the curve rather than skipping it.
+#[gpui_kit::test]
+fn inspector_plot_layer_paints_the_registered_plate(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{AppRequest, GraphEdit};
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, cx| {
+        window.resize(gpui_kit::size(px(1440.), px(900.)));
+        window.render_frame(cx);
+    });
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                kind: moiren_core::graph::NodeKind::Eq,
+                channels: 2,
+            }));
+        });
+    });
+    let eq = wait_for(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .nodes()
+                .iter()
+                .find(|node| node.kind() == moiren_core::graph::NodeKind::Eq)
+                .map(|node| node.id())
+        })
+    });
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Graph);
+        shell.chrome.inspector_open = true;
+        shell.selection.node = Some(eq);
+        cx.notify();
+    });
+    settle_panels(cx);
+    // A real-shaped analyzer curve without a running session: the capture
+    // fixture's injection path, not a substitute level.
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let points: Vec<f32> = (0..96)
+                .map(|index| -24. - 48. * (index as f32 / 95.).powi(2))
+                .collect();
+            state.node_spectra.inject_curve(eq, &points);
+        });
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    let (registered, painted) = view.update(cx, |shell, cx| {
+        let plots = shell.inspector.plot_layer.read(cx).surface();
+        let plots = plots.borrow();
+        (plots.registered_plots(), plots.painted_plots())
+    });
+    assert!(
+        registered > 0,
+        "the EQ plot layer must see the inspector's registered plate"
+    );
+    assert!(
+        painted >= registered,
+        "the EQ plot layer must paint every registered plate"
+    );
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn graph_page_readout_editors_keep_focus_and_their_undo(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};

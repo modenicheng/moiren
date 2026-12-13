@@ -52,7 +52,7 @@ pub use display::CLIP_RESET_HOLD;
 pub(crate) use display::{ClipLatch, MeterDisplay};
 pub(crate) use observation::ObservationSnapshot;
 pub use reduction::{DetectorLevels, NodeReductions};
-pub use spectrum::{NodeSpectra, OctaveGrid, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
+pub use spectrum::{NodeSpectra, OctaveGrid, SpectrumCurve};
 #[cfg(test)]
 use table::SUBSCRIPTION_GRACE;
 use table::{SubscriptionTable, TopicSubscription};

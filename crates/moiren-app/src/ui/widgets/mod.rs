@@ -2,6 +2,7 @@
 
 pub mod action_assets;
 pub mod meters;
+pub(crate) mod plot;
 pub(crate) mod rotary;
 
 pub use moiren_ui_kit::widgets::{

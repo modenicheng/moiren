@@ -77,17 +77,30 @@ impl StudioShell {
         let inspector_selected = selected
             .filter(|_| strip_open || observation_open)
             .map(|node| node.id);
-        let ducker = selected
-            .filter(|node| {
-                self.inspector
-                    .section_open(InspectorSection::NodeParameters)
-                    && node.builtin.ducker().is_some()
-            })
+        // Parameter plots remain live even when the card is offscreen or
+        // the mixer has replaced the graph. Only the EQ needs an FFT.
+        let parameters = selected.filter(|_| {
+            self.inspector
+                .section_open(InspectorSection::NodeParameters)
+        });
+        let ducker = parameters
+            .filter(|node| node.builtin.ducker().is_some())
             .map(|node| node.id);
+        // The sidebar can scroll independently. Do not keep a transform
+        // running for a selected EQ whose entire plot is clipped away.
+        let eq = parameters
+            .filter(|node| node.builtin.eq().is_some())
+            .map(|node| node.id)
+            .filter(|id| {
+                self.inspector.plots.read().is_some_and(|tracks| {
+                    tracks.iter().any(|(owner, bounds, mask)| {
+                        owner == *id && bounds.intersects(&mask.bounds)
+                    })
+                })
+            });
+        let inspector_node = parameters.map(|node| node.id);
         let preferences = self.preferences.values.meters;
-        // Only the graph card paints a spectrum body: a Mixer strip or an
-        // inspector selection must not keep an analyzer's FFT demanded.
-        let spectra_visible = visible && self.presentation.page() == Page::Graph;
+        let graph_visible = visible && self.presentation.page() == Page::Graph;
         // The observation readout re-keys on status transitions immediately:
         // capture the pre-poll status so a transition inside the update
         // below can be told apart from an unchanged one (issue #118).
@@ -96,7 +109,7 @@ impl StudioShell {
             observed_node.map(|node| self.state.read(cx).node_meters.status(node));
         let changed = self.state.update(cx, |state, _| {
             state.node_meters.set_preferences(preferences);
-            state.detector_levels.update(&state.snapshot, ducker);
+
             // Borrow the registered set straight through: the pump runs at
             // display and poll cadence, and cloning it here would allocate
             // on every one of those ticks (HC-14). The selected node rides
@@ -104,33 +117,45 @@ impl StudioShell {
             // registration set, which belongs to the canvases alone.
             if visible {
                 let points = self.metering.node_meter_points.borrow();
+                let spectrum_points = self.metering.node_spectrum_points.borrow();
                 let meters = state.node_meters.update(
                     &state.snapshot,
                     points.iter().copied().chain(inspector_selected),
                 );
-                let spectra = if spectra_visible {
-                    state
-                        .node_spectra
-                        .update(&state.snapshot, points.iter().copied())
-                } else {
-                    state.node_spectra.update(&state.snapshot, [])
-                };
-                let reduction = state.node_reductions.update(
+                let cards = points.iter().copied().filter(|_| graph_visible);
+                let detectors = state.detector_levels.update(
                     &state.snapshot,
-                    points
-                        .iter()
-                        .copied()
-                        .take(if spectra_visible { points.len() } else { 0 })
+                    cards
+                        .clone()
+                        .filter(|id| {
+                            state
+                                .snapshot
+                                .graph
+                                .node(*id)
+                                .is_some_and(|n| n.builtin.ducker().is_some())
+                        })
                         .chain(ducker),
                 );
-                meters || spectra || reduction
+                let spectra = state.node_spectra.update(
+                    &state.snapshot,
+                    spectrum_points
+                        .iter()
+                        .copied()
+                        .filter(|_| graph_visible)
+                        .chain(eq),
+                );
+                let reduction = state
+                    .node_reductions
+                    .update(&state.snapshot, cards.chain(inspector_node));
+                meters || spectra || reduction || detectors
             } else {
                 // Nothing is registered and the inspector demand (above)
                 // cannot exist without visibility: release everything.
                 let meters = state.node_meters.update(&state.snapshot, []);
                 let spectra = state.node_spectra.update(&state.snapshot, []);
                 let reduction = state.node_reductions.update(&state.snapshot, []);
-                meters || spectra || reduction
+                let detectors = state.detector_levels.update(&state.snapshot, []);
+                meters || spectra || reduction || detectors
             }
         });
         self.sample_inspector_observation(

@@ -188,6 +188,7 @@ impl CachedPanel for GraphPanel {
         // nodes its fitted camera shows during this same layout pass.
         shell.metering.meter_points.set((false, false));
         shell.metering.node_meter_points.borrow_mut().clear();
+        shell.metering.node_spectrum_points.borrow_mut().clear();
     }
 
     fn observe_nested(
@@ -1076,6 +1077,23 @@ fn paint_graph_meter_frame(
                     }
                     continue;
                 }
+                let reading = read_card_meters(shell.state.read(cx), id);
+                // A dynamics card's attenuation dot rides the hot layer: the
+                // cached canvas strips the reduction before it paints, so only
+                // this frame's real reading may place the dot.
+                let attenuation = crate::ui::pages::graph::graph_canvas_view::dynamics_attenuation(
+                    node.curve.as_ref(),
+                    reading.as_ref().and_then(|reading| reading.reduction_db),
+                );
+                let ducker_point =
+                    if matches!(node.curve, Some(super::graph_canvas::CurveSpec::Ducker(_))) {
+                        super::headline::ducker_point_db(
+                            shell.state.read(cx).detector_levels.amplitude(id),
+                            reading.as_ref().and_then(|r| r.reduction_db),
+                        )
+                    } else {
+                        None
+                    };
                 // The canvas paints cards in frame order, later ones on
                 // top. A later card overlapping this node's meter tracks
                 // (or its spectrum plot) would be cut into by the overlay's
@@ -1098,11 +1116,14 @@ fn paint_graph_meter_frame(
                             || layout
                                 .spectrum
                                 .is_some_and(|plot| later.card.intersects(&plot))
+                            || ((attenuation.is_some() || ducker_point.is_some())
+                                && layout
+                                    .curve
+                                    .is_some_and(|curve| later.card.intersects(&curve)))
                     });
                 if covered {
                     continue;
                 }
-                let reading = read_card_meters(shell.state.read(cx), id);
                 // The curve borrows the subscription table, which the paint
                 // below cannot hold across its `cx`: copy it into the
                 // shell's scratch buffer (sized once, never reallocated at
@@ -1148,6 +1169,24 @@ fn paint_graph_meter_frame(
                                 cx,
                             );
                         }
+                        if let (Some(point), Some(bounds)) = (ducker_point, layout.curve) {
+                            super::headline::paint_ducker_point(
+                                frame.window_rect(bounds),
+                                point,
+                                layout.scale,
+                                window,
+                            );
+                        }
+                        if let Some((curve, reduction_db)) = attenuation {
+                            crate::ui::pages::graph::graph_canvas_view::paint_dynamics_attenuation(
+                                frame,
+                                layout,
+                                curve,
+                                reduction_db,
+                                node.tint(),
+                                window,
+                            );
+                        }
                         if let Some((knob, fader)) = fader {
                             crate::ui::pages::graph::graph_canvas_view::paint_fader_track(
                                 frame.window_rect(fader.dial),
@@ -1175,7 +1214,7 @@ fn paint_graph_meter_frame(
 }
 
 /// The shell's live spectrum curve for the canvas paint closure, copied
-/// out at rebuild time (an analyzer's 121 points) so the cached paint owns
+/// out at rebuild time so the cached paint owns
 /// what it draws. `None` paints the plot's furniture alone — or when the
 /// shell is gone: the handle is weak, because the closures live on the
 /// shell itself and a strong capture would retain the closed window.

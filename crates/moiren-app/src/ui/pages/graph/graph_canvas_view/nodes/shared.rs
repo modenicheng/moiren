@@ -528,22 +528,6 @@ pub(super) fn paint_anchored_text(
     );
 }
 
-/// One straight hairline between two window points.
-pub(super) fn hairline(
-    from: (f32, f32),
-    to: (f32, f32),
-    stroke: f32,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let mut builder = gpui_kit::PathBuilder::stroke(px(stroke));
-    builder.move_to(point(px(from.0), px(from.1)));
-    builder.line_to(point(px(to.0), px(to.1)));
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
-    }
-}
-
 #[cfg(test)]
 mod cover_pixels_tests {
     // Not `use super::*`: the glob chain would bind gpui_kit's `test`

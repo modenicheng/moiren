@@ -249,17 +249,13 @@ fn node_properties(
     // sections: the EQ's draggable control point and the dynamics family's
     // transfer curve render here.
     properties = match node.kind() {
-        NodeKind::Eq => properties.child(super::eq_editor::eq_section(
-            id,
-            entry,
-            snapshot.audio_settings.processing.sample_rate as f64,
-            shell,
-            cx,
-        )),
+        NodeKind::Eq => properties.child(super::eq_editor::eq_section(id, entry, shell, cx)),
         NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander | NodeKind::Limiter => {
             properties.child(headline::dynamics_section(
                 node.kind(),
                 entry,
+                id,
+                shell.inspector.plots.clone(),
                 headline::DYNAMICS_INSPECTOR_HEIGHT,
             ))
         }

@@ -122,6 +122,22 @@ impl DynamicsCurve {
         self.threshold_db - self.input_gain_db
     }
 
+    /// The attenuation indicator a published reduction places on this
+    /// curve: the threshold's input column, `measured_reduction_db` below
+    /// the 1:1 line. The x is the threshold, not a measured input — the
+    /// vertical distance to unity is the engine's own attenuation reading.
+    ///
+    /// This geometry works for every dynamics kind and through a
+    /// sidechain: attenuation is what the engine publishes, while a
+    /// detector level would belong to whichever signal fed the detector.
+    /// Callers draw the point only when a fresh reading exists (never a
+    /// substituted zero) and pin it to the plot's bottom edge when the
+    /// attenuation runs past the axis.
+    pub fn attenuation_point_db(&self, measured_reduction_db: f64) -> (f64, f64) {
+        let input = self.input_threshold_db();
+        (input, input - measured_reduction_db.max(0.0))
+    }
+
     /// Share axes between the card and inspector. Leave only a little
     /// headroom over 0 dB so a limiter at unity still reads as a ceiling.
     pub fn plot_range(&self) -> (f64, f64) {
@@ -178,10 +194,6 @@ fn reduction_db(level_db: f64, threshold_db: f64, ratio: f64, knee_db: f64) -> f
     }
 }
 
-/// Samples `f` at `samples` geometrically spaced points from `x_min` to
-/// `x_max` (both ends included, exactly, so callers can anchor axes).
-/// Requires `0 < x_min <= x_max`; the EQ frequency response is the intended
-/// use. Fewer than two samples yields zero points or the single start point.
 /// What a card's curve thumbnail draws (design 18 B3): the EQ's magnitude
 /// response over log frequency, or a dynamics transfer curve.
 #[derive(Debug, Clone)]
@@ -194,6 +206,31 @@ pub enum CurveSpec {
     Ducker(moiren_engine::processor::DuckerSettings),
 }
 
+/// A stable display axis, not the sampled bins' extrema. A lower Nyquist
+/// truncates the measured trace rather than stretching it across the plot.
+pub const FREQUENCY_AXIS_HZ: (f64, f64) = (20., 20_000.);
+pub const EQ_SPAN_DB: f64 = 24.;
+
+/// Sample the same cascade in the inspector and on the card. A narrow
+/// bell or notch can fit between log samples; include its exact center.
+pub fn eq_response(settings: &EqSettings, rate: f64) -> Vec<(f64, f64)> {
+    let (lo, hi) = FREQUENCY_AXIS_HZ;
+    let mut points = sample_curve_log_x(|hz| settings.magnitude_db(rate, hz), lo, hi, 257);
+    for band in &settings.bands {
+        let hz = band.frequency_hz;
+        if (lo..=hi).contains(&hz)
+            && let Err(index) = points.binary_search_by(|p| p.0.total_cmp(&hz))
+        {
+            points.insert(index, (hz, settings.magnitude_db(rate, hz)));
+        }
+    }
+    points
+}
+
+/// Samples `f` at `samples` geometrically spaced points from `x_min` to
+/// `x_max` (both ends included, exactly, so callers can anchor axes).
+/// Requires `0 < x_min <= x_max`; the EQ frequency response is the intended
+/// use. Fewer than two samples yields zero points or the single start point.
 pub fn sample_curve_log_x(
     f: impl Fn(f64) -> f64,
     x_min: f64,
@@ -247,30 +284,6 @@ pub fn sample_curve_linear_x(
             (x, f(x))
         })
         .collect()
-}
-
-type PlotPoint = (f64, f64);
-
-/// Intersect a segment with the horizontal plot boundaries instead of
-/// moving out-of-range samples onto a false ceiling or floor.
-pub fn clip_plot_segment(
-    a: PlotPoint,
-    b: PlotPoint,
-    min: f64,
-    max: f64,
-) -> Option<(PlotPoint, PlotPoint)> {
-    if a.1.max(b.1) < min || a.1.min(b.1) > max {
-        return None;
-    }
-    let clip = |point: PlotPoint| {
-        let y = point.1.clamp(min, max);
-        if y == point.1 {
-            point
-        } else {
-            (a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)), y)
-        }
-    };
-    Some((clip(a), clip(b)))
 }
 
 #[cfg(test)]
@@ -380,18 +393,18 @@ mod tests {
         assert_eq!(curve.transfer_db(-40.5), -120.5);
         assert_eq!(curve.transfer_db(-40.0), -40.0);
         let (min, max) = curve.plot_range();
-        let points = curve.plot_points(min, max, 64);
-        let visible: Vec<_> = points
-            .windows(2)
-            .filter_map(|pair| clip_plot_segment(pair[0], pair[1], min, max))
-            .collect();
+        // The closed branch sits far below the plot's floor and the curve
+        // jumps at the threshold; the shared plot's segment clipper
+        // (`plot::curve`) is what keeps that branch off the frame, so the
+        // polyline itself must carry both sides of the jump.
         assert_eq!(
-            visible,
-            [((-40.0, min), (-40.0, -40.0)), ((-40.0, -40.0), (max, max))]
-        );
-        assert_eq!(
-            clip_plot_segment((-50.0, -70.0), (-30.0, -50.0), -60.0, 6.0),
-            Some(((-40.0, -60.0), (-30.0, -50.0)))
+            curve.plot_points(min, max, 64),
+            vec![
+                (min, min - 80.0),
+                (-40.0, -120.0),
+                (-40.0, -40.0),
+                (max, max),
+            ]
         );
     }
 
@@ -457,5 +470,74 @@ mod tests {
         assert_eq!(single, vec![(20.0, 21.0)]);
         let single = sample_curve_linear_x(|x| x + 1.0, -60.0, 0.0, 1);
         assert_eq!(single, vec![(-60.0, -59.0)]);
+    }
+
+    /// The indicator hangs below the 1:1 line at the threshold column by
+    /// exactly the published attenuation — never at an inferred input.
+    #[test]
+    fn the_attenuation_indicator_sits_one_reduction_below_unity_at_the_threshold() {
+        let curve = DynamicsCurve::compressor(&CompressorState {
+            threshold_db: -18.0,
+            ratio: 4.0,
+            knee_db: 0.0,
+            ..Default::default()
+        });
+        let (input, output) = curve.attenuation_point_db(6.0);
+        assert_eq!(input, -18.0, "the threshold column, not a measured input");
+        assert_eq!(output, -24.0, "unity at the threshold minus 6 dB");
+        assert!((input - output - 6.0).abs() < 1e-12);
+    }
+
+    /// Input gain moves the threshold column; the vertical distance stays
+    /// the measured reduction, so makeup and output gain never shift it.
+    #[test]
+    fn attenuation_geometry_follows_the_threshold_and_the_reading_only() {
+        let curve = DynamicsCurve::compressor(&CompressorState {
+            threshold_db: -18.0,
+            ratio: 4.0,
+            knee_db: 0.0,
+            input_gain_db: 6.0,
+            makeup_gain_db: 3.0,
+            ..Default::default()
+        });
+        let (input, output) = curve.attenuation_point_db(6.0);
+        assert_eq!(input, -24.0, "threshold minus input gain");
+        assert_eq!(output, -30.0);
+        assert!((input - output - 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_limiter_indicator_uses_the_same_threshold_column() {
+        let curve = DynamicsCurve::limiter(&LimiterSettings {
+            threshold_db: -6.0,
+            ..Default::default()
+        });
+        assert_eq!(curve.attenuation_point_db(3.0), (-6.0, -9.0));
+    }
+
+    /// The gate's reduction is attenuation like any other kind's, so the
+    /// indicator covers it instead of needing a detector level.
+    #[test]
+    fn a_closed_gates_reduction_is_expressed_as_depth_below_unity() {
+        let curve = DynamicsCurve::gate(&GateSettings {
+            threshold_db: -40.0,
+            range_db: -80.0,
+            ..Default::default()
+        });
+        let (input, output) = curve.attenuation_point_db(80.0);
+        assert_eq!(input, -40.0);
+        assert_eq!(output, -120.0);
+        assert!((input - output - 80.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_negative_reading_never_raises_the_indicator_above_unity() {
+        let curve = DynamicsCurve::compressor(&CompressorState {
+            threshold_db: -18.0,
+            ratio: 0.5,
+            ..Default::default()
+        });
+        let (input, output) = curve.attenuation_point_db(-3.0);
+        assert_eq!(input, output, "no negative attenuation is invented");
     }
 }

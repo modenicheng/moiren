@@ -14,6 +14,7 @@ mod eq_editor;
 pub mod graph_canvas;
 pub mod graph_canvas_view;
 mod headline;
+mod inspector_plots;
 mod interactions;
 mod library;
 mod media_card;
@@ -34,6 +35,9 @@ pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
+// The inspector's plot layer is assembled by the shell beside the other
+// hot surfaces, so its frame and layer types cross the module boundary.
+pub(crate) use inspector_plots::{InspectorPlotFrame, InspectorPlotLayer, InspectorPlots};
 pub(in crate::ui) use media_card::sync_media_scroll;
 // Only the screenshot scenes arm the confirmation directly; they exist
 // under the test feature alone.

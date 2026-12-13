@@ -30,6 +30,7 @@ pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, me
 #[cfg(test)]
 pub(in crate::ui) use nodes::transport_look;
 pub(in crate::ui) use nodes::{CanvasShapesHandle, Paint};
+pub(in crate::ui) use nodes::{dynamics_attenuation, paint_dynamics_attenuation};
 pub(in crate::ui) use nodes::{
     paint_fader_track, paint_fault_banner, paint_fault_tooltip, paint_meter_bars, paint_node,
     paint_recording_clocks, paint_spectrum_body, paint_virtual_fader,

@@ -163,9 +163,11 @@ impl CachedPanel for InspectorPanel {
     }
 
     fn on_rebuild(&self, shell: &mut Self::Owner) {
-        // The inspector's canvases register their meter tracks during this
-        // same layout pass; stale placements must not survive a rebuild.
+        // The inspector's canvases register their meter tracks and plot
+        // plates during this same layout pass; stale placements must not
+        // survive a rebuild.
         shell.inspector.meters.reset();
+        shell.inspector.plots.reset();
     }
 
     fn observe_nested(
@@ -492,6 +494,7 @@ pub(super) fn inspector_host(
             inspector_panel_for(shell, window),
         ))
         .child(shell.inspector.meter_layer.clone())
+        .child(shell.inspector.plot_layer.clone())
         .child(edge_handle(
             "inspector-toggle",
             shell.chrome.inspector_open,
@@ -723,6 +726,12 @@ pub(crate) struct InspectorState {
     pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
     pub(crate) meters: InspectorMeterFrame,
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,
+    /// The plot bounds the cached panel registered this rebuild, painted
+    /// live by [`crate::ui::pages::graph::InspectorPlots`]: the cached
+    /// panel freezes per-frame paint, so the analyzer trace and response
+    /// belong on the layer.
+    pub(crate) plots: crate::ui::pages::graph::InspectorPlotFrame,
+    pub(crate) plot_layer: Entity<crate::ui::pages::graph::InspectorPlotLayer>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) panel: Entity<InspectorPanelHost>,
     pub(super) collapsed_sections: u16,
