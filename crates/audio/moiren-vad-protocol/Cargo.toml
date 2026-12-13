@@ -44,7 +44,7 @@ moiren-audio-clock = { path = "../moiren-audio-clock" }
 # gates; on Linux the cfg(windows) PCM owner compiles out, so the lib half of
 # the filter matches nothing there exactly as it did before the extraction.
 [package.metadata.moiren.ci]
-tier = 46
+tier = 47
 platform = "portable"
 features-test = ""
 features-lint = ""

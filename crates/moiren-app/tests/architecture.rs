@@ -27,9 +27,11 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     ("moiren-engine", 40),
     // Both audio crates depend on engine and are depended on by
     // windows-audio; the vad contract suite additionally dev-depends on
-    // audio-clock, which fixes their relative order.
+    // audio-clock, which fixes their relative order. Tier 46 stays free
+    // for moiren-project (no edge to either audio crate), so the two
+    // extraction lines do not collide on a number when they merge.
     ("moiren-audio-clock", 45),
-    ("moiren-vad-protocol", 46),
+    ("moiren-vad-protocol", 47),
     ("moiren-windows-audio", 50),
     ("moiren-app", 60),
 ];
