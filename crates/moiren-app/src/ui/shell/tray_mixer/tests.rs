@@ -33,6 +33,28 @@ fn poll_until(
     }
 }
 
+#[gpui_kit::test]
+fn opening_the_tray_preserves_the_workstation_palette(cx: &mut TestAppContext) {
+    use crate::ui::theme;
+    use gpui_kit::component::Theme;
+
+    cx.update(gpui_kit::init);
+    cx.update(theme::apply_component_tokens);
+    let runtime = ServiceRuntime::spawn().unwrap();
+    let handle = runtime.handle();
+    let snapshot = crate::ui::state::initial_snapshot(&handle).unwrap();
+    let state = cx.new(|_| UiState::new(handle.clone(), snapshot));
+    let (_, cx) = cx.add_window_view(|window, cx| TrayMixer::new(state, None, window, cx));
+    handle.request_exit();
+    runtime.join().unwrap();
+    cx.update(|_, cx| {
+        let colors = &Theme::global(cx).colors;
+        assert_eq!(colors.primary, theme::controls::PRIMARY);
+        assert_eq!(colors.ring, theme::controls::PRIMARY);
+        assert_eq!(colors.danger, theme::DANGER);
+    });
+}
+
 /// The two halves of the flyout's meter pipeline must stay wired together:
 /// the strips' canvases register into the frame the hot surface reads, and
 /// the hot layer paints them. The surfaces drifting apart left the flyout

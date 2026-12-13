@@ -2,6 +2,14 @@
 
 pub use moiren_ui_kit::theme::*;
 
+/// Changing mode reloads the shared palette even when already dark. Install
+/// the workstation colors last, whichever desktop window opens first.
+pub(super) fn install(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    use gpui_kit::component::{Theme, ThemeMode};
+    Theme::change(ThemeMode::Dark, Some(window), cx);
+    apply_component_tokens(cx);
+}
+
 /// The plugin editor strip renders through GDI, so `moiren-plugin-host`
 /// hand-copies these three tokens into `COLORREF` constants instead of
 /// consuming the `Hsla` values. This is the only place that sees both sides,

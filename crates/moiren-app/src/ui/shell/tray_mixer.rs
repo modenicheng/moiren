@@ -106,7 +106,7 @@ impl TrayMixer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        component::Theme::change(component::ThemeMode::Dark, Some(window), cx);
+        theme::install(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.on_release(|this, cx| this.release_desktop(cx)).detach();

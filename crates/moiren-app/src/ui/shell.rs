@@ -397,8 +397,7 @@ impl StudioShell {
         desktop: Option<WeakEntity<desktop::Desktop>>,
         startup: Option<crate::project::DesktopPreferences>,
     ) -> Self {
-        component::Theme::change(component::ThemeMode::Dark, Some(window), cx);
-        crate::ui::theme::apply_component_tokens(cx);
+        crate::ui::theme::install(window, cx);
         #[cfg(windows)]
         let touchpad = {
             let mut registration = super::touchpad::TouchpadRegistration::new();
