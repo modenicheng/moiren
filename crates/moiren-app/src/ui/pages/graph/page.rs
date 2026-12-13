@@ -585,31 +585,14 @@ fn paint_dragged_entities(
                 } else {
                     (None, None)
                 };
-                // The curve borrows the subscription table, which the paint
-                // below cannot hold across its `cx`: copy it into the
-                // shell's scratch buffer, exactly as the meter frame does
-                // for the analyzer cards it paints. The shaping cache borrows
-                // the graph view too, so it is taken after the scratch, per
-                // card.
-                let axis = if node.spectrum {
-                    let state = shell.state.read(cx);
-                    let curve = state.node_spectra.curve(id);
-                    shell.graph_view.spectrum_scratch.clear();
-                    if let Some(curve) = curve {
-                        shell
-                            .graph_view
-                            .spectrum_scratch
-                            .extend_from_slice(curve.points);
-                    }
-                    curve.map(|curve| (curve.lo_hz, curve.hi_hz))
+                let spectrum = if node.spectrum {
+                    copy_spectrum(
+                        &mut shell.graph_view.spectrum_scratch,
+                        shell.state.read(cx).node_spectra.curve(id),
+                    )
                 } else {
                     None
                 };
-                let spectrum = axis.map(|(lo_hz, hi_hz)| crate::ui::monitoring::SpectrumCurve {
-                    points: &shell.graph_view.spectrum_scratch,
-                    lo_hz,
-                    hi_hz,
-                });
                 let mut shapes = shell.graph_view.shapes.borrow_mut();
                 crate::ui::pages::graph::graph_canvas_view::paint_node(
                     frame,
@@ -1121,21 +1104,11 @@ fn paint_graph_meter_frame(
                 if covered {
                     continue;
                 }
-                // The curve borrows the subscription table, which the paint
-                // below cannot hold across its `cx`: copy it into the
-                // shell's scratch buffer (sized once, never reallocated at
-                // steady state).
-                let axis = if layout.spectrum.is_some() {
-                    let state = shell.state.read(cx);
-                    let curve = state.node_spectra.curve(id);
-                    shell.graph_view.spectrum_scratch.clear();
-                    if let Some(curve) = curve {
-                        shell
-                            .graph_view
-                            .spectrum_scratch
-                            .extend_from_slice(curve.points);
-                    }
-                    curve.map(|curve| (curve.lo_hz, curve.hi_hz))
+                let curve = if layout.spectrum.is_some() {
+                    copy_spectrum(
+                        &mut shell.graph_view.spectrum_scratch,
+                        shell.state.read(cx).node_spectra.curve(id),
+                    )
                 } else {
                     None
                 };
@@ -1146,12 +1119,6 @@ fn paint_graph_meter_frame(
                 for piece in pieces {
                     window.with_content_mask(Some(ContentMask { bounds: piece }), |window| {
                         if layout.spectrum.is_some() {
-                            let curve =
-                                axis.map(|(lo_hz, hi_hz)| crate::ui::monitoring::SpectrumCurve {
-                                    points: &shell.graph_view.spectrum_scratch,
-                                    lo_hz,
-                                    hi_hz,
-                                });
                             let mut shapes = shell.graph_view.shapes.borrow_mut();
                             crate::ui::pages::graph::graph_canvas_view::paint_spectrum_body(
                                 frame,
@@ -1216,6 +1183,7 @@ pub(in crate::ui) fn node_spectrum(
         state.node_spectra.curve(id).map(|curve| {
             crate::ui::pages::graph::graph_canvas_view::NodeSpectrumReading {
                 points: curve.points.into(),
+                peaks: curve.peaks.map(Into::into),
                 lo_hz: curve.lo_hz,
                 hi_hz: curve.hi_hz,
             }
@@ -1237,6 +1205,27 @@ pub(in crate::ui) fn node_levels(
         let this = this.upgrade()?;
         let state = this.read(cx).state.read(cx);
         read_card_meters(state, id)
+    })
+}
+
+/// Release the app borrow before painting both traces; drag and hot paint
+/// reuse one contiguous buffer rather than allocating two arrays per frame.
+fn copy_spectrum<'a>(
+    scratch: &'a mut Vec<f32>,
+    curve: Option<crate::ui::monitoring::SpectrumCurve<'_>>,
+) -> Option<crate::ui::monitoring::SpectrumCurve<'a>> {
+    let curve = curve?;
+    scratch.clear();
+    scratch.extend_from_slice(curve.points);
+    if let Some(peaks) = curve.peaks {
+        scratch.extend_from_slice(peaks);
+    }
+    let (points, peaks) = scratch.split_at(curve.points.len());
+    Some(crate::ui::monitoring::SpectrumCurve {
+        points,
+        peaks: (!peaks.is_empty()).then_some(peaks),
+        lo_hz: curve.lo_hz,
+        hi_hz: curve.hi_hz,
     })
 }
 

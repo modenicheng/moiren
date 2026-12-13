@@ -22,6 +22,12 @@ const MAX_HZ: f64 = FREQUENCY_AXIS_HZ.1;
 const DOT_RADIUS: f32 = 4.;
 const AXIS_INSET: f32 = 10.;
 const AXIS_FOOTER: f32 = 17.;
+/// The plate's resting height inside the inspector column.
+const PLOT_HEIGHT: f32 = 168.;
+/// The plate's height while the same editor is temporarily widened: the
+/// column gets wider, the graph gets taller, and every coordinate rule,
+/// interaction and paint path stays the same.
+const EXPANDED_PLOT_HEIGHT: f32 = 280.;
 const SHAPES: [EqShape; 8] = [
     EqShape::Bell,
     EqShape::LowShelf,
@@ -128,6 +134,39 @@ fn compact(
     controls::button(id, label).density(Density::Compact)
 }
 
+/// The plate height for one editor state. The resting height is the one this
+/// editor has always had; only an explicit enlarge moves it.
+fn plot_height(expanded: bool) -> f32 {
+    if expanded {
+        EXPANDED_PLOT_HEIGHT
+    } else {
+        PLOT_HEIGHT
+    }
+}
+
+/// The temporary-enlarge entry: the same section and the same plate, one
+/// state over. The shell owns the widened column and the restore path; this
+/// button only flips the node's flag, so nothing about the resting editor
+/// changes.
+fn expand_toggle(this: &Entity<StudioShell>, node: NodeId, expanded: bool) -> impl IntoElement {
+    let this = this.clone();
+    let (label, icon) = if expanded {
+        (t!("Restore EQ view"), ActionIcon::Restore)
+    } else {
+        (t!("Expand EQ view"), ActionIcon::Maximize)
+    };
+    compact("eq-expand", label)
+        .icon(icon)
+        .icon_only()
+        .on_click(move |_, _, cx| {
+            this.update(cx, |shell, cx| {
+                let open = shell.inspector.dials.eq_expanded == Some(node);
+                shell.inspector.dials.eq_expanded = (!open).then_some(node);
+                cx.notify();
+            });
+        })
+}
+
 pub(super) fn eq_section(
     node: NodeId,
     entry: &crate::service::GraphNodeState,
@@ -140,6 +179,7 @@ pub(super) fn eq_section(
     let this = cx.entity();
     let selected = shell.inspector.dials.eq_band(node, settings).copied();
     let menu_open = shell.inspector.dials.eq_shape_menu == Some(node);
+    let expanded = shell.inspector.dials.eq_expanded == Some(node);
     let mut selector = div()
         .flex()
         .flex_wrap()
@@ -175,6 +215,7 @@ pub(super) fn eq_section(
                 move |_, _, cx| this.update(cx, |shell, cx| add_band(shell, node, None, cx))
             }),
     );
+    selector = selector.child(expand_toggle(&this, node, expanded));
 
     let mut view = div()
         .flex()
@@ -186,7 +227,11 @@ pub(super) fn eq_section(
             settings.clone(),
             selected.map(|band| band.id),
             shell.inspector.plots.clone(),
+            plot_height(expanded),
         ))
+        // The analyzer controls for the trace under the response: one row
+        // shared by both editor sizes, wired by the spectrum surface.
+        .child(super::spectrum_controls::view(shell, cx))
         .child(selector);
     if let Some(band) = selected {
         let id = band.id;
@@ -360,6 +405,7 @@ fn plot(
     settings: EqSettings,
     selected: Option<u8>,
     plots: InspectorPlotFrame,
+    height: f32,
 ) -> impl IntoElement {
     let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
     let canvas_bounds = bounds.clone();
@@ -379,7 +425,11 @@ fn plot(
         .id("eq-editor")
         .relative()
         .w_full()
-        .h(px(168.))
+        // The section's width follows the column; only the height is the
+        // editor's own choice. Enlarging it must not move a single
+        // coordinate rule: `plot_area`/`position` derive everything from the
+        // plate bounds, so the same interactions paint where they hit.
+        .h(px(height))
         .flex_none()
         .rounded(px(theme::RADIUS_MD))
         .overflow_hidden()
@@ -583,9 +633,10 @@ fn eq_spectrum_status(state: &UiState, node: NodeId) -> String {
 }
 
 /// Paint one EQ plate: the shared logarithmic grid, the Eq node's real
-/// post-strip spectrum under it, then the response and the band points. The
-/// two vertical scales stay distinct: the analyzer trace is dBFS down to the
-/// shared spectrum floor, the response is band gain in dB around unity.
+/// post-strip spectrum and its max-hold line under it, then the response and
+/// the band points. The two vertical scales stay distinct: the analyzer trace
+/// is dBFS down to the shared spectrum floor, the response is band gain in dB
+/// around unity.
 pub(super) fn paint_eq_plot(
     bounds: Bounds<Pixels>,
     node: NodeId,
@@ -781,8 +832,8 @@ mod tests {
     // the plain `#[test]` below would expand into itself. Import the units
     // under test by name.
     use super::{
-        DB_SPAN, MAX_HZ, MIN_HZ, SPECTRUM_FLOOR_DB, frequency, log_x, plot_area, position,
-        spectrum_status_text,
+        DB_SPAN, EXPANDED_PLOT_HEIGHT, MAX_HZ, MIN_HZ, PLOT_HEIGHT, SPECTRUM_FLOOR_DB, frequency,
+        log_x, plot_area, plot_height, position, spectrum_status_text,
     };
     use crate::service::SessionPhase;
     use crate::ui::monitoring::MeterStatus;
@@ -790,7 +841,58 @@ mod tests {
     use moiren_i18n::t;
 
     fn plate() -> Bounds<Pixels> {
-        plot_area(Bounds::new(point(px(0.), px(0.)), size(px(280.), px(168.))))
+        plot_area(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(280.), px(PLOT_HEIGHT)),
+        ))
+    }
+
+    #[test]
+    fn enlarging_the_editor_leaves_the_resting_plate_alone() {
+        // The resting editor is the one this section always had; the enlarged
+        // state is opt-in, taller, and the only thing that moves. Bit
+        // comparison keeps the assertion exact without a float `==`.
+        assert_eq!(plot_height(false).to_bits(), PLOT_HEIGHT.to_bits());
+        assert_eq!(PLOT_HEIGHT.to_bits(), 168_f32.to_bits());
+        assert_eq!(plot_height(true).to_bits(), EXPANDED_PLOT_HEIGHT.to_bits());
+        assert!(plot_height(true).to_bits() > plot_height(false).to_bits());
+    }
+
+    #[test]
+    fn the_enlarged_plate_keeps_the_same_coordinate_mapping() {
+        // Same rules, bigger box: the log span still starts at the left edge,
+        // the response still spans ±24 dB over the plate's full height, and a
+        // hit at a band's projected center still lands on that band.
+        let area = plot_area(Bounds::new(
+            point(px(0.), px(0.)),
+            size(px(720.), px(EXPANDED_PLOT_HEIGHT)),
+        ));
+        let left = position(area, MIN_HZ, 0.);
+        let right = position(area, MAX_HZ, 0.);
+        assert!((f32::from(right.x) - f32::from(left.x) - f32::from(area.size.width)).abs() < 1e-3);
+        assert!(
+            (f32::from(position(area, 1_000., DB_SPAN).y) - f32::from(area.origin.y)).abs() < 1e-3
+        );
+        assert!(
+            (f32::from(position(area, 1_000., -DB_SPAN).y)
+                - f32::from(area.origin.y + area.size.height))
+            .abs()
+                < 1e-3
+        );
+        assert!(
+            (f32::from(position(area, 1_000., 0.).y)
+                - f32::from(area.origin.y + area.size.height * 0.5))
+            .abs()
+                < 1e-3
+        );
+        let mut settings = super::EqSettings::default();
+        settings.bands[0].frequency_hz = 1_000.;
+        settings.bands[0].gain_db = 6.;
+        let center = position(area, 1_000., 6.);
+        assert_eq!(
+            super::hit_band(&settings, area, center, None).map(|band| band.id),
+            Some(settings.bands[0].id)
+        );
     }
 
     #[test]

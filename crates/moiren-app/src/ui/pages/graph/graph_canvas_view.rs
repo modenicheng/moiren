@@ -67,6 +67,7 @@ pub(in crate::ui) type NodeLevelsFn =
 /// subscription table (the hot layer reads that table directly).
 pub(in crate::ui) struct NodeSpectrumReading {
     pub points: Box<[f32]>,
+    pub peaks: Option<Box<[f32]>>,
     pub lo_hz: f64,
     pub hi_hz: f64,
 }
@@ -75,6 +76,7 @@ impl NodeSpectrumReading {
     pub fn curve(&self) -> SpectrumCurve<'_> {
         SpectrumCurve {
             points: &self.points,
+            peaks: self.peaks.as_deref(),
             lo_hz: self.lo_hz,
             hi_hz: self.hi_hz,
         }

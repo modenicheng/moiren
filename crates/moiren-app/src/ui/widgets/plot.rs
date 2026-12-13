@@ -402,6 +402,33 @@ pub(crate) fn spectrum(
     scale: f32,
     window: &mut Window,
 ) {
+    if let Some(peaks) = data.peaks {
+        spectrum_trace(
+            plot,
+            axis,
+            crate::ui::monitoring::SpectrumCurve {
+                points: peaks,
+                peaks: None,
+                ..data
+            },
+            tint.opacity(0.65),
+            scale,
+            false,
+            window,
+        );
+    }
+    spectrum_trace(plot, axis, data, tint, scale, true, window);
+}
+
+fn spectrum_trace(
+    plot: &Plot,
+    axis: (f64, f64),
+    data: crate::ui::monitoring::SpectrumCurve<'_>,
+    tint: Hsla,
+    scale: f32,
+    filled: bool,
+    window: &mut Window,
+) {
     use crate::ui::monitoring::SPECTRUM_FLOOR_DB as FLOOR;
     let count = data.points.len();
     if count < 2
@@ -426,8 +453,12 @@ pub(crate) fn spectrum(
     let domain = Domain::new(XAxis::Linear, (axis.0.ln(), axis.1.ln()), (floor, 0.));
     let per_knot = spectrum_samples_per_knot(plot.width(), count - 1);
     let trace = SpectrumTrace::new(data.points, origin, step, floor, per_knot);
-    let mut fill = PathBuilder::fill();
-    let mut line = PathBuilder::stroke(px(spectrum_width(scale)));
+    let mut fill = filled.then(PathBuilder::fill);
+    let mut line = PathBuilder::stroke(px(if filled {
+        spectrum_width(scale)
+    } else {
+        scale.max(0.75)
+    }));
     let bottom = px(plot.y_of(floor, floor, 0.));
     let mut previous = None;
     for (hz, db) in trace {
@@ -442,18 +473,22 @@ pub(crate) fn spectrum(
                 line.line_to(current);
             }
         } else {
-            fill.move_to(point(current.x, bottom));
+            if let Some(fill) = &mut fill {
+                fill.move_to(point(current.x, bottom));
+            }
             line.move_to(current);
         }
-        fill.line_to(current);
+        if let Some(fill) = &mut fill {
+            fill.line_to(current);
+        }
         previous = Some((current, above));
     }
-    if let Some((last, _)) = previous {
+    if let (Some(mut fill), Some((last, _))) = (fill, previous) {
         fill.line_to(point(last.x, bottom));
         fill.close();
-    }
-    if let Ok(path) = fill.build() {
-        window.paint_path(path, theme::halo(tint));
+        if let Ok(path) = fill.build() {
+            window.paint_path(path, theme::halo(tint));
+        }
     }
     if let Ok(path) = line.build() {
         window.paint_path(path, tint);

@@ -80,6 +80,71 @@ fn select_first_node(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn eq_view_controls_rebuild_one_plate_without_dispatching_project_edits(cx: &mut TestAppContext) {
+    use crate::ui::monitoring::{SpectrumPeakHold, SpectrumSmoothing};
+    use crate::ui::shell::test_harness::wait_for;
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    open_graph_page(cx);
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                kind: NodeKind::Eq,
+                channels: 2,
+            }));
+        })
+    });
+    let eq = wait_for(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .nodes()
+                .iter()
+                .find(|n| n.kind() == NodeKind::Eq)
+                .map(|n| n.id())
+        })
+    });
+    let requests = view.update(cx, |shell, cx| {
+        shell.selection.node = Some(eq);
+        cx.notify();
+        shell.state.read(cx).dispatched.len()
+    });
+    cached_frame(cx);
+    let plate =
+        |cx: &mut VisualTestContext| cx.update(|window, _| window.find("eq-editor").bounds().size);
+    let normal = plate(cx);
+    for control in ["spectrum-average-1", "spectrum-peak-hold", "eq-expand"] {
+        cx.update(|window, cx| window.click(control, cx));
+        cached_frame(cx);
+    }
+    settle_spring(cx);
+    let wide = plate(cx);
+    assert!(
+        wide.width > normal.width && wide.height > normal.height,
+        "{normal:?} → {wide:?}"
+    );
+    view.read_with(cx, |shell, cx| {
+        let state = shell.state.read(cx);
+        assert_eq!(
+            state.node_spectra.options().smoothing,
+            SpectrumSmoothing::Light
+        );
+        assert_eq!(state.node_spectra.options().peak_hold, SpectrumPeakHold::On);
+        assert_eq!(shell.inspector.plots.read().unwrap().iter().count(), 1);
+        assert_eq!(state.dispatched.len(), requests);
+    });
+    cx.simulate_keystrokes("escape");
+    settle_spring(cx);
+    assert_eq!(plate(cx), normal);
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
 fn inspector_sections_open_independently_and_respond_to_enter(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     open_graph_page(cx);

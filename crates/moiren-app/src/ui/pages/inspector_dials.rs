@@ -608,6 +608,7 @@ pub(crate) struct InspectorDials {
     pub(crate) eq_selection: Option<(NodeId, u8)>,
     pub(crate) eq_drag: Option<(NodeId, EqBand, gpui_kit::Point<Pixels>)>,
     pub(crate) eq_shape_menu: Option<NodeId>,
+    pub(crate) eq_expanded: Option<NodeId>,
 }
 
 impl InspectorDials {
@@ -641,6 +642,7 @@ impl InspectorDials {
             eq_selection: None,
             eq_drag: None,
             eq_shape_menu: None,
+            eq_expanded: None,
         }
     }
 }
