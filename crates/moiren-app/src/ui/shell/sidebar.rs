@@ -115,8 +115,14 @@ impl CachedPanel for InspectorPanel {
                 .map(|confirm| confirm.target()),
             media_import_dialog: shell.graph_view.media_import_dialog,
             editing_dial: shell.inspector.dials.editing,
-            editing_value: shell.mixer.presentation.editing_value,
-            editing_balance: shell.mixer.presentation.editing_balance,
+            editing_value: shell
+                .mixer
+                .presentation
+                .fader_editor(crate::ui::editors::EditSurface::Inspector),
+            editing_balance: shell
+                .mixer
+                .presentation
+                .balance_editor(crate::ui::editors::EditSurface::Inspector),
             editing_node_gain: shell.mixer.presentation.editing_node_gain,
             editing_node_pan: shell.mixer.presentation.editing_node_pan,
             editing_send: shell.mixer.presentation.editing_send,

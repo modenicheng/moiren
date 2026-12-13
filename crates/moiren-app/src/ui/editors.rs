@@ -443,6 +443,13 @@ fn send_behavior(
     }
 }
 
+/// Both surfaces display the same snapshot but only one may mount the input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditSurface {
+    Strip,
+    Inspector,
+}
+
 /// Which click-to-type editor family a readout belongs to. The strip fader
 /// readout and the inspector Fader row share [`Self::Fader`]; the Gain and
 /// Pan node fields stay separate families because a Gain/Pan node also has a
@@ -503,6 +510,7 @@ impl EditableValueFamily {
 /// by [`sync_value_inputs`].
 pub(crate) fn start_value_edit(
     this: Entity<StudioShell>,
+    surface: EditSurface,
     family: EditableValueFamily,
     id: NodeId,
     prefill: impl Fn(&GraphSnapshot) -> String + 'static,
@@ -510,6 +518,7 @@ pub(crate) fn start_value_edit(
     move |_, window, cx| {
         let focused = this.update(cx, |shell, cx| {
             let text = prefill(&shell.state.read(cx).snapshot.graph);
+            shell.mixer.presentation.edit_surface = surface;
             let (editing, inputs) = family.parts(shell);
             *editing = Some(id);
             let focused = inputs.get(&id).cloned();

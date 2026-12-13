@@ -11,8 +11,8 @@ use moiren_i18n::t;
 use super::*;
 use crate::service::GraphEdit;
 use crate::ui::editors::{
-    EditableValueFamily, fader_readout_gain, gain_db_text, node_controls, reset_clip_on_click,
-    start_value_edit,
+    EditSurface, EditableValueFamily, fader_readout_gain, gain_db_text, node_controls,
+    reset_clip_on_click, start_value_edit,
 };
 use crate::ui::pages::inspector_dials::{Dial, dial_control};
 use crate::ui::ports::{InputMark, input_mark, main_input_index};
@@ -494,14 +494,24 @@ fn channel_strip(
             editable_value(
                 format!("inspector-fader-{id:?}"),
                 db_text(fader_readout_gain(Some(slot), entry.mixer.gain, cx)),
-                shell.mixer.presentation.editing_value == Some(id),
+                shell
+                    .mixer
+                    .presentation
+                    .fader_editor(EditSurface::Inspector)
+                    == Some(id),
                 &shell.mixer.presentation.value_inputs[&id],
-                start_value_edit(cx.entity(), EditableValueFamily::Fader, id, move |graph| {
-                    graph
-                        .node(id)
-                        .map(|node| gain_db_text(node.mixer.gain))
-                        .unwrap_or_default()
-                }),
+                start_value_edit(
+                    cx.entity(),
+                    EditSurface::Inspector,
+                    EditableValueFamily::Fader,
+                    id,
+                    move |graph| {
+                        graph
+                            .node(id)
+                            .map(|node| gain_db_text(node.mixer.gain))
+                            .unwrap_or_default()
+                    },
+                ),
                 px(theme::TEXT_CAPTION),
                 TextAlign::Center,
             )

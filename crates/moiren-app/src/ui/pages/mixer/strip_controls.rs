@@ -3,7 +3,9 @@
 //! shared with the graph inspector's channel strip.
 
 use super::*;
-use crate::ui::editors::{EditableValueFamily, balance_text, pan_step, start_value_edit};
+use crate::ui::editors::{
+    EditSurface, EditableValueFamily, balance_text, pan_step, start_value_edit,
+};
 use crate::ui::widgets::scroll_step::{ScrollGesture, scroll_gesture};
 
 #[derive(Clone)]
@@ -54,7 +56,7 @@ pub(crate) fn balance(
     }
     let value = entry.mixer.balance.clamp(-1., 1.);
     let position = ((value as f32) + 1.) * 0.5;
-    let editing = shell.mixer.presentation.editing_balance == Some(id);
+    let editing = shell.mixer.presentation.balance_editor(EditSurface::Strip) == Some(id);
     let track_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
     let this = cx.entity();
     let drag_this = this.clone();
@@ -178,6 +180,7 @@ pub(crate) fn balance(
                 &shell.mixer.presentation.balance_inputs[&id],
                 start_value_edit(
                     cx.entity(),
+                    EditSurface::Strip,
                     EditableValueFamily::Balance,
                     id,
                     move |graph| {

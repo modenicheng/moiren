@@ -10,8 +10,8 @@ pub(crate) mod page;
 mod routing;
 pub(crate) mod strip_controls;
 use crate::ui::editors::{
-    EditableValueFamily, fader_readout_gain, gain_db_text, node_controls, reset_clip_on_click,
-    start_value_edit,
+    EditSurface, EditableValueFamily, fader_readout_gain, gain_db_text, node_controls,
+    reset_clip_on_click, start_value_edit,
 };
 use crate::ui::widgets::fader::{FaderScale, fader, ruler};
 // The slider/click-to-type editing kernel shared with the graph inspector
@@ -163,7 +163,7 @@ fn strip_body(
         .child(strip_controls::balance(shell, entry, channels, cx))
         .child(node_controls(shell, entry, channels, cx))
         .child({
-            let editing = shell.mixer.presentation.editing_value == Some(id);
+            let editing = shell.mixer.presentation.fader_editor(EditSurface::Strip) == Some(id);
             editable_value(
                 SharedString::from(format!("strip-readout-{id:?}")),
                 db_text(fader_readout_gain(
@@ -173,12 +173,18 @@ fn strip_body(
                 )),
                 editing,
                 &shell.mixer.presentation.value_inputs[&id],
-                start_value_edit(cx.entity(), EditableValueFamily::Fader, id, move |graph| {
-                    graph
-                        .node(id)
-                        .map(|node| gain_db_text(node.mixer.gain))
-                        .unwrap_or_default()
-                }),
+                start_value_edit(
+                    cx.entity(),
+                    EditSurface::Strip,
+                    EditableValueFamily::Fader,
+                    id,
+                    move |graph| {
+                        graph
+                            .node(id)
+                            .map(|node| gain_db_text(node.mixer.gain))
+                            .unwrap_or_default()
+                    },
+                ),
                 px(12.),
                 TextAlign::Center,
             )

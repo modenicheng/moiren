@@ -5,8 +5,8 @@ use crate::service::{
     InputSelection,
 };
 use crate::ui::editors::{
-    EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text, commit_closure,
-    fold_minus, gain_db_text, parse_pan, start_value_edit, sync_slider_range,
+    EditSurface, EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text,
+    commit_closure, fold_minus, gain_db_text, parse_pan, start_value_edit, sync_slider_range,
 };
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::{fader::SliderBehavior, rotary::rotary};
@@ -607,7 +607,10 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
     let label = if let Some((id, family)) = legacy {
         let (editing, input) = match family {
             EditableValueFamily::Balance => (
-                shell.mixer.presentation.editing_balance,
+                shell
+                    .mixer
+                    .presentation
+                    .balance_editor(EditSurface::Inspector),
                 &shell.mixer.presentation.balance_inputs[&id],
             ),
             EditableValueFamily::NodeGain => (
@@ -630,7 +633,7 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
             readout,
             editing == Some(id),
             input,
-            start_value_edit(this, family, id, move |graph| {
+            start_value_edit(this, EditSurface::Inspector, family, id, move |graph| {
                 let (_, current) = dial.read(graph).expect("editing current dial");
                 match family {
                     EditableValueFamily::Balance => balance_text(current),

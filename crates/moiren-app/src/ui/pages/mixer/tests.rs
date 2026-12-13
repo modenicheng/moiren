@@ -3461,6 +3461,39 @@ fn fader_readout_editor_occupies_the_label_box(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn mixer_and_inspector_mount_only_the_clicked_fader_editor(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    activate_window(cx);
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let (id, input) = view.update(cx, |shell, cx| {
+        let id = shell.mixer.presentation.order[0];
+        shell.selection.node = Some(id);
+        shell.selection.route = None;
+        cx.notify();
+        (id, shell.mixer.presentation.value_inputs[&id].clone())
+    });
+    crate::ui::shell::test_harness::settle_panels(cx);
+    for label in [readout_of(id), format!("inspector-fader-{id:?}").into()] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let bounds = window.find(label.clone()).bounds();
+            window.click(label, cx);
+            window.render_frame(cx);
+            let editor = window.find(("editable-editor", input.entity_id())).bounds();
+            assert!(bounds.contains(&editor.center()));
+        });
+        type_and_commit(&view, cx, &input, "-6");
+    }
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
 fn balance_label_click_to_type_commits_valid_and_rejects_invalid(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(px(1440.), px(900.)));

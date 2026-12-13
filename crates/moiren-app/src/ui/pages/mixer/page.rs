@@ -146,8 +146,16 @@ impl StripPanel {
                 .iter()
                 .position(|node| *node == id)
                 .unwrap_or(0),
-            editing_value: shell.mixer.presentation.editing_value == Some(id),
-            editing_balance: shell.mixer.presentation.editing_balance == Some(id),
+            editing_value: shell
+                .mixer
+                .presentation
+                .fader_editor(crate::ui::editors::EditSurface::Strip)
+                == Some(id),
+            editing_balance: shell
+                .mixer
+                .presentation
+                .balance_editor(crate::ui::editors::EditSurface::Strip)
+                == Some(id),
             scroll: if docked {
                 shell.mixer.dock_scroll.offset()
             } else {
