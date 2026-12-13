@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::*;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::service::AppSnapshot;
 use crate::ui::ports::{InputMark, input_mark};

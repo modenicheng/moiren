@@ -21,7 +21,6 @@ use moiren_plugins::{
     scan::{self, PluginCandidate},
     spec::{PluginDescriptor, PluginFormat, PluginParameterSpec},
 };
-use serde::{Deserialize, Serialize};
 
 use super::{
     BackendError, PluginScanConfig, PluginScanProgress,
@@ -608,15 +607,9 @@ fn assignment_identity(id: &str) -> Option<(PluginFormat, &str, &Path)> {
     Some((format, class, Path::new(path)))
 }
 
-/// The project's stable plugin ID and optional saved state or factory preset.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PluginAssignment {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset: Option<Vec<u8>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset_program: Option<u32>,
-}
+// The persisted assignment value moved to moiren-app-model; this re-export
+// keeps the `crate::service::` and `super::` paths stable.
+pub use moiren_app_model::PluginAssignment;
 
 pub fn empty_library() -> Arc<PluginLibrary> {
     Arc::new(PluginLibrary::default())

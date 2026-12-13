@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::graph_canvas::{
     Camera, CanvasFrame, CanvasNode, CanvasWire, CanvasWorld, ConnectionCandidate,

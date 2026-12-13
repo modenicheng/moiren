@@ -5,70 +5,26 @@ use super::{
     RecordingCard, SessionGeneration, SessionSpec, validate_exports,
 };
 use moiren_core::graph::{EdgeId, LogicalGraph, NodeId, NodeKind, PortId, SendParams};
-mod builtin;
 mod candidate;
-mod compressor;
 mod edit;
 mod journal;
 mod mixer;
 mod preparation;
 mod revisions;
 mod sidechain;
-pub use builtin::{BuiltinState, channel_weights};
+// The persisted node-state and card-value domains (builtins, compressor,
+// mixer, node state, fault subjects, validators) moved to moiren-app-model;
+// this re-export keeps the `crate::service::` and `super::` paths stable.
 pub(crate) use candidate::edit_parameter_values;
 use candidate::node_of_port;
-pub use candidate::validate_node_state;
-pub use compressor::{CompressorParameter, CompressorState};
 use journal::UndoJournal;
-pub use mixer::{MixerModeLabel, MixerState};
+pub use moiren_app_model::{
+    BuiltinState, CompressorParameter, CompressorState, GraphFault, GraphNodeState, GraphSubject,
+    MixerModeLabel, MixerState, NODE_TINT_COUNT, channel_weights, validate_node_state,
+};
 pub use preparation::clock_master;
 pub(super) use preparation::plugin_entry;
 pub use sidechain::{BuiltinValue, DynamicsProcessor, SidechainParameter, SidechainValueError};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct GraphNodeState {
-    pub id: NodeId,
-    pub label: String,
-    pub gain: f64,
-    pub pan: f64,
-    pub mono: bool,
-    pub swap: bool,
-    pub mixer: MixerState,
-    pub compressor: CompressorState,
-    pub builtin: BuiltinState,
-    pub source: Option<InputSelection>,
-    pub output_endpoint_id: Option<String>,
-    /// The Plugin node's assignment, resolved against the service's plugin
-    /// library at preparation time; `None` on every other kind.
-    pub plugin: Option<PluginAssignment>,
-    /// User-chosen card tint as an index into the fixed theme palette
-    /// (see [`NODE_TINT_COUNT`]); `None` keeps the category tint.
-    pub tint: Option<u8>,
-    /// The Media playlist node's playlists; `None` on every other kind.
-    pub media: Option<MediaState>,
-}
-
-/// How many entries the node tint palette has. The palette itself is a
-/// UI concern; the service only guards the index.
-pub const NODE_TINT_COUNT: u8 = 8;
-
-/// Where a fault points, in user-visible terms: a channel strip, a route
-/// between two ports, or the project as a whole.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GraphSubject {
-    Node(NodeId),
-    Route(PortId, PortId),
-    Graph,
-}
-
-/// A rustc-style fault: what is wrong, where, and how to fix it. Causes are
-/// user language and never describe internal runtime state.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GraphFault {
-    pub subject: GraphSubject,
-    pub cause: String,
-    pub hint: Option<String>,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphSnapshot {

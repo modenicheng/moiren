@@ -7,7 +7,7 @@ use moiren_engine::meter::signal::ChannelLevel;
 
 pub(crate) use gpui_kit::prelude::*;
 pub(crate) use gpui_kit::*;
-pub(crate) use rust_i18n::t;
+pub(crate) use moiren_i18n::t;
 
 pub(crate) use super::actions;
 pub(crate) use super::monitoring::{ClipLatch, DisplayLevel, MeterDisplay, MeterSubscriptions};

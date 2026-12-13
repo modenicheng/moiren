@@ -6,7 +6,7 @@ use crate::ui::editors::{
     sync_sliders, sync_value_inputs,
 };
 use crate::ui::widgets::fader::{send_gain, send_value};
-use rust_i18n::t;
+use moiren_i18n::t;
 use std::collections::BTreeMap;
 
 pub(crate) struct MixerPresentation {

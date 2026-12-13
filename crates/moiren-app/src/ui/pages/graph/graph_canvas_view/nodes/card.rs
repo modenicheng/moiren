@@ -3,7 +3,7 @@ use gpui_kit::{
     Window, point, px, size,
 };
 use moiren_core::graph::PortKind;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout};
 use crate::ui::theme;

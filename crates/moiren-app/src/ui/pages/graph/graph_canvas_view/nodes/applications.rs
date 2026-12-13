@@ -2,7 +2,7 @@ use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, FontWeight, PaintQuad, Pixels, Point,
     TransformationMatrix, Window, point, px, size,
 };
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::service::{AppSnapshot, VadApplicationMoveFailure, VadApplicationMoveStatus};
 use crate::ui::pages::graph::{

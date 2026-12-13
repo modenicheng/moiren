@@ -42,7 +42,7 @@ pub enum PersistenceError {
 }
 
 impl PersistenceError {
-    pub(crate) fn invalid(field: impl Into<String>, reason: impl Into<String>) -> Self {
+    pub fn invalid(field: impl Into<String>, reason: impl Into<String>) -> Self {
         Self::Invalid {
             field: field.into(),
             reason: reason.into(),
@@ -103,7 +103,7 @@ pub fn autosave_path() -> Result<PathBuf, PersistenceError> {
     Ok(autosave_at_preferences(&preferences_path()?))
 }
 
-pub(crate) fn autosave_at_preferences(preferences: &Path) -> PathBuf {
+pub fn autosave_at_preferences(preferences: &Path) -> PathBuf {
     preferences.with_file_name(AUTOSAVE_FILENAME)
 }
 
@@ -168,7 +168,7 @@ fn create_parent_directory(path: &Path) -> Result<(), PersistenceError> {
         .map_err(|error| io_error("create configuration directory", parent, error))
 }
 
-pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, PersistenceError> {
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, PersistenceError> {
     let file = File::open(path).map_err(|error| io_error("open", path, error))?;
     let mut bytes = Vec::new();
     file.take(MAX_DOCUMENT_BYTES + 1)
@@ -185,7 +185,7 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, Persisten
     })
 }
 
-pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), PersistenceError> {
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), PersistenceError> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|source| PersistenceError::Json {
         path: path.to_owned(),
         source,
@@ -203,10 +203,7 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Per
 }
 
 /// Stream the derived plugin cache without the document size limit used for projects and preferences.
-pub(crate) fn write_plugin_cache<T: Serialize>(
-    path: &Path,
-    cache: &T,
-) -> Result<(), PersistenceError> {
+pub fn write_plugin_cache<T: Serialize>(path: &Path, cache: &T) -> Result<(), PersistenceError> {
     replace_file_atomically(path, |file| {
         let mut writer = io::BufWriter::new(file);
         serde_json::to_writer(&mut writer, cache).map_err(|source| PersistenceError::Json {

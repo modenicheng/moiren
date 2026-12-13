@@ -6,7 +6,7 @@ use crate::service::{
 use crate::ui::state::UiFailure;
 use crate::ui::widgets::overlay_scrollbar::notify_owner;
 use moiren_engine::node::VirtualEndpointId;
-use rust_i18n::t;
+use moiren_i18n::t;
 use std::collections::BTreeMap;
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use std::{
 
 use super::branding::{self, TrayTheme};
 
-use rust_i18n::t;
+use moiren_i18n::t;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder, TrayIconEvent};
 

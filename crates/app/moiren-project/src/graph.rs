@@ -4,9 +4,9 @@ use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortKind, SendParams, S
 use serde::{Deserialize, Serialize};
 
 use super::{PersistenceError, SourceDocument};
-use crate::service::{
-    BuiltinState, CompressorState, GraphNodeState, GraphSnapshot, MediaState, MixerState,
-    PluginAssignment, validate_node_state,
+use moiren_app_model::{
+    BuiltinState, CompressorState, GraphNodeState, MediaState, MixerState, PluginAssignment,
+    validate_node_state,
 };
 
 const MAX_PROJECT_NODES: usize = 4096;
@@ -190,22 +190,29 @@ pub(super) fn input_count_matches(kind: GraphNodeKind, declared: usize, actual: 
 }
 
 impl GraphDocument {
-    pub fn from_snapshot(snapshot: &GraphSnapshot) -> Result<Self, PersistenceError> {
-        let ids: BTreeMap<_, _> = snapshot
-            .graph
+    /// Document projection of the candidate topology plus its node states.
+    /// The caller decomposes the service snapshot into its pure parts; the
+    /// runtime snapshot type never crosses into this crate.
+    pub fn from_parts(
+        graph: &LogicalGraph,
+        states: &[GraphNodeState],
+    ) -> Result<Self, PersistenceError> {
+        let ids: BTreeMap<_, _> = graph
             .nodes()
             .iter()
             .enumerate()
             .map(|(index, node)| (node.id(), index as u64))
             .collect();
-        let nodes = snapshot
-            .graph
+        let nodes = graph
             .nodes()
             .iter()
             .map(|node| {
-                let state = snapshot.node(node.id()).ok_or_else(|| {
-                    PersistenceError::invalid("graph.nodes", "service node metadata is missing")
-                })?;
+                let state = states
+                    .iter()
+                    .find(|state| state.id == node.id())
+                    .ok_or_else(|| {
+                        PersistenceError::invalid("graph.nodes", "service node metadata is missing")
+                    })?;
                 Ok(GraphNodeDocument {
                     id: ids[&node.id()],
                     kind: node.kind().into(),
@@ -243,48 +250,46 @@ impl GraphDocument {
                 })
             })
             .collect::<Result<Vec<_>, PersistenceError>>()?;
-        let edges =
-            snapshot
-                .graph
-                .edges()
-                .iter()
-                .map(|edge| {
-                    let source = snapshot.graph.get_node(edge.src()).map_err(|error| {
-                        PersistenceError::invalid("graph.edges", error.to_string())
+        let edges = graph
+            .edges()
+            .iter()
+            .map(|edge| {
+                let source = graph
+                    .get_node(edge.src())
+                    .map_err(|error| PersistenceError::invalid("graph.edges", error.to_string()))?;
+                let destination = graph
+                    .get_node(edge.dst())
+                    .map_err(|error| PersistenceError::invalid("graph.edges", error.to_string()))?;
+                let source_output = source
+                    .outputs()
+                    .iter()
+                    .position(|port| port.id() == edge.src_port())
+                    .ok_or_else(|| {
+                        PersistenceError::invalid("graph.edges", "source output is missing")
                     })?;
-                    let destination = snapshot.graph.get_node(edge.dst()).map_err(|error| {
-                        PersistenceError::invalid("graph.edges", error.to_string())
+                let destination_input = destination
+                    .inputs()
+                    .iter()
+                    .position(|port| port.id() == edge.dst_port())
+                    .ok_or_else(|| {
+                        PersistenceError::invalid("graph.edges", "destination input is missing")
                     })?;
-                    let source_output = source
-                        .outputs()
-                        .iter()
-                        .position(|port| port.id() == edge.src_port())
-                        .ok_or_else(|| {
-                            PersistenceError::invalid("graph.edges", "source output is missing")
-                        })?;
-                    let destination_input = destination
-                        .inputs()
-                        .iter()
-                        .position(|port| port.id() == edge.dst_port())
-                        .ok_or_else(|| {
-                            PersistenceError::invalid("graph.edges", "destination input is missing")
-                        })?;
-                    let params = edge.params();
-                    Ok(GraphEdgeDocument {
-                        source_node: ids[&source.id()],
-                        source_output,
-                        destination_node: ids[&destination.id()],
-                        destination_input,
-                        gain: params.gain,
-                        pan: params.pan,
-                        mute: params.mute,
-                        tap: match params.tap {
-                            SendTap::PreFader => SendTapDocument::PreFader,
-                            SendTap::PostFader => SendTapDocument::PostFader,
-                        },
-                    })
+                let params = edge.params();
+                Ok(GraphEdgeDocument {
+                    source_node: ids[&source.id()],
+                    source_output,
+                    destination_node: ids[&destination.id()],
+                    destination_input,
+                    gain: params.gain,
+                    pan: params.pan,
+                    mute: params.mute,
+                    tap: match params.tap {
+                        SendTap::PreFader => SendTapDocument::PreFader,
+                        SendTap::PostFader => SendTapDocument::PostFader,
+                    },
                 })
-                .collect::<Result<Vec<_>, PersistenceError>>()?;
+            })
+            .collect::<Result<Vec<_>, PersistenceError>>()?;
         let document = Self { nodes, edges };
         document.to_graph()?;
         Ok(document)

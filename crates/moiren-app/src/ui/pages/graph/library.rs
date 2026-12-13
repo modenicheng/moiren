@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use super::*;
 use crate::service::{GraphEdit, InputSelection, PluginAssignment, RequestId};

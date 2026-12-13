@@ -9,14 +9,17 @@ use moiren_engine::node::VirtualEndpointId;
 use std::path::Path;
 
 pub(super) fn document() -> anyhow::Result<ProjectDocument> {
-    let mut document = ProjectDocument::from_graph(
+    let snapshot = ServiceGraph::default().snapshot();
+    let mut document = ProjectDocument::from_parts(
         "Moiren VAD integration stage1",
-        &ServiceGraph::default().snapshot(),
+        &snapshot.exports,
+        &snapshot.graph,
+        &snapshot.nodes,
     )?;
     let graph = document
         .graph
         .as_mut()
-        .expect("from_graph retains topology");
+        .expect("from_parts retains topology");
     graph.nodes.retain(|node| node.kind != GraphNodeKind::Pan);
     for node in &mut graph.nodes {
         node.source = None;
@@ -105,7 +108,7 @@ mod tests {
     use super::*;
     use moiren_app::{
         project::GraphNodeKind,
-        service::{AudioSettings, context_from_startup_documents},
+        service::{AudioSettings, GraphPreparation, context_from_startup_documents, empty_library},
     };
     use moiren_engine::{
         host::{NodeConfig, ParameterTarget},
@@ -135,14 +138,21 @@ mod tests {
             .find(|node| node.kind == GraphNodeKind::Gain)
             .unwrap();
         assert_eq!(gain_document.gain, 0.5);
-        let restored = document.restore_graph().unwrap();
-        let engine = restored
-            .configured_engine_project(
-                256,
-                &AudioSettings::default(),
-                moiren_app::service::AudioLatencyProfile::default(),
-            )
-            .unwrap();
+        let (graph, nodes, exports) = document.restore_graph().unwrap();
+        let engine = GraphPreparation {
+            graph,
+            nodes,
+            exports,
+            revision: 0,
+            plugin_revisions: Default::default(),
+            plugins: empty_library(),
+        }
+        .configured_engine_project(
+            256,
+            &AudioSettings::default(),
+            moiren_app::service::AudioLatencyProfile::default(),
+        )
+        .unwrap();
         let mut source = None;
         let mut gain = None;
         let mut sink = None;

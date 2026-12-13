@@ -19,7 +19,7 @@ use moiren_engine::{
         Delay, DelaySettings, Eq, EqBand, EqSettings, Gate, GateSettings, Limiter, LimiterSettings,
     },
 };
-use rust_i18n::t;
+use moiren_i18n::t;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

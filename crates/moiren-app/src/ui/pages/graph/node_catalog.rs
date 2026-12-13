@@ -1,6 +1,6 @@
 use gpui_kit::Hsla;
 use moiren_core::graph::NodeKind;
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::ui::theme;
 

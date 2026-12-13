@@ -146,7 +146,7 @@ impl BuiltinState {
     /// domains and channel layouts, and preparation keeps baking the
     /// settings of the other builtin kinds into their prepared configs
     /// through here.
-    pub(super) fn node_config(&self, kind: NodeKind) -> Result<Option<NodeConfig>, String> {
+    pub fn node_config(&self, kind: NodeKind) -> Result<Option<NodeConfig>, String> {
         let (expected, config) = match self.resolved(kind) {
             Self::None => return Ok(None),
             Self::Eq(settings) => (NodeKind::Eq, NodeConfig::Eq(settings)),

@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use rust_i18n::t;
+use moiren_i18n::t;
 
 use crate::service::{
     AppRequest, GraphEdit, GraphNodeState, GraphSnapshot, MixerModeLabel, MixerState, RequestId,
