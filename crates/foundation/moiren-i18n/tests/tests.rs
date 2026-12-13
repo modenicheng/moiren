@@ -46,3 +46,20 @@ fn untranslated_source_text_falls_back_to_the_key_itself() {
         "moiren-i18n fallback probe"
     );
 }
+
+#[test]
+fn explicit_locale_lookup_preserves_the_current_ui_language() {
+    let before = moiren_i18n::current();
+    for language in moiren_i18n::UiLanguage::ALL {
+        let label = moiren_i18n::t!("Settings", locale = language.code());
+        assert_eq!(
+            label,
+            if language.code() == ENGLISH {
+                "Settings"
+            } else {
+                "设置"
+            }
+        );
+        assert_eq!(moiren_i18n::current(), before);
+    }
+}
