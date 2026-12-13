@@ -31,8 +31,12 @@ sources = ["Cargo.toml", "tools/**", "driver/**", "scripts/**"]
 concerns = ["目录职责", "新代码放哪"]
 
 [docs."FRONTEND.md"]
-sources = ["crates/moiren-app/src/ui/**"]
+sources = ["crates/moiren-app/src/ui/**", "crates/desktop/moiren-ui-kit/src/**"]
 concerns = ["UI/交互规则锚点"]
+
+[docs."docs/development/crates/moiren-ui-kit.md"]
+sources = ["crates/desktop/moiren-ui-kit/Cargo.toml", "crates/desktop/moiren-ui-kit/src/**", "crates/moiren-app/Cargo.toml"]
+concerns = ["共享控件边界", "依赖与特性转发"]
 
 [docs."docs/platform/windows-audio-threads.md"]
 sources = ["crates/moiren-windows-audio/src/engine_backend/**", "crates/moiren-windows-audio/src/capture/**"]

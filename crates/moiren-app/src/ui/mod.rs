@@ -1,6 +1,8 @@
 //! gpui-kit presentation layer. The service runtime owns audio; this module
 //! only projects snapshots into windows and dispatches [`AppRequest`]s back.
-pub(crate) mod actions;
+pub(crate) use moiren_ui_kit::actions;
+use moiren_ui_kit::{observe, scroll_policy, shared_frame};
+
 mod branding;
 // Design-review surface with no production entry point; keeping it behind the
 // feature (paired with the component_preview example's required-features)
@@ -9,12 +11,9 @@ mod branding;
 mod component_gallery;
 mod editors;
 pub mod monitoring;
-mod observe;
 mod pages;
 mod ports;
 pub mod presentation;
-mod scroll_policy;
-mod shared_frame;
 mod shell;
 mod state;
 pub(crate) mod theme;

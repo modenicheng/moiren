@@ -1,10 +1,9 @@
 //! Real native events verify the action contract independently of audio hardware.
 
-use crate::ui::theme;
-use crate::ui::{
-    ActionButton, ActionIcon, ControlSize, Density, IconButton, ToggleIconButton, WindowAction,
-    WindowControlButton, WorkspaceTab,
-};
+use super::ActionIcon;
+use super::actions::{ActionButton, ControlSize, Density, IconButton, ToggleIconButton};
+use super::navigation::{WindowAction, WindowControlButton, WorkspaceTab};
+use crate::theme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use std::{cell::Cell, rc::Rc};

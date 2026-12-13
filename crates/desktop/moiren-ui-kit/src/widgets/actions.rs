@@ -7,10 +7,10 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::action_assets::ActionIcon;
+use super::ActionIcon;
 use super::action_style::{Paint, SampleState, Skin, styled_control};
-use crate::ui::theme;
-use crate::ui::theme::controls as t;
+use crate::theme;
+use crate::theme::controls as t;
 pub use t::{ControlSize, Density};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -115,7 +115,7 @@ impl ActionButton {
         self.tooltip = Some(text.into());
         self
     }
-    pub(crate) fn track_focus(mut self, focus: &FocusHandle) -> Self {
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
     }
@@ -172,7 +172,7 @@ impl ActionButton {
     }
     // Preview-only state injection; the component gallery is the only user.
     #[cfg(feature = "component-gallery")]
-    pub(crate) fn sample(mut self, state: SampleState) -> Self {
+    pub fn sample(mut self, state: SampleState) -> Self {
         self.disabled |= matches!(state, SampleState::Disabled);
         self.sample = Some(state);
         self
@@ -311,7 +311,7 @@ impl IconButton {
         self
     }
     #[cfg(feature = "component-gallery")]
-    pub(crate) fn sample(mut self, state: SampleState) -> Self {
+    pub fn sample(mut self, state: SampleState) -> Self {
         self.button = self.button.sample(state);
         self
     }
@@ -376,7 +376,7 @@ impl ToggleIconButton {
         self
     }
     #[cfg(feature = "component-gallery")]
-    pub(crate) fn sample(mut self, state: SampleState) -> Self {
+    pub fn sample(mut self, state: SampleState) -> Self {
         self.disabled |= matches!(state, SampleState::Disabled);
         self.sample = Some(state);
         self

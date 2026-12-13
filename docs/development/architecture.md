@@ -44,6 +44,7 @@
 
 - 新 processor：配置类型在 engine（必要时 core 提供逻辑配置），RT 路径只读已准备数据；参数更新走实时参数通道，不重建图。
 - 新平台 transport：实现 engine 的 backend 契约（prepare/attach/activate/stop_and_join），不得把平台句柄类型带进 engine 公共 API。
+- 新桌面控件：无业务依赖的通用控件放在 [moiren-ui-kit](crates/moiren-ui-kit.md)，通过回调表达意图。`moiren-app` 负责页面与服务接线，不把 `AppRequest` 或服务快照引入控件库。
 - 新 feature gate：只门控"非默认消费面"；在 `Cargo.toml` 注释用途，示例用 `required-features`，CI 显式 lint 门控面。
 - 新 crate：先读 [repository.md](repository.md) 的"新增 crate / 目录 / feature gate"清单，CI 映射与文档必须同 PR 更新。
 

@@ -2082,7 +2082,13 @@ fn mixer_cached_controls_keep_live_levels_clip_reset_and_scroll_geometry(cx: &mu
         poll(&view, cx);
     }
     let before = view.read_with(cx, |shell, _| {
-        shell.mixer.geometry.track_bounds(node).unwrap()
+        shell
+            .mixer
+            .geometry
+            .read()
+            .unwrap()
+            .track_bounds(node)
+            .unwrap()
     });
     view.update(cx, |shell, cx| {
         shell.mixer.scroll.set_offset(point(px(-160.), px(0.)));
@@ -2090,7 +2096,13 @@ fn mixer_cached_controls_keep_live_levels_clip_reset_and_scroll_geometry(cx: &mu
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let after = view.read_with(cx, |shell, _| {
-        shell.mixer.geometry.track_bounds(node).unwrap()
+        shell
+            .mixer
+            .geometry
+            .read()
+            .unwrap()
+            .track_bounds(node)
+            .unwrap()
     });
     assert_eq!(after.left(), before.left() - px(160.));
     assert!(

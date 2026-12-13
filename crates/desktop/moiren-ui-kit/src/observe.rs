@@ -4,7 +4,7 @@
 //! for it: pages stay reusable under other shells.
 
 #[cfg(feature = "gpui-test")]
-pub(crate) trait TestObserve {
+pub trait TestObserve {
     type Out;
     fn gpui_test_observe(self) -> Self::Out;
 }
@@ -16,7 +16,7 @@ impl<E: gpui_kit::base::TestSupportExt> TestObserve for E {
     }
 }
 #[cfg(not(feature = "gpui-test"))]
-pub(crate) trait TestObserve {
+pub trait TestObserve {
     fn gpui_test_observe(self) -> Self;
 }
 #[cfg(not(feature = "gpui-test"))]

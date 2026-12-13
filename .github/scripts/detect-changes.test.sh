@@ -41,7 +41,7 @@ assert() {
   fi
 }
 
-ALL_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-project moiren-plugin-host moiren-windows-audio moiren-service moiren-app'
+ALL_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-project moiren-plugin-host moiren-windows-audio moiren-service moiren-ui-kit moiren-app'
 ALL_LINUX_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-project moiren-plugin-host moiren-windows-audio moiren-service'
 ALL_MIRI='moiren-signal moiren-engine moiren-windows-audio'
 
@@ -128,7 +128,7 @@ assert driver-docs vad true "$(value "$out" vad)"
 # app-model; app depends on all three), and a test-only change stays pruned
 # to the crate.
 out=$(surfaces 'crates/foundation/moiren-i18n/src/lib.rs')
-assert i18n pkgs 'moiren-i18n moiren-project moiren-service moiren-app' "$(value "$out" pkgs)"
+assert i18n pkgs 'moiren-i18n moiren-project moiren-service moiren-ui-kit moiren-app' "$(value "$out" pkgs)"
 assert i18n linux_pkgs 'moiren-i18n moiren-project moiren-service' "$(value "$out" linux_pkgs)"
 assert i18n lint_pkgs 'moiren-i18n' "$(value "$out" lint_pkgs)"
 assert i18n miri_pkgs '' "$(value "$out" miri_pkgs)"
@@ -179,6 +179,24 @@ assert service miri_pkgs '' "$(value "$out" miri_pkgs)"
 out=$(surfaces 'crates/app/moiren-service/tests/service.rs')
 assert service-tests pkgs 'moiren-service' "$(value "$out" pkgs)"
 assert service-tests app false "$(value "$out" app)"
+
+# The kit runs on Windows without pulling in any portable tests. Its own
+# public-contract tests must not start the app example or offline smoke run.
+out=$(surfaces 'crates/desktop/moiren-ui-kit/src/widgets/fader.rs')
+assert kit pkgs 'moiren-ui-kit moiren-app' "$(value "$out" pkgs)"
+assert kit windows_pkgs 'moiren-ui-kit moiren-app' "$(value "$out" windows_pkgs)"
+assert kit linux_pkgs '' "$(value "$out" linux_pkgs)"
+assert kit lint_pkgs 'moiren-ui-kit' "$(value "$out" lint_pkgs)"
+assert kit windows_lint_features 'moiren-ui-kit/gpui-test,moiren-ui-kit/component-gallery' "$(value "$out" windows_lint_features)"
+assert kit windows_test_features 'moiren-ui-kit/gpui-test,moiren-app/gpui-test,moiren-app/vad-integration-probe' "$(value "$out" windows_test_features)"
+assert kit miri_pkgs '' "$(value "$out" miri_pkgs)"
+assert kit rtcheck false "$(value "$out" rtcheck)"
+out=$(surfaces 'crates/desktop/moiren-ui-kit/tests/tests.rs')
+assert kit-tests pkgs 'moiren-ui-kit' "$(value "$out" pkgs)"
+assert kit-tests windows_pkgs 'moiren-ui-kit' "$(value "$out" windows_pkgs)"
+assert kit-tests app true "$(value "$out" app)"
+assert kit-tests linux_any false "$(value "$out" linux_any)"
+assert kit-tests windows_test_features 'moiren-ui-kit/gpui-test' "$(value "$out" windows_test_features)"
 
 # rt-check only: harness tests without dragging the workspace in.
 out=$(surfaces 'tools/rt-check/src/main.rs')
@@ -239,7 +257,7 @@ assert all-mode miri_pkgs "$ALL_MIRI" "$(value "$out" miri_pkgs)"
 assert all-mode rtcheck true "$(value "$out" rtcheck)"
 assert all-mode vad true "$(value "$out" vad)"
 assert all-mode app true "$(value "$out" app)"
-assert all-mode windows_pkgs 'moiren-app' "$(value "$out" windows_pkgs)"
+assert all-mode windows_pkgs 'moiren-ui-kit moiren-app' "$(value "$out" windows_pkgs)"
 assert all-mode any true "$(value "$out" any)"
 assert all-mode linux_any true "$(value "$out" linux_any)"
 

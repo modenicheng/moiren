@@ -1,156 +1,8 @@
 //! Embedded Figma and Tabler icons for UI actions.
 
-use crate::ui::theme::controls;
-use gpui_kit::component::{Icon, Sizable, Size};
-use gpui_kit::{App, AssetSource, IntoElement, Result, SharedString, px};
+use gpui_kit::{App, AssetSource, Result, SharedString};
+pub use moiren_ui_kit::widgets::ActionIcon;
 use std::borrow::Cow;
-
-#[derive(Clone, Copy, Debug)]
-pub enum ActionIcon {
-    Plus,
-    Settings,
-    Graph,
-    Mixer,
-    Matrix,
-    Devices,
-    Minimize,
-    Maximize,
-    Close,
-    Cursor,
-    HandMove,
-    ZoomOut,
-    ZoomIn,
-    Wave,
-    Sliders,
-    ListDetails,
-    ChevronDown,
-    Play,
-    Stop,
-    Record,
-    Pause,
-    Pencil,
-    Trash,
-    Link,
-    Unlink,
-    Volume,
-    VolumeOff,
-    Check,
-    Cancel,
-    Restore,
-    Adjustments,
-    Plug,
-    Users,
-    Activity,
-    ArrowRight,
-    ZoomScan,
-    ArrowBarToRight,
-    RepeatOnce,
-    Repeat,
-    ArrowsShuffle,
-}
-
-impl ActionIcon {
-    /// Every variant, so the asset regression test can enumerate all request
-    /// sites instead of chasing scattered call sites.
-    #[cfg(test)]
-    const ALL: &[Self] = &[
-        Self::Plus,
-        Self::Settings,
-        Self::Graph,
-        Self::Mixer,
-        Self::Matrix,
-        Self::Devices,
-        Self::Minimize,
-        Self::Maximize,
-        Self::Close,
-        Self::Cursor,
-        Self::HandMove,
-        Self::ZoomOut,
-        Self::ZoomIn,
-        Self::Wave,
-        Self::Sliders,
-        Self::ListDetails,
-        Self::ChevronDown,
-        Self::Play,
-        Self::Stop,
-        Self::Record,
-        Self::Pause,
-        Self::Pencil,
-        Self::Trash,
-        Self::Link,
-        Self::Unlink,
-        Self::Volume,
-        Self::VolumeOff,
-        Self::Check,
-        Self::Cancel,
-        Self::Restore,
-        Self::Adjustments,
-        Self::Plug,
-        Self::Users,
-        Self::Activity,
-        Self::ArrowRight,
-        Self::ZoomScan,
-        Self::ArrowBarToRight,
-        Self::RepeatOnce,
-        Self::Repeat,
-        Self::ArrowsShuffle,
-    ];
-
-    /// The asset path is a literal: every toolbar rebuild used to pay a
-    /// format! allocation for a string that never varies per variant.
-    pub(crate) fn path(self) -> &'static str {
-        match self {
-            Self::Plus => "figma-actions/plus.svg",
-            Self::Settings => "icons/settings.svg",
-            Self::Graph => "figma-actions/graph.svg",
-            Self::Mixer => "icons/sliders.svg",
-            Self::Matrix => "icons/route.svg",
-            Self::Devices => "icons/devices.svg",
-            Self::Minimize => "figma-actions/minimize.svg",
-            Self::Maximize => "figma-actions/maximize.svg",
-            Self::Close => "figma-actions/close.svg",
-            Self::Cursor => "icons/cursor-arrow.svg",
-            Self::HandMove => "icons/hand-move.svg",
-            Self::ZoomOut => "icons/minus.svg",
-            Self::ZoomIn => "icons/plus.svg",
-            Self::Wave => "icons/wave.svg",
-            Self::Sliders => "icons/sliders.svg",
-            Self::ListDetails => "icons/list-details.svg",
-            Self::ChevronDown => "icons/chevron-down.svg",
-            Self::Play => "icons/player-play.svg",
-            Self::Stop => "icons/player-stop.svg",
-            Self::Record => "icons/player-record.svg",
-            Self::Pause => "icons/player-pause.svg",
-            Self::Pencil => "icons/pencil.svg",
-            Self::Trash => "icons/trash.svg",
-            Self::Link => "icons/link.svg",
-            Self::Unlink => "icons/unlink.svg",
-            Self::Volume => "icons/speaker.svg",
-            Self::VolumeOff => "icons/volume-off.svg",
-            Self::Check => "icons/check.svg",
-            Self::Cancel => "icons/x.svg",
-            Self::Restore => "icons/arrow-back-up.svg",
-            Self::Adjustments => "icons/adjustments.svg",
-            Self::Plug => "icons/plug.svg",
-            Self::Users => "icons/users.svg",
-            Self::Activity => "icons/activity.svg",
-            Self::ArrowRight => "icons/arrow-right.svg",
-            Self::ZoomScan => "icons/zoom-scan.svg",
-            Self::ArrowBarToRight => "icons/arrow-bar-to-right.svg",
-            Self::RepeatOnce => "icons/repeat-once.svg",
-            Self::Repeat => "icons/repeat.svg",
-            Self::ArrowsShuffle => "icons/arrows-shuffle.svg",
-        }
-    }
-
-    pub(crate) fn element(self) -> impl IntoElement {
-        // Kit's Icon resolves inherited text color before painting Svg. A bare
-        // Svg with no explicit color silently skips painting in this GPUI version.
-        Icon::default()
-            .path(self.path())
-            .with_size(Size::Size(px(controls::ICON)))
-    }
-}
 
 /// Embeds approved assets while retaining Kit assets for built-in controls.
 pub(crate) struct ActionAssets;
@@ -329,6 +181,51 @@ impl AssetSource for ActionAssets {
 mod tests {
     use super::*;
 
+    /// Every variant, so the asset regression test can enumerate all request
+    /// sites instead of chasing scattered call sites.
+    const ACTION_ICONS: &[ActionIcon] = &[
+        ActionIcon::Plus,
+        ActionIcon::Settings,
+        ActionIcon::Graph,
+        ActionIcon::Mixer,
+        ActionIcon::Matrix,
+        ActionIcon::Devices,
+        ActionIcon::Minimize,
+        ActionIcon::Maximize,
+        ActionIcon::Close,
+        ActionIcon::Cursor,
+        ActionIcon::HandMove,
+        ActionIcon::ZoomOut,
+        ActionIcon::ZoomIn,
+        ActionIcon::Wave,
+        ActionIcon::Sliders,
+        ActionIcon::ListDetails,
+        ActionIcon::ChevronDown,
+        ActionIcon::Play,
+        ActionIcon::Stop,
+        ActionIcon::Record,
+        ActionIcon::Pause,
+        ActionIcon::Pencil,
+        ActionIcon::Trash,
+        ActionIcon::Link,
+        ActionIcon::Unlink,
+        ActionIcon::Volume,
+        ActionIcon::VolumeOff,
+        ActionIcon::Check,
+        ActionIcon::Cancel,
+        ActionIcon::Restore,
+        ActionIcon::Adjustments,
+        ActionIcon::Plug,
+        ActionIcon::Users,
+        ActionIcon::Activity,
+        ActionIcon::ArrowRight,
+        ActionIcon::ZoomScan,
+        ActionIcon::ArrowBarToRight,
+        ActionIcon::RepeatOnce,
+        ActionIcon::Repeat,
+        ActionIcon::ArrowsShuffle,
+    ];
+
     /// Every icon the node canvas and library can paint must resolve through
     /// this source; a name missed here falls through to the Kit bundle, which
     /// errors on every painted frame instead of skipping quietly.
@@ -452,7 +349,7 @@ mod tests {
         // keeps their provenance as it does for the other Tabler icons.
         const BUILD_TIME_ICONS: &[&str] = &["icons/pin.svg", "icons/arrows-maximize.svg"];
 
-        let mut used: HashSet<String> = ActionIcon::ALL
+        let mut used: HashSet<String> = ACTION_ICONS
             .iter()
             .map(|icon| icon.path().to_string())
             .collect();

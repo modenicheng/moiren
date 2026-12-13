@@ -4581,6 +4581,7 @@ dependencies = [
  "moiren-project",
  "moiren-service",
  "moiren-signal",
+ "moiren-ui-kit",
  "moiren-windows-audio",
  "raw-window-handle",
  "rust-i18n",
@@ -4701,6 +4702,15 @@ dependencies = [
  "rtrb",
  "thiserror 2.0.21",
  "triple_buffer",
+]
+
+[[package]]
+name = "moiren-ui-kit"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "moiren-i18n",
+ "rust-i18n",
 ]
 
 [[package]]

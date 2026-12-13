@@ -1,0 +1,28 @@
+[package]
+name = "moiren-ui-kit"
+version = "0.1.0"
+edition = "2024"
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[dependencies]
+gpui-kit = "0.7.3"
+moiren-i18n = { path = "../../foundation/moiren-i18n" }
+rust-i18n = "4.2"
+
+[features]
+gpui-test = ["gpui-kit/test-support"]
+component-gallery = []
+
+[package.metadata.moiren.ci]
+tier = 55
+platform = "windows"
+features-test = "gpui-test"
+features-lint = "gpui-test,component-gallery"
+miri = false

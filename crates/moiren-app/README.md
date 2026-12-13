@@ -28,7 +28,7 @@ Graph 节点位置属于展示状态；拖动节点不会改变拓扑。`Fit` �
 
 右侧检查器的分组可以独立折叠。单击分组标题，或聚焦标题后按 Enter / Space，即可展开或收起该组。多个分组可以同时展开，切换选中对象时保留当前窗口中的展开状态。
 
-前端验证：
+应用前端验证（共享控件另跑 [moiren-ui-kit 验证](../../docs/development/crates/moiren-ui-kit.md#verification)）：
 
 ```powershell
 cargo test --locked -p moiren-app --features gpui-test

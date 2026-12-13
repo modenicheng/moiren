@@ -49,10 +49,9 @@ pub(crate) struct MeterGeometry {
 pub(crate) type Geometry = SharedFrame<MeterGeometry>;
 
 #[cfg(all(test, feature = "gpui-test"))]
-impl Geometry {
+impl MeterGeometry {
     pub(super) fn track_bounds(&self, id: NodeId) -> Option<Bounds<Pixels>> {
-        self.read()?
-            .tracks
+        self.tracks
             .get(&id)
             .map(|(placement, _, _)| placement.bounds)
     }
