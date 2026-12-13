@@ -169,6 +169,7 @@ dependencies = [
 name = "moiren-vad-protocol"
 version = "0.1.0"
 dependencies = [
+ "log",
  "moiren-engine",
  "windows",
 ]

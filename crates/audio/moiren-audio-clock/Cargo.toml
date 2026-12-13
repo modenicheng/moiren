@@ -31,6 +31,11 @@ windows = { workspace = true, features = ["Win32_System_Performance"] }
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_Media_Audio"] }
 
+# The clock-bridge, clock-control and latency suites read recorded telemetry
+# fixtures as JSON.
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 # Opt-in bulk-output and packet-feed resampler helpers for the cross-platform
 # shadow RT harness (tools/rt-check). Production owners refill and drain the
