@@ -23,8 +23,9 @@ pub(super) struct IconPixels {
 }
 
 fn embedded(icon: StripIcon, size: u32) -> &'static [u8] {
-    // Paths resolve relative to this file; four `..` steps reach the
-    // workspace root where tools/gen-icons commits the artifacts.
+    // Paths resolve relative to this file's directory; four `..` steps
+    // reach the workspace root (src -> crate -> desktop -> crates) where
+    // tools/gen-icons commits the artifacts.
     match (icon, size) {
         (StripIcon::Pin, 16) => {
             include_bytes!("../../../../assets/generated/plugin-host/plugin-pin-16.rgba")

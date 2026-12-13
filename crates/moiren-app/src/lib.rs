@@ -18,7 +18,9 @@ pub use moiren_i18n as i18n;
 mod i18n_guards;
 #[cfg(test)]
 pub(crate) mod i18n_test_support;
-pub mod plugin_host;
+// The plugin UI host moved to moiren-plugin-host; this alias keeps the
+// `crate::plugin_host::` paths of the service stable.
+pub use moiren_plugin_host as plugin_host;
 // Project/preferences persistence moved to moiren-project; this alias keeps
 // the `crate::project::` and `moiren_app::project::` paths stable for the
 // UI. The service calls `moiren_project::` directly so it can leave the app

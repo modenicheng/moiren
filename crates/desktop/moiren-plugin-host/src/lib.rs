@@ -1,19 +1,45 @@
 //! Dedicated host for split plugin UI lifecycles and native Win32 editor windows.
 //!
-//! All `unsafe` Win32 FFI is isolated inside `win.rs`; this module exposes a
+//! All `unsafe` Win32 FFI is isolated inside `win.rs`; this crate exposes a
 //! safe interface implementing [`moiren_engine::host::PluginLifecycleHost`].
+//! Other targets build the stub backend in `stub.rs`.
 
 // The non-Windows stub does not consume the Win32 host surface; the
 // Windows backend is the only consumer of these messages and helpers.
 #![cfg_attr(not(windows), allow(dead_code))]
+// The safe interface in this file denies unsafe outright; `win` opts in
+// locally, and every other module forbids it.
+#![deny(unsafe_code)]
 
 #[cfg(windows)]
+#[forbid(unsafe_code)]
 mod icons;
 #[cfg(not(windows))]
+#[forbid(unsafe_code)]
 mod stub;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
+
+/// The plugin strip's GDI colors that mirror desktop theme tokens, as
+/// `0x00BBGGRR` values. The strip renders through GDI, so it cannot consume
+/// the desktop crate's `Hsla` tokens directly and hand-copies them in
+/// `win.rs`. Publishing the copies lets the desktop crate keep its drift
+/// guard next to the tokens: when the theme changes, that test goes red and
+/// forces the mirrors to be re-synced.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StripThemeMirrors {
+    /// Editor background; mirrors theme `SURFACE`.
+    pub surface: u32,
+    /// Strip divider; mirrors theme `BORDER`.
+    pub border: u32,
+    /// Hovered icon strokes; mirrors theme `TEXT`.
+    pub text: u32,
+}
+
+#[cfg(windows)]
+pub const STRIP_THEME_MIRRORS: StripThemeMirrors = win::STRIP_THEME_MIRRORS;
 
 use std::{
     collections::{BTreeMap, HashMap},

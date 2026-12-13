@@ -1,0 +1,50 @@
+[package]
+name = "moiren-plugin-host"
+version = "0.1.0"
+edition = "2024"
+description = "Dedicated host for split plugin UI lifecycles and native Win32 plugin editor windows"
+# Integration tests build as a single binary (tests/tests.rs, matklad style);
+# auto-discovery stays off so the module files next to it are not separate
+# test targets.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[dependencies]
+moiren-core = { path = "../../moiren-core" }
+moiren-engine = { path = "../../moiren-engine" }
+moiren-plugins = { path = "../../moiren-plugins" }
+
+# The Win32 editor backend is Windows-only; other targets build the stub
+# backend in `stub.rs`, so nothing here is required for portable use.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). Portable: the non-Windows build is the stub
+# backend. `miri = false`: the crate's only unsafe is the Win32 FFI of the
+# Windows backend, which the Linux builds Miri runs on compile out.
+# `includes` registers the pre-rendered strip icons the crate embeds, so a
+# regeneration of assets/generated re-runs this crate's own suites.
+[package.metadata.moiren.ci]
+tier = 48
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false
+
+[package.metadata.moiren.ci.includes]
+paths = ["assets/generated/plugin-host/**"]

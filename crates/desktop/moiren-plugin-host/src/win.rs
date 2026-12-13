@@ -84,6 +84,15 @@ const ICON_PINNED_COLOR: COLORREF = COLORREF(0x00FF_B974); // #74B9FF
 const ICON_HOVER_COLOR: COLORREF = COLORREF(0x00FA_F8F6); // #F6F8FA, theme TEXT
 const ICON_CLOSE_HOVER_COLOR: COLORREF = COLORREF(0x005A_6BE7); // #E76B5A, close hover
 
+// The first, second and last of the three theme mirrors above (SURFACE,
+// BORDER, TEXT), published raw so the desktop crate can compare them with
+// the tokens they copy.
+pub(super) const STRIP_THEME_MIRRORS: super::StripThemeMirrors = super::StripThemeMirrors {
+    surface: BG_COLOR.0,
+    border: DIVIDER_COLOR.0,
+    text: ICON_HOVER_COLOR.0,
+};
+
 const CMD_CLASS: PCWSTR = w!("MoirenPluginCmdWindow");
 const WRAPPER_CLASS: PCWSTR = w!("MoirenPluginWrapperWindow");
 const CONTAINER_CLASS: PCWSTR = w!("MoirenPluginContainerWindow");
@@ -1556,42 +1565,30 @@ unsafe extern "system" fn wrapper_wndproc(
     }
 }
 
-/// Guards the hand-mirrored theme colors. The plugin strip renders through
-/// GDI, so it cannot consume `ui::theme`'s `Hsla` tokens directly; the
-/// `COLORREF` constants above are manual copies. If the theme changes, these
-/// assertions go red and force the mirrors to be re-synced.
+/// Pins the hand-mirrored theme colors to their documented `0xRRGGBB`
+/// values. The live cross-check against the desktop theme tokens lives in
+/// the desktop crate (`ui::theme`), the only place that sees both sides;
+/// these assertions only keep the comments above honest.
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::ui::theme::{BORDER, SURFACE, TEXT};
-    use gpui_kit::Hsla;
-
-    /// `0xRRGGBB` form of a theme token, rounding channels the same way
-    /// gpui's own hex serialization does (`(v * 255.0).round()`).
-    fn theme_rgb8(color: Hsla) -> u32 {
-        let rgba = color.to_rgb();
-        let r = (rgba.r * 255.0).round() as u32;
-        let g = (rgba.g * 255.0).round() as u32;
-        let b = (rgba.b * 255.0).round() as u32;
-        (r << 16) | (g << 8) | b
-    }
 
     #[test]
-    fn strip_colors_mirror_theme_tokens() {
+    fn strip_colors_hold_their_documented_rgb_values() {
         assert_eq!(
-            theme_rgb8(SURFACE),
             colorref_to_rgb(BG_COLOR),
-            "BG_COLOR must mirror theme::SURFACE (#11151b)"
+            0x11151B,
+            "BG_COLOR documents #11151B (theme SURFACE)"
         );
         assert_eq!(
-            theme_rgb8(BORDER),
             colorref_to_rgb(DIVIDER_COLOR),
-            "DIVIDER_COLOR must mirror theme::BORDER (#2a303a)"
+            0x2A303A,
+            "DIVIDER_COLOR documents #2A303A (theme BORDER)"
         );
         assert_eq!(
-            theme_rgb8(TEXT),
             colorref_to_rgb(ICON_HOVER_COLOR),
-            "ICON_HOVER_COLOR must mirror theme::TEXT (#f6f8fa)"
+            0xF6F8FA,
+            "ICON_HOVER_COLOR documents #F6F8FA (theme TEXT)"
         );
     }
 }
