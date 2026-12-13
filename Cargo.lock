@@ -4577,6 +4577,7 @@ dependencies = [
  "moiren-core",
  "moiren-engine",
  "moiren-i18n",
+ "moiren-plugin-host",
  "moiren-plugins",
  "moiren-project",
  "moiren-signal",
@@ -4632,6 +4633,16 @@ version = "0.1.0"
 dependencies = [
  "rust-i18n",
  "serde",
+]
+
+[[package]]
+name = "moiren-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "moiren-core",
+ "moiren-engine",
+ "moiren-plugins",
+ "windows 0.62.2",
 ]
 
 [[package]]
