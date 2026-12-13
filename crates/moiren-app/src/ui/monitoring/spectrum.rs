@@ -18,13 +18,21 @@ use crate::service::{AppHandle, AppSnapshot, SpectrumTopic};
 
 /// The analyzer's projection knobs, gathered as the one seam future
 /// parameter wiring plugs into at the code level (the UI does not expose
-/// them yet): band resolution, grid anchor and extent, the window's
-/// effective-noise bandwidth, and the display's dBFS bounds. Defaults are
-/// the shipping analyzer.
+/// them yet): band resolution, the curve's sampling step, grid anchor and
+/// extent, the window's effective-noise bandwidth, and the display's dBFS
+/// bounds. Defaults are the shipping analyzer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpectrumParams {
     /// Band width in octaves — 1/12, the ISO 266 fractional-octave grid.
+    /// This is the measurement bandwidth: it never narrows.
     pub band_octaves: f64,
+    /// Display sampling step in octaves. The live curve evaluates the same
+    /// 1/12-octave analysis filter four times per band, so a narrow peak
+    /// moves across the axis in quarter-band steps instead of jumping
+    /// between two band centers, while every point still measures a full
+    /// 1/12-octave band. Neighboring points' windows overlap by three
+    /// quarters.
+    pub step_octaves: f64,
     /// The base-2 grid's anchor and extent.
     pub reference_hz: f64,
     pub low_hz: f64,
@@ -40,9 +48,10 @@ impl Default for SpectrumParams {
     fn default() -> Self {
         Self {
             band_octaves: 1. / 12.,
+            step_octaves: 1. / 48.,
             reference_hz: 1000.,
-            low_hz: 19.686_266_405,
-            high_hz: 20_158.736_798,
+            low_hz: SPECTRUM_NOMINAL_SPAN_HZ.0,
+            high_hz: SPECTRUM_NOMINAL_SPAN_HZ.1,
             enbw_bins: 1.5,
             floor_db: super::SPECTRUM_FLOOR_DB,
             ceiling_db: 0.,
@@ -69,6 +78,12 @@ const CHANGED_EPSILON_DB: f32 = 0.05;
 /// spacing anchored on 1 kHz, kept only up to the running sample rate's
 /// Nyquist. Points are equally spaced in log2 frequency — equally spaced on
 /// the card's logarithmic axis, at whatever span survives the clamp.
+///
+/// The projection may sample this axis more finely than the 1/12-octave
+/// band spacing ([`OctaveGrid::new`] follows [`SpectrumParams::step_octaves`]);
+/// [`OctaveGrid::twelfth`] is the one-point-per-band ISO grid the capture
+/// and reference paths use. Band width is always the 1/12-octave analysis
+/// filter, independent of the sampling step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OctaveGrid {
     /// Center frequencies, ascending, 1 kHz-anchored.
@@ -78,22 +93,30 @@ pub struct OctaveGrid {
 
 impl OctaveGrid {
     pub fn twelfth(sample_rate: f64) -> Self {
-        Self::new(SpectrumParams::default(), sample_rate)
+        let params = SpectrumParams::default();
+        Self::with_step(params, params.band_octaves, sample_rate)
     }
 
     pub fn new(params: SpectrumParams, sample_rate: f64) -> Self {
+        Self::with_step(params, params.step_octaves, sample_rate)
+    }
+
+    fn with_step(params: SpectrumParams, step_octaves: f64, sample_rate: f64) -> Self {
         // Grid steps count fractional octaves from the reference: a point's
-        // k is log2(f/reference)/band_octaves, so the extent's ks are that
+        // k is log2(f/reference)/step_octaves, so the extent's ks are that
         // of the bounds, clamped to whole steps inside them. The epsilon
         // keeps an exactly-on-a-point bound (the default grid's own edges)
-        // from falling off to the neighboring step through float rounding.
-        const K_EPSILON: f64 = 1e-9;
-        let steps_of = |hz: f64| (hz / params.reference_hz).log2() / params.band_octaves;
-        let low_k = (steps_of(params.low_hz) - K_EPSILON).ceil() as i32;
-        let high_k = (steps_of(params.high_hz) + K_EPSILON).floor() as i32;
+        // from falling off to the neighboring step through float rounding;
+        // it is kept in octaves so a finer sampling step does not shrink
+        // the tolerance along with the step.
+        const K_EPSILON_OCTAVES: f64 = 1e-9;
+        let epsilon_steps = K_EPSILON_OCTAVES / step_octaves;
+        let steps_of = |hz: f64| (hz / params.reference_hz).log2() / step_octaves;
+        let low_k = (steps_of(params.low_hz) - epsilon_steps).ceil() as i32;
+        let high_k = (steps_of(params.high_hz) + epsilon_steps).floor() as i32;
         let nyquist = (sample_rate / 2.).max(params.reference_hz);
         let centers = (low_k..=high_k)
-            .map(|k| params.reference_hz * 2f64.powf(f64::from(k) * params.band_octaves))
+            .map(|k| params.reference_hz * 2f64.powf(f64::from(k) * step_octaves))
             .filter(|center| *center <= nyquist)
             .collect::<Vec<_>>();
         Self {
@@ -152,49 +175,84 @@ pub struct SpectrumCurve<'a> {
 /// edges the window is clipped by the transform's usable span and
 /// reads only the width it covers. DC never joins a band, and channels
 /// combine as the maximum of their band powers.
+///
+/// Bands are measured independently, so the grid may sample the axis more
+/// finely than the bands are wide: each point still reads a full
+/// `band_octaves` band, and adjacent points' windows overlap. A peak that
+/// sits on a band boundary then always has a point centered near it,
+/// instead of splitting its power between two neighboring band centers.
+///
+/// The per-bin power prefix makes each band a pair of lookups rather than
+/// a scan of every bin the band covers — the projection costs one pass
+/// over the bins plus one lookup per point, even at 1/48-octave sampling.
+/// `prefix` is reused across frames by the caller so a steady-state window
+/// never allocates.
 pub fn project_spectrum(
     bins: &[f32],
     header: &SpectrumWindow,
     grid: &OctaveGrid,
     params: &SpectrumParams,
+    prefix: &mut Vec<f64>,
     out: &mut [f32],
 ) {
     let bins_per_channel = header.fft_size / 2 + 1;
     let bin_hz = header.sample_rate / header.fft_size as f64;
-    let half_bin = bin_hz / 2.;
-    // One band's power for one channel; bins are amplitudes squared, the
-    // DC bin never joins.
-    let band_power = |amplitudes: &[f32], low: f64, high: f64| -> f64 {
-        let first = (((low + half_bin) / bin_hz).floor() as usize).max(1);
-        let mut power = 0.;
-        for (bin, amplitude) in amplitudes.iter().enumerate().skip(first) {
-            let bin_lo = bin as f64 * bin_hz - half_bin;
-            if bin_lo >= high {
-                break;
-            }
-            let bin_hi = bin_lo + bin_hz;
-            let overlap = (bin_hi.min(high) - bin_lo.max(low)) / bin_hz;
-            if overlap > 0. {
-                power += overlap * f64::from(*amplitude).powi(2);
-            }
-        }
-        power
-    };
     let level_of =
         |power: f64| -> f32 { (10. * (power.max(1e-18) / params.enbw_bins).log10()) as f32 };
-    for (index, point) in out.iter_mut().enumerate() {
-        let (low, high) = grid.band(index);
-        let center = grid.centers[index];
-        // The resolution-bandwidth floor: a band never integrates over
-        // less than ENBW bins, centered on its own center.
-        let width = (high - low).max(params.enbw_bins * bin_hz);
-        let (low, high) = (center - width / 2., center + width / 2.);
-        let level = bins
-            .chunks_exact(bins_per_channel)
-            .map(|amplitudes| level_of(band_power(amplitudes, low, high)))
-            .fold(f32::MIN, f32::max);
-        *point = level.clamp(params.floor_db, params.ceiling_db);
+    out.fill(f32::MIN);
+    for amplitudes in bins.chunks_exact(bins_per_channel) {
+        fill_power_prefix(amplitudes, prefix);
+        for (index, point) in out.iter_mut().enumerate() {
+            let (low, high) = grid.band(index);
+            let center = grid.centers[index];
+            // The resolution-bandwidth floor: a band never integrates over
+            // less than ENBW bins, centered on its own center.
+            let width = (high - low).max(params.enbw_bins * bin_hz);
+            let power = (integrated_power(prefix, amplitudes, bin_hz, center + width / 2.)
+                - integrated_power(prefix, amplitudes, bin_hz, center - width / 2.))
+            .max(0.);
+            *point = (*point).max(level_of(power));
+        }
     }
+    for point in out.iter_mut() {
+        *point = point.clamp(params.floor_db, params.ceiling_db);
+    }
+}
+
+/// `prefix[j]` is the power of the bins below bin `j` (DC never joins a
+/// band), so the power inside any frequency window is a prefix difference
+/// plus one fractional bin.
+fn fill_power_prefix(amplitudes: &[f32], prefix: &mut Vec<f64>) {
+    prefix.clear();
+    prefix.reserve(amplitudes.len() + 1);
+    let mut total = 0.;
+    prefix.push(0.);
+    for (bin, amplitude) in amplitudes.iter().enumerate() {
+        if bin > 0 {
+            total += f64::from(*amplitude).powi(2);
+        }
+        prefix.push(total);
+    }
+}
+
+/// The power under `hz` of the piecewise-constant bin-density the projection
+/// integrates: bin `b` covers `[(b - ½)·bin_hz, (b + ½)·bin_hz]` at its
+/// power, and the span below the first bin's footprint joins no band.
+fn integrated_power(prefix: &[f64], amplitudes: &[f32], bin_hz: f64, hz: f64) -> f64 {
+    let bins = prefix.len() - 1;
+    let half_bin = bin_hz / 2.;
+    if hz <= half_bin {
+        return 0.;
+    }
+    // The top bin's footprint ends half a bin past Nyquist; the transform
+    // contributes nothing above it.
+    if hz >= (bins as f64 - 0.5) * bin_hz {
+        return prefix[bins];
+    }
+    let position = hz / bin_hz + 0.5;
+    let bin = (position.floor() as usize).min(bins - 1);
+    let fraction = (position - bin as f64).clamp(0., 1.);
+    prefix[bin] + fraction * f64::from(amplitudes[bin]).powi(2)
 }
 
 /// The per-node spectrum table: one [`SpectrumSubscription`] per visible
@@ -226,6 +284,8 @@ struct SpectrumSubscription {
     targets: Option<Box<[f32]>>,
     /// A spare projection buffer so steady-state windows never allocate.
     scratch: Option<Box<[f32]>>,
+    /// The per-bin power prefix the projection reuses across windows.
+    prefix: Vec<f64>,
     /// Decayed presentation reading, what the card paints.
     points: Option<Box<[f32]>>,
     decayed_at: Option<Instant>,
@@ -367,6 +427,7 @@ impl SpectrumSubscription {
             grid: None,
             targets: None,
             scratch: None,
+            prefix: Vec::new(),
             points: None,
             decayed_at: None,
             status: MeterStatus::Waiting,
@@ -460,7 +521,14 @@ impl SpectrumSubscription {
                 .take()
                 .filter(|buffer| buffer.len() == len)
                 .unwrap_or_else(|| vec![SPECTRUM_FLOOR_DB; len].into_boxed_slice());
-            project_spectrum(bins, &header, grid, &self.params, &mut projected);
+            project_spectrum(
+                bins,
+                &header,
+                grid,
+                &self.params,
+                &mut self.prefix,
+                &mut projected,
+            );
             raw_changed |= self.targets.as_deref().is_none_or(|previous| {
                 previous
                     .iter()
@@ -606,6 +674,52 @@ mod tests {
     }
 
     #[test]
+    fn live_grid_samples_each_iso_band_four_times_without_narrowing_it() {
+        let params = SpectrumParams::default();
+        assert_eq!(params.step_octaves, params.band_octaves / 4.);
+        let reference = OctaveGrid::twelfth(48_000.);
+        let live = OctaveGrid::new(params, 48_000.);
+        assert_eq!(live.centers.len(), 4 * (reference.centers.len() - 1) + 1);
+        assert_eq!(live.centers.len(), 481, "finer trace, same axis span");
+        assert_eq!(live.centers[272], 1000.);
+        assert!((live.lo_hz() - reference.lo_hz()).abs() < 1e-6);
+        assert!((live.hi_hz() - reference.hi_hz()).abs() < 1e-6);
+        // A point every quarter band still measures a full 1/12-octave
+        // band: the sampling step never narrows the analysis filter.
+        for index in [0, 68, 271, 272, 370, 480] {
+            let (low, high) = live.band(index);
+            assert!(
+                (high / low - 2f64.powf(1. / 12.)).abs() < 1e-12,
+                "band {index}: {low}..{high}"
+            );
+        }
+        // The point on the boundary between the 1/12 bands 92 and 93 reads
+        // a full band straddling it, where the 1/12 grid had two halves.
+        let (low, high) = live.band(370);
+        assert!((low - 4_000.).abs() < 1e-6, "{low}");
+        assert!((high - 4_000. * 2f64.powf(1. / 12.)).abs() < 1e-6, "{high}");
+    }
+
+    #[test]
+    fn power_prefix_integrates_bin_footprints_without_an_off_by_one() {
+        let mut amplitudes = silence(16, 1); // 9 bins, 1 Hz apart for the test
+        amplitudes[3] = 2.;
+        let mut prefix = Vec::new();
+        fill_power_prefix(&amplitudes, &mut prefix);
+        // Bin 3's footprint is 2.5..3.5 Hz at its power of 4.
+        assert_eq!(integrated_power(&prefix, &amplitudes, 1., 0.4), 0.);
+        assert_eq!(integrated_power(&prefix, &amplitudes, 1., 2.5), 0.);
+        assert!((integrated_power(&prefix, &amplitudes, 1., 3.) - 2.).abs() < 1e-12);
+        assert!((integrated_power(&prefix, &amplitudes, 1., 3.5) - 4.).abs() < 1e-12);
+        // The whole bin is behind any point above its footprint, which is
+        // where the one-bin offset used to lose it.
+        assert!((integrated_power(&prefix, &amplitudes, 1., 4.) - 4.).abs() < 1e-12);
+        assert_eq!(integrated_power(&prefix, &amplitudes, 1., 100.), 4.);
+        // The top of the transform clamps instead of indexing past the bins.
+        assert_eq!(integrated_power(&prefix, &amplitudes, 1., f64::MAX), 4.);
+    }
+
+    #[test]
     fn tone_reads_its_amplitude_at_its_band_across_channels() {
         let grid = OctaveGrid::twelfth(48_000.);
         let head = header(1024, 48_000., 2);
@@ -620,6 +734,7 @@ mod tests {
         assert_eq!(grid.centers[band], 4000.);
         let params = SpectrumParams::default();
         let mut out = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
+        let mut prefix = Vec::new();
         // The amplitude spectrum a Hann window makes of a 0.5-amplitude
         // bin-centered tone, on the second channel only: 0.5 at the peak
         // bin, half that one bin either side.
@@ -627,7 +742,7 @@ mod tests {
         bins[per_channel + 84] = 0.25;
         bins[per_channel + 85] = 0.5;
         bins[per_channel + 86] = 0.25;
-        project_spectrum(&bins, &head, &grid, &params, &mut out);
+        project_spectrum(&bins, &head, &grid, &params, &mut prefix, &mut out);
         assert!((out[band] - (-6.0206)).abs() < 0.01, "{}", out[band]);
         // The neighboring bands' bins are silent: floor.
         assert_eq!(out[band - 1], SPECTRUM_FLOOR_DB);
@@ -636,12 +751,12 @@ mod tests {
         bins[84] = 0.25;
         bins[85] = 0.5;
         bins[86] = 0.25;
-        project_spectrum(&bins, &head, &grid, &params, &mut out);
+        project_spectrum(&bins, &head, &grid, &params, &mut prefix, &mut out);
         assert!((out[band] - (-6.0206)).abs() < 0.01, "{}", out[band]);
         // Full scale clamps at 0 dBFS; DC never reaches a band.
         bins[per_channel + 85] = 1.5;
         bins[0] = 1.;
-        project_spectrum(&bins, &head, &grid, &params, &mut out);
+        project_spectrum(&bins, &head, &grid, &params, &mut prefix, &mut out);
         assert_eq!(out[band], 0.);
         assert_eq!(out[0], SPECTRUM_FLOOR_DB);
     }
@@ -662,7 +777,8 @@ mod tests {
             *bin = 0.1;
         }
         let mut out = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
-        project_spectrum(&bins, &head, &grid, &params, &mut out);
+        let mut prefix = Vec::new();
+        project_spectrum(&bins, &head, &grid, &params, &mut prefix, &mut out);
         let bin_hz = 48_000. / 1024.;
         let (high_lo, high_hi) = grid.band(120);
         // Count the bins each extreme band covers with the same overlap
@@ -706,7 +822,7 @@ mod tests {
             *bin = (0.1 / 2f64.sqrt()) as f32;
         }
         let mut out2048 = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
-        project_spectrum(&bins, &head, &grid, &params, &mut out2048);
+        project_spectrum(&bins, &head, &grid, &params, &mut prefix, &mut out2048);
         assert!(
             (out2048[120] - out[120]).abs() < 0.3,
             "{} vs {}",
@@ -733,7 +849,8 @@ mod tests {
         bins[1] = 1.; // 3000 Hz
         bins[2] = 0.1; // 6000 Hz
         let mut out = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
-        project_spectrum(&bins, &head, &grid, &params, &mut out);
+        let mut prefix = Vec::new();
+        project_spectrum(&bins, &head, &grid, &params, &mut prefix, &mut out);
         let bin_level = |amplitude: f32| 10. * (f64::from(amplitude).powi(2) / 1.5).log10();
         let peak = grid
             .centers
@@ -768,6 +885,66 @@ mod tests {
         );
         // The silent top of the spectrum sits at the floor.
         assert_eq!(out[120], SPECTRUM_FLOOR_DB);
+    }
+
+    /// Use the same Hann window and transform as a running session.
+    fn hann_tone_bins(fft_size: usize, sample_rate: f64, tone_hz: f64, amplitude: f64) -> Vec<f32> {
+        let mut fft = moiren_engine::spectrum::SpectrumAnalysis::new(1, fft_size).unwrap();
+        let frames: Vec<_> = (0..fft_size)
+            .map(|n| {
+                (amplitude * (std::f64::consts::TAU * tone_hz * n as f64 / sample_rate).sin())
+                    as f32
+            })
+            .collect();
+        let mut bins = vec![0.; fft.magnitudes_len()];
+        fft.analyze(&frames, &mut bins).unwrap();
+        bins
+    }
+
+    #[test]
+    fn a_narrow_peak_on_a_band_boundary_keeps_its_crest() {
+        let head = header(1024, 48_000., 1);
+        let params = SpectrumParams::default();
+        let reference = OctaveGrid::twelfth(48_000.);
+        let live = OctaveGrid::new(params, 48_000.);
+        assert_eq!(reference.centers[92], 4000.);
+        // The shared edge of the 1/12 bands 92 and 93, at ~4.1 kHz. No FFT
+        // bin center lands there, which is exactly the live case: a narrow
+        // peak drifts across it.
+        let boundary = reference.centers[92] * 2f64.powf(1. / 24.);
+        let crest = |grid: &OctaveGrid, tone: f64| {
+            let bins = hann_tone_bins(1024, 48_000., tone, 0.5);
+            let mut out = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
+            let mut prefix = Vec::new();
+            project_spectrum(&bins, &head, grid, &params, &mut prefix, &mut out);
+            out.iter().copied().fold(f32::MIN, f32::max)
+        };
+        let centered = crest(&reference, 4_000.);
+        let split = crest(&reference, boundary);
+        assert!(
+            centered - split > 2.,
+            "a boundary tone is split between the 1/12 bands: {centered} vs {split}"
+        );
+        // The live trace samples the same 1/12-octave filter every quarter
+        // band, so a point sits on the boundary and holds the whole crest.
+        // At the old 1/12 step this read the same ~2.6 dB sag, and the next
+        // window flipped the peak onto the neighbor.
+        let live_crest = crest(&live, boundary);
+        assert!(
+            live_crest > split + 2.,
+            "the denser trace recovers the boundary crest: {live_crest} vs {split}"
+        );
+        assert!(
+            live_crest > centered - 0.25,
+            "the boundary crest matches a centered one: {live_crest} vs {centered}"
+        );
+        for offset in [-1, 1] {
+            let moved = crest(&live, boundary * 2f64.powf(f64::from(offset) / 48.));
+            assert!(
+                moved > centered - 0.25,
+                "a peak a quarter band off the boundary keeps its crest: {moved} vs {centered}"
+            );
+        }
     }
 
     #[test]
@@ -848,9 +1025,36 @@ mod tests {
         assert!(!subscription.at_rest(), "a live tone is not at rest");
         // The display sits at the tone's band level — the band is narrower
         // than the transform's resolution, so it integrates the resolution
-        // bandwidth centered on 1 kHz, holding most of the tone's skirt.
-        let shown = subscription.points.as_deref().unwrap()[68];
-        assert_eq!(shown, subscription.targets.as_deref().unwrap()[68]);
+        // bandwidth around the nearest live point, holding most of the
+        // tone's skirt.
+        let points = subscription.points.as_deref().unwrap();
+        let targets = subscription.targets.as_deref().unwrap();
+        assert_eq!(
+            points, targets,
+            "the release never parks above a steady target"
+        );
+        let peak = points
+            .iter()
+            .enumerate()
+            .max_by(|left, right| left.1.total_cmp(right.1))
+            .map(|(index, _)| index)
+            .expect("a live curve has points");
+        let tone_hz = 21. * 48_000. / 1024.;
+        let peak_hz = subscription.grid.as_ref().expect("live grid").1.centers[peak];
+        assert!(
+            (peak_hz / tone_hz - 1.).abs() < 2f64.powf(1. / 12.) - 1.,
+            "the crest sits on the tone: {peak_hz} vs {tone_hz}"
+        );
+        // Between windows the release only pulls a point toward its target,
+        // which is already there: a steady tone must not sawtooth while the
+        // pump keeps running with no fresh window.
+        let settled = points.to_vec();
+        subscription.advance(now + Duration::from_millis(10));
+        assert_eq!(
+            subscription.points.as_deref(),
+            Some(settled.as_slice()),
+            "a static window holds its reading between frames"
+        );
         // Silence lifts the tone: that one change wakes, then the curve
         // falls at the release rate under a stream that keeps publishing
         // silence, and parks at the floor without waking again.
