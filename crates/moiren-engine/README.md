@@ -85,7 +85,7 @@ windows-audio tests with zero output gain.
 ## Builtin nodes
 
 The host prepares Input/Output, Gain, stereo Balance/Mono/Swap, Bus, Compressor,
-EQ, Gate, Limiter, Delay, ChannelMapper, ChannelSplitter, Recorder, MediaPlaylist,
+EQ, Gate, Ducker, Limiter, Delay, ChannelMapper, ChannelSplitter, Recorder, MediaPlaylist,
 Meter and SpectrumAnalyzer. DSP and graph compilation support both f32 and f64;
 native Windows IO has its own narrower format contract.
 
@@ -133,6 +133,15 @@ Gate 15 (ids 0-14) and Limiter 10 (ids 0-9). Processor-level entry tests live
 in `src/processor/tests/` (`sidechain.rs`, `compressor_sidechain.rs`,
 `gate_sidechain.rs`, `limiter_sidechain.rs`, `golden.rs`).
 
+Ducker shares the same sidechain port, conditioning, link and audition controls,
+but accepts only External detection. An absent feed or bypass passes the main
+signal unchanged, even during audition. At the threshold (default -32 dBFS),
+its attenuation ramps linearly in dB to a fixed depth (12 dB over 20 ms by
+default), independent of overshoot. After the peak falls below threshold minus
+hysteresis (3 dB), the trigger stays active for the hold time (250 ms) before
+releasing (500 ms for a full-depth return). Retriggering reverses the ramp
+without resetting it. These 14 parameters (ids 0-13) do not alter Gate's Duck mode.
+
 `EngineObserver` exposes managed Meter/Recorder readers and typed level/spectrum
 subscriptions. Reader handles do not keep the host alive, and owner generations
 prevent an old handle from controlling a replacement owner's recorder. Recorder
@@ -160,13 +169,15 @@ oversampling. Meter reports Sample Peak/RMS, not LUFS or True Peak. See
 and [backend acceptance](../../docs/validation/backend-nodes.md) for the historical record.
 
 `EngineObserver::gain_reduction_sources` exposes passive topics for confirmed
-Compressor, Gate and Limiter nodes. Subscribers receive fresh, positive dB attenuation
+Compressor, Gate, Ducker and Limiter nodes. Subscribers receive fresh, positive dB attenuation
 from the end of each processed block. Compressor reports its smoothed wet-path
 reduction before makeup gain and wet/dry mixing. Gate reports the attenuation
 of its applied gate gain. Limiter reports its applied gain after input trim and
 release smoothing. A reading of `0.0` means unity dynamics gain. Publication
 runs only while subscribed. Every confirmed dynamics node also carries a second
 passive topic, the effective detector source, exposed through
-`EngineObserver::effective_sources()`. The host prepares the pair together, so
-a signal-carrying node occupies two signal bindings; each topic publishes only
+`EngineObserver::effective_sources()`. The host prepares the pair together.
+Ducker reports the largest applied attenuation across channels and has a third
+binding: `ManagedReductionSource::subscribe_detector_level()` reads the block
+peak after detector conditioning (linear amplitude). Each topic publishes only
 while subscribed and subscribes independently through its own exit.

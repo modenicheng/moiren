@@ -285,6 +285,27 @@ fn builtin_settings_cases() -> Vec<(NodeKind, BuiltinState)> {
             }),
         ),
         (
+            NodeKind::Ducker,
+            BuiltinState::Ducker(moiren_engine::processor::DuckerSettings {
+                threshold_db: -35.0,
+                attack_ms: 3.0,
+                release_ms: 250.0,
+                hold_ms: 30.0,
+                depth_db: 18.0,
+                hysteresis_db: 5.0,
+                bypass: true,
+                sidechain: moiren_engine::processor::SidechainSettings {
+                    source: moiren_engine::processor::SidechainSource::External,
+                    audition: true,
+                    hpf_enabled: true,
+                    hpf_freq_hz: 125.0,
+                    lpf_enabled: true,
+                    lpf_freq_hz: 8000.0,
+                    stereo_link: 0.75,
+                },
+            }),
+        ),
+        (
             NodeKind::Limiter,
             BuiltinState::Limiter(LimiterSettings {
                 threshold_db: -4.0,
@@ -419,6 +440,7 @@ fn builtin_settings_persist_and_reach_the_engine_without_loss() {
         let expected_config = match expected_state {
             BuiltinState::Eq(settings) => NodeConfig::Eq(settings),
             BuiltinState::Gate(_) => NodeConfig::Gate(GateSettings::default()),
+            BuiltinState::Ducker(_) => NodeConfig::Ducker(Default::default()),
             BuiltinState::Limiter(_) => NodeConfig::Limiter(LimiterSettings::default()),
             BuiltinState::Delay(settings) => NodeConfig::Delay(settings),
             BuiltinState::ChannelMapper(settings) => NodeConfig::ChannelMapper(settings),
@@ -492,6 +514,26 @@ fn builtin_settings_persist_and_reach_the_engine_without_loss() {
     expected_limiter.sort_by_key(|(parameter, _)| parameter.0);
     assert_eq!(prepared(node_of(NodeKind::Gate)), expected_gate);
     assert_eq!(prepared(node_of(NodeKind::Limiter)), expected_limiter);
+
+    use moiren_engine::processor::Ducker;
+    let mut expected_ducker = vec![
+        (Ducker::THRESHOLD, ParamValue::Float(-35.0)),
+        (Ducker::ATTACK, ParamValue::Float(3.0)),
+        (Ducker::RELEASE, ParamValue::Float(250.0)),
+        (Ducker::HOLD, ParamValue::Float(30.0)),
+        (Ducker::DEPTH, ParamValue::Float(18.0)),
+        (Ducker::HYSTERESIS, ParamValue::Float(5.0)),
+        (Ducker::BYPASS, ParamValue::Bool(true)),
+        (Ducker::SC_SOURCE, ParamValue::Int(2)),
+        (Ducker::SC_AUDITION, ParamValue::Bool(true)),
+        (Ducker::SC_HPF_ENABLED, ParamValue::Bool(true)),
+        (Ducker::SC_HPF_FREQ, ParamValue::Float(125.0)),
+        (Ducker::SC_LPF_ENABLED, ParamValue::Bool(true)),
+        (Ducker::SC_LPF_FREQ, ParamValue::Float(8000.0)),
+        (Ducker::SC_LINK, ParamValue::Float(0.75)),
+    ];
+    expected_ducker.sort_by_key(|(parameter, _)| parameter.0);
+    assert_eq!(prepared(node_of(NodeKind::Ducker)), expected_ducker);
 }
 
 #[test]

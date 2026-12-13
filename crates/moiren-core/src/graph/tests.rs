@@ -290,6 +290,7 @@ fn every_kind_matches_its_declared_default_port_layout() {
         NodeKind::Compressor,
         NodeKind::Eq,
         NodeKind::Gate,
+        NodeKind::Ducker,
         NodeKind::Limiter,
         NodeKind::Delay,
         NodeKind::Bus,
@@ -320,7 +321,7 @@ fn every_kind_matches_its_declared_default_port_layout() {
                 NodeKind::Source | NodeKind::MediaPlaylist | NodeKind::Bus => Vec::new(),
                 // The builtin dynamics nodes declare their sidechain input
                 // after the main one; `channels()` reports its nominal.
-                NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => {
+                NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Limiter => {
                     vec![(PortKind::Main, channels), (PortKind::Sidechain, channels)]
                 }
                 _ => vec![(PortKind::Main, channels)],
@@ -386,7 +387,12 @@ fn bus_appends_inputs_carrying_the_declared_appendable_spec() {
 /// `Any` constraint nominally follows it, and one exact-width main output.
 #[test]
 fn builtin_dynamics_declare_main_plus_sidechain_input_layouts() {
-    for kind in [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter] {
+    for kind in [
+        NodeKind::Compressor,
+        NodeKind::Gate,
+        NodeKind::Ducker,
+        NodeKind::Limiter,
+    ] {
         for channels in [1, 2, 6] {
             let mut graph = LogicalGraph::new();
             let id = graph.create_node(kind, channels).unwrap();

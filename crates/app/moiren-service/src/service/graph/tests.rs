@@ -316,6 +316,7 @@ fn sidechain_state(
     match processor {
         DynamicsProcessor::Compressor => state.compressor.sidechain,
         DynamicsProcessor::Gate => state.builtin.gate().unwrap().sidechain,
+        DynamicsProcessor::Ducker => state.builtin.ducker().unwrap().sidechain,
         DynamicsProcessor::Limiter => state.builtin.limiter().unwrap().sidechain,
     }
 }
@@ -324,12 +325,13 @@ fn sidechain_state(
 fn sidechain_edits_round_trip_for_every_dynamics_processor() {
     use moiren_core::protocol::ParamValue;
     use moiren_engine::host::ParameterTarget;
-    use moiren_engine::processor::{Compressor, Gate, Limiter};
+    use moiren_engine::processor::{Compressor, Ducker, Gate, Limiter};
 
     let mut service = ServiceGraph::default();
     let owners = [
         (NodeKind::Compressor, DynamicsProcessor::Compressor),
         (NodeKind::Gate, DynamicsProcessor::Gate),
+        (NodeKind::Ducker, DynamicsProcessor::Ducker),
         (NodeKind::Limiter, DynamicsProcessor::Limiter),
     ];
     let expected_id = |processor, parameter| match (processor, parameter) {
@@ -351,6 +353,13 @@ fn sidechain_edits_round_trip_for_every_dynamics_processor() {
         (DynamicsProcessor::Gate, SidechainParameter::LpfEnabled) => Gate::SC_LPF_ENABLED,
         (DynamicsProcessor::Gate, SidechainParameter::LpfFreq) => Gate::SC_LPF_FREQ,
         (DynamicsProcessor::Gate, SidechainParameter::Link) => Gate::SC_LINK,
+        (DynamicsProcessor::Ducker, SidechainParameter::Source) => Ducker::SC_SOURCE,
+        (DynamicsProcessor::Ducker, SidechainParameter::Audition) => Ducker::SC_AUDITION,
+        (DynamicsProcessor::Ducker, SidechainParameter::HpfEnabled) => Ducker::SC_HPF_ENABLED,
+        (DynamicsProcessor::Ducker, SidechainParameter::HpfFreq) => Ducker::SC_HPF_FREQ,
+        (DynamicsProcessor::Ducker, SidechainParameter::LpfEnabled) => Ducker::SC_LPF_ENABLED,
+        (DynamicsProcessor::Ducker, SidechainParameter::LpfFreq) => Ducker::SC_LPF_FREQ,
+        (DynamicsProcessor::Ducker, SidechainParameter::Link) => Ducker::SC_LINK,
         (DynamicsProcessor::Limiter, SidechainParameter::Source) => Limiter::SC_SOURCE,
         (DynamicsProcessor::Limiter, SidechainParameter::Audition) => Limiter::SC_AUDITION,
         (DynamicsProcessor::Limiter, SidechainParameter::HpfEnabled) => Limiter::SC_HPF_ENABLED,
@@ -409,6 +418,88 @@ fn sidechain_edits_round_trip_for_every_dynamics_processor() {
             }
         }
     }
+}
+
+#[test]
+fn ducker_controls_are_live_external_only_and_undoable() {
+    use BuiltinParameter::*;
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::{host::ParameterTarget, processor::Ducker};
+
+    let mut service = ServiceGraph::default();
+    let node = dynamics_node(&mut service, NodeKind::Ducker);
+    let target = |parameter| ParameterTarget::Node { node, parameter };
+    for (parameter, id, value) in [
+        (DuckerThreshold, Ducker::THRESHOLD, -27.0),
+        (DuckerAttack, Ducker::ATTACK, 10.0),
+        (DuckerHold, Ducker::HOLD, 200.0),
+        (DuckerRelease, Ducker::RELEASE, 350.0),
+        (DuckerDepth, Ducker::DEPTH, 20.0),
+        (DuckerHysteresis, Ducker::HYSTERESIS, 4.0),
+    ] {
+        let edit = GraphEdit::SetBuiltinParameter {
+            node,
+            parameter,
+            value,
+        };
+        assert!(!service.edit(edit.clone()).unwrap());
+        assert_eq!(
+            edit_parameter_values(&edit),
+            [(target(id), ParamValue::Float(value))]
+        );
+    }
+    let bypass = GraphEdit::SetDuckerBypass {
+        node,
+        enabled: true,
+    };
+    assert!(!service.edit(bypass.clone()).unwrap());
+    assert_eq!(
+        edit_parameter_values(&bypass),
+        [(target(Ducker::BYPASS), ParamValue::Bool(true))]
+    );
+    let settings = |service: &ServiceGraph| {
+        *service
+            .snapshot()
+            .node(node)
+            .unwrap()
+            .builtin
+            .ducker()
+            .unwrap()
+    };
+    assert!(settings(&service).bypass);
+    assert!(service.undo());
+    let expected = moiren_engine::processor::DuckerSettings {
+        threshold_db: -27.0,
+        attack_ms: 10.0,
+        hold_ms: 200.0,
+        release_ms: 350.0,
+        depth_db: 20.0,
+        hysteresis_db: 4.0,
+        ..Default::default()
+    };
+    assert_eq!(settings(&service), expected);
+    for source in [0, 1] {
+        assert!(
+            service
+                .edit(GraphEdit::SetSidechainParameter {
+                    node,
+                    processor: DynamicsProcessor::Ducker,
+                    parameter: SidechainParameter::Source,
+                    value: BuiltinValue::Int(source),
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        service
+            .edit(GraphEdit::SetBuiltinParameter {
+                node,
+                parameter: DuckerDepth,
+                value: -1.0,
+            })
+            .is_err()
+    );
+    assert_eq!(settings(&service), expected);
 }
 
 #[test]

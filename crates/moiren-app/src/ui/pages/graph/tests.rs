@@ -15,6 +15,7 @@ use crate::ui::shell::test_harness::{
 };
 use crate::ui::shell::{Camera, StudioShell};
 
+mod ducker;
 mod media_card;
 mod media_clear;
 mod media_cover;

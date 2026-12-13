@@ -649,7 +649,7 @@ fn sidechain_ports_survive_the_autosave_path() {
 #[test]
 fn input_count_compat_accepts_the_legacy_dynamics_counts_and_keeps_the_exact_match() {
     use super::graph::input_count_matches;
-    // The dynamics kinds accept both the pre-sidechain single-input
+    // The legacy dynamics kinds accept both the pre-sidechain single-input
     // documents and their own exact count; nothing else passes.
     for kind in [
         GraphNodeKind::Compressor,
@@ -667,6 +667,7 @@ fn input_count_compat_accepts_the_legacy_dynamics_counts_and_keeps_the_exact_mat
     for kind in [
         GraphNodeKind::Gain,
         GraphNodeKind::Eq,
+        GraphNodeKind::Ducker, // introduced with both ports; never a legacy kind
         GraphNodeKind::Plugin,
         GraphNodeKind::Bus,
     ] {

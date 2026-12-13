@@ -79,17 +79,18 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
     }))?;
     let handle = service.handle();
     let mut graph = ServiceGraph::default();
-    let processors = if graph_cards {
-        [
+    let processors: &[NodeKind] = if graph_cards {
+        &[
             NodeKind::Compressor,
             NodeKind::Limiter,
             NodeKind::Gate,
             NodeKind::Gain,
+            NodeKind::Ducker,
         ]
     } else {
-        [NodeKind::Gain; 4]
+        &[NodeKind::Gain; 4]
     };
-    for kind in processors {
+    for &kind in processors {
         graph
             .edit(GraphEdit::AddNode { kind, channels: 2 })
             .map_err(anyhow::Error::msg)?;
@@ -133,6 +134,18 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
                 .unwrap()
                 .id()
         };
+        // Key the ducker from the fixture before the attenuating chain.
+        graph
+            .edit(GraphEdit::Connect {
+                source: edge.src_port(),
+                destination: snapshot
+                    .graph
+                    .get_node(dynamics(NodeKind::Ducker))
+                    .unwrap()
+                    .inputs()[1]
+                    .id(),
+            })
+            .map_err(anyhow::Error::msg)?;
         graph
             .edit(GraphEdit::SetCompressor {
                 node: dynamics(NodeKind::Compressor),
@@ -1491,6 +1504,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             "Bus" => NodeKind::Bus,
                             "Compressor" => NodeKind::Compressor,
                             "Gate" => NodeKind::Gate,
+                            "Ducker" => NodeKind::Ducker,
                             "Limiter" => NodeKind::Limiter,
                             "Eq" => NodeKind::Eq,
                             "ChannelMapper" => NodeKind::ChannelMapper,
@@ -1506,6 +1520,14 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 break;
                             }
                         };
+                        if kind == NodeKind::Ducker && show_inspector {
+                            shell.update(cx, |shell, _| {
+                                use super::sidebar::InspectorSection::ChannelStrip;
+                                if shell.inspector.section_open(ChannelStrip) {
+                                    shell.inspector.toggle_section(ChannelStrip);
+                                }
+                            });
+                        }
                         if !live_cards {
                         shell.update(cx, |shell, cx| {
                             shell.state.update(cx, |state, _| {
@@ -1595,8 +1617,9 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 let confirmed = shell.update(cx, |shell, cx| {
                                     let state = shell.state.read(cx);
                                     state.snapshot.graph.graph.nodes().iter().filter(|node| node.kind() == kind).any(|node| {
-                                        if matches!(kind, NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter) {
+                                        if matches!(kind, NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Limiter) {
                                             state.node_reductions.reading_db(node.id()).is_some_and(|db| db > 0.)
+                                                && (kind != NodeKind::Ducker || !show_inspector || state.detector_levels.amplitude(node.id()).is_some())
                                         } else { state.node_meters.levels(node.id()).is_some() }
                                     })
                                 });
@@ -1612,6 +1635,20 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             settle(window, &shell, None, &capture_failure, cx).await;
                         }
 
+                        if live_cards && kind == NodeKind::Ducker && show_inspector {
+                            // Live meters never settle. Wait for the cached inspector to
+                            // sample after both readings arrived, not for an idle window.
+                            let ready = Instant::now();
+                            while !shell.update(cx, |shell, _| shell.inspector.observation_sampled
+                                .is_some_and(|(id, at)| Some(id) == shell.selection.node && at >= ready)) {
+                                if ready.elapsed() >= WAIT_DEADLINE {
+                                    eprintln!("Capture: no fresh Ducker inspector sample");
+                                    capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    break;
+                                }
+                                cx.background_executor().timer(PROBE_INTERVAL).await;
+                            }
+                        }
                         capture(cx, directory.join(format!("card-{requested}.png")));
                     }
                     cx.update(|cx| cx.quit());

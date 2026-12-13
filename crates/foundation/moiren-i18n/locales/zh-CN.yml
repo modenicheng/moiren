@@ -488,6 +488,45 @@ _version: 2
 "Gate":
   en: Gate
   zh-CN: 噪声门
+"Ducker":
+  en: Ducker
+  zh-CN: 闪避
+"Fixed-depth sidechain ducking":
+  en: Fixed-depth sidechain ducking
+  zh-CN: 侧链触发固定深度衰减
+"Bypass":
+  en: Bypass
+  zh-CN: 旁通
+"Audition sidechain":
+  en: Audition sidechain
+  zh-CN: 试听侧链
+"High-pass":
+  en: High-pass
+  zh-CN: 高通
+"Low-pass":
+  en: Low-pass
+  zh-CN: 低通
+"Stereo link":
+  en: Stereo link
+  zh-CN: 声道联动
+"Advanced":
+  en: Advanced
+  zh-CN: 高级设置
+"Gain reduction":
+  en: Gain reduction
+  zh-CN: 实际衰减
+"Ducking envelope":
+  en: Ducking envelope
+  zh-CN: 闪避包络
+"Detector level":
+  en: Detector level
+  zh-CN: 检测电平
+"Depth":
+  en: Depth
+  zh-CN: 深度
+"Hysteresis":
+  en: Hysteresis
+  zh-CN: 迟滞
 "Limiter":
   en: Limiter
   zh-CN: 限制器
@@ -1347,9 +1386,9 @@ _version: 2
 "Compressor parameters only apply to Compressor nodes":
   en: "Compressor parameters only apply to Compressor nodes"
   zh-CN: "Compressor 参数只能用于 Compressor 节点"
-"Sidechain parameters only apply to Compressor, Gate and Limiter nodes":
-  en: "Sidechain parameters only apply to Compressor, Gate and Limiter nodes"
-  zh-CN: "侧链参数只能用于 Compressor、Gate 和 Limiter 节点"
+"Sidechain parameters only apply to Compressor, Gate, Ducker and Limiter nodes":
+  en: "Sidechain parameters only apply to Compressor, Gate, Ducker and Limiter nodes"
+  zh-CN: "侧链参数只能用于压缩器、噪声门、闪避和限制器节点"
 "Duck only applies to Gate nodes":
   en: "Duck only applies to Gate nodes"
   zh-CN: "Duck 只能用于 Gate 节点"

@@ -2324,6 +2324,7 @@ fn ghost_cards_match_the_templates_port_counts() {
     for template in [
         NodeTemplate::Compressor,
         NodeTemplate::Gate,
+        NodeTemplate::Ducker,
         NodeTemplate::Limiter,
     ] {
         assert_eq!(ghost_card_ports(template), (2, true), "{template:?}");

@@ -1,11 +1,13 @@
 //! The sidechain detector front end shared by the dynamics processors:
 //! the parameter vocabulary, the typed edit value, and the mapping to each
 //! kernel's named `SC_*` parameter ids (design 27, R-ar: one shared parameter
-//! set, one edit channel for Compressor, Gate and Limiter).
+//! set, one edit channel for Compressor, Gate, Ducker and Limiter).
 
 use super::NodeKind;
 use moiren_core::protocol::{ParamValue, ParameterId};
-use moiren_engine::processor::{Compressor, Gate, Limiter, SidechainSettings, SidechainSource};
+use moiren_engine::processor::{
+    Compressor, Ducker, Gate, Limiter, SidechainSettings, SidechainSource,
+};
 
 /// Which dynamics processor owns a sidechain parameter; parameter ids are
 /// per processor, and the edit carries the owner because the real-time
@@ -14,11 +16,12 @@ use moiren_engine::processor::{Compressor, Gate, Limiter, SidechainSettings, Sid
 pub enum DynamicsProcessor {
     Compressor,
     Gate,
+    Ducker,
     Limiter,
 }
 
 impl DynamicsProcessor {
-    pub const ALL: [Self; 3] = [Self::Compressor, Self::Gate, Self::Limiter];
+    pub const ALL: [Self; 4] = [Self::Compressor, Self::Gate, Self::Limiter, Self::Ducker];
 
     /// The processor whose detector front end a node kind carries, `None`
     /// for every other kind.
@@ -26,14 +29,15 @@ impl DynamicsProcessor {
         match kind {
             NodeKind::Compressor => Some(Self::Compressor),
             NodeKind::Gate => Some(Self::Gate),
+            NodeKind::Ducker => Some(Self::Ducker),
             NodeKind::Limiter => Some(Self::Limiter),
             _ => None,
         }
     }
 }
 
-/// The detector front end parameters shared by Compressor, Gate and Limiter.
-/// One vocabulary for all three kernels; only the resolved ids differ, and
+/// The detector front end parameters shared by Compressor, Gate, Ducker and Limiter.
+/// One vocabulary for all dynamics kernels; the resolved ids differ, and
 /// [`SidechainParameter::id`] maps each onto the processor's own named
 /// constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,6 +81,13 @@ impl SidechainParameter {
             (DynamicsProcessor::Gate, Self::LpfEnabled) => Gate::SC_LPF_ENABLED,
             (DynamicsProcessor::Gate, Self::LpfFreq) => Gate::SC_LPF_FREQ,
             (DynamicsProcessor::Gate, Self::Link) => Gate::SC_LINK,
+            (DynamicsProcessor::Ducker, Self::Source) => Ducker::SC_SOURCE,
+            (DynamicsProcessor::Ducker, Self::Audition) => Ducker::SC_AUDITION,
+            (DynamicsProcessor::Ducker, Self::HpfEnabled) => Ducker::SC_HPF_ENABLED,
+            (DynamicsProcessor::Ducker, Self::HpfFreq) => Ducker::SC_HPF_FREQ,
+            (DynamicsProcessor::Ducker, Self::LpfEnabled) => Ducker::SC_LPF_ENABLED,
+            (DynamicsProcessor::Ducker, Self::LpfFreq) => Ducker::SC_LPF_FREQ,
+            (DynamicsProcessor::Ducker, Self::Link) => Ducker::SC_LINK,
             (DynamicsProcessor::Limiter, Self::Source) => Limiter::SC_SOURCE,
             (DynamicsProcessor::Limiter, Self::Audition) => Limiter::SC_AUDITION,
             (DynamicsProcessor::Limiter, Self::HpfEnabled) => Limiter::SC_HPF_ENABLED,

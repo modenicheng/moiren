@@ -244,6 +244,14 @@ pub(super) fn edit_candidate(
                 (BuiltinState::Eq(settings), EqGain(band)) => {
                     eq_band_mut(settings, band)?.gain_db = value
                 }
+                (BuiltinState::Ducker(settings), DuckerThreshold) => settings.threshold_db = value,
+                (BuiltinState::Ducker(settings), DuckerDepth) => settings.depth_db = value,
+                (BuiltinState::Ducker(settings), DuckerAttack) => settings.attack_ms = value,
+                (BuiltinState::Ducker(settings), DuckerHold) => settings.hold_ms = value,
+                (BuiltinState::Ducker(settings), DuckerRelease) => settings.release_ms = value,
+                (BuiltinState::Ducker(settings), DuckerHysteresis) => {
+                    settings.hysteresis_db = value
+                }
                 (BuiltinState::Gate(settings), GateThreshold) => settings.threshold_db = value,
                 (BuiltinState::Limiter(settings), LimiterThreshold) => {
                     settings.threshold_db = value
@@ -335,7 +343,8 @@ pub(super) fn edit_candidate(
             ) != Some(processor)
             {
                 return Err(
-                    "Sidechain parameters only apply to Compressor, Gate and Limiter nodes".into(),
+                    "Sidechain parameters only apply to Compressor, Gate, Ducker and Limiter nodes"
+                        .into(),
                 );
             }
             let entry = next
@@ -345,8 +354,12 @@ pub(super) fn edit_candidate(
                 .ok_or("The node does not exist")?;
             let settings = match processor {
                 // Compressor keeps its sidechain state on the dedicated
-                // CompressorState; Gate and Limiter live in BuiltinState.
+                // CompressorState; the others live in BuiltinState.
                 DynamicsProcessor::Compressor => &mut entry.compressor.sidechain,
+                DynamicsProcessor::Ducker => match &mut entry.builtin {
+                    BuiltinState::Ducker(settings) => &mut settings.sidechain,
+                    _ => return Err("Parameter does not belong to this processor".into()),
+                },
                 DynamicsProcessor::Gate => match &mut entry.builtin {
                     BuiltinState::Gate(settings) => &mut settings.sidechain,
                     _ => return Err("Parameter does not belong to this processor".into()),
@@ -366,6 +379,18 @@ pub(super) fn edit_candidate(
                         "The detector source must be Auto, Internal or External"
                     }
                 })?;
+            validate_edited_node(next, node)?;
+        }
+        GraphEdit::SetDuckerBypass { node, enabled } => {
+            let entry = next
+                .nodes
+                .iter_mut()
+                .find(|entry| entry.id == node)
+                .ok_or("The node does not exist")?;
+            let BuiltinState::Ducker(settings) = &mut entry.builtin else {
+                return Err("Parameter does not belong to this processor".into());
+            };
+            settings.bypass = enabled;
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetGateDuck { node, enabled } => {

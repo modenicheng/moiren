@@ -50,6 +50,7 @@ use super::{BackendError, EngineProject, NodeConfig};
 pub(crate) enum ReductionKind {
     Compressor,
     Gate,
+    Ducker,
     Limiter,
 }
 
@@ -58,6 +59,7 @@ impl ReductionKind {
         match config {
             NodeConfig::Compressor(_) => Some(Self::Compressor),
             NodeConfig::Gate(_) => Some(Self::Gate),
+            NodeConfig::Ducker(_) => Some(Self::Ducker),
             NodeConfig::Limiter(_) => Some(Self::Limiter),
             _ => None,
         }
@@ -86,24 +88,46 @@ impl ManagedReductionSource {
         match self.kind {
             ReductionKind::Compressor => NodeKind::Compressor,
             ReductionKind::Gate => NodeKind::Gate,
+            ReductionKind::Ducker => NodeKind::Ducker,
             ReductionKind::Limiter => NodeKind::Limiter,
         }
     }
 
     /// Subscribe off RT. Only publications after this demand count as readings.
     pub fn subscribe(&self) -> Result<ManagedReductionSubscription, String> {
+        self.subscribe_reading(false)
+    }
+
+    /// Post-filter sidechain peak for the block, in linear amplitude (not dB).
+    /// Only Ducker publishes this additional reading.
+    pub fn subscribe_detector_level(&self) -> Result<ManagedReductionSubscription, String> {
+        if self.kind != ReductionKind::Ducker {
+            return Err("detector level is only available on Ducker".into());
+        }
+        self.subscribe_reading(true)
+    }
+
+    fn subscribe_reading(&self, detector: bool) -> Result<ManagedReductionSubscription, String> {
         let hub = self.hub.upgrade().ok_or("gain reduction owner is closed")?;
         let mut dir = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
         if dir.active_reductions.get(&self.node) != Some(self) {
             return Err("gain reduction signal is not active".into());
         }
+        let dir = &mut *dir;
+        let topic = if detector {
+            dir.detector_levels
+                .get(&self.node)
+                .ok_or("detector level is not active")?
+        } else {
+            &self.topic
+        };
         let subscriber = dir
             .bus
-            .subscribe(&self.topic, Default::default())
+            .subscribe(topic, Default::default())
             .map_err(|error| error.to_string())?;
         // Latest subscriptions can be seeded while other readers have demand.
         // Capture the watermark after subscribing to exclude that replay.
-        let after_sequence = self.topic.stats().attempts;
+        let after_sequence = topic.stats().attempts;
         Ok(ManagedReductionSubscription {
             subscriber,
             after_sequence,
@@ -111,7 +135,8 @@ impl ManagedReductionSource {
     }
 }
 
-/// Control-side reader of positive dB attenuation at the end of a DSP block.
+/// Control-side reader of nonnegative dB attenuation, or linear peak when
+/// obtained from `subscribe_detector_level`.
 pub struct ManagedReductionSubscription {
     subscriber: Subscriber<LatestValue<f32>>,
     after_sequence: u64,
@@ -157,6 +182,7 @@ impl ManagedEffectiveSource {
         match self.kind {
             ReductionKind::Compressor => NodeKind::Compressor,
             ReductionKind::Gate => NodeKind::Gate,
+            ReductionKind::Ducker => NodeKind::Ducker,
             ReductionKind::Limiter => NodeKind::Limiter,
         }
     }
@@ -691,6 +717,7 @@ struct Directory {
     bus: Bus,
     generation: u64,
     reductions: BTreeMap<(NodeId, ReductionKind), Topic<LatestValue<f32>>>,
+    detector_levels: BTreeMap<NodeId, Topic<LatestValue<f32>>>,
     active_reductions: Arc<BTreeMap<NodeId, ManagedReductionSource>>,
     effective_sources: BTreeMap<(NodeId, ReductionKind), Topic<LatestValue<EffectiveSource>>>,
     active_effective_sources: Arc<BTreeMap<NodeId, ManagedEffectiveSource>>,
@@ -718,6 +745,7 @@ impl SignalHub {
                 bus: Bus::new(config).map_err(|error| error.to_string())?,
                 generation: 0,
                 reductions: BTreeMap::new(),
+                detector_levels: BTreeMap::new(),
                 active_reductions: Arc::default(),
                 effective_sources: BTreeMap::new(),
                 active_effective_sources: Arc::default(),
@@ -751,6 +779,10 @@ impl SignalHub {
         unregister_topics(
             &mut directory.bus,
             std::mem::take(&mut directory.effective_sources),
+        )?;
+        unregister_topics(
+            &mut directory.bus,
+            std::mem::take(&mut directory.detector_levels),
         )?;
         directory.generation = generation;
         unregister_topics(&mut directory.bus, std::mem::take(&mut directory.levels))?;
@@ -1041,6 +1073,7 @@ impl SignalHub {
         let family = match kind {
             ReductionKind::Compressor => "compressor",
             ReductionKind::Gate => "gate",
+            ReductionKind::Ducker => "ducker",
             ReductionKind::Limiter => "limiter",
         };
         let topic = topic_or_register(
@@ -1083,6 +1116,7 @@ impl SignalHub {
         let family = match kind {
             ReductionKind::Compressor => "compressor",
             ReductionKind::Gate => "gate",
+            ReductionKind::Ducker => "ducker",
             ReductionKind::Limiter => "limiter",
         };
         let topic = topic_or_register(
@@ -1098,6 +1132,29 @@ impl SignalHub {
         )?;
         host.prepare(&topic, key).map_err(failed)
     }
+    pub(crate) fn prepare_detector_level(
+        &self,
+        node: NodeId,
+        key: moiren_signal::BindingKey,
+        host: &HostControl,
+    ) -> Result<PreparedPublisher<LatestValue<f32>>, BackendError> {
+        let mut guard = self.directory.lock().unwrap_or_else(|p| p.into_inner());
+        let directory = &mut *guard;
+        let generation = directory.generation;
+        let topic = topic_or_register(
+            &mut directory.bus,
+            &mut directory.detector_levels,
+            node,
+            |bus| {
+                bus.register_latest_value(
+                    &format!("owner/{generation}/node/{node:?}/ducker/detector-level"),
+                    0.0_f32,
+                )
+            },
+        )?;
+        host.prepare(&topic, key).map_err(failed)
+    }
+
     pub(crate) fn subscribe_compressor(
         &self,
         node: NodeId,
@@ -1177,6 +1234,7 @@ impl SignalHub {
         let Directory {
             bus,
             reductions,
+            detector_levels,
             active_reductions,
             effective_sources,
             active_effective_sources,
@@ -1190,6 +1248,11 @@ impl SignalHub {
         } = &mut *directory;
         unregister_stale(bus, reductions, |(node, _), topic| {
             active_reductions.get(node).map(|source| &source.topic) != Some(topic)
+        });
+        unregister_stale(bus, detector_levels, |node, _| {
+            active_reductions
+                .get(node)
+                .is_none_or(|source| source.kind != ReductionKind::Ducker)
         });
         unregister_stale(bus, effective_sources, |(node, _), topic| {
             active_effective_sources

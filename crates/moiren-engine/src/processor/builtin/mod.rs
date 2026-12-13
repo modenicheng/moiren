@@ -68,6 +68,7 @@ mod channel_mapper;
 mod channel_splitter;
 mod compressor;
 mod delay;
+mod ducker;
 mod dynamics;
 mod eq;
 mod gain;
@@ -75,14 +76,14 @@ mod gate;
 mod limiter;
 mod pan;
 mod passthrough;
-// Shared sidechain detector conditioning, now driven by all three linked
-// dynamics kernels (Compressor, Gate, Limiter).
+// Shared sidechain detector conditioning for the linked dynamics kernels.
 pub(crate) mod sidechain;
 mod strip;
 mod sum;
 
 pub use compressor::{Compressor, CompressorSettings};
 pub use delay::{Delay, DelaySettings};
+pub use ducker::{Ducker, DuckerSettings};
 // The paired dynamics observation topics (design 27, S3a-7a), re-exported so
 // the compiler bindings and the host can name them.
 pub use dynamics::DynamicsPublishers;

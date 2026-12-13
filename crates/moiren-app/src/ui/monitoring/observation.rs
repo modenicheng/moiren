@@ -65,24 +65,25 @@ impl StudioShell {
         let observation_open = self
             .inspector
             .section_open(InspectorSection::RuntimeObservation);
-        let inspector_selected = if visible
-            && self.chrome.inspector_open
-            && (strip_open || observation_open)
-            && matches!(self.presentation.page(), Page::Graph | Page::Mixer)
-            && let Some(selected) = self.selection.node
-            && self
-                .state
-                .read(cx)
-                .snapshot
-                .graph
-                .nodes
-                .iter()
-                .any(|node| node.id == selected)
-        {
-            Some(selected)
-        } else {
-            None
-        };
+        let selected = self
+            .selection
+            .node
+            .filter(|_| {
+                visible
+                    && self.chrome.inspector_open
+                    && matches!(self.presentation.page(), Page::Graph | Page::Mixer)
+            })
+            .and_then(|id| self.state.read(cx).snapshot.graph.node(id));
+        let inspector_selected = selected
+            .filter(|_| strip_open || observation_open)
+            .map(|node| node.id);
+        let ducker = selected
+            .filter(|node| {
+                self.inspector
+                    .section_open(InspectorSection::NodeParameters)
+                    && node.builtin.ducker().is_some()
+            })
+            .map(|node| node.id);
         let preferences = self.preferences.values.meters;
         // Only the graph card paints a spectrum body: a Mixer strip or an
         // inspector selection must not keep an analyzer's FFT demanded.
@@ -95,6 +96,7 @@ impl StudioShell {
             observed_node.map(|node| self.state.read(cx).node_meters.status(node));
         let changed = self.state.update(cx, |state, _| {
             state.node_meters.set_preferences(preferences);
+            state.detector_levels.update(&state.snapshot, ducker);
             // Borrow the registered set straight through: the pump runs at
             // display and poll cadence, and cloning it here would allocate
             // on every one of those ticks (HC-14). The selected node rides
@@ -113,13 +115,14 @@ impl StudioShell {
                 } else {
                     state.node_spectra.update(&state.snapshot, [])
                 };
-                let reduction = if spectra_visible {
-                    state
-                        .node_reductions
-                        .update(&state.snapshot, points.iter().copied())
-                } else {
-                    state.node_reductions.update(&state.snapshot, [])
-                };
+                let reduction = state.node_reductions.update(
+                    &state.snapshot,
+                    points
+                        .iter()
+                        .copied()
+                        .take(if spectra_visible { points.len() } else { 0 })
+                        .chain(ducker),
+                );
                 meters || spectra || reduction
             } else {
                 // Nothing is registered and the inspector demand (above)
@@ -130,7 +133,12 @@ impl StudioShell {
                 meters || spectra || reduction
             }
         });
-        self.sample_inspector_observation(observed_node, observation_status_before, cx);
+        self.sample_inspector_observation(
+            observed_node.or(ducker),
+            observation_status_before,
+            ducker.is_some(),
+            cx,
+        );
         changed
     }
 
@@ -144,6 +152,7 @@ impl StudioShell {
         &mut self,
         node: Option<NodeId>,
         status_before: Option<MeterStatus>,
+        ducker: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(node) = node else {
@@ -170,7 +179,22 @@ impl StudioShell {
         if !status_changed && !due {
             return;
         }
-        let snapshot = observation_snapshot(&self.state.read(cx).node_meters, node);
+        let state = self.state.read(cx);
+        let mut snapshot = observation_snapshot(&state.node_meters, node);
+        if ducker {
+            snapshot.texts.push(
+                state
+                    .node_reductions
+                    .reading_db(node)
+                    .map_or_else(|| "—".into(), |db| format!("{db:.1} dB")),
+            );
+            snapshot.texts.push(
+                state
+                    .detector_levels
+                    .amplitude(node)
+                    .map_or_else(|| "—".into(), dbfs_text),
+            );
+        }
         self.inspector.observation_sampled = Some((node, now));
         if self.inspector.observation.as_ref() != Some(&snapshot) {
             self.inspector.observation = Some(snapshot);

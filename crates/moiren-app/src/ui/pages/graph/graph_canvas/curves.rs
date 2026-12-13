@@ -157,6 +157,7 @@ pub enum CurveSpec {
         sample_rate: f64,
     },
     Dynamics(DynamicsCurve),
+    Ducker(moiren_engine::processor::DuckerSettings),
 }
 
 pub fn sample_curve_log_x(

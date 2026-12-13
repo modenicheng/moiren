@@ -406,6 +406,26 @@ pub fn detail_string(
     }
 }
 
+/// The trigger name is a candidate routing fact, not a detector reading.
+pub(super) fn ducker_trigger(
+    graph: &crate::service::GraphSnapshot,
+    node: &moiren_core::graph::Node,
+) -> String {
+    node.inputs()
+        .iter()
+        .find(|port| port.kind() == moiren_core::graph::PortKind::Sidechain)
+        .and_then(|port| {
+            graph
+                .graph
+                .edges()
+                .iter()
+                .find(|edge| edge.dst_port() == port.id())
+        })
+        .and_then(|edge| graph.node(edge.src()))
+        .map(crate::ui::presentation::display_label)
+        .unwrap_or_else(|| t!("Not connected").into_owned())
+}
+
 impl CanvasWorld {
     /// The card whose canvas id is `canvas_id` — the id the hit test and
     /// the drag payloads carry.
@@ -531,7 +551,7 @@ impl CanvasWorld {
             card.is_bus = logical.kind() == NodeKind::Bus;
             card.gain_reduction = matches!(
                 logical.kind(),
-                NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter
+                NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Limiter
             );
             card.faults = faulted.remove(&id).unwrap_or_default();
             card.faulted = !card.faults.is_empty();
@@ -582,6 +602,14 @@ impl CanvasWorld {
                     ));
                     card.knobs
                         .push(knob(KnobControl::CompressorRatio, t!("Ratio").to_string()));
+                }
+                NodeKind::Ducker => {
+                    card.knobs.push(knob(
+                        KnobControl::DuckerThreshold,
+                        t!("Threshold").to_string(),
+                    ));
+                    card.knobs
+                        .push(knob(KnobControl::DuckerDepth, t!("Depth").to_string()));
                 }
                 NodeKind::Gate => card.knobs.push(knob(
                     KnobControl::GateThreshold,
@@ -792,6 +820,14 @@ impl CanvasWorld {
                     card.curve = Some(curves::CurveSpec::Dynamics(
                         curves::DynamicsCurve::compressor(&state.compressor),
                     ));
+                }
+                NodeKind::Ducker => {
+                    card.detail = ducker_trigger(graph, logical);
+                    card.curve = state
+                        .builtin
+                        .ducker()
+                        .copied()
+                        .map(curves::CurveSpec::Ducker);
                 }
                 NodeKind::Gate => {
                     if let Some(settings) = state.builtin.gate() {

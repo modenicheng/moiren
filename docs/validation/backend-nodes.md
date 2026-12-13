@@ -23,6 +23,7 @@ bindings are outside this change. The implementation worktree lives at
 | Compressor | Linked feedforward peak detector, ten live parameters, reduction signal | No external sidechain bus |
 | EQ | Per-channel parametric peaking biquad, frequency/gain/Q | One band; no shelf or HP/LP bank |
 | Gate | Linked peak gate with threshold, attack, release, hold and range | No external sidechain bus |
+| Ducker | Fixed-depth external sidechain ducking with hysteresis, attack, hold and release | No internal trigger or Rack slot; an unwired SC passes the main signal unchanged |
 | Limiter | Linked sample-peak limiting with immediate attack and stateful release | No lookahead, oversampling or True Peak detection |
 | Delay | Preallocated bounded history, delay/feedback/mix | Integer delay; at most 60 seconds and 64 MiB per instance |
 | ChannelMapper | Explicit index mapping or signed weighted matrix; rectangular IO | No implicit normalization or surround semantic mapping |

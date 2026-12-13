@@ -16,9 +16,9 @@ use crate::{
     buffer::{PreparedIo, ProcessIo},
     control::ProcessParameters,
     processor::{
-        ChannelMapperSettings, CompressorSettings, DelaySettings, DynamicsPublishers,
-        EffectiveSource, EqSettings, GateSettings, LimiterSettings, ProcessContext, ProcessorError,
-        ProcessorRole, RtProcessor,
+        ChannelMapperSettings, CompressorSettings, DelaySettings, DuckerSettings,
+        DynamicsPublishers, EffectiveSource, EqSettings, GateSettings, LimiterSettings,
+        ProcessContext, ProcessorError, ProcessorRole, RtProcessor,
     },
     sample::ProcessingSample,
 };
@@ -66,6 +66,10 @@ pub(super) enum Binding<S: ProcessingSample> {
     Compressor(CompressorSettings, Option<DynamicsBinding>),
     Eq(EqSettings),
     Gate(GateSettings, Option<DynamicsBinding>),
+    Ducker(
+        DuckerSettings,
+        Option<(DynamicsPublishers, PreparedPublisher<LatestValue<f32>>)>,
+    ),
     Limiter(LimiterSettings, Option<DynamicsBinding>),
     Delay(DelaySettings),
     ChannelMapper(ChannelMapperSettings),
@@ -196,6 +200,7 @@ impl<S: ProcessingSample> NodeBindings<S> {
                 (NodeKind::Compressor, Binding::Compressor(_, _)) => true,
                 (NodeKind::Eq, Binding::Eq(_))
                 | (NodeKind::Gate, Binding::Gate(..))
+                | (NodeKind::Ducker, Binding::Ducker(..))
                 | (NodeKind::Limiter, Binding::Limiter(_, _))
                 | (NodeKind::Delay, Binding::Delay(_))
                 | (NodeKind::ChannelMapper, Binding::ChannelMapper(_)) => true,
@@ -336,6 +341,27 @@ impl<S: ProcessingSample> NodeBindings<S> {
     pub fn bind_eq(&mut self, node: NodeId, settings: EqSettings) -> Result<(), CompileError> {
         self.insert(node, Binding::Eq(settings))
     }
+    pub fn bind_ducker(
+        &mut self,
+        node: NodeId,
+        settings: DuckerSettings,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Ducker(settings, None))
+    }
+
+    pub(crate) fn bind_ducker_with_signals(
+        &mut self,
+        node: NodeId,
+        settings: DuckerSettings,
+        publishers: DynamicsPublishers,
+        detector_level: PreparedPublisher<LatestValue<f32>>,
+    ) -> Result<(), CompileError> {
+        self.insert(
+            node,
+            Binding::Ducker(settings, Some((publishers, detector_level))),
+        )
+    }
+
     pub fn bind_gate(&mut self, node: NodeId, settings: GateSettings) -> Result<(), CompileError> {
         self.insert(node, Binding::Gate(settings, None))
     }

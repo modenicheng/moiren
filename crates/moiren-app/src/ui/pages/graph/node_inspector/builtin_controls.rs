@@ -31,6 +31,9 @@ pub(super) fn builtin_controls(
         .flex_col()
         .gap(px(theme::SPACE_2));
     match state {
+        crate::service::BuiltinState::Ducker(settings) => {
+            view = view.child(ducker::controls(shell, node, settings, snapshot, cx));
+        }
         crate::service::BuiltinState::Gate(_) => {
             view = view.child(inspector_caption(t!("Gate"))).child(dial_bank(
                 shell,

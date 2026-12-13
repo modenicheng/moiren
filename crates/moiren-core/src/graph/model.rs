@@ -57,6 +57,8 @@ pub enum NodeKind {
     Eq,
     /// Linked peak downward expander/gate.
     Gate,
+    /// Fixed-depth attenuation triggered only by an external sidechain.
+    Ducker,
     /// Zero-latency linked peak limiter.
     Limiter,
     /// Stateful delay line with one input and output.
@@ -129,7 +131,7 @@ impl NodeKind {
             // (design 27): its nominal width follows the shared channel
             // strip, and plugin nodes get theirs from `sync_plugin_ports`
             // instead.
-            Self::Compressor | Self::Gate | Self::Limiter => PortLayout {
+            Self::Compressor | Self::Gate | Self::Ducker | Self::Limiter => PortLayout {
                 inputs: vec![
                     PortSpec::main(ChannelConstraint::Exact(channels)),
                     PortSpec::sidechain(ChannelConstraint::Any { nominal: channels }),

@@ -104,6 +104,8 @@ pub enum KnobControl {
     CompressorThreshold,
     CompressorRatio,
     GateThreshold,
+    DuckerThreshold,
+    DuckerDepth,
     LimiterThreshold,
 }
 
@@ -156,6 +158,8 @@ impl KnobControl {
         match self {
             Self::DelayTime => Some(BuiltinParameter::DelayTime),
             Self::DelayMix => Some(BuiltinParameter::DelayMix),
+            Self::DuckerThreshold => Some(BuiltinParameter::DuckerThreshold),
+            Self::DuckerDepth => Some(BuiltinParameter::DuckerDepth),
             Self::GateThreshold => Some(BuiltinParameter::GateThreshold),
             Self::LimiterThreshold => Some(BuiltinParameter::LimiterThreshold),
             _ => None,
@@ -228,14 +232,33 @@ impl KnobControl {
                     origin: 0.,
                 }
             }
-            Self::GateThreshold | Self::LimiterThreshold => {
+            Self::DuckerThreshold
+            | Self::DuckerDepth
+            | Self::GateThreshold
+            | Self::LimiterThreshold => {
                 use moiren_core::protocol::ProcessorId;
                 use moiren_engine::{
                     control::ParamDomain,
-                    processor::{Gate, GateSettings, Limiter, LimiterSettings},
+                    processor::{
+                        Ducker, DuckerSettings, Gate, GateSettings, Limiter, LimiterSettings,
+                    },
                 };
 
-                let (default, domain) = if *self == Self::GateThreshold {
+                let (default, domain) = if matches!(self, Self::DuckerDepth | Self::DuckerThreshold)
+                {
+                    let settings = DuckerSettings::default();
+                    let id = self.builtin_parameter().expect("ducker control").id();
+                    let spec = Ducker::parameters(ProcessorId(0), settings)
+                        .into_iter()
+                        .find(|s| s.key.parameter == id)
+                        .expect("ducker parameter");
+                    let default = if *self == Self::DuckerDepth {
+                        settings.depth_db
+                    } else {
+                        settings.threshold_db
+                    };
+                    (default, spec.domain)
+                } else if *self == Self::GateThreshold {
                     let settings = GateSettings::default();
                     (
                         settings.threshold_db,
@@ -249,7 +272,7 @@ impl KnobControl {
                     )
                 };
                 let ParamDomain::Float { min, max } = domain else {
-                    unreachable!("threshold is a float");
+                    unreachable!("dB control is a float");
                 };
                 KnobSpec {
                     min,
@@ -296,6 +319,14 @@ impl KnobControl {
             Self::CompressorThreshold | Self::CompressorRatio => state
                 .compressor
                 .value(self.compressor_parameter().expect("compressor control")),
+            Self::DuckerThreshold => state
+                .builtin
+                .ducker()
+                .map_or_else(|| self.spec().default, |s| s.threshold_db),
+            Self::DuckerDepth => state
+                .builtin
+                .ducker()
+                .map_or_else(|| self.spec().default, |s| s.depth_db),
             Self::GateThreshold => state
                 .builtin
                 .gate()
@@ -352,7 +383,11 @@ impl KnobControl {
             Self::VirtualInputGain => crate::ui::presentation::db_text_bare(value),
             Self::GainLevel | Self::StripLevel if value <= self.spec().min => "−∞ dB".into(),
             Self::GainLevel | Self::StripLevel => format!("{value:+.1} dB"),
-            Self::CompressorThreshold | Self::GateThreshold | Self::LimiterThreshold => {
+            Self::DuckerDepth
+            | Self::DuckerThreshold
+            | Self::CompressorThreshold
+            | Self::GateThreshold
+            | Self::LimiterThreshold => {
                 format!("{value:.1} dB")
             }
             Self::CompressorRatio => CompressorParameter::Ratio.display(value),

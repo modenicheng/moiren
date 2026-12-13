@@ -25,6 +25,7 @@ use controls::*;
 use moiren_core::graph::{NodeKind, PortRole};
 
 mod builtin_controls;
+mod ducker;
 pub(super) mod media_controls;
 pub(super) mod plugins;
 mod recorder_controls;
@@ -169,6 +170,16 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             t!("Node parameters"),
             None,
             || node_properties(shell, snapshot, node, entry, cx),
+        ));
+    }
+    if let Some(settings) = entry.builtin.ducker() {
+        groups = groups.child(inspector_section(
+            shell,
+            cx,
+            InspectorSection::DuckerAdvanced,
+            t!("Advanced"),
+            None,
+            || ducker::advanced(shell, id, settings, cx),
         ));
     }
     groups = groups

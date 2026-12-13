@@ -43,18 +43,24 @@ impl RtObserver<f64> for CaptureObserver {
     }
 }
 
-/// The three builtin kinds that carry a declared sidechain port.
-const DYNAMICS_KINDS: [NodeKind; 3] = [NodeKind::Compressor, NodeKind::Gate, NodeKind::Limiter];
+/// The builtin kinds that carry a declared sidechain port.
+const DYNAMICS_KINDS: [NodeKind; 4] = [
+    NodeKind::Ducker,
+    NodeKind::Compressor,
+    NodeKind::Gate,
+    NodeKind::Limiter,
+];
 
 /// Every pipeline here is stereo, so one rendered block of `frames` frames
 /// lands on the sink bridge as `frames * CHANNELS` interleaved samples.
 const CHANNELS: usize = 2;
 
 /// Kind dispatch for the dynamics binding entries; every arm keeps the
-/// settings at their defaults, whose requested detection source is `Auto`.
+/// settings at their defaults (external only for Ducker, Auto otherwise).
 fn bind_dynamics(bindings: &mut NodeBindings<f64>, kind: NodeKind, node: NodeId) {
     match kind {
         NodeKind::Compressor => bindings.bind_compressor(node, CompressorSettings::default()),
+        NodeKind::Ducker => bindings.bind_ducker(node, Default::default()),
         NodeKind::Gate => bindings.bind_gate(node, GateSettings::default()),
         NodeKind::Limiter => bindings.bind_limiter(node, LimiterSettings::default()),
         _ => unreachable!("only the builtin dynamics kinds carry a sidechain port"),
