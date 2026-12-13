@@ -6,18 +6,21 @@
 //! clamp edges — and density changes still land on a plain shell
 //! notification.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Entity, ScrollDelta, SharedString, TestAppContext, VisualTestContext, point, px, size,
 };
 
+use super::connection::{RouteVerdict, route_verdict};
 use super::{Page, WorkspaceView, input_columns};
 use crate::service::{AppRequest, GraphEdit};
 use crate::ui::shell::StudioShell;
+use crate::ui::shell::sidebar;
 use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell, wait_until};
 use crate::ui::widgets::actions::Density;
+use moiren_core::graph::{LogicalGraph, NodeId, PortId};
 
 /// One frame: notified views re-render and the scroll containers re-clamp.
 fn frame(cx: &mut VisualTestContext) {
@@ -107,6 +110,22 @@ fn grow_grid(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
         })
     });
     frame(cx);
+}
+
+/// Adds an unconnected stereo Gain after the page is open. The default
+/// session chain wires every input, so the connect tests need a free
+/// destination of matching width that the fixed chain does not provide.
+fn add_spare_gain(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                kind: moiren_core::graph::NodeKind::Gain,
+                channels: 2,
+            }));
+        });
+        cx.notify();
+    });
+    poll(view, cx);
 }
 
 /// The header/body scroll contract, mid-range and at the clamp edge. The old
@@ -329,5 +348,379 @@ fn a_sidechain_column_wears_its_mark_and_names_its_cells(cx: &mut TestAppContext
             "a single-main-input column keeps the bare node name: {main}"
         );
     });
+    finish_service(runtime);
+}
+
+/// The node a port belongs to, resolved off the graph under test.
+fn node_of(graph: &LogicalGraph, port: PortId) -> Option<NodeId> {
+    graph
+        .nodes()
+        .iter()
+        .find(|node| {
+            node.inputs()
+                .iter()
+                .chain(node.outputs().iter())
+                .any(|wired| wired.id() == port)
+        })
+        .map(|node| node.id())
+}
+
+fn has_edge(
+    view: &Entity<StudioShell>,
+    cx: &mut VisualTestContext,
+    source: PortId,
+    destination: PortId,
+) -> bool {
+    view.read_with(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .edges()
+            .iter()
+            .any(|edge| edge.src_port() == source && edge.dst_port() == destination)
+    })
+}
+
+fn edge_count(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usize {
+    view.read_with(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.graph.edges().len()
+    })
+}
+
+/// The first cell (row, column, ports) whose pair matches `choose`; row
+/// order is the grid's output order, column order is `input_columns`.
+fn find_cell(
+    view: &Entity<StudioShell>,
+    cx: &mut VisualTestContext,
+    choose: impl Fn(&LogicalGraph, PortId, PortId) -> bool,
+) -> (usize, usize, PortId, PortId) {
+    view.read_with(cx, |shell, cx| {
+        let state = shell.state.read(cx);
+        let graph = &state.snapshot.graph.graph;
+        let outputs: Vec<PortId> = graph
+            .nodes()
+            .iter()
+            .flat_map(|node| node.outputs().iter().map(|port| port.id()))
+            .collect();
+        let inputs: Vec<PortId> = input_columns(graph)
+            .iter()
+            .map(|(_, _, port)| port.id())
+            .collect();
+        for (row, source) in outputs.iter().enumerate() {
+            for (column, destination) in inputs.iter().enumerate() {
+                if choose(graph, *source, *destination) {
+                    return (row, column, *source, *destination);
+                }
+            }
+        }
+        panic!("the fixture has no cell matching the chosen condition");
+    })
+}
+
+/// The empty pair the connect tests use: a different node, an unoccupied
+/// input, matching widths, no loop — exactly what the grid may wire.
+fn allowed_empty_cell(
+    view: &Entity<StudioShell>,
+    cx: &mut VisualTestContext,
+) -> (usize, usize, PortId, PortId) {
+    find_cell(view, cx, |graph, source, destination| {
+        graph
+            .edges()
+            .iter()
+            .all(|edge| edge.dst_port() != destination)
+            && node_of(graph, source) != node_of(graph, destination)
+            && route_verdict(graph, source, destination) == RouteVerdict::Allowed
+    })
+}
+
+fn cell_id(row: usize, column: usize) -> SharedString {
+    SharedString::from(format!("route-{row}-{column}"))
+}
+
+/// Arm the pending dangerous action as if its dead zone had passed (the
+/// media-clear tests' move): the arming time is data, so the boundary
+/// itself already has its pure unit test.
+fn age_danger(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
+    view.update(cx, |shell, _| {
+        let armed = shell
+            .inspector
+            .danger
+            .as_mut()
+            .expect("a dangerous action is armed");
+        armed.armed_at = Instant::now() - Duration::from_secs(1);
+    });
+}
+
+/// One click selects the intersection and opens the inspector; it never
+/// edits topology. The double click is the only action, and a blocked pair
+/// still only selects so the panel can explain it (design 22 D8's rule
+/// applied to the grid).
+#[gpui_kit::test]
+fn a_single_click_selects_a_cell_without_connecting_it(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+    add_spare_gain(&view, cx);
+    let (row, column, source, destination) = allowed_empty_cell(&view, cx);
+    let before = edge_count(&view, cx);
+    cx.update(|window, cx| window.click(cell_id(row, column), cx));
+    frame(cx);
+    view.update(cx, |shell, _| {
+        assert_eq!(shell.selection.route, Some((source, destination)));
+        assert!(
+            shell.chrome.inspector_open,
+            "selection reveals the inspector"
+        );
+        assert!(
+            shell.inspector.danger.is_none(),
+            "a plain click asks nothing"
+        );
+    });
+    assert_eq!(
+        edge_count(&view, cx),
+        before,
+        "selection never edits topology"
+    );
+    assert!(!has_edge(&view, cx, source, destination));
+    finish_service(runtime);
+}
+
+/// A double click on an empty pair the graph accepts wires it in one
+/// revision; the second press is the action, the first only selects.
+#[gpui_kit::test]
+fn a_double_click_connects_an_empty_allowed_cell(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+    add_spare_gain(&view, cx);
+    let (row, column, source, destination) = allowed_empty_cell(&view, cx);
+    cx.update(|window, cx| window.double_click(cell_id(row, column), cx));
+    poll(&view, cx);
+    assert!(
+        has_edge(&view, cx, source, destination),
+        "the double click wired the selected pair"
+    );
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell.state.read(cx).snapshot.graph.last_error,
+            None,
+            "the grid never submitted an edit the service had to reject"
+        );
+    });
+    finish_service(runtime);
+}
+
+/// A self-route is drawn as forbidden, and a double click must not dispatch
+/// the doomed edit — no edge, no service fault, no question.
+#[gpui_kit::test]
+fn a_double_click_on_a_self_route_only_selects(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+    let (row, column, source, destination) = find_cell(&view, cx, |graph, source, destination| {
+        node_of(graph, source) == node_of(graph, destination)
+    });
+    let before = edge_count(&view, cx);
+    cx.update(|window, cx| window.double_click(cell_id(row, column), cx));
+    frame(cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.selection.route, Some((source, destination)));
+        assert_eq!(shell.state.read(cx).snapshot.graph.last_error, None);
+        assert!(shell.inspector.danger.is_none());
+    });
+    assert_eq!(edge_count(&view, cx), before, "no self-route was written");
+    assert!(!has_edge(&view, cx, source, destination));
+    finish_service(runtime);
+}
+
+/// A width mismatch is the grid's other refused state: the double click
+/// selects and the inspector names the two channel counts instead of
+/// submitting a connection the service would reject.
+#[gpui_kit::test]
+fn a_double_click_on_a_width_mismatch_never_dispatches(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                kind: moiren_core::graph::NodeKind::Gain,
+                channels: 1,
+            }));
+        });
+        cx.notify();
+    });
+    poll(&view, cx);
+    open_matrix_page(&view, cx);
+    let (row, column, source, destination) = find_cell(&view, cx, |graph, source, destination| {
+        node_of(graph, source) != node_of(graph, destination)
+            && graph
+                .edges()
+                .iter()
+                .all(|edge| edge.dst_port() != destination)
+            && graph.get_port(source).unwrap().channels()
+                != graph.get_port(destination).unwrap().channels()
+    });
+    let before = edge_count(&view, cx);
+    cx.update(|window, cx| window.double_click(cell_id(row, column), cx));
+    frame(cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.selection.route, Some((source, destination)));
+        assert_eq!(shell.state.read(cx).snapshot.graph.last_error, None);
+    });
+    assert_eq!(edge_count(&view, cx), before, "a mismatch never connects");
+    assert!(!has_edge(&view, cx, source, destination));
+    // The selected cell's panel explains the refusal, and its Connect
+    // button is dead: pressing it changes nothing.
+    settle_panels(cx);
+    frame(cx);
+    let reason = cx.update(|window, _| {
+        window
+            .find("matrix-connect-blocked")
+            .label()
+            .expect("the blocked reason is readable")
+            .to_string()
+    });
+    assert!(
+        reason.contains('2') && reason.contains('1'),
+        "the reason names both widths: {reason}"
+    );
+    cx.update(|window, cx| window.click("connect-route", cx));
+    poll(&view, cx);
+    assert_eq!(edge_count(&view, cx), before);
+    finish_service(runtime);
+}
+
+/// Disconnecting asks first: a double click on a wired cell arms the
+/// in-place question and leaves the edge alone; a press past the dead zone
+/// confirms and cuts it. The grid's face asks the same short question.
+#[gpui_kit::test]
+fn a_double_click_arms_the_disconnect_question_before_cutting(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+    add_spare_gain(&view, cx);
+    let (row, column, source, destination) = allowed_empty_cell(&view, cx);
+    let cell = cell_id(row, column);
+    cx.update(|window, cx| window.double_click(cell.clone(), cx));
+    poll(&view, cx);
+    assert!(has_edge(&view, cx, source, destination));
+    // The locale is process-global and parallel tests switch it, so the face
+    // is pinned by its identity: the label must become a different, non-empty
+    // question, and the state must name this route.
+    let resting = cx.update(|window, _| window.find(cell.clone()).label().unwrap().to_string());
+
+    // Arm the question: the edge survives and the cell asks it.
+    cx.update(|window, cx| window.double_click(cell.clone(), cx));
+    frame(cx);
+    view.update(cx, |shell, _| {
+        assert!(
+            matches!(
+                shell.inspector.danger.map(|armed| armed.target),
+                Some(sidebar::DangerTarget::DisconnectRoute(s, d))
+                    if s == source && d == destination
+            ),
+            "the wired cell arms its own route"
+        );
+    });
+    let armed_label = cx.update(|window, _| window.find(cell.clone()).label().unwrap().to_string());
+    assert!(
+        !armed_label.is_empty() && armed_label != resting,
+        "the armed cell wears its question instead of the value: {armed_label} vs {resting}"
+    );
+    assert!(
+        has_edge(&view, cx, source, destination),
+        "arming cuts nothing"
+    );
+
+    // A press past the dead zone confirms; exactly one disconnect happens.
+    age_danger(&view, cx);
+    cx.update(|window, cx| window.click(cell.clone(), cx));
+    poll(&view, cx);
+    assert!(!has_edge(&view, cx, source, destination));
+    view.update(cx, |shell, _| {
+        assert!(shell.inspector.danger.is_none(), "the question retires");
+        assert_eq!(
+            shell.selection.route,
+            Some((source, destination)),
+            "the endpoint stays selected so the panel can offer Connect again"
+        );
+    });
+    finish_service(runtime);
+}
+
+/// The panel's Disconnect button runs the same two-step confirmation, so
+/// the grid's and the inspector's faces cannot drift apart.
+#[gpui_kit::test]
+fn the_inspector_disconnect_button_confirms_before_it_cuts(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+    add_spare_gain(&view, cx);
+    let (row, column, source, destination) = allowed_empty_cell(&view, cx);
+    cx.update(|window, cx| window.double_click(cell_id(row, column), cx));
+    poll(&view, cx);
+    assert!(has_edge(&view, cx, source, destination));
+    cx.update(|window, cx| window.click(cell_id(row, column), cx));
+    settle_panels(cx);
+    frame(cx);
+    let resting =
+        cx.update(|window, _| window.find("disconnect-route").label().unwrap().to_string());
+
+    cx.update(|window, cx| window.click("disconnect-route", cx));
+    frame(cx);
+    assert!(
+        has_edge(&view, cx, source, destination),
+        "the first press asks"
+    );
+    let armed_label =
+        cx.update(|window, _| window.find("disconnect-route").label().unwrap().to_string());
+    assert!(
+        !armed_label.is_empty() && armed_label != resting,
+        "the panel's button asks the question: {armed_label} vs {resting}"
+    );
+
+    age_danger(&view, cx);
+    cx.update(|window, cx| window.click("disconnect-route", cx));
+    poll(&view, cx);
+    assert!(!has_edge(&view, cx, source, destination));
+    view.update(cx, |shell, _| assert!(shell.inspector.danger.is_none()));
+    finish_service(runtime);
+}
+
+/// Switching selection retires the question: it belongs to the object the
+/// inspector showed when it armed, so an unrelated click cannot later
+/// confirm the old one.
+#[gpui_kit::test]
+fn switching_selection_retires_the_armed_question(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+    add_spare_gain(&view, cx);
+    let (row, column, source, destination) = allowed_empty_cell(&view, cx);
+    cx.update(|window, cx| window.double_click(cell_id(row, column), cx));
+    poll(&view, cx);
+    cx.update(|window, cx| window.double_click(cell_id(row, column), cx));
+    frame(cx);
+    assert!(view.read_with(cx, |shell, _| shell.inspector.danger.is_some()));
+
+    // A different cell's press runs the shell sync first; the old question
+    // is gone even though the edge it named still exists.
+    let (other_row, other_column) = if (row, column) == (0, 0) {
+        (0, 1)
+    } else {
+        (0, 0)
+    };
+    cx.update(|window, cx| window.click(cell_id(other_row, other_column), cx));
+    frame(cx);
+    view.update(cx, |shell, _| {
+        assert!(
+            shell.inspector.danger.is_none(),
+            "a new selection retires it"
+        );
+    });
+    assert!(has_edge(&view, cx, source, destination), "nothing was cut");
     finish_service(runtime);
 }

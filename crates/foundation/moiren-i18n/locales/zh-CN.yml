@@ -461,6 +461,9 @@ _version: 2
 "Delete node":
   en: Delete node
   zh-CN: 删除节点
+"Delete node?":
+  en: Delete node?
+  zh-CN: 确认删除节点？
 "Unavailable for this node":
   en: Unavailable for this node
   zh-CN: 此节点不可用
@@ -716,6 +719,9 @@ _version: 2
 "Disconnect":
   en: Disconnect
   zh-CN: 断开
+"Disconnect?":
+  en: Disconnect?
+  zh-CN: 确认断开？
 "Unmute route":
   en: Unmute route
   zh-CN: 取消路由静音
@@ -728,6 +734,12 @@ _version: 2
 "Connect":
   en: Connect
   zh-CN: 连接
+"A node cannot feed itself":
+  en: A node cannot feed itself
+  zh-CN: 节点不能连接到自身
+"This connection would create a feedback loop":
+  en: This connection would create a feedback loop
+  zh-CN: 该连接会形成反馈环路
 "Show in Graph":
   en: Show in Graph
   zh-CN: 在图中显示

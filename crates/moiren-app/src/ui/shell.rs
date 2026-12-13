@@ -581,6 +581,7 @@ impl StudioShell {
                 section_focus: std::array::from_fn(|_| cx.focus_handle()),
                 observation: None,
                 observation_sampled: None,
+                danger: None,
             },
             library: sidebar::LibraryState {
                 scroll: ScrollHandle::new(),
@@ -1402,6 +1403,7 @@ impl StudioShell {
         fault_popover::sync(self, cx);
         status::sync(self, window);
         self.sync_node_name(window, cx);
+        self.sync_danger(cx);
         self.sync_media_playlist_edit(cx);
         self.keep_graph_focus(window, cx);
         self.sync_export_controls(window, cx);

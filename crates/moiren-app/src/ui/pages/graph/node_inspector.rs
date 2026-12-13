@@ -191,12 +191,41 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             || node_ports(&snapshot.graph, &snapshot.plugins, node),
         ))
         .child(hairline());
+    // The delete is destructive, so it asks in place first (the same
+    // two-step confirmation as the media clear and the route disconnect):
+    // the resting face names the edit, the armed face asks the short
+    // question, and a press past the dead zone removes the node. The edit,
+    // like every graph edit, stays undoable.
+    let target = crate::ui::shell::sidebar::DangerTarget::DeleteNode(id);
+    let armed = shell.danger_armed(target);
     view.child(groups)
         .child(
-            button("remove-node", t!("Delete node"))
-                .icon(ActionIcon::Trash)
-                .variant(ButtonVariant::Danger)
-                .on_click(edit(cx.entity(), GraphEdit::RemoveNode(id))),
+            button(
+                "remove-node",
+                if armed {
+                    t!("Delete node?")
+                } else {
+                    t!("Delete node")
+                },
+            )
+            .icon(ActionIcon::Trash)
+            .variant(ButtonVariant::Danger)
+            .on_click({
+                let this = cx.entity();
+                move |_, _, cx| {
+                    this.update(cx, |shell, cx| {
+                        if shell.press_danger(
+                            crate::ui::shell::sidebar::DangerTarget::DeleteNode(id),
+                            cx,
+                        ) {
+                            shell.state.update(cx, |state, _| {
+                                state.dispatch(AppRequest::EditGraph(GraphEdit::RemoveNode(id)))
+                            });
+                        }
+                        cx.notify();
+                    });
+                }
+            }),
         )
         .gpui_test_observe()
         .into_any_element()
@@ -585,6 +614,9 @@ fn inspector_meter_track(
         )
         .gpui_test_observe()
 }
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod danger_tests;
 
 #[cfg(test)]
 mod sidechain_tests {
