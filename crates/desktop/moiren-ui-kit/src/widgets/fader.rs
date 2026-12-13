@@ -273,6 +273,29 @@ pub struct SliderBehavior {
     pub commit: Commit,
 }
 
+impl SliderBehavior {
+    /// Apply the same relative gesture to element and canvas sliders. Use the
+    /// local thumb, not a published value that may still be a frame behind.
+    pub fn scroll(
+        &self,
+        state: &Entity<base::slider::SliderState>,
+        gesture: ScrollGesture,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let slider = state.read(cx);
+        let current = slider.value().end();
+        let (min, max) = (slider.min_value(), slider.max_value());
+        let value = match gesture {
+            ScrollGesture::Notch(notches) => (self.step)(current, notches),
+            ScrollGesture::Pan(travel) => (current + travel * (max - min)).clamp(min, max),
+        };
+        if value != current {
+            (self.commit)(value, window, cx);
+        }
+    }
+}
+
 /// Wraps a slider in the shared gesture surface: a wheel notch steps by
 /// `behavior.step`, a touchpad pan tracks the fingers proportionally, and a
 /// double click restores `behavior.reset` — all through `commit`.
@@ -310,18 +333,7 @@ fn gestures(
                 // Classified as this control's own gesture: claim it now, so
                 // the container never scrolls under a wheel step.
                 cx.stop_propagation();
-                let slider = state.read(cx);
-                let current = slider.value().end();
-                let (min, max) = (slider.min_value(), slider.max_value());
-                let value = match gesture {
-                    ScrollGesture::Notch(notches) => (behavior.step)(current, notches),
-                    ScrollGesture::Pan(travel) => (current + travel * (max - min)).clamp(min, max),
-                };
-                // An immediate, user-paced gesture: bypass drag coalescing
-                // and leave the dragging flag alone.
-                if value != current {
-                    (behavior.commit)(value, window, cx);
-                }
+                behavior.scroll(&state, gesture, window, cx);
             }
         })
         // The double click resets on its second press, in the capture phase,

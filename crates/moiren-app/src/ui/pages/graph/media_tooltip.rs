@@ -319,7 +319,11 @@ fn hovered_tooltip(
                 .position(|knob| knob.control == KnobControl::VirtualInputGain)?;
             let dial = frame.nodes[index].knobs.get(position)?.dial;
             Some(MediaTooltip {
-                text: format!("{}: {}", t!("Volume"), card.knobs[position].value_text),
+                text: format!(
+                    "{}: {}",
+                    t!("Volume"),
+                    frame.fader_text(card, &card.knobs[position])
+                ),
                 anchor: frame.window_rect(dial),
             })
         }

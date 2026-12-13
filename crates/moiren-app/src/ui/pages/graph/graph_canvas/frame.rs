@@ -79,6 +79,8 @@ pub struct CanvasFrame {
     pub world: Arc<CanvasWorld>,
     pub camera: Camera,
     pub bounds: Bounds<Pixels>,
+    /// Local slider positions still ahead of the cached graph snapshot.
+    pub(in crate::ui::pages::graph) fader_values: super::super::card_fader::Values,
     pub nodes: Vec<NodeLayout>,
     pub wires: Vec<WireGeometry>,
     pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
@@ -101,11 +103,30 @@ impl CanvasFrame {
                 .iter()
                 .map(|wire| WireCurve::new(wire.from, wire.to).project(camera))
                 .collect(),
+            fader_values: Default::default(),
             application_scroll: Default::default(),
             media_scroll: Default::default(),
             world,
             camera,
             bounds,
+        }
+    }
+
+    pub(in crate::ui::pages::graph) fn fader_value(&self, node: &super::CanvasNode) -> Option<f32> {
+        self.fader_values.get(&node.node_id?).copied()
+    }
+
+    pub(in crate::ui::pages::graph) fn fader_text<'a>(
+        &self,
+        node: &super::CanvasNode,
+        knob: &'a super::CardKnob,
+    ) -> std::borrow::Cow<'a, str> {
+        match self.fader_value(node) {
+            Some(value) => knob
+                .control
+                .value_text(knob.control.value_at(f64::from(value)))
+                .into(),
+            None => knob.value_text.as_str().into(),
         }
     }
 

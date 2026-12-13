@@ -7,6 +7,7 @@ use super::*;
 mod arrange;
 mod binding_choices;
 mod binding_menu;
+pub(in crate::ui) mod card_fader;
 mod context_menu;
 mod eq_editor;
 pub mod graph_canvas;
@@ -27,6 +28,7 @@ mod media_seek;
 pub(in crate::ui) mod media_tooltip;
 pub mod node_catalog;
 mod playlist_menu;
+mod scroll;
 pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
@@ -74,6 +76,9 @@ pub(crate) struct GraphInteractionState {
     pub(crate) selection_drag: Option<SelectionDrag>,
     pub(crate) connection_drag: Option<ConnectionDrag>,
     pub(crate) knob_drag: Option<KnobDrag>,
+    scroll_target: Option<scroll::Target>,
+    pub(in crate::ui) faders:
+        std::collections::BTreeMap<moiren_core::graph::NodeId, crate::ui::editors::SliderSlot>,
     pub(in crate::ui) application: Option<virtual_apps::Gesture>,
     /// The media card's in-flight track-row reorder drag; its `moved` flag
     /// drives the same frame demand and canvas yield as the gestures above.
@@ -229,6 +234,7 @@ impl StudioShell {
         self.graph_gestures.background_click = None;
         self.graph_gestures.selection_drag = None;
         self.graph_gestures.connection_drag = None;
+        card_fader::cancel(self);
         self.graph_gestures.knob_drag = None;
         self.graph_gestures.application = None;
         self.graph_gestures.media = None;
@@ -265,11 +271,13 @@ impl StudioShell {
         // rode the hot layer, so the cards keep where the drag put them,
         // exactly as the per-frame writes used to (audit A-1).
         let committed = self.commit_node_drag();
+        self.graph_gestures.scroll_target = None;
+        let sliders_cancelled = self.cancel_active_drags();
         let cancelled = self.drag_active()
             || committed
             || self.graph_gestures.background_click.is_some()
             || self.graph_gestures.media.is_some()
-            || self.cancel_active_drags();
+            || sliders_cancelled;
         self.graph_gestures.connection_drag = None;
         self.graph_gestures.pan_grab = None;
         self.graph_gestures.background_click = None;
@@ -615,6 +623,7 @@ pub(crate) fn page(
         camera,
         crate::ui::pages::graph::graph_canvas_view::CanvasPaintState {
             selected_nodes: selected_ids,
+            fader_values: card_fader::leading(shell, cx),
             selected_wire,
             guides,
             drag_hidden,
@@ -657,7 +666,6 @@ pub(crate) fn page(
             on_media_seek_press: media_seek::press(&this),
             on_media_seek_release: media_seek::release(&this),
             on_badge: interactions::badge(&this, &world),
-            on_knob_wheel: interactions::knob_wheel(&this, &world),
             on_expand: interactions::expand(&this, &world),
             on_delete: interactions::delete(&this),
             on_cancel: interactions::cancel(&this),
@@ -666,9 +674,7 @@ pub(crate) fn page(
             on_background_down: interactions::background_down(&this),
             on_canvas_mouse_move: interactions::background_move(&this),
             on_zoom: interactions::zoom(&this),
-            on_pan: interactions::scroll_pan(&this),
-            on_application_scroll: virtual_apps::scroll(&this),
-            on_media_scroll: media_card::scroll(&this),
+            on_scroll: scroll::handler(&this),
             on_select_node: interactions::select_node(&this, &world),
             on_select_wire: interactions::select_wire(&this),
             on_camera_fit: interactions::camera_fit(&this, &world),

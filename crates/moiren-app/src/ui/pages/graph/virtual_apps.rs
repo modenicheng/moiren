@@ -589,35 +589,21 @@ pub(super) fn visible_rows(
         })
         .collect()
 }
-pub(super) type ScrollApplications =
-    Box<dyn Fn((moiren_core::graph::NodeId, Point<Pixels>, f32, f32), &mut App) -> bool>;
-
-pub(super) fn scroll(this: &Entity<StudioShell>) -> ScrollApplications {
-    let this = this.clone();
-    Box::new(move |(node, position, delta, limit), cx| {
-        this.update(cx, |shell, cx| {
-            if shell.graph_gestures.hand_tool
-                || shell.drag_active()
-                || shell
-                    .graph_view
-                    .overlays
-                    .rects()
-                    .iter()
-                    .any(|hud| hud.contains(&position))
-            {
-                return false;
-            }
-            let offsets = &shell.graph_view.application_scroll;
-            let previous = offsets.get(node).min(limit);
-            let next = (previous - delta).clamp(0., limit);
-            if next != previous {
-                offsets.set(node, next);
-                shell.graph_view.hovered_application = None;
-                cx.notify();
-            }
-            true
-        })
-    })
+pub(super) fn scroll(
+    shell: &mut StudioShell,
+    node: moiren_core::graph::NodeId,
+    delta: f32,
+    limit: f32,
+    cx: &mut Context<StudioShell>,
+) {
+    let offsets = &shell.graph_view.application_scroll;
+    let previous = offsets.get(node).min(limit);
+    let next = (previous - delta).clamp(0., limit);
+    if next != previous {
+        offsets.set(node, next);
+        shell.graph_view.hovered_application = None;
+        cx.notify();
+    }
 }
 
 /// GPUI's shared scrollbar measures in window pixels, while rows use an

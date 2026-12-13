@@ -134,9 +134,7 @@ pub struct CanvasCallbacks {
     /// A knob dial press: canvas node id, control, window y. Starts a
     /// value drag (or a double-click reset).
     pub(super) on_knob_down: Rc<WindowAppCallback<KnobPress>>,
-    /// Wheel notches over a knob dial: positive = up = increase.
     pub on_matrix_cell: Rc<WindowAppCallback<(String, usize, usize)>>,
-    pub on_knob_wheel: Rc<WindowAppCallback<(String, KnobControl, f32)>>,
     /// The expander glyph was pressed; opens the detail window.
     pub on_expand: Rc<WindowAppCallback<String>>,
     /// A binding chip was pressed: canvas node id plus the chip's window
@@ -174,10 +172,7 @@ pub struct CanvasCallbacks {
     pub on_canvas_mouse_move: WindowAppFn<(Point<Pixels>, Option<MouseButton>)>,
 
     pub on_zoom: Rc<ZoomFn>,
-    pub on_pan: WindowAppFn<(f32, f32)>,
-    pub(super) on_application_scroll: virtual_apps::ScrollApplications,
-    /// Wheel over a media card's list window: `(node, position, delta, limit)`.
-    pub(super) on_media_scroll: super::media_card::ScrollMedia,
+    pub(super) on_scroll: super::scroll::Handler,
     pub on_select_node: Rc<SelectFn>,
     pub on_select_wire: Rc<SelectFn>,
     pub on_camera_fit: Rc<CameraFitFn>,
@@ -301,6 +296,7 @@ pub(in crate::ui) fn paint_wire(
 /// whenever any of them changes.
 pub struct CanvasPaintState {
     pub selected_nodes: std::rc::Rc<Vec<String>>,
+    pub(super) fader_values: super::card_fader::Values,
     pub selected_wire: Option<std::rc::Rc<str>>,
     pub guides: DragGuides,
     pub drag_hidden: Vec<moiren_core::graph::NodeId>,
@@ -749,8 +745,7 @@ pub fn graph_canvas_view(
         on_background_down,
         on_canvas_mouse_move,
         on_zoom,
-        on_pan,
-        on_application_scroll,
+        on_scroll,
         on_select_node,
         on_select_wire,
         on_camera_fit,
@@ -762,7 +757,6 @@ pub fn graph_canvas_view(
         on_port_up,
         on_knob_down,
         on_matrix_cell,
-        on_knob_wheel,
         on_expand,
         on_chip,
         on_app_row,
@@ -777,7 +771,6 @@ pub fn graph_canvas_view(
         on_connection_move,
         on_delete,
         on_cancel,
-        on_media_scroll,
     } = callbacks;
     // The painter and the release path only need the head and the port it
     // pulls from; the picked-up input already shaped the world. The ghost
@@ -787,6 +780,7 @@ pub fn graph_canvas_view(
     // The left handler moves `focus`; keep one clone for the right handler,
     // which must also focus the canvas so right-button drags keep keys alive.
     let right_focus = focus.clone();
+    let fader_values = state.fader_values.clone();
     let application_scroll = state.application_scroll.clone();
     let media_scroll = state.media_scroll.clone();
     let input_move: Rc<WindowAppCallback<(Point<Pixels>, Option<MouseButton>)>> =
@@ -803,6 +797,7 @@ pub fn graph_canvas_view(
                     let prepared = prepared.clone();
                     move |bounds, window, cx| {
                         let mut frame = CanvasFrame::new(world.clone(), camera, bounds);
+                        frame.fader_values.clone_from(&fader_values);
                         frame.application_scroll.clone_from(&application_scroll);
                         frame.media_scroll.clone_from(&media_scroll);
                         let frame = Rc::new(frame);
@@ -1181,89 +1176,7 @@ pub fn graph_canvas_view(
                 .on_mouse_up_out(MouseButton::Middle, move |event, window, cx| {
                     input_move((event.position, None), window, cx)
                 })
-                .on_scroll_wheel({
-                    let prepared = prepared.clone();
-                    let on_zoom = on_zoom.clone();
-                    let on_knob_wheel = on_knob_wheel.clone();
-                    move |event: &ScrollWheelEvent, window, cx| {
-                        let Some(frame) = prepared.read() else {
-                            return;
-                        };
-                        // A knob under the cursor consumes the wheel before
-                        // the canvas zoom/pan policy sees it (design 18 B3);
-                        // positive notches are wheel-up = increase.
-                        if let Some(HitTarget::Knob { node, control }) = frame
-                            .hit_test((f32::from(event.position.x), f32::from(event.position.y)))
-                        {
-                            let notches = match event.delta {
-                                ScrollDelta::Lines(lines) => lines.y,
-                                ScrollDelta::Pixels(delta) => f32::from(delta.y) / 60.,
-                            };
-                            on_knob_wheel((node.to_string(), control, notches), window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        #[cfg(windows)]
-                        let control =
-                            event.modifiers.control || crate::ui::touchpad::wheel_control();
-                        #[cfg(not(windows))]
-                        let control = event.modifiers.control;
-                        let (delta_x, delta_y, continuous) = match event.delta {
-                            ScrollDelta::Pixels(delta) => {
-                                (f32::from(delta.x), f32::from(delta.y), true)
-                            }
-                            ScrollDelta::Lines(lines) => (lines.x * 60., lines.y * 60., false),
-                        };
-                        // A media card's list window consumes its wheel the
-                        // same way the application list does: scrolling rows
-                        // never pans or zooms the canvas.
-                        if !control
-                            && !event.modifiers.shift
-                            && delta_y.abs() >= delta_x.abs()
-                            && delta_y != 0.
-                            && let Some((node, limit, scale)) =
-                                frame.scrollable_media_list(event.position)
-                            && on_media_scroll(
-                                (node, event.position, delta_y / scale, limit),
-                                window,
-                                cx,
-                            )
-                        {
-                            cx.stop_propagation();
-                            return;
-                        }
-                        if !control
-                            && !event.modifiers.shift
-                            && delta_y.abs() >= delta_x.abs()
-                            && delta_y != 0.
-                            && let Some((node, limit, scale)) =
-                                frame.scrollable_application_list(event.position)
-                            && on_application_scroll(
-                                (node, event.position, delta_y / scale, limit),
-                                cx,
-                            )
-                        {
-                            cx.stop_propagation();
-                            return;
-                        }
-                        let anchor = frame.local_position((
-                            f32::from(event.position.x),
-                            f32::from(event.position.y),
-                        ));
-                        match crate::ui::scroll_policy::scroll_action(
-                            delta_x, delta_y, continuous, control,
-                        ) {
-                            crate::ui::scroll_policy::ScrollAction::Pan(delta_x, delta_y) => {
-                                on_pan((delta_x, delta_y), window, cx)
-                            }
-                            crate::ui::scroll_policy::ScrollAction::Zoom(factor) => on_zoom(
-                                (factor, point(px(anchor.0), px(anchor.1)), ZoomInput::Wheel),
-                                window,
-                                cx,
-                            ),
-                        }
-                    }
-                })
+                .on_scroll_wheel(move |event, window, cx| on_scroll(event, window, cx))
                 .capture_pinch({
                     let on_zoom = on_zoom.clone();
                     move |event, window, cx| {

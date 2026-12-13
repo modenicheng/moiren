@@ -308,6 +308,7 @@ impl StudioShell {
             &mut self.mixer.presentation.faders,
             fader_rows(&graph),
         );
+        crate::ui::pages::graph::card_fader::sync(self, &graph, window, cx);
         // The inspector's fader row mirrors the snapshot through its own
         // slots; the strip's slots stay untouched by the inspector's drags.
         self.mixer

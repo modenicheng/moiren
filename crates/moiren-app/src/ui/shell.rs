@@ -1642,6 +1642,7 @@ impl StudioShell {
             .values()
             .chain(self.mixer.presentation.sends.values())
             .chain(self.mixer.presentation.inspector_faders.values())
+            .chain(self.graph_gestures.faders.values())
             .chain(self.inspector.dials.slots.values())
     }
 
