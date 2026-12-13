@@ -122,32 +122,33 @@ assert driver lint_pkgs 'moiren-windows-audio' "$(value "$out" lint_pkgs)"
 out=$(surfaces 'driver/vad/ABI.md')
 assert driver-docs vad true "$(value "$out" vad)"
 
-# Foundation crates live in a nested directory (crates/foundation/<name>):
-# directory prefix matching must select them, a source change fans out over
-# the real manifest edges (project depends on i18n and app-model; app
-# depends on all three), and a test-only change stays pruned to the crate.
+# Crates live in nested directories too (crates/foundation/<name>,
+# crates/app/<name>): directory prefix matching must select them, a source
+# change fans out over the real manifest edges (project depends on i18n and
+# app-model; app depends on all three), and a test-only change stays pruned
+# to the crate.
 out=$(surfaces 'crates/foundation/moiren-i18n/src/lib.rs')
-assert foundation-i18n pkgs 'moiren-i18n moiren-project moiren-app' "$(value "$out" pkgs)"
-assert foundation-i18n linux_pkgs 'moiren-i18n moiren-project' "$(value "$out" linux_pkgs)"
-assert foundation-i18n lint_pkgs 'moiren-i18n' "$(value "$out" lint_pkgs)"
-assert foundation-i18n miri_pkgs '' "$(value "$out" miri_pkgs)"
-assert foundation-i18n app true "$(value "$out" app)"
-assert foundation-i18n any true "$(value "$out" any)"
-assert foundation-i18n linux_any true "$(value "$out" linux_any)"
-out=$(surfaces 'crates/foundation/moiren-app-model/src/model.rs')
-assert foundation-app-model pkgs 'moiren-app-model moiren-project moiren-app' "$(value "$out" pkgs)"
-assert foundation-app-model linux_pkgs 'moiren-app-model moiren-project' "$(value "$out" linux_pkgs)"
-assert foundation-app-model lint_pkgs 'moiren-app-model' "$(value "$out" lint_pkgs)"
-out=$(surfaces 'crates/foundation/moiren-project/src/storage.rs')
-assert foundation-project pkgs 'moiren-project moiren-app' "$(value "$out" pkgs)"
-assert foundation-project linux_pkgs 'moiren-project' "$(value "$out" linux_pkgs)"
-assert foundation-project lint_pkgs 'moiren-project' "$(value "$out" lint_pkgs)"
-assert foundation-project app true "$(value "$out" app)"
-out=$(surfaces 'crates/foundation/moiren-app-model/tests/tests.rs')
-assert foundation-tests-only pkgs 'moiren-app-model' "$(value "$out" pkgs)"
-assert foundation-tests-only lint_pkgs 'moiren-app-model' "$(value "$out" lint_pkgs)"
-assert foundation-tests-only app false "$(value "$out" app)"
-assert foundation-tests-only linux_any true "$(value "$out" linux_any)"
+assert i18n pkgs 'moiren-i18n moiren-project moiren-app' "$(value "$out" pkgs)"
+assert i18n linux_pkgs 'moiren-i18n moiren-project' "$(value "$out" linux_pkgs)"
+assert i18n lint_pkgs 'moiren-i18n' "$(value "$out" lint_pkgs)"
+assert i18n miri_pkgs '' "$(value "$out" miri_pkgs)"
+assert i18n app true "$(value "$out" app)"
+assert i18n any true "$(value "$out" any)"
+assert i18n linux_any true "$(value "$out" linux_any)"
+out=$(surfaces 'crates/app/moiren-app-model/src/model.rs')
+assert app-model pkgs 'moiren-app-model moiren-project moiren-app' "$(value "$out" pkgs)"
+assert app-model linux_pkgs 'moiren-app-model moiren-project' "$(value "$out" linux_pkgs)"
+assert app-model lint_pkgs 'moiren-app-model' "$(value "$out" lint_pkgs)"
+out=$(surfaces 'crates/app/moiren-project/src/storage.rs')
+assert project pkgs 'moiren-project moiren-app' "$(value "$out" pkgs)"
+assert project linux_pkgs 'moiren-project' "$(value "$out" linux_pkgs)"
+assert project lint_pkgs 'moiren-project' "$(value "$out" lint_pkgs)"
+assert project app true "$(value "$out" app)"
+out=$(surfaces 'crates/app/moiren-app-model/tests/tests.rs')
+assert app-model-tests-only pkgs 'moiren-app-model' "$(value "$out" pkgs)"
+assert app-model-tests-only lint_pkgs 'moiren-app-model' "$(value "$out" lint_pkgs)"
+assert app-model-tests-only app false "$(value "$out" app)"
+assert app-model-tests-only linux_any true "$(value "$out" linux_any)"
 
 # rt-check only: harness tests without dragging the workspace in.
 out=$(surfaces 'tools/rt-check/src/main.rs')

@@ -8,8 +8,8 @@ members = [
     "crates/moiren-windows-audio",
     "crates/moiren-signal",
     "crates/foundation/moiren-i18n",
-    "crates/foundation/moiren-app-model",
-    "crates/foundation/moiren-project",
+    "crates/app/moiren-app-model",
+    "crates/app/moiren-project",
 ]
 exclude = ["vendor/gpui-pre"]
 

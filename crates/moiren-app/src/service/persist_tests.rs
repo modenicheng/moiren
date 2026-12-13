@@ -27,9 +27,8 @@ use moiren_project::*;
 
 /// Byte-exact legacy project fixture, shared with moiren-project's
 /// document-side tests.
-const LEGACY_DYNAMICS_SINGLE_INPUT: &str = include_str!(
-    "../../../foundation/moiren-project/tests/fixtures/legacy-dynamics-single-input.json"
-);
+const LEGACY_DYNAMICS_SINGLE_INPUT: &str =
+    include_str!("../../../app/moiren-project/tests/fixtures/legacy-dynamics-single-input.json");
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 

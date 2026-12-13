@@ -71,5 +71,5 @@ time).
 - [moiren-app-model.md](moiren-app-model.md) for the value types these
   documents serialize, and [moiren-app.md](moiren-app.md) for the service
   that drives them at startup and on save.
-- The [crate README](../../../crates/foundation/moiren-project/README.md)
+- The [crate README](../../../crates/app/moiren-project/README.md)
   is a short pointer to this guide.

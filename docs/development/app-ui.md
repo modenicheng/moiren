@@ -5,7 +5,7 @@
 ## 分层与数据流
 
 - **服务层**（`src/service/`）拥有候选 `LogicalGraph`、`EngineHost` 驱动、jobs、快照与持久化。UI 只发 `AppRequest`、消费快照/model/信号，不直接改图、不编译、不操作引擎线程。
-- **项目层**（crates/foundation/moiren-project，app 以 `crate::project` 引用）是持久化文档模型（版本、加载/保存、autosave、window/preferences）；加载项目不启动音频。
+- **项目层**（crates/app/moiren-project，app 以 `crate::project` 引用）是持久化文档模型（版本、加载/保存、autosave、window/preferences）；加载项目不启动音频。
 - **UI 层**（`src/ui/`）只做投影与交互；`service/` 生产代码不 import `crate::ui`（测试用 `crate::ui::finish_service` 关服务）。
 - 结构编辑（增删节点/连线/绑定/路由）防抖后重建并原子切换；失败保留旧图继续运行。参数编辑优先走实时参数通道（下一音频块生效，零重编译）。
 
