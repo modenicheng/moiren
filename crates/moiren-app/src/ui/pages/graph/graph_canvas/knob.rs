@@ -347,6 +347,17 @@ impl KnobControl {
         })
     }
 
+    /// The sweep clamps to its stops; a snapshot can hold a finite gain
+    /// below that range. Only exact zero should be labeled as silence.
+    pub(super) fn snapshot_text(self, state: &GraphNodeState, value: f64) -> String {
+        use crate::ui::presentation::db_text;
+        match self {
+            Self::GainLevel => db_text(state.gain),
+            Self::StripLevel => db_text(state.mixer.gain),
+            _ => self.value_text(value),
+        }
+    }
+
     pub fn value_text(&self, value: f64) -> String {
         match self {
             Self::VirtualInputGain => crate::ui::presentation::db_text_bare(value),
@@ -496,6 +507,20 @@ mod tests {
         assert_eq!(control.current(&state), -60.);
         assert_eq!(control.wheel(-60., -1.), -60.);
         assert!((control.wheel(-60., 1.) - -59.).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_finite_gain_at_the_card_stop_is_not_silence() {
+        for control in [KnobControl::GainLevel, KnobControl::StripLevel] {
+            let mut state = sample_state();
+            for (gain, expected) in [(0., "−∞ dB"), (0.001, "-60.0 dB"), (1e-6, "-120.0 dB")] {
+                state.gain = gain;
+                state.mixer.gain = gain;
+                let value = control.current(&state);
+                assert_eq!(control.position(value), 0.);
+                assert_eq!(control.snapshot_text(&state, value), expected);
+            }
+        }
     }
 
     #[test]

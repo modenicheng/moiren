@@ -380,11 +380,11 @@ fn node_observation(
             .gpui_test_observe();
         for (channel, level) in levels.iter().enumerate() {
             readings = readings
-                .child(detail(
+                .child(detail_mono(
                     &t!("Peak %{index}", index = channel + 1),
                     dbfs_text(level.marker),
                 ))
-                .child(detail(
+                .child(detail_mono(
                     &t!("RMS %{index}", index = channel + 1),
                     dbfs_text(level.rms),
                 ));

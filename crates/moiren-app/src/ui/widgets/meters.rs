@@ -167,38 +167,12 @@ fn decimal_digits(mut number: usize, buffer: &mut [u8]) -> usize {
 }
 
 fn meter_height(value: f32) -> f32 {
-    if value <= 0. {
-        return 0.;
-    }
-    let (floor_db, floor_position) = scale_floor();
-    let floor = 10f64.powf(floor_db / 20.);
-    let value = f64::from(value);
-    if value >= floor {
-        use super::fader::FaderScale;
-        1. - FaderScale::position(value)
-    } else {
-        // `FaderScale::position` holds finite gains at the last tick so the
-        // fader itself stays visible; a meter bar must keep falling, so
-        // invert the amplitude-linear tail of `FaderScale::gain` that owns
-        // the `floor_position`..1 segment reaching exact digital zero.
-        (value / floor) as f32 * (1. - floor_position)
-    }
+    1. - meter_marker_position(value)
 }
 
-/// The last scale tick. The fader holds finite gains at it on purpose, so
-/// meter readings must never reuse `FaderScale::position` below it.
-fn scale_floor() -> (f64, f32) {
-    use super::fader::FaderScale;
-    let (&floor, _) = FaderScale::ANCHORS.split_last().expect("non-empty");
-    floor
-}
-
-/// Track position of a held peak marker, downwards from the top in 0..1,
-/// sharing [`meter_height`]'s inverted tail: below the last tick the fader
-/// holds position, but a falling marker keeps sliding through the −∞ tail
-/// and rests at the bottom edge.
+/// The marker, fill and fader share the same amplitude-linear tail.
 fn meter_marker_position(marker: f32) -> f32 {
-    1. - meter_height(marker)
+    super::fader::FaderScale::position(f64::from(marker))
 }
 
 /// Fill one vertical meter track from the shared `meter_spans` math: the
@@ -403,7 +377,7 @@ mod tests {
         // The tail meets the interpolated scale exactly at the last tick.
         assert!((meter_height(floor) - 0.03).abs() < 0.00001);
         // A decaying bar keeps shrinking through the tail instead of
-        // saturating at the fader's −72 dB hold.
+        // saturating at the last tick.
         let fading = meter_height(floor * 0.01);
         assert!(fading > 0. && fading < 0.0004, "fading = {fading}");
         assert!(meter_height(floor * 0.5) < meter_height(floor));
@@ -416,7 +390,7 @@ mod tests {
         let floor = 10f32.powf(-72. / 20.);
         // Mid-scale markers keep their interpolated position.
         assert!((meter_marker_position(1.) - 0.24).abs() < 0.001);
-        // Below the fader's −72 dB hold the marker keeps sliding instead of
+        // Below the last tick the marker keeps sliding instead of
         // pinning at the tick, converging on the bottom edge as it fades.
         let at_floor = meter_marker_position(floor);
         assert!((at_floor - 0.97).abs() < 0.00001);
