@@ -521,9 +521,12 @@ _version: 2
 "Gain reduction":
   en: Gain reduction
   zh-CN: 实际衰减
-"Ducking envelope":
-  en: Ducking envelope
-  zh-CN: 闪避包络
+"Y: Main target gain (dB)":
+  en: "Y: Main target gain (dB)"
+  zh-CN: 纵轴：主信号目标增益 (dB)
+"X: Sidechain level (dBFS)":
+  en: "X: Sidechain level (dBFS)"
+  zh-CN: 横轴：侧链电平 (dBFS)
 "Detector level":
   en: Detector level
   zh-CN: 检测电平
