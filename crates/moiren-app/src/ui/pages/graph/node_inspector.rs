@@ -236,9 +236,13 @@ fn node_properties(
             shell,
             cx,
         )),
-        NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => properties.child(
-            headline::dynamics_section(node.kind(), entry, headline::DYNAMICS_INSPECTOR_HEIGHT),
-        ),
+        NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander | NodeKind::Limiter => {
+            properties.child(headline::dynamics_section(
+                node.kind(),
+                entry,
+                headline::DYNAMICS_INSPECTOR_HEIGHT,
+            ))
+        }
         _ => properties,
     };
     if node.kind() == NodeKind::Source {

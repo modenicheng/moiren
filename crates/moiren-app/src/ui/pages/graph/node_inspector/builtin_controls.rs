@@ -34,6 +34,16 @@ pub(super) fn builtin_controls(
         crate::service::BuiltinState::Ducker(settings) => {
             view = view.child(ducker::controls(shell, node, settings, snapshot, cx));
         }
+        crate::service::BuiltinState::Expander(_) => {
+            view = view
+                .child(inspector_caption(t!("Expander")))
+                .child(dial_bank(
+                    shell,
+                    &crate::ui::pages::inspector_dials::EXPANDER_DIALS
+                        .map(|p| Dial::Builtin(id, p)),
+                    cx,
+                ));
+        }
         crate::service::BuiltinState::Gate(_) => {
             view = view.child(inspector_caption(t!("Gate"))).child(dial_bank(
                 shell,

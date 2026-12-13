@@ -5,7 +5,9 @@
 //! hit-testing, and tests share one source of truth.
 //!
 use crate::service::CompressorState;
-use moiren_engine::processor::{EqSettings, GateSettings, LimiterSettings};
+use moiren_engine::processor::{
+    EqSettings, Expander, ExpanderSettings, GateSettings, LimiterSettings,
+};
 
 /// Static input-to-output level transfer, in dB, for the compressor family.
 ///
@@ -27,8 +29,9 @@ pub struct DynamicsCurve {
     pub makeup_db: f64,
     /// Final output gain in dB.
     pub output_gain_db: f64,
-    /// Set only by [`DynamicsCurve::gate`]: the closed-gate attenuation in dB. `None` selects the compressor slope shape.
+    /// A hard gate jumps at threshold; an expander instead follows its knee.
     gate_range_db: Option<f64>,
+    expander_range_db: Option<f64>,
 }
 
 impl DynamicsCurve {
@@ -43,6 +46,7 @@ impl DynamicsCurve {
             makeup_db: state.makeup_gain_db,
             output_gain_db: state.output_gain_db,
             gate_range_db: None,
+            expander_range_db: None,
         }
     }
 
@@ -59,6 +63,7 @@ impl DynamicsCurve {
             makeup_db: 0.0,
             output_gain_db: 0.0,
             gate_range_db: None,
+            expander_range_db: None,
         }
     }
 
@@ -72,11 +77,35 @@ impl DynamicsCurve {
             makeup_db: 0.0,
             output_gain_db: 0.0,
             gate_range_db: Some(settings.range_db),
+            expander_range_db: None,
+        }
+    }
+
+    pub fn expander(settings: &ExpanderSettings) -> Self {
+        Self {
+            threshold_db: settings.threshold_db,
+            ratio: settings.ratio,
+            knee_db: settings.knee_db,
+            input_gain_db: 0.,
+            makeup_db: 0.,
+            output_gain_db: 0.,
+            gate_range_db: None,
+            expander_range_db: Some(settings.range_db),
         }
     }
 
     /// Output level in dB for an input level in dB.
     pub fn transfer_db(&self, input_db: f64) -> f64 {
+        if let Some(range_db) = self.expander_range_db {
+            return input_db
+                - Expander::target_reduction(
+                    input_db,
+                    self.threshold_db,
+                    self.ratio,
+                    self.knee_db,
+                    range_db,
+                );
+        }
         if let Some(range_db) = self.gate_range_db {
             return if input_db < self.threshold_db {
                 input_db + range_db
@@ -96,7 +125,12 @@ impl DynamicsCurve {
     /// Share axes between the card and inspector. Leave only a little
     /// headroom over 0 dB so a limiter at unity still reads as a ceiling.
     pub fn plot_range(&self) -> (f64, f64) {
-        ((self.input_threshold_db() - 6.0).min(-60.0), 6.0)
+        let margin = if self.expander_range_db.is_some() {
+            36.0
+        } else {
+            6.0
+        };
+        ((self.input_threshold_db() - margin).min(-60.0), 6.0)
     }
 
     pub fn plot_points(&self, min: f64, max: f64, samples: usize) -> Vec<(f64, f64)> {

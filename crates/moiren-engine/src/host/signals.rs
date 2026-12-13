@@ -50,6 +50,7 @@ use super::{BackendError, EngineProject, NodeConfig};
 pub(crate) enum ReductionKind {
     Compressor,
     Gate,
+    Expander,
     Ducker,
     Limiter,
 }
@@ -59,6 +60,7 @@ impl ReductionKind {
         match config {
             NodeConfig::Compressor(_) => Some(Self::Compressor),
             NodeConfig::Gate(_) => Some(Self::Gate),
+            NodeConfig::Expander(_) => Some(Self::Expander),
             NodeConfig::Ducker(_) => Some(Self::Ducker),
             NodeConfig::Limiter(_) => Some(Self::Limiter),
             _ => None,
@@ -88,6 +90,7 @@ impl ManagedReductionSource {
         match self.kind {
             ReductionKind::Compressor => NodeKind::Compressor,
             ReductionKind::Gate => NodeKind::Gate,
+            ReductionKind::Expander => NodeKind::Expander,
             ReductionKind::Ducker => NodeKind::Ducker,
             ReductionKind::Limiter => NodeKind::Limiter,
         }
@@ -182,6 +185,7 @@ impl ManagedEffectiveSource {
         match self.kind {
             ReductionKind::Compressor => NodeKind::Compressor,
             ReductionKind::Gate => NodeKind::Gate,
+            ReductionKind::Expander => NodeKind::Expander,
             ReductionKind::Ducker => NodeKind::Ducker,
             ReductionKind::Limiter => NodeKind::Limiter,
         }
@@ -1073,6 +1077,7 @@ impl SignalHub {
         let family = match kind {
             ReductionKind::Compressor => "compressor",
             ReductionKind::Gate => "gate",
+            ReductionKind::Expander => "expander",
             ReductionKind::Ducker => "ducker",
             ReductionKind::Limiter => "limiter",
         };
@@ -1116,6 +1121,7 @@ impl SignalHub {
         let family = match kind {
             ReductionKind::Compressor => "compressor",
             ReductionKind::Gate => "gate",
+            ReductionKind::Expander => "expander",
             ReductionKind::Ducker => "ducker",
             ReductionKind::Limiter => "limiter",
         };

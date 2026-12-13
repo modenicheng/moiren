@@ -86,6 +86,7 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
             NodeKind::Gate,
             NodeKind::Gain,
             NodeKind::Ducker,
+            NodeKind::Expander,
         ]
     } else {
         &[NodeKind::Gain; 4]
@@ -1505,6 +1506,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             "Compressor" => NodeKind::Compressor,
                             "Gate" => NodeKind::Gate,
                             "Ducker" => NodeKind::Ducker,
+                            "Expander" => NodeKind::Expander,
                             "Limiter" => NodeKind::Limiter,
                             "Eq" => NodeKind::Eq,
                             "ChannelMapper" => NodeKind::ChannelMapper,
@@ -1520,7 +1522,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 break;
                             }
                         };
-                        if kind == NodeKind::Ducker && show_inspector {
+                        if matches!(kind, NodeKind::Ducker | NodeKind::Expander) && show_inspector {
                             shell.update(cx, |shell, _| {
                                 use super::sidebar::InspectorSection::ChannelStrip;
                                 if shell.inspector.section_open(ChannelStrip) {
@@ -1617,7 +1619,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 let confirmed = shell.update(cx, |shell, cx| {
                                     let state = shell.state.read(cx);
                                     state.snapshot.graph.graph.nodes().iter().filter(|node| node.kind() == kind).any(|node| {
-                                        if matches!(kind, NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Limiter) {
+                                        if matches!(kind, NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Expander | NodeKind::Limiter) {
                                             state.node_reductions.reading_db(node.id()).is_some_and(|db| db > 0.)
                                                 && (kind != NodeKind::Ducker || !show_inspector || state.detector_levels.amplitude(node.id()).is_some())
                                         } else { state.node_meters.levels(node.id()).is_some() }

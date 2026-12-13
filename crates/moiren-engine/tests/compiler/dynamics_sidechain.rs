@@ -44,7 +44,8 @@ impl RtObserver<f64> for CaptureObserver {
 }
 
 /// The builtin kinds that carry a declared sidechain port.
-const DYNAMICS_KINDS: [NodeKind; 4] = [
+const DYNAMICS_KINDS: [NodeKind; 5] = [
+    NodeKind::Expander,
     NodeKind::Ducker,
     NodeKind::Compressor,
     NodeKind::Gate,
@@ -61,6 +62,7 @@ fn bind_dynamics(bindings: &mut NodeBindings<f64>, kind: NodeKind, node: NodeId)
     match kind {
         NodeKind::Compressor => bindings.bind_compressor(node, CompressorSettings::default()),
         NodeKind::Ducker => bindings.bind_ducker(node, Default::default()),
+        NodeKind::Expander => bindings.bind_expander(node, Default::default()),
         NodeKind::Gate => bindings.bind_gate(node, GateSettings::default()),
         NodeKind::Limiter => bindings.bind_limiter(node, LimiterSettings::default()),
         _ => unreachable!("only the builtin dynamics kinds carry a sidechain port"),

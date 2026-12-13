@@ -39,8 +39,8 @@ use moiren_engine::{
     buffer::{AudioBlockMut, BufferArena, BufferSlotLayout, PortAccess},
     control::{ControlPort, ParamSpec, parameter_channel},
     processor::{
-        Compressor, CompressorSettings, Ducker, DuckerSettings, Gate, GateSettings, Limiter,
-        LimiterSettings, ProcessContext, RtProcessor, SidechainSettings,
+        Compressor, CompressorSettings, Ducker, DuckerSettings, Expander, ExpanderSettings, Gate,
+        GateSettings, Limiter, LimiterSettings, ProcessContext, RtProcessor, SidechainSettings,
     },
     runtime::{Engine, EngineConfig, ExecutionPlan, OpSpec, ProcessorInstance, RtResources},
     sample::ProcessingSample,
@@ -1014,6 +1014,41 @@ fn ducker_fixed_depth_automation_and_dry_paths_are_allocation_free() {
             } else {
                 // No self-trigger and no audition bleed, even with a loud main.
                 assert_eq!(out, main);
+            }
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+#[test]
+fn expander_ratio_and_external_key_render_allocation_free() {
+    fn check<S: ProcessingSample>() {
+        let settings = ExpanderSettings {
+            threshold_db: -20.0,
+            attack_ms: 0.0,
+            hold_ms: 0.0,
+            release_ms: 0.0,
+            knee_db: 0.0,
+            ..Default::default()
+        };
+        let input = vec![vec![0.5; 328], vec![0.25; 328]];
+        let events = [
+            (Expander::RATIO, 64, ParamValue::Float(3.0), 32),
+            (Expander::RATIO, 128, ParamValue::Float(20.0), 0),
+            (Expander::RATIO, 192, ParamValue::Float(1.0), 0),
+        ];
+        let (mut engine, _control, mut output) = rig::<S, _>(
+            Expander::new(2),
+            Expander::parameters(DYN, settings).to_vec(),
+            &input,
+            Some(&[db(-30.0)]),
+            &events,
+        );
+        let out = render_and_drain(&mut engine, &mut output, &CHUNKS);
+        for (samples, original) in out.iter().zip(&input) {
+            for (i, attenuation) in [(40, -10.0), (100, -20.0), (150, -24.0), (220, 0.0)] {
+                assert!((samples[i] - original[i] * db(attenuation)).abs() < 1e-6);
             }
         }
     }

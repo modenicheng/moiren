@@ -667,7 +667,9 @@ fn input_count_compat_accepts_the_legacy_dynamics_counts_and_keeps_the_exact_mat
     for kind in [
         GraphNodeKind::Gain,
         GraphNodeKind::Eq,
-        GraphNodeKind::Ducker, // introduced with both ports; never a legacy kind
+        // Both introduced with two ports, never legacy kinds.
+        GraphNodeKind::Ducker,
+        GraphNodeKind::Expander,
         GraphNodeKind::Plugin,
         GraphNodeKind::Bus,
     ] {

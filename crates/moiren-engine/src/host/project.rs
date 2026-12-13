@@ -12,8 +12,8 @@ use crate::{
     node::{InputConfig, IoConfigError, OutputConfig},
     processor::{
         ChannelMapperSettings, Compressor, CompressorSettings, Delay, DelaySettings, Ducker,
-        DuckerSettings, Eq as EqProcessor, EqSettings, Gate, GateSettings, Limiter,
-        LimiterSettings, builtin::MAX_CHANNELS,
+        DuckerSettings, Eq as EqProcessor, EqSettings, Expander, ExpanderSettings, Gate,
+        GateSettings, Limiter, LimiterSettings, builtin::MAX_CHANNELS,
     },
     runtime::EngineConfig,
 };
@@ -27,6 +27,7 @@ pub enum NodeConfig {
     Compressor(CompressorSettings),
     Eq(EqSettings),
     Gate(GateSettings),
+    Expander(ExpanderSettings),
     Ducker(DuckerSettings),
     Limiter(LimiterSettings),
     Delay(DelaySettings),
@@ -184,6 +185,7 @@ fn node_specs(config: &NodeConfig) -> Vec<ParamSpec> {
         NodeConfig::Eq(settings) => EqProcessor::parameters(ID, settings),
         NodeConfig::Ducker(settings) => Ducker::parameters(ID, *settings).to_vec(),
         NodeConfig::Gate(settings) => Gate::parameters(ID, *settings).to_vec(),
+        NodeConfig::Expander(settings) => Expander::parameters(ID, *settings).to_vec(),
         NodeConfig::Limiter(settings) => Limiter::parameters(ID, *settings).to_vec(),
         NodeConfig::Delay(settings) => Delay::parameters(ID, *settings).to_vec(),
         NodeConfig::Plugin(settings) => settings.specs(ID),
@@ -234,6 +236,7 @@ impl EngineProject {
                 NodeConfig::Compressor(_) => NodeKind::Compressor,
                 NodeConfig::Eq(_) => NodeKind::Eq,
                 NodeConfig::Gate(_) => NodeKind::Gate,
+                NodeConfig::Expander(_) => NodeKind::Expander,
                 NodeConfig::Ducker(_) => NodeKind::Ducker,
                 NodeConfig::Limiter(_) => NodeKind::Limiter,
                 NodeConfig::Delay(_) => NodeKind::Delay,
@@ -268,6 +271,7 @@ impl EngineProject {
                 | NodeConfig::Pan { .. }
                 | NodeConfig::Compressor(_)
                 | NodeConfig::Gate(_)
+                | NodeConfig::Expander(_)
                 | NodeConfig::Ducker(_)
                 | NodeConfig::Limiter(_) => specs_accept_initials(&node_specs(config)),
                 NodeConfig::Eq(settings) => {
@@ -396,6 +400,7 @@ impl EngineProject {
                     | NodeConfig::Compressor(_)
                     | NodeConfig::Eq(_)
                     | NodeConfig::Gate(_)
+                    | NodeConfig::Expander(_)
                     | NodeConfig::Ducker(_)
                     | NodeConfig::Limiter(_)
                     | NodeConfig::Delay(_)
@@ -486,6 +491,7 @@ impl EngineProject {
                 | NodeConfig::Compressor(_)
                 | NodeConfig::Eq(_)
                 | NodeConfig::Gate(_)
+                | NodeConfig::Expander(_)
                 | NodeConfig::Ducker(_)
                 | NodeConfig::Limiter(_)
                 | NodeConfig::Delay(_)

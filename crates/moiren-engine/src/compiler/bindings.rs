@@ -17,8 +17,8 @@ use crate::{
     control::ProcessParameters,
     processor::{
         ChannelMapperSettings, CompressorSettings, DelaySettings, DuckerSettings,
-        DynamicsPublishers, EffectiveSource, EqSettings, GateSettings, LimiterSettings,
-        ProcessContext, ProcessorError, ProcessorRole, RtProcessor,
+        DynamicsPublishers, EffectiveSource, EqSettings, ExpanderSettings, GateSettings,
+        LimiterSettings, ProcessContext, ProcessorError, ProcessorRole, RtProcessor,
     },
     sample::ProcessingSample,
 };
@@ -66,6 +66,7 @@ pub(super) enum Binding<S: ProcessingSample> {
     Compressor(CompressorSettings, Option<DynamicsBinding>),
     Eq(EqSettings),
     Gate(GateSettings, Option<DynamicsBinding>),
+    Expander(ExpanderSettings, Option<DynamicsPublishers>),
     Ducker(
         DuckerSettings,
         Option<(DynamicsPublishers, PreparedPublisher<LatestValue<f32>>)>,
@@ -200,6 +201,7 @@ impl<S: ProcessingSample> NodeBindings<S> {
                 (NodeKind::Compressor, Binding::Compressor(_, _)) => true,
                 (NodeKind::Eq, Binding::Eq(_))
                 | (NodeKind::Gate, Binding::Gate(..))
+                | (NodeKind::Expander, Binding::Expander(..))
                 | (NodeKind::Ducker, Binding::Ducker(..))
                 | (NodeKind::Limiter, Binding::Limiter(_, _))
                 | (NodeKind::Delay, Binding::Delay(_))
@@ -362,6 +364,21 @@ impl<S: ProcessingSample> NodeBindings<S> {
         )
     }
 
+    pub fn bind_expander(
+        &mut self,
+        node: NodeId,
+        settings: ExpanderSettings,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Expander(settings, None))
+    }
+    pub(crate) fn bind_expander_with_signals(
+        &mut self,
+        node: NodeId,
+        settings: ExpanderSettings,
+        publishers: DynamicsPublishers,
+    ) -> Result<(), CompileError> {
+        self.insert(node, Binding::Expander(settings, Some(publishers)))
+    }
     pub fn bind_gate(&mut self, node: NodeId, settings: GateSettings) -> Result<(), CompileError> {
         self.insert(node, Binding::Gate(settings, None))
     }

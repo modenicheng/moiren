@@ -149,6 +149,13 @@ pub enum BuiltinParameter {
     LimiterInputGain,
     GateRatio,
     GateKnee,
+    ExpanderThreshold,
+    ExpanderAttack,
+    ExpanderRelease,
+    ExpanderHold,
+    ExpanderRange,
+    ExpanderRatio,
+    ExpanderKnee,
     DuckerThreshold,
     DuckerDepth,
     DuckerAttack,
@@ -159,7 +166,7 @@ pub enum BuiltinParameter {
 
 impl BuiltinParameter {
     pub fn id(self) -> moiren_core::protocol::ParameterId {
-        use moiren_engine::processor::{Delay, Ducker, Eq, Gate, Limiter};
+        use moiren_engine::processor::{Delay, Ducker, Eq, Expander, Gate, Limiter};
         match self {
             Self::DelayTime => Delay::DELAY,
             Self::DelayMix => Delay::MIX,
@@ -177,6 +184,13 @@ impl BuiltinParameter {
             Self::LimiterInputGain => Limiter::INPUT_GAIN,
             Self::GateRatio => Gate::RATIO,
             Self::GateKnee => Gate::KNEE,
+            Self::ExpanderThreshold => Expander::THRESHOLD,
+            Self::ExpanderAttack => Expander::ATTACK,
+            Self::ExpanderRelease => Expander::RELEASE,
+            Self::ExpanderHold => Expander::HOLD,
+            Self::ExpanderRange => Expander::RANGE,
+            Self::ExpanderRatio => Expander::RATIO,
+            Self::ExpanderKnee => Expander::KNEE,
             Self::DuckerThreshold => Ducker::THRESHOLD,
             Self::DuckerDepth => Ducker::DEPTH,
             Self::DuckerAttack => Ducker::ATTACK,
@@ -539,6 +553,7 @@ pub fn default_label(kind: NodeKind) -> &'static str {
         NodeKind::Compressor => "Compressor",
         NodeKind::Eq => "EQ",
         NodeKind::Gate => "Gate",
+        NodeKind::Expander => "Expander",
         NodeKind::Ducker => "Ducker",
         NodeKind::Limiter => "Limiter",
         NodeKind::Delay => "Delay",

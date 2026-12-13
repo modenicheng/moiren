@@ -291,6 +291,7 @@ fn every_kind_matches_its_declared_default_port_layout() {
         NodeKind::Eq,
         NodeKind::Gate,
         NodeKind::Ducker,
+        NodeKind::Expander,
         NodeKind::Limiter,
         NodeKind::Delay,
         NodeKind::Bus,
@@ -321,7 +322,11 @@ fn every_kind_matches_its_declared_default_port_layout() {
                 NodeKind::Source | NodeKind::MediaPlaylist | NodeKind::Bus => Vec::new(),
                 // The builtin dynamics nodes declare their sidechain input
                 // after the main one; `channels()` reports its nominal.
-                NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Limiter => {
+                NodeKind::Compressor
+                | NodeKind::Gate
+                | NodeKind::Ducker
+                | NodeKind::Expander
+                | NodeKind::Limiter => {
                     vec![(PortKind::Main, channels), (PortKind::Sidechain, channels)]
                 }
                 _ => vec![(PortKind::Main, channels)],
@@ -391,6 +396,7 @@ fn builtin_dynamics_declare_main_plus_sidechain_input_layouts() {
         NodeKind::Compressor,
         NodeKind::Gate,
         NodeKind::Ducker,
+        NodeKind::Expander,
         NodeKind::Limiter,
     ] {
         for channels in [1, 2, 6] {

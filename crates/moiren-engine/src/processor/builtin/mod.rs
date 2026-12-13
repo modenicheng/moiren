@@ -71,6 +71,7 @@ mod delay;
 mod ducker;
 mod dynamics;
 mod eq;
+mod expander;
 mod gain;
 mod gate;
 mod limiter;
@@ -88,6 +89,7 @@ pub use ducker::{Ducker, DuckerSettings};
 // the compiler bindings and the host can name them.
 pub use dynamics::DynamicsPublishers;
 pub use eq::{Eq, EqBand, EqSettings, EqShape, EqSlope};
+pub use expander::{Expander, ExpanderSettings};
 pub use gain::Gain;
 pub use gate::{Gate, GateSettings};
 pub use limiter::{Limiter, LimiterSettings};

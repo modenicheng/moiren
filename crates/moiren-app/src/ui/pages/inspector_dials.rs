@@ -16,8 +16,8 @@ use moiren_core::protocol::ProcessorId;
 use moiren_engine::{
     control::ParamDomain,
     processor::{
-        Delay, DelaySettings, Ducker, DuckerSettings, Eq, EqBand, EqSettings, Gate, GateSettings,
-        Limiter, LimiterSettings,
+        Delay, DelaySettings, Ducker, DuckerSettings, Eq, EqBand, EqSettings, Expander,
+        ExpanderSettings, Gate, GateSettings, Limiter, LimiterSettings,
     },
 };
 use moiren_i18n::t;
@@ -53,6 +53,16 @@ impl DuckerSidechainDial {
         }
     }
 }
+
+pub(crate) const EXPANDER_DIALS: [BuiltinParameter; 7] = [
+    BuiltinParameter::ExpanderThreshold,
+    BuiltinParameter::ExpanderRatio,
+    BuiltinParameter::ExpanderKnee,
+    BuiltinParameter::ExpanderAttack,
+    BuiltinParameter::ExpanderHold,
+    BuiltinParameter::ExpanderRelease,
+    BuiltinParameter::ExpanderRange,
+];
 
 pub(crate) const DUCKER_DIALS: [BuiltinParameter; 5] = [
     BuiltinParameter::DuckerThreshold,
@@ -229,12 +239,19 @@ impl Dial {
                 DelayFeedback => "delay-feedback",
                 DelayMix => "delay-mix",
                 EqFrequency(_) | EqGain(_) | EqQ(_) => unreachable!("handled above"),
+                ExpanderThreshold => "expander-threshold",
                 GateThreshold => "gate-threshold",
+                ExpanderAttack => "expander-attack",
                 GateAttack => "gate-attack",
+                ExpanderRelease => "expander-release",
                 GateRelease => "gate-release",
+                ExpanderHold => "expander-hold",
                 GateHold => "gate-hold",
+                ExpanderRange => "expander-range",
                 GateRange => "gate-range",
+                ExpanderRatio => "expander-ratio",
                 GateRatio => "gate-ratio",
+                ExpanderKnee => "expander-knee",
                 GateKnee => "gate-knee",
                 LimiterThreshold => "limiter-threshold",
                 LimiterRelease => "limiter-release",
@@ -265,13 +282,15 @@ impl Dial {
                 DelayTime => t!("Time"),
                 DelayFeedback => t!("Feedback"),
                 DelayMix => t!("Wet mix"),
-                DuckerThreshold | GateThreshold | LimiterThreshold => t!("Threshold"),
-                DuckerAttack | GateAttack => t!("Attack"),
-                DuckerRelease | GateRelease | LimiterRelease => t!("Release"),
-                DuckerHold | GateHold => t!("Hold"),
-                GateRange => t!("Range"),
-                GateRatio => t!("Ratio"),
-                GateKnee => t!("Knee"),
+                DuckerThreshold | ExpanderThreshold | GateThreshold | LimiterThreshold => {
+                    t!("Threshold")
+                }
+                DuckerAttack | ExpanderAttack | GateAttack => t!("Attack"),
+                DuckerRelease | ExpanderRelease | GateRelease | LimiterRelease => t!("Release"),
+                DuckerHold | ExpanderHold | GateHold => t!("Hold"),
+                ExpanderRange | GateRange => t!("Range"),
+                ExpanderRatio | GateRatio => t!("Ratio"),
+                ExpanderKnee | GateKnee => t!("Knee"),
                 LimiterInputGain => t!("Input gain"),
                 EqFrequency(_) | EqGain(_) => unreachable!("handled above"),
             },
@@ -390,6 +409,23 @@ impl Dial {
                             DuckerHold => (spec, d.hold_ms, s.hold_ms, Ms, true),
                             DuckerRelease => (spec, d.release_ms, s.release_ms, Ms, true),
                             _ => (spec, d.hysteresis_db, s.hysteresis_db, Db, false),
+                        }
+                    }
+                    ExpanderThreshold | ExpanderAttack | ExpanderRelease | ExpanderHold
+                    | ExpanderRange | ExpanderRatio | ExpanderKnee => {
+                        let s = state.expander()?;
+                        let d = ExpanderSettings::default();
+                        let spec = Expander::parameters(processor, d)
+                            .into_iter()
+                            .find(|spec| spec.key.parameter == parameter.id())?;
+                        match parameter {
+                            ExpanderThreshold => (spec, d.threshold_db, s.threshold_db, Db, false),
+                            ExpanderAttack => (spec, d.attack_ms, s.attack_ms, Ms, true),
+                            ExpanderRelease => (spec, d.release_ms, s.release_ms, Ms, true),
+                            ExpanderHold => (spec, d.hold_ms, s.hold_ms, Ms, true),
+                            ExpanderRange => (spec, d.range_db, s.range_db, Db, false),
+                            ExpanderRatio => (spec, d.ratio, s.ratio, Ratio, true),
+                            _ => (spec, d.knee_db, s.knee_db, Db, false),
                         }
                     }
                     GateThreshold | GateAttack | GateRelease | GateHold | GateRange => {
@@ -613,6 +649,7 @@ impl StudioShell {
                         }
                         &DUCKER_DIALS
                     }
+                    NodeKind::Expander => &EXPANDER_DIALS,
                     NodeKind::Gate => &[
                         GateThreshold,
                         GateAttack,

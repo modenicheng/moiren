@@ -103,6 +103,8 @@ pub enum KnobControl {
     DelayMix,
     CompressorThreshold,
     CompressorRatio,
+    ExpanderThreshold,
+    ExpanderRatio,
     GateThreshold,
     DuckerThreshold,
     DuckerDepth,
@@ -160,6 +162,8 @@ impl KnobControl {
             Self::DelayMix => Some(BuiltinParameter::DelayMix),
             Self::DuckerThreshold => Some(BuiltinParameter::DuckerThreshold),
             Self::DuckerDepth => Some(BuiltinParameter::DuckerDepth),
+            Self::ExpanderThreshold => Some(BuiltinParameter::ExpanderThreshold),
+            Self::ExpanderRatio => Some(BuiltinParameter::ExpanderRatio),
             Self::GateThreshold => Some(BuiltinParameter::GateThreshold),
             Self::LimiterThreshold => Some(BuiltinParameter::LimiterThreshold),
             _ => None,
@@ -219,6 +223,35 @@ impl KnobControl {
                 log: false,
                 origin: 0.,
             },
+            Self::ExpanderThreshold | Self::ExpanderRatio => {
+                use moiren_core::protocol::ProcessorId;
+                use moiren_engine::{
+                    control::ParamDomain,
+                    processor::{Expander, ExpanderSettings},
+                };
+                let settings = ExpanderSettings::default();
+                let id = self.builtin_parameter().expect("expander control").id();
+                let spec = Expander::parameters(ProcessorId(0), settings)
+                    .into_iter()
+                    .find(|s| s.key.parameter == id)
+                    .expect("expander parameter");
+                let ParamDomain::Float { min, max } = spec.domain else {
+                    unreachable!("expander dial is a float");
+                };
+                let ratio = *self == Self::ExpanderRatio;
+                KnobSpec {
+                    min,
+                    max,
+                    default: if ratio {
+                        settings.ratio
+                    } else {
+                        settings.threshold_db
+                    },
+                    step: if ratio { 1.1 } else { 1. },
+                    log: ratio,
+                    origin: 0.,
+                }
+            }
             Self::CompressorThreshold | Self::CompressorRatio => {
                 let parameter = self.compressor_parameter().expect("compressor control");
                 let (min, max) = parameter.range();
@@ -327,6 +360,14 @@ impl KnobControl {
                 .builtin
                 .ducker()
                 .map_or_else(|| self.spec().default, |s| s.depth_db),
+            Self::ExpanderThreshold => state
+                .builtin
+                .expander()
+                .map_or_else(|| self.spec().default, |s| s.threshold_db),
+            Self::ExpanderRatio => state
+                .builtin
+                .expander()
+                .map_or_else(|| self.spec().default, |s| s.ratio),
             Self::GateThreshold => state
                 .builtin
                 .gate()
@@ -385,12 +426,15 @@ impl KnobControl {
             Self::GainLevel | Self::StripLevel => format!("{value:+.1} dB"),
             Self::DuckerDepth
             | Self::DuckerThreshold
+            | Self::ExpanderThreshold
             | Self::CompressorThreshold
             | Self::GateThreshold
             | Self::LimiterThreshold => {
                 format!("{value:.1} dB")
             }
-            Self::CompressorRatio => CompressorParameter::Ratio.display(value),
+            Self::ExpanderRatio | Self::CompressorRatio => {
+                CompressorParameter::Ratio.display(value)
+            }
             Self::DelayMix => format!("{:.0}%", value * 100.),
             Self::PanPosition => {
                 if value < -0.005 {

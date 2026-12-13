@@ -23,7 +23,7 @@ use super::{
 use crate::{
     compiler::{self, CompileConfig, CompiledBindings, CompiledUpdate, NodeBindings},
     processor::{
-        Compressor, Delay, Ducker, DynamicsPublishers, Eq, Gain, Gate, Limiter, Pan,
+        Compressor, Delay, Ducker, DynamicsPublishers, Eq, Expander, Gain, Gate, Limiter, Pan,
         PluginProcessor, builtin::ChannelStrip, plugin::reconcile_plugin_buses,
     },
     runtime::{PlanControlPort, PlanSnapshot},
@@ -311,6 +311,13 @@ fn bind_host_processors<S: ProcessingSample>(
                     prepare_dynamics_publishers(shared, node, ReductionKind::Gate, signals)
                         .map_err(Diagnostic::Backend)?;
                 bindings.bind_gate_with_signals(node, settings, publishers)
+            }
+            NodeConfig::Expander(settings) => {
+                let settings = Expander::resolve_settings(*settings, initial);
+                let publishers =
+                    prepare_dynamics_publishers(shared, node, ReductionKind::Expander, signals)
+                        .map_err(Diagnostic::Backend)?;
+                bindings.bind_expander_with_signals(node, settings, publishers)
             }
             NodeConfig::Limiter(settings) => {
                 let settings = Limiter::resolve_settings(*settings, initial);

@@ -316,6 +316,7 @@ fn sidechain_state(
     match processor {
         DynamicsProcessor::Compressor => state.compressor.sidechain,
         DynamicsProcessor::Gate => state.builtin.gate().unwrap().sidechain,
+        DynamicsProcessor::Expander => state.builtin.expander().unwrap().sidechain,
         DynamicsProcessor::Ducker => state.builtin.ducker().unwrap().sidechain,
         DynamicsProcessor::Limiter => state.builtin.limiter().unwrap().sidechain,
     }
@@ -325,12 +326,13 @@ fn sidechain_state(
 fn sidechain_edits_round_trip_for_every_dynamics_processor() {
     use moiren_core::protocol::ParamValue;
     use moiren_engine::host::ParameterTarget;
-    use moiren_engine::processor::{Compressor, Ducker, Gate, Limiter};
+    use moiren_engine::processor::{Compressor, Ducker, Expander, Gate, Limiter};
 
     let mut service = ServiceGraph::default();
     let owners = [
         (NodeKind::Compressor, DynamicsProcessor::Compressor),
         (NodeKind::Gate, DynamicsProcessor::Gate),
+        (NodeKind::Expander, DynamicsProcessor::Expander),
         (NodeKind::Ducker, DynamicsProcessor::Ducker),
         (NodeKind::Limiter, DynamicsProcessor::Limiter),
     ];
@@ -353,6 +355,13 @@ fn sidechain_edits_round_trip_for_every_dynamics_processor() {
         (DynamicsProcessor::Gate, SidechainParameter::LpfEnabled) => Gate::SC_LPF_ENABLED,
         (DynamicsProcessor::Gate, SidechainParameter::LpfFreq) => Gate::SC_LPF_FREQ,
         (DynamicsProcessor::Gate, SidechainParameter::Link) => Gate::SC_LINK,
+        (DynamicsProcessor::Expander, SidechainParameter::Source) => Expander::SC_SOURCE,
+        (DynamicsProcessor::Expander, SidechainParameter::Audition) => Expander::SC_AUDITION,
+        (DynamicsProcessor::Expander, SidechainParameter::HpfEnabled) => Expander::SC_HPF_ENABLED,
+        (DynamicsProcessor::Expander, SidechainParameter::HpfFreq) => Expander::SC_HPF_FREQ,
+        (DynamicsProcessor::Expander, SidechainParameter::LpfEnabled) => Expander::SC_LPF_ENABLED,
+        (DynamicsProcessor::Expander, SidechainParameter::LpfFreq) => Expander::SC_LPF_FREQ,
+        (DynamicsProcessor::Expander, SidechainParameter::Link) => Expander::SC_LINK,
         (DynamicsProcessor::Ducker, SidechainParameter::Source) => Ducker::SC_SOURCE,
         (DynamicsProcessor::Ducker, SidechainParameter::Audition) => Ducker::SC_AUDITION,
         (DynamicsProcessor::Ducker, SidechainParameter::HpfEnabled) => Ducker::SC_HPF_ENABLED,
@@ -417,6 +426,72 @@ fn sidechain_edits_round_trip_for_every_dynamics_processor() {
                 _ => panic!("value kind mismatch for {parameter:?}"),
             }
         }
+    }
+}
+
+#[test]
+fn expander_controls_are_live_undoable_and_distinct_from_gate() {
+    use BuiltinParameter::*;
+    use moiren_core::protocol::ParamValue;
+    use moiren_engine::{
+        host::ParameterTarget,
+        processor::{Expander, ExpanderSettings},
+    };
+
+    let mut service = ServiceGraph::default();
+    let node = dynamics_node(&mut service, NodeKind::Expander);
+    let settings = |s: &ServiceGraph| *s.snapshot().node(node).unwrap().builtin.expander().unwrap();
+    assert_eq!(settings(&service), ExpanderSettings::default());
+    let edit = |parameter, value| GraphEdit::SetBuiltinParameter {
+        node,
+        parameter,
+        value,
+    };
+    for (parameter, id, value) in [
+        (ExpanderThreshold, Expander::THRESHOLD, -45.0),
+        (ExpanderAttack, Expander::ATTACK, 10.0),
+        (ExpanderRelease, Expander::RELEASE, 300.0),
+        (ExpanderHold, Expander::HOLD, 120.0),
+        (ExpanderRange, Expander::RANGE, -36.0),
+        (ExpanderRatio, Expander::RATIO, 4.0),
+        (ExpanderKnee, Expander::KNEE, 9.0),
+    ] {
+        let control = edit(parameter, value);
+        assert!(!service.edit(control.clone()).unwrap());
+        assert_eq!(
+            edit_parameter_values(&control),
+            [(
+                ParameterTarget::Node {
+                    node,
+                    parameter: id
+                },
+                ParamValue::Float(value)
+            )]
+        );
+    }
+    assert_eq!(settings(&service).knee_db, 9.0);
+    assert!(service.undo());
+    let expected = ExpanderSettings {
+        threshold_db: -45.0,
+        attack_ms: 10.0,
+        release_ms: 300.0,
+        hold_ms: 120.0,
+        range_db: -36.0,
+        ratio: 4.0,
+        knee_db: 6.0,
+        sidechain: Default::default(),
+    };
+    assert_eq!(settings(&service), expected);
+    for rejected in [
+        edit(ExpanderRatio, 21.0),
+        edit(GateRatio, 3.0),
+        GraphEdit::SetGateDuck {
+            node,
+            enabled: true,
+        },
+    ] {
+        assert!(service.edit(rejected).is_err());
+        assert_eq!(settings(&service), expected);
     }
 }
 

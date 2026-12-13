@@ -15,6 +15,7 @@ pub enum NodeTemplate {
     Compressor,
     Eq,
     Gate,
+    Expander,
     Ducker,
     Limiter,
     Delay,
@@ -106,6 +107,7 @@ pub(crate) fn kind_title(kind: NodeKind) -> &'static str {
         Eq => "Parametric EQ",
         Compressor => "Compressor",
         Gate => "Gate",
+        Expander => "Expander",
         Ducker => "Ducker",
         Limiter => "Limiter",
         Delay => "Delay",
@@ -148,6 +150,7 @@ pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'
         Eq => "wave-square",
         Compressor => "arrows-minimize",
         Gate => "door",
+        Expander => "arrows-horizontal",
         Ducker => "chevron-down",
         Limiter => "wall",
         ChannelSplitter => "route",
@@ -161,7 +164,7 @@ pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'
 pub(crate) const VIRTUAL_DEVICE_ICON: &str = "repeat";
 
 impl NodeTemplate {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Input,
         Self::VirtualDevice,
         Self::Tone,
@@ -171,6 +174,7 @@ impl NodeTemplate {
         Self::Compressor,
         Self::Eq,
         Self::Gate,
+        Self::Expander,
         Self::Ducker,
         Self::Limiter,
         Self::Delay,
@@ -195,6 +199,7 @@ impl NodeTemplate {
             Self::Compressor => "Compressor",
             Self::Eq => "Parametric EQ",
             Self::Gate => "Gate",
+            Self::Expander => "Expander",
             Self::Ducker => "Ducker",
             Self::Limiter => "Limiter",
             Self::Delay => "Delay",
@@ -228,6 +233,7 @@ impl NodeTemplate {
             | Self::Compressor
             | Self::Eq
             | Self::Gate
+            | Self::Expander
             | Self::Ducker
             | Self::Limiter
             | Self::Delay
@@ -249,6 +255,7 @@ impl NodeTemplate {
             Self::Compressor => "Linked peak dynamics",
             Self::Eq => "Up to 24 parametric bands",
             Self::Gate => "Linked noise gate",
+            Self::Expander => "Downward expansion below threshold",
             Self::Ducker => "Fixed-depth sidechain ducking",
             Self::Limiter => "Zero-latency peak limiter",
             Self::Delay => "Bounded feedback delay",
@@ -272,6 +279,7 @@ impl NodeTemplate {
             Self::Compressor => NodeKind::Compressor,
             Self::Eq => NodeKind::Eq,
             Self::Gate => NodeKind::Gate,
+            Self::Expander => NodeKind::Expander,
             Self::Ducker => NodeKind::Ducker,
             Self::Limiter => NodeKind::Limiter,
             Self::Delay => NodeKind::Delay,
@@ -306,6 +314,7 @@ impl NodeTemplate {
             Self::Compressor => "arrows-minimize",
             Self::Eq => "wave-square",
             Self::Gate => "door",
+            Self::Expander => "arrows-horizontal",
             Self::Ducker => "chevron-down",
             Self::Limiter => "wall",
         }
@@ -432,6 +441,7 @@ mod tests {
         let locale = crate::i18n::SIMPLIFIED_CHINESE;
         for template in [
             NodeTemplate::Gate,
+            NodeTemplate::Expander,
             NodeTemplate::Ducker,
             NodeTemplate::Limiter,
             NodeTemplate::Delay,
@@ -457,6 +467,7 @@ mod tests {
         let expected = [
             NodeKind::Eq,
             NodeKind::Gate,
+            NodeKind::Expander,
             NodeKind::Ducker,
             NodeKind::Limiter,
             NodeKind::Delay,

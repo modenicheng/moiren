@@ -6,8 +6,8 @@ use moiren_engine::{
     media::MediaSettings,
     meter::MeterSettings,
     processor::{
-        ChannelMapperSettings, DelaySettings, DuckerSettings, EqSettings, GateSettings,
-        LimiterSettings,
+        ChannelMapperSettings, DelaySettings, DuckerSettings, EqSettings, ExpanderSettings,
+        GateSettings, LimiterSettings,
     },
     recorder::RecorderSettings,
     spectrum::SpectrumSettings,
@@ -21,6 +21,7 @@ pub enum BuiltinState {
     None,
     Eq(EqSettings),
     Gate(GateSettings),
+    Expander(ExpanderSettings),
     Ducker(DuckerSettings),
     Limiter(LimiterSettings),
     Delay(DelaySettings),
@@ -56,6 +57,7 @@ impl BuiltinState {
             NodeKind::Eq => Self::Eq(EqSettings::default()),
             NodeKind::Ducker => Self::Ducker(DuckerSettings::default()),
             NodeKind::Gate => Self::Gate(GateSettings::default()),
+            NodeKind::Expander => Self::Expander(ExpanderSettings::default()),
             NodeKind::Limiter => Self::Limiter(LimiterSettings::default()),
             NodeKind::Delay => Self::Delay(DelaySettings::default()),
             NodeKind::ChannelMapper => Self::ChannelMapper(ChannelMapperSettings::default()),
@@ -94,6 +96,13 @@ impl BuiltinState {
     pub fn gate(&self) -> Option<&GateSettings> {
         match self {
             Self::Gate(settings) => Some(settings),
+            _ => None,
+        }
+    }
+
+    pub fn expander(&self) -> Option<&ExpanderSettings> {
+        match self {
+            Self::Expander(settings) => Some(settings),
             _ => None,
         }
     }
@@ -150,7 +159,7 @@ impl BuiltinState {
         }
     }
 
-    /// The settings as one engine `NodeConfig`. For Ducker, Gate and Limiter (like
+    /// The settings as one engine `NodeConfig`. For dynamics nodes (like
     /// Compressor) preparation no longer calls this since design 27's S3b-2:
     /// it keeps them prepared from their default static shape and ships the
     /// real values as parameters. `BuiltinState::validate` still lowers the
@@ -164,6 +173,7 @@ impl BuiltinState {
             Self::Eq(settings) => (NodeKind::Eq, NodeConfig::Eq(settings)),
             Self::Ducker(settings) => (NodeKind::Ducker, NodeConfig::Ducker(settings)),
             Self::Gate(settings) => (NodeKind::Gate, NodeConfig::Gate(settings)),
+            Self::Expander(settings) => (NodeKind::Expander, NodeConfig::Expander(settings)),
             Self::Limiter(settings) => (NodeKind::Limiter, NodeConfig::Limiter(settings)),
             Self::Delay(settings) => (NodeKind::Delay, NodeConfig::Delay(settings)),
             Self::ChannelMapper(settings) => {

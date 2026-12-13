@@ -551,7 +551,11 @@ impl CanvasWorld {
             card.is_bus = logical.kind() == NodeKind::Bus;
             card.gain_reduction = matches!(
                 logical.kind(),
-                NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Limiter
+                NodeKind::Compressor
+                    | NodeKind::Gate
+                    | NodeKind::Expander
+                    | NodeKind::Ducker
+                    | NodeKind::Limiter
             );
             card.faults = faulted.remove(&id).unwrap_or_default();
             card.faulted = !card.faults.is_empty();
@@ -610,6 +614,14 @@ impl CanvasWorld {
                     ));
                     card.knobs
                         .push(knob(KnobControl::DuckerDepth, t!("Depth").to_string()));
+                }
+                NodeKind::Expander => {
+                    card.knobs.push(knob(
+                        KnobControl::ExpanderThreshold,
+                        t!("Threshold").to_string(),
+                    ));
+                    card.knobs
+                        .push(knob(KnobControl::ExpanderRatio, t!("Ratio").to_string()));
                 }
                 NodeKind::Gate => card.knobs.push(knob(
                     KnobControl::GateThreshold,
@@ -828,6 +840,13 @@ impl CanvasWorld {
                         .ducker()
                         .copied()
                         .map(curves::CurveSpec::Ducker);
+                }
+                NodeKind::Expander => {
+                    card.curve = state
+                        .builtin
+                        .expander()
+                        .map(curves::DynamicsCurve::expander)
+                        .map(curves::CurveSpec::Dynamics);
                 }
                 NodeKind::Gate => {
                     if let Some(settings) = state.builtin.gate() {

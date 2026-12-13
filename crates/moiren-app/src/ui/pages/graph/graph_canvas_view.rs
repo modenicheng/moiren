@@ -524,6 +524,7 @@ pub(super) fn ghost_card_ports(template: super::node_catalog::NodeTemplate) -> (
         NodeTemplate::Output => (1, false),
         NodeTemplate::Compressor
         | NodeTemplate::Gate
+        | NodeTemplate::Expander
         | NodeTemplate::Ducker
         | NodeTemplate::Limiter => (2, true),
         _ => (1, true),

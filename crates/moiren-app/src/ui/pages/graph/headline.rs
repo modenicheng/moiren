@@ -18,6 +18,9 @@ pub(crate) fn dynamics_section(
 ) -> AnyElement {
     let curve =
         match kind {
+            moiren_core::graph::NodeKind::Expander => {
+                entry.builtin.expander().map(DynamicsCurve::expander)
+            }
             moiren_core::graph::NodeKind::Gate => entry
                 .builtin
                 .gate()

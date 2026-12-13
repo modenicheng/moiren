@@ -252,6 +252,15 @@ pub(super) fn edit_candidate(
                 (BuiltinState::Ducker(settings), DuckerHysteresis) => {
                     settings.hysteresis_db = value
                 }
+                (BuiltinState::Expander(settings), ExpanderThreshold) => {
+                    settings.threshold_db = value
+                }
+                (BuiltinState::Expander(settings), ExpanderAttack) => settings.attack_ms = value,
+                (BuiltinState::Expander(settings), ExpanderRelease) => settings.release_ms = value,
+                (BuiltinState::Expander(settings), ExpanderHold) => settings.hold_ms = value,
+                (BuiltinState::Expander(settings), ExpanderRange) => settings.range_db = value,
+                (BuiltinState::Expander(settings), ExpanderRatio) => settings.ratio = value,
+                (BuiltinState::Expander(settings), ExpanderKnee) => settings.knee_db = value,
                 (BuiltinState::Gate(settings), GateThreshold) => settings.threshold_db = value,
                 (BuiltinState::Limiter(settings), LimiterThreshold) => {
                     settings.threshold_db = value
@@ -342,10 +351,7 @@ pub(super) fn edit_candidate(
                 next.graph.get_node(node).map_err(|e| e.to_string())?.kind(),
             ) != Some(processor)
             {
-                return Err(
-                    "Sidechain parameters only apply to Compressor, Gate, Ducker and Limiter nodes"
-                        .into(),
-                );
+                return Err("Sidechain parameters require a matching dynamics processor".into());
             }
             let entry = next
                 .nodes
@@ -362,6 +368,10 @@ pub(super) fn edit_candidate(
                 },
                 DynamicsProcessor::Gate => match &mut entry.builtin {
                     BuiltinState::Gate(settings) => &mut settings.sidechain,
+                    _ => return Err("Parameter does not belong to this processor".into()),
+                },
+                DynamicsProcessor::Expander => match &mut entry.builtin {
+                    BuiltinState::Expander(settings) => &mut settings.sidechain,
                     _ => return Err("Parameter does not belong to this processor".into()),
                 },
                 DynamicsProcessor::Limiter => match &mut entry.builtin {

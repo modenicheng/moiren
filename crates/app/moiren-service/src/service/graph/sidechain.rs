@@ -1,12 +1,12 @@
 //! The sidechain detector front end shared by the dynamics processors:
 //! the parameter vocabulary, the typed edit value, and the mapping to each
 //! kernel's named `SC_*` parameter ids (design 27, R-ar: one shared parameter
-//! set, one edit channel for Compressor, Gate, Ducker and Limiter).
+//! set, one edit channel for all dynamics processors).
 
 use super::NodeKind;
 use moiren_core::protocol::{ParamValue, ParameterId};
 use moiren_engine::processor::{
-    Compressor, Ducker, Gate, Limiter, SidechainSettings, SidechainSource,
+    Compressor, Ducker, Expander, Gate, Limiter, SidechainSettings, SidechainSource,
 };
 
 /// Which dynamics processor owns a sidechain parameter; parameter ids are
@@ -16,12 +16,19 @@ use moiren_engine::processor::{
 pub enum DynamicsProcessor {
     Compressor,
     Gate,
+    Expander,
     Ducker,
     Limiter,
 }
 
 impl DynamicsProcessor {
-    pub const ALL: [Self; 4] = [Self::Compressor, Self::Gate, Self::Limiter, Self::Ducker];
+    pub const ALL: [Self; 5] = [
+        Self::Compressor,
+        Self::Gate,
+        Self::Limiter,
+        Self::Ducker,
+        Self::Expander,
+    ];
 
     /// The processor whose detector front end a node kind carries, `None`
     /// for every other kind.
@@ -29,6 +36,7 @@ impl DynamicsProcessor {
         match kind {
             NodeKind::Compressor => Some(Self::Compressor),
             NodeKind::Gate => Some(Self::Gate),
+            NodeKind::Expander => Some(Self::Expander),
             NodeKind::Ducker => Some(Self::Ducker),
             NodeKind::Limiter => Some(Self::Limiter),
             _ => None,
@@ -36,7 +44,7 @@ impl DynamicsProcessor {
     }
 }
 
-/// The detector front end parameters shared by Compressor, Gate, Ducker and Limiter.
+/// The detector front end parameters shared by all dynamics processors.
 /// One vocabulary for all dynamics kernels; the resolved ids differ, and
 /// [`SidechainParameter::id`] maps each onto the processor's own named
 /// constants.
@@ -81,6 +89,13 @@ impl SidechainParameter {
             (DynamicsProcessor::Gate, Self::LpfEnabled) => Gate::SC_LPF_ENABLED,
             (DynamicsProcessor::Gate, Self::LpfFreq) => Gate::SC_LPF_FREQ,
             (DynamicsProcessor::Gate, Self::Link) => Gate::SC_LINK,
+            (DynamicsProcessor::Expander, Self::Source) => Expander::SC_SOURCE,
+            (DynamicsProcessor::Expander, Self::Audition) => Expander::SC_AUDITION,
+            (DynamicsProcessor::Expander, Self::HpfEnabled) => Expander::SC_HPF_ENABLED,
+            (DynamicsProcessor::Expander, Self::HpfFreq) => Expander::SC_HPF_FREQ,
+            (DynamicsProcessor::Expander, Self::LpfEnabled) => Expander::SC_LPF_ENABLED,
+            (DynamicsProcessor::Expander, Self::LpfFreq) => Expander::SC_LPF_FREQ,
+            (DynamicsProcessor::Expander, Self::Link) => Expander::SC_LINK,
             (DynamicsProcessor::Ducker, Self::Source) => Ducker::SC_SOURCE,
             (DynamicsProcessor::Ducker, Self::Audition) => Ducker::SC_AUDITION,
             (DynamicsProcessor::Ducker, Self::HpfEnabled) => Ducker::SC_HPF_ENABLED,

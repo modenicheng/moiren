@@ -15,7 +15,7 @@ use crate::{
     control::ParamSpec,
     processor::{
         Bus, ChannelMapper, ChannelMapperSettings, Compressor, Delay, Ducker, DynamicsPublishers,
-        Eq, Gain, Gate, Limiter, Pan, PassThrough, RtProcessor, plugin::SilentPlugin,
+        Eq, Expander, Gain, Gate, Limiter, Pan, PassThrough, RtProcessor, plugin::SilentPlugin,
     },
     runtime::{CompiledOpSpec, FusedMixInputSpec, FusedOpSpec, ProcessorInstance, RuntimeError},
     sample::ProcessingSample,
@@ -241,6 +241,19 @@ impl<S: ProcessingSample> Builder<S> {
                     Some((publishers, detector_level)) => {
                         kernel.with_signals(publishers, detector_level)
                     }
+                    None => kernel,
+                };
+                self.prepared(kernel, specs)?
+            }
+            NodeKind::Expander => {
+                let (settings, signals) = match binding {
+                    Some(Binding::Expander(settings, signals)) => (settings, signals),
+                    _ => (Default::default(), None),
+                };
+                let (kernel, specs) = Expander::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = match signals {
+                    Some(publishers) => Expander::with_signals(channels, publishers),
                     None => kernel,
                 };
                 self.prepared(kernel, specs)?

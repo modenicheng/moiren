@@ -2,7 +2,7 @@ use super::*;
 use crate::service::fault_causes::EditFailureKind;
 use moiren_core::graph::PortKind;
 use moiren_core::protocol::{ParamValue, ParameterId};
-use moiren_engine::processor::{DuckerSettings, GateSettings, LimiterSettings};
+use moiren_engine::processor::{DuckerSettings, ExpanderSettings, GateSettings, LimiterSettings};
 
 /// Why a project could not be prepared, and the node it points at — `None`
 /// when the failure is genuinely graph-wide (settings, exports, topology
@@ -80,6 +80,30 @@ fn gate_values(settings: &GateSettings) -> Vec<(ParameterId, ParamValue)> {
     .chain(SidechainParameter::ALL.into_iter().map(|parameter| {
         (
             parameter.id(DynamicsProcessor::Gate),
+            parameter.get(&settings.sidechain).param_value(),
+        )
+    }))
+    .collect()
+}
+
+fn expander_values(settings: &ExpanderSettings) -> Vec<(ParameterId, ParamValue)> {
+    use moiren_engine::processor::Expander;
+    [
+        (
+            Expander::THRESHOLD,
+            ParamValue::Float(settings.threshold_db),
+        ),
+        (Expander::ATTACK, ParamValue::Float(settings.attack_ms)),
+        (Expander::RELEASE, ParamValue::Float(settings.release_ms)),
+        (Expander::HOLD, ParamValue::Float(settings.hold_ms)),
+        (Expander::RANGE, ParamValue::Float(settings.range_db)),
+        (Expander::RATIO, ParamValue::Float(settings.ratio)),
+        (Expander::KNEE, ParamValue::Float(settings.knee_db)),
+    ]
+    .into_iter()
+    .chain(SidechainParameter::ALL.into_iter().map(|parameter| {
+        (
+            parameter.id(DynamicsProcessor::Expander),
             parameter.get(&settings.sidechain).param_value(),
         )
     }))
@@ -352,6 +376,7 @@ impl GraphPreparation {
                 // `DesiredParameter` initial values below.
                 NodeKind::Compressor => NodeConfig::Compressor(Default::default()),
                 NodeKind::Gate => NodeConfig::Gate(GateSettings::default()),
+                NodeKind::Expander => NodeConfig::Expander(ExpanderSettings::default()),
                 NodeKind::Ducker => NodeConfig::Ducker(DuckerSettings::default()),
                 NodeKind::Limiter => NodeConfig::Limiter(LimiterSettings::default()),
                 NodeKind::Eq
@@ -419,6 +444,13 @@ impl GraphPreparation {
                         PreparationFailure::at(node.id(), "missing settings for Gate node")
                     })?;
                     gate_values(settings)
+                }
+                NodeKind::Expander => {
+                    let resolved = state.builtin.resolved(node.kind());
+                    let settings = resolved.expander().ok_or_else(|| {
+                        PreparationFailure::at(node.id(), "missing settings for Expander node")
+                    })?;
+                    expander_values(settings)
                 }
                 NodeKind::Ducker => {
                     let resolved = state.builtin.resolved(node.kind());
