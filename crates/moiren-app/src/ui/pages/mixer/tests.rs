@@ -3191,7 +3191,10 @@ fn fader_readout_click_to_type_commits_valid_and_rejects_invalid(cx: &mut TestAp
         shell.mixer.presentation.editing_value
     });
     assert_eq!(editing, id);
-    type_and_commit(&view, cx, &editor, "-6");
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.simulate_input("-6");
+    cx.simulate_keystrokes("enter");
+    poll(&view, cx);
     let (value, editing) = gain(&view, cx);
     assert!(
         (value - 10f64.powf(-6. / 20.)).abs() < 1e-9,

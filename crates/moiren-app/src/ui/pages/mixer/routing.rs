@@ -846,10 +846,8 @@ fn send_slot(
                 .cursor_pointer()
                 .child(value)
                 .tooltip(|window, cx| {
-                    component::tooltip::Tooltip::new(
-                        t!("Click to enter the send level (−60 … +24 dB)").into_owned(),
-                    )
-                    .build(window, cx)
+                    component::tooltip::Tooltip::new(crate::ui::editors::send_entry_hint())
+                        .build(window, cx)
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(start_send_edit(this.clone(), id))
@@ -907,6 +905,7 @@ fn start_send_edit(
     move |_, window, cx| {
         this.update(cx, |shell, cx| {
             if let Some(input) = shell.mixer.presentation.send_inputs.get(&id) {
+                input.update(cx, |input, cx| input.select_all(window, cx));
                 input.read(cx).focus_handle(cx).focus(window, cx);
                 shell.mixer.presentation.editing_send = Some(id);
                 cx.notify();

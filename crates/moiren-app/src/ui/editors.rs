@@ -236,6 +236,15 @@ pub(crate) fn pan_step(position: f64, notches: f64) -> f64 {
 const ENTRY_MIN_DB: f64 = -120.;
 const ENTRY_MAX_DB: f64 = 24.;
 
+pub(crate) fn send_entry_hint() -> String {
+    t!(
+        "Click to enter the send level (%{min} … %{max} dB)",
+        min = format!("−{}", -ENTRY_MIN_DB),
+        max = format!("{ENTRY_MAX_DB:+}"),
+    )
+    .into_owned()
+}
+
 /// The minus signs other than the ASCII hyphen that a typed entry can
 /// carry: the typographic minus the readouts display (U+2212) and the
 /// full-width minus of a zh IME (U+FF0D, accepted next to the half-width
@@ -505,7 +514,10 @@ pub(crate) fn start_value_edit(
             *editing = Some(id);
             let focused = inputs.get(&id).cloned();
             if let Some(input) = focused.clone() {
-                input.update(cx, |input, cx| input.set_value(text, window, cx));
+                input.update(cx, |input, cx| {
+                    input.set_value(text, window, cx);
+                    input.select_all(window, cx);
+                });
             }
             cx.notify();
             focused
