@@ -148,7 +148,7 @@ pub(crate) fn menu_overlay(
             .on_click(move |_, _, cx| {
                 this.update(cx, |shell, cx| {
                     let draft = shell.settings.editor.draft_mut(menu.editor);
-                    if draft.pending.is_none() {
+                    if !item.selected && draft.pending.is_none() {
                         apply(draft);
                         draft.changed();
                     }

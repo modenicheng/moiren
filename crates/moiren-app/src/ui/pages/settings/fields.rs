@@ -21,6 +21,9 @@ pub(crate) fn choices<T: Copy + PartialEq + 'static>(
         selected,
         options,
         move |shell, value, _, cx| {
+            if value == selected {
+                return;
+            }
             let draft = shell.settings.editor.draft_mut(editor);
             if draft.pending.is_none() {
                 set(draft, value);

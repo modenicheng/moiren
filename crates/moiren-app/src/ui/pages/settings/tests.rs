@@ -38,6 +38,28 @@ fn open_settings(cx: &mut VisualTestContext) {
     settle_panels(cx);
 }
 
+#[gpui_kit::test]
+fn reselecting_the_current_setting_does_not_edit_the_draft(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(gpui_kit::px(1440.), gpui_kit::px(900.)));
+    open_settings(cx);
+    let revision = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |shell, _| shell.settings.editor.global.revision)
+    };
+    let before = revision(cx);
+    let active = cx.update(|window, _| window.find("audio-backend-0").checked() == Some(true));
+    let (same, other) = if active {
+        ("audio-backend-0", "audio-backend-1")
+    } else {
+        ("audio-backend-1", "audio-backend-0")
+    };
+    cx.update(|window, cx| window.click(same, cx));
+    assert_eq!(revision(cx), before);
+    cx.update(|window, cx| window.click(other, cx));
+    assert_eq!(revision(cx), before + 1);
+    finish_service(runtime);
+}
+
 /// A graph selection is shell state the settings page never renders: the
 /// edit plus its notifications must leave the page on its cached paint, and
 /// the replayed paint must hold across further key-neutral notifications.
