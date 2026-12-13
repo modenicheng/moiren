@@ -276,6 +276,24 @@ fn bind_host_processors<S: ProcessingSample>(
                 .find(|value| value.target == ParameterTarget::Node { node, parameter })
                 .map_or(fallback, |value| value.value)
         };
+        let bind_analyzer = || {
+            let logical = job
+                .project
+                .graph
+                .get_node(node)
+                .map_err(|e| Diagnostic::Compile(e.to_string()))?;
+            let output = logical.outputs().first().expect("validated IO port");
+            let settings = configuration
+                .spectrum_settings()
+                .expect("spectrum publisher");
+            let publisher = shared
+                .signals
+                .prepare_spectrum(node, output.channels(), settings, signals)
+                .map_err(Diagnostic::Backend)?;
+            let analyzer = SignalSpectrumAnalyzer::new(output.channels(), settings, publisher)
+                .map_err(|e| Diagnostic::Compile(e.to_string()))?;
+            Ok::<_, Diagnostic>((output.id(), analyzer))
+        };
         let result = match configuration {
             NodeConfig::Gain { initial: value } => {
                 bindings.bind_gain(node, Gain::resolve_level(*value, initial))
@@ -292,7 +310,12 @@ fn bind_host_processors<S: ProcessingSample>(
                 bindings.bind_compressor_with_signals(node, settings, publishers)
             }
             NodeConfig::Eq(settings) => {
-                bindings.bind_eq(node, Eq::resolve_settings(settings, initial))
+                // Observe the EQ's own post-strip output without inserting
+                // an analyzer node or changing the signal route.
+                let (output, analyzer) = bind_analyzer()?;
+                bindings
+                    .bind_eq(node, Eq::resolve_settings(settings, initial))
+                    .and_then(|()| bindings.observe_output(output, analyzer))
             }
             NodeConfig::Ducker(settings) => {
                 let settings = Ducker::resolve_settings(*settings, initial);
@@ -369,20 +392,9 @@ fn bind_host_processors<S: ProcessingSample>(
             // Meter nodes pass audio through unmodified; their level signal is
             // published by `prepare_levels` at the configured window cadence.
             NodeConfig::Meter(_) => bindings.bind_unmanaged(node, NodeKind::Meter),
-            NodeConfig::SpectrumAnalyzer(settings) => {
-                let channels = job
-                    .project
-                    .graph
-                    .get_node(node)
-                    .map_err(|e| Diagnostic::Compile(e.to_string()))?
-                    .channels();
-                let publisher = shared
-                    .signals
-                    .prepare_spectrum(node, channels, *settings, signals)
-                    .map_err(Diagnostic::Backend)?;
-                SignalSpectrumAnalyzer::new(channels, *settings, publisher)
-                    .map_err(|_| compiler::CompileError::BindingKind { node })
-                    .and_then(|analyzer| bindings.bind_spectrum(node, analyzer))
+            NodeConfig::SpectrumAnalyzer(_) => {
+                let (_, analyzer) = bind_analyzer()?;
+                bindings.bind_spectrum(node, analyzer)
             }
             NodeConfig::ChannelSplitter => continue,
             NodeConfig::Plugin(settings) => {

@@ -103,7 +103,11 @@ pub(super) fn controls(
             cx,
         ))
         .child(inspector_caption(t!("Y: Main target gain (dB)")))
-        .child(headline::ducker_section(*settings))
+        .child(headline::ducker_section(
+            *settings,
+            id,
+            shell.inspector.plots.clone(),
+        ))
         .child(inspector_caption(t!("X: Sidechain level (dBFS)")).text_right())
         .child(detail_mono(
             &t!("Gain reduction"),

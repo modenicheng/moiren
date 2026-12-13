@@ -1,8 +1,35 @@
 use super::*;
+use crate::service::AudioSettings;
 use crate::ui::shell::settings::{Direction, Editor};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
 use moiren_i18n::t;
+
+/// Whether saving the device draft would change this device's stored request.
+/// The override's presence and the effective stream settings are compared, so
+/// a global-default edit this device inherits counts too — and creating an
+/// override with unchanged values still counts, because saving it changes the
+/// stored request's shape.
+pub(super) fn draft_changes_device(
+    draft: &AudioSettings,
+    saved: &AudioSettings,
+    id: &str,
+    input: bool,
+) -> bool {
+    let (draft_overrides, saved_overrides) = if input {
+        (&draft.input_overrides, &saved.input_overrides)
+    } else {
+        (&draft.output_overrides, &saved.output_overrides)
+    };
+    if draft_overrides.contains_key(id) != saved_overrides.contains_key(id) {
+        return true;
+    }
+    if input {
+        draft.effective_input(id) != saved.effective_input(id)
+    } else {
+        draft.effective_output(id) != saved.effective_output(id)
+    }
+}
 
 /// The inspected device's configuration and monitoring (design 23 §3.3). The
 /// chrome is the shared inspector column's flush panel — the same `panel()`
@@ -23,20 +50,33 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
     let draft = &shell.settings.editor.device;
-    let overrides = if input {
-        &draft.audio.input_overrides
+    // Two independent facts: what is saved (the snapshot), and what the draft
+    // would save. The badges and summaries below read the saved side; the
+    // draft edits appear only as an explicitly unsaved change.
+    let saved_override = if input {
+        snapshot.audio_settings.input_overrides.contains_key(id)
     } else {
-        &draft.audio.output_overrides
+        snapshot.audio_settings.output_overrides.contains_key(id)
     };
-    let custom = overrides.contains_key(id);
+    let draft_override = if input {
+        draft.audio.input_overrides.contains_key(id)
+    } else {
+        draft.audio.output_overrides.contains_key(id)
+    };
+    let unsaved = draft_changes_device(&draft.audio, &snapshot.audio_settings, id, input);
     let backend = physical_device_backend(id);
     let name = physical_device_row(&snapshot.catalog, id, input)
         .map(|row| row.name.clone())
         .unwrap_or_else(|| t!("Unavailable device").to_string());
-    let saved = if input {
+    let saved_stream = if input {
         snapshot.audio_settings.effective_input(id)
     } else {
         snapshot.audio_settings.effective_output(id)
+    };
+    let draft_stream = if input {
+        draft.audio.effective_input(id)
+    } else {
+        draft.audio.effective_output(id)
     };
     let identity = inspector_identity(
         if input {
@@ -53,16 +93,60 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     )
     .child(detail(&t!("Backend"), t!(backend.title())));
     let requested = || {
+        let saved_state = if saved_override {
+            t!("Device override")
+        } else {
+            t!("Using global defaults")
+        };
         let mut requested = inspector_section_body()
-            .child(label(settings::stream_summary(backend, saved)).font_family(theme::FONT_MONO))
-            .child(div().flex().child(badge(
-                if custom {
-                    t!("Device override")
-                } else {
-                    t!("Using global defaults")
-                },
-                theme::controls::FOCUS,
-            )));
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(theme::SPACE_1_5))
+                    .child(
+                        div()
+                            .id("device-saved-request-state")
+                            .aria_label(saved_state.clone())
+                            .child(badge(saved_state, theme::controls::FOCUS))
+                            .gpui_test_observe(),
+                    )
+                    // The draft's pending change gets its own marker: it must
+                    // never relabel the saved request above it.
+                    .when(unsaved, |row| {
+                        row.child(
+                            div()
+                                .id("device-unsaved-edit")
+                                .aria_label(t!("Unsaved edit"))
+                                .child(badge(t!("Unsaved edit"), theme::WARNING))
+                                .gpui_test_observe(),
+                        )
+                    }),
+            )
+            .child(
+                label(settings::stream_summary(backend, saved_stream))
+                    .font_family(theme::FONT_MONO),
+            );
+        // Only a draft whose stream differs needs the "what saving will
+        // apply" line; creating an override with unchanged values still
+        // shows the unsaved marker but would just repeat the saved summary.
+        if unsaved && draft_stream != saved_stream {
+            let draft_summary = t!(
+                "Saving will apply: %{summary}",
+                summary = settings::stream_summary(backend, draft_stream)
+            )
+            .into_owned();
+            requested = requested.child(
+                div()
+                    .id("device-draft-summary")
+                    .aria_label(draft_summary.clone())
+                    .text_size(px(theme::TEXT_SM))
+                    .text_color(theme::WARNING)
+                    .child(draft_summary)
+                    .gpui_test_observe(),
+            );
+        }
         let this = cx.entity();
         let defaults_id = id.to_owned();
         let override_id = id.to_owned();
@@ -74,7 +158,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 .child(
                     button("device-use-defaults", t!("Use defaults"))
                         .icon(ActionIcon::Restore)
-                        .disabled(shell.settings.editor.busy() || !custom)
+                        .disabled(shell.settings.editor.busy() || !draft_override)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 let draft = &mut shell.settings.editor.device;
@@ -92,12 +176,12 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 .child(
                     button("device-override", t!("Override"))
                         .icon(ActionIcon::Pencil)
-                        .variant(if custom {
+                        .variant(if draft_override {
                             ButtonVariant::Primary
                         } else {
                             ButtonVariant::Secondary
                         })
-                        .disabled(shell.settings.editor.busy() || custom)
+                        .disabled(shell.settings.editor.busy() || draft_override)
                         .on_click({
                             let this = cx.entity();
                             move |_, _, cx| {
@@ -117,7 +201,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         if backend == AudioBackend::Asio {
             requested = requested.child(label(t!("ASIO input and output share one driver session. Their sample rate and buffer requests must agree.")));
         }
-        if custom {
+        if draft_override {
             requested = requested.child(settings::stream_editor(shell, Editor::Device, direction, Some(id), cx))
             .child(label(t!("This complete override stays independent of global defaults. Use defaults removes it when saved.")));
         } else {
@@ -188,7 +272,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     cx,
                     InspectorSection::RequestedSettings,
                     t!("Requested settings"),
-                    None,
+                    Some(t!("Saved request").into_owned().into()),
                     requested,
                 ))
                 .child(inspector_section(

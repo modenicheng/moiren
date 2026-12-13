@@ -8,11 +8,13 @@ mod arrange;
 mod binding_choices;
 mod binding_menu;
 pub(in crate::ui) mod card_fader;
+mod chip_menu;
 mod context_menu;
 mod eq_editor;
 pub mod graph_canvas;
 pub mod graph_canvas_view;
 mod headline;
+mod inspector_plots;
 mod interactions;
 mod library;
 mod media_card;
@@ -33,6 +35,9 @@ pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
+// The inspector's plot layer is assembled by the shell beside the other
+// hot surfaces, so its frame and layer types cross the module boundary.
+pub(crate) use inspector_plots::{InspectorPlotFrame, InspectorPlotLayer, InspectorPlots};
 pub(in crate::ui) use media_card::sync_media_scroll;
 // Only the screenshot scenes arm the confirmation directly; they exist
 // under the test feature alone.
@@ -742,15 +747,11 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
     ] {
         let this = this.clone();
         view = view.child(
-            button(id, name.clone())
+            button(id, name)
                 .icon(icon)
                 .icon_only()
-                .tooltip(name)
-                .variant(if shell.graph_gestures.hand_tool == hand {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Ghost
-                })
+                .variant(ButtonVariant::Ghost)
+                .choice(shell.graph_gestures.hand_tool == hand)
                 .on_click(move |_, _, cx| {
                     this.update(cx, |s, cx| {
                         s.graph_gestures.hand_tool = hand;
@@ -771,21 +772,17 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
     // Zoom-out · readout · zoom-in reads as a stepper around the percentage;
     // the readout's width is pinned so the stepper never reflows.
     let zoom_step = |id: &'static str, icon: ActionIcon, name: SharedString, factor: f32| {
-        button(id, name.clone())
-            .icon(icon)
-            .icon_only()
-            .tooltip(name)
-            .on_click({
-                let this = this.clone();
-                move |_, _, cx: &mut App| {
-                    this.update(cx, |s, cx| {
-                        s.graph_view
-                            .camera
-                            .zoom_around_center(s.graph_view.canvas_size, factor);
-                        cx.notify();
-                    })
-                }
-            })
+        button(id, name).icon(icon).icon_only().on_click({
+            let this = this.clone();
+            move |_, _, cx: &mut App| {
+                this.update(cx, |s, cx| {
+                    s.graph_view
+                        .camera
+                        .zoom_around_center(s.graph_view.canvas_size, factor);
+                    cx.notify();
+                })
+            }
+        })
     };
     view = view.child(zoom_step(
         "zoom-out",

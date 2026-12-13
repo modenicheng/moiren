@@ -1152,10 +1152,28 @@ fn settings_controls_are_drafts_until_save_and_stopped_save_never_starts_audio(
         );
         assert_eq!(state.snapshot.audio_settings.processing.block_frames, 4096);
         assert!(!shell.settings.editor.global.dirty());
+        assert!(
+            shell.project_io.message.is_none(),
+            "a preferences write must not use the project status channel"
+        );
         assert_eq!(
-            shell.project_io.message,
-            Some(crate::ui::shell::project::ProjectMessage::PreferencesSaved),
+            shell.preferences.message,
+            Some(crate::ui::shell::preferences::PreferenceMessage::Saved),
             "the completed preferences write reports its typed outcome"
+        );
+    });
+    cx.update(|window, _| {
+        assert_eq!(
+            window
+                .find("settings-preferences-message")
+                .label()
+                .map(str::to_owned),
+            Some("Preferences saved".to_owned()),
+            "Settings renders the preference outcome on its own row"
+        );
+        assert!(
+            window.try_find("settings-project-message").is_none(),
+            "the project row must stay empty when only preferences were written"
         );
     });
     assert_eq!(
@@ -2080,6 +2098,82 @@ fn inspector_hot_layer_paints_the_registered_meter_tracks(cx: &mut gpui_kit::Tes
     finish_service(runtime);
 }
 
+/// The EQ editor's live plot crosses the same cached/hot boundary as the
+/// inspector meters: the cached panel freezes per-frame paint, so the plate
+/// is registered there and painted by the sidebar's EQ plot layer. A layer
+/// assembled with a different frame compiles and paints nothing forever, so
+/// the surface censuses what it registers and what it paints — and the
+/// analyzer trace is injected on the real observation path (the capture
+/// fixture) to prove the paint path reads the curve rather than skipping it.
+#[gpui_kit::test]
+fn inspector_plot_layer_paints_the_registered_plate(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{AppRequest, GraphEdit};
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, cx| {
+        window.resize(gpui_kit::size(px(1440.), px(900.)));
+        window.render_frame(cx);
+    });
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                kind: moiren_core::graph::NodeKind::Eq,
+                channels: 2,
+            }));
+        });
+    });
+    let eq = wait_for(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .nodes()
+                .iter()
+                .find(|node| node.kind() == moiren_core::graph::NodeKind::Eq)
+                .map(|node| node.id())
+        })
+    });
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Graph);
+        shell.chrome.inspector_open = true;
+        shell.selection.node = Some(eq);
+        cx.notify();
+    });
+    settle_panels(cx);
+    // A real-shaped analyzer curve without a running session: the capture
+    // fixture's injection path, not a substitute level.
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            let points: Vec<f32> = (0..96)
+                .map(|index| -24. - 48. * (index as f32 / 95.).powi(2))
+                .collect();
+            state.node_spectra.inject_curve(eq, &points);
+        });
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    let (registered, painted) = view.update(cx, |shell, cx| {
+        let plots = shell.inspector.plot_layer.read(cx).surface();
+        let plots = plots.borrow();
+        (plots.registered_plots(), plots.painted_plots())
+    });
+    assert!(
+        registered > 0,
+        "the EQ plot layer must see the inspector's registered plate"
+    );
+    assert!(
+        painted >= registered,
+        "the EQ plot layer must paint every registered plate"
+    );
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn graph_page_readout_editors_keep_focus_and_their_undo(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};
@@ -2347,6 +2441,33 @@ fn statusbar_lists_its_items_and_opens_no_panel_at_rest(cx: &mut gpui_kit::TestA
     finish_service(runtime);
 }
 
+/// With no session running the bar's rate, buffer, and format readings are the
+/// saved request, so the compact bar must say so instead of letting the same
+/// digits read as measured values. (The measured branch needs a live device
+/// observation; the source projection's own unit test covers the applied
+/// state.)
+#[gpui_kit::test]
+fn statusbar_marks_saved_request_readings(cx: &mut gpui_kit::TestAppContext) {
+    let (_view, cx, runtime) = test_shell(cx);
+    cx.update(|window, cx| {
+        window.resize(gpui_kit::size(px(1440.0), px(900.0)));
+        window.render_frame(cx);
+        for id in ["statusbar-buffer", "statusbar-format"] {
+            let item = window.find(id);
+            let label = item.label().unwrap_or_default();
+            assert!(
+                label.contains("Requested"),
+                "{id} must name its saved-request source: {label:?}"
+            );
+            assert!(
+                !label.contains("Measured"),
+                "{id} must not claim a measurement while idle: {label:?}"
+            );
+        }
+    });
+    finish_service(runtime);
+}
+
 /// The engine's start/stop control lives in the status bar's engine panel;
 /// the toolbar keeps only navigation, settings and the window controls.
 #[gpui_kit::test]
@@ -2547,9 +2668,38 @@ fn the_xrun_panel_reset_clears_the_statistics_window(cx: &mut gpui_kit::TestAppC
     finish_service(runtime);
 }
 
-/// Start is start-by-graph (design 23 §4.2): the engine panel's button
-/// dispatches from idle without a UI-side verdict on the graph, and only an
-/// in-flight request or a transitional phase disables it.
+#[gpui_kit::test]
+fn engine_panel_offers_only_supported_actions(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::SessionPhase;
+    use crate::ui::shell::status::StatusItem;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    for (phase, available) in [
+        (SessionPhase::Idle, true),
+        (SessionPhase::Starting, false),
+        (SessionPhase::Running, false),
+        (SessionPhase::Failed, true),
+    ] {
+        view.update(cx, |shell, cx| {
+            shell.chrome.status_popup = Some(StatusItem::Engine);
+            shell.state.update(cx, |state, _| {
+                std::sync::Arc::make_mut(&mut state.snapshot).phase = phase
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.try_find("status-engine-toggle").is_some(),
+                available,
+                "{phase:?}"
+            );
+        });
+    }
+    finish_service(runtime);
+}
+
+/// Start from idle without a UI-side verdict on the graph.
 #[gpui_kit::test]
 fn the_engine_panel_button_dispatches_the_transport_toggle(cx: &mut gpui_kit::TestAppContext) {
     use crate::ui::shell::status::StatusItem;

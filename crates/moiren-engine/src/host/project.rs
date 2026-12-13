@@ -43,6 +43,16 @@ pub enum NodeConfig {
 }
 
 impl NodeConfig {
+    /// The window this node publishes. Preparation, active topics and the
+    /// off-thread FFT relay must agree, including across a plan swap.
+    pub fn spectrum_settings(&self) -> Option<crate::spectrum::SpectrumSettings> {
+        match self {
+            Self::SpectrumAnalyzer(settings) => Some(*settings),
+            Self::Eq(_) => Some(Default::default()),
+            _ => None,
+        }
+    }
+
     /// Whether two configurations require no structural plan rebuild or
     /// plugin re-instantiation. For `Plugin`, live GUI state bytes (`preset`)
     /// are excluded because [`PluginSettings::state_revision`] versions

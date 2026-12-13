@@ -11,7 +11,7 @@ use crate::service::{AppSnapshot, SessionGeneration, SessionPhase};
 #[derive(Default)]
 pub struct NodeReductions(Readings);
 
-/// Detector peak amplitude, demanded only while the Ducker inspector is open.
+/// Detector peak amplitude, demanded by visible Ducker plots.
 #[derive(Default)]
 pub struct DetectorLevels(Readings);
 
@@ -51,12 +51,16 @@ impl NodeReductions {
 }
 
 impl DetectorLevels {
-    pub fn update(&mut self, snapshot: &AppSnapshot, selected: Option<NodeId>) {
+    pub fn update(
+        &mut self,
+        snapshot: &AppSnapshot,
+        visible: impl IntoIterator<Item = NodeId>,
+    ) -> bool {
         self.0.update(
             snapshot,
-            selected,
+            visible,
             ManagedReductionSource::subscribe_detector_level,
-        );
+        )
     }
 
     pub fn amplitude(&self, id: NodeId) -> Option<f32> {

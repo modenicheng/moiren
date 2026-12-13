@@ -4,7 +4,7 @@
 use crate::service::{AppSnapshot, DispatchError, InputSelection, SessionPhase};
 #[cfg(windows)]
 use crate::service::{AudioBackend, SessionGeneration};
-use crate::ui::state::{UiFailure, output_rows};
+use crate::ui::state::{UiFailure, physical_device_row};
 use moiren_i18n::t;
 use std::borrow::Cow;
 
@@ -511,11 +511,7 @@ fn stream_timing_view(
         input: stream.input,
         master: stream.master,
         device_title,
-        node_label: snapshot
-            .graph
-            .node(stream.node)
-            .map(display_label)
-            .unwrap_or_else(|| format!("{:?}", stream.node)),
+        node_label: node_label(&snapshot.graph, stream.node),
         summary,
         rows,
     })
@@ -584,10 +580,10 @@ pub fn db_text_bare(gain: f64) -> String {
     }
 }
 
-/// A level amplitude as a signed dBFS readout; exact digital silence is
-/// −∞ dBFS, spelled with the same U+2212 minus as [`db_text`].
+/// Peak and RMS readouts reach −∞ when the meter can stop repainting.
+/// This is a display floor, never a cutoff for editable gains or audio.
 pub fn dbfs_text(amplitude: f32) -> String {
-    if amplitude <= 0. {
+    if amplitude <= 10f32.powf(crate::ui::monitoring::METER_FLOOR_DB / 20.) {
         "−∞ dBFS".into()
     } else {
         format!("{:+.1} dBFS", 20. * f64::from(amplitude).log10())
@@ -728,9 +724,7 @@ pub(crate) fn io_binding_name(
 }
 
 fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
-    output_rows(&snapshot.catalog)
-        .into_iter()
-        .find(|row| row.endpoint_id == id)
+    physical_device_row(&snapshot.catalog, id, false)
         .map(|row| row.name.clone())
         .unwrap_or_else(|| t!("Unavailable output").into())
 }
@@ -741,6 +735,20 @@ fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
 /// binding as the name read as a duplicate. What the node is, it shows.
 pub fn display_label(entry: &crate::service::GraphNodeState) -> String {
     entry.label.clone()
+}
+
+/// The graph's own display label for a node, or the standard unknown marker
+/// when the candidate graph no longer carries it (a detached live stream can
+/// outlive its node). The internal [`moiren_core::graph::NodeId`] is identity,
+/// never visible text, so it must not stand in for a missing name.
+pub(crate) fn node_label(
+    graph: &crate::service::GraphSnapshot,
+    node: moiren_core::graph::NodeId,
+) -> String {
+    graph
+        .node(node)
+        .map(display_label)
+        .unwrap_or_else(|| "\u{2014}".into())
 }
 
 pub fn source_name(snapshot: &AppSnapshot, source: &InputSelection) -> String {
@@ -785,6 +793,19 @@ mod tests {
         // Negative amplitudes are as absent as silence: ballistics never
         // produce them, and silence is the honest rendering if they appear.
         assert_eq!(dbfs_text(-0.5), "−∞ dBFS");
+    }
+
+    #[test]
+    fn meter_readouts_stop_at_rest_without_muting_finite_gains() {
+        let floor = 10f32.powf(crate::ui::monitoring::METER_FLOOR_DB / 20.);
+        assert_eq!(dbfs_text(f32::from_bits(1)), "−∞ dBFS");
+        assert_eq!(dbfs_text(floor), "−∞ dBFS");
+        assert_eq!(dbfs_text(1e-6), "−∞ dBFS");
+        assert_eq!(dbfs_text(10f32.powf(-119.9 / 20.)), "-119.9 dBFS");
+        assert_eq!(dbfs_text(10f32.powf(-96. / 20.)), "-96.0 dBFS");
+        assert_eq!(dbfs_text(2.), "+6.0 dBFS");
+        assert_eq!(db_text(1e-6), "-120.0 dB");
+        assert_eq!(db_text_bare(1e-6), "-120.0");
     }
 
     #[test]

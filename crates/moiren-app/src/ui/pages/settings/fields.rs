@@ -15,33 +15,28 @@ pub(crate) fn choices<T: Copy + PartialEq + 'static>(
     set: impl Fn(&mut Draft, T) + 'static,
     cx: &Context<StudioShell>,
 ) -> SegmentedControl {
-    let set = std::rc::Rc::new(set);
-    let mut group = SegmentedControl::new(id.to_owned(), shell.chrome.density)
-        .disabled(shell.settings.editor.busy());
-    for (value, title) in options {
-        let this = cx.entity();
-        let set = set.clone();
-        group = group.segment(
-            title,
-            value == selected,
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                this.update(cx, |shell, cx| {
-                    let draft = shell.settings.editor.draft_mut(editor);
-                    if draft.pending.is_none() {
-                        set(draft, value);
-                        draft.changed();
-                    }
-                    cx.notify();
-                });
-            },
-        );
-    }
-    group
+    segmented(
+        shell,
+        id,
+        selected,
+        options,
+        move |shell, value, _, cx| {
+            if value == selected {
+                return;
+            }
+            let draft = shell.settings.editor.draft_mut(editor);
+            if draft.pending.is_none() {
+                set(draft, value);
+                draft.changed();
+            }
+            cx.notify();
+        },
+        cx,
+    )
 }
 
-/// Preference-backed segmented group: clicks apply immediately (and persist
-/// through the quiet preference chain), so there is nothing to save.
-pub(crate) fn pref_choices<T: Copy + PartialEq + 'static>(
+/// Both draft and immediate choices share selection, density and busy state.
+pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     shell: &StudioShell,
     id: &str,
     selected: T,
@@ -55,44 +50,45 @@ pub(crate) fn pref_choices<T: Copy + PartialEq + 'static>(
     for (value, title) in options {
         let this = cx.entity();
         let set = set.clone();
-        group = group.segment(
-            title,
-            value == selected,
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                this.update(cx, |shell, cx| set(shell, value, window, cx));
-            },
-        );
+        group = group.segment(title, value == selected, move |_, window, cx| {
+            this.update(cx, |shell, cx| set(shell, value, window, cx));
+        });
     }
     group
 }
 
-pub(crate) fn field(title: &str, value: impl IntoElement) -> Div {
+/// A [`field`]'s or [`row`]'s name. The note, when there is one, is a
+/// tooltip: it answers a question the user asks by hovering, instead of a
+/// paragraph they must read past. Bare names stay bare labels, so their hit
+/// area does not change.
+fn title_label(title: &str, note: Option<SharedString>) -> AnyElement {
+    let Some(note) = note else {
+        return label(title.to_owned()).into_any_element();
+    };
     div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_1_5))
+        .id(SharedString::from(format!("field-note-{title}")))
+        .self_start()
+        .tooltip(move |window, cx| component::tooltip::Tooltip::new(note.clone()).build(window, cx))
         .child(label(title.to_owned()))
-        .child(value)
+        .into_any_element()
+}
+
+pub(crate) fn field(title: &str, value: impl IntoElement) -> Div {
+    field_layout(title, None, value)
 }
 
 /// A [`field`] whose label carries the one note a value can't say for
-/// itself. The note is a tooltip: it answers a question the user asks by
-/// hovering, instead of a paragraph they must read past.
+/// itself (see [`title_label`]).
 fn field_with_note(title: &str, note: impl Into<SharedString>, value: impl IntoElement) -> Div {
-    let note: SharedString = note.into();
+    field_layout(title, Some(note.into()), value)
+}
+
+fn field_layout(title: &str, note: Option<SharedString>, value: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_1_5))
-        .child(
-            div()
-                .id(SharedString::from(format!("field-note-{title}")))
-                .self_start()
-                .tooltip(move |window, cx| {
-                    component::tooltip::Tooltip::new(note.clone()).build(window, cx)
-                })
-                .child(label(title.to_owned())),
-        )
+        .child(title_label(title, note))
         .child(value)
 }
 
@@ -104,15 +100,7 @@ const ROW_PAD_Y: f32 = 7.;
 /// A settings row: name on the left, the control that changes it on the
 /// right. Dividers between rows come from [`rows`].
 pub(crate) fn row(title: &str, control: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(theme::SPACE_3))
-        .py(px(ROW_PAD_Y))
-        .child(label(title.to_owned()))
-        .child(control)
+    row_layout(title, None, control)
 }
 
 /// A [`row`] whose name carries a hover note (see [`field_with_note`]).
@@ -121,7 +109,10 @@ pub(crate) fn row_with_note(
     note: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> Div {
-    let note: SharedString = note.into();
+    row_layout(title, Some(note.into()), control)
+}
+
+fn row_layout(title: &str, note: Option<SharedString>, control: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -129,15 +120,7 @@ pub(crate) fn row_with_note(
         .justify_between()
         .gap(px(theme::SPACE_3))
         .py(px(ROW_PAD_Y))
-        .child(
-            div()
-                .id(SharedString::from(format!("field-note-{title}")))
-                .self_start()
-                .tooltip(move |window, cx| {
-                    component::tooltip::Tooltip::new(note.clone()).build(window, cx)
-                })
-                .child(label(title.to_owned())),
-        )
+        .child(title_label(title, note))
         .child(control)
 }
 
@@ -368,6 +351,24 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                 })
                 .gpui_test_observe(),
         )
+        // Saving audio writes the preferences file, so the preference write's
+        // own outcome belongs beside the buttons that caused it — never on
+        // the project status channel (D10). The device editor's footer keeps
+        // to its draft: only a global save reports a preference write here.
+        .when(editor == Editor::Global, |view| {
+            view.when_some(shell.preferences.message.clone(), |view, message| {
+                let text = message.text();
+                view.child(
+                    div()
+                        .id("settings-preferences-message")
+                        .aria_label(text.clone())
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(theme::TEXT_MUTED)
+                        .child(label(text))
+                        .gpui_test_observe(),
+                )
+            })
+        })
         .child(
             div()
                 .flex()

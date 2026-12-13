@@ -2,11 +2,12 @@
 
 pub mod action_assets;
 pub mod meters;
+pub(crate) mod plot;
 pub(crate) mod rotary;
 
 pub use moiren_ui_kit::widgets::{
     actions, anchored_popover, fader, navigation, occluding_page, overlay_scrollbar, scroll_step,
-    segmented,
+    segmented, text_input,
 };
 
 #[cfg(feature = "component-gallery")]

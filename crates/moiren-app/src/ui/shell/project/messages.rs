@@ -7,6 +7,11 @@ use moiren_i18n::t;
 /// [`message_text`]. No prose is frozen into state, so a locale switch
 /// relabels the stored event on the next repaint.
 ///
+/// Preferences writes report through their own
+/// [`crate::ui::shell::preferences::PreferenceMessage`] and never enter this
+/// channel: the Project popover, the recovery banner and the Settings footer
+/// keep project facts and preference facts apart (D10).
+///
 /// [`ProjectIo`]: super::ProjectIo
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ProjectMessage {
@@ -33,12 +38,6 @@ pub(crate) enum ProjectMessage {
     },
     /// The background autosave write failed; `cause` is the persistence prose.
     AutoSaveFailed {
-        cause: String,
-    },
-    PreferencesSaved,
-    PreferencesSaveQueued,
-    /// The preferences write failed; `cause` is the persistence prose.
-    PreferencesSaveFailed {
         cause: String,
     },
 }
@@ -138,16 +137,6 @@ pub(super) fn message_text_in(message: &ProjectMessage, locale: &str) -> String 
         .to_string(),
         ProjectMessage::AutoSaveFailed { cause } => t!(
             "Could not auto-save: %{error}",
-            locale = locale,
-            error = cause
-        )
-        .to_string(),
-        ProjectMessage::PreferencesSaved => t!("Preferences saved", locale = locale).to_string(),
-        ProjectMessage::PreferencesSaveQueued => {
-            t!("Preferences save queued", locale = locale).to_string()
-        }
-        ProjectMessage::PreferencesSaveFailed { cause } => t!(
-            "Could not save preferences: %{error}",
             locale = locale,
             error = cause
         )

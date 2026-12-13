@@ -1,7 +1,7 @@
 use super::*;
 use crate::service::{GraphEdit, GraphSnapshot, RequestId};
 use crate::ui::editors::{
-    SliderEdit, SliderSlot, balance_text, commit_mixer_balance, commit_mixer_gain,
+    EditSurface, SliderEdit, SliderSlot, balance_text, commit_mixer_balance, commit_mixer_gain,
     commit_node_gain, commit_node_pan, commit_send_gain, fader_rows, gain_db_text, sync_faders,
     sync_sliders, sync_value_inputs,
 };
@@ -38,6 +38,7 @@ pub(crate) struct MixerPresentation {
     /// and the inspector Fader row share one family.
     pub value_inputs: BTreeMap<NodeId, Entity<component::input::InputState>>,
     pub editing_value: Option<NodeId>,
+    pub edit_surface: EditSurface,
     /// Balance-label editors, created for stereo nodes only: the label
     /// renders only there.
     pub balance_inputs: BTreeMap<NodeId, Entity<component::input::InputState>>,
@@ -102,6 +103,15 @@ impl Default for MixerPresentation {
 }
 
 impl MixerPresentation {
+    pub(crate) fn fader_editor(&self, surface: EditSurface) -> Option<NodeId> {
+        self.editing_value.filter(|_| self.edit_surface == surface)
+    }
+
+    pub(crate) fn balance_editor(&self, surface: EditSurface) -> Option<NodeId> {
+        self.editing_balance
+            .filter(|_| self.edit_surface == surface)
+    }
+
     /// The derived-zero baseline `Default` overrides only `dock_width` on:
     /// every field spelled once so the manual default stays obviously in
     /// sync with the struct.
@@ -117,6 +127,7 @@ impl MixerPresentation {
             editing_send: None,
             value_inputs: BTreeMap::new(),
             editing_value: None,
+            edit_surface: EditSurface::Strip,
             balance_inputs: BTreeMap::new(),
             editing_balance: None,
             node_gain_inputs: BTreeMap::new(),

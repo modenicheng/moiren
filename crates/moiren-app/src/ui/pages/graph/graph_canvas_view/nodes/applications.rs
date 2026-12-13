@@ -426,16 +426,9 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
             cx,
         );
     }
-    let value = if app.muted {
-        t!("Muted")
-    } else if app.mixed {
-        t!("Mixed volumes")
-    } else {
-        app.volume.map_or_else(
-            || "—".into(),
-            |gain| crate::ui::presentation::db_text(f64::from(gain)).into(),
-        )
-    };
+    // Windows stores one scalar per session and the Volume Mixer shows it as
+    // a percent; the row and the inspector share that same readout.
+    let value = vad_sessions::application_volume_text(app);
     let value_rect = TextLayout::new(
         value_left,
         top,

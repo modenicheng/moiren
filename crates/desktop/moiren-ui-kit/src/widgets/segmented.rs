@@ -67,11 +67,8 @@ impl RenderOnce for SegmentedControl {
                 ActionButton::new(SharedString::from(format!("{}-{index}", self.id)), title)
                     .size(ControlSize::Small)
                     .density(self.density)
-                    .variant(if selected {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
+                    .variant(ButtonVariant::Ghost)
+                    .choice(selected)
                     .square()
                     .disabled(self.disabled)
                     .on_click(handler),

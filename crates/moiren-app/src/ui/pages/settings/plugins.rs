@@ -4,10 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    Disableable as _,
-    input::{Input, InputState},
-    progress::Progress,
-    switch::Switch,
+    Disableable as _, input::InputState, progress::Progress, switch::Switch,
 };
 
 use super::*;
@@ -197,7 +194,6 @@ fn scan_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioShe
             let this = cx.entity();
             button(id, title)
                 .density(shell.chrome.density)
-                .size(ControlSize::Small)
                 .disabled(start_disabled)
                 .on_click(move |_, window, cx| {
                     this.update(cx, |shell, cx| shell.import_plugin_paths(kind, window, cx));
@@ -323,7 +319,6 @@ fn paths_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioSh
                     },
                 )
                 .density(shell.chrome.density)
-                .size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
@@ -416,7 +411,6 @@ fn configured_paths(
                         .icon_only()
                         .tooltip(tooltip)
                         .density(density)
-                        .size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .disabled(pending)
                         .on_click(move |_, _, cx| {
@@ -462,7 +456,6 @@ fn request_button(
 ) -> ActionButton {
     button(id, text)
         .density(density)
-        .size(ControlSize::Small)
         .disabled(disabled)
         .on_click(move |_, _, cx| {
             this.update(cx, |shell, cx| {

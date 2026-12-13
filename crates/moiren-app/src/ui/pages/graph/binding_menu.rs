@@ -3,18 +3,15 @@
 //! inspector ([`super::binding_choices`], issue #119).
 //! Mounted at the shell root outside the cached canvas subtree, like the
 //! detail window; the chip itself is canvas paint, so the menu hangs from
-//! the rect the hit test reported.
+//! the rect the hit test reported. The menu box itself is shared with the
+//! playlist menu ([`super::chip_menu`]).
 
-use super::binding_choices::{BindingAction, BindingChoice, BindingRow, SinkGroup};
+use super::binding_choices::{BindingChoice, BindingRow, BindingTarget, SinkGroup, submit};
+use super::chip_menu::{self, Ids, ROW_H};
 use super::*;
-use crate::service::AppRequest;
 use crate::ui::shell::controls;
 use crate::ui::theme;
-use crate::ui::widgets::actions::ButtonVariant;
-use crate::ui::widgets::anchored_popover;
-use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
-use crate::ui::widgets::overlay_scrollbar::scroll_region;
-use gpui_kit::base::ScrollbarAxis;
+use crate::ui::widgets::actions::ActionButton;
 use gpui_kit::{AnyElement, Bounds, Pixels, Window, px};
 use moiren_core::graph::NodeId;
 
@@ -26,13 +23,17 @@ pub(crate) struct BindingMenu {
     pub anchor: Bounds<Pixels>,
 }
 
-const MENU_WIDTH: f32 = 260.;
-const MENU_PAD: f32 = 4.;
-/// A small-size action button's row height, for placing and flipping.
-const ROW_H: f32 = 30.;
+/// This menu's ids, in the shared box's layout.
+const IDS: Ids = Ids {
+    page: "binding-menu-page",
+    menu: "binding-menu",
+    scrollbar: "scrollbar-binding-menu",
+    scroll: "binding-menu-scroll",
+};
+
+/// A sink group heading's height with rows under it, and when it is empty.
 const GROUP_H: f32 = 26.;
 const GROUP_EMPTY_H: f32 = 44.;
-const MAX_HEIGHT: f32 = 340.;
 
 /// Drops a menu whose card no longer exists (deleted or undone away) so
 /// the occluding layer never outlives its anchor.
@@ -51,38 +52,31 @@ pub(crate) fn sync(shell: &mut StudioShell, cx: &Context<StudioShell>) {
 }
 
 /// One shared-list entry as a menu row button, under the menu's `chip-`
-/// element-id namespace.
+/// element-id namespace. Clear and creating a playback device are actions,
+/// not bindings to select: they carry no current-entry emphasis.
 fn row(this: Entity<StudioShell>, choice: BindingChoice) -> impl IntoElement {
     let id = SharedString::from(format!("chip-{}", choice.target.key()));
-    controls::button(id, choice.label.clone())
-        .variant(if choice.current {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Ghost
+    let current = match &choice.target {
+        BindingTarget::Clear | BindingTarget::CreateVirtualPlayback => None,
+        _ => Some(choice.current),
+    };
+    ActionButton::menu_item(id, choice.label, current).on_click(move |_, _, cx| {
+        this.update(cx, |shell, cx| {
+            submit(shell, cx, choice.action.clone());
+            shell.graph_view.binding_menu = None;
+            cx.notify();
         })
-        .full_width()
-        .justify_start()
-        .on_click(move |_, _, cx| {
-            this.update(cx, |shell, cx| {
-                match choice.action.clone() {
-                    BindingAction::Edit(edit) => {
-                        shell
-                            .state
-                            .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
-                        shell.graph_view.binding_menu = None;
-                    }
-                    BindingAction::CreateVirtualPlayback(node) => {
-                        shell.state.update(cx, |state, _| {
-                            state.dispatch(AppRequest::EditGraph(
-                                binding_choices::create_virtual_playback(&state.snapshot, node),
-                            ));
-                        });
-                        shell.graph_view.binding_menu = None;
-                    }
-                }
-                cx.notify();
-            })
-        })
+    })
+}
+
+/// The "no resources" row, laid out like a choice row.
+fn empty_row() -> Div {
+    div()
+        .h(px(ROW_H))
+        .flex()
+        .items_center()
+        .px(px(theme::SPACE_2))
+        .child(controls::label(t!("None available")))
 }
 
 pub(super) fn sink_group_heading(group: SinkGroup, empty: bool) -> Div {
@@ -136,10 +130,6 @@ pub(crate) fn overlay(
     ) else {
         return div().into_any_element();
     };
-    // Hang the menu under the chip, flipping above it when the window
-    // bottom is too close, and keep it inside the window sideways.
-    let viewport = window.viewport_size();
-    let width = MENU_WIDTH.max(f32::from(menu.anchor.size.width));
     let empty = rows.is_empty();
     let content_height: f32 = rows
         .iter()
@@ -149,71 +139,28 @@ pub(crate) fn overlay(
             BindingRow::SinkGroup { empty: true, .. } => GROUP_EMPTY_H + theme::SPACE_0_5,
         })
         .sum();
-    let height = (content_height.max(ROW_H) + 2. * MENU_PAD).min(MAX_HEIGHT);
-    let placed = anchored_popover::under_anchor(menu.anchor, width, height, viewport);
-    let rows = rows.into_iter().map(|entry| match entry {
-        BindingRow::Choice(choice) => row(this.clone(), choice).into_any_element(),
-        BindingRow::SinkGroup { group, empty } => {
-            sink_group_heading(group, empty).into_any_element()
-        }
-    });
+    let rows = rows
+        .into_iter()
+        .map(|entry| match entry {
+            BindingRow::Choice(choice) => row(this.clone(), choice).into_any_element(),
+            BindingRow::SinkGroup { group, empty } => {
+                sink_group_heading(group, empty).into_any_element()
+            }
+        })
+        .chain(empty.then(|| empty_row().into_any_element()));
     let close = this.clone();
-    occluding_page(
-        "binding-menu-page",
-        true,
+    chip_menu::menu(
+        IDS,
+        menu.anchor,
+        window,
+        content_height,
+        &shell.graph_view.binding_menu_scroll,
         move |cx| {
             close.update(cx, |shell, cx| {
                 shell.graph_view.binding_menu = None;
                 cx.notify();
             })
         },
-        claim_presses(
-            // The menu box clips; the scrolling happens on an inner container
-            // so the bar overlay can pin beside it as a sibling.
-            div()
-                .id("binding-menu")
-                .absolute()
-                .left(px(placed.left))
-                .top(px(placed.top))
-                .w(px(width))
-                .max_h(px(height))
-                .flex()
-                .flex_col()
-                .rounded(px(theme::RADIUS_MD))
-                .bg(theme::SURFACE)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .overflow_hidden()
-                .child(
-                    scroll_region(
-                        "scrollbar-binding-menu",
-                        &shell.graph_view.binding_menu_scroll,
-                        ScrollbarAxis::Vertical,
-                        div()
-                            .id("binding-menu-scroll")
-                            .max_h(px(height))
-                            .flex()
-                            .flex_col()
-                            .gap(px(theme::SPACE_0_5))
-                            .p(px(MENU_PAD))
-                            .track_scroll(&shell.graph_view.binding_menu_scroll)
-                            .restrict_scroll_to_axis()
-                            .overflow_y_scroll()
-                            .when(empty, |list| {
-                                list.child(
-                                    div()
-                                        .h(px(ROW_H))
-                                        .flex()
-                                        .items_center()
-                                        .px(px(theme::SPACE_2))
-                                        .child(controls::label(t!("None available"))),
-                                )
-                            })
-                            .children(rows),
-                    )
-                    .max_h(px(height)),
-                )
-                .gpui_test_observe(),
-        ),
+        rows,
     )
 }

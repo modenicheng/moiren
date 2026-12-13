@@ -54,10 +54,23 @@ fn mixer_controls_target_selected_nodes_and_restore_layout(cx: &mut TestAppConte
         )
     });
     cx.update(|window, cx| {
-        window.click(SharedString::from(format!("strip-mute-{source:?}")), cx);
+        let mute = SharedString::from(format!("strip-mute-{source:?}"));
+        assert_eq!(window.find(mute.clone()).checked(), Some(false));
+        window.click(mute, cx);
     });
     poll(&view, cx);
-    cx.update(|window, cx| window.click(SharedString::from(format!("strip-mode-{gain:?}")), cx));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find(SharedString::from(format!("strip-mute-{source:?}")))
+                .checked(),
+            Some(true)
+        );
+        let mode = SharedString::from(format!("strip-mode-{gain:?}"));
+        assert_eq!(window.find(mode.clone()).checked(), None);
+        window.click(mode, cx);
+    });
     poll(&view, cx);
     view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph;
@@ -2484,6 +2497,121 @@ fn routing_actions_preserve_send_gain_select_the_edge_and_keep_apply_explicit(
     finish_service(runtime);
 }
 
+/// The strip's 18 px icon controls are real buttons (D6): the dense box is a
+/// deliberate mixer exception, but it still joins the tab order, takes
+/// keyboard focus and activates from Enter/Space. The pointer press must not
+/// leak to the row underneath and select its route.
+#[gpui_kit::test]
+fn routing_icon_buttons_take_focus_and_activate_from_the_keyboard(cx: &mut TestAppContext) {
+    use moiren_core::graph::SendTap;
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let edge = view.update(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.graph.edges()[0].id()
+    });
+
+    // Send mute: the pointer press focuses the arrow and mutes; Enter runs
+    // the same request path and unmutes.
+    let mute = SharedString::from(format!("send-mute-{edge:?}"));
+    cx.update(|window, cx| {
+        window.click(mute.clone(), cx);
+        assert_eq!(
+            window.find(mute.clone()).focused(),
+            Some(true),
+            "the send mute control must take keyboard focus"
+        );
+    });
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .mute
+        );
+        assert_eq!(
+            shell.selection.route, None,
+            "the icon press must not select the row underneath"
+        );
+    });
+    cx.update(|window, cx| window.press("enter", cx));
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert!(
+            !shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .mute,
+            "Enter must toggle the same send mute a click does"
+        );
+    });
+
+    // PRE/POST: the shared ghost button keeps its 18 px box and activates
+    // from Space without selecting the send row.
+    let tap = SharedString::from(format!("send-pre-{edge:?}"));
+    cx.update(|window, cx| {
+        window.click(tap.clone(), cx);
+        assert_eq!(
+            window.find(tap.clone()).focused(),
+            Some(true),
+            "the PRE/POST control must take keyboard focus"
+        );
+    });
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .tap,
+            SendTap::PreFader
+        );
+        assert_eq!(
+            shell.selection.route, None,
+            "the PRE/POST press must not select the send row"
+        );
+    });
+    cx.update(|window, cx| window.press("space", cx));
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .tap,
+            SendTap::PostFader,
+            "Space must toggle PRE/POST back"
+        );
+    });
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn balance_drag_targets_its_own_strip_and_double_click_centers_it(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
@@ -3191,7 +3319,10 @@ fn fader_readout_click_to_type_commits_valid_and_rejects_invalid(cx: &mut TestAp
         shell.mixer.presentation.editing_value
     });
     assert_eq!(editing, id);
-    type_and_commit(&view, cx, &editor, "-6");
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.simulate_input("-6");
+    cx.simulate_keystrokes("enter");
+    poll(&view, cx);
     let (value, editing) = gain(&view, cx);
     assert!(
         (value - 10f64.powf(-6. / 20.)).abs() < 1e-9,
@@ -3454,6 +3585,39 @@ fn fader_readout_editor_occupies_the_label_box(cx: &mut TestAppContext) {
             && (f32::from(editor.right()) - f32::from(label.right())).abs() <= 1.,
         "the underline field spans the readout's width"
     );
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn mixer_and_inspector_mount_only_the_clicked_fader_editor(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    activate_window(cx);
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let (id, input) = view.update(cx, |shell, cx| {
+        let id = shell.mixer.presentation.order[0];
+        shell.selection.node = Some(id);
+        shell.selection.route = None;
+        cx.notify();
+        (id, shell.mixer.presentation.value_inputs[&id].clone())
+    });
+    crate::ui::shell::test_harness::settle_panels(cx);
+    for label in [readout_of(id), format!("inspector-fader-{id:?}").into()] {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let bounds = window.find(label.clone()).bounds();
+            window.click(label, cx);
+            window.render_frame(cx);
+            let editor = window.find(("editable-editor", input.entity_id())).bounds();
+            assert!(bounds.contains(&editor.center()));
+        });
+        type_and_commit(&view, cx, &input, "-6");
+    }
     finish_service(runtime);
 }
 

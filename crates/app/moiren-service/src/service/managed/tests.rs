@@ -1302,10 +1302,11 @@ fn each_strip_publishes_its_own_post_fader_level_only_on_demand() {
     assert_eq!(source.business_subscribers(), 0);
 }
 
-/// A running rig with a spectrum analyzer spliced between the pan and the
+/// A running rig with a spectrum publisher spliced between the pan and the
 /// sink, ticked until the bridge registered the analyzer's topic.
-fn spectrum_rig() -> (Rig, moiren_core::graph::NodeId) {
+fn spectrum_rig(kind: NodeKind, tone_hz: usize) -> (Rig, moiren_core::graph::NodeId) {
     let mut rig = Rig::new();
+    rig.state.tone_hz.store(tone_hz, Ordering::Relaxed);
     // Pace the fake owner at the session's 256-frame block maximum (5.3 ms
     // callbacks): the 8192-point default fills in 32 renders instead of a
     // thousand millisecond-tick ones, which a coarse Windows timer could
@@ -1313,10 +1314,10 @@ fn spectrum_rig() -> (Rig, moiren_core::graph::NodeId) {
     rig.state.timed_meter_frames.store(256, Ordering::Relaxed);
     rig.start();
     rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
-        kind: NodeKind::SpectrumAnalyzer,
+        kind,
         channels: 2,
     }));
-    let spectrum = rig.node(NodeKind::SpectrumAnalyzer);
+    let spectrum = rig.node(kind);
     let snapshot = rig.c.graph.snapshot();
     let pan = rig.node(NodeKind::Pan);
     let sink = rig.node(NodeKind::Sink);
@@ -1367,7 +1368,7 @@ fn wait_spectrum(
 
 #[test]
 fn spectrum_bridge_relays_fft_windows_only_on_demand() {
-    let (mut rig, spectrum) = spectrum_rig();
+    let (mut rig, spectrum) = spectrum_rig(NodeKind::SpectrumAnalyzer, 0);
     let topic = rig.c.signals.topics.node_spectra[&spectrum].clone();
     assert_eq!(topic.business_subscribers(), 0);
     for _ in 0..5 {
@@ -1410,7 +1411,7 @@ fn spectrum_bridge_relays_fft_windows_only_on_demand() {
 fn fft_resize_reregisters_the_spectrum_topic() {
     use moiren_engine::spectrum::SpectrumSettings;
 
-    let (mut rig, spectrum) = spectrum_rig();
+    let (mut rig, spectrum) = spectrum_rig(NodeKind::SpectrumAnalyzer, 0);
     let before = rig.c.signals.topics.node_spectra[&spectrum].clone();
     rig.request(AppRequest::EditGraph(GraphEdit::SetBuiltin {
         node: spectrum,
@@ -1443,6 +1444,55 @@ fn fft_resize_reregisters_the_spectrum_topic() {
             .is_some_and(|end| header.frame_start < end && end < header.frame_end)
     });
     assert_eq!(rig.c.signals.topics.node_spectra.len(), 1);
+}
+
+/// The EQ inspector reads the same relay as the analyzer card, but from the Eq
+/// node's own post-strip output: the default flat EQ passes the fake
+/// backend's DC, and the window carries the running sample rate so the UI
+/// projects at the rate the filter actually ran at.
+#[test]
+fn eq_output_spectrum_relays_at_the_running_sample_rate() {
+    let (mut rig, eq) = spectrum_rig(NodeKind::Eq, 0);
+    let topic = rig.c.signals.topics.node_spectra[&eq].clone();
+    let (mut ticket, request) =
+        crate::service::signals::subscription_request(topic.clone(), Default::default());
+    rig.c.signals.execute(request);
+    let mut subscriber = ticket.try_take().unwrap().unwrap();
+    wait_spectrum(&mut rig, &mut subscriber, |header, bins| {
+        assert_eq!(header.fft_size, 8192);
+        assert_eq!(header.channels, 2);
+        assert!(header.sample_rate > 0.);
+        assert_eq!(bins.len(), 2 * 4097);
+        (bins[0] - 1.).abs() < 0.02 && (bins[4097] - 1.).abs() < 0.02
+    });
+    assert_eq!(rig.driver.spectra.as_ref().unwrap().demanded_spectra(), 1);
+}
+
+#[test]
+fn eq_and_analyzer_resolve_the_same_tone_without_dc_or_stale_demand() {
+    for kind in [NodeKind::Eq, NodeKind::SpectrumAnalyzer] {
+        let (mut rig, id) = spectrum_rig(kind, 440);
+        let topic = rig.c.signals.topics.node_spectra[&id].clone();
+        assert_eq!(rig.driver.spectra.as_ref().unwrap().demanded_spectra(), 0);
+        let (mut ticket, request) =
+            crate::service::signals::subscription_request(topic, Default::default());
+        rig.c.signals.execute(request);
+        let mut reader = ticket.try_take().unwrap().unwrap();
+        wait_spectrum(&mut rig, &mut reader, |header, bins| {
+            let bin_hz = header.sample_rate / header.fft_size as f64;
+            let expected = (440. / bin_hz).round() as usize;
+            bins.chunks_exact(header.fft_size / 2 + 1).all(|channel| {
+                let (peak, level) = channel
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap();
+                peak == expected && *level > 0.8 && channel[0] < 0.001
+            })
+        });
+        drop(reader);
+        rig.wait(|rig| rig.driver.spectra.as_ref().unwrap().demanded_spectra() == 0);
+    }
 }
 
 /// A departing node's tap must leave the registry (and the snapshot's

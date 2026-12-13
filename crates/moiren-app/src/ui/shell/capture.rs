@@ -66,10 +66,45 @@ fn audio_recovery_fixture(snapshot: &crate::service::AppSnapshot) -> crate::serv
     snapshot
 }
 
+fn capture_eq() -> moiren_engine::processor::EqSettings {
+    use moiren_engine::processor::{EqBand, EqSettings, EqShape, EqSlope};
+    EqSettings {
+        bands: vec![
+            EqBand {
+                shape: EqShape::LowCut,
+                slope: EqSlope::Db24,
+                frequency_hz: 70.,
+                ..EqBand::default()
+            },
+            EqBand {
+                id: 1,
+                frequency_hz: 460.,
+                gain_db: -7.,
+                q: 2.,
+                ..EqBand::default()
+            },
+            EqBand {
+                id: 2,
+                shape: EqShape::HighShelf,
+                frequency_hz: 5_200.,
+                gain_db: 9.,
+                ..EqBand::default()
+            },
+        ],
+    }
+}
+
 fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
     use crate::service::{GraphEdit, InputSelection, ManagedDriver, ServiceGraph, SessionSpec};
     use moiren_core::graph::NodeKind;
     let backend = meter_backend::FakeBackend::default();
+    let textured = graph_cards && std::env::var_os("MOIREN_CAPTURE_GRAPH_BROADBAND").is_some();
+    let tone_hz = if textured { 110 } else { 440 };
+    if graph_cards {
+        use std::sync::atomic::Ordering;
+        backend.0.tone_hz.store(tone_hz, Ordering::Relaxed);
+        backend.0.tone_texture.store(textured, Ordering::Relaxed);
+    }
     backend
         .0
         .timed_meter_frames
@@ -82,6 +117,8 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
     let processors: &[NodeKind] = if graph_cards {
         &[
             NodeKind::Compressor,
+            NodeKind::Eq,
+            NodeKind::SpectrumAnalyzer,
             NodeKind::Limiter,
             NodeKind::Gate,
             NodeKind::Gain,
@@ -135,6 +172,12 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
                 .unwrap()
                 .id()
         };
+        graph
+            .edit(GraphEdit::SetBuiltin {
+                node: dynamics(NodeKind::Eq),
+                state: BuiltinState::Eq(capture_eq()),
+            })
+            .map_err(anyhow::Error::msg)?;
         // Key the ducker from the fixture before the attenuating chain.
         graph
             .edit(GraphEdit::Connect {
@@ -183,7 +226,9 @@ fn meter_service(graph_cards: bool) -> anyhow::Result<ServiceRuntime> {
         .map_err(|error| anyhow::anyhow!("capture graph: {error:?}"))?;
     handle
         .try_request(AppRequest::Start(SessionSpec {
-            source: InputSelection::Tone { frequency_hz: 440. },
+            source: InputSelection::Tone {
+                frequency_hz: tone_hz as f64,
+            },
             output_endpoint_id: "capture-output".into(),
             gain: 0.75,
             pan: 0.,
@@ -1522,7 +1567,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 break;
                             }
                         };
-                        if matches!(kind, NodeKind::Ducker | NodeKind::Expander) && show_inspector {
+                        if matches!(kind, NodeKind::Ducker | NodeKind::Expander | NodeKind::Eq | NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter) && show_inspector {
                             shell.update(cx, |shell, _| {
                                 use super::sidebar::InspectorSection::ChannelStrip;
                                 if shell.inspector.section_open(ChannelStrip) {
@@ -1541,16 +1586,11 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         });
                         settle(window, &shell, None, &capture_failure, cx).await;
                             if kind == NodeKind::Eq {
-                                use moiren_engine::processor::{EqBand, EqSettings, EqShape, EqSlope};
                                 shell.update(cx, |shell, cx| shell.state.update(cx, |state, _| {
                                     let Some(node) = state.snapshot.graph.graph.nodes().iter().rev().find(|node| node.kind() == kind).map(|node| node.id()) else { return; };
                                     state.dispatch(AppRequest::EditGraph(crate::service::GraphEdit::SetBuiltin {
                                         node,
-                                        state: crate::service::BuiltinState::Eq(EqSettings { bands: vec![
-                                            EqBand { shape: EqShape::LowCut, slope: EqSlope::Db24, frequency_hz: 70., ..EqBand::default() },
-                                            EqBand { id: 1, frequency_hz: 460., gain_db: -7., q: 2., ..EqBand::default() },
-                                            EqBand { id: 2, shape: EqShape::HighShelf, frequency_hz: 5_200., gain_db: 9., ..EqBand::default() },
-                                        ] }),
+                                        state: crate::service::BuiltinState::Eq(capture_eq()),
                                     }));
                                 }));
                             }
@@ -1622,6 +1662,8 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                         if matches!(kind, NodeKind::Compressor | NodeKind::Gate | NodeKind::Ducker | NodeKind::Expander | NodeKind::Limiter) {
                                             state.node_reductions.reading_db(node.id()).is_some_and(|db| db > 0.)
                                                 && (kind != NodeKind::Ducker || !show_inspector || state.detector_levels.amplitude(node.id()).is_some())
+                                        } else if kind == NodeKind::SpectrumAnalyzer || (kind == NodeKind::Eq && show_inspector) {
+                                            state.node_spectra.curve(node.id()).is_some_and(|curve| curve.points.iter().any(|db| *db > crate::ui::monitoring::SPECTRUM_FLOOR_DB))
                                         } else { state.node_meters.levels(node.id()).is_some() }
                                     })
                                 });

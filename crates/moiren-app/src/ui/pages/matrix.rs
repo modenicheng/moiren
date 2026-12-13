@@ -9,15 +9,18 @@
 //! headers read the clamped offset instead.
 use moiren_i18n::t;
 
-use super::inspector_dials::{Dial, dial_bank};
 use super::*;
-use crate::service::GraphEdit;
 use crate::ui::ports::{InputMark, input_mark, main_input_count, main_input_index};
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::overlay_scrollbar::{clamped_offset, notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
-use moiren_core::graph::{LogicalGraph, Node, NodeId, Port, PortId, PortKind, SendParams};
+use moiren_core::graph::{LogicalGraph, Node, Port, PortId, PortKind};
+
+mod connection;
+#[cfg(test)]
+use connection::find_route;
+pub(crate) use connection::{inspector, press_cell};
 
 /// The Matrix page's shell-owned state (design 20 §4): today only the
 /// grid's scroll handle; gesture and selection state join their groups in
@@ -167,6 +170,19 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .enumerate()
         .map(|(index, edge)| ((edge.src_port(), edge.dst_port()), index))
         .collect();
+    // One clock read and one arming check for the whole grid: the cell face
+    // asks whether this exact route is the armed one, not `Instant::now` per
+    // cell.
+    let armed_route = shell
+        .inspector
+        .danger
+        .filter(|armed| !armed.expired(std::time::Instant::now()))
+        .and_then(|armed| match armed.target {
+            sidebar::DangerTarget::DisconnectRoute(source, destination) => {
+                Some((source, destination))
+            }
+            sidebar::DangerTarget::DeleteNode(_) => None,
+        });
     for (ri, (source, _, out)) in outputs.iter().enumerate() {
         let mut row = div().flex().flex_none().h(px(row_height));
         for (ci, (destination, _, input)) in inputs.iter().enumerate() {
@@ -177,15 +193,22 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                 .and_then(|index| graph.edges().get(*index));
             let selected = shell.selection.route == Some((src, dst));
             let forbidden = source.id() == destination.id();
-            let value = edge
-                .map(|e| {
+            // The armed disconnect question sits on the cell itself (design
+            // 28 R-10's two-step face): the dB value gives way to the short
+            // question until the press confirms or patience restores it.
+            let armed = armed_route == Some((src, dst));
+            let value = if armed {
+                t!("Disconnect?").to_string()
+            } else {
+                edge.map(|e| {
                     if e.params().mute {
                         t!("Muted").into()
                     } else {
                         db_text(e.params().gain)
                     }
                 })
-                .unwrap_or_else(|| if forbidden { "×".into() } else { "—".into() });
+                .unwrap_or_else(|| if forbidden { "×".into() } else { "—".into() })
+            };
             let this = cx.entity();
             // The column's name beyond the node's own name, precomputed per
             // column: " · SC" or " · AUX" on a sidechain-kind column, " ·
@@ -210,7 +233,9 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                     .h(px(row_height))
                     .rounded_none()
                     .border_0()
-                    .bg(if selected {
+                    .bg(if armed {
+                        theme::WARNING
+                    } else if selected {
                         theme::soft(theme::controls::FOCUS)
                     } else if edge.is_some() {
                         theme::controls::RAISED
@@ -220,7 +245,9 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                         theme::WINDOW_BG
                     })
                     .text_size(px(theme::TEXT_SM))
-                    .text_color(if edge.is_some() {
+                    .text_color(if armed {
+                        theme::ON_WARNING
+                    } else if edge.is_some() {
                         theme::controls::FOCUS
                     } else {
                         theme::TEXT_FAINT
@@ -229,18 +256,15 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                     // readouts) ellipsize inside the fixed cell instead of
                     // spilling into neighbors.
                     .child(div().min_w_0().truncate().child(value))
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |event, _, cx| {
+                        // A double click is exactly two presses: the first
+                        // selects, the second connects or arms the
+                        // disconnect question — never a third action, and a
+                        // blocked pair only selects (the inspector explains
+                        // why). The armed cell's next single press confirms.
+                        let double = event.click_count() == 2;
                         this.update(cx, |s, cx| {
-                            s.selection.route = Some((src, dst));
-                            // Single click selects the cell; a double click
-                            // also opens the inspector.
-                            if s.element_double_clicked(StudioShell::element_key(
-                                "route",
-                                (src, dst),
-                            )) {
-                                s.open_inspector();
-                            }
-                            cx.notify();
+                            press_cell(s, src, dst, double, cx);
                         })
                     }),
             );
@@ -342,200 +366,6 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         )
         .gpui_test_observe()
         .into_any_element()
-}
-
-pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
-    let state = shell.state.read(cx);
-    let snapshot = &state.snapshot.graph;
-    let mut view = panel("matrix-inspector", &shell.inspector.scroll);
-    if let Some((source, destination)) = shell.selection.route
-        && let Some((src, dst, channels)) =
-            find_nodes(snapshot, &state.snapshot.plugins, source, destination)
-    {
-        let edge = snapshot
-            .graph
-            .edges()
-            .iter()
-            .find(|e| e.src_port() == source && e.dst_port() == destination);
-        view = view.child(inspector_identity(
-            t!("Connection"),
-            theme::controls::FOCUS,
-            heading(dst.clone()),
-        ));
-        let mut groups = inspector_sections().child(inspector_section(
-            shell,
-            cx,
-            InspectorSection::RouteEndpoints,
-            t!("Route endpoints"),
-            None,
-            || {
-                inspector_section_body()
-                    .child(detail(&t!("From"), src))
-                    .child(detail(&t!("To"), dst))
-                    .child(label(t!("%{channels} ch", channels = channels)))
-                    .child(div().flex().child(match edge {
-                        Some(edge) if edge.params().mute => badge(t!("Muted"), theme::WARNING),
-                        Some(_) => badge(t!("Connected"), theme::controls::FOCUS),
-                        None => badge(t!("Not connected"), theme::TEXT_MUTED),
-                    }))
-            },
-        ));
-        if let Some(edge) = edge {
-            let id = edge.id();
-            let params = *edge.params();
-            groups = groups.child(inspector_section(
-                shell,
-                cx,
-                InspectorSection::Send,
-                t!("Send"),
-                None,
-                || {
-                    inspector_section_body()
-                        .child(dial_bank(
-                            shell,
-                            &[Dial::SendGain(id), Dial::SendPan(id)],
-                            cx,
-                        ))
-                        .child(detail(
-                            &t!("Tap"),
-                            match params.tap {
-                                moiren_core::graph::SendTap::PreFader => t!("Pre-fader"),
-                                moiren_core::graph::SendTap::PostFader => t!("Post-fader"),
-                            },
-                        ))
-                        .child(
-                            button(
-                                "mute-route",
-                                if params.mute {
-                                    t!("Unmute route")
-                                } else {
-                                    t!("Mute route")
-                                },
-                            )
-                            .icon(if params.mute {
-                                ActionIcon::Volume
-                            } else {
-                                ActionIcon::VolumeOff
-                            })
-                            .on_click(edit(
-                                cx.entity(),
-                                GraphEdit::SetSend {
-                                    edge: id,
-                                    params: SendParams {
-                                        mute: !params.mute,
-                                        ..params
-                                    },
-                                },
-                            )),
-                        )
-                },
-            ));
-        }
-        view = view.child(groups.child(hairline()));
-        if edge.is_none() {
-            view = view.child(
-                button("connect-route", t!("Connect"))
-                    .icon(ActionIcon::Link)
-                    .variant(ButtonVariant::Primary)
-                    .on_click(edit(
-                        cx.entity(),
-                        GraphEdit::Connect {
-                            source,
-                            destination,
-                        },
-                    )),
-            );
-        }
-        let this = cx.entity();
-        view = view.when(shell.presentation.page() != Page::Graph, |view| {
-            view.child(
-                button("show-in-graph", t!("Show in Graph"))
-                    .icon(ActionIcon::ZoomScan)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |s, cx| {
-                            s.selection.node = None;
-                            s.set_page(Page::Graph, cx);
-                            s.open_inspector();
-                        })
-                    }),
-            )
-        });
-        if let Some(edge) = edge {
-            view = view.child(
-                button("disconnect-route", t!("Disconnect"))
-                    .icon(ActionIcon::Unlink)
-                    .variant(ButtonVariant::Danger)
-                    .on_click(edit(cx.entity(), GraphEdit::Disconnect(edge.id()))),
-            );
-        }
-    } else {
-        let message = if shell.selection.route.is_some() {
-            t!("This connection no longer exists. Select a cell.")
-        } else {
-            t!("Select an intersection to inspect or change a direct connection.")
-        };
-        view = view
-            .child(inspector_caption(t!("Connection")))
-            .child(empty_state(
-                "route-inspector-empty",
-                "icons/arrows-horizontal.svg",
-                None,
-                message,
-            ));
-    }
-    panel_host(
-        "matrix-inspector",
-        &shell.inspector.scroll,
-        view.gpui_test_observe(),
-    )
-    .into_any_element()
-}
-
-fn find_nodes(
-    snapshot: &crate::service::GraphSnapshot,
-    plugins: &crate::service::PluginLibrary,
-    source: PortId,
-    destination: PortId,
-) -> Option<(String, String, usize)> {
-    find_route(
-        &snapshot.graph,
-        source,
-        destination,
-        |id| snapshot.node(id).map(|node| node.label.clone()),
-        |node, port| input_mark(snapshot, plugins, node, port),
-    )
-}
-
-/// The selected route's endpoint display names and the source's width, for
-/// the connection inspector. `label` resolves a node's user label and
-/// `mark` classifies an input port (design 27 R-8); what names the
-/// destination beyond its node's own name comes from [`input_suffix`], so
-/// the inspector reads a column the same way the grid's cell labels do.
-fn find_route(
-    graph: &LogicalGraph,
-    source: PortId,
-    destination: PortId,
-    label: impl Fn(NodeId) -> Option<String>,
-    mark: impl Fn(NodeId, PortId) -> InputMark,
-) -> Option<(String, String, usize)> {
-    let src = graph
-        .nodes()
-        .iter()
-        .find(|n| n.outputs().iter().any(|p| p.id() == source))?;
-    let dst = graph
-        .nodes()
-        .iter()
-        .find(|n| n.inputs().iter().any(|p| p.id() == destination))?;
-    let mut from = label(src.id())?;
-    let mut to = label(dst.id())?;
-    if src.outputs().len() > 1 {
-        let index = src.outputs().iter().position(|port| port.id() == source)?;
-        from.push_str(&t!(" · output %{index}", index = index + 1));
-    }
-    if let Some(suffix) = input_suffix(dst, destination, mark(dst.id(), destination)) {
-        to.push_str(&suffix);
-    }
-    Some((from, to, src.channels()))
 }
 
 /// The grid's input columns: every node's inputs in port order, enumerated

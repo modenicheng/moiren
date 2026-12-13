@@ -11,8 +11,8 @@ use moiren_i18n::t;
 use super::*;
 use crate::service::GraphEdit;
 use crate::ui::editors::{
-    EditableValueFamily, fader_readout_gain, gain_db_text, node_controls, reset_clip_on_click,
-    start_value_edit,
+    EditSurface, EditableValueFamily, fader_readout_gain, gain_db_text, node_controls,
+    reset_clip_on_click, start_value_edit,
 };
 use crate::ui::pages::inspector_dials::{Dial, dial_control};
 use crate::ui::ports::{InputMark, input_mark, main_input_index};
@@ -90,18 +90,11 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1))
-            .child(
-                component::input::Input::new(&shell.inspector.node_name)
-                    .id("node-name")
-                    .bg(theme::controls::RAISED)
-                    .text_color(theme::TEXT)
-                    .border_color(theme::BORDER),
-            )
+            .child(crate::ui::widgets::text_input(&shell.inspector.node_name).id("node-name"))
             .child(
                 button("node-name-confirm", t!("Confirm rename"))
                     .icon(ActionIcon::Check)
                     .icon_only()
-                    .tooltip(t!("Confirm rename"))
                     .on_click({
                         let this = cx.entity();
                         move |_, _, cx| {
@@ -113,7 +106,6 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 button("node-name-cancel", t!("Cancel rename"))
                     .icon(ActionIcon::Cancel)
                     .icon_only()
-                    .tooltip(t!("Cancel rename"))
                     .on_click({
                         let this = cx.entity();
                         move |_, _, cx| {
@@ -134,7 +126,6 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .variant(ButtonVariant::Ghost)
                     .icon(ActionIcon::Pencil)
                     .icon_only()
-                    .tooltip(t!("Rename"))
                     .track_focus(&shell.inspector.rename_focus)
                     .on_click({
                         let this = cx.entity();
@@ -200,12 +191,41 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             || node_ports(&snapshot.graph, &snapshot.plugins, node),
         ))
         .child(hairline());
+    // The delete is destructive, so it asks in place first (the same
+    // two-step confirmation as the media clear and the route disconnect):
+    // the resting face names the edit, the armed face asks the short
+    // question, and a press past the dead zone removes the node. The edit,
+    // like every graph edit, stays undoable.
+    let target = crate::ui::shell::sidebar::DangerTarget::DeleteNode(id);
+    let armed = shell.danger_armed(target);
     view.child(groups)
         .child(
-            button("remove-node", t!("Delete node"))
-                .icon(ActionIcon::Trash)
-                .variant(ButtonVariant::Danger)
-                .on_click(edit(cx.entity(), GraphEdit::RemoveNode(id))),
+            button(
+                "remove-node",
+                if armed {
+                    t!("Delete node?")
+                } else {
+                    t!("Delete node")
+                },
+            )
+            .icon(ActionIcon::Trash)
+            .variant(ButtonVariant::Danger)
+            .on_click({
+                let this = cx.entity();
+                move |_, _, cx| {
+                    this.update(cx, |shell, cx| {
+                        if shell.press_danger(
+                            crate::ui::shell::sidebar::DangerTarget::DeleteNode(id),
+                            cx,
+                        ) {
+                            shell.state.update(cx, |state, _| {
+                                state.dispatch(AppRequest::EditGraph(GraphEdit::RemoveNode(id)))
+                            });
+                        }
+                        cx.notify();
+                    });
+                }
+            }),
         )
         .gpui_test_observe()
         .into_any_element()
@@ -229,17 +249,13 @@ fn node_properties(
     // sections: the EQ's draggable control point and the dynamics family's
     // transfer curve render here.
     properties = match node.kind() {
-        NodeKind::Eq => properties.child(super::eq_editor::eq_section(
-            id,
-            entry,
-            snapshot.audio_settings.processing.sample_rate as f64,
-            shell,
-            cx,
-        )),
+        NodeKind::Eq => properties.child(super::eq_editor::eq_section(id, entry, shell, cx)),
         NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander | NodeKind::Limiter => {
             properties.child(headline::dynamics_section(
                 node.kind(),
                 entry,
+                id,
+                shell.inspector.plots.clone(),
                 headline::DYNAMICS_INSPECTOR_HEIGHT,
             ))
         }
@@ -404,11 +420,11 @@ fn node_observation(
             .gpui_test_observe();
         for (channel, level) in levels.iter().enumerate() {
             readings = readings
-                .child(detail(
+                .child(detail_mono(
                     &t!("Peak %{index}", index = channel + 1),
                     dbfs_text(level.marker),
                 ))
-                .child(detail(
+                .child(detail_mono(
                     &t!("RMS %{index}", index = channel + 1),
                     dbfs_text(level.rms),
                 ));
@@ -518,14 +534,24 @@ fn channel_strip(
             editable_value(
                 format!("inspector-fader-{id:?}"),
                 db_text(fader_readout_gain(Some(slot), entry.mixer.gain, cx)),
-                shell.mixer.presentation.editing_value == Some(id),
+                shell
+                    .mixer
+                    .presentation
+                    .fader_editor(EditSurface::Inspector)
+                    == Some(id),
                 &shell.mixer.presentation.value_inputs[&id],
-                start_value_edit(cx.entity(), EditableValueFamily::Fader, id, move |graph| {
-                    graph
-                        .node(id)
-                        .map(|node| gain_db_text(node.mixer.gain))
-                        .unwrap_or_default()
-                }),
+                start_value_edit(
+                    cx.entity(),
+                    EditSurface::Inspector,
+                    EditableValueFamily::Fader,
+                    id,
+                    move |graph| {
+                        graph
+                            .node(id)
+                            .map(|node| gain_db_text(node.mixer.gain))
+                            .unwrap_or_default()
+                    },
+                ),
                 px(theme::TEXT_CAPTION),
                 TextAlign::Center,
             )
@@ -584,6 +610,9 @@ fn inspector_meter_track(
         )
         .gpui_test_observe()
 }
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod danger_tests;
 
 #[cfg(test)]
 mod sidechain_tests {

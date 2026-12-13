@@ -35,9 +35,9 @@ impl ButtonVariant {
                 Paint::new(t::PRIMARY_MUTED, theme::TEXT_MUTED, theme::BORDER),
             ),
             Self::Danger => (
-                Paint::new(theme::DANGER, t::ON_ACCENT, theme::DANGER),
-                Paint::new(t::DANGER_HOVER, t::ON_ACCENT, theme::DANGER),
-                Paint::new(t::DANGER_PRESSED, t::ON_ACCENT, theme::DANGER),
+                Paint::new(theme::DANGER, theme::ON_DANGER, theme::DANGER),
+                Paint::new(t::DANGER_HOVER, theme::ON_DANGER, theme::DANGER),
+                Paint::new(t::DANGER_PRESSED, theme::ON_DANGER, theme::DANGER),
                 Paint::new(t::DANGER_DISABLED, theme::TEXT_MUTED, theme::DANGER),
             ),
             Self::Secondary => (
@@ -63,6 +63,13 @@ impl ButtonVariant {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ButtonShape {
+    Standard,
+    Square,
+    GroupCell,
+}
+
 /// Filled (Primary/Danger) or Quiet (Secondary/Ghost) button, Figma 49:238/51:358.
 #[derive(IntoElement)]
 pub struct ActionButton {
@@ -73,6 +80,7 @@ pub struct ActionButton {
     density: Density,
     icon: Option<ActionIcon>,
     icon_only: bool,
+    selected: Option<bool>,
     disabled: bool,
     on_click: Option<ClickHandler>,
     tooltip: Option<SharedString>,
@@ -80,7 +88,7 @@ pub struct ActionButton {
     justify_start: bool,
     trailing: Option<SharedString>,
     trailing_icon: Option<ActionIcon>,
-    square: bool,
+    shape: ButtonShape,
     sample: Option<SampleState>,
     focus: Option<FocusHandle>,
 }
@@ -95,6 +103,7 @@ impl ActionButton {
             density: Density::default(),
             icon: None,
             icon_only: false,
+            selected: None,
             disabled: false,
             on_click: None,
             tooltip: None,
@@ -102,11 +111,45 @@ impl ActionButton {
             justify_start: false,
             trailing: None,
             trailing_icon: None,
-            square: false,
+            shape: ButtonShape::Standard,
             sample: None,
             focus: None,
         }
     }
+    /// A caller-owned choice, not a momentary primary action. Keep the
+    /// pressed state exposed to assistive technology in sync with its fill.
+    pub fn choice(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        if selected {
+            self.variant = ButtonVariant::Primary;
+        }
+        self
+    }
+
+    /// A low-emphasis navigation or filter choice, not a primary action.
+    pub fn quiet_choice(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self.variant(if selected {
+            ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Ghost
+        })
+    }
+
+    /// Full-width option in a dropdown, including the current selection.
+    pub fn menu_item(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: impl Into<Option<bool>>,
+    ) -> Self {
+        Self::new(id, label)
+            .size(ControlSize::Small)
+            .variant(ButtonVariant::Ghost)
+            .when_some(selected.into(), Self::choice)
+            .full_width()
+            .justify_start()
+    }
+
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
@@ -138,8 +181,13 @@ impl ActionButton {
         self
     }
     pub fn square(mut self) -> Self {
-        self.square = true;
+        self.shape = ButtonShape::Square;
         self
+    }
+    /// Flat cell in a connected grid. Its parent owns the outline and dividers.
+    pub fn group_cell(mut self) -> Self {
+        self.shape = ButtonShape::GroupCell;
+        self.full_width()
     }
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
@@ -183,10 +231,16 @@ impl RenderOnce for ActionButton {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let m = self.size.metrics(self.density);
         let icon_only = self.icon_only && self.icon.is_some();
+        let tooltip = self
+            .tooltip
+            .or_else(|| icon_only.then(|| self.label.clone()));
         styled_control(
             base::Button::new(self.id)
                 .disabled(self.disabled)
                 .accessibility_label(self.label.clone())
+                .when_some(self.selected, |button, selected| {
+                    button.selected(selected).aria_toggled(selected.into())
+                })
                 .when_some(self.focus, |button, focus| button.track_focus(&focus)),
             self.variant.skin(),
             self.disabled,
@@ -201,7 +255,10 @@ impl RenderOnce for ActionButton {
         .line_height(px(m.line_height))
         .when(self.full_width, |s| s.w_full().justify_center())
         .when(self.justify_start, |s| s.justify_start())
-        .when(self.square, |s| s.rounded_none())
+        .when(self.shape != ButtonShape::Standard, |s| s.rounded_none())
+        .when(self.shape == ButtonShape::GroupCell, |s| {
+            s.border_0().h_full()
+        })
         .when(icon_only, |s| {
             s.w(px(m.height)).justify_center().px(px(theme::SPACE_1_5))
         })
@@ -209,7 +266,7 @@ impl RenderOnce for ActionButton {
         .when(!icon_only, |s| s.child(self.label))
         .when_some(self.trailing_icon, |s, icon| s.child(icon.element()))
         .when_some(self.trailing, |s, text| s.child(div().flex_1()).child(text))
-        .when_some(self.tooltip, |s, text| {
+        .when_some(tooltip, |s, text| {
             s.tooltip(move |window, cx| {
                 component::tooltip::Tooltip::new(text.clone()).build(window, cx)
             })
@@ -245,8 +302,8 @@ impl IconIntent {
                 Paint::new(t::PRIMARY_PRESSED, t::ON_ACCENT, theme::BORDER),
             ),
             Self::Danger => (
-                Paint::new(theme::DANGER, t::ON_ACCENT, theme::BORDER),
-                Paint::new(theme::DANGER, t::ON_ACCENT, theme::BORDER),
+                Paint::new(theme::DANGER, theme::ON_DANGER, theme::BORDER),
+                Paint::new(theme::DANGER, theme::ON_DANGER, theme::BORDER),
             ),
         };
         Skin {
@@ -434,5 +491,37 @@ impl RenderOnce for ToggleIconButton {
         .when_some(self.on_change, |s, handler| {
             s.on_change(move |value, e, w, cx| handler(value, e, w, cx))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ButtonVariant, IconIntent, theme};
+
+    /// `0xRRGGBB`, because `Hsla` has no `PartialEq`.
+    fn rgb8(color: gpui_kit::Hsla) -> u32 {
+        let rgba = color.to_rgb();
+        ((rgba.r * 255.0).round() as u32) << 16
+            | ((rgba.g * 255.0).round() as u32) << 8
+            | (rgba.b * 255.0).round() as u32
+    }
+
+    #[test]
+    fn danger_skins_use_the_dark_status_ink() {
+        let skin = ButtonVariant::Danger.skin();
+        for paint in [skin.normal, skin.hover, skin.pressed, skin.focus] {
+            assert_eq!(
+                rgb8(paint.fg),
+                rgb8(theme::ON_DANGER),
+                "a danger fill must use the dark ink, not the accent white"
+            );
+        }
+
+        let intent = IconIntent::Danger.skin();
+        for paint in [intent.normal, intent.hover, intent.pressed] {
+            if rgb8(paint.bg) != 0 {
+                assert_eq!(rgb8(paint.fg), rgb8(theme::ON_DANGER));
+            }
+        }
     }
 }

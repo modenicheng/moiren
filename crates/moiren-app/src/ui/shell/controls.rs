@@ -9,6 +9,7 @@ use gpui_kit::base::ScrollbarAxis;
 pub(crate) fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(theme::TEXT_SM))
+        .line_height(px(theme::LINE_LABEL))
         .text_color(theme::TEXT_MUTED)
         .child(text.into())
 }
@@ -16,6 +17,7 @@ pub(crate) fn label(text: impl Into<SharedString>) -> Div {
 pub(crate) fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(theme::TEXT_LG))
+        .line_height(px(theme::LINE_HEADING))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
@@ -31,6 +33,7 @@ pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
         .bg(theme::soft(color))
         .text_color(color)
         .text_size(px(theme::TEXT_CAPTION))
+        .line_height(px(theme::LINE_CAPTION))
         .child(text.into())
 }
 
@@ -46,6 +49,7 @@ pub(crate) fn detail(key: &str, value: impl Into<SharedString>) -> Div {
                 .min_w_0()
                 .flex_1()
                 .text_size(px(theme::TEXT_SM))
+                .line_height(px(theme::LINE_LABEL))
                 .text_color(theme::TEXT)
                 .child(value.into()),
         )
@@ -67,6 +71,7 @@ pub(crate) fn detail_mono(key: &str, value: impl Into<SharedString>) -> Div {
                 .flex_1()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(theme::TEXT_CAPTION))
+                .line_height(px(theme::LINE_CAPTION))
                 .text_color(theme::TEXT)
                 .child(value.into()),
         )
@@ -89,6 +94,7 @@ pub(crate) fn inspector_identity(
         .child(
             div()
                 .text_size(px(theme::TEXT_XS))
+                .line_height(px(theme::LINE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(accent)
                 .child(kicker.into()),
@@ -129,6 +135,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
                 .py(px(theme::SPACE_2))
                 .min_h(px(ControlSize::Small.metrics(Density::default()).height))
                 .text_size(px(theme::TEXT_SM))
+                .line_height(px(theme::LINE_LABEL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if open { theme::TEXT } else { theme::TEXT_MUTED })
                 .cursor_pointer()
@@ -182,6 +189,7 @@ pub(crate) fn inspector_section_body() -> Div {
 pub(crate) fn inspector_caption(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(theme::TEXT_CAPTION))
+        .line_height(px(theme::LINE_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::TEXT_MUTED)
         .child(text.into())
@@ -244,6 +252,7 @@ pub(crate) fn empty_state(
         .children(title.map(|title| {
             div()
                 .text_size(px(theme::TEXT_LG))
+                .line_height(px(theme::LINE_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title)
         }))
@@ -405,11 +414,7 @@ pub(crate) fn stereo_controls(
         .gap(px(theme::SPACE_1_5))
         .child(
             button("mix-mono", t!("Mono"))
-                .variant(if node.mono {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(node.mono)
                 .on_click(edit(
                     cx.entity(),
                     GraphEdit::SetMono {
@@ -420,11 +425,7 @@ pub(crate) fn stereo_controls(
         )
         .child(
             button("mix-swap", t!("Swap"))
-                .variant(if node.swap {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(node.swap)
                 .on_click(edit(
                     cx.entity(),
                     GraphEdit::SetSwap {
@@ -433,4 +434,62 @@ pub(crate) fn stereo_controls(
                     },
                 )),
         )
+}
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod tests {
+    use super::{heading, inspector_caption, label, theme};
+    use gpui_kit::prelude::*;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Context, IntoElement, Render, Window, div, px};
+    use moiren_ui_kit::observe::TestObserve;
+
+    struct TextProbes;
+
+    impl Render for TextProbes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(
+                    div()
+                        .id("probe-label")
+                        .gpui_test_observe()
+                        .child(label("Label")),
+                )
+                .child(
+                    div()
+                        .id("probe-heading")
+                        .gpui_test_observe()
+                        .child(heading("Heading")),
+                )
+                .child(
+                    div()
+                        .id("probe-caption")
+                        .gpui_test_observe()
+                        .child(inspector_caption("Caption")),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn shared_text_helpers_use_the_design_line_boxes(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| TextProbes);
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            for (id, height) in [
+                ("probe-label", theme::LINE_LABEL),
+                ("probe-heading", theme::LINE_HEADING),
+                ("probe-caption", theme::LINE_CAPTION),
+            ] {
+                assert_eq!(
+                    window.find(id).bounds().size.height,
+                    px(height),
+                    "{id} must use the FRONTEND line box"
+                );
+            }
+        });
+    }
 }

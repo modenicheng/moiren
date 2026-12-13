@@ -23,6 +23,22 @@ pub(crate) fn is_virtual_endpoint(catalog: &DeviceCatalog, endpoint_id: &str) ->
     catalog.vad_endpoints.values().any(|id| id == endpoint_id)
 }
 
+/// Look up one physical device without cloning either direction's catalog.
+pub(crate) fn physical_device_row<'a>(
+    catalog: &'a DeviceCatalog,
+    id: &str,
+    input: bool,
+) -> Option<&'a DeviceRow> {
+    use crate::service::{AudioBackend, physical_device_backend};
+    let rows = match physical_device_backend(id) {
+        AudioBackend::Asio => &catalog.asio_drivers,
+        AudioBackend::Wasapi if is_virtual_endpoint(catalog, id) => return None,
+        AudioBackend::Wasapi if input => &catalog.inputs,
+        AudioBackend::Wasapi => &catalog.outputs,
+    };
+    rows.iter().find(|row| row.endpoint_id == id)
+}
+
 fn physical_rows<'a>(
     catalog: &'a DeviceCatalog,
     wasapi: &'a [DeviceRow],

@@ -48,13 +48,7 @@ pub(super) fn card(
     let query = search.trim().to_lowercase();
     let items = matching_items(&library, state.filter, &query);
     let body = stack()
-        .child(
-            Input::new(&state.search)
-                .id("settings-plugins-search")
-                .bg(theme::controls::RAISED)
-                .text_color(theme::TEXT)
-                .border_color(theme::BORDER),
-        )
+        .child(crate::ui::widgets::text_input(&state.search).id("settings-plugins-search"))
         .child(filters(shell, cx));
     let body = if items.is_empty() {
         body.child(feedback(
@@ -126,13 +120,8 @@ fn filters(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 SharedString::from(format!("settings-plugins-filter-{id}")),
                 title,
             )
-            .size(ControlSize::Small)
             .density(shell.chrome.density)
-            .variant(if filter == shell.settings.plugins.filter {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            })
+            .choice(filter == shell.settings.plugins.filter)
             .on_click(move |_, _, cx| {
                 this.update(cx, |shell, cx| {
                     let plugins = &mut shell.settings.plugins;

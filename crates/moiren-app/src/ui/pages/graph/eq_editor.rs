@@ -1,22 +1,27 @@
 //! Inspector editor for the candidate EQ. The engine owns the response math.
 use super::*;
-use crate::service::{AppRequest, BuiltinParameter, EqBandEdit, GraphEdit};
+use crate::service::{AppRequest, BuiltinParameter, EqBandEdit, GraphEdit, SessionPhase};
+#[cfg(test)]
+use crate::ui::monitoring::SPECTRUM_FLOOR_DB;
 use crate::ui::pages::inspector_dials::{Dial, dial_bank};
-use crate::ui::theme::controls::{ControlSize, Density};
+use crate::ui::state::UiState;
+use crate::ui::theme::controls::Density;
+use crate::ui::widgets::fader::LabelShapes;
+use crate::ui::widgets::plot::{self, Domain, Plot, XAxis};
 use crate::ui::{ButtonVariant, theme};
 use gpui_kit::{
-    AnyElement, Bounds, Hsla, MouseButton, Pixels, Point, Window, canvas, fill, point, px, size,
+    AnyElement, App, Bounds, MouseButton, Pixels, Point, TextAlign, Window, canvas, fill, point,
+    px, size,
 };
 use moiren_core::graph::NodeId;
 use moiren_engine::processor::{Eq, EqBand, EqSettings, EqShape, EqSlope};
 
-const MIN_HZ: f64 = 20.;
-const MAX_HZ: f64 = 20_000.;
-const DB_SPAN: f64 = 24.;
+use super::graph_canvas::curves::{EQ_SPAN_DB as DB_SPAN, FREQUENCY_AXIS_HZ, eq_response};
+const MIN_HZ: f64 = FREQUENCY_AXIS_HZ.0;
+const MAX_HZ: f64 = FREQUENCY_AXIS_HZ.1;
 const DOT_RADIUS: f32 = 4.;
 const AXIS_INSET: f32 = 10.;
 const AXIS_FOOTER: f32 = 17.;
-
 const SHAPES: [EqShape; 8] = [
     EqShape::Bell,
     EqShape::LowShelf,
@@ -120,15 +125,12 @@ fn compact(
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<gpui_kit::SharedString>,
 ) -> crate::ui::widgets::actions::ActionButton {
-    controls::button(id, label)
-        .size(ControlSize::Small)
-        .density(Density::Compact)
+    controls::button(id, label).density(Density::Compact)
 }
 
 pub(super) fn eq_section(
     node: NodeId,
     entry: &crate::service::GraphNodeState,
-    sample_rate: f64,
     shell: &StudioShell,
     cx: &Context<StudioShell>,
 ) -> AnyElement {
@@ -148,11 +150,7 @@ pub(super) fn eq_section(
         let this = this.clone();
         selector = selector.child(
             compact(("eq-band", usize::from(id)), (id + 1).to_string())
-                .variant(if selected.is_some_and(|band| band.id == id) {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(selected.is_some_and(|band| band.id == id))
                 .tooltip(format!(
                     "{} · {:.1} Hz",
                     shape_label(band.shape),
@@ -171,7 +169,6 @@ pub(super) fn eq_section(
         compact("eq-add-band", t!("Add band"))
             .icon(ActionIcon::Plus)
             .icon_only()
-            .tooltip(t!("Add band"))
             .disabled(settings.bands.len() >= Eq::MAX_BANDS)
             .on_click({
                 let this = this.clone();
@@ -188,7 +185,7 @@ pub(super) fn eq_section(
             node,
             settings.clone(),
             selected.map(|band| band.id),
-            sample_rate,
+            shell.inspector.plots.clone(),
         ))
         .child(selector);
     if let Some(band) = selected {
@@ -222,14 +219,13 @@ pub(super) fn eq_section(
                     ),
                 )
                 .child(
-                    compact("eq-toggle-band", toggle_label.clone())
+                    compact("eq-toggle-band", toggle_label)
                         .icon(if band.enabled {
                             ActionIcon::Check
                         } else {
                             ActionIcon::VolumeOff
                         })
                         .icon_only()
-                        .tooltip(toggle_label)
                         .on_click({
                             let this = this.clone();
                             move |_, _, cx| {
@@ -244,7 +240,6 @@ pub(super) fn eq_section(
                         .variant(ButtonVariant::Ghost)
                         .icon(ActionIcon::Trash)
                         .icon_only()
-                        .tooltip(t!("Remove band"))
                         .on_click({
                             let this = this.clone();
                             move |_, _, cx| {
@@ -261,11 +256,8 @@ pub(super) fn eq_section(
                 SHAPES.into_iter().enumerate().map(|(index, shape)| {
                     let this = this.clone();
                     compact(("eq-shape-choice", index), shape_label(shape))
-                        .variant(if shape == band.shape {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
+                        .variant(ButtonVariant::Ghost)
+                        .choice(shape == band.shape)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 shell.inspector.dials.eq_shape_menu = None;
@@ -283,11 +275,8 @@ pub(super) fn eq_section(
                 SLOPES.into_iter().enumerate().map(|(index, (slope, _))| {
                     let this = this.clone();
                     compact(("eq-slope", index), slope_label(slope))
-                        .variant(if slope == band.slope {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
+                        .variant(ButtonVariant::Ghost)
+                        .choice(slope == band.slope)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 if slope != band.slope {
@@ -370,14 +359,14 @@ fn plot(
     node: NodeId,
     settings: EqSettings,
     selected: Option<u8>,
-    sample_rate: f64,
+    plots: InspectorPlotFrame,
 ) -> impl IntoElement {
     let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
-    let paint_bounds = bounds.clone();
-    let paint_settings = settings.clone();
+    let canvas_bounds = bounds.clone();
     let wheel_settings = settings.clone();
     let down_bounds = bounds.clone();
     let move_bounds = bounds.clone();
+    let geometry = plots;
     let release = {
         let this = this.clone();
         move |_: &gpui_kit::MouseUpEvent, _: &mut Window, cx: &mut App| {
@@ -396,29 +385,17 @@ fn plot(
         .overflow_hidden()
         .bg(theme::WINDOW_BG)
         .child(
+            // Painting belongs to the sidebar's plot layer: the cached panel
+            // freezes per-frame paint, and the live analyzer trace must move.
+            // This canvas only publishes the plate the layer paints into.
             canvas(
-                move |bounds, _, _| {
-                    paint_bounds.set(bounds);
-                    plot_area(bounds)
+                move |plate, window, _| {
+                    canvas_bounds.set(plate);
+                    geometry.update(|plots| plots.register(node, plate, window.content_mask()));
                 },
-                move |_, area, window, _| {
-                    paint_plot(area, &paint_settings, selected, sample_rate, window)
-                },
+                |_, _, _, _| {},
             )
             .size_full(),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px(2.))
-                .left(px(AXIS_INSET))
-                .right(px(AXIS_INSET))
-                .flex()
-                .justify_between()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_XS))
-                .text_color(theme::TEXT_MUTED)
-                .children(["20 Hz", "200", "2k", "20k"]),
         )
         .gpui_test_observe()
         .child(
@@ -537,93 +514,360 @@ fn plot(
         )
 }
 
-fn paint_plot(
-    area: Bounds<Pixels>,
-    settings: &EqSettings,
-    selected: Option<u8>,
+/// The response polyline cache: the EQ response changes only when the
+/// candidate bands, the processing rate, or the selection changes, so
+/// a display-rate paint must not rebuild every band's biquad coefficients for
+/// every frequency each frame.
+#[derive(Default)]
+pub(super) struct EqResponseCache {
+    key: Option<EqResponseKey>,
+    aggregate: Vec<(f64, f64)>,
+    band: Vec<(f64, f64)>,
+}
+
+struct EqResponseKey {
+    node: NodeId,
+    settings: EqSettings,
     sample_rate: f64,
-    window: &mut Window,
-) {
-    let mut stroke = |points: &[Point<Pixels>], width: f32, color: Hsla| {
-        let mut path = gpui_kit::PathBuilder::stroke(px(width));
-        if let Some((first, rest)) = points.split_first() {
-            path.move_to(*first);
-            for p in rest {
-                path.line_to(*p);
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
+    selected: Option<u8>,
+}
+
+impl EqResponseCache {
+    fn sync(
+        &mut self,
+        node: NodeId,
+        settings: &EqSettings,
+        sample_rate: f64,
+        selected: Option<u8>,
+    ) {
+        let fresh = self.key.as_ref().is_some_and(|key| {
+            key.node == node
+                && key.sample_rate == sample_rate
+                && key.selected == selected
+                && key.settings == *settings
+        });
+        if fresh {
+            return;
         }
-    };
-    for hz in [50., 100., 200., 500., 1_000., 2_000., 5_000., 10_000.] {
-        stroke(
-            &[position(area, hz, DB_SPAN), position(area, hz, -DB_SPAN)],
-            1.,
-            theme::HAIRLINE,
-        );
-    }
-    for db in [-18., -12., -6., 0., 6., 12., 18.] {
-        stroke(
-            &[position(area, MIN_HZ, db), position(area, MAX_HZ, db)],
-            1.,
-            if db == 0. {
-                theme::BORDER_STRONG
-            } else {
-                theme::HAIRLINE
-            },
-        );
-    }
-    let mut frequencies: Vec<_> = (0..=192)
-        .map(|step| frequency(f64::from(step) / 192.))
-        .collect();
-    frequencies.extend(settings.bands.iter().map(|band| band.frequency_hz));
-    frequencies.sort_by(f64::total_cmp);
-    if let Some(band) = settings
-        .bands
-        .iter()
-        .find(|band| Some(band.id) == selected && band.enabled)
-    {
-        let response: Vec<_> = frequencies
+        self.aggregate = eq_response(settings, sample_rate);
+        self.band.clear();
+        if let Some(band) = settings
+            .bands
             .iter()
-            .map(|&hz| position(area, hz, band.magnitude_db(sample_rate, hz)))
-            .collect();
-        stroke(&response, 1., theme::controls::FOCUS.opacity(0.85));
+            .find(|band| Some(band.id) == selected && band.enabled)
+        {
+            self.band.extend(
+                self.aggregate
+                    .iter()
+                    .map(|&(hz, _)| (hz, band.magnitude_db(sample_rate, hz))),
+            );
+        }
+        self.key = Some(EqResponseKey {
+            node,
+            settings: settings.clone(),
+            sample_rate,
+            selected,
+        });
     }
-    let aggregate: Vec<_> = frequencies
-        .iter()
-        .map(|&hz| position(area, hz, settings.magnitude_db(sample_rate, hz)))
-        .collect();
-    stroke(&aggregate, 2., theme::TEXT.opacity(0.9));
-    for band in settings
-        .bands
-        .iter()
-        .filter(|band| Some(band.id) != selected)
-        .chain(
-            settings
-                .bands
-                .iter()
-                .filter(|band| Some(band.id) == selected),
-        )
-    {
-        let active = Some(band.id) == selected;
-        let radius = px(if active { DOT_RADIUS + 2. } else { DOT_RADIUS });
-        let center = position(area, band.frequency_hz, band_gain(*band));
-        window.paint_quad(
-            fill(
-                Bounds {
-                    origin: center - point(radius, radius),
-                    size: size(radius * 2., radius * 2.),
-                },
-                if !band.enabled {
-                    theme::TEXT_FAINT
-                } else if active {
-                    theme::TEXT
+}
+
+fn spectrum_status_text(phase: SessionPhase, status: crate::ui::monitoring::MeterStatus) -> String {
+    if phase != SessionPhase::Running {
+        return t!("Stopped").to_string();
+    }
+    status.text()
+}
+
+fn eq_spectrum_status(state: &UiState, node: NodeId) -> String {
+    spectrum_status_text(state.snapshot.phase, state.node_spectra.status(node))
+}
+
+/// Paint one EQ plate: the shared logarithmic grid, the Eq node's real
+/// post-strip spectrum under it, then the response and the band points. The
+/// two vertical scales stay distinct: the analyzer trace is dBFS down to the
+/// shared spectrum floor, the response is band gain in dB around unity.
+pub(super) fn paint_eq_plot(
+    bounds: Bounds<Pixels>,
+    node: NodeId,
+    state: &UiState,
+    selection: Option<(NodeId, u8)>,
+    response: &mut EqResponseCache,
+    window: &mut Window,
+) -> Option<String> {
+    let area = plot_area(bounds);
+    let plot = Plot::new(area)?;
+    let settings = state
+        .snapshot
+        .graph
+        .node(node)
+        .and_then(|entry| entry.builtin.eq())?;
+    let sample_rate = state.snapshot.audio_settings.processing.sample_rate as f64;
+    let selected = selection
+        .filter(|(owner, _)| *owner == node)
+        .and_then(|(_, id)| settings.bands.iter().find(|band| band.id == id))
+        .or_else(|| settings.bands.first())
+        .map(|band| band.id);
+    let spectrum = state.node_spectra.curve(node);
+    let status = spectrum.is_none().then(|| eq_spectrum_status(state, node));
+    response.sync(node, settings, sample_rate, selected);
+    let response_domain = Domain::new(XAxis::Log, (MIN_HZ, MAX_HZ), (-DB_SPAN, DB_SPAN));
+    let stroke = 1.0_f32;
+    plot::clip(&plot, window, |window| {
+        plot::frequency_grid(&plot, (MIN_HZ, MAX_HZ), stroke, window);
+        for db in [-18., -12., -6., 0., 6., 12., 18.] {
+            plot::hline(
+                &plot,
+                plot.y_of(db, -DB_SPAN, DB_SPAN),
+                if db == 0. {
+                    theme::BORDER_STRONG
                 } else {
-                    theme::TEXT_MUTED
+                    theme::HAIRLINE
                 },
-            )
-            .corner_radii(radius),
+                stroke,
+                window,
+            );
+        }
+        if let Some(spectrum) = spectrum {
+            plot::spectrum(
+                &plot,
+                (MIN_HZ, MAX_HZ),
+                spectrum,
+                theme::SIGNAL_DEVICE,
+                1.,
+                window,
+            );
+        }
+        // The selected band first, the aggregate response over it: the summed
+        // curve is what the cascade actually does.
+        if !response.band.is_empty() {
+            plot::curve(
+                &plot,
+                response.band.iter().copied(),
+                response_domain,
+                theme::controls::FOCUS.opacity(0.85),
+                1.0,
+                window,
+            );
+        }
+        plot::curve(
+            &plot,
+            response.aggregate.iter().copied(),
+            response_domain,
+            theme::TEXT.opacity(0.9),
+            plot::curve_width(1.0),
+            window,
         );
+        for band in settings
+            .bands
+            .iter()
+            .filter(|band| Some(band.id) != selected)
+            .chain(
+                settings
+                    .bands
+                    .iter()
+                    .filter(|band| Some(band.id) == selected),
+            )
+        {
+            let active = Some(band.id) == selected;
+            let radius = if active { DOT_RADIUS + 2. } else { DOT_RADIUS };
+            let center = position(area, band.frequency_hz, band_gain(*band));
+            window.paint_quad(
+                fill(
+                    Bounds {
+                        origin: center - point(px(radius), px(radius)),
+                        size: size(px(radius * 2.), px(radius * 2.)),
+                    },
+                    if !band.enabled {
+                        theme::TEXT_FAINT
+                    } else if active {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    },
+                )
+                .corner_radii(px(radius)),
+            );
+        }
+    });
+    status
+}
+
+/// The plot's scale furniture: the response is dB of band gain, the analyzer
+/// trace is dBFS, the frequency ticks sit on their own grid lines, and a
+/// missing trace says why instead of drawing a flat line. Painted at display
+/// rate through the shared label cache.
+pub(super) fn paint_eq_captions(
+    bounds: Bounds<Pixels>,
+    labels: &mut LabelShapes,
+    status: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let area = plot_area(bounds);
+    let size = theme::TEXT_XS;
+    let top = area.origin.y + px(2.);
+    labels.paint_text(
+        "dB",
+        point(area.origin.x + px(3.), top),
+        size,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    labels.paint_text(
+        "dBFS",
+        point(area.origin.x, top),
+        size,
+        TextAlign::Right,
+        Some(area.size.width - px(3.)),
+        window,
+        cx,
+    );
+    // The ticks are the same decade grid the rules draw: each label is
+    // centered on its line, the end labels clamp to the plate instead of
+    // hanging half a glyph outside it.
+    let tick_top = area.origin.y + area.size.height + px(3.);
+    let x_of = |hz: f64| area.origin.x + area.size.width * log_x(hz) as f32;
+    labels.paint_text(
+        "20 Hz",
+        point(x_of(MIN_HZ), tick_top),
+        size,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    for (text, hz) in [("200", 200.), ("2k", 2_000.)] {
+        let x = x_of(hz);
+        labels.paint_text(
+            text,
+            point(x - px(30.), tick_top),
+            size,
+            TextAlign::Center,
+            Some(px(60.)),
+            window,
+            cx,
+        );
+    }
+    let right = x_of(MAX_HZ);
+    labels.paint_text(
+        "20k",
+        point(area.origin.x, tick_top),
+        size,
+        TextAlign::Right,
+        Some(right - area.origin.x),
+        window,
+        cx,
+    );
+    if let Some(status) = status {
+        // Above the response's unity line, where a resting EQ curve is not:
+        // the status must not read as a trace.
+        labels.paint_text(
+            status,
+            point(area.origin.x, area.origin.y + px(size + 6.)),
+            size,
+            TextAlign::Center,
+            Some(area.size.width),
+            window,
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `use super::*`: the pages prelude re-exports gpui's test macro, so
+    // the plain `#[test]` below would expand into itself. Import the units
+    // under test by name.
+    use super::{
+        DB_SPAN, MAX_HZ, MIN_HZ, SPECTRUM_FLOOR_DB, frequency, log_x, plot_area, position,
+        spectrum_status_text,
+    };
+    use crate::service::SessionPhase;
+    use crate::ui::monitoring::MeterStatus;
+    use gpui_kit::{Bounds, Pixels, point, px, size};
+    use moiren_i18n::t;
+
+    fn plate() -> Bounds<Pixels> {
+        plot_area(Bounds::new(point(px(0.), px(0.)), size(px(280.), px(168.))))
+    }
+
+    #[test]
+    fn the_frequency_axis_is_logarithmic_across_the_shared_span() {
+        let area = plate();
+        assert_eq!(log_x(MIN_HZ), 0.);
+        assert_eq!(log_x(MAX_HZ), 1.);
+        assert!((frequency(log_x(440.)) - 440.).abs() < 1e-9);
+        // Two of three decades from 20 Hz to 20 kHz: 2 kHz sits two thirds in.
+        assert!((log_x(2_000.) - 2. / 3.).abs() < 1e-12);
+        let left = position(area, MIN_HZ, 0.);
+        let right = position(area, MAX_HZ, 0.);
+        assert!((f32::from(right.x) - f32::from(left.x) - f32::from(area.size.width)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_spectrum_and_response_keep_their_own_vertical_scales() {
+        let area = plate();
+        // Response: +24 dB at the top, −24 dB at the bottom, unity centered.
+        assert!(
+            (f32::from(position(area, 1_000., DB_SPAN).y) - f32::from(area.origin.y)).abs() < 1e-3
+        );
+        assert!(
+            (f32::from(position(area, 1_000., -DB_SPAN).y)
+                - f32::from(area.origin.y + area.size.height))
+            .abs()
+                < 1e-3
+        );
+        assert!(
+            (f32::from(position(area, 1_000., 0.).y)
+                - f32::from(area.origin.y + area.size.height * 0.5))
+            .abs()
+                < 1e-3
+        );
+        // Spectrum: 0 dBFS at the top, the shared floor at the bottom, so the
+        // same pixel never claims the same value on both scales.
+        let plot = super::Plot::new(area).expect("a non-empty plate");
+        assert_eq!(plot.y_of(0., f64::from(SPECTRUM_FLOOR_DB), 0.), plot.top());
+        assert_eq!(
+            plot.y_of(
+                f64::from(SPECTRUM_FLOOR_DB),
+                f64::from(SPECTRUM_FLOOR_DB),
+                0.
+            ),
+            plot.top() + plot.height()
+        );
+    }
+
+    #[test]
+    fn a_stopped_session_reports_stopped_not_a_missing_window() {
+        assert_eq!(
+            spectrum_status_text(SessionPhase::Idle, MeterStatus::Waiting),
+            t!("Stopped").to_string()
+        );
+        assert_eq!(
+            spectrum_status_text(SessionPhase::Running, MeterStatus::NoPublisher),
+            MeterStatus::NoPublisher.text()
+        );
+    }
+
+    #[test]
+    fn response_sampling_covers_the_axis_and_band_centers() {
+        // The response polyline must sample both axis ends and every band
+        // center, so a narrow peak is painted where the band actually is.
+        let mut settings = super::EqSettings::default();
+        settings.bands[0].frequency_hz = 441.5;
+        settings.bands[0].gain_db = 12.;
+        settings.bands[0].q = 20.;
+        let points = super::eq_response(&settings, 48_000.);
+        assert!(
+            points
+                .iter()
+                .any(|&(hz, db)| hz == 441.5 && (db - 12.).abs() < 1e-6)
+        );
+        let swept: Vec<_> = points.into_iter().map(|p| p.0).collect();
+        assert_eq!(swept.first().copied(), Some(MIN_HZ));
+        assert!((swept.last().copied().unwrap() - MAX_HZ).abs() < 1e-9);
+        assert!(swept.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

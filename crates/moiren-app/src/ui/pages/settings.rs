@@ -3,6 +3,7 @@ use moiren_i18n::t;
 use super::*;
 use crate::service::AudioLatencyProfile;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
+use crate::ui::shell::preferences::PreferenceMessage;
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::FocusTrapElement;
@@ -22,7 +23,7 @@ mod open_failures;
 mod persistence;
 mod plugins;
 mod transaction;
-use fields::{choices, pref_choices, rate_title, row_with_note, rows, select_trigger};
+use fields::{choices, rate_title, row_with_note, rows, segmented, select_trigger};
 // `row` rides the pub(crate) re-export below: the devices page's creation
 // card speaks the same row language.
 pub(crate) use fields::{footer, row, stream_editor};
@@ -57,6 +58,7 @@ pub(crate) struct SettingsKey {
     pending_request: bool,
     saving_audio: bool,
     project_message: Option<project::ProjectMessage>,
+    preferences_message: Option<PreferenceMessage>,
     plugins: Option<plugins::PluginSettingsKey>,
 }
 
@@ -79,6 +81,7 @@ impl CachedPanel for SettingsPanel {
             pending_request: state.pending_request,
             saving_audio: settings.busy(),
             project_message: shell.project_io.message.clone(),
+            preferences_message: shell.preferences.message.clone(),
             scroll: page_scroll(shell).offset().y,
             plugins: (settings.section == Section::Plugins).then(|| plugins::key(shell, cx)),
         }
@@ -196,11 +199,7 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                         .full_width()
                         .justify_start()
                         .density(shell.chrome.density)
-                        .variant(if selected {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
+                        .quiet_choice(selected)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 shell.settings.editor.section = section;
@@ -574,7 +573,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             rows([
                 row(
                     &t!("Language"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "language",
                         shell.preferences.values.language,
@@ -586,7 +585,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 ),
                 row(
                     &t!("Density"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "density",
                         shell.chrome.density,
@@ -618,7 +617,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             rows([
                 row(
                     &t!("Peak fall-off"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "meter-falloff",
                         meters.falloff,
@@ -630,7 +629,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 ),
                 row(
                     &t!("Peak hold"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "peak-hold",
                         meters.peak_hold,
@@ -683,11 +682,11 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     let snapshot = &state.snapshot;
     let requested = &snapshot.audio_settings;
     let running = snapshot.phase == SessionPhase::Running;
-    // The control-feedback and project-message rows change with no publish
-    // behind them (a dispatch in flight, a quiet save finishing), so both
-    // ride the SettingsKey. Their sentences also travel as aria labels on
-    // observed rows — the cache tests' paint witness, the export help
-    // row's precedent.
+    // The control-feedback, project-message and preferences-message rows
+    // change with no publish behind them (a dispatch in flight, a quiet save
+    // finishing), so all three ride the SettingsKey. Their sentences also
+    // travel as aria labels on observed rows — the cache tests' paint
+    // witness, the export help row's precedent.
     let feedback = crate::ui::presentation::control_feedback(snapshot, state.pending_request);
     let requested_column = div()
         .flex_1()
@@ -803,6 +802,16 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     view.child(
                         div()
                             .id("settings-project-message")
+                            .aria_label(text.clone())
+                            .child(label(text))
+                            .gpui_test_observe(),
+                    )
+                })
+                .when_some(shell.preferences.message.clone(), |view, message| {
+                    let text = message.text();
+                    view.child(
+                        div()
+                            .id("settings-preferences-message")
                             .aria_label(text.clone())
                             .child(label(text))
                             .gpui_test_observe(),

@@ -5,9 +5,10 @@ use crate::service::{
     DynamicsProcessor, GraphEdit, GraphSnapshot, InputSelection, SidechainParameter,
 };
 use crate::ui::editors::{
-    EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text, commit_closure,
-    fold_minus, gain_db_text, parse_pan, start_value_edit, sync_slider_range,
+    EditSurface, EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text,
+    commit_closure, fold_minus, gain_db_text, parse_pan, start_value_edit, sync_slider_range,
 };
+use crate::ui::pages::graph::graph_canvas::KnobControl;
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::{fader::SliderBehavior, rotary::rotary};
 use controls::editable_value;
@@ -84,6 +85,19 @@ enum Units {
     Plain,
 }
 
+/// One wheel notch on a dial: a share of its own 0..1 sweep, or the physical
+/// step the graph card's knob applies to the same parameter.
+#[derive(Clone, Copy)]
+enum WheelStep {
+    /// A share of this dial's own sweep. Dials the card does not paint (send
+    /// gain, feedback, EQ, the time constants) keep the generic hundredth.
+    Sweep(f64),
+    /// The card knob's native step (dB, ms, semitone, the shared
+    /// [`PAN_STEP`]), read from [`KnobControl::spec`] so the card and the
+    /// dial cannot drift apart.
+    Card(KnobControl),
+}
+
 #[derive(Clone, Copy)]
 struct Domain {
     min: f64,
@@ -91,11 +105,10 @@ struct Domain {
     default: f64,
     curved: bool,
     units: Units,
-    /// One wheel notch as a fraction of the dial's own 0..1 sweep. Every
-    /// dial declares it; a stereo position declares the shared
-    /// [`PAN_STEP`] mapped onto its sweep, and nothing derives it from
-    /// `units`.
-    step: f64,
+    /// One wheel notch: either this dial's own fraction of the 0..1 sweep or
+    /// the physical step of the card knob for the same parameter. Nothing
+    /// derives it from `units`.
+    step: WheelStep,
 }
 
 impl Domain {
@@ -106,7 +119,19 @@ impl Domain {
             default: default.clamp(min, max),
             curved,
             units,
-            step,
+            step: WheelStep::Sweep(step),
+        }
+    }
+
+    /// This dial edits the same parameter as `control`'s card knob: its wheel
+    /// reads that knob's physical step in the dial's own units, then clamps to
+    /// the dial's range. The ranges may differ (a node gain keeps its −72 dB
+    /// floor while the card's gain knob stops at −60 dB), which is why the
+    /// card's own clamp is not reused.
+    fn card(self, control: KnobControl) -> Self {
+        Self {
+            step: WheelStep::Card(control),
+            ..self
         }
     }
 
@@ -141,6 +166,21 @@ impl Domain {
             position * span
         };
         (self.min + offset).clamp(self.min, self.max)
+    }
+
+    /// Apply `notches` wheel notches to a 0..1 sweep position. A dial with a
+    /// card counterpart steps in the parameter's working units through
+    /// [`KnobControl::wheel_step`] and clamps to this dial's own range; every
+    /// other dial steps by its declared share of the sweep. A touchpad pan
+    /// bypasses this and tracks the fingers, so only the wheel changes.
+    fn wheel(self, position: f32, notches: f32) -> f32 {
+        match self.step {
+            WheelStep::Sweep(share) => (position + notches * share as f32).clamp(0., 1.),
+            WheelStep::Card(control) => {
+                let stepped = control.wheel_step(self.value(position), f64::from(notches));
+                self.position(stepped.clamp(self.min, self.max))
+            }
+        }
     }
 
     fn readout(self, value: f64) -> String {
@@ -300,21 +340,28 @@ impl Dial {
     fn read(self, graph: &GraphSnapshot) -> Option<(Domain, f64)> {
         use BuiltinParameter::*;
         use Units::*;
-        // One wheel notch as a share of each dial's own sweep: a stereo
-        // position declares its shared [`PAN_STEP`], every other dial the
-        // generic hundredth of its range.
+        // The step declaration: a parameter the graph card also paints reads
+        // the card knob's physical step ([`Domain::card`]); a stereo position
+        // declares the shared [`PAN_STEP`] on its sweep; every other dial the
+        // generic hundredth. Nothing is derived from `units`.
         let step = 0.01;
         let pan = Domain::stereo();
         let gain = Domain::new(-72., 24., 0., false, Gain, step);
         let (domain, value) = match self {
             Self::Balance(id) => (pan, graph.node(id)?.mixer.balance),
-            Self::Gain(id) => (gain, gain_to_db(graph.node(id)?.gain)),
+            Self::Gain(id) => (
+                gain.card(KnobControl::GainLevel),
+                gain_to_db(graph.node(id)?.gain),
+            ),
             Self::Pan(id) => (pan, graph.node(id)?.pan),
             Self::Tone(id) => {
                 let Some(InputSelection::Tone { frequency_hz }) = graph.node(id)?.source else {
                     return None;
                 };
-                (Domain::new(1., 23_999., 440., true, Hz, step), frequency_hz)
+                (
+                    Domain::new(1., 23_999., 440., true, Hz, step).card(KnobControl::ToneFrequency),
+                    frequency_hz,
+                )
             }
             Self::Compressor(id, parameter) => {
                 use CompressorParameter::*;
@@ -325,17 +372,23 @@ impl Dial {
                     Mix => (Percent, false),
                     _ => (Db, false),
                 };
-                (
-                    Domain::new(
-                        min,
-                        max,
-                        CompressorState::default().value(parameter),
-                        curved,
-                        units,
-                        step,
-                    ),
-                    graph.node(id)?.compressor.value(parameter),
-                )
+                let domain = Domain::new(
+                    min,
+                    max,
+                    CompressorState::default().value(parameter),
+                    curved,
+                    units,
+                    step,
+                );
+                // The card paints a threshold and a ratio knob; those two
+                // dials share the card's physical step. The time constants
+                // and mix have no card counterpart and keep the sweep step.
+                let domain = match parameter {
+                    CompressorParameter::Threshold => domain.card(KnobControl::CompressorThreshold),
+                    CompressorParameter::Ratio => domain.card(KnobControl::CompressorRatio),
+                    _ => domain,
+                };
+                (domain, graph.node(id)?.compressor.value(parameter))
             }
             Self::DuckerSidechain(id, dial) => {
                 let settings = graph.node(id)?.builtin.ducker()?;
@@ -471,7 +524,26 @@ impl Dial {
                 let ParamDomain::Float { min, max } = spec.domain else {
                     return None;
                 };
-                (Domain::new(min, max, default, curved, units, step), value)
+                let domain = Domain::new(min, max, default, curved, units, step);
+                // The card's knobs for these parameters own their physical
+                // step; the inspector dial reads it instead of declaring a
+                // second, sweep-relative amount.
+                let domain = match parameter {
+                    BuiltinParameter::DelayTime => domain.card(KnobControl::DelayTime),
+                    BuiltinParameter::DelayMix => domain.card(KnobControl::DelayMix),
+                    BuiltinParameter::DuckerThreshold => domain.card(KnobControl::DuckerThreshold),
+                    BuiltinParameter::DuckerDepth => domain.card(KnobControl::DuckerDepth),
+                    BuiltinParameter::ExpanderThreshold => {
+                        domain.card(KnobControl::ExpanderThreshold)
+                    }
+                    BuiltinParameter::ExpanderRatio => domain.card(KnobControl::ExpanderRatio),
+                    BuiltinParameter::GateThreshold => domain.card(KnobControl::GateThreshold),
+                    BuiltinParameter::LimiterThreshold => {
+                        domain.card(KnobControl::LimiterThreshold)
+                    }
+                    _ => domain,
+                };
+                (domain, value)
             }
             Self::SendGain(id) => (
                 gain,
@@ -713,14 +785,8 @@ impl StudioShell {
             [0., 1., 0.001],
             |dial, dispatch, slider| {
                 let (domain, _) = dial.read(graph).expect("visible dial domain");
-                // The step is the domain's own declaration: a stereo
-                // position carries its shared [`PAN_STEP`], every other dial
-                // the generic step. Nothing here looks at the units.
-                let step = domain.step;
                 SliderBehavior {
-                    step: std::rc::Rc::new(move |current, notches| {
-                        (current + notches * step as f32).clamp(0., 1.)
-                    }),
+                    step: std::rc::Rc::new(move |current, notches| domain.wheel(current, notches)),
                     reset: domain.position(domain.default),
                     commit: commit_closure(dispatch, &slider),
                 }
@@ -754,7 +820,10 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
     let label = if let Some((id, family)) = legacy {
         let (editing, input) = match family {
             EditableValueFamily::Balance => (
-                shell.mixer.presentation.editing_balance,
+                shell
+                    .mixer
+                    .presentation
+                    .balance_editor(EditSurface::Inspector),
                 &shell.mixer.presentation.balance_inputs[&id],
             ),
             EditableValueFamily::NodeGain => (
@@ -777,7 +846,7 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
             readout,
             editing == Some(id),
             input,
-            start_value_edit(this, family, id, move |graph| {
+            start_value_edit(this, EditSurface::Inspector, family, id, move |graph| {
                 let (_, current) = dial.read(graph).expect("editing current dial");
                 match family {
                     EditableValueFamily::Balance => balance_text(current),
@@ -866,13 +935,15 @@ pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioS
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "gpui-test")]
-    use super::Dial;
-    use super::{Domain, Units};
-    #[cfg(feature = "gpui-test")]
-    use crate::service::GraphSnapshot;
+    use super::{Dial, Domain, Units, WheelStep};
+    use crate::service::{
+        BuiltinParameter, BuiltinState, CompressorParameter, CompressorState, GraphNodeState,
+        GraphSnapshot, InputSelection, MixerState,
+    };
     use crate::ui::editors::PAN_STEP;
-    use crate::ui::widgets::fader::SliderBehavior;
+    use crate::ui::pages::graph::graph_canvas::KnobControl;
+    use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
+    use moiren_engine::processor::DelaySettings;
 
     #[test]
     fn rotary_mapping_preserves_zero_and_resolves_short_times() {
@@ -919,30 +990,20 @@ mod tests {
         }
     }
 
-    /// The one stereo step every dial's wheel applies, built exactly the way
-    /// `sync_inspector_dials` builds it: the domain's own declared step over
-    /// the 0..1 sweep, committed as a new sweep position.
+    /// One wheel gesture through the same [`Domain::wheel`] the production
+    /// behavior closure calls, then committed as a new sweep position.
     fn wheel(domain: Domain, current: f64, notches: f32) -> f64 {
-        let step = domain.step;
-        let behavior = SliderBehavior {
-            step: std::rc::Rc::new(move |current: f32, notches: f32| {
-                (current + notches * step as f32).clamp(0., 1.)
-            }),
-            reset: domain.position(domain.default),
-            commit: std::rc::Rc::new(|_, _, _| {}),
-        };
-        let position = (behavior.step)(domain.position(current), notches);
-        domain.value(position)
+        domain.value(domain.wheel(domain.position(current), notches))
     }
 
     #[test]
-    fn a_pan_dial_steps_by_the_shared_stereo_step_and_a_gain_dial_by_its_own() {
+    fn a_pan_dial_steps_by_the_shared_stereo_step_and_uncarded_dials_by_their_sweep() {
         // Exactly the shared step: one notch off centre is R 2.5 (0.025), and
         // a notch back is C again — the stereo position dials (node balance,
         // node pan, send pan) all declare this one domain. The dial's domain
         // step is PAN_STEP as a share of the −1..=1 → 0..1 sweep.
         let pan = Domain::stereo();
-        assert_eq!(pan.step, PAN_STEP / 2.);
+        assert!(matches!(pan.step, WheelStep::Sweep(share) if share == PAN_STEP / 2.));
         assert!((wheel(pan, 0., 1.) - PAN_STEP).abs() < 1e-6);
         assert!((wheel(pan, 0., -1.) + PAN_STEP).abs() < 1e-6);
         assert!((wheel(pan, 0.5, 1.) - 0.525).abs() < 1e-6);
@@ -956,23 +1017,230 @@ mod tests {
         assert!((value - 1.).abs() < 1e-5, "80 notches ended at {value}");
         assert_eq!(wheel(pan, 1., 1.), 1.);
         assert_eq!(wheel(pan, -1., -1.), -1.);
-        // A non-stereo dial keeps its plain hundredth-of-the-sweep step: on
-        // the linear −72..24 dB gain domain that is 0.96 dB a notch, and it
-        // never picks up the stereo step.
-        let gain = Domain::new(-72., 24., 0., false, Units::Gain, 0.01);
-        assert_eq!(gain.step, 0.01);
-        assert!((wheel(gain, 0., 1.) - 0.96).abs() < 1e-6);
+        // A dial the card does not paint keeps its plain hundredth-of-the-
+        // sweep step: a linear 0..1 mix moves 0.01 a notch and never picks up
+        // the shared stereo step. (The card-shared dials are pinned against
+        // the card itself in the cross-surface test below.)
+        let mix = Domain::new(0., 1., 0.5, false, Units::Percent, 0.01);
+        assert!(matches!(mix.step, WheelStep::Sweep(0.01)));
+        assert!((wheel(mix, 0.5, 1.) - 0.51).abs() < 1e-6);
     }
 
-    /// The steps the dial rows actually declare, read through the real
-    /// `read()` row builder against the service's snapshot: a node's balance
-    /// and pan dials carry the shared stereo step, a Gain node's gain dial the
-    /// generic hundredth, and no declaration is derived from the units.
+    struct SharedIds {
+        gain: NodeId,
+        pan: NodeId,
+        source: NodeId,
+        compressor: NodeId,
+        delay: NodeId,
+        ducker: NodeId,
+        expander: NodeId,
+        gate: NodeId,
+        limiter: NodeId,
+    }
+
+    /// The candidate snapshot a shared-parameter test needs: one node per kind
+    /// the card and the inspector both paint, with the gain and the delay mix
+    /// off their rails so a notch has room to move.
+    fn shared_parameter_snapshot() -> (GraphSnapshot, SharedIds) {
+        fn add(
+            graph: &mut LogicalGraph,
+            nodes: &mut Vec<GraphNodeState>,
+            kind: NodeKind,
+        ) -> NodeId {
+            let id = graph.create_node(kind, 2).expect("test node");
+            let mut state = GraphNodeState {
+                id,
+                label: "n".into(),
+                gain: 1.,
+                pan: 0.,
+                mono: false,
+                swap: false,
+                mixer: MixerState::default(),
+                compressor: CompressorState::default(),
+                builtin: BuiltinState::for_kind(kind),
+                source: None,
+                output_endpoint_id: None,
+                plugin: None,
+                tint: None,
+                media: None,
+            };
+            match kind {
+                NodeKind::Gain => state.gain = 0.5,
+                NodeKind::Source => {
+                    state.source = Some(InputSelection::Tone { frequency_hz: 440. })
+                }
+                NodeKind::Delay => {
+                    state.builtin = BuiltinState::Delay(DelaySettings {
+                        mix: 0.5,
+                        ..DelaySettings::default()
+                    })
+                }
+                _ => {}
+            }
+            nodes.push(state);
+            id
+        }
+
+        let mut graph = LogicalGraph::new();
+        let mut nodes = Vec::new();
+        let ids = SharedIds {
+            gain: add(&mut graph, &mut nodes, NodeKind::Gain),
+            pan: add(&mut graph, &mut nodes, NodeKind::Pan),
+            source: add(&mut graph, &mut nodes, NodeKind::Source),
+            compressor: add(&mut graph, &mut nodes, NodeKind::Compressor),
+            delay: add(&mut graph, &mut nodes, NodeKind::Delay),
+            ducker: add(&mut graph, &mut nodes, NodeKind::Ducker),
+            expander: add(&mut graph, &mut nodes, NodeKind::Expander),
+            gate: add(&mut graph, &mut nodes, NodeKind::Gate),
+            limiter: add(&mut graph, &mut nodes, NodeKind::Limiter),
+        };
+        let snapshot = GraphSnapshot {
+            exports: Vec::new(),
+            graph,
+            nodes,
+            candidate_revision: 1,
+            active_revision: None,
+            pending_revision: None,
+            last_error: None,
+            faults: Vec::new(),
+            can_undo: false,
+            can_redo: false,
+            preparing_nodes: Vec::new(),
+            plugin_state_generation: 0,
+            plugin_revisions: std::collections::BTreeMap::new(),
+            recording: Vec::new(),
+            media: Vec::new(),
+        };
+        (snapshot, ids)
+    }
+
+    /// One physical step per shared parameter, on both surfaces: the domain
+    /// rows come from the real `Dial::read` builder, and the card's own
+    /// `KnobControl::wheel` is the other side. The expected column pins the
+    /// amount a notch actually is (1 dB, 10 ms, a semitone, 2.5 %), so this
+    /// cannot pass by both surfaces agreeing on a wrong step.
+    #[test]
+    fn the_card_and_the_inspector_wheel_the_same_physical_step_for_shared_parameters() {
+        let (snapshot, ids) = shared_parameter_snapshot();
+        let gain_db = 20. * 0.5f64.log10();
+        let cases: [(Dial, KnobControl, f64, f64); 14] = [
+            (
+                Dial::Gain(ids.gain),
+                KnobControl::GainLevel,
+                gain_db,
+                gain_db + 1.,
+            ),
+            (Dial::Pan(ids.pan), KnobControl::PanPosition, 0., PAN_STEP),
+            (
+                Dial::Balance(ids.pan),
+                KnobControl::PanPosition,
+                0.,
+                PAN_STEP,
+            ),
+            (
+                Dial::Tone(ids.source),
+                KnobControl::ToneFrequency,
+                440.,
+                440. * 2f64.powf(1. / 12.),
+            ),
+            (
+                Dial::Compressor(ids.compressor, CompressorParameter::Threshold),
+                KnobControl::CompressorThreshold,
+                -18.,
+                -17.,
+            ),
+            (
+                Dial::Compressor(ids.compressor, CompressorParameter::Ratio),
+                KnobControl::CompressorRatio,
+                4.,
+                4.4,
+            ),
+            (
+                Dial::Builtin(ids.delay, BuiltinParameter::DelayTime),
+                KnobControl::DelayTime,
+                250.,
+                260.,
+            ),
+            (
+                Dial::Builtin(ids.delay, BuiltinParameter::DelayMix),
+                KnobControl::DelayMix,
+                0.5,
+                0.525,
+            ),
+            (
+                Dial::Builtin(ids.ducker, BuiltinParameter::DuckerThreshold),
+                KnobControl::DuckerThreshold,
+                -32.,
+                -31.,
+            ),
+            (
+                Dial::Builtin(ids.ducker, BuiltinParameter::DuckerDepth),
+                KnobControl::DuckerDepth,
+                12.,
+                13.,
+            ),
+            (
+                Dial::Builtin(ids.expander, BuiltinParameter::ExpanderThreshold),
+                KnobControl::ExpanderThreshold,
+                -40.,
+                -39.,
+            ),
+            (
+                Dial::Builtin(ids.expander, BuiltinParameter::ExpanderRatio),
+                KnobControl::ExpanderRatio,
+                2.,
+                2.2,
+            ),
+            (
+                Dial::Builtin(ids.gate, BuiltinParameter::GateThreshold),
+                KnobControl::GateThreshold,
+                -40.,
+                -39.,
+            ),
+            (
+                Dial::Builtin(ids.limiter, BuiltinParameter::LimiterThreshold),
+                KnobControl::LimiterThreshold,
+                -1.,
+                0.,
+            ),
+        ];
+        for (dial, control, current, expected) in cases {
+            let key = dial.key();
+            let (domain, published) = dial.read(&snapshot).expect("shared-parameter dial row");
+            assert!(
+                (published - current).abs() < 1e-9,
+                "{}: expected the default {current}, read {published}",
+                key
+            );
+            // The detent, its reverse and a fine-grained fraction all land on
+            // the card's value: only the inspector's f32 sweep position
+            // rounds, never the physical step.
+            for notches in [1., -1., 0.25] {
+                let by_dial = domain.value(domain.wheel(domain.position(published), notches));
+                let by_card = control.wheel(published, f64::from(notches));
+                assert!(
+                    (by_dial - by_card).abs() < 1e-3,
+                    "{key}: {notches} notch dials to {by_dial}, card to {by_card}"
+                );
+            }
+            let stepped = domain.value(domain.wheel(domain.position(published), 1.));
+            assert!(
+                (stepped - expected).abs() < 1e-3,
+                "{key}: one notch from {current} must land at {expected}, got {stepped}"
+            );
+        }
+    }
+
+    /// The rows the running shell actually builds follow the same
+    /// declaration: a stereo position keeps the shared sweep step, and a Gain
+    /// node's dial carries the card control, so its wheel comes from the card
+    /// knob rather than a second sweep-relative amount. (The values themselves
+    /// are compared off the rails in the pure cross-surface test: the rig's
+    /// Gain node sits at digital zero, whose −∞ readout is a separate range
+    /// question.)
     #[cfg(feature = "gpui-test")]
     #[gpui_kit::test]
-    fn inspector_rows_declare_the_shared_step_for_stereo_positions_only(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn inspector_rows_carry_the_card_step_for_shared_parameters(cx: &mut gpui_kit::TestAppContext) {
         let runtime = crate::ui::shell::test_harness::test_shell(cx).2;
         let handle = runtime.handle();
         let snapshot = crate::ui::shell::test_harness::initial_projection(&handle);
@@ -991,20 +1259,24 @@ mod tests {
             node(moiren_core::graph::NodeKind::Pan),
             node(moiren_core::graph::NodeKind::Gain),
         );
-        let step_of = |dial: Dial| dial.read(graph).expect("dial row").0.step;
         // A stereo position: 1/40 of the −1..=1 range is 1/80 of the sweep.
         for stereo in [Dial::Balance(fold), Dial::Pan(pan)] {
+            let (domain, _) = stereo.read(graph).expect("stereo dial row");
             assert!(
-                (step_of(stereo) - PAN_STEP / 2.).abs() < 1e-12,
-                "{} carries the stereo step",
+                matches!(domain.step, WheelStep::Sweep(share)
+                    if (share - PAN_STEP / 2.).abs() < 1e-12),
+                "{} carries the stereo sweep step",
                 match stereo {
                     Dial::Balance(_) => "the balance dial",
                     _ => "the pan dial",
                 }
             );
         }
-        // Everything else keeps the generic step.
-        assert_eq!(step_of(Dial::Gain(gain)), 0.01);
+        let (domain, _) = Dial::Gain(gain).read(graph).expect("gain dial row");
+        assert!(
+            matches!(domain.step, WheelStep::Card(KnobControl::GainLevel)),
+            "the gain dial reads the card knob's physical step"
+        );
         crate::ui::shell::test_harness::finish_service(runtime);
     }
 }

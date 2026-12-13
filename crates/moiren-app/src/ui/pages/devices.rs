@@ -1,7 +1,8 @@
 use super::*;
-use crate::service::{DeviceCatalog, DeviceRow, physical_device_backend};
+use crate::service::{DeviceRow, physical_device_backend};
+use crate::ui::WorkspaceTab;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
-use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows};
+use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows, physical_device_row};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
@@ -34,11 +35,15 @@ pub(crate) struct DevicesKey {
     snapshot: PublishRef<crate::service::AppSnapshot>,
     device_tab: DeviceTab,
     selected_device: Option<String>,
-    /// The rows read the settings editor's device draft (the Override badge
-    /// and the saved-override rows). The draft does not compare cheaply —
-    /// `AudioSettings` carries the override maps — so the key rides the
-    /// draft's edit revision (`Draft::revision`) instead of cloning the
-    /// value; see the field's doc in `settings::model` for the rationale.
+    /// The rows read the settings editor's device draft only for the
+    /// "Unsaved edit" marker; the saved Override badge, the offline saved
+    /// rows, and the summary all read the published snapshot. The draft does
+    /// not compare cheaply — `AudioSettings` carries the override maps — so
+    /// the key rides the draft's edit revision (`Draft::revision`) instead of
+    /// cloning the value. Every draft input funnels through `Draft::changed`
+    /// (the Override/Use defaults buttons and the buffer field's Change
+    /// event), so the marker rebuilds on exactly those edits; see the field's
+    /// doc in `settings::model` for the rationale.
     device_revision: u64,
     exports_scroll: Point<Pixels>,
     /// The device list scrolls inside the cached page (same
@@ -274,9 +279,10 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .into_any_element()
 }
 
-/// The page's category tab: the appbar navigation's language at page scale —
-/// quiet text that carries the 2px accent underline while active, instead of
-/// a filled button. `Role::Tab` keeps the strip one accessible tab list.
+/// The page's category tab: the shared quiet tab (the appbar navigation's
+/// language at page scale) carries the 2px accent underline while active and
+/// owns keyboard focus and Enter/Space activation, so the strip is one
+/// accessible, keyboard-reachable tab list.
 fn devices_tab(
     shell: &StudioShell,
     cx: &Context<StudioShell>,
@@ -286,41 +292,9 @@ fn devices_tab(
 ) -> impl IntoElement {
     let active = shell.devices.device_tab == tab;
     let this = cx.entity();
-    div()
-        .id(id)
-        .role(Role::Tab)
-        .aria_selected(active)
-        .relative()
-        .flex()
-        .h_full()
-        .items_center()
-        .px(px(theme::SPACE_3))
-        .cursor_pointer()
-        .text_size(px(theme::TEXT_SM))
-        .line_height(px(16.))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if active {
-            theme::TEXT
-        } else {
-            theme::TEXT_MUTED
-        })
-        .hover(|style| style.bg(theme::controls::RAISED))
-        .child(title.into())
-        .when(active, |tab| {
-            tab.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(theme::ACCENT_BAR_W))
-                    .bg(theme::controls::FOCUS),
-            )
-        })
+    WorkspaceTab::new(id, title)
+        .page()
+        .active(active)
         .on_click(move |_, _, cx| {
             this.update(cx, |s, cx| {
                 s.devices.device_tab = tab;
@@ -328,7 +302,6 @@ fn devices_tab(
                 cx.notify();
             })
         })
-        .gpui_test_observe()
 }
 
 /// The page's card shell: raised surface, hairline border, one radius — the
@@ -452,21 +425,6 @@ pub(super) fn user_rows(
     rows
 }
 
-/// Look up one physical device without cloning either direction's catalog.
-pub(super) fn physical_device_row<'a>(
-    catalog: &'a DeviceCatalog,
-    id: &str,
-    input: bool,
-) -> Option<&'a DeviceRow> {
-    let rows = match physical_device_backend(id) {
-        AudioBackend::Asio => &catalog.asio_drivers,
-        AudioBackend::Wasapi if is_virtual_endpoint(catalog, id) => return None,
-        AudioBackend::Wasapi if input => &catalog.inputs,
-        AudioBackend::Wasapi => &catalog.outputs,
-    };
-    rows.iter().find(|row| row.endpoint_id == id)
-}
-
 /// The input/output tabs: physical device rows, each answering what it is,
 /// how it is configured, and who is using it (design 23 §2/§3.2). The row
 /// itself is the only interaction — it opens the device's detail view.
@@ -485,10 +443,12 @@ fn physical_device_list(
         output_rows(catalog)
     };
     let available = rows.len();
+    // The saved request enumerates the offline rows and the Override badge:
+    // the draft only ever adds its own unsaved marker, never a saved fact.
     let saved = if input {
-        &shell.settings.editor.device.audio.input_overrides
+        &snapshot.audio_settings.input_overrides
     } else {
-        &shell.settings.editor.device.audio.output_overrides
+        &snapshot.audio_settings.output_overrides
     };
     for id in saved.keys() {
         if !is_virtual_endpoint(catalog, id) && !rows.iter().any(|row| &row.endpoint_id == id) {
@@ -545,6 +505,15 @@ fn physical_device_list(
             })
             .map(|view| view.summary.clone())
             .unwrap_or_else(|| settings::stream_summary(backend, saved_request));
+        let saved_override = saved.contains_key(&row.endpoint_id);
+        // The draft's pending change is its own marker; the badges above it
+        // stay facts about the saved request.
+        let unsaved = overrides::draft_changes_device(
+            &shell.settings.editor.device.audio,
+            &snapshot.audio_settings,
+            &row.endpoint_id,
+            input,
+        );
         let this = cx.entity();
         let id = row.endpoint_id.clone();
         let backend_title = t!(backend.title()).into_owned();
@@ -615,8 +584,27 @@ fn physical_device_list(
                                 .when(default, |v| {
                                     v.child(badge(t!("Default"), theme::TEXT_MUTED))
                                 })
-                                .when(saved.contains_key(&id), |v| {
-                                    v.child(badge(t!("Override"), theme::controls::FOCUS))
+                                .when(saved_override, |v| {
+                                    v.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "device-saved-override-{id}"
+                                            )))
+                                            .aria_label(t!("Override"))
+                                            .child(badge(t!("Override"), theme::controls::FOCUS))
+                                            .gpui_test_observe(),
+                                    )
+                                })
+                                // A draft edit adds an explicit unsaved marker
+                                // instead of relabeling the saved Override.
+                                .when(unsaved, |v| {
+                                    v.child(
+                                        div()
+                                            .id(SharedString::from(format!("device-unsaved-{id}")))
+                                            .aria_label(t!("Unsaved edit"))
+                                            .child(badge(t!("Unsaved edit"), theme::WARNING))
+                                            .gpui_test_observe(),
+                                    )
                                 }),
                         ),
                 )

@@ -15,9 +15,54 @@ pub(crate) struct PreferenceStore {
     pub(crate) path: Option<PathBuf>,
     pub(crate) save: Option<Task<()>>,
     pub(crate) save_revision: u64,
+    /// The last reported preferences write, kept off the project status line:
+    /// Settings renders it under its own row, while the Project popover and
+    /// the recovery banner only speak for the project file (D10).
+    pub(crate) message: Option<PreferenceMessage>,
     pub(crate) quitting: Arc<AtomicBool>,
     pub(crate) plugin_write: Arc<Mutex<PluginPreferenceWrite>>,
     seen_plugin_config: Option<Arc<PluginScanConfig>>,
+}
+
+/// A preferences write's typed outcome, translated at paint. It never rides
+/// [`super::project::ProjectIo`]: saving preferences is not a project event,
+/// even though both surfaces live in the Settings footer.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PreferenceMessage {
+    /// The background write finished.
+    Saved,
+    /// The write is queued behind the serial preference writer.
+    Queued,
+    /// The write failed; `cause` is the persistence layer's Display prose.
+    Failed { cause: String },
+    /// No configuration directory could be resolved, so nothing was written.
+    DirectoryUnavailable,
+}
+
+impl PreferenceMessage {
+    pub(crate) fn text(&self) -> String {
+        self.text_in(&rust_i18n::locale())
+    }
+
+    /// [`text`] under an explicit locale — the locale-flip test's seam, so
+    /// parallel tests never touch the process-global locale.
+    pub(super) fn text_in(&self, locale: &str) -> String {
+        match self {
+            Self::Saved => t!("Preferences saved", locale = locale).to_string(),
+            Self::Queued => t!("Preferences save queued", locale = locale).to_string(),
+            Self::Failed { cause } => t!(
+                "Could not save preferences: %{error}",
+                locale = locale,
+                error = cause
+            )
+            .to_string(),
+            Self::DirectoryUnavailable => t!(
+                "User configuration directory is unavailable",
+                locale = locale
+            )
+            .to_string(),
+        }
+    }
 }
 
 impl PreferenceStore {

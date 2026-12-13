@@ -55,6 +55,37 @@ fn project_message_text_flips_with_the_locale() {
     );
 }
 
+#[test]
+fn preference_message_text_flips_with_the_locale() {
+    use crate::ui::shell::preferences::PreferenceMessage;
+
+    // Preference outcomes translate on their own channel, never through the
+    // project status line.
+    assert_eq!(
+        PreferenceMessage::Saved.text_in(ENGLISH),
+        "Preferences saved"
+    );
+    assert_eq!(
+        PreferenceMessage::Saved.text_in(SIMPLIFIED_CHINESE),
+        zh("Preferences saved")
+    );
+    assert_eq!(
+        PreferenceMessage::DirectoryUnavailable.text_in(ENGLISH),
+        "User configuration directory is unavailable"
+    );
+    let failed = PreferenceMessage::Failed {
+        cause: "disk full".into(),
+    };
+    assert_eq!(
+        failed.text_in(ENGLISH),
+        "Could not save preferences: disk full"
+    );
+    assert_eq!(
+        failed.text_in(SIMPLIFIED_CHINESE),
+        zh("Could not save preferences: %{error}").replace("%{error}", "disk full")
+    );
+}
+
 #[gpui_kit::test]
 fn recovery_launch_shows_project_actions_and_can_continue_stopped(
     cx: &mut gpui_kit::TestAppContext,
@@ -503,5 +534,49 @@ fn project_menu_lists_recents_and_closes_on_outside_press_and_escape(
     view.update(cx, |shell, _| assert!(!shell.chrome.project_menu));
     render(cx);
     cx.update(|window, _| assert!(window.try_find("project-popover").is_none()));
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn project_popover_reports_the_project_channel_only(cx: &mut gpui_kit::TestAppContext) {
+    use crate::ui::shell::preferences::PreferenceMessage;
+    use gpui_kit::{VisualTestContext, px, size, test::TestWindowExt};
+
+    fn render(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1200.), px(800.))));
+    view.update(cx, |shell, cx| {
+        // A finished preferences write sits on its own channel; the Project
+        // popover must not claim it as project news.
+        shell.preferences.message = Some(PreferenceMessage::Saved);
+        shell.chrome.project_menu = true;
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, _| {
+        assert!(window.find("project-popover").visible());
+        assert!(
+            window.try_find("project-status-message").is_none(),
+            "a preferences write must not borrow the project status line"
+        );
+    });
+    view.update(cx, |shell, cx| {
+        shell.project_io.message = Some(ProjectMessage::Saved);
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, _| {
+        assert_eq!(
+            window
+                .find("project-status-message")
+                .label()
+                .map(str::to_owned),
+            Some("Project saved".to_owned()),
+            "the popover still reports real project events"
+        );
+    });
     finish_service(runtime);
 }

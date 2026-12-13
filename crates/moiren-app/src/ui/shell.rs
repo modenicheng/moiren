@@ -262,6 +262,11 @@ pub(crate) struct MeteringInfra {
     pub(crate) meters: MeterSubscriptions,
     pub(crate) node_meter_points:
         std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<moiren_core::graph::NodeId>>>,
+    /// The visible cards that actually paint a spectrum body. Only these
+    /// hold a spectrum subscription, so an Eq card keeping its static
+    /// response curve never pays for an FFT nobody draws.
+    pub(crate) node_spectrum_points:
+        std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<moiren_core::graph::NodeId>>>,
     pub(crate) meter_points: std::rc::Rc<std::cell::Cell<(bool, bool)>>,
     /// One shared display + clip latch per live application row meter,
     /// keyed by the meter's id and pruned to the snapshot's session rows.
@@ -397,8 +402,7 @@ impl StudioShell {
         desktop: Option<WeakEntity<desktop::Desktop>>,
         startup: Option<crate::project::DesktopPreferences>,
     ) -> Self {
-        component::Theme::change(component::ThemeMode::Dark, Some(window), cx);
-        crate::ui::theme::apply_component_tokens(cx);
+        crate::ui::theme::install(window, cx);
         #[cfg(windows)]
         let touchpad = {
             let mut registration = super::touchpad::TouchpadRegistration::new();
@@ -435,8 +439,14 @@ impl StudioShell {
         let shell_entity = cx.entity();
         // Meter infrastructure: the mixer/graph/inspector meter layers and
         // their shared frames (see `meter_infra` below).
-        let (mixer_frame, graph_meter_frame, inspector_meters, inspector_meter_layer) =
-            Self::meter_infra(&shell_entity, &mixer_geometry, &graph_canvas_frame, cx);
+        let (
+            mixer_frame,
+            graph_meter_frame,
+            inspector_meters,
+            inspector_meter_layer,
+            plots,
+            plot_layer,
+        ) = Self::meter_infra(&shell_entity, &mixer_geometry, &graph_canvas_frame, cx);
         // Panel assembly: the page panel hosts and the toolbar/status
         // chrome (see `panel_assembly` below).
         let (
@@ -454,6 +464,7 @@ impl StudioShell {
             metering: MeteringInfra {
                 meters,
                 node_meter_points: Default::default(),
+                node_spectrum_points: Default::default(),
                 meter_points: Default::default(),
                 application_displays: BTreeMap::new(),
                 application_views: Vec::new(),
@@ -576,12 +587,15 @@ impl StudioShell {
                 dials: pages::inspector_dials::InspectorDials::new(window, cx),
                 meters: inspector_meters,
                 meter_layer: inspector_meter_layer,
+                plots,
+                plot_layer,
                 scroll: ScrollHandle::new(),
                 panel: inspector_panel,
                 collapsed_sections: 1 << sidebar::InspectorSection::DuckerAdvanced as u8,
                 section_focus: std::array::from_fn(|_| cx.focus_handle()),
                 observation: None,
                 observation_sampled: None,
+                danger: None,
             },
             library: sidebar::LibraryState {
                 scroll: ScrollHandle::new(),
@@ -770,6 +784,8 @@ impl StudioShell {
         Entity<graph::page::GraphMeterLayer>,
         sidebar::InspectorMeterFrame,
         Entity<sidebar::InspectorMeterLayer>,
+        graph::InspectorPlotFrame,
+        Entity<graph::InspectorPlotLayer>,
     ) {
         let mixer_meters = std::rc::Rc::new(std::cell::RefCell::new(
             mixer::page::MixerMeters::new(shell_entity.downgrade(), mixer_geometry.clone()),
@@ -785,11 +801,19 @@ impl StudioShell {
                 sidebar::InspectorMeters::new(shell_entity.downgrade(), inspector_meters.clone()),
             )))
         });
+        let plots = graph::InspectorPlotFrame::default();
+        let plot_layer = cx.new(|_| {
+            graph::InspectorPlotLayer::new(std::rc::Rc::new(std::cell::RefCell::new(
+                graph::InspectorPlots::new(shell_entity.downgrade(), plots.clone()),
+            )))
+        });
         (
             mixer_frame,
             graph_meter_frame,
             inspector_meters,
             inspector_meter_layer,
+            plots,
+            plot_layer,
         )
     }
 
@@ -1403,6 +1427,7 @@ impl StudioShell {
         fault_popover::sync(self, cx);
         status::sync(self, window);
         self.sync_node_name(window, cx);
+        self.sync_danger(cx);
         self.sync_media_playlist_edit(cx);
         self.keep_graph_focus(window, cx);
         self.sync_export_controls(window, cx);
@@ -1465,6 +1490,7 @@ impl Render for StudioShell {
         if !matches!(self.presentation.page(), Page::Graph | Page::Mixer) {
             self.metering.meter_points.set((false, false));
             self.metering.node_meter_points.borrow_mut().clear();
+            self.metering.node_spectrum_points.borrow_mut().clear();
         }
         if !visible {
             self.metering

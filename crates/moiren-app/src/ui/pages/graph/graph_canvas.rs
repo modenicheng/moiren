@@ -566,7 +566,7 @@ impl CanvasWorld {
                 CardKnob {
                     control,
                     label,
-                    value_text: control.value_text(value),
+                    value_text: control.snapshot_text(state, value),
                     position: control.position(value),
                     origin: control.spec().origin as f32,
                 }

@@ -115,7 +115,7 @@ impl RenderOnce for WindowControlButton {
     }
 }
 
-/// Workspace tab; the owner controls selection and navigation.
+/// Workspace or page tab; the owner controls selection and navigation.
 #[derive(IntoElement)]
 pub struct WorkspaceTab {
     id: ElementId,
@@ -125,6 +125,7 @@ pub struct WorkspaceTab {
     enabled: bool,
     on_click: Option<ClickHandler>,
     sample: Option<SampleState>,
+    page: bool,
 }
 
 impl WorkspaceTab {
@@ -137,7 +138,17 @@ impl WorkspaceTab {
             enabled: true,
             on_click: None,
             sample: None,
+            page: false,
         }
+    }
+    /// Lays the tab out for a page toolbar instead of the workspace strip:
+    /// content width and the parent's full height, without the workspace
+    /// tab's fixed basis and toolbar height. The text, hover fill, accent
+    /// underline, selection semantics and keyboard behaviour stay one
+    /// implementation — only the metrics differ.
+    pub fn page(mut self) -> Self {
+        self.page = true;
+        self
     }
     pub fn icon(mut self, icon: ActionIcon) -> Self {
         self.icon = Some(icon);
@@ -204,16 +215,6 @@ impl RenderOnce for WorkspaceTab {
         )
         .role(Role::Tab)
         .aria_selected(self.active)
-        // Elasticity (design 21 §2): the tab's width is a flex basis with a
-        // shrink floor, not a fixed extent — `styled_control`'s `flex_none`
-        // is overridden so the toolbar can reclaim space when the window
-        // narrows, while the basis keeps the approved uniform width at rest.
-        // The label wraps in a `min_w_0 + truncate` div so a squeezed tab
-        // ellipsizes instead of painting past its bounds.
-        .flex_initial()
-        .flex_basis(px(t::TAB_WIDTH))
-        .min_w(px(t::TAB_MIN_WIDTH))
-        .h(px(t::TOOLBAR))
         .px(px(theme::SPACE_3))
         .gap(px(theme::SPACE_2))
         .font_family(t::FONT)
@@ -239,6 +240,21 @@ impl RenderOnce for WorkspaceTab {
         })
         .when_some(self.on_click, |s, handler| {
             s.on_click(move |e, w, cx| handler(e, w, cx))
+        })
+        // Elasticity (design 21 §2): the workspace tab's width is a flex
+        // basis with a shrink floor, not a fixed extent — `styled_control`'s
+        // `flex_none` is overridden so the toolbar can reclaim space when the
+        // window narrows, while the basis keeps the approved uniform width at
+        // rest. The label wraps in a `min_w_0 + truncate` div so a squeezed
+        // tab ellipsizes instead of painting past its bounds. The page layout
+        // keeps the transmitted flex_none (content width) and fills its own
+        // toolbar row; it is square, like the quiet page tabs it replaces.
+        .when(self.page, |tab| tab.h_full().rounded_none())
+        .when(!self.page, |tab| {
+            tab.flex_initial()
+                .flex_basis(px(t::TAB_WIDTH))
+                .min_w(px(t::TAB_MIN_WIDTH))
+                .h(px(t::TOOLBAR))
         })
     }
 }

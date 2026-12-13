@@ -93,7 +93,14 @@ pub(in crate::ui::shell) fn menu(shell: &StudioShell, cx: &Context<StudioShell>)
     }
     let popover = popover
         .when_some(shell.project_io.message.clone(), |v, message| {
-            v.child(label(message_text(&message)))
+            let text = message_text(&message);
+            v.child(
+                div()
+                    .id("project-status-message")
+                    .aria_label(text.clone())
+                    .child(label(text))
+                    .gpui_test_observe(),
+            )
         })
         .child(label(t!("Opening a project keeps audio stopped.")));
     occluding_page(

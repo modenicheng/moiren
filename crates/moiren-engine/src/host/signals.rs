@@ -953,8 +953,12 @@ impl SignalHub {
             .expect("validated IO port");
             let topic = &directory.levels[&(node.id(), port.id(), port.channels())];
             levels.insert(node.id(), topic.clone());
-            if let Some(NodeConfig::SpectrumAnalyzer(settings)) = project.nodes.get(&node.id()) {
-                let topic = &directory.spectra[&(node.id(), node.channels(), settings.fft_size)];
+            if let Some(settings) = project
+                .nodes
+                .get(&node.id())
+                .and_then(NodeConfig::spectrum_settings)
+            {
+                let topic = &directory.spectra[&(node.id(), port.channels(), settings.fft_size)];
                 spectra.insert(node.id(), topic.clone());
             }
             if let Some(kind) = project.nodes.get(&node.id()).and_then(ReductionKind::of) {

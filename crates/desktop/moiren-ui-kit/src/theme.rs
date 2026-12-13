@@ -41,10 +41,14 @@ pub const TEXT_FAINT: Hsla = hsla(0.602564, 0.127451, 0.6, 1.0); // #8c96a6
 
 // --- Semantic status -------------------------------------------------------
 pub const WARNING: Hsla = hsla(0.120155, 0.964126, 0.562745, 1.0);
-/// Text on a solid `WARNING` fill: the window's own ink. The warning color
-/// is a bright amber, and the white the accent and danger skins set on
-/// their fills sinks into it; dark text on it reads at a glance.
+/// Text on a solid bright status fill (`WARNING` amber or `DANGER` red): the
+/// window's own ink. Both fills are light enough that the white accent ink
+/// sinks into them (WCAG contrast 2.5–3.8:1); the dark ink reads at 5.1–7.8:1,
+/// so the warning and danger skins share it instead of `ON_ACCENT`.
 pub const ON_WARNING: Hsla = WINDOW_BG;
+/// The dark ink of [`ON_WARNING`] on a `DANGER` fill, named for the role so
+/// the danger skins do not reach for the amber token.
+pub const ON_DANGER: Hsla = ON_WARNING;
 pub const DANGER: Hsla = hsla(0.0, 0.90604, 0.707843, 1.0); // #f87171
 /// Faint red wash layered over a faulted object's own surface (graph card
 /// body, mixer strip): DANGER at low alpha so the underlying surface keeps
@@ -85,7 +89,9 @@ pub const LIBRARY_RAIL_WIDTH: f32 = 44.;
 pub const INSPECTOR_WIDTH: f32 = 280.;
 pub const NODE_WIDTH: f32 = 270.;
 pub const NODE_SOURCE: Hsla = hsla(0.439203, 0.643725, 0.515686, 1.);
-pub const NODE_SINK: Hsla = hsla(0.125581, 0.964126, 0.562745, 1.);
+/// FRONTEND §5.2 `node/sink` is the warning amber; alias the token instead
+/// of carrying a second, slightly different value for the same color.
+pub const NODE_SINK: Hsla = WARNING;
 pub const CANVAS_GRID: f32 = 24.;
 /// The reading measure of content pages' centered column (settings groups,
 /// the devices page's lists). Workstation surfaces that browse documents of
@@ -345,6 +351,16 @@ pub const TEXT_SM: f32 = 12.;
 pub const TEXT_MD: f32 = 13.;
 pub const TEXT_LG: f32 = 15.;
 
+/// Line heights paired with the size ladder from FRONTEND §5.4. A shared text
+/// helper sets both, so labels, body lines and headings use the design's
+/// boxes instead of gpui's default φ line box (1.618 × the font size). Dense
+/// readouts (`TEXT_TINY`/`TEXT_MICRO`) deliberately stay outside this pairing:
+/// their tight boxes are the exception, not a size to round up.
+pub const LINE_CAPTION: f32 = 14.; // UI/Caption, UI/Label Small, Mono/Metric
+pub const LINE_LABEL: f32 = 16.; // UI/Label, Mono/Value
+pub const LINE_BODY: f32 = 18.; // UI/Body
+pub const LINE_HEADING: f32 = 20.; // UI/Heading
+
 // --- Alpha system (design 21 §1.3) ------------------------------------------
 /// Selection wash over content the selection must not obscure (the canvas
 /// marquee fill).
@@ -402,7 +418,89 @@ pub fn apply_component_tokens(cx: &mut gpui_kit::App) {
         c.danger = DANGER;
         c.danger_hover = controls::DANGER_HOVER;
         c.danger_active = controls::DANGER_PRESSED;
-        c.danger_foreground = controls::ON_ACCENT;
+        // The danger fill is a light red; dark ink clears AA where white does not.
+        c.danger_foreground = ON_DANGER;
         c.selection = soft(controls::PRIMARY);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `0xRRGGBB`, rounding channels the way the app's plugin-strip guard does.
+    fn rgb8(color: gpui_kit::Hsla) -> u32 {
+        let rgba = color.to_rgb();
+        ((rgba.r * 255.0).round() as u32) << 16
+            | ((rgba.g * 255.0).round() as u32) << 8
+            | (rgba.b * 255.0).round() as u32
+    }
+
+    fn channel_luminance(channel: f32) -> f32 {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(color: gpui_kit::Hsla) -> f32 {
+        let rgba = color.to_rgb();
+        0.2126 * channel_luminance(rgba.r)
+            + 0.7152 * channel_luminance(rgba.g)
+            + 0.0722 * channel_luminance(rgba.b)
+    }
+
+    fn contrast(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        let (high, low) = if a >= b { (a, b) } else { (b, a) };
+        (high + 0.05) / (low + 0.05)
+    }
+
+    #[test]
+    fn node_sink_is_the_documented_warning_amber() {
+        assert_eq!(rgb8(NODE_SINK), 0xfbbf24);
+        assert_eq!(rgb8(NODE_SINK), rgb8(WARNING));
+    }
+
+    #[test]
+    fn bright_status_fills_use_dark_ink_for_aa_contrast() {
+        for fill in [
+            WARNING,
+            DANGER,
+            controls::DANGER_HOVER,
+            controls::DANGER_PRESSED,
+        ] {
+            assert!(
+                contrast(ON_DANGER, fill) >= 4.5,
+                "dark ink on #{:06x} must reach WCAG AA",
+                rgb8(fill)
+            );
+        }
+        // The accent's white is the ink this replaced; keep the evidence that
+        // it cannot carry text on the danger fill.
+        for fill in [DANGER, controls::DANGER_HOVER, controls::DANGER_PRESSED] {
+            assert!(
+                contrast(controls::ON_ACCENT, fill) < 4.5,
+                "white on #{:06x} must stay below AA",
+                rgb8(fill)
+            );
+        }
+    }
+
+    #[test]
+    fn control_sizes_track_the_type_ladder() {
+        use controls::{ControlSize, Density};
+        for density in [Density::Comfortable, Density::Compact] {
+            let small = ControlSize::Small.metrics(density);
+            assert_eq!(small.font, TEXT_CAPTION);
+            assert_eq!(small.line_height, LINE_CAPTION);
+            let medium = ControlSize::Medium.metrics(density);
+            assert_eq!(medium.font, TEXT_SM);
+            assert_eq!(medium.line_height, LINE_LABEL);
+            let large = ControlSize::Large.metrics(density);
+            assert_eq!(large.font, TEXT_MD);
+            assert_eq!(large.line_height, LINE_BODY);
+        }
+    }
 }

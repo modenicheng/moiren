@@ -20,6 +20,7 @@
 //!
 //! [`occluding_page`]: crate::ui::widgets::occluding_page::occluding_page
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use moiren_i18n::t;
@@ -96,6 +97,53 @@ const FADE_IN: Duration = Duration::from_millis(140);
 const ITEM_HEIGHT: f32 = 22.;
 const DOT_SIZE: f32 = 8.;
 const SCAN_TRACK_WIDTH: f32 = 44.;
+
+/// Where the bar's rate, buffer, and format readings come from. The bar shows
+/// one reading per item, so the reading must name its own fact: a measurement
+/// of the running device, the request a running session applied, or the saved
+/// request that only takes effect at the next start. Without the tag the same
+/// digits silently change meaning as the session starts and stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadoutSource {
+    /// The running device's observed stream.
+    Measured,
+    /// The running session's applied request, while no device stream is
+    /// measured (a virtual-only graph, for example).
+    Applied,
+    /// The saved request; it takes effect at the next start.
+    Requested,
+}
+
+impl ReadoutSource {
+    /// The short visible tag after the reading.
+    fn tag(self) -> Cow<'static, str> {
+        match self {
+            Self::Measured => t!("Measured"),
+            Self::Applied => t!("Applied"),
+            Self::Requested => t!("Requested"),
+        }
+    }
+
+    /// The full explanation for the buffer item's tooltip and accessible
+    /// label; the tag alone is deliberately terse.
+    fn detail(self) -> String {
+        match self {
+            Self::Measured => t!("Measured from the running device").into_owned(),
+            Self::Applied => {
+                t!("Applied by the running session; no device stream is measured").into_owned()
+            }
+            Self::Requested => t!("Saved request; it applies at the next start").into_owned(),
+        }
+    }
+
+    /// The reading with its visible tag and the full explanation, as the
+    /// item's accessible label and tooltip. The tag leads, so assistive
+    /// readers and hover text hear the same source the bar paints instead of
+    /// a sentence that drops it.
+    fn description(self, reading: &str) -> String {
+        format!("{reading} — {}: {}", self.tag(), self.detail())
+    }
+}
 
 /// Reconciles hover-open panels with the window's hovered flag: the first
 /// render that observes the pointer gone closes the panel and drops the
@@ -298,6 +346,9 @@ fn anchor(
     item: StatusItem,
     text_color: Hsla,
     fill: Option<Hsla>,
+    // The item's accessible label, when the visible children (an icon plus
+    // a truncated name) do not read as one fact on their own.
+    accessibility: Option<SharedString>,
     content: impl IntoIterator<Item = AnyElement>,
 ) -> AnyElement {
     let this = cx.entity();
@@ -322,6 +373,7 @@ fn anchor(
                 .rounded(px(theme::RADIUS_SM))
                 .text_size(px(theme::TEXT_SM))
                 .text_color(text_color)
+                .when_some(accessibility, |el, label| el.aria_label(label))
                 .map(|el| match fill {
                     // The failed phase wears its fill at rest; hover only
                     // lifts it within the danger family.
@@ -399,6 +451,7 @@ pub(super) fn phase_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
         StatusItem::Engine,
         text_color,
         fill,
+        Some(presentation::phase_text(snapshot).into_owned().into()),
         [marker, label],
     )
 }
@@ -545,10 +598,11 @@ pub(super) fn clock_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
         Some(stream) => sink_device_name(snapshot, stream.node),
         None => prospective_master_name(snapshot),
     };
-    let label = match name {
-        Some(name) => chrome::truncate_name(&name, chrome::STATUS_NAME_LIMIT),
+    let label = match &name {
+        Some(name) => chrome::truncate_name(name, chrome::STATUS_NAME_LIMIT),
         None => "—".to_string(),
     };
+    let accessible = name.clone().unwrap_or_else(|| "—".to_string());
     let content = [
         glyph("icons/clock.svg", theme::TEXT_FAINT),
         div().whitespace_nowrap().child(label).into_any_element(),
@@ -559,6 +613,7 @@ pub(super) fn clock_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
         StatusItem::Clock,
         theme::TEXT_MUTED,
         None,
+        Some(accessible.into()),
         content,
     )
 }
@@ -566,7 +621,8 @@ pub(super) fn clock_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
 /// The display name of the device a sink node renders to. The raw catalog
 /// is the honest source here — the clock identifies a device that is or will
 /// be running, which can sit outside the settings page's backend-filtered
-/// rows — and an unresolvable binding falls back to the node's own label.
+/// rows — so resolution is the shared physical-output lookup, ASIO drivers
+/// included; an unresolvable binding falls back to the node's own label.
 pub(super) fn sink_device_name(
     snapshot: &AppSnapshot,
     node: moiren_core::graph::NodeId,
@@ -577,13 +633,9 @@ pub(super) fn sink_device_name(
             .output_endpoint_id
             .as_deref()
             .and_then(|endpoint| {
-                snapshot
-                    .catalog
-                    .outputs
-                    .iter()
-                    .find(|row| row.endpoint_id == endpoint)
-                    .map(|row| row.name.clone())
+                crate::ui::state::physical_device_row(&snapshot.catalog, endpoint, false)
             })
+            .map(|row| row.name.clone())
             .unwrap_or_else(|| state.label.clone()),
     )
 }
@@ -598,19 +650,30 @@ fn prospective_master_name(snapshot: &AppSnapshot) -> Option<String> {
     }
 }
 
+/// The statistics window's shortfall count as a reading, or `None` while the
+/// window has not started (no observation has primed a baseline yet): an
+/// unstarted window is unknown, never a measured zero. Once started, zero is
+/// a fact and reads as `0`.
+pub(super) fn xrun_window_total(stats: &crate::ui::monitoring::runtime::XrunStats) -> Option<u64> {
+    stats.started_at().map(|_| stats.total())
+}
+
 /// The XRUN item: count plus the share of rendered blocks, warning colored
 /// while any shortfall happened in this statistics window.
 pub(super) fn xrun_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let stats = &shell.state.read(cx).runtime.xruns;
-    let total = stats.total();
-    let value = match stats.percent() {
-        _ if total == 0 => "0".to_string(),
-        Some(percent) => format!(
-            "{total} / {}",
-            presentation::percent_text(f64::from(percent))
-        ),
-        None => total.to_string(),
+    let value = match xrun_window_total(stats) {
+        None => "—".to_string(),
+        Some(0) => "0".to_string(),
+        Some(total) => match stats.percent() {
+            Some(percent) => format!(
+                "{total} / {}",
+                presentation::percent_text(f64::from(percent))
+            ),
+            None => total.to_string(),
+        },
     };
+    let total = stats.total();
     let value_color = if total > 0 {
         theme::WARNING
     } else {
@@ -630,6 +693,7 @@ pub(super) fn xrun_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         cx,
         StatusItem::Xrun,
         theme::TEXT_MUTED,
+        None,
         None,
         content,
     )
@@ -655,30 +719,61 @@ pub(super) fn perf_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         StatusItem::Perf,
         theme::TEXT_MUTED,
         None,
+        None,
         content,
     )
 }
 
-/// Rate and buffer for the bar and the info panel: the measured master
-/// output while running, the configured processing values otherwise.
-pub(super) fn rate_and_buffer(snapshot: &AppSnapshot) -> (u32, u32) {
-    match presentation::master_stream(snapshot) {
-        Some(stream) => (stream.sample_rate, stream.buffer_frames),
-        None => {
-            let processing = snapshot
-                .active_audio_settings
-                .as_ref()
-                .unwrap_or(&snapshot.audio_settings)
-                .processing;
-            (processing.sample_rate, processing.block_frames)
-        }
+/// The processing request behind the bar while no device stream is measured:
+/// the running session's applied request when one exists, the saved request
+/// otherwise.
+fn config_request(snapshot: &AppSnapshot) -> (&crate::service::AudioSettings, ReadoutSource) {
+    match snapshot.active_audio_settings.as_ref() {
+        Some(settings) => (settings, ReadoutSource::Applied),
+        None => (&snapshot.audio_settings, ReadoutSource::Requested),
     }
 }
 
+/// Rate and buffer for the bar and the info panel, with the fact they came
+/// from: the measured master output while one runs, the applied/saved
+/// processing request otherwise.
+pub(super) fn rate_and_buffer_with_source(snapshot: &AppSnapshot) -> (u32, u32, ReadoutSource) {
+    if let Some(stream) = presentation::master_stream(snapshot) {
+        return (
+            stream.sample_rate,
+            stream.buffer_frames,
+            ReadoutSource::Measured,
+        );
+    }
+    let (settings, source) = config_request(snapshot);
+    (
+        settings.processing.sample_rate,
+        settings.processing.block_frames,
+        source,
+    )
+}
+
+/// The source tag as the bar paints it: a caption after the value, low
+/// contrast so it never competes with the reading itself.
+fn source_tag(source: ReadoutSource) -> AnyElement {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(px(theme::TEXT_CAPTION))
+        .text_color(theme::TEXT_FAINT)
+        .child(source.tag())
+        .into_any_element()
+}
+
 /// The buffer item: static text, no panel — the format item's panel owns
-/// the surrounding facts.
+/// the surrounding facts. The tag names the source of the frames, so a
+/// request shown while stopped never reads as a measured buffer.
 pub(super) fn buffer_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
-    let (rate, frames) = rate_and_buffer(&shell.state.read(cx).snapshot);
+    let snapshot = &shell.state.read(cx).snapshot;
+    let (rate, frames, source) = rate_and_buffer_with_source(snapshot);
+    let reading = presentation::buffer_text(frames, rate);
+    let description = source.description(&reading);
+    let tip = SharedString::from(description.clone());
     div()
         .id("statusbar-buffer")
         .flex()
@@ -689,41 +784,44 @@ pub(super) fn buffer_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
         .px(px(theme::SPACE_2))
         .text_size(px(theme::TEXT_SM))
         .text_color(theme::TEXT_MUTED)
+        .aria_label(description)
+        .tooltip(move |window, cx| component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(glyph("icons/gauge.svg", theme::TEXT_FAINT))
-        .child(
-            div()
-                .font_family(theme::FONT_MONO)
-                .child(presentation::buffer_text(frames, rate)),
-        )
+        .child(div().font_family(theme::FONT_MONO).child(reading))
+        .child(source_tag(source))
         .gpui_test_observe()
         .into_any_element()
 }
 
 /// The format item: rate and bit depth — the measured device format while
-/// running, the configured engine precision otherwise — with the engine
-/// information panel hanging off it.
+/// running, the applied/saved processing precision otherwise — with the
+/// engine information panel hanging off it.
 pub(super) fn format_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let snapshot = &shell.state.read(cx).snapshot;
-    let (rate, depth) = match presentation::master_stream(snapshot) {
-        Some(stream) => (stream.sample_rate, t!(stream.format.title()).into_owned()),
+    let (rate, depth, source) = match presentation::master_stream(snapshot) {
+        Some(stream) => (
+            stream.sample_rate,
+            t!(stream.format.title()).into_owned(),
+            ReadoutSource::Measured,
+        ),
         None => {
-            let processing = snapshot
-                .active_audio_settings
-                .as_ref()
-                .unwrap_or(&snapshot.audio_settings)
-                .processing;
+            let (settings, source) = config_request(snapshot);
             (
-                processing.sample_rate,
-                t!(processing.precision.title()).into_owned(),
+                settings.processing.sample_rate,
+                t!(settings.processing.precision.title()).into_owned(),
+                source,
             )
         }
     };
+    let reading = presentation::format_short_text(rate, Some(depth.into()));
+    let accessible = source.description(&reading);
     let content = [
         glyph("icons/wave.svg", theme::TEXT_FAINT),
         div()
             .font_family(theme::FONT_MONO)
-            .child(presentation::format_short_text(rate, Some(depth.into())))
+            .child(reading)
             .into_any_element(),
+        source_tag(source),
     ];
     anchor(
         shell,
@@ -731,6 +829,109 @@ pub(super) fn format_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
         StatusItem::Format,
         theme::TEXT_MUTED,
         None,
+        Some(accessible.into()),
         content,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReadoutSource, rate_and_buffer_with_source, sink_device_name, xrun_window_total};
+    use std::time::Instant;
+
+    /// The compact bar names the source of its rate/buffer/format readings:
+    /// the saved request while no session runs, the applied request while one
+    /// runs without a measured device stream. The measured branch needs a live
+    /// device observation, so it is exercised by the projections' own tests.
+    #[test]
+    fn compact_readings_name_their_source() {
+        use crate::service::{ServiceContext, snapshot};
+
+        let mut snapshot = snapshot(&ServiceContext::default());
+        assert_eq!(
+            rate_and_buffer_with_source(&snapshot).2,
+            ReadoutSource::Requested,
+            "no session has run: the reading is the saved request"
+        );
+        assert_eq!(
+            rate_and_buffer_with_source(&snapshot).0,
+            snapshot.audio_settings.processing.sample_rate
+        );
+        snapshot.active_audio_settings = Some(snapshot.audio_settings.clone());
+        assert_eq!(
+            rate_and_buffer_with_source(&snapshot).2,
+            ReadoutSource::Applied,
+            "a running session's request is applied, not the unmeasured default"
+        );
+    }
+
+    /// Before the first observation primes a baseline the window has not
+    /// started: the bar and the panel must both read `—`, not a measured `0`.
+    /// A started window with no shortfall is a real zero and stays `0`.
+    #[test]
+    fn the_xrun_reading_is_unknown_until_the_window_starts() {
+        use crate::ui::monitoring::runtime::{StreamCounters, XrunStats};
+        use moiren_core::graph::{LogicalGraph, NodeKind};
+
+        let mut stats = XrunStats::default();
+        assert_eq!(xrun_window_total(&stats), None, "no window has started");
+
+        let node = LogicalGraph::new()
+            .create_node(NodeKind::Sink, 2)
+            .expect("sink node");
+        let now = Instant::now();
+        let counters = |xruns| StreamCounters {
+            node,
+            xruns,
+            native_xruns: 0,
+            engine_blocks: xruns * 1_000,
+        };
+        stats.ingest(1, &[counters(0)], now);
+        assert_eq!(
+            xrun_window_total(&stats),
+            Some(0),
+            "a measured zero is a fact, not an unknown"
+        );
+        stats.ingest(1, &[counters(3)], now);
+        assert_eq!(xrun_window_total(&stats), Some(3));
+    }
+
+    /// The clock's sink name resolution is the shared physical-output lookup,
+    /// so an ASIO master shows its driver name exactly as the devices page
+    /// spells it. An unresolvable binding still falls back to the node label.
+    #[test]
+    fn sink_device_name_resolves_asio_outputs() {
+        use crate::service::{DeviceCatalog, DeviceRow, ServiceContext, snapshot};
+        use moiren_core::graph::NodeKind;
+        use std::sync::Arc;
+
+        let mut snapshot = snapshot(&ServiceContext::default());
+        let graph = Arc::make_mut(&mut snapshot.graph);
+        let sink = graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Sink)
+            .unwrap()
+            .id();
+        let entry = graph
+            .nodes
+            .iter_mut()
+            .find(|entry| entry.id == sink)
+            .unwrap();
+        entry.output_endpoint_id = Some("asio:{probe}".into());
+        let label = entry.label.clone();
+        assert_eq!(sink_device_name(&snapshot, sink), Some(label));
+        snapshot.catalog = Arc::new(DeviceCatalog {
+            asio_drivers: vec![DeviceRow {
+                endpoint_id: "asio:{probe}".into(),
+                name: "Probe ASIO driver".into(),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            sink_device_name(&snapshot, sink).as_deref(),
+            Some("Probe ASIO driver")
+        );
+    }
 }

@@ -57,6 +57,12 @@ pub(crate) struct InspectorKey {
     /// arming time stays out — an expired arming retires through the
     /// patience timer, whose `None` moves this key itself.
     media_clear_confirm: Option<(moiren_core::graph::NodeId, u64)>,
+    /// The destructive action waiting on its confirming press (the node
+    /// delete and the route disconnect share one two-step confirmation):
+    /// the exact target, without the arming time. Arming, confirming and
+    /// the patience restore each rebuild the cached panel exactly once; an
+    /// expired arming retires through its timer, whose `None` moves the key.
+    danger: Option<DangerTarget>,
     /// The media import dialog is in flight: the media section's two import
     /// entries wear their disabled skin from it, so the dialog opening and
     /// closing must reach the cached panel.
@@ -113,10 +119,17 @@ impl CachedPanel for InspectorPanel {
                 .graph_view
                 .media_clear_confirm
                 .map(|confirm| confirm.target()),
+            danger: shell.inspector.danger.map(|armed| armed.target),
             media_import_dialog: shell.graph_view.media_import_dialog,
             editing_dial: shell.inspector.dials.editing,
-            editing_value: shell.mixer.presentation.editing_value,
-            editing_balance: shell.mixer.presentation.editing_balance,
+            editing_value: shell
+                .mixer
+                .presentation
+                .fader_editor(crate::ui::editors::EditSurface::Inspector),
+            editing_balance: shell
+                .mixer
+                .presentation
+                .balance_editor(crate::ui::editors::EditSurface::Inspector),
             editing_node_gain: shell.mixer.presentation.editing_node_gain,
             editing_node_pan: shell.mixer.presentation.editing_node_pan,
             editing_send: shell.mixer.presentation.editing_send,
@@ -150,9 +163,11 @@ impl CachedPanel for InspectorPanel {
     }
 
     fn on_rebuild(&self, shell: &mut Self::Owner) {
-        // The inspector's canvases register their meter tracks during this
-        // same layout pass; stale placements must not survive a rebuild.
+        // The inspector's canvases register their meter tracks and plot
+        // plates during this same layout pass; stale placements must not
+        // survive a rebuild.
         shell.inspector.meters.reset();
+        shell.inspector.plots.reset();
     }
 
     fn observe_nested(
@@ -479,6 +494,7 @@ pub(super) fn inspector_host(
             inspector_panel_for(shell, window),
         ))
         .child(shell.inspector.meter_layer.clone())
+        .child(shell.inspector.plot_layer.clone())
         .child(edge_handle(
             "inspector-toggle",
             shell.chrome.inspector_open,
@@ -535,6 +551,158 @@ impl InspectorSection {
     }
 }
 
+/// One destructive inspector action's exact target: the node a delete would
+/// remove, or the route a disconnect would cut. The inspector shows one
+/// question at a time, and the question belongs to the object the inspector
+/// is currently showing (see [`StudioShell::sync_danger`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DangerTarget {
+    DeleteNode(moiren_core::graph::NodeId),
+    DisconnectRoute(moiren_core::graph::PortId, moiren_core::graph::PortId),
+}
+
+/// How long after arming a press is swallowed whole: no action, and the
+/// arming time stands, so patience keeps running from the first press. The
+/// values match the media clear action's two-step confirmation (design 28
+/// R-10), the repository's settled pattern for costly in-place actions.
+pub(crate) const DANGER_DEAD_ZONE: Duration = Duration::from_millis(800);
+
+/// How long an arming waits for its confirming press before the inspector
+/// restores the resting face on its own.
+pub(crate) const DANGER_PATIENCE: Duration = Duration::from_secs(3);
+
+/// The armed destructive action: its exact target and when the first press
+/// armed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArmedDanger {
+    pub(crate) target: DangerTarget,
+    pub(crate) armed_at: Instant,
+}
+
+impl ArmedDanger {
+    /// Whether the arming has outlived [`DANGER_PATIENCE`] at `now`: an
+    /// expired arming counts as no confirmation at all.
+    pub(crate) fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.armed_at) >= DANGER_PATIENCE
+    }
+}
+
+/// What a press on a destructive action does against the confirmation state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DangerPress {
+    /// No live arming for this target: the press arms one.
+    Arm,
+    /// A live arming names this target, but the press falls inside its dead
+    /// zone: ignored, the arming time stands.
+    DeadZone,
+    /// Confirmed: the caller dispatches the edit and drops the state.
+    Confirm,
+}
+
+/// Pure: the verdict for a press on `target` at `now`. An arming for another
+/// target and an expired one both re-arm; a live one for the same target
+/// waits out the dead zone before it confirms.
+pub(crate) fn danger_press(
+    armed: Option<ArmedDanger>,
+    target: DangerTarget,
+    now: Instant,
+) -> DangerPress {
+    let Some(armed) = armed.filter(|armed| !armed.expired(now)) else {
+        return DangerPress::Arm;
+    };
+    if armed.target != target {
+        return DangerPress::Arm;
+    }
+    if now.saturating_duration_since(armed.armed_at) < DANGER_DEAD_ZONE {
+        return DangerPress::DeadZone;
+    }
+    DangerPress::Confirm
+}
+
+impl StudioShell {
+    /// Whether `target` is wearing its confirming face right now: the arming
+    /// names it and has not expired.
+    pub(crate) fn danger_armed(&self, target: DangerTarget) -> bool {
+        self.inspector
+            .danger
+            .is_some_and(|armed| armed.target == target && !armed.expired(Instant::now()))
+    }
+
+    /// One press on a destructive action, shared by the node inspector's
+    /// delete and the connection inspector's disconnect: the first press
+    /// arms the in-place question and reports `false`; a press past the dead
+    /// zone on the same target reports `true` so the caller dispatches the
+    /// already-undoable edit. A press on another target re-arms instead.
+    pub(crate) fn press_danger(&mut self, target: DangerTarget, cx: &mut Context<Self>) -> bool {
+        match danger_press(self.inspector.danger, target, Instant::now()) {
+            // The dead zone swallows the press whole: no dispatch, no
+            // re-arm — patience keeps running from the first press.
+            DangerPress::DeadZone => false,
+            DangerPress::Arm => {
+                self.arm_danger(target, cx);
+                false
+            }
+            DangerPress::Confirm => {
+                self.inspector.danger = None;
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    fn arm_danger(&mut self, target: DangerTarget, cx: &mut Context<Self>) {
+        let armed = ArmedDanger {
+            target,
+            armed_at: Instant::now(),
+        };
+        self.inspector.danger = Some(armed);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DANGER_PATIENCE).await;
+            let _ = this.update(cx, |shell, cx| {
+                if shell.inspector.danger == Some(armed) {
+                    shell.inspector.danger = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Render-time reconciliation (called from [`Self::sync_presentation`]):
+    /// the question belongs to the object the inspector currently shows, so
+    /// a selection switch (including a project load, which clears the
+    /// selection), the target leaving the graph, or an expired arming all
+    /// retire it. Never notifies: the frame that runs it paints the resting
+    /// face, and the cached panel's key drops the target in the same frame.
+    pub(crate) fn sync_danger(&mut self, cx: &mut Context<Self>) {
+        let Some(armed) = self.inspector.danger else {
+            return;
+        };
+        if armed.expired(Instant::now()) {
+            self.inspector.danger = None;
+            return;
+        }
+        let state = self.state.read(cx);
+        let graph = &state.snapshot.graph.graph;
+        let live = match armed.target {
+            DangerTarget::DeleteNode(id) => {
+                self.selection.node == Some(id) && graph.get_node(id).is_ok()
+            }
+            DangerTarget::DisconnectRoute(source, destination) => {
+                self.selection.route == Some((source, destination))
+                    && graph
+                        .edges()
+                        .iter()
+                        .any(|edge| edge.src_port() == source && edge.dst_port() == destination)
+            }
+        };
+        if !live {
+            self.inspector.danger = None;
+        }
+    }
+}
+
 /// The inspector column's shell-owned editors, meter layer, scroll and
 /// disclosure state. Each section has its own bit, with only advanced controls initially collapsed.
 pub(crate) struct InspectorState {
@@ -558,6 +726,12 @@ pub(crate) struct InspectorState {
     pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
     pub(crate) meters: InspectorMeterFrame,
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,
+    /// The plot bounds the cached panel registered this rebuild, painted
+    /// live by [`crate::ui::pages::graph::InspectorPlots`]: the cached
+    /// panel freezes per-frame paint, so the analyzer trace and response
+    /// belong on the layer.
+    pub(crate) plots: crate::ui::pages::graph::InspectorPlotFrame,
+    pub(crate) plot_layer: Entity<crate::ui::pages::graph::InspectorPlotLayer>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) panel: Entity<InspectorPanelHost>,
     pub(super) collapsed_sections: u16,
@@ -572,6 +746,11 @@ pub(crate) struct InspectorState {
     /// the cadence. `None` alongside a `None` observation so the next
     /// demand samples immediately.
     pub(crate) observation_sampled: Option<(moiren_core::graph::NodeId, std::time::Instant)>,
+    /// The armed node delete or route disconnect (design 28 R-10's two-step
+    /// pattern): the inspector's question belongs to one target until its
+    /// patience expires, the selection moves, or the target leaves the
+    /// graph.
+    pub(crate) danger: Option<ArmedDanger>,
 }
 
 impl InspectorState {

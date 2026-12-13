@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::shell::preferences::PreferenceMessage;
 
 /// The unset-preference recording directory: `<home>/Music/Moiren`, falling
 /// back to the temp directory when no home can be resolved.
@@ -137,9 +138,7 @@ impl StudioShell {
             .queue_write(cx.background_executor(), plugin_change)
         else {
             if report {
-                self.project_io.message = Some(project::ProjectMessage::Persisted(
-                    crate::project::PersistenceError::ConfigurationDirectoryUnavailable.into(),
-                ));
+                self.preferences.message = Some(PreferenceMessage::DirectoryUnavailable);
             }
             return;
         };
@@ -154,9 +153,9 @@ impl StudioShell {
             let _ = this.update(cx, |shell, cx| {
                 shell.finish_settings_write(revision, &result);
                 if report && shell.preferences.save_revision == revision {
-                    shell.project_io.message = Some(match result {
-                        Ok(()) => project::ProjectMessage::PreferencesSaved,
-                        Err(cause) => project::ProjectMessage::PreferencesSaveFailed { cause },
+                    shell.preferences.message = Some(match result {
+                        Ok(()) => PreferenceMessage::Saved,
+                        Err(cause) => PreferenceMessage::Failed { cause },
                     });
                 }
                 cx.notify();
@@ -164,7 +163,7 @@ impl StudioShell {
         })
         .detach();
         if report {
-            self.project_io.message = Some(project::ProjectMessage::PreferencesSaveQueued);
+            self.preferences.message = Some(PreferenceMessage::Queued);
         }
     }
 }

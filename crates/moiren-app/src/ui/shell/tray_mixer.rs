@@ -106,7 +106,7 @@ impl TrayMixer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        component::Theme::change(component::ThemeMode::Dark, Some(window), cx);
+        theme::install(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.on_release(|this, cx| this.release_desktop(cx)).detach();
@@ -460,26 +460,32 @@ fn strip(
                 .px(px(theme::SPACE_2))
                 .pb(px(theme::SPACE_1_5))
                 .child(
-                    button(SharedString::from(format!("tray-strip-mute-{id:?}")), "M")
-                        .variant(if entry.mixer.muted {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .on_click(mixer_edit(flyout.state.clone(), cx.entity(), id, |state| {
-                            state.muted = !state.muted
-                        })),
+                    button(
+                        SharedString::from(format!("tray-strip-mute-{id:?}")),
+                        t!("M"),
+                    )
+                    .tooltip(t!("Mute this channel"))
+                    .choice(entry.mixer.muted)
+                    .on_click(mixer_edit(
+                        flyout.state.clone(),
+                        cx.entity(),
+                        id,
+                        |state| state.muted = !state.muted,
+                    )),
                 )
                 .child(
-                    button(SharedString::from(format!("tray-strip-solo-{id:?}")), "S")
-                        .variant(if entry.mixer.solo {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .on_click(mixer_edit(flyout.state.clone(), cx.entity(), id, |state| {
-                            state.solo = !state.solo
-                        })),
+                    button(
+                        SharedString::from(format!("tray-strip-solo-{id:?}")),
+                        t!("S"),
+                    )
+                    .tooltip(t!("Solo this channel and its connected signal path"))
+                    .choice(entry.mixer.solo)
+                    .on_click(mixer_edit(
+                        flyout.state.clone(),
+                        cx.entity(),
+                        id,
+                        |state| state.solo = !state.solo,
+                    )),
                 )
                 .gpui_test_observe(),
         )

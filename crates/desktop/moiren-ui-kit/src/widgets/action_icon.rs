@@ -1,4 +1,14 @@
 //! Action icon paths resolved by the application's asset source.
+//!
+//! Two embedded, license-clean sources feed these paths: Tabler Icons (MIT,
+//! `assets/icons/`, one provenance entry per file in `manifest.json`) and the
+//! approved Moiren Figma exports of Library / 00 Icons (`assets/figma-actions/`,
+//! see its README). Only the brand mark comes from `assets/logos/`; functional
+//! glyphs stay on those two sources, with the manifest-documented
+//! `custom:fader-scale` as the single hand-drawn exception. Adding a variant
+//! also needs its file in the application's `ActionAssets` whitelist — the
+//! app's icon regression test rejects both an unregistered path and an
+//! unreferenced file.
 
 use crate::theme::controls;
 use gpui_kit::component::{Icon, Sizable, Size};

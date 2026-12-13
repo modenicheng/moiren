@@ -15,6 +15,8 @@ use crate::ui::shell::test_harness::{
 };
 use crate::ui::shell::{Camera, StudioShell};
 
+#[cfg(windows)]
+mod application_fader;
 mod ducker;
 mod expander;
 mod media_card;
@@ -3128,7 +3130,11 @@ fn graph_spectrum_curve_repaints_across_animation_only_frames_and_parks_when_sta
             "curve motion must not rebuild the cached graph page"
         );
         let curve = state.node_spectra.curve(spectrum).expect("live curve");
-        assert_eq!(curve.points.len(), 121, "the full ISO grid at 48 kHz");
+        assert_eq!(
+            curve.points.len(),
+            481,
+            "four samples per 1/12-octave band at 48 kHz"
+        );
         assert!(!state.node_spectra.at_rest(), "a fed analyzer is in motion");
         // The fixture feeds DC: at 2048 points the first bin (23.4 Hz)
         // carries the Hann leakage near full scale, and points
@@ -3143,22 +3149,22 @@ fn graph_spectrum_curve_repaints_across_animation_only_frames_and_parks_when_sta
             curve.points[0]
         );
         assert!(
-            (curve.points[0] - curve.points[6]).abs() < 0.05,
+            (curve.points[0] - curve.points[24]).abs() < 0.05,
             "the flat top holds every point whose window contains the bin: {:?}",
-            &curve.points[..8]
+            &curve.points[..=24]
         );
         assert!(
-            curve.points[6] > curve.points[9] && curve.points[9] > curve.points[13],
+            curve.points[24] > curve.points[36] && curve.points[36] > curve.points[52],
             "the shoulder rolls off continuously: {:?}",
-            &curve.points[..16]
+            &curve.points[24..=52]
         );
         assert_eq!(
-            curve.points[18],
-            crate::ui::monitoring::REST_DB,
+            curve.points[72],
+            crate::ui::monitoring::SPECTRUM_FLOOR_DB,
             "past the leakage skirt the curve rests: {:?}",
-            &curve.points[16..22]
+            &curve.points[64..=80]
         );
-        assert!(curve.points[120] <= -90., "high end {}", curve.points[120]);
+        assert!(curve.points[480] <= -90., "high end {}", curve.points[480]);
     });
     // A stalled publisher: once no window lands past the stale fence the
     // curve blanks and parks, exactly as the bars do.
@@ -5479,12 +5485,11 @@ fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppC
             px(dial.origin.x + dial.size.width / 2.),
             px(dial.origin.y + dial.size.height / 2.),
         );
-    // The canvas classifies wheel travel in lines; +1 is one notch up, toward
-    // right on the pan domain.
+    // A three-line Windows wheel event is one notch, just like a single line.
     cx.simulate_mouse_move(dot, None, Modifiers::default());
     cx.simulate_event(ScrollWheelEvent {
         position: dot,
-        delta: ScrollDelta::Lines(point(0., 1.)),
+        delta: ScrollDelta::Lines(point(0., 3.)),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
     });

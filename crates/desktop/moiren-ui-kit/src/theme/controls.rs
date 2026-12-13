@@ -71,6 +71,10 @@ pub struct Metrics {
 }
 
 impl ControlSize {
+    /// Font size and line height come from the theme's type ladder so the
+    /// action components and the workstation text share one source
+    /// (FRONTEND §5.4): Small is `UI/Label Small`, Medium `UI/Label`, Large
+    /// `UI/Body`.
     pub fn metrics(self, density: Density) -> Metrics {
         let compact = density == Density::Compact;
         match self {
@@ -78,22 +82,22 @@ impl ControlSize {
                 height: 28.,
                 padding: if compact { 6. } else { 8. },
                 gap: 4.,
-                font: 11.,
-                line_height: 14.,
+                font: super::TEXT_CAPTION,
+                line_height: super::LINE_CAPTION,
             },
             Self::Medium => Metrics {
                 height: if compact { 30. } else { 32. },
                 padding: if compact { 8. } else { 12. },
                 gap: if compact { 6. } else { 8. },
-                font: 12.,
-                line_height: 16.,
+                font: super::TEXT_SM,
+                line_height: super::LINE_LABEL,
             },
             Self::Large => Metrics {
                 height: if compact { 32. } else { 36. },
                 padding: if compact { 12. } else { 16. },
                 gap: if compact { 6. } else { 8. },
-                font: 13.,
-                line_height: 16.,
+                font: super::TEXT_MD,
+                line_height: super::LINE_BODY,
             },
         }
     }

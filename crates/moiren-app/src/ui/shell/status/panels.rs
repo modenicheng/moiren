@@ -168,7 +168,6 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
     let phase = snapshot.phase;
-    let running = matches!(phase, SessionPhase::Running | SessionPhase::Starting);
     let (color, description, description_color) = match phase {
         SessionPhase::Running => (
             theme::SIGNAL_DEVICE,
@@ -214,21 +213,7 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             theme::TEXT_MUTED,
         ),
     };
-    let label = if running {
-        t!("Stop engine")
-    } else if phase == SessionPhase::Failed {
-        t!("Restart engine")
-    } else {
-        t!("Start engine")
-    };
-    // Design 23 §4.2: the button stays clickable on an unstartable graph —
-    // only an in-flight request or a transitional phase disables it.
-    let disabled = state.pending_request
-        || matches!(
-            phase,
-            SessionPhase::Stopping | SessionPhase::Exiting | SessionPhase::Exited
-        );
-    vec![
+    let mut rows = vec![
         header(
             t!("Audio engine"),
             None,
@@ -238,22 +223,23 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             .text_color(description_color)
             .child(description)
             .into_any_element(),
+    ];
+    // The always-on session has no Stop request. Only offer the actions
+    // supported by the transport, leaving graph validation to the service.
+    let label = match phase {
+        SessionPhase::Idle => t!("Start engine"),
+        SessionPhase::Failed => t!("Restart engine"),
+        _ => return rows,
+    };
+    rows.push(
         div()
             .flex()
             .child(
                 ActionButton::new("status-engine-toggle", label)
-                    .variant(if running {
-                        ButtonVariant::Danger
-                    } else {
-                        ButtonVariant::Primary
-                    })
+                    .variant(ButtonVariant::Primary)
                     .size(ControlSize::Small)
-                    .icon(if running {
-                        ActionIcon::Stop
-                    } else {
-                        ActionIcon::Play
-                    })
-                    .disabled(disabled)
+                    .icon(ActionIcon::Play)
+                    .disabled(state.pending_request)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
                             shell.state.update(cx, |state, _| state.toggle_transport());
@@ -262,7 +248,8 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
                     }),
             )
             .into_any_element(),
-    ]
+    );
+    rows
 }
 
 // --- Master clock -----------------------------------------------------------
@@ -381,15 +368,18 @@ fn xrun(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             (age <= STRIP_WINDOW).then_some(age.as_secs_f32())
         })
         .collect();
-    let total = stats.total();
-    let total_text = match stats.percent().filter(|_| total > 0) {
-        Some(percent) => t!(
-            "%{count} events (%{percent})",
-            count = total,
-            percent = presentation::percent_text(f64::from(percent))
-        )
-        .into_owned(),
-        None => format!("{total}"),
+    let total_text = match super::xrun_window_total(stats) {
+        None => "—".to_string(),
+        Some(0) => "0".to_string(),
+        Some(total) => match stats.percent() {
+            Some(percent) => t!(
+                "%{count} events (%{percent})",
+                count = total,
+                percent = presentation::percent_text(f64::from(percent))
+            )
+            .into_owned(),
+            None => format!("{total}"),
+        },
     };
     let last = stats
         .last_event()
@@ -782,17 +772,36 @@ fn cpu_chart(history: Vec<f32>, height: f32) -> AnyElement {
 fn format(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
-    let settings = snapshot
-        .active_audio_settings
-        .as_ref()
-        .unwrap_or(&snapshot.audio_settings);
     let master = presentation::master_stream(snapshot);
-    let backend = master.as_ref().map_or_else(
-        || "—".to_owned(),
-        |stream| backend_text(stream.backend, stream.mode),
-    );
     let mut rows = vec![header(t!("Engine information"), None, None)];
-    rows.push(kv(t!("Backend"), backend));
+    if let Some(stream) = master.as_ref() {
+        rows.push(group_caption(t!("Measured")));
+        rows.push(kv(t!("Device format"), t!(stream.format.title())));
+        rows.push(kv(t!("Backend"), backend_text(stream.backend, stream.mode)));
+        if let Some((input, output)) = stream.driver_latency {
+            rows.push(kv(
+                t!("Driver latency"),
+                t!(
+                    "In %{input} / out %{output} smp",
+                    input = input,
+                    output = output
+                ),
+            ));
+        }
+        rows.push(kv(
+            t!("Buffer"),
+            presentation::buffer_text(stream.buffer_frames, stream.sample_rate),
+        ));
+        rows.push(divider());
+    }
+    // The request the measured device belongs to: the running session's
+    // applied request when one exists, the saved request (next start) when
+    // no session runs. The bar marks the same distinction on its own items.
+    let (settings, source) = super::config_request(snapshot);
+    rows.push(group_caption(match source {
+        super::ReadoutSource::Applied => t!("Applied"),
+        _ => t!("Requested"),
+    }));
     rows.push(kv(
         t!("Processing format"),
         presentation::format_short_text(
@@ -804,21 +813,15 @@ fn format(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             ),
         ),
     ));
-    if let Some(stream) = master.as_ref() {
-        rows.push(kv(t!("Device format"), t!(stream.format.title())));
-        if let Some((input, output)) = stream.driver_latency {
-            rows.push(kv(
-                t!("Driver latency"),
-                t!(
-                    "In %{input} / out %{output} smp",
-                    input = input,
-                    output = output
-                ),
-            ));
-        }
-    }
-    let (rate, frames) = super::rate_and_buffer(snapshot);
-    rows.push(kv(t!("Buffer"), presentation::buffer_text(frames, rate)));
+    // The bar's buffer item carries the processing block here and the device
+    // stream's buffer under Measured; two different facts need two labels.
+    rows.push(kv(
+        t!("Processing block"),
+        presentation::buffer_text(
+            settings.processing.block_frames,
+            settings.processing.sample_rate,
+        ),
+    ));
     let blocks = state.runtime.xruns.blocks();
     if blocks > 0 {
         rows.push(kv(t!("Rendered blocks"), format!("{blocks}")));

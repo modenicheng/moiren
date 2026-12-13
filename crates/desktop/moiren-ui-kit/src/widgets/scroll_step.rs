@@ -82,7 +82,7 @@ pub fn scroll_gesture(
 
 /// Wheel travel along `axis` as steps: up (vertical) or right (horizontal)
 /// is positive, on that axis's component alone.
-fn line_notches(lines: &Point<f32>, axis: Axis) -> Option<f32> {
+pub fn line_notches(lines: &Point<f32>, axis: Axis) -> Option<f32> {
     let travel = match axis {
         Axis::Vertical => lines.y,
         Axis::Horizontal => lines.x,
