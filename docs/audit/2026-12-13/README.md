@@ -8,7 +8,7 @@ P1 指操作失效、数值误导或跨窗口状态污染；P2 指交互不一�
 
 | 级别 | 证据与影响 | 修复及验证 |
 | --- | --- | --- |
-| P1 | `presentation::dbfs_text` 将最小正 f32 格式化为 −897.1 dBFS；`monitoring::REST_DB` 早已让表头在 −96 dBFS 静止。 | Peak / RMS 到静止阈值显示 `−∞ dBFS`。覆盖最小正值、边界两侧、正余量、有限增益。`widgets/meters` 删除重复尾段计算，复用 `FaderScale`，保留标记与零点测试。 |
+| P1 | `presentation::dbfs_text` 将最小正 f32 格式化为 −897.1 dBFS；原表头在 −96 dBFS 静止，本轮按确认意见将电平与频谱阈值分开。 | Peak / RMS 到静止阈值显示 `−∞ dBFS`。覆盖最小正值、边界两侧、正余量、有限增益。`widgets/meters` 删除重复尾段计算，复用 `FaderScale`，保留标记与零点测试。 |
 | P1 | `graph_canvas/knob` 把水平推子的可拖下限当成静音，−60、−120 dB 和零增益无法分辨。 | 快照读数从真实增益格式化；手势范围不变。两类增益分别测三个值。 |
 | P1 | `graph/scroll` 把三行滚轮事件当三档；声像实测一步 0.075，检查器一步 0.025。 | 复用 `scroll_step::line_notches`，同一 GPUI 事件现为 0.025。未改变列表、相机或像素手势。 |
 | P1 | `editors::start_value_edit` 预填后直接输入 −6 未生效；同时打开 Mixer 与检查器，测试发现同一实体有两处 `editable-editor`。 | 进入数字编辑时全选。推子和平衡编辑按发起面挂载，缓存键同源；用模拟输入和双面板点击复验。两个面读同一快照，不能仅凭局部 ID 相同断言 GPUI 焦点冲突。 |
@@ -18,7 +18,7 @@ P1 指操作失效、数值误导或跨窗口状态污染；P2 指交互不一�
 | P2 | 发送提示写 −60，但 `commit_send_gain` 接受 −120 至 +24 dB；重复选择当前设置也推进草稿版本。 | 提示取解析器常量；重复选项不写草稿，下拉仍关闭。测试复选版本不变，改选只推进一次。 |
 | P2 | 多页复制选择色、输入框、分段、菜单定位和回调，按颜色区分动作与选择。 | 扩展 `ActionButton`，保留普通选择、低强调选择和方角拼接；M/S、DIM 公开开关状态，模式循环不是开关。普通命令没有勾选状态。共用 `text_input`、设置字段和 Graph 下拉；替换取消图标及托盘提示本地化。 |
 
-−96 dBFS 是本产品显示下限，不是音频门限或强制行业数值。[JUCE Decibels](https://raw.githubusercontent.com/juce-framework/JUCE/master/modules/juce_audio_basics/utilities/juce_Decibels.h) 允许指定负无穷下限，[Audacity](https://manual.audacityteam.org/man/interface_preferences.html) 提供可选表头范围。信号、Clip、编辑参数和缺测状态不套用显示下限。
+−120 dBFS 是确认后的电平显示下限，频谱仍用 −96 dB 下限；两者均是显示约定，不是音频门限或强制行业数值。[JUCE Decibels](https://raw.githubusercontent.com/juce-framework/JUCE/master/modules/juce_audio_basics/utilities/juce_Decibels.h) 允许指定负无穷下限，[Audacity](https://manual.audacityteam.org/man/interface_preferences.html) 提供可选表头范围。信号、Clip、编辑参数和缺测状态不套用显示下限。
 
 ## 待产品确认（未实施）
 
