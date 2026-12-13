@@ -3,7 +3,7 @@ use moiren_app::{
         AppPreferences, ExportDocument, GraphEdgeDocument, GraphNodeKind, ProjectDocument,
         SendTapDocument, StartupDocuments, save_preferences_at, save_project,
     },
-    service::{ExportDirection, GraphPreparation, ServiceGraph, empty_library},
+    service::{ExportDirection, ServiceGraph},
 };
 use moiren_engine::node::VirtualEndpointId;
 use std::path::Path;
@@ -108,7 +108,7 @@ mod tests {
     use super::*;
     use moiren_app::{
         project::GraphNodeKind,
-        service::{AudioSettings, context_from_startup_documents},
+        service::{AudioSettings, GraphPreparation, context_from_startup_documents, empty_library},
     };
     use moiren_engine::{
         host::{NodeConfig, ParameterTarget},

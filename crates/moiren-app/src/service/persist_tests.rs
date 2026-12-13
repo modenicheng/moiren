@@ -127,7 +127,6 @@ fn sidechain_document() -> serde_json::Value {
 
 /// The plugin node's input-port layout (kind and width, in order) and the
 /// input-port slot each route lands on, in document edge order.
-
 fn sidechain_route_slots(
     graph: &moiren_core::graph::LogicalGraph,
 ) -> (Vec<(moiren_core::graph::PortKind, usize)>, Vec<usize>) {
