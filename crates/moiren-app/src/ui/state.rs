@@ -108,6 +108,7 @@ pub struct UiState {
     /// visible set as the meters and feeding the graph card's live body.
     pub node_spectra: crate::ui::monitoring::NodeSpectra,
     pub node_reductions: crate::ui::monitoring::NodeReductions,
+    pub detector_levels: crate::ui::monitoring::DetectorLevels,
     /// The status bar's runtime statistics — XRUN history and DSP load —
     /// derived here from consecutive observation snapshots so the counters'
     /// deltas turn into one consistent model for the bar and its panels.
@@ -133,6 +134,7 @@ impl UiState {
             node_meters,
             node_spectra,
             node_reductions: Default::default(),
+            detector_levels: Default::default(),
             runtime: Default::default(),
             monitored_apps: Vec::new(),
             pending_request: false,

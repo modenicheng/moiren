@@ -1,5 +1,4 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
-use super::Compressor;
 use super::MAX_CHANNELS;
 use super::dynamics::{
     DynamicsPublishers, DynamicsSignals, db_to_gain, float_specs, resolve_bool, resolve_float,
@@ -9,6 +8,7 @@ use super::sidechain::{
     FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
     SidechainSource, linked_amplitude,
 };
+use super::{Compressor, Expander};
 use crate::{
     buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
     control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
@@ -86,6 +86,7 @@ impl GateEnvelope {
 #[derive(Debug, Clone, Copy)]
 struct GateControls {
     sidechain: SidechainControls,
+    downward: bool,
     duck: bool,
 }
 
@@ -397,13 +398,14 @@ impl Gate {
         peak: f64,
         values: [f64; 7],
         duck: bool,
+        downward: bool,
         sr: f64,
     ) -> f64 {
         let [core @ .., ratio, knee] = values;
-        if !duck && ratio >= 100.0 && knee == 0.0 {
+        if !downward && !duck && ratio >= 100.0 && knee == 0.0 {
             Self::envelope_gain(envelope, peak, core, sr)
         } else {
-            Self::expander_gain(envelope, peak, values, duck, sr)
+            Self::expander_gain(envelope, peak, values, duck, downward, sr)
         }
     }
 
@@ -447,6 +449,7 @@ impl Gate {
         peak: f64,
         values: [f64; 7],
         duck: bool,
+        downward: bool,
         sr: f64,
     ) -> f64 {
         let [
@@ -460,7 +463,11 @@ impl Gate {
         ] = values;
         let sample_rate = sanitize_sample_rate(sr);
         if !envelope.initialized {
-            envelope.gain = if duck { 1.0 } else { db_to_gain(range_db) };
+            envelope.gain = if duck || (downward && ratio == 1.0) {
+                1.0
+            } else {
+                db_to_gain(range_db)
+            };
             envelope.initialized = true;
         }
         if peak >= envelope.envelope {
@@ -492,14 +499,18 @@ impl Gate {
         // the range floor: ratio 1 would slam shut on every silent span
         // (R-cw). The compressor's own detector level never sees this cell,
         // so its curve stays untouched.
-        let att_db = if ratio == 1.0 {
+        let held = envelope.open && envelope.envelope < threshold;
+        let att_db = if downward {
+            let level = if held { threshold_db } else { level_db };
+            Expander::target_reduction(level, threshold_db, ratio, knee, range_db)
+        } else if ratio == 1.0 {
             0.0
         } else if duck {
             Compressor::target_reduction(level_db, threshold_db, ratio, knee)
         } else {
             Compressor::target_reduction(threshold_db, level_db, ratio, knee)
         };
-        let att_db = if envelope.open && envelope.envelope < threshold {
+        let att_db = if !downward && held {
             Compressor::target_reduction(threshold_db, threshold_db, ratio, knee)
         } else {
             att_db
@@ -602,6 +613,7 @@ impl Gate {
                     peak,
                     values,
                     controls.duck,
+                    controls.downward,
                     sample_rate,
                 );
                 self.gains[..channels].fill(gain);
@@ -627,6 +639,7 @@ impl Gate {
                         peak,
                         values,
                         controls.duck,
+                        controls.downward,
                         sample_rate,
                     );
                 }
@@ -724,6 +737,21 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
         params: ProcessParameters<'_>,
         signals: crate::signal::ProcessSignals<'_>,
     ) {
+        self.process_dynamics(ctx, io, params, signals, false);
+    }
+}
+
+impl Gate {
+    // Both processors drive the same detector, hold counter and gain smoother.
+    // The downward expander has no Duck parameter and its own ratio law.
+    pub(super) fn process_dynamics<S: ProcessingSample>(
+        &mut self,
+        ctx: &ProcessContext,
+        io: ProcessIo<'_, S>,
+        params: ProcessParameters<'_>,
+        signals: crate::signal::ProcessSignals<'_>,
+        downward: bool,
+    ) {
         let ramps: [_; 7] = std::array::from_fn(|index| {
             params
                 .float(ParameterId(index as u32))
@@ -742,8 +770,8 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
             ParamValue::Int(value) => SidechainSource::from_int(value),
             _ => unreachable!("validated int parameter"),
         };
-        let [duck, audition, hpf_enabled, lpf_enabled] = [
-            Self::DUCK,
+        let duck = !downward && params.discrete(Self::DUCK) == Some(ParamValue::Bool(true));
+        let [audition, hpf_enabled, lpf_enabled] = [
             Self::SC_AUDITION,
             Self::SC_HPF_ENABLED,
             Self::SC_LPF_ENABLED,
@@ -755,6 +783,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
             },
         );
         let controls = GateControls {
+            downward,
             sidechain: SidechainControls {
                 source,
                 audition,

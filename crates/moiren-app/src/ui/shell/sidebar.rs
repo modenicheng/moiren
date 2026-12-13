@@ -501,6 +501,7 @@ pub(super) fn inspector_host(
 pub(crate) enum InspectorSection {
     ChannelStrip,
     NodeParameters,
+    DuckerAdvanced,
     RuntimeObservation,
     Ports,
     RouteEndpoints,
@@ -516,6 +517,7 @@ impl InspectorSection {
         match self {
             Self::ChannelStrip => "inspector-channel-strip-toggle",
             Self::NodeParameters => "inspector-node-parameters-toggle",
+            Self::DuckerAdvanced => "inspector-ducker-advanced-toggle",
             Self::RuntimeObservation => "inspector-observation-toggle",
             Self::Ports => "inspector-ports-toggle",
             Self::RouteEndpoints => "inspector-route-endpoints-toggle",
@@ -533,14 +535,14 @@ impl InspectorSection {
             Self::Ports => ActionIcon::Plug,
             Self::RouteEndpoints => ActionIcon::Matrix,
             Self::Send => ActionIcon::ArrowRight,
-            Self::RequestedSettings => ActionIcon::Settings,
+            Self::DuckerAdvanced | Self::RequestedSettings => ActionIcon::Settings,
             Self::DeviceUsers => ActionIcon::Users,
         }
     }
 }
 
 /// The inspector column's shell-owned editors, meter layer, scroll and
-/// disclosure state. Each section has its own bit, with all initially open.
+/// disclosure state. Each section has its own bit, with only advanced controls initially collapsed.
 pub(crate) struct InspectorState {
     pub(crate) node_name: Entity<component::input::InputState>,
     pub(crate) rename_focus: FocusHandle,

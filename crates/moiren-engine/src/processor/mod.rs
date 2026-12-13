@@ -15,8 +15,9 @@ mod sidechain_map;
 pub(crate) use builtin::PassThrough;
 pub use builtin::{
     Bus, ChannelMapper, ChannelMapperSettings, Compressor, CompressorSettings, Delay,
-    DelaySettings, DynamicsPublishers, EffectiveSource, Eq, EqBand, EqSettings, EqShape, EqSlope,
-    Gain, Gate, GateSettings, Limiter, LimiterSettings, Pan, SidechainSettings, SidechainSource,
+    DelaySettings, Ducker, DuckerSettings, DynamicsPublishers, EffectiveSource, Eq, EqBand,
+    EqSettings, EqShape, EqSlope, Expander, ExpanderSettings, Gain, Gate, GateSettings, Limiter,
+    LimiterSettings, Pan, SidechainSettings, SidechainSource,
 };
 pub use builtin::{ChannelMode, StripConfig};
 pub use plugin::{PluginProcessor, PluginSettings, PreparedPluginInstance};

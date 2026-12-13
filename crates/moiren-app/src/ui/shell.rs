@@ -577,7 +577,7 @@ impl StudioShell {
                 meter_layer: inspector_meter_layer,
                 scroll: ScrollHandle::new(),
                 panel: inspector_panel,
-                collapsed_sections: Default::default(),
+                collapsed_sections: 1 << sidebar::InspectorSection::DuckerAdvanced as u8,
                 section_focus: std::array::from_fn(|_| cx.focus_handle()),
                 observation: None,
                 observation_sampled: None,

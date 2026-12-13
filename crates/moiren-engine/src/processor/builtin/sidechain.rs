@@ -1,7 +1,7 @@
 //! Shared sidechain detector conditioning for the builtin dynamics
 //! processors (design 27, S3a-3): detection-source selection, sidechain
 //! HPF/LPF, the audition crossfade coefficient and the linked-detection
-//! interpolation. The Compressor, Gate and Limiter drive one conditioner
+//! interpolation. The Compressor, Gate, Ducker and Limiter drive one conditioner
 //! each; production routing truth stays in the processor kernels.
 
 use super::dynamics::sanitize_sample_rate;

@@ -1,8 +1,8 @@
 //! Inspector dials: one selected target, shared drag slots and one inline editor.
 use super::*;
 use crate::service::{
-    AppRequest, BuiltinParameter, CompressorParameter, CompressorState, GraphEdit, GraphSnapshot,
-    InputSelection,
+    AppRequest, BuiltinParameter, BuiltinValue, CompressorParameter, CompressorState,
+    DynamicsProcessor, GraphEdit, GraphSnapshot, InputSelection, SidechainParameter,
 };
 use crate::ui::editors::{
     EditSurface, EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text,
@@ -17,7 +17,8 @@ use moiren_core::protocol::ProcessorId;
 use moiren_engine::{
     control::ParamDomain,
     processor::{
-        Delay, DelaySettings, Eq, EqBand, EqSettings, Gate, GateSettings, Limiter, LimiterSettings,
+        Delay, DelaySettings, Ducker, DuckerSettings, Eq, EqBand, EqSettings, Expander,
+        ExpanderSettings, Gate, GateSettings, Limiter, LimiterSettings,
     },
 };
 use moiren_i18n::t;
@@ -31,9 +32,46 @@ pub(crate) enum Dial {
     Tone(NodeId),
     Compressor(NodeId, CompressorParameter),
     Builtin(NodeId, BuiltinParameter),
+    DuckerSidechain(NodeId, DuckerSidechainDial),
     SendGain(EdgeId),
     SendPan(EdgeId),
 }
+
+/// Only the three continuous sidechain parameters can be edited as dials.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DuckerSidechainDial {
+    HighPass,
+    LowPass,
+    Link,
+}
+impl DuckerSidechainDial {
+    pub(crate) const ALL: [Self; 3] = [Self::HighPass, Self::LowPass, Self::Link];
+    fn parameter(self) -> SidechainParameter {
+        match self {
+            Self::HighPass => SidechainParameter::HpfFreq,
+            Self::LowPass => SidechainParameter::LpfFreq,
+            Self::Link => SidechainParameter::Link,
+        }
+    }
+}
+
+pub(crate) const EXPANDER_DIALS: [BuiltinParameter; 7] = [
+    BuiltinParameter::ExpanderThreshold,
+    BuiltinParameter::ExpanderRatio,
+    BuiltinParameter::ExpanderKnee,
+    BuiltinParameter::ExpanderAttack,
+    BuiltinParameter::ExpanderHold,
+    BuiltinParameter::ExpanderRelease,
+    BuiltinParameter::ExpanderRange,
+];
+
+pub(crate) const DUCKER_DIALS: [BuiltinParameter; 5] = [
+    BuiltinParameter::DuckerThreshold,
+    BuiltinParameter::DuckerDepth,
+    BuiltinParameter::DuckerAttack,
+    BuiltinParameter::DuckerHold,
+    BuiltinParameter::DuckerRelease,
+];
 
 #[derive(Clone, Copy)]
 enum Units {
@@ -224,17 +262,36 @@ impl Dial {
                     format!("{key}-{id}")
                 }
             }
+            Self::DuckerSidechain(_, dial) => match dial {
+                DuckerSidechainDial::HighPass => "ducker-hpf-freq",
+                DuckerSidechainDial::LowPass => "ducker-lpf-freq",
+                DuckerSidechainDial::Link => "ducker-link",
+            }
+            .into(),
             Self::Builtin(_, parameter) => match parameter {
+                DuckerThreshold => "ducker-threshold",
+                DuckerDepth => "ducker-depth",
+                DuckerAttack => "ducker-attack",
+                DuckerHold => "ducker-hold",
+                DuckerRelease => "ducker-release",
+                DuckerHysteresis => "ducker-hysteresis",
                 DelayTime => "delay-time",
                 DelayFeedback => "delay-feedback",
                 DelayMix => "delay-mix",
                 EqFrequency(_) | EqGain(_) | EqQ(_) => unreachable!("handled above"),
+                ExpanderThreshold => "expander-threshold",
                 GateThreshold => "gate-threshold",
+                ExpanderAttack => "expander-attack",
                 GateAttack => "gate-attack",
+                ExpanderRelease => "expander-release",
                 GateRelease => "gate-release",
+                ExpanderHold => "expander-hold",
                 GateHold => "gate-hold",
+                ExpanderRange => "expander-range",
                 GateRange => "gate-range",
+                ExpanderRatio => "expander-ratio",
                 GateRatio => "gate-ratio",
+                ExpanderKnee => "expander-knee",
                 GateKnee => "gate-knee",
                 LimiterThreshold => "limiter-threshold",
                 LimiterRelease => "limiter-release",
@@ -253,18 +310,27 @@ impl Dial {
             Self::Compressor(_, parameter) => t!(parameter.label()),
             Self::SendGain(_) => t!("Route gain"),
             Self::SendPan(_) => t!("Route balance"),
+            Self::DuckerSidechain(_, dial) => match dial {
+                DuckerSidechainDial::HighPass => t!("High-pass"),
+                DuckerSidechainDial::LowPass => t!("Low-pass"),
+                DuckerSidechainDial::Link => t!("Stereo link"),
+            },
             Self::Builtin(_, parameter) => match parameter {
+                DuckerDepth => t!("Depth"),
+                DuckerHysteresis => t!("Hysteresis"),
                 EqQ(_) => t!("Q"),
                 DelayTime => t!("Time"),
                 DelayFeedback => t!("Feedback"),
                 DelayMix => t!("Wet mix"),
-                GateThreshold | LimiterThreshold => t!("Threshold"),
-                GateAttack => t!("Attack"),
-                GateRelease | LimiterRelease => t!("Release"),
-                GateHold => t!("Hold"),
-                GateRange => t!("Range"),
-                GateRatio => t!("Ratio"),
-                GateKnee => t!("Knee"),
+                DuckerThreshold | ExpanderThreshold | GateThreshold | LimiterThreshold => {
+                    t!("Threshold")
+                }
+                DuckerAttack | ExpanderAttack | GateAttack => t!("Attack"),
+                DuckerRelease | ExpanderRelease | GateRelease | LimiterRelease => t!("Release"),
+                DuckerHold | ExpanderHold | GateHold => t!("Hold"),
+                ExpanderRange | GateRange => t!("Range"),
+                ExpanderRatio | GateRatio => t!("Ratio"),
+                ExpanderKnee | GateKnee => t!("Knee"),
                 LimiterInputGain => t!("Input gain"),
                 EqFrequency(_) | EqGain(_) => unreachable!("handled above"),
             },
@@ -324,6 +390,35 @@ impl Dial {
                 };
                 (domain, graph.node(id)?.compressor.value(parameter))
             }
+            Self::DuckerSidechain(id, dial) => {
+                let settings = graph.node(id)?.builtin.ducker()?;
+                let default = DuckerSettings::default();
+                let param = dial.parameter();
+                let spec = Ducker::parameters(ProcessorId(0), default)
+                    .into_iter()
+                    .find(|spec| spec.key.parameter == param.id(DynamicsProcessor::Ducker))?;
+                let ParamDomain::Float { min, max } = spec.domain else {
+                    return None;
+                };
+                let BuiltinValue::Float(value) = param.get(&settings.sidechain) else {
+                    return None;
+                };
+                let BuiltinValue::Float(initial) = param.get(&default.sidechain) else {
+                    return None;
+                };
+                let frequency = dial != DuckerSidechainDial::Link;
+                (
+                    Domain::new(
+                        min,
+                        max,
+                        initial,
+                        frequency,
+                        if frequency { Hz } else { Percent },
+                        step,
+                    ),
+                    value,
+                )
+            }
             Self::Builtin(id, parameter) => {
                 let state = &graph.node(id)?.builtin;
                 let processor = ProcessorId(0);
@@ -351,6 +446,39 @@ impl Dial {
                             DelayTime => (params[0], d.delay_ms, s.delay_ms, Ms, true),
                             DelayFeedback => (params[1], d.feedback, s.feedback, Percent, false),
                             _ => (params[2], d.mix, s.mix, Percent, false),
+                        }
+                    }
+                    DuckerThreshold | DuckerDepth | DuckerAttack | DuckerHold | DuckerRelease
+                    | DuckerHysteresis => {
+                        let s = state.ducker()?;
+                        let d = DuckerSettings::default();
+                        let spec = Ducker::parameters(processor, d)
+                            .into_iter()
+                            .find(|spec| spec.key.parameter == parameter.id())?;
+                        match parameter {
+                            DuckerThreshold => (spec, d.threshold_db, s.threshold_db, Db, false),
+                            DuckerDepth => (spec, d.depth_db, s.depth_db, Db, false),
+                            DuckerAttack => (spec, d.attack_ms, s.attack_ms, Ms, true),
+                            DuckerHold => (spec, d.hold_ms, s.hold_ms, Ms, true),
+                            DuckerRelease => (spec, d.release_ms, s.release_ms, Ms, true),
+                            _ => (spec, d.hysteresis_db, s.hysteresis_db, Db, false),
+                        }
+                    }
+                    ExpanderThreshold | ExpanderAttack | ExpanderRelease | ExpanderHold
+                    | ExpanderRange | ExpanderRatio | ExpanderKnee => {
+                        let s = state.expander()?;
+                        let d = ExpanderSettings::default();
+                        let spec = Expander::parameters(processor, d)
+                            .into_iter()
+                            .find(|spec| spec.key.parameter == parameter.id())?;
+                        match parameter {
+                            ExpanderThreshold => (spec, d.threshold_db, s.threshold_db, Db, false),
+                            ExpanderAttack => (spec, d.attack_ms, s.attack_ms, Ms, true),
+                            ExpanderRelease => (spec, d.release_ms, s.release_ms, Ms, true),
+                            ExpanderHold => (spec, d.hold_ms, s.hold_ms, Ms, true),
+                            ExpanderRange => (spec, d.range_db, s.range_db, Db, false),
+                            ExpanderRatio => (spec, d.ratio, s.ratio, Ratio, true),
+                            _ => (spec, d.knee_db, s.knee_db, Db, false),
                         }
                     }
                     GateThreshold | GateAttack | GateRelease | GateHold | GateRange => {
@@ -442,6 +570,12 @@ impl Dial {
                 node,
                 parameter,
                 value,
+            },
+            Self::DuckerSidechain(node, dial) => GraphEdit::SetSidechainParameter {
+                node,
+                processor: DynamicsProcessor::Ducker,
+                parameter: dial.parameter(),
+                value: BuiltinValue::Float(value),
             },
             Self::Builtin(node, parameter) => GraphEdit::SetBuiltinParameter {
                 node,
@@ -569,6 +703,19 @@ impl StudioShell {
                         &[]
                     }
                     NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
+                    NodeKind::Ducker => {
+                        if self.inspector.section_open(
+                            crate::ui::shell::sidebar::InspectorSection::DuckerAdvanced,
+                        ) {
+                            dials.push(Dial::Builtin(id, DuckerHysteresis));
+                            dials.extend(
+                                DuckerSidechainDial::ALL
+                                    .map(|dial| Dial::DuckerSidechain(id, dial)),
+                            );
+                        }
+                        &DUCKER_DIALS
+                    }
+                    NodeKind::Expander => &EXPANDER_DIALS,
                     NodeKind::Gate => &[
                         GateThreshold,
                         GateAttack,

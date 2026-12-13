@@ -23,8 +23,8 @@ use super::{
 use crate::{
     compiler::{self, CompileConfig, CompiledBindings, CompiledUpdate, NodeBindings},
     processor::{
-        Compressor, Delay, DynamicsPublishers, Eq, Gain, Gate, Limiter, Pan, PluginProcessor,
-        builtin::ChannelStrip, plugin::reconcile_plugin_buses,
+        Compressor, Delay, Ducker, DynamicsPublishers, Eq, Expander, Gain, Gate, Limiter, Pan,
+        PluginProcessor, builtin::ChannelStrip, plugin::reconcile_plugin_buses,
     },
     runtime::{PlanControlPort, PlanSnapshot},
     sample::ProcessingSample,
@@ -294,12 +294,30 @@ fn bind_host_processors<S: ProcessingSample>(
             NodeConfig::Eq(settings) => {
                 bindings.bind_eq(node, Eq::resolve_settings(settings, initial))
             }
+            NodeConfig::Ducker(settings) => {
+                let settings = Ducker::resolve_settings(*settings, initial);
+                let publishers =
+                    prepare_dynamics_publishers(shared, node, ReductionKind::Ducker, signals)
+                        .map_err(Diagnostic::Backend)?;
+                let detector_level = shared
+                    .signals
+                    .prepare_detector_level(node, publishers.reduction.erase().key(), signals)
+                    .map_err(Diagnostic::Backend)?;
+                bindings.bind_ducker_with_signals(node, settings, publishers, detector_level)
+            }
             NodeConfig::Gate(settings) => {
                 let settings = Gate::resolve_settings(*settings, initial);
                 let publishers =
                     prepare_dynamics_publishers(shared, node, ReductionKind::Gate, signals)
                         .map_err(Diagnostic::Backend)?;
                 bindings.bind_gate_with_signals(node, settings, publishers)
+            }
+            NodeConfig::Expander(settings) => {
+                let settings = Expander::resolve_settings(*settings, initial);
+                let publishers =
+                    prepare_dynamics_publishers(shared, node, ReductionKind::Expander, signals)
+                        .map_err(Diagnostic::Backend)?;
+                bindings.bind_expander_with_signals(node, settings, publishers)
             }
             NodeConfig::Limiter(settings) => {
                 let settings = Limiter::resolve_settings(*settings, initial);

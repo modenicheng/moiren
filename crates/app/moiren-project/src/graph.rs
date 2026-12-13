@@ -76,6 +76,8 @@ pub enum GraphNodeKind {
     Compressor,
     Eq,
     Gate,
+    Expander,
+    Ducker,
     Limiter,
     Delay,
     Bus,
@@ -97,7 +99,9 @@ impl From<NodeKind> for GraphNodeKind {
             NodeKind::Gain => Self::Gain,
             NodeKind::Compressor => Self::Compressor,
             NodeKind::Eq => Self::Eq,
+            NodeKind::Ducker => Self::Ducker,
             NodeKind::Gate => Self::Gate,
+            NodeKind::Expander => Self::Expander,
             NodeKind::Limiter => Self::Limiter,
             NodeKind::Delay => Self::Delay,
             NodeKind::Bus => Self::Bus,
@@ -121,7 +125,9 @@ impl From<GraphNodeKind> for NodeKind {
             GraphNodeKind::Gain => Self::Gain,
             GraphNodeKind::Compressor => Self::Compressor,
             GraphNodeKind::Eq => Self::Eq,
+            GraphNodeKind::Ducker => Self::Ducker,
             GraphNodeKind::Gate => Self::Gate,
+            GraphNodeKind::Expander => Self::Expander,
             GraphNodeKind::Limiter => Self::Limiter,
             GraphNodeKind::Delay => Self::Delay,
             GraphNodeKind::Bus => Self::Bus,
@@ -176,7 +182,7 @@ pub struct RestoredGraph {
 }
 
 /// Whether a document's `input_count` can still describe `kind`'s ports.
-/// The builtin dynamics nodes gained a sidechain input (design 27): a
+/// The three original dynamics nodes gained a sidechain input (design 27): a
 /// document written before that declares a single input for them, and that
 /// older value still restores — every edge it records lands on the main
 /// input, which is where all of them were. Every other kind keeps the

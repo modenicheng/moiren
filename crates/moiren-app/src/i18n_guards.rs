@@ -723,6 +723,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     // render time in the node inspector and the mixer/tray strip subtitle.
     "Channel Splitter",
     "Parametric EQ",
+    "Ducker",
     "Recorder",
     "Physical input",
     "Tone generator",
@@ -741,6 +742,8 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Linked peak dynamics",
     "Up to 24 parametric bands",
     "Linked noise gate",
+    "Downward expansion below threshold",
+    "Fixed-depth sidechain ducking",
     "Zero-latency peak limiter",
     "Bounded feedback delay",
     "Third-party effect from the plugin library",
@@ -814,7 +817,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     // Candidate edits: crates/app/moiren-service/src/service/graph/edit.rs and revision allocation in
     // crates/app/moiren-service/src/service/graph/candidate.rs.
     "Compressor parameters only apply to Compressor nodes",
-    "Sidechain parameters only apply to Compressor, Gate and Limiter nodes",
+    "Sidechain parameters require a matching dynamics processor",
     "Duck only applies to Gate nodes",
     "The value kind does not match the sidechain parameter",
     "The detector source must be Auto, Internal or External",

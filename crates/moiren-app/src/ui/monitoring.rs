@@ -51,7 +51,7 @@ use ballistics::{PEAK_HOLD, RMS_INTEGRATION};
 pub use display::CLIP_RESET_HOLD;
 pub(crate) use display::{ClipLatch, MeterDisplay};
 pub(crate) use observation::ObservationSnapshot;
-pub use reduction::NodeReductions;
+pub use reduction::{DetectorLevels, NodeReductions};
 pub use spectrum::{NodeSpectra, OctaveGrid, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
 #[cfg(test)]
 use table::SUBSCRIPTION_GRACE;
