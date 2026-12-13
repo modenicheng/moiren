@@ -1428,7 +1428,7 @@ impl crate::service::ServiceDriver for SettingsConfirmationDriver {
             AppRequest::ApplyGraph => {
                 if self.fail.load(std::sync::atomic::Ordering::Acquire) {
                     let generation = context.core.generation();
-                    context.core.managed_execution(
+                    context.core.observe_execution_for_test(
                         generation,
                         false,
                         Some("The audio backend does not support this configuration".into()),
@@ -1475,7 +1475,9 @@ impl crate::service::ServiceDriver for SettingsConfirmationDriver {
             self.awaiting = false;
             let revision = context.graph.snapshot().candidate_revision;
             let generation = context.core.generation();
-            context.core.managed_execution(generation, true, None);
+            context
+                .core
+                .observe_execution_for_test(generation, true, None);
             context.graph.running(generation, revision);
             context.active_audio_settings = Some(context.audio_settings.clone());
             context.active_latency_profile = Some(context.latency_profile);

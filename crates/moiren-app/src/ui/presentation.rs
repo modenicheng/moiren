@@ -881,7 +881,7 @@ mod tests {
         });
         context
             .core
-            .restart_managed_graph(None)
+            .restart_for_test()
             .expect("test core accepts a managed restart");
         let mut snapshot: AppSnapshot = crate::service::snapshot(&context);
         assert_eq!(phase_text(&snapshot), "Starting");

@@ -6,8 +6,8 @@
 //! drifted against this file once already, so this test re-derives the key
 //! set from the code itself and refuses to let the catalog drift again:
 //!
-//! 1. every literal `t!("...")` key in the app and engine sources has a
-//!    non-empty `zh-CN` entry;
+//! 1. every literal `t!("...")` key under `SOURCE_ROOTS` and every service
+//!    fault-cause key has a non-empty `zh-CN` entry;
 //! 2. the ledger has no duplicate keys;
 //! 3. every ledger key is reachable from a literal `t!` call or from the
 //!    runtime tables enumerated in [`ALLOWED_RUNTIME_KEYS`] below — a key
@@ -121,7 +121,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "24-bit PCM",
     "32-bit PCM",
     // Latency profile picker: `AudioLatencyProfile::title` and
-    // `::description` in src/service/latency.rs.
+    // `::description` in crates/app/moiren-app-model/src/latency.rs.
     "Compatible",
     "Balanced",
     "Low",
@@ -129,7 +129,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Request ~10 ms device buffers (512 frames at 48 kHz).",
     "Request ~5 ms device buffers (256 frames at 48 kHz).",
     // Compressor inspector rows: `CompressorParameter::label` in
-    // src/service/graph/compressor.rs.
+    // crates/app/moiren-app-model/src/compressor.rs.
     "Input gain",
     "Threshold",
     "Ratio",
@@ -158,12 +158,9 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Wet mix",
     "Feedback",
     "Input gain",
-    // Mixer routing sections: title tables in src/ui/pages/mixer/routing.rs.
-    "INPUTS",
-    "SENDS",
-    // Fault causes and hints produced by the service layer and translated at
-    // render time (`t!(fault.cause.as_str())` / `t!(hint)` in
-    // src/ui/shell/fault_popover.rs): edit validation in src/service/graph.rs
+    // Fault causes and hints translated at render time in
+    // src/ui/shell/fault_popover.rs (`t!(fault.cause.as_str())` / `t!(hint)`).
+    // Node validation in crates/app/moiren-app-model/src/graph.rs:
     "Mono and Swap only apply to Balance nodes",
     "Compressor parameters are outside their valid range",
     "Mixer gain or channel mode is invalid",
@@ -176,9 +173,14 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Only Plugin nodes can carry a plugin assignment",
     "The plugin assignment id is invalid",
     "The plugin preset is too large",
+    // Revision and session requirements in crates/app/moiren-service/src/service/graph.rs.
     "The graph revision space is exhausted",
     "Choose an input resource",
     "Choose an output device",
+    "The graph needs a Source node",
+    "The graph needs a Sink node",
+    "The graph needs a Source node and a Sink node",
+    // Candidate edits in crates/app/moiren-service/src/service/graph/edit.rs.
     "The node does not exist",
     "Compressor parameters only apply to Compressor nodes",
     "Sidechain parameters only apply to Compressor, Gate and Limiter nodes",
@@ -188,7 +190,6 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "The graph is limited to 4096 nodes with at most 256 channels each",
     "Only Gain nodes have an adjustable gain",
     "Only Balance nodes have an adjustable position",
-    // and src/service/graph/edit.rs,
     "The virtual export does not exist",
     "This virtual playback device is already bound to another input",
     "A Playback export can only bind an input node",
@@ -199,18 +200,15 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Parameter does not belong to this processor",
     "The EQ node does not exist",
     "The EQ band does not exist",
-    // preparation in src/service/graph/preparation.rs,
+    // Preparation in crates/app/moiren-service/src/service/graph/preparation.rs.
     "The Source node is not bound to an input source",
     "Multiple Source nodes are bound to the same physical device",
     "The Sink node is not bound to an output device",
     "Multiple Sink nodes are bound to the same device",
     "Only one ASIO driver can be used in a graph",
-    "The graph needs a Source node",
-    "The graph needs a Sink node",
-    "The graph needs a Source node and a Sink node",
     "Node state count does not match the graph, or the graph exceeds 4096 nodes",
     "Project node states do not match the topology identity",
-    // managed driver faults in src/service/managed/driver.rs,
+    // Managed driver faults in crates/app/moiren-service/src/service/managed/driver/ack.rs.
     "This channel is missing a usable processor configuration",
     "Delete this channel and re-add one of the same type",
     "The channel's configuration does not match its kind",
@@ -222,19 +220,20 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Choose another device, or check the sample rate/precision settings",
     "Channel parameters are outside their valid range",
     "Parameters are outside their valid range",
-    // edit hints in src/service/graph.rs `edit_hint`, and
+    // Edit hints in crates/app/moiren-service/src/service/fault_causes.rs `edit_hint`.
     "Choose an input source at the top of the channel, or delete the channel",
     "Choose an output device at the top of the channel, or delete the channel",
     "Faders cover −∞ to +24 dB; cycle the channel-mode button back to a valid setting",
     "These two switches only apply to Balance channels",
     "Each device can feed one channel; unbind the other one first",
-    // remaining service errors in src/service/managed/parameters.rs,
-    // src/service/managed/lifecycle.rs, and src/service/mod.rs.
+    // Remaining service errors in crates/app/moiren-service/src/service/managed/parameters.rs,
+    // crates/app/moiren-service/src/service/managed/lifecycle.rs and
+    // crates/app/moiren-service/src/service/runtime.rs.
     "The live parameter queue is busy; the candidate value is kept",
     "The apply request identity space is exhausted",
     "No native audio backend is configured",
     // Closed-enum fault-cause keys produced by the mappings in
-    // src/service/fault_causes.rs (issue #86): signal-bus topic
+    // crates/app/moiren-service/src/service/fault_causes.rs (issue #86): signal-bus topic
     // registration failures (RegisterError/UnregisterError via
     // service/signals.rs -> managed/meters.rs record_error), engine
     // Diagnostic kinds and the undiagnosed resource wait
@@ -262,7 +261,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "The audio session is waiting for an audio device or resource",
     // Graph-rejection categories and the two payload-free project rejections
     // from the same file's `graph_rejection` mapping (managed driver ack
-    // barrier `project_fault`, src/service/managed/driver/ack.rs). Mirrored
+    // barrier `project_fault`, crates/app/moiren-service/src/service/managed/driver/ack.rs). Mirrored
     // in src/i18n_guards.rs DYNAMIC_KEY_EXCEPTIONS.
     "The audio processing configuration is invalid",
     "The audio project exceeds the host's capacity",
@@ -275,7 +274,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "The route's send gain or position is outside its valid range",
     "The graph layout violates the model contract",
     // Media playlist playback and import causes: produced by
-    // src/service/fault_causes.rs MEDIA_* keys (`media_error` maps the
+    // crates/app/moiren-service/src/service/fault_causes.rs MEDIA_* keys (`media_error` maps the
     // engine's MediaError variants) and looked up at paint from the fault
     // cause. Mirrored in src/i18n_guards.rs DYNAMIC_KEY_EXCEPTIONS.
     "The media file could not be opened",
@@ -284,7 +283,8 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "The media player is not available",
     "One or more selected paths could not be read",
     "Media import requires the managed audio service",
-    // Plugin preparation, initialization, and scan failure causes.
+    // Plugin preparation and initialization in crates/app/moiren-service/src/service/fault_causes.rs.
+    // Other PLUGIN_* keys already have literal UI calls.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",
     "The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports",
@@ -409,33 +409,39 @@ fn unquote(value: &str) -> String {
     out
 }
 
-/// Collect the Rust sources the reachability scan covers.
-fn scanned_sources() -> Vec<PathBuf> {
-    let manifest = manifest_dir();
-    let roots = [
-        manifest.join("src"),
-        manifest.join("..").join("moiren-engine").join("src"),
-    ];
-    let mut files = Vec::new();
-    for root in roots {
+#[path = "i18n_roots.rs"]
+mod i18n_roots;
+use i18n_roots::SOURCE_ROOTS;
+
+fn scanned_sources() -> BTreeSet<PathBuf> {
+    let crates = manifest_dir().join("..");
+    let mut files = BTreeSet::new();
+    for root in SOURCE_ROOTS {
+        let root = crates.join(root);
         collect_rust_files(&root, &root, &mut files);
     }
-    files.sort();
+    for file in ["service/fault_causes.rs", "scanner.rs"] {
+        let path = crates.join("app/moiren-service/src").join(file);
+        assert!(files.contains(&path), "not scanned: {}", path.display());
+    }
     files
 }
 
-fn collect_rust_files(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(children) = fs::read_dir(dir) else {
-        return;
-    };
-    for child in children.flatten() {
-        let path = child.path();
+fn collect_rust_files(dir: &Path, root: &Path, out: &mut BTreeSet<PathBuf>) {
+    let children = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("read directory {}: {error}", dir.display()));
+    for child in children {
+        let path = child.expect("directory entry").path();
         if path.is_dir() {
             collect_rust_files(&path, root, out);
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             let relative = path.strip_prefix(root).expect("walked under root");
             if !is_test_only(relative) {
-                out.push(path);
+                assert!(
+                    out.insert(path),
+                    "overlapping i18n root: {}",
+                    root.display()
+                );
             }
         }
     }
@@ -459,13 +465,16 @@ fn is_test_only(relative: &Path) -> bool {
 
 /// Every literal `t!("...")` key in the scanned sources, with its file.
 fn literal_usages() -> Vec<Usage> {
+    let crates = manifest_dir().join("..");
     let mut usages = Vec::new();
     for path in scanned_sources() {
-        let source = fs::read_to_string(&path).expect("readable Rust source");
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let file = path.strip_prefix(&crates).expect("scanned under crates/");
         for key in literal_keys(&strip_test_modules(&source)) {
             usages.push(Usage {
                 key,
-                file: path.display().to_string(),
+                file: file.to_string_lossy().replace('\\', "/"),
             });
         }
     }
@@ -750,6 +759,46 @@ fn every_literal_translation_key_has_a_chinese_entry() {
     );
 }
 
+/// Every production string in this dedicated module is a cause or hint key.
+/// Do not count these as literal t! calls: some also have a literal UI site,
+/// while the others must still be documented in both runtime tables.
+#[test]
+fn service_fault_keys_have_chinese_entries() {
+    let source = strip_test_modules(include_str!(
+        "../../app/moiren-service/src/service/fault_causes.rs"
+    ));
+    let mut keys = BTreeSet::new();
+    let mut cursor = 0;
+    while let Some(ch) = source[cursor..].chars().next() {
+        let next = skip_ws_and_comments(&source, cursor);
+        if next != cursor {
+            cursor = next;
+        } else if let Some(literal) = string_literal_at(&source, cursor) {
+            keys.insert(literal.value);
+            cursor = literal.end;
+        } else if ch == '\'' {
+            cursor = end_of_char(&source, cursor);
+        } else {
+            cursor += ch.len_utf8();
+        }
+    }
+    assert!(
+        keys.len() >= 50,
+        "fault key scan found only {} keys",
+        keys.len()
+    );
+    let ledger = read_ledger();
+    for key in keys {
+        assert!(
+            ledger
+                .entries
+                .get(&key)
+                .is_some_and(|entry| !entry.zh_cn.trim().is_empty()),
+            "moiren-service/src/service/fault_causes.rs: missing zh-CN entry for {key:?}"
+        );
+    }
+}
+
 #[test]
 fn ledger_keys_are_unique() {
     let ledger = read_ledger();
@@ -792,13 +841,14 @@ fn every_ledger_key_is_reachable() {
 /// comment names no site.
 #[test]
 fn dynamic_key_exceptions_carry_a_site_comment() {
-    let guards = fs::read_to_string(manifest_dir().join("src").join("i18n_guards.rs"))
-        .expect("readable i18n_guards.rs");
+    let guards = include_str!("../src/i18n_guards.rs");
     let start = guards
         .lines()
         .position(|line| line.contains("const DYNAMIC_KEY_EXCEPTIONS"))
         .expect("DYNAMIC_KEY_EXCEPTIONS const not found in src/i18n_guards.rs");
-    let mut comment_block = String::new();
+    let files = scanned_sources();
+    let crates = manifest_dir().join("..");
+    let mut has_site = false;
     let mut after_entry = false;
     let mut unattributed = Vec::new();
     let mut entries = 0usize;
@@ -810,14 +860,25 @@ fn dynamic_key_exceptions_carry_a_site_comment() {
         if trimmed.starts_with("//") {
             if after_entry {
                 // A comment after entries introduces a new run.
-                comment_block.clear();
+                has_site = false;
             }
-            comment_block.push_str(trimmed);
-            comment_block.push(' ');
+            // Accept app-local src/... or workspace-relative crates/... paths,
+            // but never a stale attribution to a file outside the scan.
+            for word in trimmed.split_whitespace() {
+                let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                if word.ends_with(".rs") {
+                    let path = match word.strip_prefix("crates/") {
+                        Some(rel) => crates.join(rel),
+                        None => crates.join("moiren-app").join(word),
+                    };
+                    assert!(files.contains(&path), "unscanned dynamic key site: {word}");
+                    has_site = true;
+                }
+            }
             after_entry = false;
         } else if trimmed.starts_with('"') {
             entries += 1;
-            if !comment_block.contains(".rs") {
+            if !has_site {
                 unattributed.push(trimmed.trim_end_matches(',').trim_matches('"').to_string());
             }
             after_entry = true;

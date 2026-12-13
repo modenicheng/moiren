@@ -17,7 +17,8 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/app/moiren-app-model` | 服务/文档/UI 共用的纯值域（会话、导出、节点状态、播放列表、卡片投影） | [moiren-app-model](crates/moiren-app-model.md) |
 | `crates/app/moiren-project` | 项目/偏好文档格式、版本迁移、磁盘存储、启动文档与日志路径约定 | [moiren-project](crates/moiren-project.md) |
 | `crates/desktop/moiren-plugin-host` | 插件 UI 生命周期宿主：Win32 STA 线程上的原生插件编辑器窗口（其它平台为 stub 后端） | [moiren-plugin-host](crates/moiren-plugin-host.md) |
-| `crates/moiren-app` | 应用服务、CLI、gpui 桌面 UI | [moiren-app](crates/moiren-app.md) |
+| `crates/app/moiren-service` | 候选图、操作请求、托管生命周期、后台任务与快照 | [moiren-service](crates/moiren-service.md) |
+| `crates/moiren-app` | CLI、gpui 桌面 UI | [moiren-app](crates/moiren-app.md) |
 | `driver/vad` | 独立的 C++ ACX/KMDF 虚拟音频驱动（x64，VS + WDK） | `driver/README.md`、`driver/vad/STATUS.md` |
 | `tools/rt-check` | 独立 Cargo workspace，用 `#[path]` 影子编译原生 RT 契约测试 | `tools/rt-check` |
 | `tools/gen-icons` | 独立 Cargo workspace，把品牌 SVG 预渲染为 `assets/generated/`（自带 lock） | [moiren-app](crates/moiren-app.md) |
@@ -33,7 +34,7 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 
 ```
 core, signal, plugins ─→ engine ─→ windows-audio ─┐
-core, engine ──────────→ app-model ─→ project ────┼─→ app
+core, engine ──────────→ app-model ─→ project ────┼─→ service ─→ app
 i18n ───────────────────────────────→ project      │
 core, engine, plugins ─→ plugin-host ──────────────┘
 ```
@@ -41,7 +42,8 @@ core, engine, plugins ─→ plugin-host ─────────────
 - `moiren-core` 是叶子，仅依赖 `thiserror`；不得引入 engine、平台或 UI 依赖。
 - `moiren-signal`、`moiren-plugins` 也是叶子；`plugins` 不得依赖任何 `moiren-*` crate，由 engine 适配。
 - `moiren-windows-audio` 不依赖 app；`moiren-app` 是栈顶，可依赖所有库 crate。
-- `moiren-i18n`（`crates/foundation/`）与 `crates/app/` 下的 `moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`i18n` 是不依赖任何 `moiren-*` crate 的叶子，`app-model` 只依赖 `core` 与 `engine`，`project` 只能单向依赖 `app-model` 与 `i18n`，service 对 `project` 保持单向引用。
+- `moiren-i18n`（`crates/foundation/`）与 `crates/app/` 下的 `moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`i18n` 是不依赖任何 `moiren-*` crate 的叶子，`app-model` 只依赖 `core` 与 `engine`，`project` 可以引用 `core`、`engine`、`app-model` 与 `i18n`，不能反向依赖服务。
+- `moiren-service` 依赖文档、模型、引擎和宿主的可移植接口，不依赖桌面应用或 GPUI；桌面负责投影与交互。
 - `crates/desktop/` 下的 `moiren-plugin-host` 只依赖 `core`、`engine`、`plugins`（Windows 下再加 `windows` crate）；不得依赖 service、project 文档层或任何 UI crate。
 - 新增跨 crate 依赖前，先确认方向没有反向、没有把平台细节带进 core/engine。
 

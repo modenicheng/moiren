@@ -70,7 +70,7 @@ real manifest edges.
 ## Docs
 
 - [moiren-project.md](moiren-project.md) for the document formats that
-  serialize these values, and [moiren-app.md](moiren-app.md) for the service
+  serialize these values, and [moiren-service.md](moiren-service.md) for the service
   that owns the runtime side.
 - The [crate README](../../../crates/app/moiren-app-model/README.md)
   is a short pointer to this guide.

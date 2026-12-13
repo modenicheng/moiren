@@ -39,6 +39,8 @@ mod display;
 pub(crate) mod observation;
 pub(crate) mod perf;
 mod reduction;
+#[cfg(test)]
+mod reduction_tests;
 pub(crate) mod runtime;
 mod spectrum;
 mod table;

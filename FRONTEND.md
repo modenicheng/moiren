@@ -456,7 +456,7 @@ Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏
 | [src/ui/state.rs](crates/moiren-app/src/ui/state.rs) | 服务快照投影、候选资源、请求与确认反馈 |
 | [src/ui/monitoring.rs](crates/moiren-app/src/ui/monitoring.rs) | 按窗口、页面、滚动可见性管理独立输入/输出订阅与节点电平表 |
 | [src/ui/monitoring/display.rs](crates/moiren-app/src/ui/monitoring/display.rs) | 节点与应用行共用的电平显示通道：弹道、陈旧判定、序列栅栏与 Clip 锁存 |
-| [src/service/graph.rs](crates/moiren-app/src/service/graph.rs) | 真实 LogicalGraph 权威、事务、候选与活动 revision |
+| [src/service/graph.rs](crates/app/moiren-service/src/service/graph.rs) | 真实 LogicalGraph 权威、事务、候选与活动 revision |
 | [moiren-project](crates/app/moiren-project/) | 项目与偏好 JSON，原子保存、版本与结构校验 |
 | [README](crates/moiren-app/README.md) | 运行、实际交互与验证命令 |
 

@@ -29,6 +29,7 @@ cargo test --locked -p moiren-app --features gpui-test
 | engine 录音编码器 | `cargo test --locked -p moiren-engine --features mp3,flac --lib recorder`；`cargo test --locked -p moiren-engine --features mp3,flac --test host recording` |
 | windows-audio VAD 探针 | `cargo test --locked -p moiren-windows-audio --features vad-probe --example vad_lifecycle --example vad_native --example vad_active_lifecycle` |
 | windows-audio 探针示例 | `cargo build --locked -p moiren-windows-audio --examples --features probe-tools` |
+| 应用服务（Linux / Windows） | `cargo nextest run --locked -p moiren-service --features vad-integration-probe`；桌面测试通过 `test-support` 使用假后端，不打开真实设备 |
 | app 深度门控 | `cargo test --locked -p moiren-app --features gpui-test,vad-integration-probe`；`cargo test --locked -p moiren-app --features gpui-test,vad-integration-probe --example vad_integration` |
 | app profiler 代码 | `cargo clippy --locked -p moiren-app --all-targets --features ui-profiler -- -D warnings` |
 | rt-check 影子测试 | `cargo test --locked --manifest-path tools/rt-check/Cargo.toml` |

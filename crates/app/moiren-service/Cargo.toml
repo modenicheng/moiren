@@ -1,0 +1,47 @@
+[package]
+name = "moiren-service"
+version = "0.1.0"
+edition = "2024"
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[features]
+test-support = []
+vad-integration-probe = []
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+log = { workspace = true }
+moiren-app-model = { path = "../moiren-app-model" }
+moiren-core = { path = "../../moiren-core" }
+moiren-engine = { path = "../../moiren-engine", features = ["mp3", "flac"] }
+moiren-plugins = { path = "../../moiren-plugins" }
+moiren-project = { path = "../moiren-project" }
+moiren-signal = { path = "../../moiren-signal" }
+# Portable contracts: PluginLiveStatus + the stub host, and session move results.
+# The native implementations are gated inside the two portable crates.
+moiren-plugin-host = { path = "../../desktop/moiren-plugin-host" }
+moiren-windows-audio = { path = "../../moiren-windows-audio" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+moiren-i18n = { path = "../../foundation/moiren-i18n" }
+rust-i18n = "4.2"
+
+[package.metadata.moiren.ci]
+tier = 52
+platform = "portable"
+features-test = "vad-integration-probe"
+features-lint = "test-support,vad-integration-probe"
+miri = false
