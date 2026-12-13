@@ -11,33 +11,33 @@ const FOLLOWER_GAIN_PPM: f64 = CORRECTION_PPM_LIMIT;
 const FOLLOWER_SMOOTHING: f64 = 0.01;
 
 /// Pure arithmetic: no allocation, locking or clock reads on the audio path.
-pub(crate) struct FollowerServo {
+pub struct FollowerServo {
     target: usize,
     correction: f64,
 }
 
 impl FollowerServo {
     /// Two periods, floored at 64 frames and capped at half the ring capacity.
-    pub(crate) fn start_target(period: usize, capacity: usize) -> usize {
+    pub fn start_target(period: usize, capacity: usize) -> usize {
         (period * 2).max(64).min(capacity / 2)
     }
-    pub(crate) fn new(target: usize) -> Self {
+    pub fn new(target: usize) -> Self {
         Self {
             target,
             correction: 0.0,
         }
     }
-    pub(crate) fn target(&self) -> usize {
+    pub fn target(&self) -> usize {
         self.target
     }
     /// Current smoothed correction in ppm. Consumed in production by the
     /// virtual-owner boundary probes (`virtual_owner/boundary.rs`), which
     /// report the applied correction alongside occupancy for soak evidence.
-    pub(crate) fn correction(&self) -> f64 {
+    pub fn correction(&self) -> f64 {
         self.correction
     }
     /// Positive correction consumes source faster to reduce queue occupancy.
-    pub(crate) fn observe(&mut self, queued: usize) -> f64 {
+    pub fn observe(&mut self, queued: usize) -> f64 {
         let desired = ((queued as f64 - self.target as f64) / self.target as f64
             * FOLLOWER_GAIN_PPM)
             .clamp(-CORRECTION_PPM_LIMIT, CORRECTION_PPM_LIMIT);

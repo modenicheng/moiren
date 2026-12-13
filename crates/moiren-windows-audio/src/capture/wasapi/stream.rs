@@ -6,7 +6,7 @@ use super::{
 use crate::{
     Activation, ActivationGate, SessionDuration,
     capture::{CaptureError, CaptureReport, CaptureSource, CaptureStatus},
-    latency::{CallbackObservation, LatencyRecorder, TelemetryMode, clock::QpcClock},
+    latency::{CallbackObservation, LatencyRecorder, QpcClock, TelemetryMode},
     win32_raii::{Mmcss, Streaming},
 };
 use std::{

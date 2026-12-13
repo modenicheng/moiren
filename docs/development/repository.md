@@ -12,7 +12,9 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/moiren-engine` | DSP 处理器、图编译、buffer、`EngineHost` 托管运行时 | [moiren-engine](crates/moiren-engine.md) |
 | `crates/moiren-signal` | 有界 Latest/Stream 信号存储与发布所有权 | [moiren-signal](crates/moiren-signal.md) |
 | `crates/moiren-plugins` | CLAP/VST2/VST3 ABI、扫描、实时实例（叶子 crate） | [moiren-plugins](crates/moiren-plugins.md) |
-| `crates/moiren-windows-audio` | 专业音频后端：WASAPI Shared/Exclusive、ASIO、引擎侧 capture/render、VAD、时钟适配、探针 | [moiren-windows-audio](crates/moiren-windows-audio.md) |
+| `crates/audio/moiren-audio-clock` | 可移植时钟桥、伺服、SRC、延迟遥测与采集统计 | [moiren-audio-clock](crates/moiren-audio-clock.md) |
+| `crates/audio/moiren-vad-protocol` | VAD 驱动 ABI v2 契约、PCM 槽位簿记、引擎桥与 cfg(windows) 直连 owner | [moiren-vad-protocol](crates/moiren-vad-protocol.md) |
+| `crates/moiren-windows-audio` | 专业音频后端：WASAPI Shared/Exclusive、ASIO、引擎侧 capture/render、VAD 传输适配、探针 | [moiren-windows-audio](crates/moiren-windows-audio.md) |
 | `crates/moiren-app` | 应用服务、CLI、gpui 桌面 UI、项目持久化与 i18n | [moiren-app](crates/moiren-app.md) |
 | `driver/vad` | 独立的 C++ ACX/KMDF 虚拟音频驱动（x64，VS + WDK） | `driver/README.md`、`driver/vad/STATUS.md` |
 | `tools/rt-check` | 独立 Cargo workspace，用 `#[path]` 影子编译原生 RT 契约测试 | `tools/rt-check` |
@@ -26,13 +28,16 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 ## crate 依赖方向
 
 ```
-core ─┐
-signal┼─→ engine ─→ windows-audio ─→ app
-plugins┘
+core ──┐
+signal ┼→ engine ─→ audio-clock ─┬→ windows-audio ─→ app
+plugins┘              └→ vad-protocol ─┘
 ```
+
+`audio-clock` 与 `vad-protocol` 依赖 engine；`vad-protocol` 的契约测试套件 dev 依赖 `audio-clock`；两者都被 `windows-audio` 依赖。
 
 - `moiren-core` 是叶子，仅依赖 `thiserror`；不得引入 engine、平台或 UI 依赖。
 - `moiren-signal`、`moiren-plugins` 也是叶子；`plugins` 不得依赖任何 `moiren-*` crate，由 engine 适配。
+- `moiren-audio-clock`、`moiren-vad-protocol` 不得依赖任何平台 transport crate；平台耦合只留在 `moiren-windows-audio`（它经再导出保持原有路径与公开面）。
 - `moiren-windows-audio` 不依赖 app；`moiren-app` 是栈顶，可依赖所有库 crate。
 - 新增跨 crate 依赖前，先确认方向没有反向、没有把平台细节带进 core/engine。
 
