@@ -94,3 +94,18 @@ fn rejects_invalid_domains_and_preserves_intent() {
         assert!(c.may_activate(g));
     }
 }
+
+#[test]
+fn stale_owner_events_do_not_advance_the_published_epoch() {
+    let mut core = ServiceCore::default();
+    let stale = core.start(tone_spec()).unwrap();
+    let current = core.start(tone_spec()).unwrap();
+    assert!(core.activated(current));
+    let epoch = core.state_epoch();
+    assert!(!core.owner_started(stale));
+    assert!(!core.owner_reaped(stale));
+    assert_eq!(core.state_epoch(), epoch);
+    assert_eq!(core.owner_generation(), Some(current));
+    assert!(core.owner_started(current));
+    assert_ne!(core.state_epoch(), epoch);
+}
