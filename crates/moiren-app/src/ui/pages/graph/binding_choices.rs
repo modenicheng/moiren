@@ -7,11 +7,14 @@
 //! A source's list is class-filtered (2026-11-13 OBS-style split): the
 //! stored template class (or the binding for older nodes) picks one of
 //! [`SourceClass`]. Sinks use one node template with distinct physical and
-//! virtual resource groups.
+//! virtual resource groups. Both surfaces dispatch a pick through
+//! [`submit`], so close policy stays with the surface and the click-time
+//! snapshot stays in one place.
 
 use super::*;
 use crate::service::{
-    AppSnapshot, ExportDirection, ExportIntent, GraphEdit, GraphNodeState, InputSelection,
+    AppRequest, AppSnapshot, ExportDirection, ExportIntent, GraphEdit, GraphNodeState,
+    InputSelection,
 };
 pub(super) use crate::ui::presentation::bound_export;
 use moiren_core::graph::{NodeId, NodeKind};
@@ -43,6 +46,27 @@ pub(super) fn create_virtual_playback(snapshot: &AppSnapshot, node: NodeId) -> G
         node,
         name,
     }
+}
+
+/// Applies one pick to the service: an edit dispatches as-is; creating a
+/// virtual playback device resolves its default name against the snapshot
+/// the click sees, never the frame that drew the list. The chip menu and the
+/// inspector both route their picks through here, so neither can drift in
+/// how a choice reaches the service.
+pub(super) fn submit(
+    shell: &mut StudioShell,
+    cx: &mut Context<StudioShell>,
+    action: BindingAction,
+) {
+    shell.state.update(cx, |state, _| {
+        let edit = match action {
+            BindingAction::Edit(edit) => edit,
+            BindingAction::CreateVirtualPlayback(node) => {
+                create_virtual_playback(&state.snapshot, node)
+            }
+        };
+        state.dispatch(AppRequest::EditGraph(edit));
+    });
 }
 
 /// What one choice binds. Also the stable identity both surfaces derive

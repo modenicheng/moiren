@@ -138,7 +138,8 @@ pub(super) fn compressor_section(
 
 /// One shared-list choice rendered as the inspector's pick button
 /// (issue #119): the same entry the chip menu offers, under this panel's
-/// element-id namespace.
+/// element-id namespace. The pick reaches the service through the menu's
+/// own submit path; the inspector has no menu to close.
 fn binding_choice_button(
     this: Entity<StudioShell>,
     choice: binding_choices::BindingChoice,
@@ -147,20 +148,7 @@ fn binding_choice_button(
         .variant(ButtonVariant::Ghost)
         .on_click(move |_, _, cx| {
             this.update(cx, |shell, cx| {
-                match choice.action.clone() {
-                    binding_choices::BindingAction::Edit(edit) => {
-                        shell
-                            .state
-                            .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
-                    }
-                    binding_choices::BindingAction::CreateVirtualPlayback(node) => {
-                        shell.state.update(cx, |state, _| {
-                            state.dispatch(AppRequest::EditGraph(
-                                binding_choices::create_virtual_playback(&state.snapshot, node),
-                            ));
-                        });
-                    }
-                }
+                binding_choices::submit(shell, cx, choice.action.clone());
                 cx.notify();
             })
         })
