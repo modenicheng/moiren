@@ -79,7 +79,3 @@ platform = "windows"
 features-test = "gpui-test,vad-integration-probe"
 features-lint = "vad-integration-probe,ui-profiler,component-gallery"
 miri = false
-
-[[test]]
-name = "architecture"
-path = "tests/architecture.rs"

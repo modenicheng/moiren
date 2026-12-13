@@ -7,7 +7,9 @@
 //! header of `.github/scripts/detect-changes.sh` and `moiren-core`'s
 //! `Cargo.toml`.
 //!
-//! Run: cargo nextest -p moiren-app --test architecture
+//! A module of the merged `tests` binary (Wave B1 keeps the app lane at one
+//! link). Run:
+//! cargo nextest -p moiren-app --test tests -E 'binary(=tests) & test(architecture::)'
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
