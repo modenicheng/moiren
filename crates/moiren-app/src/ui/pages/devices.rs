@@ -1,7 +1,7 @@
 use super::*;
-use crate::service::{DeviceCatalog, DeviceRow, physical_device_backend};
+use crate::service::{DeviceRow, physical_device_backend};
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
-use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows};
+use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows, physical_device_row};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
@@ -450,21 +450,6 @@ pub(super) fn user_rows(
         }
     }
     rows
-}
-
-/// Look up one physical device without cloning either direction's catalog.
-pub(super) fn physical_device_row<'a>(
-    catalog: &'a DeviceCatalog,
-    id: &str,
-    input: bool,
-) -> Option<&'a DeviceRow> {
-    let rows = match physical_device_backend(id) {
-        AudioBackend::Asio => &catalog.asio_drivers,
-        AudioBackend::Wasapi if is_virtual_endpoint(catalog, id) => return None,
-        AudioBackend::Wasapi if input => &catalog.inputs,
-        AudioBackend::Wasapi => &catalog.outputs,
-    };
-    rows.iter().find(|row| row.endpoint_id == id)
 }
 
 /// The input/output tabs: physical device rows, each answering what it is,

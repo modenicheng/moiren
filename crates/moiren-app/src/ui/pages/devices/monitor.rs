@@ -141,11 +141,7 @@ fn merge_users(snapshot: &AppSnapshot, bound: &[NodeId], live: &[NodeId]) -> Vec
         .into_iter()
         .map(|node| DeviceUser {
             node,
-            label: snapshot
-                .graph
-                .node(node)
-                .map(|entry| entry.label.clone())
-                .unwrap_or_else(|| format!("{node:?}")),
+            label: crate::ui::presentation::node_label(&snapshot.graph, node),
             state: match (bound.contains(&node), live.contains(&node)) {
                 (true, true) => UserState::Running,
                 (true, false) => UserState::NotRunning,
@@ -306,6 +302,13 @@ mod tests {
                 .state,
             UserState::Detached
         );
+
+        std::sync::Arc::make_mut(&mut snapshot.graph)
+            .nodes
+            .retain(|entry| entry.id != spare_source);
+        let users = merge_users(&snapshot, &[], &[spare_source]);
+        assert_eq!(users[0].state, UserState::Detached);
+        assert_eq!(users[0].label, "—");
         crate::ui::finish_service(runtime);
     }
 }

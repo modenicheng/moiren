@@ -4,7 +4,7 @@
 use crate::service::{AppSnapshot, DispatchError, InputSelection, SessionPhase};
 #[cfg(windows)]
 use crate::service::{AudioBackend, SessionGeneration};
-use crate::ui::state::{UiFailure, output_rows};
+use crate::ui::state::{UiFailure, physical_device_row};
 use moiren_i18n::t;
 use std::borrow::Cow;
 
@@ -511,11 +511,7 @@ fn stream_timing_view(
         input: stream.input,
         master: stream.master,
         device_title,
-        node_label: snapshot
-            .graph
-            .node(stream.node)
-            .map(display_label)
-            .unwrap_or_else(|| format!("{:?}", stream.node)),
+        node_label: node_label(&snapshot.graph, stream.node),
         summary,
         rows,
     })
@@ -728,9 +724,7 @@ pub(crate) fn io_binding_name(
 }
 
 fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
-    output_rows(&snapshot.catalog)
-        .into_iter()
-        .find(|row| row.endpoint_id == id)
+    physical_device_row(&snapshot.catalog, id, false)
         .map(|row| row.name.clone())
         .unwrap_or_else(|| t!("Unavailable output").into())
 }
@@ -741,6 +735,20 @@ fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
 /// binding as the name read as a duplicate. What the node is, it shows.
 pub fn display_label(entry: &crate::service::GraphNodeState) -> String {
     entry.label.clone()
+}
+
+/// The graph's own display label for a node, or the standard unknown marker
+/// when the candidate graph no longer carries it (a detached live stream can
+/// outlive its node). The internal [`moiren_core::graph::NodeId`] is identity,
+/// never visible text, so it must not stand in for a missing name.
+pub(crate) fn node_label(
+    graph: &crate::service::GraphSnapshot,
+    node: moiren_core::graph::NodeId,
+) -> String {
+    graph
+        .node(node)
+        .map(display_label)
+        .unwrap_or_else(|| "\u{2014}".into())
 }
 
 pub fn source_name(snapshot: &AppSnapshot, source: &InputSelection) -> String {

@@ -14,7 +14,8 @@ use moiren_i18n::t;
 
 use super::*;
 use crate::service::physical_device_backend;
-use crate::ui::pages::devices::{DeviceTab, physical_device_row};
+use crate::ui::pages::devices::DeviceTab;
+use crate::ui::state::physical_device_row;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct BufferEdits {

@@ -566,7 +566,8 @@ pub(super) fn clock_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
 /// The display name of the device a sink node renders to. The raw catalog
 /// is the honest source here — the clock identifies a device that is or will
 /// be running, which can sit outside the settings page's backend-filtered
-/// rows — and an unresolvable binding falls back to the node's own label.
+/// rows — so resolution is the shared physical-output lookup, ASIO drivers
+/// included; an unresolvable binding falls back to the node's own label.
 pub(super) fn sink_device_name(
     snapshot: &AppSnapshot,
     node: moiren_core::graph::NodeId,
@@ -577,13 +578,9 @@ pub(super) fn sink_device_name(
             .output_endpoint_id
             .as_deref()
             .and_then(|endpoint| {
-                snapshot
-                    .catalog
-                    .outputs
-                    .iter()
-                    .find(|row| row.endpoint_id == endpoint)
-                    .map(|row| row.name.clone())
+                crate::ui::state::physical_device_row(&snapshot.catalog, endpoint, false)
             })
+            .map(|row| row.name.clone())
             .unwrap_or_else(|| state.label.clone()),
     )
 }
@@ -598,19 +595,30 @@ fn prospective_master_name(snapshot: &AppSnapshot) -> Option<String> {
     }
 }
 
+/// The statistics window's shortfall count as a reading, or `None` while the
+/// window has not started (no observation has primed a baseline yet): an
+/// unstarted window is unknown, never a measured zero. Once started, zero is
+/// a fact and reads as `0`.
+pub(super) fn xrun_window_total(stats: &crate::ui::monitoring::runtime::XrunStats) -> Option<u64> {
+    stats.started_at().map(|_| stats.total())
+}
+
 /// The XRUN item: count plus the share of rendered blocks, warning colored
 /// while any shortfall happened in this statistics window.
 pub(super) fn xrun_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let stats = &shell.state.read(cx).runtime.xruns;
-    let total = stats.total();
-    let value = match stats.percent() {
-        _ if total == 0 => "0".to_string(),
-        Some(percent) => format!(
-            "{total} / {}",
-            presentation::percent_text(f64::from(percent))
-        ),
-        None => total.to_string(),
+    let value = match xrun_window_total(stats) {
+        None => "—".to_string(),
+        Some(0) => "0".to_string(),
+        Some(total) => match stats.percent() {
+            Some(percent) => format!(
+                "{total} / {}",
+                presentation::percent_text(f64::from(percent))
+            ),
+            None => total.to_string(),
+        },
     };
+    let total = stats.total();
     let value_color = if total > 0 {
         theme::WARNING
     } else {
@@ -733,4 +741,80 @@ pub(super) fn format_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
         None,
         content,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sink_device_name, xrun_window_total};
+    use std::time::Instant;
+
+    /// Before the first observation primes a baseline the window has not
+    /// started: the bar and the panel must both read `—`, not a measured `0`.
+    /// A started window with no shortfall is a real zero and stays `0`.
+    #[test]
+    fn the_xrun_reading_is_unknown_until_the_window_starts() {
+        use crate::ui::monitoring::runtime::{StreamCounters, XrunStats};
+        use moiren_core::graph::{LogicalGraph, NodeKind};
+
+        let mut stats = XrunStats::default();
+        assert_eq!(xrun_window_total(&stats), None, "no window has started");
+
+        let node = LogicalGraph::new()
+            .create_node(NodeKind::Sink, 2)
+            .expect("sink node");
+        let now = Instant::now();
+        let counters = |xruns| StreamCounters {
+            node,
+            xruns,
+            native_xruns: 0,
+            engine_blocks: xruns * 1_000,
+        };
+        stats.ingest(1, &[counters(0)], now);
+        assert_eq!(
+            xrun_window_total(&stats),
+            Some(0),
+            "a measured zero is a fact, not an unknown"
+        );
+        stats.ingest(1, &[counters(3)], now);
+        assert_eq!(xrun_window_total(&stats), Some(3));
+    }
+
+    /// The clock's sink name resolution is the shared physical-output lookup,
+    /// so an ASIO master shows its driver name exactly as the devices page
+    /// spells it. An unresolvable binding still falls back to the node label.
+    #[test]
+    fn sink_device_name_resolves_asio_outputs() {
+        use crate::service::{DeviceCatalog, DeviceRow, ServiceContext, snapshot};
+        use moiren_core::graph::NodeKind;
+        use std::sync::Arc;
+
+        let mut snapshot = snapshot(&ServiceContext::default());
+        let graph = Arc::make_mut(&mut snapshot.graph);
+        let sink = graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|node| node.kind() == NodeKind::Sink)
+            .unwrap()
+            .id();
+        let entry = graph
+            .nodes
+            .iter_mut()
+            .find(|entry| entry.id == sink)
+            .unwrap();
+        entry.output_endpoint_id = Some("asio:{probe}".into());
+        let label = entry.label.clone();
+        assert_eq!(sink_device_name(&snapshot, sink), Some(label));
+        snapshot.catalog = Arc::new(DeviceCatalog {
+            asio_drivers: vec![DeviceRow {
+                endpoint_id: "asio:{probe}".into(),
+                name: "Probe ASIO driver".into(),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            sink_device_name(&snapshot, sink).as_deref(),
+            Some("Probe ASIO driver")
+        );
+    }
 }

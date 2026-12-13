@@ -381,15 +381,18 @@ fn xrun(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             (age <= STRIP_WINDOW).then_some(age.as_secs_f32())
         })
         .collect();
-    let total = stats.total();
-    let total_text = match stats.percent().filter(|_| total > 0) {
-        Some(percent) => t!(
-            "%{count} events (%{percent})",
-            count = total,
-            percent = presentation::percent_text(f64::from(percent))
-        )
-        .into_owned(),
-        None => format!("{total}"),
+    let total_text = match super::xrun_window_total(stats) {
+        None => "—".to_string(),
+        Some(0) => "0".to_string(),
+        Some(total) => match stats.percent() {
+            Some(percent) => t!(
+                "%{count} events (%{percent})",
+                count = total,
+                percent = presentation::percent_text(f64::from(percent))
+            )
+            .into_owned(),
+            None => format!("{total}"),
+        },
     };
     let last = stats
         .last_event()
