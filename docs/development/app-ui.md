@@ -1,12 +1,12 @@
 # app 服务与 UI 规则
 
-适用 crate：[moiren-app](crates/moiren-app.md)。UI 的设计/视觉规则以 [FRONTEND.md](../../FRONTEND.md) 为准；本文管工程与数据语义。
+适用 crate：[moiren-app](crates/moiren-app.md)、[moiren-ui-kit](crates/moiren-ui-kit.md)。UI 的设计/视觉规则以 [FRONTEND.md](../../FRONTEND.md) 为准；本文管工程与数据语义。
 
 ## 分层与数据流
 
 - **服务层**（`crates/app/moiren-service/src/service/`）拥有候选 `LogicalGraph`、`EngineHost` 驱动、jobs、快照与持久化。UI 只发 `AppRequest`、消费快照/model/信号，不直接改图、不编译、不操作引擎线程。
 - **项目层**（crates/app/moiren-project，app 以 `crate::project` 引用）是持久化文档模型（版本、加载/保存、autosave、window/preferences）；加载项目不启动音频。
-- **UI 层**（`src/ui/`）只做投影与交互；服务实现和测试都不依赖 UI。桌面测试通过 `moiren-service/test-support` 复用服务驱动与等待工具。
+- **应用 UI 层**（`crates/moiren-app/src/ui/`）只做投影与交互；服务实现和测试都不依赖 UI。桌面测试通过 `moiren-service/test-support` 复用服务驱动与等待工具。
 - 结构编辑（增删节点/连线/绑定/路由）防抖后重建并原子切换；失败保留旧图继续运行。参数编辑优先走实时参数通道（下一音频块生效，零重编译）。
 
 ## 真相与呈现
@@ -27,14 +27,14 @@
 
 ## i18n
 
-- 所有用户可见文本走 `t!`；键集以 `crates/foundation/moiren-i18n/locales/zh-CN.yml` 为唯一事实源，`tests/i18n_ledger.rs` + `src/i18n_guards.rs` 守卫漂移。
+- 所有用户可见文本走 `t!`；键集以 `crates/foundation/moiren-i18n/locales/zh-CN.yml` 为唯一事实源，`moiren-app` 的 `tests/i18n_ledger.rs` + `src/i18n_guards.rs` 守卫漂移。
 - 完整句子汉化；音频术语简称（M/S、ST、MONO、SWAP、L/R、n CH、DIM 等）所有语言保持英文。
 - 不要用 `format!("{:?}")` 的结果直接进 UI 文本；动态 key 只允许在 `DYNAMIC_KEY_EXCEPTIONS` 中有据登记，优先改成结构化数据 + 画时 `t!`。
 
 ## gpui-kit 约定
 
-- UI 用 gpui-kit（Rust，无 markup），组件遵循 `RenderOnce` + `#[derive(IntoElement)]`，颜色/间距/圆角/字体走 `src/ui/theme/` token，不散落魔法数字。
-- 复用现有 `widgets/` 组件与 Tabler 图标（`assets/icons/`）；新增图标要进 `ActionAssets` 白名单并有回归测试。
+- UI 用 gpui-kit（Rust，无 markup），组件遵循 `RenderOnce` + `#[derive(IntoElement)]`。复用 `moiren_ui_kit::widgets` 和 `moiren_ui_kit::theme` 令牌；app 的 `ui::widgets` 和 `ui::theme` 保留转导出。
+- `ActionIcon` 的路径在 kit 定义；Tabler 图标仍放 `crates/moiren-app/assets/icons/`，新增图标要进 app 的 `ActionAssets` 白名单并有回归测试。
 - 窗口、托盘、标题栏拖拽等平台行为遵循 `crates/moiren-app/README.md` 的现状语义；关闭窗口不等于退出，托盘 Exit 才回收音频服务。
 - UI 截图用 `ui_capture` 生成到 `docs/designs/screenshots/application/`；UI PR 附真实截图，不用手绘或旧图。
 
@@ -46,6 +46,8 @@
 - 已知的测试坑与修复记录见审计报告与本地记忆，不在本文件重复。
 
 ## feature 与示例
+
+`moiren-app` 将 `gpui-test` 和 `component-gallery` 转发给 `moiren-ui-kit`，示例入口留在 app。
 
 | feature / 目标 | 用途 |
 |---|---|

@@ -18,7 +18,8 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/app/moiren-project` | 项目/偏好文档格式、版本迁移、磁盘存储、启动文档与日志路径约定 | [moiren-project](crates/moiren-project.md) |
 | `crates/desktop/moiren-plugin-host` | 插件 UI 生命周期宿主：Win32 STA 线程上的原生插件编辑器窗口（其它平台为 stub 后端） | [moiren-plugin-host](crates/moiren-plugin-host.md) |
 | `crates/app/moiren-service` | 候选图、操作请求、托管生命周期、后台任务与快照 | [moiren-service](crates/moiren-service.md) |
-| `crates/moiren-app` | CLI、gpui 桌面 UI | [moiren-app](crates/moiren-app.md) |
+| `crates/desktop/moiren-ui-kit` | GPUI 共享主题、控件与交互辅助 | [moiren-ui-kit](crates/moiren-ui-kit.md) |
+| `crates/moiren-app` | CLI、桌面壳、页面、服务投影与资源加载 | [moiren-app](crates/moiren-app.md) |
 | `driver/vad` | 独立的 C++ ACX/KMDF 虚拟音频驱动（x64，VS + WDK） | `driver/README.md`、`driver/vad/STATUS.md` |
 | `tools/rt-check` | 独立 Cargo workspace，用 `#[path]` 影子编译原生 RT 契约测试 | `tools/rt-check` |
 | `tools/gen-icons` | 独立 Cargo workspace，把品牌 SVG 预渲染为 `assets/generated/`（自带 lock） | [moiren-app](crates/moiren-app.md) |
@@ -37,6 +38,7 @@ core, signal, plugins ─→ engine ─→ windows-audio ─┐
 core, engine ──────────→ app-model ─→ project ────┼─→ service ─→ app
 i18n ───────────────────────────────→ project      │
 core, engine, plugins ─→ plugin-host ──────────────┘
+i18n ─→ ui-kit ─→ app
 ```
 
 - `moiren-core` 是叶子，仅依赖 `thiserror`；不得引入 engine、平台或 UI 依赖。
@@ -45,18 +47,19 @@ core, engine, plugins ─→ plugin-host ─────────────
 - `moiren-i18n`（`crates/foundation/`）与 `crates/app/` 下的 `moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`i18n` 是不依赖任何 `moiren-*` crate 的叶子，`app-model` 只依赖 `core` 与 `engine`，`project` 可以引用 `core`、`engine`、`app-model` 与 `i18n`，不能反向依赖服务。
 - `moiren-service` 依赖文档、模型、引擎和宿主的可移植接口，不依赖桌面应用或 GPUI；桌面负责投影与交互。
 - `crates/desktop/` 下的 `moiren-plugin-host` 只依赖 `core`、`engine`、`plugins`（Windows 下再加 `windows` crate）；不得依赖 service、project 文档层或任何 UI crate。
+- `moiren-ui-kit` 只依赖 `gpui-kit`、`moiren-i18n` 与 `rust-i18n`，不依赖 app、服务或音频模型。
 - 新增跨 crate 依赖前，先确认方向没有反向、没有把平台细节带进 core/engine。
 
 ## 代码放置
 
 - 每个 crate 用 `src/` 放源码、`tests/` 放集成测试、`examples/` 放可运行示例（可选）。
 - 模块按职责拆分，避免 God 文件；控制面与实时面、平台层与逻辑层分开。
-- 桌面 UI 只放在 `crates/moiren-app/src/ui/`；Tabler 图标在 `crates/moiren-app/assets/icons/`；UI 不使用 markup 语言。
+- 共享令牌、通用控件和交互辅助放在 `crates/desktop/moiren-ui-kit/src/`；页面、壳、业务控件和资源注册留在 `crates/moiren-app/src/ui/`；Tabler 图标在 `crates/moiren-app/assets/icons/`；UI 不使用 markup 语言。
 - 新增模块先找已负责该领域的父模块；不要为单实例造抽象，也不要把内聚文件按行数硬拆。
 
 ## 新增 crate / 目录 / feature gate
 
-`crates/` 的子目录按层分组：`foundation/` 放引擎之下的叶子 crate，`app/` 放应用层的可移植 crate，`desktop/` 放桌面宿主。分组目录只表达层位，层级仍以各 crate `Cargo.toml` 的 `tier` 为准。
+`crates/` 的子目录按层分组：`foundation/` 放引擎之下的叶子 crate，`app/` 放应用层的可移植 crate，`desktop/` 放桌面宿主与共享 UI 库。分组目录只表达层位，层级仍以各 crate `Cargo.toml` 的 `tier` 为准。
 
 必须同 PR 完成：
 

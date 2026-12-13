@@ -1,8 +1,8 @@
 # Moiren 前端设计与协作要求
 
-本文件面向后续修改 Moiren UI 的开发者和设计会话，集中记录公共设计要求、资源入口、数据语义与协作约束。更新日期：2026-12-12。
+本文件面向后续修改 Moiren UI 的开发者和设计会话，集中记录公共设计要求、资源入口、数据语义与协作约束。更新日期：2026-12-13。
 
-**2026-10-14 UI 框架迁移完成：Slint 已完全移除，桌面 UI 改为 gpui-kit 0.7.3（纯 Rust）。** 下文的 Slint 组件/断点描述是历史设计参考；现行实现见 `crates/moiren-app/src/ui/`（theme.rs 令牌、widgets/ 组件、pages/ 页面、shell.rs 壳）。设计令牌与配色语义已 1:1 移植。Slint 时代的验收方式作废，headless 测试用 `cargo test -p moiren-app --features gpui-test`。
+**2026-10-14 UI 框架迁移完成：Slint 已完全移除，桌面 UI 改为 gpui-kit 0.7.3（纯 Rust）。** 下文的 Slint 组件/断点描述是历史设计参考；现行实现见 [moiren-ui-kit](crates/desktop/moiren-ui-kit/src/)（令牌与公共控件）和 [moiren-app](crates/moiren-app/src/ui/)（页面与壳）。设计令牌与配色语义已 1:1 移植。Slint 时代的验收方式作废，控件与应用的 headless 测试分别见[验证门禁](docs/development/verification.md)。
 
 **2026-10-15 应用框架接入：Graph、Mixer、Matrix、Devices 和 Settings 共用 gpui 组件与服务快照。** 页面按工作站需求重新组织，不直接复制 Figma。服务拥有候选 LogicalGraph，支持真实拓扑事务、编译启动、Gain / Balance / Mono / Swap、输入与输出观测，以及项目和偏好保存。当前音频驱动的运行范围仍是单 Source、单 Sink 的双声道图；多设备候选可以编辑，应用时会明确报告运行限制。具体接线与验证见 [应用前端接入](docs/designs/13-application-frontend-integration.md)。
 
@@ -172,7 +172,7 @@ Figma 的公共变量分为以下集合：
 
 当前 Figma 颜色集合只有 Dark，不能声称 Light 已完成。主题化要求组件引用语义变量并能统一调整；实现其他主题时同样遵守这些角色与对比度要求。
 
-颜色从 Primitives 经语义别名进入组件。页面不要自行复制 HEX；实现应提供对应的 Theme token（`crates/moiren-app/src/ui/theme/`），并在公共组件中使用。下表 HEX 仅用于核对当前设计，不是要求到处写死。侧链语义色（`sidechain/active`）是独立的新增颜色，不复用琥珀（候选与等待、衰减条）、青（信号）或红（错误与 Clip）；试听徽标与侧链端口的已连接态共用它。色值 `#a3e635` 已在截图里确认与琥珀可区分（2026-12-12：1024 × 720 窗口，画布缩放 0.68 / 1 / 2，含三角形紧贴琥珀色卡片描边的最不利情形；截图见 `docs/designs/screenshots/2026-12-12-sidechain-ports/`），登记见下表；1440 × 900 下的目检并入实机验收。
+颜色从 Primitives 经语义别名进入组件。页面不要自行复制 HEX；实现应提供对应的 Theme token（[theme.rs](crates/desktop/moiren-ui-kit/src/theme.rs)），并在公共组件中使用。下表 HEX 仅用于核对当前设计，不是要求到处写死。侧链语义色（`sidechain/active`）是独立的新增颜色，不复用琥珀（候选与等待、衰减条）、青（信号）或红（错误与 Clip）；试听徽标与侧链端口的已连接态共用它。色值 `#a3e635` 已在截图里确认与琥珀可区分（2026-12-12：1024 × 720 窗口，画布缩放 0.68 / 1 / 2，含三角形紧贴琥珀色卡片描边的最不利情形；截图见 `docs/designs/screenshots/2026-12-12-sidechain-ports/`），登记见下表；1440 × 900 下的目检并入实机验收。
 
 ### 5.2 当前颜色参考
 
@@ -277,7 +277,7 @@ Geometry：`radius/none = 0`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 
 
 图编辑错误以 rustc 风格的错误列表呈现在全局状态区：每条错误三行——`错误：<原因>`、`位置：<通道或 route 的用户可见名>`（可定位时）、`提示：<怎么改>`（可推断时）。点击一条错误选中对应通道或 route 并打开 Inspector。整组错误在下一次成功编辑落地或激活时清除。错误文案只说哪里错了、怎么改；禁止出现「图」「引擎」「会话」「plan」「编译」等实现层词汇，也不描述软件内部状态。
 
-2026-10-14 首批源码实现：Filled / Quiet、Standard / Toggle Icon Button、Window Button、Workspace Tab 已移植为 gpui 公共组件，入口由 `moiren_app::ui` 导出。令牌位于 [theme/controls.rs](crates/moiren-app/src/ui/theme/controls.rs)，原生预览与状态边界见 [第一批 gpui 公共组件](docs/designs/15-gpui-ready-action-components.md)。其他组件仍按当前母版逐批实现。
+2026-10-14 首批源码实现：Filled / Quiet、Standard / Toggle Icon Button、Window Button、Workspace Tab 已移植为 gpui 公共组件，现由 `moiren_ui_kit::widgets` 实现，`moiren_app::ui` 继续导出。令牌位于 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs)，原生预览与状态边界见 [第一批 gpui 公共组件](docs/designs/15-gpui-ready-action-components.md)。其他组件仍按当前母版逐批实现。
 
 - 「Show in Graph」使用 `Button / Quiet` 实例。
 - 替换时同时核对标签、图标、尺寸、对齐和回调。母版默认的 Plus 图标不能无条件保留到所有操作上；图标必须符合操作语义。
@@ -394,7 +394,7 @@ Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏
 1. 查找现有组件、图标、语义变量和文字样式，能复用就使用。
 2. 在对应组件库分区先建新的设计 Frame，先形成整体结构，再制作与验证零件。
 3. 为相关内容保留 Auto Layout，明确 FIXED / HUG / FILL、padding、间距和裁剪责任。
-4. 配置适用变体与属性；组件说明包含用途、gpui（`moiren-app::ui`）对应属性 / callback，以及 Runtime-ready / Prototype 边界。
+4. 配置适用变体与属性；组件说明包含用途、gpui（公共控件见 `moiren_ui_kit::widgets`）对应属性 / callback，以及 Runtime-ready / Prototype 边界。
 5. 验证后替换实例，保存文字覆盖、图标、选择状态、尺寸、回调和内容语义。
 6. 删除旧母版前确认引用已迁移，包括组件库 Review、页面、Prototype 和 QA 缩略图。仍有引用时保留并标明旧版，不制造孤立实例。
 7. 整理设计板，保证完整内容不重叠、不越出画板、不因父级裁剪丢失按钮或脚注。
@@ -451,8 +451,9 @@ Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏
 | 路径 | 用途 |
 | --- | --- |
 | [src/ui/shell.rs](crates/moiren-app/src/ui/shell.rs) 与 [src/ui/shell/](crates/moiren-app/src/ui/shell/) | 公共 shell、各工作区、Settings、项目文件操作与 native capture |
-| [src/ui/theme.rs](crates/moiren-app/src/ui/theme.rs) 与 [src/ui/theme/controls.rs](crates/moiren-app/src/ui/theme/controls.rs) | 共享语义令牌、字体与密度 |
-| [src/ui/widgets/](crates/moiren-app/src/ui/widgets/) | 按钮、导航、图标与真实电平组件 |
+| [kit/theme.rs](crates/desktop/moiren-ui-kit/src/theme.rs) 与 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs) | 共享语义令牌、字体与密度；[app/theme.rs](crates/moiren-app/src/ui/theme.rs) 转导出并校验插件栏配色 |
+| [kit/widgets/](crates/desktop/moiren-ui-kit/src/widgets/) | 按钮、导航、推子、分段控件、弹层、滚动条与 `ActionIcon` 路径 |
+| [app/widgets/](crates/moiren-app/src/ui/widgets/) | 图标资源与字体注册、真实电平组件、旋钮 |
 | [src/ui/state.rs](crates/moiren-app/src/ui/state.rs) | 服务快照投影、候选资源、请求与确认反馈 |
 | [src/ui/monitoring.rs](crates/moiren-app/src/ui/monitoring.rs) | 按窗口、页面、滚动可见性管理独立输入/输出订阅与节点电平表 |
 | [src/ui/monitoring/display.rs](crates/moiren-app/src/ui/monitoring/display.rs) | 节点与应用行共用的电平显示通道：弹道、陈旧判定、序列栅栏与 Clip 锁存 |

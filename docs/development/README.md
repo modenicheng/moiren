@@ -25,7 +25,7 @@
 | [workflow.md](workflow.md) | worktree、分支、提交、PR、合并、跨机与网络 | 开始任务；提交；合并 |
 | [release.md](release.md) | Windows 安装包、Release Please 发版、草稿恢复 | 构建安装包或发布版本 |
 | [verification.md](verification.md) | 本地/CI 验证门、功能门控命令、Miri、跨机环境与硬件验收 | 声明"已验证"之前 |
-| [app-ui.md](app-ui.md) | app 服务/UI 的数据真相、i18n、gpui 约定、测试陷阱 | 改 `crates/moiren-app` |
+| [app-ui.md](app-ui.md) | app 服务/UI 的数据真相、i18n、gpui 约定、测试陷阱 | 改 [moiren-app](crates/moiren-app.md) 或 [moiren-ui-kit](crates/moiren-ui-kit.md) |
 | [documentation.md](documentation.md) | 文档体系、设计/审计/证据、语言与生命周期、本地记忆 | 写文档；做审计；更新 README |
 | [collaboration.md](collaboration.md) | 通用协作、决策协议、审计与多代理编排、汇报方式；个人偏好见本地 | 与用户/子代理协作 |
 | [local.example.md](local.example.md) | 个人偏好/机器配置模板（真实 `local/` 未跟踪） | 需要本机/测试机信息时 |

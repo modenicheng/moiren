@@ -8,7 +8,7 @@ Moiren is a Rust 2024 workspace for Windows real-time audio. This file holds onl
 2. **Three-layer separation.** Keep logical topology (`LogicalGraph`), prepared execution plans (`compiler`), and platform transports (`moiren-windows-audio`) separate. `NodeKind` stays a closed enum; follow the [node-kind checklist](docs/development/architecture.md) for every new variant.
 3. **Truthful state.** The candidate graph is the only routing truth; runtime facts come from engine observations. Show requested → accepted → applied, use Unknown/`—` instead of fake data, and never label a candidate as active.
 4. **One owner per rule.** UI/design rules live in [FRONTEND.md](FRONTEND.md); crate contracts in [docs/development/crates/](docs/development/crates/); workflow, verification, architecture and documentation rules in `docs/development/`. Designs and audits are records, not current verification.
-5. **User-facing text** in `moiren-app` goes through `t!` with the shared catalog at [locales/zh-CN.yml](crates/foundation/moiren-i18n/locales/zh-CN.yml); ledger and guard tests reject drift.
+5. **User-facing text** in `moiren-app` and `moiren-ui-kit` goes through `t!` with the shared catalog at [locales/zh-CN.yml](crates/foundation/moiren-i18n/locales/zh-CN.yml); ledger and guard tests reject drift.
 6. **Verify before claiming.** Run the gate for the touched surface ([verification.md](docs/development/verification.md)); `cargo test --workspace` alone is not the full gate. Hardware acceptance is user-run and stays separate from portable tests.
 7. **Safe collaboration.** Re-check `git branch`/`git status` before staging; never touch `.git/` or another session's WIP; one task = one branch/worktree. Ask the user for unresolved decisions instead of guessing.
 8. **Commit/PR discipline.** Conventional commits, atomic slices, squash-merged PRs; details and exceptions in [workflow.md](docs/development/workflow.md).
@@ -26,7 +26,7 @@ Moiren is a Rust 2024 workspace for Windows real-time audio. This file holds onl
 
 ## Repository at a glance
 
-`core` + `signal` + `plugins` are leaves → `engine` → `windows-audio` → `service` → `app` (gpui-kit UI). Between them sit the leaf crate `moiren-i18n` under `crates/foundation/`, the app-layer crates under `crates/app/` (`app-model` on `core` + `engine`; `project` on `app-model` + `i18n`; `service` owns lifecycle and candidate edits) and the desktop host `plugin-host` under `crates/desktop/` (on `core` + `engine` + `plugins`); `app` depends on all of them. The C++ VAD driver lives in `driver/`, the rt-check harness and audio-hack-lab in `tools/`, support scripts in `scripts/`, shared logos in `assets/`. Detailed layout: [repository.md](docs/development/repository.md).
+`core` + `signal` + `plugins` are leaves → `engine` → `windows-audio` → `service` → `app` (gpui-kit UI). Between them sit the leaf crate `moiren-i18n` under `crates/foundation/`, the app-layer crates under `crates/app/` (`app-model` on `core` + `engine`; `project` on `app-model` + `i18n`; `service` owns lifecycle and candidate edits) and the desktop crates under `crates/desktop/` (`plugin-host` on `core` + `engine` + `plugins`; `ui-kit` for shared GPUI controls and tokens); `app` depends on all of them. The C++ VAD driver lives in `driver/`, the rt-check harness and audio-hack-lab in `tools/`, support scripts in `scripts/`, shared logos in `assets/`. Detailed layout: [repository.md](docs/development/repository.md).
 
 ## Change flow
 

@@ -57,6 +57,7 @@ cargo test --locked --workspace
 - [后端节点验收与能力边界](docs/validation/backend-nodes.md)
 - [Windows 音频后端、探针与硬件边界](crates/moiren-windows-audio/README.md)
 - [应用服务](crates/app/moiren-service/README.md)
+- [桌面共享主题与控件](crates/desktop/moiren-ui-kit/README.md)
 - [桌面应用与 CLI](crates/moiren-app/README.md)
 - [产品与路线图](docs/Moiren-PRD-Roadmap.md)（早期进度段落以当前实现和本轮验收记录为准）
 - [Graph Compiler](docs/designs/05-graph-compiler.md)、[IO 节点](docs/designs/03-io-nodes.md)、[Compressor 与 Plan swap](docs/designs/06-compressor-plan-swap.md)、[媒体播放列表](docs/designs/28-media-playlist.md)

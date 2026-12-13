@@ -37,10 +37,10 @@ is unsupported.
 
 - Unsafe Win32 FFI stays inside `win.rs`. The crate root denies unsafe,
   `win` opts in locally, and `icons` and `stub` forbid it.
-- The strip renders through GDI and cannot consume the desktop crate's
+- The strip renders through GDI and cannot consume `moiren-ui-kit`'s
   `Hsla` tokens, so three of them (`SURFACE`, `BORDER`, `TEXT`) are
   hand-copied into `COLORREF` constants. The live cross-check lives in the
-  desktop crate (`ui::theme`), the only place that sees the tokens and
+  app (`moiren_app::ui::theme`), the only place that sees the tokens and
   their copies: a theme change turns that test red, and the fix is to
   re-sync `BG_COLOR`, `DIVIDER_COLOR` and `ICON_HOVER_COLOR` here.
 - The crate depends only on `moiren-core`, `moiren-engine` and
@@ -63,7 +63,6 @@ editor window remains a hardware check for the user.
 
 ## Docs
 
-- [moiren-app.md](moiren-app.md) for the service that constructs the host
-  and owns the theme tokens the strip mirrors.
+- [moiren-service](moiren-service.md) constructs the host; [moiren-ui-kit](moiren-ui-kit.md) owns the tokens that [moiren-app](moiren-app.md) checks against the strip.
 - The [crate README](../../../crates/desktop/moiren-plugin-host/README.md)
   is a short pointer to this guide.
