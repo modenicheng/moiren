@@ -21,6 +21,7 @@ use crate::ui::pages::graph::graph_canvas::{
 use crate::ui::pages::graph::graph_canvas_view::MediaRowContext;
 use crate::ui::pages::graph::graph_canvas_view::Paint;
 use crate::ui::pages::graph::graph_canvas_view::paint_media_row_content;
+use crate::ui::presentation::media_duration_text;
 
 /// The unknown marker the duration column and the clocks share.
 const DASH: &str = "\u{2014}";
@@ -442,8 +443,12 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
     );
 }
 
-/// Pure function: the transport clock's "m:ss / m:ss"; an unknown total is
-/// "m:ss / —"; no reading at all is "—".
+/// Pure function: the transport clock's "m:ss / m:ss", or the "h:mm:ss"
+/// pair once a reading passes an hour. Both sides go through
+/// [`media_duration_text`] — the one clock the track list and the inspector
+/// already spell — so a long track reads the same on every media surface
+/// instead of accumulating minutes here. An unknown total is "m:ss / —";
+/// no reading at all is "—".
 pub(in crate::ui::pages::graph) fn media_clock_text(
     position_ms: Option<u32>,
     total_ms: Option<u32>,
@@ -451,14 +456,21 @@ pub(in crate::ui::pages::graph) fn media_clock_text(
     let Some(position_ms) = position_ms else {
         return DASH.into();
     };
-    let total = total_ms.map_or_else(|| DASH.into(), |ms| minute_second(ms / 1000));
-    format!("{} / {}", minute_second(position_ms / 1000), total)
+    let position = media_duration_text(Some(clock_seconds(position_ms)));
+    let total = media_duration_text(total_ms.map(clock_seconds));
+    format!("{position} / {total}")
 }
 
-/// One m:ss clock segment, the same below-an-hour shape the duration
-/// column spells.
-fn minute_second(secs: u32) -> String {
-    format!("{}:{:02}", secs / 60, secs % 60)
+/// The waveform bubble's reading: the same clock the transport row spells,
+/// so the hover cursor and the clock agree about a long track's position.
+fn seek_time_text(time_ms: u32) -> String {
+    media_duration_text(Some(clock_seconds(time_ms)))
+}
+
+/// Whole seconds of a millisecond reading — the unit
+/// [`media_duration_text`] takes.
+fn clock_seconds(ms: u32) -> u64 {
+    u64::from(ms) / 1000
 }
 
 /// Where a running import reports on a card.
@@ -629,7 +641,7 @@ fn paint_seek_cursor(
     let scale = media_layout.scale;
     let font = theme::TEXT_XS * scale;
     let line_h = (theme::TEXT_XS + 2.) * scale;
-    let text = minute_second(time_ms / 1000);
+    let text = seek_time_text(time_ms);
     let line = shape(
         window,
         &text,
@@ -696,6 +708,13 @@ fn paint_loader(
 /// The transport row's right-aligned clock. Colors follow the recording
 /// clocks: a real reading wears the phase color and the bare unknown
 /// marker drops to the faint gray.
+///
+/// The slot was drawn for the "m:ss / m:ss" pair; the hour pair on both
+/// sides outgrows it on this card (the right rail leaves the clock 95 px
+/// at the 10 px face, while "1:00:00 / 1:00:00" shapes to about 100 px).
+/// An over-wide reading therefore shrinks to its slot instead of running
+/// over the mode button or losing digits to an ellipsis: the whole
+/// reading is the point of a clock.
 fn paint_clock(
     frame: &CanvasFrame,
     media: &CardMedia,
@@ -715,24 +734,44 @@ fn paint_clock(
     } else {
         theme::TEXT_MUTED
     };
-    paint_text(
-        frame,
-        &media_layout.clock,
-        Label {
-            text: &text,
-            family: theme::FONT_MONO,
-            weight: FontWeight::SEMIBOLD,
-            color,
-            right_aligned: true,
-        },
+    let clock = &media_layout.clock;
+    let rect = frame.window_rect(clock.bounds);
+    let style = |size| Style {
+        size,
+        family: theme::FONT_MONO,
+        weight: FontWeight::SEMIBOLD,
+        color,
+    };
+    let mut line = shape(window, &text, style(clock.font_size));
+    let mut line_height = clock.line_height;
+    let available = f32::from(rect.size.width);
+    if let Some(size) = shrunk_clock_face(clock.font_size, available, f32::from(line.width())) {
+        line = shape(window, &text, style(size));
+        line_height = size + 2.;
+    }
+    let top = rect.origin.y + (rect.size.height - px(line_height)) * 0.5;
+    let _ = line.paint(
+        point(rect.origin.x + rect.size.width - line.width(), top),
+        px(line_height),
+        TextAlign::Left,
+        None,
         window,
         cx,
     );
 }
 
+/// The face an over-wide clock reading shrinks to, or `None` while the
+/// shaped reading fits its slot. Pure so the rule carries its own
+/// assertions; the slot's own width is the bound, and a slot with no width
+/// left (a card squeezed by the layout) keeps the layout's face.
+fn shrunk_clock_face(size: f32, available: f32, shaped: f32) -> Option<f32> {
+    (available > 0. && shaped > available).then(|| size * available / shaped)
+}
+
 /// No playback reading yet: a selected track with a known length shows
-/// "0:00 / m:ss" from the card's preformatted duration; anything less
-/// certain falls back to the bare marker.
+/// "0:00 / " and the card's preformatted duration (itself the duration
+/// clock's shape, hour form included); anything less certain falls back to
+/// the bare marker.
 fn fallback_clock(media: &CardMedia) -> String {
     media
         .current
@@ -849,7 +888,6 @@ fn paint_import_notice(
             family: theme::FONT_UI,
             weight: FontWeight::NORMAL,
             color: theme::TEXT_MUTED,
-            right_aligned: false,
         },
         window,
         cx,
@@ -1233,7 +1271,6 @@ fn paint_clear_hover(frame: &CanvasFrame, layout: &MediaLayout, window: &mut Win
             family: theme::FONT_UI,
             weight: FontWeight::NORMAL,
             color: theme::TEXT,
-            right_aligned: false,
         },
         window,
         cx,
@@ -1322,11 +1359,7 @@ fn paint_text(
             color: label.color,
         },
     );
-    let left = if label.right_aligned {
-        rect.origin.x + rect.size.width - line.width()
-    } else {
-        rect.origin.x
-    };
+    let left = rect.origin.x;
     let _ = line.paint(
         point(left, rect.origin.y),
         px(layout.line_height),
@@ -1343,7 +1376,6 @@ struct Label<'a> {
     family: &'static str,
     weight: FontWeight,
     color: Hsla,
-    right_aligned: bool,
 }
 
 /// One straight line of text shaped at an exact pixel size.
@@ -1383,6 +1415,7 @@ mod tests {
     // page.rs's blink tests import only the function under test).
     use super::{
         CardMedia, ImportSlot, MediaPhase, beat_bar_fractions, import_slot, media_clock_text,
+        seek_time_text, shrunk_clock_face,
     };
     use crate::service::PlayMode;
     use crate::ui::pages::graph::graph_canvas::CardTrack;
@@ -1434,6 +1467,56 @@ mod tests {
     #[test]
     fn a_missing_total_keeps_the_position_reading() {
         assert_eq!(media_clock_text(Some(95_000), None), "1:35 / —");
+    }
+
+    /// The transport clock and the waveform bubble grow their hours field
+    /// at the same boundary: below the whole second 3600 both spell the
+    /// "m:ss" shape, and from 3600 on both spell "h:mm:ss" — the shape the
+    /// track list and the inspector already use, never accumulated
+    /// minutes.
+    #[test]
+    fn an_hour_long_reading_grows_the_hours_field_on_both_clocks() {
+        assert_eq!(
+            media_clock_text(Some(3_599_999), Some(3_599_999)),
+            "59:59 / 59:59"
+        );
+        assert_eq!(
+            media_clock_text(Some(3_600_000), Some(3_600_000)),
+            "1:00:00 / 1:00:00"
+        );
+        // A two-hour reading carries the hours, not 121 minutes.
+        assert_eq!(
+            media_clock_text(Some(7_265_000), Some(7_265_000)),
+            "2:01:05 / 2:01:05"
+        );
+        // Each side crosses on its own.
+        assert_eq!(
+            media_clock_text(Some(3_599_000), Some(3_600_000)),
+            "59:59 / 1:00:00"
+        );
+        assert_eq!(
+            media_clock_text(Some(3_600_000), Some(7_265_000)),
+            "1:00:00 / 2:01:05"
+        );
+        // An unknown total keeps its marker whatever the position reads.
+        assert_eq!(media_clock_text(Some(3_600_000), None), "1:00:00 / —");
+        // The bubble is the same clock: same shapes, same boundary.
+        assert_eq!(seek_time_text(59_999), "0:59");
+        assert_eq!(seek_time_text(3_599_999), "59:59");
+        assert_eq!(seek_time_text(3_600_000), "1:00:00");
+        assert_eq!(seek_time_text(7_265_000), "2:01:05");
+    }
+
+    /// The clock's face: a reading that fits its slot keeps the layout's
+    /// size, and one that outgrows it shrinks by exactly the shortfall, so
+    /// the whole reading lands inside the slot instead of over the mode
+    /// button.
+    #[test]
+    fn an_over_wide_clock_reading_shrinks_into_its_slot() {
+        assert_eq!(shrunk_clock_face(10., 95., 95.), None);
+        assert_eq!(shrunk_clock_face(10., 95., 100.), Some(9.5));
+        // A card squeezed to no clock slot keeps the layout's face.
+        assert_eq!(shrunk_clock_face(10., 0., 100.), None);
     }
 
     #[test]
