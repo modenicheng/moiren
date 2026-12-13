@@ -25,6 +25,7 @@ use controls::*;
 use moiren_core::graph::{NodeKind, PortRole};
 
 mod builtin_controls;
+mod ducker;
 pub(super) mod media_controls;
 pub(super) mod plugins;
 mod recorder_controls;
@@ -171,6 +172,16 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             || node_properties(shell, snapshot, node, entry, cx),
         ));
     }
+    if let Some(settings) = entry.builtin.ducker() {
+        groups = groups.child(inspector_section(
+            shell,
+            cx,
+            InspectorSection::DuckerAdvanced,
+            t!("Advanced"),
+            None,
+            || ducker::advanced(shell, id, settings, cx),
+        ));
+    }
     groups = groups
         .child(inspector_section(
             shell,
@@ -225,9 +236,13 @@ fn node_properties(
             shell,
             cx,
         )),
-        NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter => properties.child(
-            headline::dynamics_section(node.kind(), entry, headline::DYNAMICS_INSPECTOR_HEIGHT),
-        ),
+        NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander | NodeKind::Limiter => {
+            properties.child(headline::dynamics_section(
+                node.kind(),
+                entry,
+                headline::DYNAMICS_INSPECTOR_HEIGHT,
+            ))
+        }
         _ => properties,
     };
     if node.kind() == NodeKind::Source {

@@ -404,6 +404,43 @@ pub(in crate::ui) fn paint_node(
             );
         } else if let (Some(spec), Some(bounds)) = (&node.curve, layout.curve) {
             paint_curve_thumb(frame, bounds, spec, layout.scale, window);
+            // The second rail's right half has no output socket. Keep a
+            // selected audition or bypass visible even with the inspector shut.
+            if let crate::ui::pages::graph::graph_canvas::CurveSpec::Ducker(settings) = spec
+                && let (Some(input), Some(output)) =
+                    (layout.input_hints.get(1), layout.output_hints.first())
+            {
+                let mut hint = input.clone();
+                let right = output.bounds.origin.x + output.bounds.size.width;
+                hint.bounds.origin.x += hint.bounds.size.width + theme::SPACE_1 * layout.scale;
+                hint.bounds.size.width = (right - hint.bounds.origin.x).max(0.);
+                let (text, color) = if settings.bypass {
+                    (t!("Bypass"), theme::WARNING)
+                } else if settings.sidechain.audition {
+                    (t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE)
+                } else {
+                    (
+                        std::borrow::Cow::Borrowed(node.detail.as_str()),
+                        theme::TEXT_MUTED,
+                    )
+                };
+                paint_label(
+                    frame,
+                    &hint,
+                    Label {
+                        text: &text,
+                        family: theme::FONT_UI,
+                        color,
+                        right_aligned: true,
+                        weight: FontWeight::NORMAL,
+                    },
+                    Paint {
+                        shapes: &mut *shapes,
+                        window: &mut *window,
+                    },
+                    cx,
+                );
+            }
         } else if let (Some(recording), Some(strip)) = (&node.recording, layout.recording.as_ref())
         {
             paint_recording_strip(

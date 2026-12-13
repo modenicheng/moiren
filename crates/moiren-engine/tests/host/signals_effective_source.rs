@@ -111,6 +111,61 @@ fn effective_sources_list_exactly_the_confirmed_dynamics_nodes() {
 }
 
 #[test]
+fn ducker_reports_the_external_peak_separately_from_fixed_depth() {
+    for key_gain in [None, Some(0.125), Some(0.75)] {
+        let (mut project, input, node, _) = dynamics_project(
+            NodeKind::Ducker,
+            NodeConfig::Ducker(moiren_engine::processor::DuckerSettings {
+                attack_ms: 0.0,
+                ..Default::default()
+            }),
+        );
+        if let Some(gain) = key_gain {
+            let from = project.graph.get_node(input).unwrap().outputs()[0].id();
+            let to = project.graph.get_node(node).unwrap().inputs()[1].id();
+            project
+                .graph
+                .connect(
+                    from,
+                    to,
+                    SendParams {
+                        gain,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let host = EngineHost::<f64>::open(HostConfig::default(), project, FakeBackend::default())
+            .unwrap();
+        let observer = host.observer();
+        wait(&observer, |state| {
+            state.execution == ExecutionState::Running
+        });
+        let sources = observer.gain_reduction_sources();
+        let source = &sources[&node];
+        let mut detector = source.subscribe_detector_level().unwrap();
+        let mut reduction = source.subscribe().unwrap();
+        let mut effective = observer.effective_sources()[&node].subscribe().unwrap();
+        let level = wait_until("missing detector peak", TIMEOUT, || detector.read_latest());
+        let depth = wait_until("missing ducker reduction", TIMEOUT, || {
+            reduction.read_latest()
+        });
+        let observed = wait_until("missing ducker source", TIMEOUT, || effective.read_latest());
+        assert!((f64::from(level) - key_gain.unwrap_or_default()).abs() < 1e-5);
+        if key_gain.is_some() {
+            assert_eq!(observed, EffectiveSource::External);
+            assert!((depth - 12.0).abs() < 1e-4);
+        } else {
+            assert_eq!(observed, EffectiveSource::ExternalSilent);
+            assert_eq!(depth, 0.0);
+        }
+        drop(host);
+        assert!(!detector.publisher_present());
+        assert!(source.subscribe_detector_level().is_err());
+    }
+}
+
+#[test]
 fn external_requested_without_a_wired_sidechain_reads_external_silent() {
     let external = SidechainSettings {
         source: SidechainSource::External,

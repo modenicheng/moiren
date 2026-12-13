@@ -14,8 +14,8 @@ use crate::{
     buffer::{BufferArena, BufferError, BufferSlotLayout, PortAccess},
     control::ParamSpec,
     processor::{
-        Bus, ChannelMapper, ChannelMapperSettings, Compressor, Delay, DynamicsPublishers, Eq, Gain,
-        Gate, Limiter, Pan, PassThrough, RtProcessor, plugin::SilentPlugin,
+        Bus, ChannelMapper, ChannelMapperSettings, Compressor, Delay, Ducker, DynamicsPublishers,
+        Eq, Expander, Gain, Gate, Limiter, Pan, PassThrough, RtProcessor, plugin::SilentPlugin,
     },
     runtime::{CompiledOpSpec, FusedMixInputSpec, FusedOpSpec, ProcessorInstance, RuntimeError},
     sample::ProcessingSample,
@@ -228,6 +228,34 @@ impl<S: ProcessingSample> Builder<S> {
                 };
                 let (kernel, specs) = Eq::prepare(channels, self.reserved_id()?, &settings)
                     .map_err(RuntimeError::from)?;
+                self.prepared(kernel, specs)?
+            }
+            NodeKind::Ducker => {
+                let (settings, signals) = match binding {
+                    Some(Binding::Ducker(settings, signals)) => (settings, signals),
+                    _ => (Default::default(), None),
+                };
+                let (kernel, specs) = Ducker::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = match signals {
+                    Some((publishers, detector_level)) => {
+                        kernel.with_signals(publishers, detector_level)
+                    }
+                    None => kernel,
+                };
+                self.prepared(kernel, specs)?
+            }
+            NodeKind::Expander => {
+                let (settings, signals) = match binding {
+                    Some(Binding::Expander(settings, signals)) => (settings, signals),
+                    _ => (Default::default(), None),
+                };
+                let (kernel, specs) = Expander::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = match signals {
+                    Some(publishers) => Expander::with_signals(channels, publishers),
+                    None => kernel,
+                };
                 self.prepared(kernel, specs)?
             }
             NodeKind::Gate => {

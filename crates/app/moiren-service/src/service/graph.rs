@@ -149,11 +149,24 @@ pub enum BuiltinParameter {
     LimiterInputGain,
     GateRatio,
     GateKnee,
+    ExpanderThreshold,
+    ExpanderAttack,
+    ExpanderRelease,
+    ExpanderHold,
+    ExpanderRange,
+    ExpanderRatio,
+    ExpanderKnee,
+    DuckerThreshold,
+    DuckerDepth,
+    DuckerAttack,
+    DuckerHold,
+    DuckerRelease,
+    DuckerHysteresis,
 }
 
 impl BuiltinParameter {
     pub fn id(self) -> moiren_core::protocol::ParameterId {
-        use moiren_engine::processor::{Delay, Eq, Gate, Limiter};
+        use moiren_engine::processor::{Delay, Ducker, Eq, Expander, Gate, Limiter};
         match self {
             Self::DelayTime => Delay::DELAY,
             Self::DelayMix => Delay::MIX,
@@ -171,6 +184,19 @@ impl BuiltinParameter {
             Self::LimiterInputGain => Limiter::INPUT_GAIN,
             Self::GateRatio => Gate::RATIO,
             Self::GateKnee => Gate::KNEE,
+            Self::ExpanderThreshold => Expander::THRESHOLD,
+            Self::ExpanderAttack => Expander::ATTACK,
+            Self::ExpanderRelease => Expander::RELEASE,
+            Self::ExpanderHold => Expander::HOLD,
+            Self::ExpanderRange => Expander::RANGE,
+            Self::ExpanderRatio => Expander::RATIO,
+            Self::ExpanderKnee => Expander::KNEE,
+            Self::DuckerThreshold => Ducker::THRESHOLD,
+            Self::DuckerDepth => Ducker::DEPTH,
+            Self::DuckerAttack => Ducker::ATTACK,
+            Self::DuckerHold => Ducker::HOLD,
+            Self::DuckerRelease => Ducker::RELEASE,
+            Self::DuckerHysteresis => Ducker::HYSTERESIS,
         }
     }
 }
@@ -235,6 +261,10 @@ pub enum GraphEdit {
         processor: DynamicsProcessor,
         parameter: SidechainParameter,
         value: BuiltinValue,
+    },
+    SetDuckerBypass {
+        node: NodeId,
+        enabled: bool,
     },
     /// The Gate's duck (invert) switch (design 27, S3a): a boolean edit like
     /// `SetMono`/`SetSwap` rather than a `BuiltinParameter`, so the float
@@ -372,6 +402,7 @@ impl GraphEdit {
             Self::SetSidechainParameter {
                 node, parameter, ..
             } => Some(format!("sidechain:{node:?}:{parameter:?}")),
+            Self::SetDuckerBypass { node, .. } => Some(format!("ducker-bypass:{node:?}")),
             Self::SetGateDuck { node, .. } => Some(format!("gate-duck:{node:?}")),
             Self::SetGain { node, .. } => Some(format!("gain:{node:?}")),
             Self::SetPan { node, .. } => Some(format!("pan:{node:?}")),
@@ -522,6 +553,8 @@ pub fn default_label(kind: NodeKind) -> &'static str {
         NodeKind::Compressor => "Compressor",
         NodeKind::Eq => "EQ",
         NodeKind::Gate => "Gate",
+        NodeKind::Expander => "Expander",
+        NodeKind::Ducker => "Ducker",
         NodeKind::Limiter => "Limiter",
         NodeKind::Delay => "Delay",
         NodeKind::ChannelMapper => "Channel Mapper",

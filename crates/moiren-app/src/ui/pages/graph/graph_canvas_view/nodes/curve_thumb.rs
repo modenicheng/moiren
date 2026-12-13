@@ -90,6 +90,9 @@ pub(super) fn paint_curve_thumb(
                 window,
             );
         }
+        CurveSpec::Ducker(settings) => {
+            super::super::super::headline::paint_ducker_plot(plot, settings, scale, window);
+        }
         CurveSpec::Dynamics(curve) => {
             super::super::super::headline::paint_dynamics_plot(plot, *curve, scale, window);
         }

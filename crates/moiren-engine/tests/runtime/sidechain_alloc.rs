@@ -1,5 +1,5 @@
-//! Zero-allocation evidence for the three sidechain-ready dynamics kernels
-//! (design 27, S3a-8): Compressor, Gate and Limiter must render whole blocks
+//! Zero-allocation evidence for the sidechain-ready dynamics kernels
+//! (design 27, S3a-8): Compressor, Ducker, Gate and Limiter must render whole blocks
 //! without a single heap allocation, deallocation or reallocation on the
 //! engine path, with parameter automation running, both with and without a
 //! wired sidechain feed.
@@ -26,7 +26,7 @@
 //!   expander curve, the knee ramp fattens the curve near the threshold, and
 //!   the duck toggle attenuates while the detector is open.
 //!
-//! Scale is Miri-bound: ten test functions, each tracked case renders at
+//! Scale is Miri-bound: each tracked case renders at
 //! most ten blocks of at most 256 frames, plus short references.
 use super::allocation::track_heap;
 use moiren_core::protocol::{
@@ -39,8 +39,8 @@ use moiren_engine::{
     buffer::{AudioBlockMut, BufferArena, BufferSlotLayout, PortAccess},
     control::{ControlPort, ParamSpec, parameter_channel},
     processor::{
-        Compressor, CompressorSettings, Gate, GateSettings, Limiter, LimiterSettings,
-        ProcessContext, RtProcessor, SidechainSettings,
+        Compressor, CompressorSettings, Ducker, DuckerSettings, Expander, ExpanderSettings, Gate,
+        GateSettings, Limiter, LimiterSettings, ProcessContext, RtProcessor, SidechainSettings,
     },
     runtime::{Engine, EngineConfig, ExecutionPlan, OpSpec, ProcessorInstance, RtResources},
     sample::ProcessingSample,
@@ -944,4 +944,114 @@ fn gate_expander_and_duck_switching_renders_allocation_free() {
         out[0][170],
         out[0][250]
     );
+}
+
+#[test]
+fn ducker_unlinks_channels_and_filters_before_triggering() {
+    let settings = DuckerSettings {
+        attack_ms: 0.0,
+        release_ms: 10.0,
+        hold_ms: 0.0,
+        ..DuckerSettings::default()
+    };
+    let events = [
+        (Ducker::SC_LINK, 64, ParamValue::Float(0.0), 0),
+        (Ducker::SC_HPF_ENABLED, 128, ParamValue::Bool(true), 0),
+    ];
+    let main = vec![vec![0.5; 328]; 2];
+    let (mut engine, _control, mut output) = rig64(
+        Ducker::new(2),
+        Ducker::parameters(DYN, settings).to_vec(),
+        &main,
+        Some(&[1.0, 0.0]),
+        &events,
+    );
+    let out = render_and_drain(&mut engine, &mut output, &CHUNKS);
+    // The loud left trigger initially ducks both channels. Unlinking lets
+    // the right channel recover; high-pass rejection of DC frees the left.
+    for channel in &out {
+        assert!((channel[50] - 0.5 * db(-12.0)).abs() < 1e-6);
+        assert!((channel[300] - 0.5).abs() < 1e-6);
+    }
+    assert!((out[0][100] - 0.5 * db(-12.0)).abs() < 1e-6);
+    assert!((out[1][100] - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn ducker_fixed_depth_automation_and_dry_paths_are_allocation_free() {
+    fn check<S: ProcessingSample>() {
+        let settings = DuckerSettings {
+            attack_ms: 0.0,
+            ..Default::default()
+        };
+        let main = vec![vec![0.5; 328], vec![-0.25; 328]];
+        let events = [
+            (Ducker::DEPTH, 64, ParamValue::Float(6.0), 32),
+            (Ducker::BYPASS, 128, ParamValue::Bool(true), 0),
+            (Ducker::SC_AUDITION, 160, ParamValue::Bool(true), 0),
+            (Ducker::BYPASS, 192, ParamValue::Bool(false), 0),
+            (Ducker::SC_AUDITION, 224, ParamValue::Bool(false), 0),
+        ];
+        for feed in [None, Some(0.03125), Some(1.0)] {
+            let mono = [feed.unwrap_or(0.0)];
+            let (mut engine, _control, mut output) = rig::<S, _>(
+                Ducker::new(2),
+                Ducker::parameters(DYN, settings).to_vec(),
+                &main,
+                feed.map(|_| &mono[..]),
+                &events,
+            );
+            let out = render_and_drain(&mut engine, &mut output, &CHUNKS);
+            if let Some(level) = feed {
+                for (channel, input) in main.iter().enumerate() {
+                    let samples = &out[channel];
+                    assert!((samples[0] - input[0] * db(-12.0)).abs() < 1e-6);
+                    assert!((samples[100] - input[100] * db(-6.0)).abs() < 1e-6);
+                    assert_eq!(samples[180], input[180]);
+                    assert!((samples[210] - level).abs() < 1e-6);
+                    assert!((samples[300] - input[300] * db(-6.0)).abs() < 1e-6);
+                }
+            } else {
+                // No self-trigger and no audition bleed, even with a loud main.
+                assert_eq!(out, main);
+            }
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+#[test]
+fn expander_ratio_and_external_key_render_allocation_free() {
+    fn check<S: ProcessingSample>() {
+        let settings = ExpanderSettings {
+            threshold_db: -20.0,
+            attack_ms: 0.0,
+            hold_ms: 0.0,
+            release_ms: 0.0,
+            knee_db: 0.0,
+            ..Default::default()
+        };
+        let input = vec![vec![0.5; 328], vec![0.25; 328]];
+        let events = [
+            (Expander::RATIO, 64, ParamValue::Float(3.0), 32),
+            (Expander::RATIO, 128, ParamValue::Float(20.0), 0),
+            (Expander::RATIO, 192, ParamValue::Float(1.0), 0),
+        ];
+        let (mut engine, _control, mut output) = rig::<S, _>(
+            Expander::new(2),
+            Expander::parameters(DYN, settings).to_vec(),
+            &input,
+            Some(&[db(-30.0)]),
+            &events,
+        );
+        let out = render_and_drain(&mut engine, &mut output, &CHUNKS);
+        for (samples, original) in out.iter().zip(&input) {
+            for (i, attenuation) in [(40, -10.0), (100, -20.0), (150, -24.0), (220, 0.0)] {
+                assert!((samples[i] - original[i] * db(attenuation)).abs() < 1e-6);
+            }
+        }
+    }
+    check::<f32>();
+    check::<f64>();
 }

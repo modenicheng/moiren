@@ -51,6 +51,22 @@ impl DynamicsSignals {
         }
     }
 
+    /// Only Ducker adds a third, independently subscribed detector peak.
+    pub(super) fn with_detector_level(
+        publishers: DynamicsPublishers,
+        detector: PreparedPublisher<LatestValue<f32>>,
+    ) -> Self {
+        Self {
+            reduction: Some(publishers.reduction.handle()),
+            effective_source: Some(publishers.effective_source.handle()),
+            bindings: Box::new([
+                publishers.reduction.erase(),
+                publishers.effective_source.erase(),
+                detector.erase(),
+            ]),
+        }
+    }
+
     /// The single-publisher shape of the pre-existing `with_signal` entries:
     /// gain reduction only, no effective-source topic. The host's preparation
     /// pairs both topics; this shape remains for the public reduction-only
