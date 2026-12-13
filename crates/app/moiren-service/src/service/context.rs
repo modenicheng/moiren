@@ -82,10 +82,6 @@ pub struct ServiceContext {
     pub(super) snapshot_builds: std::sync::atomic::AtomicU64,
 }
 impl ServiceContext {
-    #[cfg(feature = "test-support")]
-    pub fn plugin_scan_mut(&mut self) -> &mut PluginScanSnapshot {
-        &mut self.plugin_scan
-    }
     pub(super) fn record_vad_move_failure(
         &mut self,
         request: VadApplicationMove,
@@ -367,7 +363,7 @@ impl ServiceContext {
     }
     /// Drain probe for the tests above; production observes idleness through
     /// `JobPool::is_idle` and the driver's `is_drained` instead.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pending_jobs(&self) -> usize {
         self.pending.len()
     }

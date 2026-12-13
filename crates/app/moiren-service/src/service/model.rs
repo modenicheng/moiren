@@ -385,7 +385,7 @@ impl PartialEq for AppSnapshot {
 }
 
 impl AppSnapshot {
-    pub(crate) fn vad_session_device(
+    pub fn vad_session_device(
         &self,
         node: moiren_core::graph::NodeId,
     ) -> Option<moiren_engine::node::VirtualEndpointId> {
