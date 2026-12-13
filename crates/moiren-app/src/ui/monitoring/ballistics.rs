@@ -15,7 +15,7 @@
 //! elapsed time joins the next data frame's interval instead of reading as
 //! a level dip. A genuine stoppage is reported by the subscription going
 //! stale, never by invented decay.
-use super::{ChannelLevel, DisplayLevel, Duration, Instant, REST_DB};
+use super::{ChannelLevel, DisplayLevel, Duration, Instant, METER_FLOOR_DB};
 use crate::project::MeterDisplayPreferences;
 
 /// One-pole mean-square integration across ingested windows (150 ms).
@@ -140,9 +140,11 @@ impl ChannelBallistics {
     /// pumping further display frames cannot move anything a viewer sees.
     /// The dB-domain check is exact here; the paint side maps everything
     /// under the last tick through an amplitude-linear tail to the bottom
-    /// edge, which `REST_DB` sits far inside.
+    /// edge, which `METER_FLOOR_DB` sits far inside.
     pub(super) fn at_rest(&self) -> bool {
-        self.bar_db <= REST_DB && self.marker_db <= REST_DB && self.body_db <= REST_DB
+        self.bar_db <= METER_FLOOR_DB
+            && self.marker_db <= METER_FLOOR_DB
+            && self.body_db <= METER_FLOOR_DB
     }
 }
 

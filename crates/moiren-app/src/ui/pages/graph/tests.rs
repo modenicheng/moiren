@@ -3152,7 +3152,7 @@ fn graph_spectrum_curve_repaints_across_animation_only_frames_and_parks_when_sta
         );
         assert_eq!(
             curve.points[18],
-            crate::ui::monitoring::REST_DB,
+            crate::ui::monitoring::SPECTRUM_FLOOR_DB,
             "past the leakage skirt the curve rests: {:?}",
             &curve.points[16..22]
         );

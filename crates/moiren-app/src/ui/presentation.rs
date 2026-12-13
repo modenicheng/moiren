@@ -583,7 +583,7 @@ pub fn db_text_bare(gain: f64) -> String {
 /// Peak and RMS readouts reach −∞ when the meter can stop repainting.
 /// This is a display floor, never a cutoff for editable gains or audio.
 pub fn dbfs_text(amplitude: f32) -> String {
-    if amplitude <= 10f32.powf(crate::ui::monitoring::REST_DB / 20.) {
+    if amplitude <= 10f32.powf(crate::ui::monitoring::METER_FLOOR_DB / 20.) {
         "−∞ dBFS".into()
     } else {
         format!("{:+.1} dBFS", 20. * f64::from(amplitude).log10())
@@ -797,10 +797,12 @@ mod tests {
 
     #[test]
     fn meter_readouts_stop_at_rest_without_muting_finite_gains() {
-        let floor = 10f32.powf(crate::ui::monitoring::REST_DB / 20.);
+        let floor = 10f32.powf(crate::ui::monitoring::METER_FLOOR_DB / 20.);
         assert_eq!(dbfs_text(f32::from_bits(1)), "−∞ dBFS");
         assert_eq!(dbfs_text(floor), "−∞ dBFS");
-        assert_eq!(dbfs_text(10f32.powf(-95.9 / 20.)), "-95.9 dBFS");
+        assert_eq!(dbfs_text(1e-6), "−∞ dBFS");
+        assert_eq!(dbfs_text(10f32.powf(-119.9 / 20.)), "-119.9 dBFS");
+        assert_eq!(dbfs_text(10f32.powf(-96. / 20.)), "-96.0 dBFS");
         assert_eq!(dbfs_text(2.), "+6.0 dBFS");
         assert_eq!(db_text(1e-6), "-120.0 dB");
         assert_eq!(db_text_bare(1e-6), "-120.0");

@@ -13,7 +13,7 @@ use moiren_engine::spectrum::{SpectrumSettings, SpectrumWindow};
 use moiren_signal::{PublisherStatus, Subscriber, SubscriptionOptions, Topic, TopicLifecycle};
 
 use super::table::{SubscriptionTable, TopicSubscription};
-use super::{MeterFault, MeterStatus, REST_DB, STALE_AFTER};
+use super::{MeterFault, MeterStatus, SPECTRUM_FLOOR_DB, STALE_AFTER};
 use crate::service::{AppHandle, AppSnapshot, SpectrumTopic};
 
 /// The analyzer's projection knobs, gathered as the one seam future
@@ -44,7 +44,7 @@ impl Default for SpectrumParams {
             low_hz: 19.686_266_405,
             high_hz: 20_158.736_798,
             enbw_bins: 1.5,
-            floor_db: super::REST_DB,
+            floor_db: super::SPECTRUM_FLOOR_DB,
             ceiling_db: 0.,
         }
     }
@@ -376,7 +376,7 @@ impl SpectrumSubscription {
     fn at_rest(&self) -> bool {
         self.points
             .as_deref()
-            .is_none_or(|points| points.iter().all(|point| *point <= REST_DB))
+            .is_none_or(|points| points.iter().all(|point| *point <= SPECTRUM_FLOOR_DB))
     }
 
     /// Drain the queue; reports whether the projected curve moved (the
@@ -459,7 +459,7 @@ impl SpectrumSubscription {
                 .scratch
                 .take()
                 .filter(|buffer| buffer.len() == len)
-                .unwrap_or_else(|| vec![REST_DB; len].into_boxed_slice());
+                .unwrap_or_else(|| vec![SPECTRUM_FLOOR_DB; len].into_boxed_slice());
             project_spectrum(bins, &header, grid, &self.params, &mut projected);
             raw_changed |= self.targets.as_deref().is_none_or(|previous| {
                 previous
@@ -471,7 +471,7 @@ impl SpectrumSubscription {
             // `advance`.
             let points = self
                 .points
-                .get_or_insert_with(|| vec![REST_DB; len].into_boxed_slice());
+                .get_or_insert_with(|| vec![SPECTRUM_FLOOR_DB; len].into_boxed_slice());
             for (point, target) in points.iter_mut().zip(&projected) {
                 *point = (*point).max(*target);
             }
@@ -619,7 +619,7 @@ mod tests {
         let band = 92; // exactly 4 kHz on the 1 kHz-anchored grid
         assert_eq!(grid.centers[band], 4000.);
         let params = SpectrumParams::default();
-        let mut out = vec![REST_DB; grid.centers.len()];
+        let mut out = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
         // The amplitude spectrum a Hann window makes of a 0.5-amplitude
         // bin-centered tone, on the second channel only: 0.5 at the peak
         // bin, half that one bin either side.
@@ -630,8 +630,8 @@ mod tests {
         project_spectrum(&bins, &head, &grid, &params, &mut out);
         assert!((out[band] - (-6.0206)).abs() < 0.01, "{}", out[band]);
         // The neighboring bands' bins are silent: floor.
-        assert_eq!(out[band - 1], REST_DB);
-        assert_eq!(out[band + 1], REST_DB);
+        assert_eq!(out[band - 1], SPECTRUM_FLOOR_DB);
+        assert_eq!(out[band + 1], SPECTRUM_FLOOR_DB);
         // Channels combine as the maximum of band powers, never a sum.
         bins[84] = 0.25;
         bins[85] = 0.5;
@@ -643,7 +643,7 @@ mod tests {
         bins[0] = 1.;
         project_spectrum(&bins, &head, &grid, &params, &mut out);
         assert_eq!(out[band], 0.);
-        assert_eq!(out[0], REST_DB);
+        assert_eq!(out[0], SPECTRUM_FLOOR_DB);
     }
 
     #[test]
@@ -661,7 +661,7 @@ mod tests {
         for bin in bins.iter_mut().skip(1) {
             *bin = 0.1;
         }
-        let mut out = vec![REST_DB; grid.centers.len()];
+        let mut out = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
         project_spectrum(&bins, &head, &grid, &params, &mut out);
         let bin_hz = 48_000. / 1024.;
         let (high_lo, high_hi) = grid.band(120);
@@ -705,7 +705,7 @@ mod tests {
         for bin in bins.iter_mut().skip(1) {
             *bin = (0.1 / 2f64.sqrt()) as f32;
         }
-        let mut out2048 = vec![REST_DB; grid.centers.len()];
+        let mut out2048 = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
         project_spectrum(&bins, &head, &grid, &params, &mut out2048);
         assert!(
             (out2048[120] - out[120]).abs() < 0.3,
@@ -732,7 +732,7 @@ mod tests {
         let mut bins = silence(16, 1);
         bins[1] = 1.; // 3000 Hz
         bins[2] = 0.1; // 6000 Hz
-        let mut out = vec![REST_DB; grid.centers.len()];
+        let mut out = vec![SPECTRUM_FLOOR_DB; grid.centers.len()];
         project_spectrum(&bins, &head, &grid, &params, &mut out);
         let bin_level = |amplitude: f32| 10. * (f64::from(amplitude).powi(2) / 1.5).log10();
         let peak = grid
@@ -767,7 +767,7 @@ mod tests {
             [out[95], out[past], out[120]]
         );
         // The silent top of the spectrum sits at the floor.
-        assert_eq!(out[120], REST_DB);
+        assert_eq!(out[120], SPECTRUM_FLOOR_DB);
     }
 
     #[test]

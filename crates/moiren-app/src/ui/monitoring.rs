@@ -23,16 +23,15 @@ const STALE_AFTER: Duration = Duration::from_millis(500);
 /// `FaderScale::ANCHORS` entry (a test pins the two together). Below the tick
 /// the painted track tail is amplitude-linear, so readings this far down have
 /// effectively reached the bottom edge.
+#[cfg(test)]
 const SCALE_TICK_DB: f32 = -72.;
 
-/// How far under the last tick a reading must fall before no layer can move
-/// a visible pixel: the tail spans 3% of the track, and −24 dB under the tick
-/// leaves every layer under a third of that tail's smallest gradation.
-const REST_BELOW_TICK_DB: f32 = 24.;
+/// The level readout and its animation must reach silence together. This
+/// is a display threshold, not a gate on the audio or an editable gain.
+pub(super) const METER_FLOOR_DB: f32 = -120.;
 
-/// A display parked at or under this reading is visually at the scale bottom;
-/// the animation-frame loop can stand down until fresh data lifts a layer.
-pub(super) const REST_DB: f32 = SCALE_TICK_DB - REST_BELOW_TICK_DB;
+/// Spectrum curves use their own vertical range and rest threshold.
+pub(super) const SPECTRUM_FLOOR_DB: f32 = -96.;
 
 mod ballistics;
 mod display;
@@ -723,11 +722,11 @@ mod tests {
         // arriving every 4 ms, the bar falls at the default Fast 40 dB/s,
         // the marker holds 0 dBFS for the default half second, and the RMS
         // body glides down with its integrator.
-        for tick in 1..=800u32 {
+        for tick in 1..=1100u32 {
             let now = start + WINDOW * tick;
             channel.ingest(ChannelLevel { peak: 0., rms: 0. }, WINDOW, now);
             channel.advance(now);
-            if matches!(tick * 4, 100 | 200 | 400 | 800) {
+            if matches!(tick * 4, 100 | 200 | 400 | 800 | 3200) {
                 assert!(!channel.at_rest(), "still decaying at {} ms", tick * 4);
             }
         }
@@ -743,7 +742,7 @@ mod tests {
         let mut channel = ChannelBallistics::new();
         channel.ingest(
             ChannelLevel {
-                peak: 10f32.powf(REST_DB / 20.),
+                peak: 10f32.powf(METER_FLOOR_DB / 20.),
                 rms: 0.,
             },
             WINDOW,
@@ -765,7 +764,7 @@ mod tests {
             "the rest threshold must follow the painted scale's last tick"
         );
         const {
-            assert!(REST_DB < SCALE_TICK_DB);
+            assert!(METER_FLOOR_DB < SCALE_TICK_DB);
         }
     }
 

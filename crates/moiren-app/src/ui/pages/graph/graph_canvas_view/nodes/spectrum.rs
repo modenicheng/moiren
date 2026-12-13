@@ -1,6 +1,6 @@
 use gpui_kit::{App, ContentMask, Hsla, PathBuilder, point, px};
 
-use crate::ui::monitoring::{REST_DB, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
+use crate::ui::monitoring::{SPECTRUM_FLOOR_DB, SPECTRUM_NOMINAL_SPAN_HZ, SpectrumCurve};
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, NodeLayout};
 use crate::ui::theme;
 
@@ -46,7 +46,7 @@ pub(in crate::ui) fn paint_spectrum_body(
     let x_of = |hz: f64| left + ((hz.log2() - lo_hz.log2()) / span) as f32 * width;
     // 0 dBFS sits a hair under the top edge; the floor is the plot bottom.
     let headroom = 2. * scale;
-    let y_of = |db: f32| top + headroom + (db / REST_DB) * (height - headroom);
+    let y_of = |db: f32| top + headroom + (db / SPECTRUM_FLOOR_DB) * (height - headroom);
     let stroke = scale.max(0.75);
     for db in [-24., -48., -72.] {
         let y = y_of(db);
@@ -123,7 +123,7 @@ pub(in crate::ui) fn paint_spectrum_body(
         return;
     };
     let count = curve.points.len();
-    if count < 2 || curve.points.iter().all(|point| *point <= REST_DB) {
+    if count < 2 || curve.points.iter().all(|point| *point <= SPECTRUM_FLOOR_DB) {
         return;
     }
     let step = width / (count - 1) as f32;
@@ -132,7 +132,7 @@ pub(in crate::ui) fn paint_spectrum_body(
         let index = index.min(count - 1);
         (
             left + index as f32 * step,
-            y_of(curve.points[index].clamp(REST_DB, 0.)),
+            y_of(curve.points[index].clamp(SPECTRUM_FLOOR_DB, 0.)),
         )
     };
     let mut fill = PathBuilder::fill();
