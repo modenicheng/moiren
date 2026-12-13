@@ -12,6 +12,7 @@
 | moiren-i18n | 共享 locale 目录、`UiLanguage` 与全仓 `t!` 入口 | [moiren-i18n.md](moiren-i18n.md) |
 | moiren-app-model | 服务/文档/UI 共用的纯值域 | [moiren-app-model.md](moiren-app-model.md) |
 | moiren-project | 项目/偏好文档格式与存储、启动文档、日志路径约定 | [moiren-project.md](moiren-project.md) |
+| moiren-plugin-host | 插件 UI 生命周期宿主（Win32 STA 线程上的原生编辑器窗口，其它平台为 stub） | [moiren-plugin-host.md](moiren-plugin-host.md) |
 | moiren-app | 应用服务、gpui 桌面 UI、CLI | [moiren-app.md](moiren-app.md) |
 
 新增 crate 时，`.github/scripts/detect-changes.sh` 本身不用改：在该 crate 自己的 `Cargo.toml` 写 `[package.metadata.moiren.ci]`（tier 沿依赖边严格递增、platform、features-test/features-lint、miri 与 miri_suites、必要时 includes），并在 `crates/moiren-app/tests/architecture.rs` 的层表（`EXPECTED_TIERS`）登记 tier。schema、分层与可移植闭包纯净由该护栏测试在 CI 机器检查；完整清单见 [../repository.md](../repository.md) 的"新增 crate"一节。
