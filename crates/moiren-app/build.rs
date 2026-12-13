@@ -3,10 +3,7 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
-    // Icon bytes are pre-rendered by tools/gen-icons into assets/generated
-    // (committed to the repository); the build script only embeds them, so
-    // the ~80-crate resvg build-dependency tree stays out of the root
-    // Cargo.lock entirely.
+    // Embed the committed icon from tools/gen-icons without rerasterizing it.
     let generated = manifest_dir.join("../../assets/generated");
     println!("cargo:rerun-if-changed={}", generated.display());
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

@@ -5,9 +5,8 @@ edition = "2024"
 publish = false
 description = "Pre-rasterizes the app branding and plugin-host strip icons into assets/generated/"
 
-# Standalone tool workspace: intentionally NOT a member of the root workspace
-# (the root lists its members explicitly), so the ~80 build-only crates of
-# resvg never enter the root Cargo.lock. It keeps its own Cargo.lock.
+# Keep the generator's dependency resolution in its own Cargo.lock. GPUI
+# independently uses resvg in the desktop workspace.
 [workspace]
 
 [dependencies]
