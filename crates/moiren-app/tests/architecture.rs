@@ -357,6 +357,29 @@ fn chain(pulled_in_by: &BTreeMap<&str, &str>, name: &str) -> String {
     steps.join(" -> ")
 }
 
+/// True for a dependency edge the Linux builds never compile: an entry under
+/// `[target.'cfg(windows)'.dependencies]`. Such an edge may lead to a
+/// windows-platform crate without making its dependent non-portable, so the
+/// portable-closure walk skips it. Other target expressions are not
+/// special-cased: they stay in the walk and fail conservatively.
+fn windows_only(dep: &Value) -> bool {
+    dep.get("target").and_then(Value::as_str) == Some("cfg(windows)")
+}
+
+#[test]
+fn windows_only_edges_are_recognized_by_their_exact_target_cfg() {
+    assert!(windows_only(
+        &serde_json::json!({ "name": "x", "target": "cfg(windows)" })
+    ));
+    assert!(!windows_only(&serde_json::json!({ "name": "x" })));
+    assert!(!windows_only(
+        &serde_json::json!({ "name": "x", "target": "cfg(unix)" })
+    ));
+    assert!(!windows_only(&serde_json::json!(
+        { "name": "x", "target": "cfg(all(windows, target_pointer_width = \"64\"))" }
+    )));
+}
+
 #[test]
 fn portable_closure_excludes_windows_crates() {
     let metadata = metadata();
@@ -376,6 +399,11 @@ fn portable_closure_excludes_windows_crates() {
             let Some(to) = dep.get("name").and_then(Value::as_str) else {
                 continue;
             };
+            if windows_only(dep) {
+                // The walk models the Linux builds, which never compile
+                // this edge.
+                continue;
+            }
             if to != name && workspace.contains(to) {
                 edges.push(to);
             }
