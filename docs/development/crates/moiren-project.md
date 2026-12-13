@@ -33,11 +33,10 @@ opens a device, or touches the service runtime.
   `logs/` beside the preferences directory (`log_path` after
   `initialize`).
 - `tests/fixtures/legacy-dynamics-single-input.json`: byte-exact
-  pre-sidechain document shared with the app's runtime persistence tests.
+  pre-sidechain document shared with the service's runtime persistence tests.
 - Behavior tests live inline in `src/tests.rs` (pure-document cases) and
   `src/v2_tests.rs` (version migration); the cases that need the live
-  service runtime live in the app crate's `service::persist_tests` until
-  the service becomes its own crate.
+  service runtime live in `moiren-service`'s `service::persist_tests`.
 
 ## Invariants
 
@@ -69,7 +68,7 @@ time).
 ## Docs
 
 - [moiren-app-model.md](moiren-app-model.md) for the value types these
-  documents serialize, and [moiren-app.md](moiren-app.md) for the service
+  documents serialize, and [moiren-service.md](moiren-service.md) for the service
   that drives them at startup and on save.
 - The [crate README](../../../crates/app/moiren-project/README.md)
   is a short pointer to this guide.

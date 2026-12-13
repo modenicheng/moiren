@@ -38,7 +38,7 @@
 4. `moiren-engine`：并行的 `NodeConfig` 枚举，在 `crates/moiren-engine/src/host/project.rs`。
 5. `moiren-project`：`GraphNodeKind` 与双向 `From` 实现，在 `crates/app/moiren-project/src/graph.rs`。
 
-以上只是**编译下限**。可用的节点还需要非编译强制接线：engine 的 processor/kernel 与 processor 测试；app 的节点 catalog、service preparation/builtin、export/persistence、locale 条目；需要观测时再加 render/hot-layer。Plugin 与 Recorder 是完整接线的参考——只加 enum 分支不算功能。
+以上只是**编译下限**。可用的节点还需要非编译强制接线：engine 的 processor/kernel 与 processor 测试；`moiren-app` 的节点 catalog、`moiren-service` 的 preparation/builtin 与 export、`moiren-project` 的持久化、`moiren-i18n` 的 locale 条目；需要观测时再加 render/hot-layer。Plugin 与 Recorder 是完整接线的参考——只加 enum 分支不算功能。
 
 ## 扩展点约定
 

@@ -39,7 +39,7 @@ sources = ["crates/moiren-windows-audio/src/engine_backend/**", "crates/moiren-w
 concerns = ["线程模型", "MMCSS/优先级"]
 
 [docs."crates/moiren-app/README.md"]
-sources = ["crates/foundation/moiren-i18n/locales/zh-CN.yml", "crates/moiren-app/src/service/**"]
+sources = ["crates/foundation/moiren-i18n/locales/zh-CN.yml", "crates/app/moiren-service/src/**"]
 concerns = ["服务结构", "i18n 账本规模"]
 
 [docs."docs/development/crates/moiren-plugins.md"]
