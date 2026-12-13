@@ -22,7 +22,7 @@ mod open_failures;
 mod persistence;
 mod plugins;
 mod transaction;
-use fields::{choices, pref_choices, rate_title, row_with_note, rows, select_trigger};
+use fields::{choices, rate_title, row_with_note, rows, segmented, select_trigger};
 // `row` rides the pub(crate) re-export below: the devices page's creation
 // card speaks the same row language.
 pub(crate) use fields::{footer, row, stream_editor};
@@ -574,7 +574,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             rows([
                 row(
                     &t!("Language"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "language",
                         shell.preferences.values.language,
@@ -586,7 +586,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 ),
                 row(
                     &t!("Density"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "density",
                         shell.chrome.density,
@@ -618,7 +618,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             rows([
                 row(
                     &t!("Peak fall-off"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "meter-falloff",
                         meters.falloff,
@@ -630,7 +630,7 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 ),
                 row(
                     &t!("Peak hold"),
-                    pref_choices(
+                    segmented(
                         shell,
                         "peak-hold",
                         meters.peak_hold,

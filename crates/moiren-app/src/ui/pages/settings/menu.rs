@@ -1,6 +1,7 @@
 use moiren_i18n::t;
 
 use super::*;
+use crate::ui::widgets::actions::ActionButton;
 use crate::ui::widgets::anchored_popover::clamped_left;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use moiren_engine::audio_config::{BUFFER_SIZES, SAMPLE_RATES, SampleFormat};
@@ -139,17 +140,11 @@ pub(crate) fn menu_overlay(
         let this = this.clone();
         let apply = item.apply;
         list = list.child(
-            button(
+            ActionButton::menu_item(
                 SharedString::from(format!("settings-menu-item-{index}")),
                 item.title,
+                item.selected,
             )
-            .full_width()
-            .justify_start()
-            .variant(if item.selected {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Ghost
-            })
             .on_click(move |_, _, cx| {
                 this.update(cx, |shell, cx| {
                     let draft = shell.settings.editor.draft_mut(menu.editor);
