@@ -31,6 +31,7 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     ("moiren-plugin-host", 48),
     ("moiren-windows-audio", 50),
     ("moiren-service", 52),
+    ("moiren-ui-kit", 55),
     ("moiren-app", 60),
 ];
 
