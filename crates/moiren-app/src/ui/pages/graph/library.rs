@@ -96,11 +96,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                 button("library-tab-nodes", t!("Nodes"))
                     .density(Density::Compact)
                     .full_width()
-                    .variant(if tab == LibraryTab::Nodes {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
+                    .quiet_choice(tab == LibraryTab::Nodes)
                     .on_click({
                         let this = this.clone();
                         move |_, _, cx| {
@@ -125,11 +121,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                 )
                 .density(Density::Compact)
                 .full_width()
-                .variant(if tab == LibraryTab::Plugins {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                })
+                .quiet_choice(tab == LibraryTab::Plugins)
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
                         shell.library.tab = LibraryTab::Plugins;
@@ -304,11 +296,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         SharedString::from(format!("locate-{id:?}")),
                         crate::ui::presentation::display_label(entry),
                     )
-                    .variant(if selected {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
+                    .quiet_choice(selected)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
                             shell.selection.node = Some(id);
@@ -603,7 +591,9 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         .child(t!("Replacing: %{name}", name = target_label)),
                 )
                 .child(
-                    button("plugin-replace-cancel", "×")
+                    button("plugin-replace-cancel", t!("Cancel replacement"))
+                        .icon(ActionIcon::Cancel)
+                        .icon_only()
                         .density(Density::Compact)
                         .variant(ButtonVariant::Ghost)
                         .on_click(move |_, _, cx| {
@@ -1014,11 +1004,7 @@ fn plugin_browser_format_filters(filter: Option<PluginFormat>, cx: &Context<Stud
                 button(id, text)
                     .density(Density::Compact)
                     .full_width()
-                    .variant(if filter == format {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
+                    .quiet_choice(filter == format)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
                             if shell.library.plugin_format != format {
@@ -1058,11 +1044,7 @@ fn plugin_browser_group_filters(mode: PluginGroupMode, cx: &Context<StudioShell>
                 button(id, text)
                     .density(Density::Compact)
                     .full_width()
-                    .variant(if mode == target {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
+                    .quiet_choice(mode == target)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
                             if shell.library.plugin_group != target {

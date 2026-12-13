@@ -196,11 +196,7 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                         .full_width()
                         .justify_start()
                         .density(shell.chrome.density)
-                        .variant(if selected {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
+                        .quiet_choice(selected)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 shell.settings.editor.section = section;

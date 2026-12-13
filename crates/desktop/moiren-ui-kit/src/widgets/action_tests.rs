@@ -58,6 +58,17 @@ impl Render for Actions {
             .child(ActionButton::menu_item("current", "Current", true))
             .child(ActionButton::menu_item("other", "Other", false))
             .child(ActionButton::menu_item("create", "Create", None))
+            .child(
+                div()
+                    .flex()
+                    .h(px(ControlSize::Small.metrics(Density::default()).height))
+                    .child(ActionButton::new("quiet", "Section").quiet_choice(true))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(ActionButton::new("flat", "Mute").group_cell().choice(false)),
+                    ),
+            )
             .child(WorkspaceTab::new("selected-tab", "Graph").active(true))
             .child(WorkspaceTab::new("disabled-tab", "Devices").enabled(false))
     }
@@ -112,6 +123,8 @@ fn dropdowns_distinguish_choices_from_plain_actions(cx: &mut gpui_kit::TestAppCo
         assert_eq!(window.find("current").checked(), Some(true));
         assert_eq!(window.find("other").checked(), Some(false));
         assert_eq!(window.find("create").checked(), None);
+        assert_eq!(window.find("quiet").checked(), Some(true));
+        assert_eq!(window.find("flat").checked(), Some(false));
         assert_eq!(window.find("action").checked(), None);
     });
 }

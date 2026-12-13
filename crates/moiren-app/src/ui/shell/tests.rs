@@ -2547,9 +2547,38 @@ fn the_xrun_panel_reset_clears_the_statistics_window(cx: &mut gpui_kit::TestAppC
     finish_service(runtime);
 }
 
-/// Start is start-by-graph (design 23 §4.2): the engine panel's button
-/// dispatches from idle without a UI-side verdict on the graph, and only an
-/// in-flight request or a transitional phase disables it.
+#[gpui_kit::test]
+fn engine_panel_offers_only_supported_actions(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::SessionPhase;
+    use crate::ui::shell::status::StatusItem;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    for (phase, available) in [
+        (SessionPhase::Idle, true),
+        (SessionPhase::Starting, false),
+        (SessionPhase::Running, false),
+        (SessionPhase::Failed, true),
+    ] {
+        view.update(cx, |shell, cx| {
+            shell.chrome.status_popup = Some(StatusItem::Engine);
+            shell.state.update(cx, |state, _| {
+                std::sync::Arc::make_mut(&mut state.snapshot).phase = phase
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.try_find("status-engine-toggle").is_some(),
+                available,
+                "{phase:?}"
+            );
+        });
+    }
+    finish_service(runtime);
+}
+
+/// Start from idle without a UI-side verdict on the graph.
 #[gpui_kit::test]
 fn the_engine_panel_button_dispatches_the_transport_toggle(cx: &mut gpui_kit::TestAppContext) {
     use crate::ui::shell::status::StatusItem;

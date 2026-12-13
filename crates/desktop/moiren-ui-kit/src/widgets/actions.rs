@@ -63,6 +63,13 @@ impl ButtonVariant {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ButtonShape {
+    Standard,
+    Square,
+    GroupCell,
+}
+
 /// Filled (Primary/Danger) or Quiet (Secondary/Ghost) button, Figma 49:238/51:358.
 #[derive(IntoElement)]
 pub struct ActionButton {
@@ -81,7 +88,7 @@ pub struct ActionButton {
     justify_start: bool,
     trailing: Option<SharedString>,
     trailing_icon: Option<ActionIcon>,
-    square: bool,
+    shape: ButtonShape,
     sample: Option<SampleState>,
     focus: Option<FocusHandle>,
 }
@@ -104,7 +111,7 @@ impl ActionButton {
             justify_start: false,
             trailing: None,
             trailing_icon: None,
-            square: false,
+            shape: ButtonShape::Standard,
             sample: None,
             focus: None,
         }
@@ -113,7 +120,20 @@ impl ActionButton {
     /// pressed state exposed to assistive technology in sync with its fill.
     pub fn choice(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
+        if selected {
+            self.variant = ButtonVariant::Primary;
+        }
         self
+    }
+
+    /// A low-emphasis navigation or filter choice, not a primary action.
+    pub fn quiet_choice(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self.variant(if selected {
+            ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Ghost
+        })
     }
 
     /// Full-width option in a dropdown, including the current selection.
@@ -161,8 +181,13 @@ impl ActionButton {
         self
     }
     pub fn square(mut self) -> Self {
-        self.square = true;
+        self.shape = ButtonShape::Square;
         self
+    }
+    /// Flat cell in a connected grid. Its parent owns the outline and dividers.
+    pub fn group_cell(mut self) -> Self {
+        self.shape = ButtonShape::GroupCell;
+        self.full_width()
     }
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
@@ -209,11 +234,6 @@ impl RenderOnce for ActionButton {
         let tooltip = self
             .tooltip
             .or_else(|| icon_only.then(|| self.label.clone()));
-        let variant = if self.selected == Some(true) {
-            ButtonVariant::Primary
-        } else {
-            self.variant
-        };
         styled_control(
             base::Button::new(self.id)
                 .disabled(self.disabled)
@@ -222,7 +242,7 @@ impl RenderOnce for ActionButton {
                     button.selected(selected).aria_toggled(selected.into())
                 })
                 .when_some(self.focus, |button, focus| button.track_focus(&focus)),
-            variant.skin(),
+            self.variant.skin(),
             self.disabled,
             self.sample,
         )
@@ -235,7 +255,10 @@ impl RenderOnce for ActionButton {
         .line_height(px(m.line_height))
         .when(self.full_width, |s| s.w_full().justify_center())
         .when(self.justify_start, |s| s.justify_start())
-        .when(self.square, |s| s.rounded_none())
+        .when(self.shape != ButtonShape::Standard, |s| s.rounded_none())
+        .when(self.shape == ButtonShape::GroupCell, |s| {
+            s.border_0().h_full()
+        })
         .when(icon_only, |s| {
             s.w(px(m.height)).justify_center().px(px(theme::SPACE_1_5))
         })

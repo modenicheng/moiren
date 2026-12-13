@@ -54,10 +54,23 @@ fn mixer_controls_target_selected_nodes_and_restore_layout(cx: &mut TestAppConte
         )
     });
     cx.update(|window, cx| {
-        window.click(SharedString::from(format!("strip-mute-{source:?}")), cx);
+        let mute = SharedString::from(format!("strip-mute-{source:?}"));
+        assert_eq!(window.find(mute.clone()).checked(), Some(false));
+        window.click(mute, cx);
     });
     poll(&view, cx);
-    cx.update(|window, cx| window.click(SharedString::from(format!("strip-mode-{gain:?}")), cx));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find(SharedString::from(format!("strip-mute-{source:?}")))
+                .checked(),
+            Some(true)
+        );
+        let mode = SharedString::from(format!("strip-mode-{gain:?}"));
+        assert_eq!(window.find(mode.clone()).checked(), None);
+        window.click(mode, cx);
+    });
     poll(&view, cx);
     view.update(cx, |shell, cx| {
         let graph = &shell.state.read(cx).snapshot.graph;

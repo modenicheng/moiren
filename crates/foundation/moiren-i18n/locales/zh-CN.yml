@@ -1756,9 +1756,6 @@ _version: 2
 "Shutting down":
   en: Shutting down
   zh-CN: 正在关闭
-"Stop engine":
-  en: Stop engine
-  zh-CN: 停止引擎
 "Start engine":
   en: Start engine
   zh-CN: 启动引擎
@@ -2460,6 +2457,9 @@ _version: 2
 "Unknown vendor":
   en: Unknown vendor
   zh-CN: 未知厂商
+"Cancel replacement":
+  en: Cancel replacement
+  zh-CN: 取消替换
 "Replacing: %{name}":
   en: "Replacing: %{name}"
   zh-CN: "正在替换：%{name}"

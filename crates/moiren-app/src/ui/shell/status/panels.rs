@@ -168,7 +168,6 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
     let phase = snapshot.phase;
-    let running = matches!(phase, SessionPhase::Running | SessionPhase::Starting);
     let (color, description, description_color) = match phase {
         SessionPhase::Running => (
             theme::SIGNAL_DEVICE,
@@ -214,21 +213,7 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             theme::TEXT_MUTED,
         ),
     };
-    let label = if running {
-        t!("Stop engine")
-    } else if phase == SessionPhase::Failed {
-        t!("Restart engine")
-    } else {
-        t!("Start engine")
-    };
-    // Design 23 §4.2: the button stays clickable on an unstartable graph —
-    // only an in-flight request or a transitional phase disables it.
-    let disabled = state.pending_request
-        || matches!(
-            phase,
-            SessionPhase::Stopping | SessionPhase::Exiting | SessionPhase::Exited
-        );
-    vec![
+    let mut rows = vec![
         header(
             t!("Audio engine"),
             None,
@@ -238,22 +223,23 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             .text_color(description_color)
             .child(description)
             .into_any_element(),
+    ];
+    // The always-on session has no Stop request. Only offer the actions
+    // supported by the transport, leaving graph validation to the service.
+    let label = match phase {
+        SessionPhase::Idle => t!("Start engine"),
+        SessionPhase::Failed => t!("Restart engine"),
+        _ => return rows,
+    };
+    rows.push(
         div()
             .flex()
             .child(
                 ActionButton::new("status-engine-toggle", label)
-                    .variant(if running {
-                        ButtonVariant::Danger
-                    } else {
-                        ButtonVariant::Primary
-                    })
+                    .variant(ButtonVariant::Primary)
                     .size(ControlSize::Small)
-                    .icon(if running {
-                        ActionIcon::Stop
-                    } else {
-                        ActionIcon::Play
-                    })
-                    .disabled(disabled)
+                    .icon(ActionIcon::Play)
+                    .disabled(state.pending_request)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
                             shell.state.update(cx, |state, _| state.toggle_transport());
@@ -262,7 +248,8 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
                     }),
             )
             .into_any_element(),
-    ]
+    );
+    rows
 }
 
 // --- Master clock -----------------------------------------------------------

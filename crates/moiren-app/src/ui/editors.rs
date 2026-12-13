@@ -37,7 +37,7 @@ use crate::service::{
 use crate::ui::shell::StudioShell;
 use crate::ui::state::UiState;
 use crate::ui::theme;
-use crate::ui::widgets::actions::{ControlSize, Density};
+use crate::ui::widgets::actions::{ActionButton, ButtonVariant, ControlSize, Density};
 use crate::ui::widgets::fader::{Commit, FaderScale, SliderBehavior, send_gain, send_value};
 use moiren_core::graph::{EdgeId, NodeId, SendParams};
 
@@ -576,63 +576,20 @@ fn mode_label_text(label: MixerModeLabel) -> String {
     }
 }
 
-/// One flat cell of the strip's M/S group: the same unstyled
-/// [`base::Button`] the routing matrix builds on, painted with the
-/// [`ActionButton`] Primary/Secondary contract (toggled fills, hover,
-/// pressed, focus ring) but without a per-button box. The group container
-/// owns the single rounded outline, so the cell stays square and border-free
-/// apart from the interior separators its slot draws.
+/// M/S and DIM are toggles. Mode cycles through multiple choices; a
+/// non-default mode has emphasis but is not a binary toggle.
 fn group_cell(
     id: SharedString,
     label: impl Into<SharedString>,
-    toggled: bool,
+    toggled: Option<bool>,
     tooltip: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> base::Button {
-    let label = label.into();
-    let tooltip = tooltip.into();
-    let (bg, fg, hover_bg, pressed_bg) = if toggled {
-        (
-            theme::controls::PRIMARY,
-            theme::controls::ON_ACCENT,
-            theme::controls::PRIMARY_HOVER,
-            theme::controls::PRIMARY_PRESSED,
-        )
-    } else {
-        (
-            theme::controls::RAISED,
-            theme::TEXT,
-            theme::controls::RAISED,
-            theme::WINDOW_BG,
-        )
-    };
-    // Keep the ActionButton sizing contract by resolving the same metrics.
-    let metrics = ControlSize::Small.metrics(Density::default());
-    base::Button::new(id)
-        .accessibility_label(label.clone())
-        .flex_none()
-        .w_full()
-        .h_full()
-        .rounded_none()
-        .px(px(metrics.padding))
-        .font_family(theme::controls::FONT)
-        .font_weight(FontWeight::MEDIUM)
-        .text_size(px(metrics.font))
-        .line_height(px(metrics.line_height))
-        .bg(bg)
-        .text_color(fg)
-        .hover(move |s| s.bg(hover_bg).text_color(fg))
-        .active(move |s| s.bg(pressed_bg).text_color(fg))
-        .focus_visible(move |s| {
-            s.bg(bg)
-                .text_color(fg)
-                .border_2()
-                .border_color(theme::controls::FOCUS)
-        })
-        .child(label)
-        .tooltip(move |window, cx| {
-            component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-        })
+) -> ActionButton {
+    ActionButton::new(id, label)
+        .size(ControlSize::Small)
+        .group_cell()
+        .when_some(toggled, ActionButton::choice)
+        .tooltip(tooltip)
         .on_click(on_click)
 }
 
@@ -678,7 +635,7 @@ pub(crate) fn node_controls(
                         .child(control(group_cell(
                             SharedString::from(format!("strip-mute-{id:?}")),
                             t!("M"),
-                            requested.muted,
+                            Some(requested.muted),
                             t!("Mute this channel"),
                             mixer_edit(
                                 state.clone(),
@@ -690,7 +647,7 @@ pub(crate) fn node_controls(
                         .child(control(group_cell(
                             SharedString::from(format!("strip-solo-{id:?}")),
                             t!("S"),
-                            requested.solo,
+                            Some(requested.solo),
                             t!("Solo this channel and its connected signal path"),
                             mixer_edit(
                                 state.clone(),
@@ -710,7 +667,7 @@ pub(crate) fn node_controls(
                         .child(control(group_cell(
                             SharedString::from(format!("strip-mode-{id:?}")),
                             mode_label_text(requested.mode_label(channels)),
-                            requested.channel_mode != 0,
+                            None,
                             if channels == 2 {
                                 t!("Stereo -> Mono average -> Left to both -> Right to both -> Swap")
                             } else {
@@ -719,13 +676,13 @@ pub(crate) fn node_controls(
                             mixer_edit(state.clone(), this.clone(), id, move |state| {
                                 *state = state.next_mode(channels)
                             }),
-                        ))
+                        ).when(requested.channel_mode != 0, |button| button.variant(ButtonVariant::Primary)))
                         .border_t_1()
                         .border_color(theme::BORDER))
                         .child(control(group_cell(
                             SharedString::from(format!("strip-dim-{id:?}")),
                             t!("DIM"),
-                            requested.dimmed,
+                            Some(requested.dimmed),
                             t!("Dim attenuates the post-fader signal by 12 dB"),
                             mixer_edit(state.clone(), this.clone(), id, |state| {
                                 state.dimmed = !state.dimmed

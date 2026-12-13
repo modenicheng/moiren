@@ -114,7 +114,7 @@ pub(super) fn toolbar(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                 .child(
                     // The gear is the page toggle (click again closes it) but
                     // carries no active state of its own: the page itself is
-                    // the open indicator. The engine's start/stop control
+                    // the open indicator. The engine's start/retry control
                     // lives in the status bar's phase panel, next to the
                     // state it changes.
                     IconButton::new("open-settings", t!("Settings"), ActionIcon::Settings)
