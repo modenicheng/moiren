@@ -237,3 +237,10 @@ fn latest_packet_timestamp_includes_dropped_packets_and_is_not_fifo_age() {
     assert_eq!(snapshot.dropped_frames, 4);
     assert_eq!(snapshot.written_frames, 8);
 }
+
+#[test]
+fn qpc_conversion_distinguishes_sub_tick_time_from_missing_frequency() {
+    assert_eq!(qpc_ticks_to_100ns(0, 0), None);
+    assert_eq!(qpc_ticks_to_100ns(1, 24_000_000), Some(0));
+    assert_eq!(qpc_ticks_to_100ns(3, 24_000_000), Some(1));
+}
