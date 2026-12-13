@@ -35,9 +35,9 @@ impl ButtonVariant {
                 Paint::new(t::PRIMARY_MUTED, theme::TEXT_MUTED, theme::BORDER),
             ),
             Self::Danger => (
-                Paint::new(theme::DANGER, t::ON_ACCENT, theme::DANGER),
-                Paint::new(t::DANGER_HOVER, t::ON_ACCENT, theme::DANGER),
-                Paint::new(t::DANGER_PRESSED, t::ON_ACCENT, theme::DANGER),
+                Paint::new(theme::DANGER, theme::ON_DANGER, theme::DANGER),
+                Paint::new(t::DANGER_HOVER, theme::ON_DANGER, theme::DANGER),
+                Paint::new(t::DANGER_PRESSED, theme::ON_DANGER, theme::DANGER),
                 Paint::new(t::DANGER_DISABLED, theme::TEXT_MUTED, theme::DANGER),
             ),
             Self::Secondary => (
@@ -302,8 +302,8 @@ impl IconIntent {
                 Paint::new(t::PRIMARY_PRESSED, t::ON_ACCENT, theme::BORDER),
             ),
             Self::Danger => (
-                Paint::new(theme::DANGER, t::ON_ACCENT, theme::BORDER),
-                Paint::new(theme::DANGER, t::ON_ACCENT, theme::BORDER),
+                Paint::new(theme::DANGER, theme::ON_DANGER, theme::BORDER),
+                Paint::new(theme::DANGER, theme::ON_DANGER, theme::BORDER),
             ),
         };
         Skin {
@@ -491,5 +491,37 @@ impl RenderOnce for ToggleIconButton {
         .when_some(self.on_change, |s, handler| {
             s.on_change(move |value, e, w, cx| handler(value, e, w, cx))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `0xRRGGBB`, because `Hsla` has no `PartialEq`.
+    fn rgb8(color: gpui_kit::Hsla) -> u32 {
+        let rgba = color.to_rgb();
+        ((rgba.r * 255.0).round() as u32) << 16
+            | ((rgba.g * 255.0).round() as u32) << 8
+            | (rgba.b * 255.0).round() as u32
+    }
+
+    #[test]
+    fn danger_skins_use_the_dark_status_ink() {
+        let skin = ButtonVariant::Danger.skin();
+        for paint in [skin.normal, skin.hover, skin.pressed, skin.focus] {
+            assert_eq!(
+                rgb8(paint.fg),
+                rgb8(theme::ON_DANGER),
+                "a danger fill must use the dark ink, not the accent white"
+            );
+        }
+
+        let intent = IconIntent::Danger.skin();
+        for paint in [intent.normal, intent.hover, intent.pressed] {
+            if rgb8(paint.bg) != 0 {
+                assert_eq!(rgb8(paint.fg), rgb8(theme::ON_DANGER));
+            }
+        }
     }
 }
