@@ -6,7 +6,8 @@
 //! regeneration command. This is the committed-artifact counterpart of
 //! `icons_ledger.rs`: bytes on disk must agree with their recorded hashes.
 //!
-//! Run: cargo nextest -p moiren-app --test generated_assets
+//! A module of the merged `tests` binary. Run:
+//! cargo nextest -p moiren-app --test tests -E 'binary(=tests) & test(generated_assets::)'
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -4,6 +4,7 @@
 mod architecture;
 mod automatic_startup;
 mod common;
+mod generated_assets;
 mod i18n_ledger;
 mod icons_ledger;
 mod offline;

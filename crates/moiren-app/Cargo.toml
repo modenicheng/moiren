@@ -86,7 +86,3 @@ miri = false
 
 [package.metadata.moiren.ci.includes]
 paths = ["assets/logos/**", "assets/generated/**"]
-
-[[test]]
-name = "generated_assets"
-path = "tests/generated_assets.rs"
