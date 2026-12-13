@@ -41,8 +41,7 @@ thiserror = { workspace = true }
 tray-icon = "0.21"
 
 [build-dependencies]
-# Icon rasterization moved to the standalone tools/gen-icons workspace so the
-# resvg tree stays out of the root Cargo.lock; only resource embedding remains.
+# tools/gen-icons rasterizes icons separately; the app build only embeds them.
 embed-resource = "3.0"
 
 [dev-dependencies]

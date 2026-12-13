@@ -344,10 +344,9 @@ mod tests {
             "icons/player-record.svg",
             "icons/player-pause.svg",
         ];
-        // The plugin editor strip rasterizes these at build time (build.rs) instead
-        // of requesting them through the gpui AssetSource; assets/icons/manifest.json
-        // keeps their provenance as it does for the other Tabler icons.
-        const BUILD_TIME_ICONS: &[&str] = &["icons/pin.svg", "icons/arrows-maximize.svg"];
+        // tools/gen-icons reads these directly for the plugin strip. They have
+        // Tabler provenance but no GPUI AssetSource consumer.
+        const STRIP_ONLY_ICONS: &[&str] = &["icons/pin.svg", "icons/arrows-maximize.svg"];
 
         let mut used: HashSet<String> = ACTION_ICONS
             .iter()
@@ -372,7 +371,7 @@ mod tests {
             );
         }
 
-        // Only embedded trees are checked; assets/logos feeds build.rs' icon
+        // Only embedded trees are checked; assets/logos feeds the standalone icon
         // pipeline and keeps its own provenance ledger.
         for dir in ["icons", "figma-nodes", "figma-actions"] {
             let entries = std::fs::read_dir(
@@ -388,7 +387,7 @@ mod tests {
                     continue;
                 }
                 let path = format!("{dir}/{name}");
-                if BUILD_TIME_ICONS.contains(&path.as_str()) {
+                if STRIP_ONLY_ICONS.contains(&path.as_str()) {
                     continue;
                 }
                 assert!(
