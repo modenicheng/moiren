@@ -3,7 +3,7 @@ use moiren_core::graph::{NodeKind, SendParams};
 use moiren_engine::{
     host::*,
     meter::MeterSettings,
-    processor::{CompressorSettings, GateSettings, LimiterSettings},
+    processor::{CompressorSettings, EqSettings, GateSettings, LimiterSettings},
     recorder::RecorderSettings,
     spectrum::SpectrumSettings,
 };
@@ -169,6 +169,56 @@ fn wait_spectrum(subscription: &mut ManagedSpectrumSubscription, fft_size: usize
         assert_eq!(block.header().channels, 1);
         // The host topic carries the exact source window; magnitudes are the
         // reader's transform.
+        assert_eq!(block.elements().len(), fft_size);
+        Some(())
+    });
+}
+
+fn eq_project() -> (EngineProject, moiren_core::graph::NodeId) {
+    let (mut project, input, gain, output) = project();
+    project.graph.remove_node(gain).unwrap();
+    project.nodes.remove(&gain);
+    let eq = project.graph.create_node(NodeKind::Eq, 1).unwrap();
+    project
+        .nodes
+        .insert(eq, NodeConfig::Eq(EqSettings::default()));
+    let source = project.graph.get_node(input).unwrap().outputs()[0].id();
+    let destination = project.graph.get_node(output).unwrap().inputs()[0].id();
+    let eq_input = project.graph.get_node(eq).unwrap().inputs()[0].id();
+    let eq_output = project.graph.get_node(eq).unwrap().outputs()[0].id();
+    project
+        .graph
+        .connect(source, eq_input, SendParams::default())
+        .unwrap();
+    project
+        .graph
+        .connect(eq_output, destination, SendParams::default())
+        .unwrap();
+    (project, eq)
+}
+
+/// An Eq node carries its own output window tap: the card reads the same
+/// managed spectrum topic as the dedicated analyzer, staked to the node's
+/// real output and stamped with the rate the filter ran at.
+#[test]
+fn eq_node_output_publishes_the_running_spectrum_shape() {
+    let (project, eq) = eq_project();
+    let sample_rate = project.processing.engine.processing_sr;
+    let fft_size = SpectrumSettings::default().fft_size;
+    let backend = FakeBackend::default();
+    backend.0.render_frames.store(
+        project.processing.engine.max_block_frames.min(256),
+        Ordering::Relaxed,
+    );
+    let host = EngineHost::<f64>::open(HostConfig::default(), project, backend).unwrap();
+    let observer = host.observer();
+    wait(&observer, |snapshot| snapshot.active_revision == Some(1));
+    let mut subscription = observer.subscribe_spectrum(eq).unwrap();
+    wait_until("EQ output spectrum did not publish", TIMEOUT, || {
+        let block = subscription.subscriber.read_latest()?;
+        assert_eq!(block.header().channels, 1);
+        assert_eq!(block.header().fft_size, fft_size);
+        assert_eq!(block.header().sample_rate, sample_rate);
         assert_eq!(block.elements().len(), fft_size);
         Some(())
     });

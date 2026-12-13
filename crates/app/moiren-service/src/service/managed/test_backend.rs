@@ -45,6 +45,10 @@ pub struct State {
     pub pause_audio: AtomicBool,
     /// Opt-in wall-clock delivery benchmark; normal lifecycle tests keep 8-frame callbacks.
     pub timed_meter_frames: AtomicUsize,
+    /// Optional sine input for verifying spectra. Zero preserves the DC fixture.
+    pub tone_hz: AtomicUsize,
+    /// Add overtones and seeded broadband noise before the graph, not in the FFT.
+    pub tone_texture: AtomicBool,
     pub render_history: Mutex<VecDeque<(u64, Instant)>>,
     pub fail_stop: AtomicBool,
     pub events: Mutex<VecDeque<ResourceEvent>>,
@@ -97,15 +101,31 @@ impl<S: ProcessingSample> EngineBackend<S> for FakeBackend {
             match config {
                 NodeConfig::Input(config) => {
                     self.0.sources.fetch_add(1, Ordering::SeqCst);
-                    bindings
-                        .bind_source(
-                            node,
-                            ConstantSource {
-                                channels: config.channels,
-                                value: 1.0,
-                            },
-                        )
-                        .unwrap();
+                    let channels = config.channels;
+                    let hz = self.0.tone_hz.load(Ordering::Relaxed);
+                    if hz == 0 {
+                        bindings
+                            .bind_source(
+                                node,
+                                ConstantSource {
+                                    channels,
+                                    value: 1.0,
+                                },
+                            )
+                            .unwrap();
+                    } else {
+                        bindings
+                            .bind_source(
+                                node,
+                                TestTone {
+                                    channels,
+                                    hz,
+                                    phase: 0.,
+                                    noise: self.0.tone_texture.load(Ordering::Relaxed).then_some(1),
+                                },
+                            )
+                            .unwrap();
+                    }
                 }
                 NodeConfig::Output(config) => {
                     self.0.sinks.fetch_add(1, Ordering::SeqCst);
@@ -132,6 +152,48 @@ impl<S: ProcessingSample> EngineBackend<S> for FakeBackend {
         self.0.events.lock().unwrap().pop_front()
     }
 }
+struct TestTone {
+    channels: usize,
+    hz: usize,
+    phase: f64,
+    noise: Option<u32>,
+}
+
+impl<S: ProcessingSample> moiren_engine::boundary::RtAudioSource<S> for TestTone {
+    fn channel_count(&self) -> usize {
+        self.channels
+    }
+
+    fn read(
+        &mut self,
+        ctx: &ProcessContext,
+        mut output: moiren_engine::buffer::AudioBlockMut<'_, S>,
+    ) -> BoundaryReport {
+        let step = self.hz as f64 / ctx.processing_sr;
+        for i in 0..output.frames() {
+            let angle = self.phase * std::f64::consts::TAU;
+            let value = S::from_f64(if let Some(seed) = &mut self.noise {
+                *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = f64::from(*seed) / f64::from(u32::MAX) * 2. - 1.;
+                0.50 * angle.sin()
+                    + 0.25 * (4. * angle).sin()
+                    + 0.10 * (16. * angle).sin()
+                    + 0.15 * noise
+            } else {
+                angle.sin()
+            });
+            for channel in 0..self.channels {
+                output.channel_mut(channel)[i] = value;
+            }
+            self.phase = (self.phase + step).fract();
+        }
+        BoundaryReport {
+            transferred_frames: output.frames(),
+            ..Default::default()
+        }
+    }
+}
+
 struct Sink {
     state: Arc<State>,
     channels: usize,

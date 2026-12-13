@@ -47,6 +47,8 @@ pub struct State {
     /// once with `BackendError::ResourceAbsent` (a mid-run device unplug).
     pub absent_owner_once: AtomicBool,
     pub pause_audio: AtomicBool,
+    /// Larger windows need not wait for a timer tick per eight samples.
+    pub render_frames: AtomicUsize,
     pub fail_stop: AtomicBool,
     /// The owner's stop keeps the runtime, like a wedged native owner
     /// abandoned past its teardown deadline.
@@ -181,6 +183,7 @@ impl<S: ProcessingSample> PreparedTransport<S> for Transport {
                     driver_cancel.wait_cancelled(Duration::from_millis(1));
                 }
                 let mut error = None;
+                let frames = state.render_frames.load(Ordering::Relaxed).max(8);
                 while !driver_cancel.is_cancelled() {
                     if state.fail_owner.load(Ordering::SeqCst) {
                         error = Some(BackendError::ResourceUnavailable {
@@ -200,7 +203,7 @@ impl<S: ProcessingSample> PreparedTransport<S> for Transport {
                         driver_cancel.wait_cancelled(Duration::from_millis(1));
                         continue;
                     }
-                    match catch_unwind(AssertUnwindSafe(|| engine.render(8))) {
+                    match catch_unwind(AssertUnwindSafe(|| engine.render(frames))) {
                         Ok(Ok(_)) => {
                             *driver_timeline.lock().unwrap() = Some(OwnerTimeline {
                                 epoch: engine.epoch(),

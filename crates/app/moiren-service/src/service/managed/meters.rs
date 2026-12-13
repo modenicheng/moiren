@@ -588,24 +588,21 @@ impl SpectrumBridge {
     }
 }
 
-/// The shape every spectrum analyzer of the running project publishes at,
+/// The shape every spectrum publisher of the running project publishes at,
 /// read from the configuration the engine actually prepared rather than
 /// from the editable graph, so a candidate edit never sizes a topic ahead
-/// of the plan that will feed it.
+/// of the plan that will feed it. Eq nodes carry the compact analyzer's tap
+/// (default FFT shape) at their post-strip output; their topic is what the
+/// inspector's live curve subscribes to.
 fn spectrum_shapes(project: &host::EngineProject) -> BTreeMap<NodeId, SpectrumShape> {
     project
         .graph
         .nodes()
         .iter()
-        .filter_map(|node| match project.nodes.get(&node.id()) {
-            Some(host::NodeConfig::SpectrumAnalyzer(settings)) => Some((
-                node.id(),
-                SpectrumShape {
-                    channels: node.channels(),
-                    fft_size: settings.fft_size,
-                },
-            )),
-            _ => None,
+        .filter_map(|node| {
+            let fft_size = project.nodes.get(&node.id())?.spectrum_settings()?.fft_size;
+            let channels = node.outputs().first()?.channels();
+            Some((node.id(), SpectrumShape { channels, fft_size }))
         })
         .collect()
 }
