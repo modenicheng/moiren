@@ -11,8 +11,12 @@ publish = false
 
 [dependencies]
 log = "0.4"
+# The clock/SRC/servo layer the shadow-compiled bridge and owner files share:
+# shadow-rt keeps the resampler's bulk helpers available on every platform.
+moiren-audio-clock = { path = "../../crates/audio/moiren-audio-clock", features = ["shadow-rt"] }
 moiren-core = { path = "../../crates/moiren-core" }
 moiren-engine = { path = "../../crates/moiren-engine" }
+moiren-vad-protocol = { path = "../../crates/audio/moiren-vad-protocol" }
 moiren-windows-audio = { path = "../../crates/moiren-windows-audio" }
 rtrb = "=0.4.0"
 thiserror = "2.0"

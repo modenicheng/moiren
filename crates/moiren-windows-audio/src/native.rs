@@ -8,7 +8,9 @@ use moiren_engine::{audio_config::SampleFormat, host::BackendError};
 #[cfg(any(windows, test))]
 use moiren_engine::host::UnsupportedKind;
 
-pub type StereoFrame = [f64; 2];
+// The stereo f64 carrier is defined in moiren-audio-clock next to the SRC
+// that consumes it; the re-export keeps `native::StereoFrame` stable.
+pub use moiren_audio_clock::StereoFrame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeStreamInfo {

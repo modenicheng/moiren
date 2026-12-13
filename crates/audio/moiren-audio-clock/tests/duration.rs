@@ -1,4 +1,4 @@
-use moiren_windows_audio::{DurationError, SessionDuration};
+use moiren_audio_clock::{DurationError, SessionDuration};
 use std::time::Duration;
 
 #[test]

@@ -2,8 +2,14 @@
 //! No allocation, trigonometry or reclamation occurs while moving samples.
 use std::f64::consts::PI;
 
-use crate::{codec::finite, native::StereoFrame};
+use crate::StereoFrame;
 use thiserror::Error;
+
+/// Replaces non-finite samples with silence so one bad sample cannot poison
+/// the resampler's accumulated FIR history.
+fn finite(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
 
 const TAPS: usize = 32;
 const HALF: usize = TAPS / 2;
@@ -85,11 +91,11 @@ impl StereoResampler {
         self.frames.fill([0.0; 2]);
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, test, feature = "shadow-rt"))]
     pub fn queued_frames(&self) -> usize {
         self.len.saturating_sub(self.position.floor() as usize)
     }
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, test, feature = "shadow-rt"))]
     pub fn free_frames(&self) -> usize {
         self.frames.len() - self.len
     }
@@ -123,7 +129,7 @@ impl StereoResampler {
 
     /// Bulk push exists for the test harnesses' packetized feeds; production
     /// paths refill frame-by-frame via [`StereoResampler::push_frame`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "shadow-rt"))]
     pub fn push(&mut self, input: &[StereoFrame]) -> usize {
         let frames = input.len().min(self.free_frames());
         for &frame in &input[..frames] {
@@ -162,7 +168,7 @@ impl StereoResampler {
 
     // Native owners use bulk output; portable virtual boundaries pull frames.
     // Keep the bulk path available to the cross-platform shadow RT harness.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, test, feature = "shadow-rt"))]
     pub fn produce(&mut self, output: &mut [StereoFrame]) -> usize {
         let mut count = 0;
         for frame in output {

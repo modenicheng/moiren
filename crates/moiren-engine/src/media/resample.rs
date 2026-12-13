@@ -1,7 +1,7 @@
 //! Fixed-ratio multi-channel resampler for control-side media preparation.
 //!
 //! Kernel math mirrors the streaming stereo SRC in
-//! `crates/moiren-windows-audio/src/resample.rs` (32-tap windowed-sinc, 256
+//! `crates/audio/moiren-audio-clock/src/resample.rs` (32-tap windowed-sinc, 256
 //! phase tables, Blackman-Harris family window). Differences: every channel
 //! of an interleaved frame is filtered with the same kernel, output positions
 //! accumulate as exact integer rationals instead of a drifting `f64` cursor
@@ -90,7 +90,7 @@ impl Resampler {
         let kernels = if input_rate == output_rate {
             Box::default()
         } else {
-            // Copied from crates/moiren-windows-audio/src/resample.rs:
+            // Copied from crates/audio/moiren-audio-clock/src/resample.rs:
             // windowed-sinc with a Blackman-Harris family window and
             // per-phase unit normalization, which pins DC gain to exactly 1.
             let cutoff = (f64::from(output_rate) / f64::from(input_rate)).min(1.0) * 0.94;

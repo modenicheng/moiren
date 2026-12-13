@@ -1,4 +1,4 @@
-use moiren_windows_audio::{
+use moiren_audio_clock::{
     clock_bridge::*,
     stats::{DISCONTINUITY, SILENT, TIMESTAMP_ERROR},
 };
@@ -51,7 +51,7 @@ fn config() -> ClockBridgeConfig {
 
 #[test]
 fn prepared_bridge_keeps_independent_capacity_prime_servo_and_watermarks() {
-    let prepared = moiren_windows_audio::latency::PreparedInputQueue {
+    let prepared = moiren_audio_clock::latency::PreparedInputQueue {
         capacity_frames: 64,
         prime_frames: 8,
         servo_reference_frames: 16,
@@ -104,11 +104,11 @@ fn prepared_bridge_keeps_independent_capacity_prime_servo_and_watermarks() {
     assert!(observer.snapshot().correction_ppm < 0.0);
 
     for invalid in [
-        moiren_windows_audio::latency::PreparedInputQueue {
+        moiren_audio_clock::latency::PreparedInputQueue {
             low_water_frames: 9,
             ..prepared
         },
-        moiren_windows_audio::latency::PreparedInputQueue {
+        moiren_audio_clock::latency::PreparedInputQueue {
             high_water_frames: 16,
             ..prepared
         },
@@ -123,7 +123,7 @@ fn prepared_bridge_keeps_independent_capacity_prime_servo_and_watermarks() {
 #[test]
 fn prepared_input_rejects_targets_below_the_modeled_minimum() {
     for (prime_frames, servo_reference_frames, minimum) in [(8, 16, 9), (16, 8, 9), (8, 16, 0)] {
-        let prepared = moiren_windows_audio::latency::PreparedInputQueue {
+        let prepared = moiren_audio_clock::latency::PreparedInputQueue {
             capacity_frames: 64,
             prime_frames,
             servo_reference_frames,
@@ -515,7 +515,7 @@ fn recovery_config(trim_on_prime: bool, high_water_frames: u32) -> ClockBridgeCo
         ..ClockBridgeConfig::with_prepared_input(
             48000,
             2,
-            moiren_windows_audio::latency::PreparedInputQueue {
+            moiren_audio_clock::latency::PreparedInputQueue {
                 capacity_frames: 256,
                 prime_frames: 64,
                 servo_reference_frames: 64,
@@ -712,7 +712,7 @@ fn running_age_recovery_and_query_allocate_and_free_nothing() {
     let mut config = ClockBridgeConfig::with_prepared_input(
         48_000,
         2,
-        moiren_windows_audio::latency::PreparedInputQueue {
+        moiren_audio_clock::latency::PreparedInputQueue {
             capacity_frames: 256,
             prime_frames: 64,
             servo_reference_frames: 64,
@@ -960,7 +960,7 @@ fn queued_packet_stamp_acceptance_and_query_allocate_and_free_nothing() {
 
 #[test]
 fn rate_clock_windows_and_feed_forward_allocate_and_free_nothing() {
-    let input_queue = moiren_windows_audio::latency::PreparedInputQueue {
+    let input_queue = moiren_audio_clock::latency::PreparedInputQueue {
         capacity_frames: 8_192,
         prime_frames: 1_024,
         servo_reference_frames: 1_024,
