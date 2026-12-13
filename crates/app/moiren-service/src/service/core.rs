@@ -35,6 +35,24 @@ impl Default for ServiceCore {
         }
     }
 }
+// Controlled desktop drivers exercise the same transitions as the managed
+// owner, without granting the production UI an execution-state setter.
+#[cfg(feature = "test-support")]
+impl ServiceCore {
+    pub fn restart_for_test(&mut self) -> Result<(), DispatchError> {
+        self.restart_managed_graph(None)
+    }
+
+    pub fn observe_execution_for_test(
+        &mut self,
+        generation: SessionGeneration,
+        running: bool,
+        error: Option<String>,
+    ) {
+        self.managed_execution(generation, running, error);
+    }
+}
+
 impl ServiceCore {
     /// Content token advanced by every published-field mutation below.
     pub fn state_epoch(&self) -> u64 {

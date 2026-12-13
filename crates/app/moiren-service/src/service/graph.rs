@@ -152,7 +152,7 @@ pub enum BuiltinParameter {
 }
 
 impl BuiltinParameter {
-    pub(crate) fn id(self) -> moiren_core::protocol::ParameterId {
+    pub fn id(self) -> moiren_core::protocol::ParameterId {
         use moiren_engine::processor::{Delay, Eq, Gate, Limiter};
         match self {
             Self::DelayTime => Delay::DELAY,
