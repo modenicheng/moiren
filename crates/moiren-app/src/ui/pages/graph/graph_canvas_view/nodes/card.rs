@@ -403,15 +403,7 @@ pub(in crate::ui) fn paint_node(
                 cx,
             );
         } else if let (Some(spec), Some(bounds)) = (&node.curve, layout.curve) {
-            paint_curve_thumb(
-                frame,
-                bounds,
-                spec,
-                tint,
-                live.meters.and_then(|meters| meters.reduction_db),
-                layout.scale,
-                window,
-            );
+            paint_curve_thumb(frame, bounds, spec, tint, layout.scale, window);
             // The second rail's right half has no output socket. Keep a
             // selected audition or bypass visible even with the inspector shut.
             if let crate::ui::pages::graph::graph_canvas::CurveSpec::Ducker(settings) = spec

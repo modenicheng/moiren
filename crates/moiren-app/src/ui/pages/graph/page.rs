@@ -632,6 +632,18 @@ fn paint_dragged_entities(
                     },
                     cx,
                 );
+                if let Some(bounds) = layout.curve
+                    && let Some((plot, point)) =
+                        read_work_point(shell.state.read(cx), id, node.curve.as_ref())
+                {
+                    plot.paint(
+                        frame.window_rect(bounds),
+                        point,
+                        node.tint(),
+                        layout.scale,
+                        window,
+                    );
+                }
                 if layout.virtual_fader {
                     let snapshot = shell.state.read(cx).snapshot.clone();
                     paint_applications(
@@ -1078,22 +1090,7 @@ fn paint_graph_meter_frame(
                     continue;
                 }
                 let reading = read_card_meters(shell.state.read(cx), id);
-                // A dynamics card's attenuation dot rides the hot layer: the
-                // cached canvas strips the reduction before it paints, so only
-                // this frame's real reading may place the dot.
-                let attenuation = crate::ui::pages::graph::graph_canvas_view::dynamics_attenuation(
-                    node.curve.as_ref(),
-                    reading.as_ref().and_then(|reading| reading.reduction_db),
-                );
-                let ducker_point =
-                    if matches!(node.curve, Some(super::graph_canvas::CurveSpec::Ducker(_))) {
-                        super::headline::ducker_point_db(
-                            shell.state.read(cx).detector_levels.amplitude(id),
-                            reading.as_ref().and_then(|r| r.reduction_db),
-                        )
-                    } else {
-                        None
-                    };
+                let work_point = read_work_point(shell.state.read(cx), id, node.curve.as_ref());
                 // The canvas paints cards in frame order, later ones on
                 // top. A later card overlapping this node's meter tracks
                 // (or its spectrum plot) would be cut into by the overlay's
@@ -1116,7 +1113,7 @@ fn paint_graph_meter_frame(
                             || layout
                                 .spectrum
                                 .is_some_and(|plot| later.card.intersects(&plot))
-                            || ((attenuation.is_some() || ducker_point.is_some())
+                            || (work_point.is_some()
                                 && layout
                                     .curve
                                     .is_some_and(|curve| later.card.intersects(&curve)))
@@ -1169,21 +1166,12 @@ fn paint_graph_meter_frame(
                                 cx,
                             );
                         }
-                        if let (Some(point), Some(bounds)) = (ducker_point, layout.curve) {
-                            super::headline::paint_ducker_point(
+                        if let (Some((plot, point)), Some(bounds)) = (work_point, layout.curve) {
+                            plot.paint(
                                 frame.window_rect(bounds),
                                 point,
-                                layout.scale,
-                                window,
-                            );
-                        }
-                        if let Some((curve, reduction_db)) = attenuation {
-                            crate::ui::pages::graph::graph_canvas_view::paint_dynamics_attenuation(
-                                frame,
-                                layout,
-                                curve,
-                                reduction_db,
                                 node.tint(),
+                                layout.scale,
                                 window,
                             );
                         }
@@ -1250,6 +1238,23 @@ pub(in crate::ui) fn node_levels(
         let state = this.read(cx).state.read(cx);
         read_card_meters(state, id)
     })
+}
+
+fn read_work_point(
+    state: &crate::ui::state::UiState,
+    id: moiren_core::graph::NodeId,
+    spec: Option<&super::graph_canvas::CurveSpec>,
+) -> Option<(
+    super::headline::WorkPlot,
+    moiren_engine::processor::DynamicsPoint,
+)> {
+    use super::{graph_canvas::CurveSpec, headline::WorkPlot};
+    let plot = match spec? {
+        CurveSpec::Dynamics(curve) => WorkPlot::Transfer(*curve),
+        CurveSpec::Ducker(_) => WorkPlot::Ducker,
+        CurveSpec::Eq { .. } => return None,
+    };
+    Some((plot, state.node_reductions.point(id)?))
 }
 
 fn read_card_meters(

@@ -108,31 +108,31 @@ impl HotSurface for InspectorPlots {
                         // attenuation point, from the reading at paint time.
                         // No reading means no point: never invent a 0 dB dot.
                         let state = shell.state.read(cx);
-                        if let Some(reduction_db) = state.node_reductions.reading_db(node)
+                        if let Some(point) = state.node_reductions.point(node)
                             && let Some(entry) = state.snapshot.graph.node(node)
                         {
                             let curve = super::headline::dynamics_curve(kind, entry);
-                            let tint = super::node_catalog::kind_tint(kind);
                             window.with_content_mask(Some(mask), |window| {
-                                super::headline::paint_dynamics_point(
+                                super::headline::WorkPlot::Transfer(curve).paint(
                                     bounds,
-                                    curve,
-                                    reduction_db,
-                                    tint,
-                                    1.0,
+                                    point,
+                                    super::node_catalog::kind_tint(kind),
+                                    1.,
                                     window,
                                 );
                             });
                         }
                     }
                     Some(NodeKind::Ducker) => {
-                        let state = shell.state.read(cx);
-                        if let Some(point) = super::headline::ducker_point_db(
-                            state.detector_levels.amplitude(node),
-                            state.node_reductions.reading_db(node),
-                        ) {
+                        if let Some(point) = shell.state.read(cx).node_reductions.point(node) {
                             window.with_content_mask(Some(mask), |window| {
-                                super::headline::paint_ducker_point(bounds, point, 1., window);
+                                super::headline::WorkPlot::Ducker.paint(
+                                    bounds,
+                                    point,
+                                    theme::SIDECHAIN_ACTIVE,
+                                    1.,
+                                    window,
+                                );
                             });
                         }
                     }

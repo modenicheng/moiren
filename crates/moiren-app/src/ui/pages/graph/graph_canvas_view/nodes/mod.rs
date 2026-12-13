@@ -16,7 +16,6 @@ pub(in crate::ui::pages::graph) use applications::{
     ApplicationsPaint, paint_app_drag, paint_application_status, paint_applications,
 };
 pub(in crate::ui) use card::paint_node;
-pub(in crate::ui) use curve_thumb::{dynamics_attenuation, paint_dynamics_attenuation};
 pub(in crate::ui) use dial::paint_fader_track;
 pub(in crate::ui) use faults::{paint_fault_banner, paint_fault_tooltip};
 // The row content painter is shared with the hot layer's hover dress, so
