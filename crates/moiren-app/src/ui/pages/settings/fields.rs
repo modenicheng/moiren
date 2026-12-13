@@ -351,6 +351,24 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                 })
                 .gpui_test_observe(),
         )
+        // Saving audio writes the preferences file, so the preference write's
+        // own outcome belongs beside the buttons that caused it — never on
+        // the project status channel (D10). The device editor's footer keeps
+        // to its draft: only a global save reports a preference write here.
+        .when(editor == Editor::Global, |view| {
+            view.when_some(shell.preferences.message.clone(), |view, message| {
+                let text = message.text();
+                view.child(
+                    div()
+                        .id("settings-preferences-message")
+                        .aria_label(text.clone())
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(theme::TEXT_MUTED)
+                        .child(label(text))
+                        .gpui_test_observe(),
+                )
+            })
+        })
         .child(
             div()
                 .flex()

@@ -1152,10 +1152,28 @@ fn settings_controls_are_drafts_until_save_and_stopped_save_never_starts_audio(
         );
         assert_eq!(state.snapshot.audio_settings.processing.block_frames, 4096);
         assert!(!shell.settings.editor.global.dirty());
+        assert!(
+            shell.project_io.message.is_none(),
+            "a preferences write must not use the project status channel"
+        );
         assert_eq!(
-            shell.project_io.message,
-            Some(crate::ui::shell::project::ProjectMessage::PreferencesSaved),
+            shell.preferences.message,
+            Some(crate::ui::shell::preferences::PreferenceMessage::Saved),
             "the completed preferences write reports its typed outcome"
+        );
+    });
+    cx.update(|window, _| {
+        assert_eq!(
+            window
+                .find("settings-preferences-message")
+                .label()
+                .map(str::to_owned),
+            Some("Preferences saved".to_owned()),
+            "Settings renders the preference outcome on its own row"
+        );
+        assert!(
+            window.try_find("settings-project-message").is_none(),
+            "the project row must stay empty when only preferences were written"
         );
     });
     assert_eq!(
