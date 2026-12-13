@@ -133,11 +133,11 @@ assert rtcheck windows_pkgs '' "$(value "$out" windows_pkgs)"
 assert rtcheck any true "$(value "$out" any)"
 assert rtcheck linux_any true "$(value "$out" linux_any)"
 
-# Documentation, assets and audio-hack-lab run nothing.
+# Documentation, unregistered assets and audio-hack-lab run nothing.
 out=$(surfaces 'docs/plans/x.md
 README.md
 AGENTS.md
-assets/logos/moiren.svg
+assets/other.txt
 tools/audio-hack-lab/src/main.rs')
 assert inert any false "$(value "$out" any)"
 assert inert linux_any false "$(value "$out" linux_any)"
@@ -147,6 +147,16 @@ assert inert vad false "$(value "$out" vad)"
 assert inert app false "$(value "$out" app)"
 assert inert windows_pkgs '' "$(value "$out" windows_pkgs)"
 assert inert rtcheck false "$(value "$out" rtcheck)"
+
+# Registered includes: branding sources and pre-rendered icons route to the
+# app surface (moiren-app embeds them via include_bytes!).
+out=$(surfaces 'assets/logos/moiren-2c-mark-light.svg')
+assert includes-logos pkgs 'moiren-app' "$(value "$out" pkgs)"
+assert includes-logos app true "$(value "$out" app)"
+out=$(surfaces 'assets/generated/app/moiren.ico')
+assert includes-generated pkgs 'moiren-app' "$(value "$out" pkgs)"
+assert includes-generated app true "$(value "$out" app)"
+assert includes-generated linux_pkgs '' "$(value "$out" linux_pkgs)"
 
 # Root manifest, lockfile, toolchain and workflow/script edits run everything.
 for trigger in Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/runtime-foundation.yml .github/scripts/detect-changes.sh; do

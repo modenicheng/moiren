@@ -44,7 +44,7 @@ gpui-pre-windows = { git = "https://github.com/modenicheng/gpui-pre-windows" }
 
 # Optimize only CPU-heavy audio codec and clock-simulation crates in dev/test
 # so slow DSP/FLAC loops run 15-40x faster without paying LLVM -O2 compile
-# time on build-deps (resvg), proc-macros, windows, or gpui-pre.
+# time on build-deps, proc-macros, windows, or gpui-pre.
 [profile.dev.package.flacenc]
 opt-level = 2
 

@@ -1,7 +1,8 @@
-//! Build-time rasterized Tabler icons for the plugin editor strip.
+//! Rasterized Tabler icons for the plugin editor strip.
 //!
-//! The build script rasterizes each strip SVG into straight-alpha RGBA
-//! buffers at the sizes in [`SIZES`]; [`embedded`] picks the matching file
+//! `tools/gen-icons` rasterizes each strip SVG into straight-alpha RGBA
+//! buffers at the sizes in [`SIZES`] and commits them under
+//! `assets/generated/plugin-host/`; [`embedded`] picks the matching file
 //! baked in via `include_bytes!`, and [`premultiplied_bgra`] tints the white
 //! strokes into premultiplied BGRA ready for a Win32 `AlphaBlend` blit.
 
@@ -22,31 +23,45 @@ pub(super) struct IconPixels {
 }
 
 fn embedded(icon: StripIcon, size: u32) -> &'static [u8] {
+    // Paths resolve relative to this file; four `..` steps reach the
+    // workspace root where tools/gen-icons commits the artifacts.
     match (icon, size) {
-        (StripIcon::Pin, 16) => include_bytes!(concat!(env!("OUT_DIR"), "/plugin-pin-16.rgba")),
-        (StripIcon::Pin, 24) => include_bytes!(concat!(env!("OUT_DIR"), "/plugin-pin-24.rgba")),
-        (StripIcon::Pin, 32) => include_bytes!(concat!(env!("OUT_DIR"), "/plugin-pin-32.rgba")),
+        (StripIcon::Pin, 16) => {
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-pin-16.rgba")
+        }
+        (StripIcon::Pin, 24) => {
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-pin-24.rgba")
+        }
+        (StripIcon::Pin, 32) => {
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-pin-32.rgba")
+        }
         (StripIcon::Maximize, 16) => {
-            include_bytes!(concat!(env!("OUT_DIR"), "/plugin-maximize-16.rgba"))
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-maximize-16.rgba")
         }
         (StripIcon::Maximize, 24) => {
-            include_bytes!(concat!(env!("OUT_DIR"), "/plugin-maximize-24.rgba"))
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-maximize-24.rgba")
         }
         (StripIcon::Maximize, 32) => {
-            include_bytes!(concat!(env!("OUT_DIR"), "/plugin-maximize-32.rgba"))
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-maximize-32.rgba")
         }
         (StripIcon::Restore, 16) => {
-            include_bytes!(concat!(env!("OUT_DIR"), "/plugin-minimize-16.rgba"))
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-minimize-16.rgba")
         }
         (StripIcon::Restore, 24) => {
-            include_bytes!(concat!(env!("OUT_DIR"), "/plugin-minimize-24.rgba"))
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-minimize-24.rgba")
         }
         (StripIcon::Restore, 32) => {
-            include_bytes!(concat!(env!("OUT_DIR"), "/plugin-minimize-32.rgba"))
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-minimize-32.rgba")
         }
-        (StripIcon::Close, 16) => include_bytes!(concat!(env!("OUT_DIR"), "/plugin-close-16.rgba")),
-        (StripIcon::Close, 24) => include_bytes!(concat!(env!("OUT_DIR"), "/plugin-close-24.rgba")),
-        (StripIcon::Close, 32) => include_bytes!(concat!(env!("OUT_DIR"), "/plugin-close-32.rgba")),
+        (StripIcon::Close, 16) => {
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-close-16.rgba")
+        }
+        (StripIcon::Close, 24) => {
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-close-24.rgba")
+        }
+        (StripIcon::Close, 32) => {
+            include_bytes!("../../../../assets/generated/plugin-host/plugin-close-32.rgba")
+        }
         _ => unreachable!("size is one of SIZES"),
     }
 }
