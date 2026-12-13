@@ -225,4 +225,20 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn unsupported_container_depths_and_dsd_are_not_pcm_fallbacks() {
+        for code in [9, 10, 25, 26, 32, 33, 40] {
+            assert!(
+                matches!(
+                    Encoding::from_asio(code),
+                    Err(BackendError::Unsupported {
+                        kind: UnsupportedKind::SampleFormat,
+                        ..
+                    })
+                ),
+                "ASIO sample type {code}"
+            );
+        }
+    }
 }
