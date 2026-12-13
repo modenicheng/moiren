@@ -42,3 +42,29 @@ flac = ["dep:flacenc", "dep:claxon"]
 
 [dev-dependencies]
 anyhow = { workspace = true }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). The Miri suite keeps only the portable-unsafe
+# contracts of the merged tests binary (buffer arena views, RT allocation,
+# synchronous plan-swap/plugin staging); the pure-safe state-machine suites
+# and host plugin tests stay out of scope.
+[package.metadata.moiren.ci]
+tier = 40
+platform = "portable"
+features-test = "mp3,flac"
+features-lint = "mp3,flac"
+miri = true
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "unsafe-contracts"
+model = "stacked"
+targets = "--test tests"
+filter = "binary(=tests) & (test(buffer::) | test(runtime::allocation::) | test(runtime::plugin_reuse::) | test(runtime::plugin_sidechain::) | test(runtime::sidechain_alloc::))"
+partition = ""
+
+[[package.metadata.moiren.ci.miri_suites]]
+suite = "unsafe-contracts"
+model = "tree"
+targets = "--test tests"
+filter = "binary(=tests) & (test(buffer::) | test(runtime::allocation::) | test(runtime::plugin_reuse::) | test(runtime::plugin_sidechain::) | test(runtime::sidechain_alloc::))"
+partition = ""

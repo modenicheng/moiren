@@ -48,7 +48,7 @@ plugins┘
 必须同 PR 完成：
 
 1. `Cargo.toml` workspace `members`、共享依赖与 `[lints] workspace = true`。
-2. `.github/scripts/detect-changes.sh` 的 `ORDER`、`direct`、目录 pattern 与依赖闭包，以及 `detect-changes.test.sh` 的断言。
+2. crate 自己的 `Cargo.toml`：`[package.metadata.moiren.ci]`（`tier` 沿依赖边严格递增、`platform`、`features-test`/`features-lint`、`miri` 与 `miri_suites`，必要时用 `includes` 登记 crate 外被它消费的路径）；再补 `detect-changes.test.sh` 断言与 `crates/moiren-app/tests/architecture.rs` 层表（`EXPECTED_TIERS`）行。`.github/scripts/detect-changes.sh` 由 `cargo metadata` 驱动，本身无需修改。
 3. `.github/workflows/runtime-foundation.yml` 的 push-main 全量清单、必要的 Miri/feature 步骤。
 4. 根 `AGENTS.md` 的 crate 列表（如仍是摘要级）、本目录的索引与本文件、对应 crate 指南。
 5. crate 的 `README.md`（面向使用者）与 `docs/development/crates/<name>.md`（面向修改者）。

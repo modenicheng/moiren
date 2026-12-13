@@ -8,3 +8,15 @@ workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh. `tier`
+# strictly increases along every workspace dependency edge (asserted by
+# tests/architecture.rs); `platform` selects the test lanes; the feature csv
+# mirror the flags the CI jobs pass for this crate; `miri = false` because
+# #![forbid(unsafe_code)] already proves safety at compile time.
+[package.metadata.moiren.ci]
+tier = 10
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false
