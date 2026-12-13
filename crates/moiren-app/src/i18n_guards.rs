@@ -25,7 +25,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const SRC_DIR: &str = "src";
+#[path = "../tests/i18n_roots.rs"]
+mod i18n_roots;
+use i18n_roots::SOURCE_ROOTS;
+
 const UI_DIR: &str = "src/ui";
 // The catalog lives beside the moiren-i18n crate since the S2 split.
 const CATALOG_YML: &str = "../foundation/moiren-i18n/locales/zh-CN.yml";
@@ -498,7 +501,7 @@ fn rel_path(src_root: &Path, path: &Path) -> String {
 
 #[test]
 fn debug_format_does_not_reach_ui_text() {
-    let src_root = manifest_path(SRC_DIR);
+    let src_root = manifest_path("src");
     let ui_root = manifest_path(UI_DIR);
     let files = collect_rs_files(&ui_root);
     assert!(files.len() > 30, "ui source tree went missing");
@@ -556,13 +559,26 @@ struct TCite {
     args: BTreeSet<String>,
 }
 
-/// Every literal-key `t!` call in the crate, conservatively approximated by
-/// "first argument is a plain string literal". Dynamically keyed calls
-/// (`t!(cause.as_str())`) are invisible here by construction and are covered
-/// by `DYNAMIC_KEY_EXCEPTIONS` in the reverse direction.
-fn collect_literal_t_calls(src_root: &Path) -> BTreeMap<String, Vec<TCite>> {
+/// Every literal-key `t!` call across the source roots, conservatively
+/// approximated by "first argument is a plain string literal". Dynamically
+/// keyed calls (`t!(cause.as_str())`) are covered by `DYNAMIC_KEY_EXCEPTIONS`
+/// in the reverse direction.
+fn collect_literal_t_calls() -> BTreeMap<String, Vec<TCite>> {
+    let crates = manifest_path("..");
+    let mut files = BTreeSet::new();
+    for root in SOURCE_ROOTS {
+        for path in collect_rs_files(&crates.join(root)) {
+            assert!(files.insert(path), "overlapping i18n source root: {root}");
+        }
+    }
+    // The service can produce only dynamic keys, so a literal count alone
+    // cannot detect a missing service tree or a walk starting one level too low.
+    for file in ["service/fault_causes.rs", "scanner.rs"] {
+        let path = crates.join("app/moiren-service/src").join(file);
+        assert!(files.contains(&path), "not scanned: {}", path.display());
+    }
     let mut calls: BTreeMap<String, Vec<TCite>> = BTreeMap::new();
-    for path in collect_rs_files(src_root) {
+    for path in files {
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
         let text = normalize(&strip_cfg_test_items(&source));
@@ -574,7 +590,7 @@ fn collect_literal_t_calls(src_root: &Path) -> BTreeMap<String, Vec<TCite>> {
                 continue;
             };
             calls.entry(key).or_default().push(TCite {
-                rel: rel_path(src_root, &path),
+                rel: rel_path(&crates, &path),
                 args: named_args(&text, &call),
             });
         }
@@ -668,10 +684,9 @@ fn parse_zh_cn_catalog() -> BTreeMap<String, String> {
 
 #[test]
 fn every_t_literal_key_exists_in_the_zh_cn_catalog() {
-    let src_root = manifest_path(SRC_DIR);
     let catalog = parse_zh_cn_catalog();
     assert!(catalog.len() > 400, "zh-CN catalog went missing");
-    let calls = collect_literal_t_calls(&src_root);
+    let calls = collect_literal_t_calls();
     // Scanner sanity: the crate holds several hundred literal call sites;
     // a regression that lexes nothing must fail loudly, not pass vacuously.
     assert!(
@@ -680,9 +695,9 @@ fn every_t_literal_key_exists_in_the_zh_cn_catalog() {
         calls.len()
     );
     let missing: Vec<String> = calls
-        .keys()
-        .filter(|key| !catalog.contains_key(*key))
-        .cloned()
+        .iter()
+        .filter(|(key, _)| !catalog.contains_key(*key))
+        .map(|(key, sites)| format!("{}: {key:?}", sites[0].rel))
         .collect();
     assert!(
         missing.is_empty(),
@@ -748,10 +763,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Minimize window",
     "Maximize window",
     "Close window",
-    // Mixer routing section titles: src/ui/pages/mixer/routing.rs title
-    // tables.
-    "INPUTS",
-    // Latency profile picker: src/service/latency.rs
+    // Latency profile picker: crates/app/moiren-app-model/src/latency.rs
     // `AudioLatencyProfile::title` and `::description`.
     "Compatible",
     "Balanced",
@@ -759,7 +771,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Use each device's default period.",
     "Request ~10 ms device buffers (512 frames at 48 kHz).",
     "Request ~5 ms device buffers (256 frames at 48 kHz).",
-    // Compressor inspector rows: src/service/graph/compressor.rs
+    // Compressor inspector rows: crates/app/moiren-app-model/src/compressor.rs
     // `CompressorParameter::label`.
     "Dry / wet",
     "Makeup gain",
@@ -783,9 +795,8 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "stream buffer must be a multiple of 4 in 4..=4096 frames",
     "device identity must contain 1 to 32768 bytes without NUL",
     "at most 256 device overrides can be saved per direction",
-    // Candidate edit validation causes: src/service/graph/candidate.rs
-    // `validate_node_state` (the single node-state source) and
-    // src/service/graph/edit.rs, translated via t!(fault.cause.as_str()).
+    // Candidate validation: crates/app/moiren-app-model/src/graph.rs
+    // `validate_node_state`, translated via t!(fault.cause.as_str()).
     "Mono and Swap only apply to Balance nodes",
     "Compressor parameters are outside their valid range",
     "Mixer gain or channel mode is invalid",
@@ -798,6 +809,8 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Only Plugin nodes can carry a plugin assignment",
     "The plugin assignment id is invalid",
     "The plugin preset is too large",
+    // Candidate edits: crates/app/moiren-service/src/service/graph/edit.rs and revision allocation in
+    // crates/app/moiren-service/src/service/graph/candidate.rs.
     "Compressor parameters only apply to Compressor nodes",
     "Sidechain parameters only apply to Compressor, Gate and Limiter nodes",
     "Duck only applies to Gate nodes",
@@ -808,9 +821,8 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The node does not exist",
     "The graph is limited to 4096 nodes with at most 256 channels each",
     "The graph revision space is exhausted",
-    // Candidate export-binding causes: src/service/graph/edit.rs
-    // `GraphEdit::BindExport` / `CreateVirtualPlayback` and
-    // src/service/exports.rs `validate_exports`.
+    // Export bindings, channel routes and processor edits in
+    // crates/app/moiren-service/src/service/graph/edit.rs.
     "A Microphone export can only bind an output node",
     "A Playback export can only bind an input node",
     "The virtual export does not exist",
@@ -821,7 +833,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Parameter does not belong to this processor",
     "The EQ node does not exist",
     "The EQ band does not exist",
-    // Edit hints: src/service/fault_causes.rs `edit_hint`, attached by
+    // Edit hints: crates/app/moiren-service/src/service/fault_causes.rs `edit_hint`, attached by
     // ServiceGraph::record_error_with_subject and translated at paint via
     // t!(hint) (src/ui/shell/fault_popover.rs).
     "Choose an input source at the top of the channel, or delete the channel",
@@ -829,17 +841,17 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Faders cover −∞ to +24 dB; cycle the channel-mode button back to a valid setting",
     "These two switches only apply to Balance channels",
     "Each device can feed one channel; unbind the other one first",
-    // Managed-session spec errors: src/service/graph.rs
-    // `managed_session_spec` endpoint requirements.
+    // Managed-session spec errors: crates/app/moiren-service/src/service/graph.rs
+    // `configure_session` / `session_spec` endpoint requirements.
     "Choose an input resource",
     "Choose an output device",
     "The graph needs a Source node",
     "The graph needs a Sink node",
     "The graph needs a Source node and a Sink node",
-    // Graph preparation failures: src/service/graph/preparation.rs
+    // Graph preparation failures: crates/app/moiren-service/src/service/graph/preparation.rs
     // `configured_engine_project` / `validate_state`, recorded via
     // ServiceGraph::record_error_with_subject in
-    // src/service/managed/lifecycle.rs.
+    // crates/app/moiren-service/src/service/managed/lifecycle.rs.
     "The Source node is not bound to an input source",
     "Multiple Source nodes are bound to the same physical device",
     "The Sink node is not bound to an output device",
@@ -847,7 +859,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Only one ASIO driver can be used in a graph",
     "Node state count does not match the graph, or the graph exceeds 4096 nodes",
     "Project node states do not match the topology identity",
-    // Managed driver apply-rejection causes: src/service/managed/driver/ack.rs
+    // Managed driver apply-rejection causes: crates/app/moiren-service/src/service/managed/driver/ack.rs
     // `project_fault`, one key per `ProjectError` variant, translated at
     // paint via t!(fault.cause.as_str()).
     "This channel is missing a usable processor configuration",
@@ -862,8 +874,8 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Channel parameters are outside their valid range",
     "Parameters are outside their valid range",
     // Graph-rejection categories and the two payload-free project rejections:
-    // produced by src/service/fault_causes.rs `graph_rejection` and consumed
-    // by src/service/managed/driver/ack.rs `project_fault`, translated at
+    // produced by crates/app/moiren-service/src/service/fault_causes.rs `graph_rejection` and consumed
+    // by crates/app/moiren-service/src/service/managed/driver/ack.rs `project_fault`, translated at
     // paint via t!(fault.cause.as_str()).
     "The audio processing configuration is invalid",
     "The audio project exceeds the host's capacity",
@@ -875,11 +887,11 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Only Bus inputs can be added or removed independently",
     "The route's send gain or position is outside its valid range",
     "The graph layout violates the model contract",
-    // Signal-bus topic registration failures: src/service/fault_causes.rs
+    // Signal-bus topic registration failures: crates/app/moiren-service/src/service/fault_causes.rs
     // `spectrum_registration` / `spectrum_unregistration` (one key per
     // RegisterError/UnregisterError variant), raised by
-    // src/service/signals.rs `prepare_node_spectra` and recorded by
-    // src/service/managed/meters.rs via record_error.
+    // crates/app/moiren-service/src/service/signals.rs `prepare_node_spectra` and recorded by
+    // crates/app/moiren-service/src/service/managed/meters.rs via record_error.
     "Spectrum analyzer streams could not be registered: invalid topic name",
     "Spectrum analyzer streams could not be registered: invalid capacity or bus configuration",
     "Spectrum analyzer streams could not be registered: storage layout overflow",
@@ -892,8 +904,8 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "Spectrum analyzer streams could not be re-registered: the previous topic is closed",
     "Spectrum analyzer streams could not be re-registered: the previous topic belongs to another bus",
     // Engine Diagnostic kinds and the undiagnosed resource wait:
-    // src/service/fault_causes.rs `diagnostic_cause` / `RESOURCE_WAIT_CAUSE`,
-    // surfacing through src/service/managed/driver/observations.rs as the
+    // crates/app/moiren-service/src/service/fault_causes.rs `diagnostic_cause` / `RESOURCE_WAIT_CAUSE`,
+    // surfacing through crates/app/moiren-service/src/service/managed/driver/observations.rs as the
     // session error and preparation faults.
     "An audio resource is temporarily unavailable",
     "An audio device is absent or was removed",
@@ -904,7 +916,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The audio engine rejected the routing plan",
     "The audio engine reported an internal fault",
     "The audio session is waiting for an audio device or resource",
-    // Media playlist playback and import causes: src/service/fault_causes.rs
+    // Media playlist playback and import causes: crates/app/moiren-service/src/service/fault_causes.rs
     // MEDIA_* keys (`media_error` maps the engine's MediaError variants),
     // translated at paint via t!(fault.cause.as_str()).
     "The media file could not be opened",
@@ -913,17 +925,19 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     "The media player is not available",
     "One or more selected paths could not be read",
     "Media import requires the managed audio service",
-    // Plugin preparation, initialization, and scan failure causes:
-    // src/service/fault_causes.rs PLUGIN_* keys, raised by
-    // src/service/graph/preparation.rs `plugin_entry` and the plugin scan in
-    // src/service/plugins.rs.
+    // Plugin preparation and initialization: PLUGIN_* keys from
+    // crates/app/moiren-service/src/service/fault_causes.rs, raised by
+    // crates/app/moiren-service/src/service/graph/preparation.rs and
+    // crates/app/moiren-service/src/service/managed/driver/observations.rs.
+    // The other plugin and scan causes already have literal UI calls.
     "No plugin is assigned to this channel",
     "The plugin and channel require the same channel count",
     "The plugin provides fewer sidechain inputs than this node has; choose the plugin again to update the node's ports",
     "The assigned plugin could not be opened for playback",
     // Remaining service errors recorded via ServiceGraph::record_error:
-    // src/service/mod.rs (backend selection), src/service/managed/parameters.rs
-    // (live queue), src/service/managed/lifecycle.rs (apply identity).
+    // crates/app/moiren-service/src/service/runtime.rs (backend selection),
+    // crates/app/moiren-service/src/service/managed/parameters.rs (live queue),
+    // crates/app/moiren-service/src/service/managed/lifecycle.rs (apply identity).
     "No native audio backend is configured",
     "The live parameter queue is busy; the candidate value is kept",
     "The apply request identity space is exhausted",
@@ -931,10 +945,20 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
 
 #[test]
 fn every_zh_cn_key_is_referenced_by_a_literal_or_exempted() {
-    let src_root = manifest_path(SRC_DIR);
     let catalog = parse_zh_cn_catalog();
-    let referenced: BTreeSet<String> = collect_literal_t_calls(&src_root).keys().cloned().collect();
+    let referenced: BTreeSet<String> = collect_literal_t_calls().keys().cloned().collect();
     let exceptions: BTreeSet<&str> = DYNAMIC_KEY_EXCEPTIONS.iter().copied().collect();
+    assert_eq!(
+        exceptions.len(),
+        DYNAMIC_KEY_EXCEPTIONS.len(),
+        "duplicate dynamic key"
+    );
+    for key in &exceptions {
+        assert!(
+            catalog.contains_key(*key),
+            "uncatalogued dynamic key: {key:?}"
+        );
+    }
 
     let orphaned: Vec<String> = catalog
         .keys()
@@ -964,9 +988,8 @@ fn every_zh_cn_key_is_referenced_by_a_literal_or_exempted() {
 
 #[test]
 fn placeholders_agree_between_call_sites_and_the_catalog() {
-    let src_root = manifest_path(SRC_DIR);
     let catalog = parse_zh_cn_catalog();
-    let calls = collect_literal_t_calls(&src_root);
+    let calls = collect_literal_t_calls();
     let mut problems = Vec::new();
     for (key, cites) in &calls {
         let literal = placeholders(key);
