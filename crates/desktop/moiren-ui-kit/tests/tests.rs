@@ -12,3 +12,18 @@ fn popover_at_bottom_right_flips_and_keeps_the_viewport_margin() {
     assert_eq!(position.left, 240. - theme::POPOVER_VIEWPORT_MARGIN);
     assert_eq!(position.top, 160. - theme::POPOVER_ANCHOR_GAP);
 }
+
+#[test]
+fn reset_keeps_the_previous_paint_snapshot_alive_for_existing_readers() {
+    use moiren_ui_kit::shared_frame::SharedFrame;
+
+    let frame = SharedFrame::<Vec<u32>>::default();
+    let reader = frame.clone();
+    frame.reset();
+    frame.update(|tracks| tracks.push(1));
+    let previous = reader.read().unwrap();
+    frame.reset();
+    frame.update(|tracks| tracks.push(2));
+    assert_eq!(previous.as_slice(), &[1]);
+    assert_eq!(reader.read().unwrap().as_slice(), &[2]);
+}
