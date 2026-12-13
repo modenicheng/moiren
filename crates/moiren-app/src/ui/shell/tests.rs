@@ -2365,6 +2365,33 @@ fn statusbar_lists_its_items_and_opens_no_panel_at_rest(cx: &mut gpui_kit::TestA
     finish_service(runtime);
 }
 
+/// With no session running the bar's rate, buffer, and format readings are the
+/// saved request, so the compact bar must say so instead of letting the same
+/// digits read as measured values. (The measured branch needs a live device
+/// observation; the source projection's own unit test covers the applied
+/// state.)
+#[gpui_kit::test]
+fn statusbar_marks_saved_request_readings(cx: &mut gpui_kit::TestAppContext) {
+    let (_view, cx, runtime) = test_shell(cx);
+    cx.update(|window, cx| {
+        window.resize(gpui_kit::size(px(1440.0), px(900.0)));
+        window.render_frame(cx);
+        for id in ["statusbar-buffer", "statusbar-format"] {
+            let item = window.find(id);
+            let label = item.label().unwrap_or_default();
+            assert!(
+                label.contains("Requested"),
+                "{id} must name its saved-request source: {label:?}"
+            );
+            assert!(
+                !label.contains("Measured"),
+                "{id} must not claim a measurement while idle: {label:?}"
+            );
+        }
+    });
+    finish_service(runtime);
+}
+
 /// The engine's start/stop control lives in the status bar's engine panel;
 /// the toolbar keeps only navigation, settings and the window controls.
 #[gpui_kit::test]

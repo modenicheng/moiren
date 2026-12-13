@@ -772,17 +772,36 @@ fn cpu_chart(history: Vec<f32>, height: f32) -> AnyElement {
 fn format(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot;
-    let settings = snapshot
-        .active_audio_settings
-        .as_ref()
-        .unwrap_or(&snapshot.audio_settings);
     let master = presentation::master_stream(snapshot);
-    let backend = master.as_ref().map_or_else(
-        || "—".to_owned(),
-        |stream| backend_text(stream.backend, stream.mode),
-    );
     let mut rows = vec![header(t!("Engine information"), None, None)];
-    rows.push(kv(t!("Backend"), backend));
+    if let Some(stream) = master.as_ref() {
+        rows.push(group_caption(t!("Measured")));
+        rows.push(kv(t!("Device format"), t!(stream.format.title())));
+        rows.push(kv(t!("Backend"), backend_text(stream.backend, stream.mode)));
+        if let Some((input, output)) = stream.driver_latency {
+            rows.push(kv(
+                t!("Driver latency"),
+                t!(
+                    "In %{input} / out %{output} smp",
+                    input = input,
+                    output = output
+                ),
+            ));
+        }
+        rows.push(kv(
+            t!("Buffer"),
+            presentation::buffer_text(stream.buffer_frames, stream.sample_rate),
+        ));
+        rows.push(divider());
+    }
+    // The request the measured device belongs to: the running session's
+    // applied request when one exists, the saved request (next start) when
+    // no session runs. The bar marks the same distinction on its own items.
+    let (settings, source) = super::config_request(snapshot);
+    rows.push(group_caption(match source {
+        super::ReadoutSource::Applied => t!("Applied"),
+        _ => t!("Requested"),
+    }));
     rows.push(kv(
         t!("Processing format"),
         presentation::format_short_text(
@@ -794,21 +813,15 @@ fn format(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
             ),
         ),
     ));
-    if let Some(stream) = master.as_ref() {
-        rows.push(kv(t!("Device format"), t!(stream.format.title())));
-        if let Some((input, output)) = stream.driver_latency {
-            rows.push(kv(
-                t!("Driver latency"),
-                t!(
-                    "In %{input} / out %{output} smp",
-                    input = input,
-                    output = output
-                ),
-            ));
-        }
-    }
-    let (rate, frames) = super::rate_and_buffer(snapshot);
-    rows.push(kv(t!("Buffer"), presentation::buffer_text(frames, rate)));
+    // The bar's buffer item carries the processing block here and the device
+    // stream's buffer under Measured; two different facts need two labels.
+    rows.push(kv(
+        t!("Processing block"),
+        presentation::buffer_text(
+            settings.processing.block_frames,
+            settings.processing.sample_rate,
+        ),
+    ));
     let blocks = state.runtime.xruns.blocks();
     if blocks > 0 {
         rows.push(kv(t!("Rendered blocks"), format!("{blocks}")));

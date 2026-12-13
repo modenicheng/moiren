@@ -431,6 +431,30 @@ _version: 2
 "Requested":
   en: Requested
   zh-CN: 请求值
+"Measured":
+  en: Measured
+  zh-CN: 实测
+"Measured from the running device":
+  en: Measured from the running device
+  zh-CN: 来自正在运行的设备实测
+"Applied":
+  en: Applied
+  zh-CN: 已生效
+"Applied by the running session; no device stream is measured":
+  en: Applied by the running session; no device stream is measured
+  zh-CN: 已由运行中的会话生效；未测量设备流
+"Saved request":
+  en: Saved request
+  zh-CN: 已保存请求
+"Saved request; it applies at the next start":
+  en: Saved request; it applies at the next start
+  zh-CN: 已保存请求；下次启动生效
+"Unsaved edit":
+  en: Unsaved edit
+  zh-CN: 未保存的编辑
+"Saving will apply: %{summary}":
+  en: "Saving will apply: %{summary}"
+  zh-CN: "保存后将应用：%{summary}"
 "Stereo controls":
   en: Stereo controls
   zh-CN: 立体声控制

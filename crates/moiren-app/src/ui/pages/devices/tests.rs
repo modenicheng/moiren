@@ -47,6 +47,8 @@ fn devices_page_sources_never_name_a_binding_edit() {
     );
 }
 
+mod overrides;
+
 #[cfg(feature = "gpui-test")]
 use gpui_kit::{Entity, VisualTestContext};
 
@@ -314,12 +316,13 @@ fn mixed_device_rows_and_editors_ignore_startup_policy(cx: &mut gpui_kit::TestAp
     finish_service(runtime);
 }
 
-/// The devices page and the inspector render from the settings editor's
-/// device draft, keyed by its edit revision: the Override edit mutates only
-/// that draft, so the one notification it emits must rebuild both cached
-/// panels — the row badge on the Devices page, the stream editor in the
-/// inspector — and follow-up key-neutral notifications must replay the
-/// fresh paint.
+/// Editing a device override changes only its draft, so the one notification
+/// it emits must rebuild both cached panels — the row markers on the Devices
+/// page, the stream editor in the inspector. The saved "Override" badge and
+/// the summary keep reading the snapshot; the draft gets its own "Unsaved
+/// edit" marker and never relabels the saved request. A follow-up
+/// notification without a draft edit replays the fresh paint, and accepting
+/// the save clears the unsaved marker while the saved badge appears.
 #[cfg(feature = "gpui-test")]
 #[gpui_kit::test]
 fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
@@ -337,7 +340,8 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
     cx.update(|window, cx| window.render_frame(cx));
     settle_panels(cx);
     // The core-driver service ships an empty catalog; publish one output
-    // row to configure, exactly as a device refresh would deliver it.
+    // row to configure, exactly as a device refresh would deliver it. The
+    // offline saved override proves the row list enumerates saved requests.
     publish_snapshot(&view, cx, |snapshot| {
         std::sync::Arc::make_mut(&mut snapshot.catalog)
             .outputs
@@ -345,6 +349,10 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
                 endpoint_id: "probe-speakers".into(),
                 name: "Probe speakers".into(),
             });
+        snapshot
+            .audio_settings
+            .output_overrides
+            .insert("gone-speakers".into(), Default::default());
     });
     view.update(cx, |shell, cx| {
         shell.inspect_device("probe-speakers".into(), cx);
@@ -354,6 +362,29 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
         cx.update(|window, _| window.find("device-override").visible()),
         "the override editor must be showing"
     );
+    // An untouched draft: the saved offline override is listed from the
+    // snapshot, and no unsaved marker stands in for it.
+    cx.update(|window, _| {
+        assert!(
+            window.find("device-row-gone-speakers").visible(),
+            "a saved override for an offline device stays listed"
+        );
+        assert!(
+            window.try_find("device-unsaved-probe-speakers").is_none(),
+            "an untouched draft must not claim an unsaved edit"
+        );
+        assert!(
+            window
+                .try_find("device-saved-override-probe-speakers")
+                .is_none(),
+            "the device has no saved override yet"
+        );
+        assert_eq!(
+            window.find("device-saved-request-state").label(),
+            Some("Using global defaults")
+        );
+        assert!(window.try_find("device-draft-summary").is_none());
+    });
     // Opening the inspector also starts the device capability job. Drain that
     // job (the headless probe never opens a device) before counting an edit.
     cx.run_until_parked();
@@ -372,11 +403,14 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
     // panel regardless of the caches and would drown the exact count. The
     // shell notification this handler emits is the cache-path delivery.
     view.update(cx, |shell, cx| {
-        crate::ui::shell::settings::device_stream_mut(
+        let stream = crate::ui::shell::settings::device_stream_mut(
             &mut shell.settings.editor.device.audio,
             crate::ui::shell::settings::Direction::Output,
             "probe-speakers",
         );
+        // Change the stored request without changing the device capability
+        // query. A sample-rate edit would also start a new asynchronous probe.
+        stream.buffer_frames = Some(192);
         shell.settings.editor.device.changed();
         cx.notify();
     });
@@ -414,6 +448,31 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
         cx.update(|window, _| window.find("device-output-rate-trigger").visible()),
         "the rebuilt inspector must show the device stream editor"
     );
+    // The unsaved draft is marked as such: the saved badges still describe
+    // the snapshot, and the inspector states what saving would apply.
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("device-unsaved-probe-speakers").label(),
+            Some("Unsaved edit")
+        );
+        assert!(
+            window
+                .try_find("device-saved-override-probe-speakers")
+                .is_none(),
+            "a draft override must not wear the saved Override badge"
+        );
+        assert_eq!(
+            window.find("device-saved-request-state").label(),
+            Some("Using global defaults")
+        );
+        assert!(
+            window
+                .find("device-draft-summary")
+                .label()
+                .unwrap_or_default()
+                .contains("Saving will apply")
+        );
+    });
 
     view.update(cx, |_, cx| cx.notify());
     cached_frame(cx);
@@ -431,6 +490,53 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
         inspector_after,
         "a notification without a draft edit must replay the cached inspector"
     );
+
+    // A draft override for an unplugged device must not mint a saved row.
+    view.update(cx, |shell, cx| {
+        crate::ui::shell::settings::device_stream_mut(
+            &mut shell.settings.editor.device.audio,
+            crate::ui::shell::settings::Direction::Output,
+            "gone-draft",
+        );
+        shell.settings.editor.device.changed();
+        cx.notify();
+    });
+    cached_frame(cx);
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("device-row-gone-draft").is_none(),
+            "a draft-only override must not list as a saved device"
+        );
+    });
+
+    // Accepting the save: the draft becomes the saved request and the
+    // service publishes it back. The unsaved marker must clear and the saved
+    // Override badge must appear from the snapshot, not from the draft.
+    view.update(cx, |shell, cx| {
+        shell.settings.editor.device.committed();
+        let mut snapshot = (*shell.state.read(cx).snapshot).clone();
+        snapshot.audio_settings = shell.settings.editor.device.audio.clone();
+        shell.state.update(cx, |state, _| {
+            state.snapshot = std::sync::Arc::new(snapshot)
+        });
+        cx.notify();
+    });
+    cached_frame(cx);
+    cx.update(|window, _| {
+        assert!(
+            window.try_find("device-unsaved-probe-speakers").is_none(),
+            "a saved draft is no longer unsaved"
+        );
+        assert_eq!(
+            window.find("device-saved-override-probe-speakers").label(),
+            Some("Override")
+        );
+        assert_eq!(
+            window.find("device-saved-request-state").label(),
+            Some("Device override")
+        );
+        assert!(window.try_find("device-draft-summary").is_none());
+    });
     finish_service(runtime);
 }
 
@@ -624,6 +730,55 @@ fn revealing_a_vanished_node_is_a_no_op(cx: &mut gpui_kit::TestAppContext) {
         shell.reveal_node(node, cx);
         assert_eq!(shell.presentation.page(), Page::Devices);
         assert_eq!(shell.selection.node, None);
+    });
+    finish_service(runtime);
+}
+
+/// The category tabs are the shared quiet tab (D6): a pointer press moves
+/// keyboard focus onto the tab, and Enter then activates the same handler
+/// without a second pointer press.
+#[cfg(feature = "gpui-test")]
+#[gpui_kit::test]
+fn devices_tabs_take_focus_and_activate_from_the_keyboard(cx: &mut gpui_kit::TestAppContext) {
+    use super::DeviceTab;
+    use crate::ui::pages::Page;
+    use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell};
+    use gpui_kit::size;
+    use gpui_kit::test::TestWindowExt;
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(gpui_kit::px(1440.), gpui_kit::px(900.)));
+    view.update(cx, |shell, cx| shell.set_page(Page::Devices, cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    settle_panels(cx);
+
+    // The pointer press focuses the tab and selects its category.
+    cx.update(|window, cx| {
+        window.click("devices-inputs", cx);
+        assert_eq!(
+            window.find("devices-inputs").focused(),
+            Some(true),
+            "the category tab must take keyboard focus"
+        );
+    });
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.devices.device_tab, DeviceTab::Inputs);
+    });
+
+    // Put the selection elsewhere without touching the pointer, then press
+    // Enter on the still-focused tab: the native button path must activate
+    // the same handler a click does.
+    view.update(cx, |shell, cx| {
+        shell.devices.device_tab = DeviceTab::Clock;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.press("enter", cx));
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.devices.device_tab,
+            DeviceTab::Inputs,
+            "Enter on the focused tab must select it"
+        );
     });
     finish_service(runtime);
 }
