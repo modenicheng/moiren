@@ -182,6 +182,10 @@ fn accent_bar() -> Div {
 /// An 18 px ghost icon button: no fill, no border, hover only. The rows'
 /// trailing controls all share this column (the +/−, the send arrows, the
 /// PRE/POST toggle), which is what keeps the row text on one baseline.
+///
+/// The dense 18 px box is the approved mixer exception; it is a real button
+/// so it still joins the tab order, shows keyboard focus, and activates from
+/// Enter/Space without giving up the pointer geometry.
 fn ghost_button(
     id: SharedString,
     glyph: impl IntoElement,
@@ -190,13 +194,10 @@ fn ghost_button(
     revealed: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    div()
-        .id(id)
+    base::Button::new(id)
+        .accessibility_label(tip.clone())
         .flex_none()
         .size(px(18.))
-        .flex()
-        .items_center()
-        .justify_center()
         .rounded(px(3.))
         .text_color(if lit {
             theme::controls::PRIMARY
@@ -208,13 +209,20 @@ fn ghost_button(
         .opacity(if revealed { 1. } else { 0. })
         .cursor_pointer()
         .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
+        .focus_visible(|style| {
+            // A hover-hidden control still has to show itself when the
+            // keyboard reaches it, or focus lands on something invisible.
+            style
+                .opacity(1.)
+                .text_color(theme::controls::FOCUS)
+                .bg(theme::soft(theme::controls::FOCUS))
+        })
         // The row underneath selects on click; the button owns its own press
         // so a +/− press never selects or jumps the row's edge.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(glyph)
         .tooltip(move |window, cx| component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(on_click)
-        .gpui_test_observe()
         .into_any_element()
 }
 
@@ -759,26 +767,28 @@ fn send_slot(
         .hover(|style| style.bg(theme::controls::RAISED))
         .on_hover(track_hover(&this, (strip_id, id)))
         .child(
-            div()
-                .id(SharedString::from(format!("send-mute-{id:?}")))
+            base::Button::new(SharedString::from(format!("send-mute-{id:?}")))
+                .accessibility_label(arrow_tip.clone())
                 .flex_none()
                 .size(px(18.))
                 .ml(px(-2.))
-                .flex()
-                .items_center()
-                .justify_center()
                 .rounded(px(3.))
                 .text_color(arrow_color)
                 .opacity(arrow_opacity)
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::SURFACE_4).opacity(1.))
+                .focus_visible(|style| {
+                    style
+                        .opacity(1.)
+                        .text_color(theme::controls::FOCUS)
+                        .bg(theme::soft(theme::controls::FOCUS))
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(icon("icons/arrow-right.svg"))
                 .tooltip(move |window, cx| {
                     component::tooltip::Tooltip::new(arrow_tip.clone()).build(window, cx)
                 })
-                .on_click(mute)
-                .gpui_test_observe(),
+                .on_click(mute),
         )
         .child(
             div().flex_1().min_w_0().truncate().child(

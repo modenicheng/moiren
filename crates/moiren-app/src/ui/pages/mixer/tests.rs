@@ -2497,6 +2497,121 @@ fn routing_actions_preserve_send_gain_select_the_edge_and_keep_apply_explicit(
     finish_service(runtime);
 }
 
+/// The strip's 18 px icon controls are real buttons (D6): the dense box is a
+/// deliberate mixer exception, but it still joins the tab order, takes
+/// keyboard focus and activates from Enter/Space. The pointer press must not
+/// leak to the row underneath and select its route.
+#[gpui_kit::test]
+fn routing_icon_buttons_take_focus_and_activate_from_the_keyboard(cx: &mut TestAppContext) {
+    use moiren_core::graph::SendTap;
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    show_mixer(&view, cx);
+    let edge = view.update(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.graph.edges()[0].id()
+    });
+
+    // Send mute: the pointer press focuses the arrow and mutes; Enter runs
+    // the same request path and unmutes.
+    let mute = SharedString::from(format!("send-mute-{edge:?}"));
+    cx.update(|window, cx| {
+        window.click(mute.clone(), cx);
+        assert_eq!(
+            window.find(mute.clone()).focused(),
+            Some(true),
+            "the send mute control must take keyboard focus"
+        );
+    });
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .mute
+        );
+        assert_eq!(
+            shell.selection.route, None,
+            "the icon press must not select the row underneath"
+        );
+    });
+    cx.update(|window, cx| window.press("enter", cx));
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert!(
+            !shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .mute,
+            "Enter must toggle the same send mute a click does"
+        );
+    });
+
+    // PRE/POST: the shared ghost button keeps its 18 px box and activates
+    // from Space without selecting the send row.
+    let tap = SharedString::from(format!("send-pre-{edge:?}"));
+    cx.update(|window, cx| {
+        window.click(tap.clone(), cx);
+        assert_eq!(
+            window.find(tap.clone()).focused(),
+            Some(true),
+            "the PRE/POST control must take keyboard focus"
+        );
+    });
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .tap,
+            SendTap::PreFader
+        );
+        assert_eq!(
+            shell.selection.route, None,
+            "the PRE/POST press must not select the send row"
+        );
+    });
+    cx.update(|window, cx| window.press("space", cx));
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .get_edge(edge)
+                .unwrap()
+                .params()
+                .tap,
+            SendTap::PostFader,
+            "Space must toggle PRE/POST back"
+        );
+    });
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn balance_drag_targets_its_own_strip_and_double_click_centers_it(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
