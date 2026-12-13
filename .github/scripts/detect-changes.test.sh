@@ -41,8 +41,8 @@ assert() {
   fi
 }
 
-ALL_PKGS='moiren-core moiren-signal moiren-plugins moiren-engine moiren-i18n moiren-app-model moiren-project moiren-windows-audio moiren-app'
-ALL_LINUX_PKGS='moiren-core moiren-signal moiren-plugins moiren-engine moiren-i18n moiren-app-model moiren-project moiren-windows-audio'
+ALL_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-project moiren-windows-audio moiren-app'
+ALL_LINUX_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-project moiren-windows-audio'
 ALL_MIRI='moiren-signal moiren-engine moiren-windows-audio'
 
 # App-only change: Windows app surface only; Linux test/clippy, Miri, driver, rt-check all skip.

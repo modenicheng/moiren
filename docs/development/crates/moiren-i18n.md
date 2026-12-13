@@ -50,9 +50,9 @@ cargo test --locked -p moiren-i18n
 cargo fmt --all -- --check
 ```
 
-CI maps the crate through its `[package.metadata.moiren.ci]` (tier 42,
-portable, no Miri — `#![forbid(unsafe_code)]` proves safety at compile
-time).
+CI maps the crate through its `[package.metadata.moiren.ci]` (tier 15,
+with the other leaves below engine; portable, no Miri —
+`#![forbid(unsafe_code)]` proves safety at compile time).
 
 ## Docs
 

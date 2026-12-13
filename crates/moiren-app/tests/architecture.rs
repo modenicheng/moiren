@@ -22,10 +22,10 @@ use serde_json::Value;
 /// unmapped tier is the guardrail firing, not something the graph infers.
 const EXPECTED_TIERS: &[(&str, u64)] = &[
     ("moiren-core", 10),
+    ("moiren-i18n", 15),
     ("moiren-signal", 20),
     ("moiren-plugins", 30),
     ("moiren-engine", 40),
-    ("moiren-i18n", 42),
     ("moiren-app-model", 44),
     ("moiren-project", 46),
     ("moiren-windows-audio", 50),
