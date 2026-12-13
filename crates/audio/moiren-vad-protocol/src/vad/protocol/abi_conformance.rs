@@ -5,7 +5,8 @@
 use super::*;
 use std::collections::HashMap;
 
-const HEADER: &str = include_str!("../../../../../driver/vad/include/moiren_vad.h");
+// Six levels up reach the repository root from crates/audio/<crate>/src/vad/protocol.
+const HEADER: &str = include_str!("../../../../../../driver/vad/include/moiren_vad.h");
 
 /// Collapse line continuations so multi-line defines parse as one record.
 fn normalized() -> String {

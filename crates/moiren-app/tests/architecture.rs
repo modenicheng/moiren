@@ -27,7 +27,10 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     ("moiren-plugins", 30),
     ("moiren-engine", 40),
     ("moiren-app-model", 44),
+    ("moiren-audio-clock", 45),
     ("moiren-project", 46),
+    // The VAD contract suite uses audio-clock as a dev-dependency.
+    ("moiren-vad-protocol", 47),
     ("moiren-plugin-host", 48),
     ("moiren-windows-audio", 50),
     ("moiren-service", 52),

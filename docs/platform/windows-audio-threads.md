@@ -2,8 +2,9 @@
 
 This is the canonical map of every OS thread that drives or observes audio in
 Moiren, what each may do, and where its authority lives. Per-module realtime
-contracts (`asio/callback.rs`, `vad/pcm.rs`, `vad/pcm_bridge.rs`, `servo.rs`,
-`resample.rs`, `native.rs`, `bridge.rs`, …) stay in their own module headers;
+contracts (`asio/callback.rs`, `native.rs`, `bridge.rs` here; `servo.rs` and
+`resample.rs` in moiren-audio-clock; `vad/pcm.rs` and `vad/pcm_bridge.rs` in
+moiren-vad-protocol; …) stay in their own module headers;
 this page links them instead of restating them. The workspace rules they all
 implement are in `docs/development/architecture.md`: prepare graphs, buffers and
 signal bindings off the audio thread; realtime processing must avoid heap
@@ -73,9 +74,9 @@ Notes per thread:
   the owner; a global reader barrier closes the load/retire use-after-free
   race. `asio_rt_tests.rs` pins the zero-allocation behaviour (see
   "Shadow-compiled tests" below).
-- **VAD PCM worker.** `vad/pcm.rs`: "Direct IO belongs to a PCM owner thread,
-  never Engine render." `vad/pcm_bridge.rs`: "Fixed-size PCM conversion stays
-  on transport workers, never Engine render." The worker writes into the
+- **VAD PCM worker.** `vad/pcm.rs` (moiren-vad-protocol): "Direct IO belongs to
+  a PCM owner thread, never Engine render." `vad/pcm_bridge.rs`: "Fixed-size
+  PCM conversion stays on transport workers, never Engine render." The worker writes into the
   virtual boundary (`virtual_owner/boundary.rs`) that Engine render reads.
 - **Shared capture.** Mmcss registration in `capture/wasapi/stream.rs`.
   Capture older than its deadline is discarded rather than burst-played

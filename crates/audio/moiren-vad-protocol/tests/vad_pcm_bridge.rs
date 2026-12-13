@@ -6,10 +6,8 @@
 //! `ClockSource` pair that `process_loopback` streams drive on Windows. The
 //! WASAPI COM calls around them are outside portable scope; every allocation
 //! the Engine-facing side performs is covered here.
-use moiren_windows_audio::{
-    clock_bridge::{CapturePacket, ClockBridgeConfig, capture_bridge},
-    vad::{Channels, PcmMicrophoneBridge, PcmPlaybackBridge, SampleFormat},
-};
+use moiren_audio_clock::clock_bridge::{CapturePacket, ClockBridgeConfig, capture_bridge};
+use moiren_vad_protocol::vad::{Channels, PcmMicrophoneBridge, PcmPlaybackBridge, SampleFormat};
 
 /// One stereo f32 frame pair for a Pcm16 mono packet (2 frames, 4 bytes).
 const MONO_PACKET: [u8; 4] = [0x00, 0x40, 0x00, 0xc0];
