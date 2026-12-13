@@ -400,7 +400,30 @@ impl KnobControl {
         normalize(value) as f32
     }
 
-    /// One wheel notch (positive = up = increase).
+    /// One wheel notch in the control's working units, before the card's
+    /// own clamp: additive for a linear control, multiplicative for a log
+    /// one. This is the parameter's physical step — 1 dB of level, 10 ms of
+    /// delay, one semitone of tone, one shared [`crate::ui::editors::PAN_STEP`]
+    /// of pan — and the inspector dial for the same parameter reads it from
+    /// here instead of declaring a second, sweep-relative step, so one notch
+    /// moves the same amount on both surfaces.
+    ///
+    /// The level-bearing [`Self::VirtualInputGain`] is the one exception: it
+    /// steps through [`crate::ui::editors::fader_step`] in [`Self::wheel`].
+    /// This method is deliberately unclamped: the two surfaces' ranges can
+    /// differ (the card's gain fader stops at −60 dB, the inspector's gain
+    /// dial at −72 dB), so each caller clamps to its own domain.
+    pub(crate) fn wheel_step(self, value: f64, notches: f64) -> f64 {
+        let spec = self.spec();
+        if spec.log {
+            value * spec.step.powf(notches)
+        } else {
+            value + spec.step * notches
+        }
+    }
+
+    /// One wheel notch (positive = up = increase), clamped to the card's
+    /// range.
     pub fn wheel(&self, value: f64, notches: f64) -> f64 {
         if *self == Self::VirtualInputGain {
             return send_gain(crate::ui::editors::fader_step(
@@ -409,12 +432,7 @@ impl KnobControl {
             ));
         }
         let spec = self.spec();
-        let stepped = if spec.log {
-            value * spec.step.powf(notches)
-        } else {
-            value + spec.step * notches
-        };
-        stepped.clamp(spec.min, spec.max)
+        self.wheel_step(value, notches).clamp(spec.min, spec.max)
     }
 
     /// A vertical drag: full sweep across [`DRAG_SWEEP_PX`] pixels, up
@@ -558,6 +576,44 @@ mod tests {
         let delay = KnobControl::DelayTime;
         assert!((delay.wheel(250., -1.) - 240.).abs() < 1e-9);
         assert_eq!(delay.wheel(250., -1e5), 0.);
+    }
+
+    /// The physical step every knob declares, in its own working units. The
+    /// inspector dials for these same parameters read these values through
+    /// [`KnobControl::wheel_step`]; this test is the one place the numbers are
+    /// pinned, so a card-only change cannot quietly desynchronize the two
+    /// surfaces.
+    #[test]
+    fn each_knob_steps_its_parameter_by_the_documented_physical_amount() {
+        let notch = |control: KnobControl, value: f64| control.wheel_step(value, 1.);
+        assert_eq!(notch(KnobControl::GainLevel, 0.), 1.);
+        assert_eq!(
+            notch(KnobControl::PanPosition, 0.),
+            crate::ui::editors::PAN_STEP
+        );
+        assert!(
+            (notch(KnobControl::ToneFrequency, 440.) - 440. * 2f64.powf(1. / 12.)).abs() < 1e-9
+        );
+        assert!((notch(KnobControl::DelayTime, 250.) - 260.).abs() < 1e-12);
+        assert!((notch(KnobControl::DelayMix, 0.5) - 0.525).abs() < 1e-12);
+        assert_eq!(notch(KnobControl::CompressorThreshold, -18.), -17.);
+        assert!((notch(KnobControl::CompressorRatio, 4.) - 4.4).abs() < 1e-12);
+        assert_eq!(notch(KnobControl::GateThreshold, -40.), -39.);
+        assert_eq!(notch(KnobControl::LimiterThreshold, -1.), 0.);
+        // A fractional notch is that share of the step, so a fine-grained
+        // wheel glides without changing the detent's physical amount.
+        assert!((KnobControl::DelayMix.wheel_step(0.5, 0.25) - 0.50625).abs() < 1e-12);
+    }
+
+    /// `wheel_step` stays inside no range; `wheel` is the clamped card
+    /// gesture. The inspector's gain domain reaches below the card's −60 dB
+    /// floor, so it needs the raw step and clamps to its own range.
+    #[test]
+    fn the_physical_step_is_unclamped_so_each_surface_clamps_to_its_own_range() {
+        assert!((KnobControl::DelayTime.wheel_step(1_999., 1.) - 2_009.).abs() < 1e-12);
+        assert_eq!(KnobControl::DelayTime.wheel(1_999., 1.), 2_000.);
+        assert_eq!(KnobControl::GainLevel.wheel_step(-72., 1.), -71.);
+        assert_eq!(KnobControl::GainLevel.wheel(-60., -1.), -60.);
     }
 
     #[test]
