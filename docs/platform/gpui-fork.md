@@ -2,7 +2,8 @@
 
 The root [`Cargo.toml`](../../Cargo.toml) patches two separate crates at
 version 0.3.9. `gpui-pre` is [vendored in Moiren](#canvas-glyphs) for the
-Graph canvas; `gpui-pre-windows` retains the public frame-pacing fork.
+Graph canvas; `gpui-pre-windows` uses the public Windows fork for frame
+pacing and precision touchpad input.
 A clean checkout uses both with ordinary `cargo build --locked --workspace`:
 no local Cargo override, patch script or separate core fork is needed.
 
@@ -40,9 +41,10 @@ tracked upstream as zed#66221. The fork's `main` is the patch line;
 ### Upgrading the Windows fork
 
 Branch from the new pristine import, rebase the frame-pacing commits
-(`platform.rs`, `vsync.rs`, and `display.rs`), then push the fork and
+(`platform.rs`, `vsync.rs`, and `display.rs`) and the [touchpad patch](#precision-touchpad-input),
+then push the fork and
 run `cargo update -p gpui-pre-windows` here to pin the new revision.
-If upstream already contains those fixes, remove just the
+If upstream already contains all the fork's fixes, remove just the
 `gpui-pre-windows` patch entry and update that package's lockfile entry.
 
 ### Frame-pacing validation
@@ -54,6 +56,19 @@ If upstream already contains those fixes, remove just the
 - Frame pacing itself is only observable on hardware with real displays;
   see `docs/designs/16-render-architecture.md` (P1 acceptance) and the
   handoff `docs/render-handoff-2026-10-31.md` for the measurement plan.
+
+## Precision touchpad input
+
+In `direct_manipulation.rs` the window's touchpad viewport enables both
+translation axes, inertia and scaling, but neither [Direct Manipulation
+rail](https://learn.microsoft.com/en-us/windows/win32/api/directmanipulation/ne-directmanipulation-directmanipulation_configuration).
+Rails can discard the second leg of an L-shaped pan before GPUI receives
+any delta on that axis. Single-axis scrolling remains a control policy,
+not a window-wide constraint. This does not change mouse wheel messages.
+
+Headless Graph tests start at GPUI pixel events, after native recognition.
+On a precision touchpad, pan over blank canvas, turn slowly without lifting
+in both axis orders, then check pinch, inertia and single-axis controls.
 
 ## Canvas glyphs
 
