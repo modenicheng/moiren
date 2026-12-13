@@ -22,14 +22,82 @@ pub struct DynamicsPublishers {
     pub effective_source: PreparedPublisher<LatestValue<EffectiveSource>>,
 }
 
-/// A dynamics kernel's signal-publishing state: optional gain-reduction and
-/// optional effective-source publication, carrying their binding list in the
-/// fixed order `[reduction, effective_source]` with absent entries skipped.
-/// The list allocates once at construction, so the publish path stays
-/// allocation-free. Prepared off RT.
+/// A single instant on the detector's wet transfer, not a measurement of
+/// the mixed main output. Both coordinates belong to the same channel and
+/// sample, including the trims in effect at that sample. Silence has no dot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynamicsPoint {
+    /// Conditioned, linked detector level before input trim, in dBFS.
+    pub input_db: f32,
+    /// Positive attenuation at the selected instant, not the block-end meter.
+    pub reduction_db: f32,
+    /// Input, makeup and output trims on the wet path, in dB.
+    pub trim_db: f32,
+    pub source: EffectiveSource,
+}
+
+pub(crate) type PointPublisher = PreparedPublisher<LatestValue<Option<DynamicsPoint>>>;
+
+/// Keep the strongest detector sample in the block, breaking ties in favour
+/// of the latest envelope. Compare in the kernel's native domain; no extra
+/// logarithms in the sample loop. Gate/expander track the envelope that
+/// actually drives their threshold, not the unconditioned input peak.
+#[derive(Default, Debug)]
+pub(super) struct BlockPoint {
+    peak: Option<(f64, f64, f64, f64)>,
+}
+
+impl BlockPoint {
+    pub(super) fn observe(&mut self, level: f64, attenuation: f64, input: f64, post: f64) {
+        if self.peak.is_none_or(|last| level >= last.0) {
+            self.peak = Some((level, attenuation, input, post));
+        }
+    }
+
+    fn finish(&self, domain: PointDomain, source: EffectiveSource) -> Option<DynamicsPoint> {
+        let (level, attenuation, input, post) = self.peak?;
+        if source == EffectiveSource::ExternalSilent {
+            return None;
+        }
+        let level_db = match domain {
+            PointDomain::Compressor => level,
+            _ => 20. * level.log10(),
+        };
+        let reduction = match domain {
+            PointDomain::Gain => -20. * attenuation.log10(),
+            _ => attenuation,
+        };
+        let point = DynamicsPoint {
+            input_db: (level_db - input) as f32,
+            reduction_db: reduction.max(0.) as f32,
+            trim_db: (input + post) as f32,
+            source,
+        };
+        (point.input_db.is_finite()
+            && reduction.is_finite()
+            && point.reduction_db.is_finite()
+            && point.trim_db.is_finite())
+        .then_some(point)
+    }
+}
+
+pub(super) enum PointDomain {
+    /// Level and attenuation in dB.
+    Compressor,
+    /// Detector amplitude and applied linear gain.
+    Gain,
+    /// Sidechain amplitude and attenuation in dB.
+    Ducker,
+}
+
+/// Bindings preserve the existing reduction/source/optional Ducker peak
+/// order. Managed kernels append the independent point during preparation,
+/// never allocating on the publish path.
 pub(super) struct DynamicsSignals {
     reduction: Option<PublisherHandle<LatestValue<f32>>>,
     effective_source: Option<PublisherHandle<LatestValue<EffectiveSource>>>,
+    point: Option<PublisherHandle<LatestValue<Option<DynamicsPoint>>>>,
+    block: Option<BlockPoint>,
     bindings: Box<[ErasedBinding]>,
 }
 
@@ -44,6 +112,8 @@ impl DynamicsSignals {
         Self {
             reduction: Some(publishers.reduction.handle()),
             effective_source: Some(publishers.effective_source.handle()),
+            point: None,
+            block: None,
             bindings: Box::new([
                 publishers.reduction.erase(),
                 publishers.effective_source.erase(),
@@ -59,6 +129,8 @@ impl DynamicsSignals {
         Self {
             reduction: Some(publishers.reduction.handle()),
             effective_source: Some(publishers.effective_source.handle()),
+            point: None,
+            block: None,
             bindings: Box::new([
                 publishers.reduction.erase(),
                 publishers.effective_source.erase(),
@@ -76,7 +148,47 @@ impl DynamicsSignals {
         Self {
             reduction: Some(publisher.handle()),
             effective_source: None,
+            point: None,
+            block: None,
             bindings: Box::new([publisher.erase()]),
+        }
+    }
+
+    pub(super) fn attach_point(signal: &mut Option<Self>, publisher: Option<PointPublisher>) {
+        if let Some(publisher) = publisher {
+            let state = signal.as_mut().expect("managed dynamics publishers");
+            state.point = Some(publisher.handle());
+            let mut bindings = std::mem::take(&mut state.bindings).into_vec();
+            bindings.push(publisher.erase());
+            state.bindings = bindings.into_boxed_slice();
+        }
+    }
+
+    pub(super) fn begin_point(
+        signal: &mut Option<Self>,
+        signals: &mut crate::signal::ProcessSignals<'_>,
+    ) {
+        if let Some(state) = signal {
+            state.block = state
+                .point
+                .as_ref()
+                .is_some_and(|publisher| signals.demand(publisher).is_ok_and(|d| d.active))
+                .then(BlockPoint::default);
+        }
+    }
+
+    pub(super) fn block(&mut self) -> Option<&mut BlockPoint> {
+        self.block.as_mut()
+    }
+
+    pub(super) fn publish_point(
+        &self,
+        signals: &mut crate::signal::ProcessSignals<'_>,
+        domain: PointDomain,
+        source: EffectiveSource,
+    ) {
+        if let (Some(publisher), Some(block)) = (&self.point, &self.block) {
+            let _ = signals.publish(publisher, block.finish(domain, source));
         }
     }
 

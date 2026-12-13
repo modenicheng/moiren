@@ -58,6 +58,9 @@ impl ExpanderSettings {
 pub struct Expander(Gate);
 
 impl Expander {
+    pub(crate) fn with_point(self, publisher: Option<super::PointPublisher>) -> Self {
+        Self(self.0.with_point(publisher))
+    }
     pub const THRESHOLD: ParameterId = Gate::THRESHOLD;
     pub const ATTACK: ParameterId = Gate::ATTACK;
     pub const RELEASE: ParameterId = Gate::RELEASE;

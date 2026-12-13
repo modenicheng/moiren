@@ -1,8 +1,9 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, db_to_gain, float_specs, resolve_bool, resolve_float,
-    resolve_int, sanitize_sample_rate, smooth, validate_float_domains, validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
+    resolve_bool, resolve_float, resolve_int, sanitize_sample_rate, smooth, validate_float_domains,
+    validate_sidechain_io,
 };
 use super::sidechain::{
     FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
@@ -121,6 +122,11 @@ impl std::fmt::Debug for Gate {
 }
 
 impl Gate {
+    pub(crate) fn with_point(mut self, publisher: Option<PointPublisher>) -> Self {
+        DynamicsSignals::attach_point(&mut self.signal, publisher);
+        self
+    }
+
     pub const THRESHOLD: ParameterId = ParameterId(0);
     pub const ATTACK: ParameterId = ParameterId(1);
     pub const RELEASE: ParameterId = ParameterId(2);
@@ -570,6 +576,7 @@ impl Gate {
         // The kernel learns its rate from the context every block (as before);
         // stationary rates hit the conditioner's coefficient caches.
         self.conditioner.set_sample_rate(sample_rate);
+        let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
         let channels = io.channel_count();
         for frame in 0..io.frames() {
             // Complete detection before overwriting any linked channel.
@@ -616,6 +623,9 @@ impl Gate {
                     controls.downward,
                     sample_rate,
                 );
+                if let Some(point) = point.as_deref_mut() {
+                    point.observe(self.envelopes[0].envelope, gain, 0., 0.);
+                }
                 self.gains[..channels].fill(gain);
                 self.was_linked = true;
             } else {
@@ -642,6 +652,14 @@ impl Gate {
                         controls.downward,
                         sample_rate,
                     );
+                    if let Some(point) = point.as_deref_mut() {
+                        point.observe(
+                            self.envelopes[channel].envelope,
+                            self.gains[channel],
+                            0.,
+                            0.,
+                        );
+                    }
                 }
             }
             for channel in 0..channels {
@@ -792,6 +810,8 @@ impl Gate {
             },
             duck,
         };
+        let mut signals = signals;
+        DynamicsSignals::begin_point(&mut self.signal, &mut signals);
         linked_io!(
             io,
             self,
@@ -805,12 +825,13 @@ impl Gate {
         if ctx.frames != 0
             && let Some(signal) = &self.signal
         {
-            let mut signals = signals;
             signal.publish_reduction(&mut signals, || self.published_reduction_db() as f32);
             // R-cy: the conditioner remembers the frame's observed source, so
             // this is one field read beside the reduction — no re-derived
             // selection match (design 27, S3a-7a, R-cy).
-            signal.publish_effective_source(&mut signals, self.conditioner.effective_source());
+            let source = self.conditioner.effective_source();
+            signal.publish_effective_source(&mut signals, source);
+            signal.publish_point(&mut signals, PointDomain::Gain, source);
         }
     }
 }

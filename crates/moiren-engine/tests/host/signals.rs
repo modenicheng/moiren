@@ -78,7 +78,21 @@ fn gain_reduction_sources_report_rendered_dynamics() {
             reading.read_latest()
         });
         assert!((db - expected_db).abs() < 1e-4, "{kind:?}: {db}");
+        let mut points = source.subscribe_work_point().unwrap();
+        let point = wait_until("missing dynamics point", TIMEOUT, || points.read_latest()).unwrap();
+        let expected_input = if kind == NodeKind::Gate { -20. } else { 0. };
+        assert!(
+            (point.input_db - expected_input).abs() < 1e-4,
+            "{kind:?}: {point:?}"
+        );
+        assert!(
+            (point.reduction_db - expected_db).abs() < 1e-4,
+            "{kind:?}: {point:?}"
+        );
+        assert_eq!(point.trim_db, if kind == NodeKind::Gate { 0. } else { 3. });
         drop(host);
+        assert!(!points.publisher_present());
+        assert!(source.subscribe_work_point().is_err());
         assert!(!reading.publisher_present());
         assert!(source.subscribe().is_err());
     }
