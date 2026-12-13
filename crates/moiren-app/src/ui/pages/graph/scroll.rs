@@ -5,7 +5,7 @@ use super::graph_canvas_view::ZoomInput;
 use super::{StudioShell, interactions, media_card, virtual_apps};
 use crate::service::AppRequest;
 use crate::ui::scroll_policy::{ScrollAction, scroll_action};
-use crate::ui::widgets::scroll_step::scroll_gesture;
+use crate::ui::widgets::scroll_step::{line_notches, scroll_gesture};
 use gpui_kit::{
     App, Axis, Context, Entity, Pixels, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
 };
@@ -99,12 +99,23 @@ impl Target {
                 }
             }
             Control::Knob(control) if card.knobs.iter().any(|knob| knob.control == control) => {
+                // Precision pans keep the canvas's existing travel and direction.
+                // A wheel event carries OS scroll lines, not a count of detents.
+                let steps = match event.delta {
+                    ScrollDelta::Pixels(_) => dy / 60.,
+                    ScrollDelta::Lines(lines) => {
+                        let Some(steps) = line_notches(&lines, Axis::Vertical) else {
+                            return;
+                        };
+                        steps
+                    }
+                };
                 let state = shell.state.read(cx);
                 if let Some(entry) = state.snapshot.graph.node(id)
                     && let Some(edit) = control.edit(
                         id,
                         entry,
-                        control.wheel(control.current(entry), f64::from(dy / 60.)),
+                        control.wheel(control.current(entry), f64::from(steps)),
                     )
                 {
                     shell

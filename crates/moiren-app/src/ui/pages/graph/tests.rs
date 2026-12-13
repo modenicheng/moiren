@@ -5477,12 +5477,11 @@ fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppC
             px(dial.origin.x + dial.size.width / 2.),
             px(dial.origin.y + dial.size.height / 2.),
         );
-    // The canvas classifies wheel travel in lines; +1 is one notch up, toward
-    // right on the pan domain.
+    // A three-line Windows wheel event is one notch, just like a single line.
     cx.simulate_mouse_move(dot, None, Modifiers::default());
     cx.simulate_event(ScrollWheelEvent {
         position: dot,
-        delta: ScrollDelta::Lines(point(0., 1.)),
+        delta: ScrollDelta::Lines(point(0., 3.)),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
     });
