@@ -215,12 +215,13 @@ def crate_of(path):
     return best
 
 
-def include_crate(path):
-    for name in order:
-        for pattern in crates[name]["includes"]:
-            if fnmatch.fnmatchcase(path, pattern):
-                return name
-    return None
+def include_crates(path):
+    # Every crate that registers the path counts: one repo path can feed
+    # more than one crate (the pre-rendered strip icons serve both the
+    # plugin host and the desktop shell).
+    return [name for name in order
+            if any(fnmatch.fnmatchcase(path, pattern)
+                   for pattern in crates[name]["includes"])]
 
 
 if not full:
@@ -253,10 +254,10 @@ if not full:
                 if not prunable:
                     impure.add(changed)
                 continue
-            included = include_crate(f)
-            if included is not None:
-                touched.add(included)
-                impure.add(included)
+            included = include_crates(f)
+            if included:
+                touched.update(included)
+                impure.update(included)
                 if f.startswith("driver/vad/"):
                     # The C++ driver host suites; the Rust-side contract link
                     # to moiren-windows-audio comes from its `includes` above.
