@@ -2,6 +2,7 @@
 //! start of a precision scroll can give a card ownership, never its tail.
 use super::graph_canvas::{CanvasFrame, HitTarget, KnobControl, MediaLayout};
 use super::graph_canvas_view::ZoomInput;
+use super::virtual_apps::RowControl;
 use super::{StudioShell, interactions, media_card, virtual_apps};
 use crate::service::AppRequest;
 use crate::ui::scroll_policy::{ScrollAction, scroll_action};
@@ -22,21 +23,38 @@ enum Control {
     Knob(KnobControl),
     Media,
     Applications,
+    /// An application row's volume fader: the wheel steps that one Windows
+    /// session instead of scrolling the list under it.
+    ApplicationGain {
+        row: usize,
+    },
 }
 
 impl Target {
     fn at(frame: &CanvasFrame, position: Point<Pixels>) -> Option<Self> {
-        let (node, control) = if let Some(HitTarget::Knob { node, control }) =
-            frame.hit_test((position.x.into(), position.y.into()))
-        {
-            (frame.world.node_id(node)?, Control::Knob(control))
-        } else if let Some((node, ..)) = frame.scrollable_media_list(position) {
-            (node, Control::Media)
-        } else {
-            (
-                frame.scrollable_application_list(position)?.0,
-                Control::Applications,
-            )
+        let (node, control) = match frame.hit_test((position.x.into(), position.y.into())) {
+            Some(HitTarget::Knob { node, control }) => {
+                (frame.world.node_id(node)?, Control::Knob(control))
+            }
+            Some(HitTarget::Application {
+                node,
+                index,
+                control: RowControl::Gain,
+                ..
+            }) => (
+                frame.world.node_id(node)?,
+                Control::ApplicationGain { row: index },
+            ),
+            _ => {
+                if let Some((node, ..)) = frame.scrollable_media_list(position) {
+                    (node, Control::Media)
+                } else {
+                    (
+                        frame.scrollable_application_list(position)?.0,
+                        Control::Applications,
+                    )
+                }
+            }
         };
         Some(Self { node, control })
     }
@@ -83,6 +101,62 @@ impl Target {
                     layout.application_scroll_limit(card.application_rows.len()),
                     cx,
                 );
+            }
+            Control::ApplicationGain { row } if layout.virtual_fader => {
+                let Some(device) = card.vad_playback else {
+                    return;
+                };
+                // The same permission gate as the press and the inspector
+                // slider, re-read now: a mixed or unreadable row has no
+                // single scalar to step. Muting is orthogonal, so a muted
+                // row with a known volume still steps.
+                let (endpoint, generation, instances, current) = {
+                    let snapshot = &shell.state.read(cx).snapshot;
+                    let Some((endpoint, sessions)) = virtual_apps::sessions(snapshot, device)
+                    else {
+                        return;
+                    };
+                    if card.application_generation != Some(sessions.generation)
+                        || !card.application_rows.contains(&row)
+                        || sessions.error.is_some()
+                    {
+                        return;
+                    }
+                    let Some(session) = sessions.rows.get(row) else {
+                        return;
+                    };
+                    if session.mixed {
+                        return;
+                    }
+                    let Some(current) = session.volume else {
+                        return;
+                    };
+                    (
+                        endpoint.to_owned(),
+                        sessions.generation,
+                        session.instances.clone(),
+                        current,
+                    )
+                };
+                // The same notch math as a card knob: a whole OS line event
+                // is one notch, a fine wheel keeps its fraction, and a
+                // precision pan keeps its existing travel.
+                let notches = match event.delta {
+                    ScrollDelta::Pixels(_) => dy / 60.,
+                    ScrollDelta::Lines(lines) => {
+                        let Some(notches) = line_notches(&lines, Axis::Vertical) else {
+                            return;
+                        };
+                        notches
+                    }
+                };
+                let gain = virtual_apps::wheel_volume(current, notches);
+                if gain != current {
+                    virtual_apps::write_gain(
+                        shell, cx, device, &endpoint, generation, &instances, gain,
+                    );
+                    cx.notify();
+                }
             }
             Control::Knob(KnobControl::VirtualInputGain) if layout.output_fader => {
                 // The rail (not the extra cap hit padding) spans the meter.

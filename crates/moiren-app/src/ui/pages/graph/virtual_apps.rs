@@ -171,17 +171,15 @@ struct SourceRow {
 
 impl SourceRow {
     fn set_gain(&self, gain: f32, shell: &StudioShell, cx: &mut Context<StudioShell>) {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::WriteVadApplication(
-                crate::service::VadApplicationWrite {
-                    device: self.device,
-                    endpoint: self.endpoint.clone(),
-                    generation: self.generation,
-                    instances: self.instances.clone(),
-                    value: crate::service::VadApplicationValue::Volume(gain),
-                },
-            ));
-        });
+        write_gain(
+            shell,
+            cx,
+            self.device,
+            &self.endpoint,
+            self.generation,
+            &self.instances,
+            gain,
+        );
     }
 
     /// Toggles the row's Windows session mute. The row's greyed icon follows
@@ -199,6 +197,37 @@ impl SourceRow {
             ));
         });
     }
+}
+
+/// The one session-volume write path: a row fader drag, its double-click
+/// reset and its wheel notch all dispatch the same request.
+pub(super) fn write_gain(
+    shell: &StudioShell,
+    cx: &mut Context<StudioShell>,
+    device: VirtualEndpointId,
+    endpoint: &str,
+    generation: u64,
+    instances: &[String],
+    gain: f32,
+) {
+    shell.state.update(cx, |state, _| {
+        state.dispatch(AppRequest::WriteVadApplication(
+            crate::service::VadApplicationWrite {
+                device,
+                endpoint: endpoint.to_owned(),
+                generation,
+                instances: instances.to_vec(),
+                value: crate::service::VadApplicationValue::Volume(gain),
+            },
+        ));
+    });
+}
+
+/// One wheel gesture on a row fader: whole-percent notches at the
+/// inspector's resolution, with a fine wheel's fractional notch kept as a
+/// fraction (Windows stores the scalar, not the rounded readout).
+pub(super) fn wheel_volume(volume: f32, notches: f32) -> f32 {
+    (volume + notches * super::vad_sessions::VOLUME_STEP).clamp(0., 1.)
 }
 
 const DRAG_THRESHOLD: f32 = 4.;

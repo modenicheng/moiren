@@ -3,6 +3,45 @@ use crate::service::{AppSnapshot, ExportIssue, ExportResourceState};
 use crate::ui::{shell::controls::label, theme};
 use moiren_core::graph::NodeId;
 
+/// One whole percent: the resolution of the Windows session volume readout,
+/// the inspector's absolute slider, and one wheel notch on an application
+/// row's fader. Windows stores the scalar itself, so a fine-grained wheel
+/// keeps its fractional share of this step.
+pub(in crate::ui::pages::graph) const VOLUME_STEP: f32 = 0.01;
+
+/// A known scalar Windows session volume as the whole percent the row and
+/// the inspector both show. Unknown (`None`), muted and mixed rows are states
+/// rather than one scalar and keep their own labels at the callers.
+pub(in crate::ui::pages::graph) fn volume_text(gain: f32) -> String {
+    format!("{:.0}%", gain * 100.)
+}
+
+/// The application row's readout: a muted or mixed row says so, an unknown
+/// scalar stays `—`, and a known one uses the shared percent. The locale is
+/// an argument so a caller can pin it: the row label is UI text, and parallel
+/// tests (or a preferences switch) must not decide what this function says.
+pub(in crate::ui::pages::graph) fn application_volume_text_in(
+    session: &moiren_windows_audio::session_mixer::ApplicationSession,
+    locale: &str,
+) -> std::borrow::Cow<'static, str> {
+    if session.muted {
+        t!("Muted", locale = locale)
+    } else if session.mixed {
+        t!("Mixed volumes", locale = locale)
+    } else {
+        session
+            .volume
+            .map_or_else(|| "—".into(), |gain| volume_text(gain).into())
+    }
+}
+
+/// The row's readout in the process locale: the production entry point.
+pub(in crate::ui::pages::graph) fn application_volume_text(
+    session: &moiren_windows_audio::session_mixer::ApplicationSession,
+) -> std::borrow::Cow<'static, str> {
+    application_volume_text_in(session, &rust_i18n::locale())
+}
+
 pub(super) fn panel(
     node: NodeId,
     snapshot: &AppSnapshot,
@@ -87,8 +126,7 @@ pub(in crate::ui::pages) fn device_panel(
             let readout = if row.mixed {
                 t!("Mixed volumes").into_owned()
             } else {
-                row.volume
-                    .map_or_else(|| "—".into(), |v| format!("{:.0}%", v * 100.))
+                row.volume.map_or_else(|| "—".into(), volume_text)
             };
             let generation = sessions.generation;
             let instances = row.instances.clone();

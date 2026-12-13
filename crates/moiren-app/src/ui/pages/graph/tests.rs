@@ -15,6 +15,8 @@ use crate::ui::shell::test_harness::{
 };
 use crate::ui::shell::{Camera, StudioShell};
 
+#[cfg(windows)]
+mod application_fader;
 mod ducker;
 mod expander;
 mod media_card;
