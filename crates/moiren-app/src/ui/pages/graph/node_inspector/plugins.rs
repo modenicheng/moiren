@@ -64,7 +64,6 @@ pub(super) fn plugin_section(
             } else {
                 ButtonVariant::Secondary
             })
-            .size(ControlSize::Small)
             .density(Density::Compact)
             .full_width()
             .disabled(!can_open_editor)
@@ -96,7 +95,6 @@ pub(super) fn plugin_section(
         } else {
             ButtonVariant::Ghost
         })
-        .size(ControlSize::Small)
         .density(Density::Compact)
         .full_width()
         .on_click(move |_, _, cx| {

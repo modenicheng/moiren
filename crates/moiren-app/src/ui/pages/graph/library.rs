@@ -94,7 +94,6 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         .child(
             div().flex_1().child(
                 button("library-tab-nodes", t!("Nodes"))
-                    .size(ControlSize::Small)
                     .density(Density::Compact)
                     .full_width()
                     .variant(if tab == LibraryTab::Nodes {
@@ -124,7 +123,6 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                         t!("Plugins")
                     },
                 )
-                .size(ControlSize::Small)
                 .density(Density::Compact)
                 .full_width()
                 .variant(if tab == LibraryTab::Plugins {
@@ -341,11 +339,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .flex_col()
                 .gap(px(8.))
                 .child(
-                    component::input::Input::new(&shell.graph_view.node_search)
-                        .id("node-search")
-                        .bg(theme::controls::RAISED)
-                        .text_color(theme::TEXT)
-                        .border_color(theme::BORDER),
+                    crate::ui::widgets::text_input(&shell.graph_view.node_search).id("node-search"),
                 ),
         )
         .child(
@@ -610,7 +604,6 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 )
                 .child(
                     button("plugin-replace-cancel", "×")
-                        .size(ControlSize::Small)
                         .density(Density::Compact)
                         .variant(ButtonVariant::Ghost)
                         .on_click(move |_, _, cx| {
@@ -625,13 +618,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     }
 
     header = header
-        .child(
-            component::input::Input::new(&shell.library.plugin_search)
-                .id("plugin-search")
-                .bg(theme::controls::RAISED)
-                .text_color(theme::TEXT)
-                .border_color(theme::BORDER),
-        )
+        .child(crate::ui::widgets::text_input(&shell.library.plugin_search).id("plugin-search"))
         .child(plugin_browser_format_filters(filter, cx))
         .child(plugin_browser_group_filters(group_mode, cx));
 
@@ -924,7 +911,6 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         t!("Show unsupported (%{count})", count = unsupported_total)
                     },
                 )
-                .size(ControlSize::Small)
                 .density(Density::Compact)
                 .full_width()
                 .variant(ButtonVariant::Ghost)
@@ -944,7 +930,6 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(
                     div().flex_1().child(
                         button("plugin-scan-now", t!("Scan now"))
-                            .size(ControlSize::Small)
                             .density(Density::Compact)
                             .full_width()
                             .variant(ButtonVariant::Ghost)
@@ -962,7 +947,6 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(
                     div().flex_1().child(
                         button("plugin-manage-locations", t!("Locations"))
-                            .size(ControlSize::Small)
                             .density(Density::Compact)
                             .full_width()
                             .variant(ButtonVariant::Ghost)
@@ -1028,7 +1012,6 @@ fn plugin_browser_format_filters(filter: Option<PluginFormat>, cx: &Context<Stud
                 format.map_or_else(|| t!("All").into(), |format| format_name(format).into());
             div().flex_1().child(
                 button(id, text)
-                    .size(ControlSize::Small)
                     .density(Density::Compact)
                     .full_width()
                     .variant(if filter == format {
@@ -1073,7 +1056,6 @@ fn plugin_browser_group_filters(mode: PluginGroupMode, cx: &Context<StudioShell>
             let this = this.clone();
             div().flex_1().child(
                 button(id, text)
-                    .size(ControlSize::Small)
                     .density(Density::Compact)
                     .full_width()
                     .variant(if mode == target {

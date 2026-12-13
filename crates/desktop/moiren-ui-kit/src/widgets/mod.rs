@@ -12,6 +12,20 @@ pub mod scroll_step;
 pub mod segmented;
 
 pub use action_icon::ActionIcon;
+
+/// Standard search and editing field. Inline numeric editors own their
+/// underline-only layout instead of using this framed appearance.
+pub fn text_input(
+    state: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+) -> gpui_kit::component::input::Input {
+    use crate::theme;
+    use gpui_kit::Styled;
+    gpui_kit::component::input::Input::new(state)
+        .bg(theme::controls::RAISED)
+        .text_color(theme::TEXT)
+        .border_color(theme::BORDER)
+}
+
 #[cfg(feature = "component-gallery")]
 pub use action_style::SampleState;
 

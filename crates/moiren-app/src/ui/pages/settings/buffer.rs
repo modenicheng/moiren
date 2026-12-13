@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 #[cfg(windows)]
 use std::future::Future;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use moiren_engine::{
     audio_config::{AudioConfigError, validate_stream_buffer},
     boundary::ClockRole,
@@ -333,7 +333,7 @@ pub(super) fn field(
                 div()
                     .id(SharedString::from(format!("{prefix}-buffer")))
                     .child(
-                        Input::new(
+                        crate::ui::widgets::text_input(
                             shell
                                 .settings
                                 .editor
@@ -341,13 +341,7 @@ pub(super) fn field(
                                 .get(editor, target.direction),
                         )
                         .aria_label(title.to_string())
-                        .bg(theme::controls::RAISED)
-                        .text_color(theme::TEXT)
-                        .border_color(if error.is_some() {
-                            theme::DANGER
-                        } else {
-                            theme::BORDER
-                        })
+                        .when(error.is_some(), |input| input.border_color(theme::DANGER))
                         .disabled(shell.settings.editor.busy()),
                     )
                     .gpui_test_observe(),

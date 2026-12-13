@@ -663,11 +663,8 @@ fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>)
                 })
                 .child(
                     div().flex_1().child(
-                        component::input::Input::new(&shell.inspector.media_playlist_name)
-                            .id("media-playlist-name-input")
-                            .bg(theme::controls::RAISED)
-                            .text_color(theme::TEXT)
-                            .border_color(theme::BORDER),
+                        crate::ui::widgets::text_input(&shell.inspector.media_playlist_name)
+                            .id("media-playlist-name-input"),
                     ),
                 )
                 .child(

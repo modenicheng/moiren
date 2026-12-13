@@ -89,13 +89,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1))
-            .child(
-                component::input::Input::new(&shell.inspector.node_name)
-                    .id("node-name")
-                    .bg(theme::controls::RAISED)
-                    .text_color(theme::TEXT)
-                    .border_color(theme::BORDER),
-            )
+            .child(crate::ui::widgets::text_input(&shell.inspector.node_name).id("node-name"))
             .child(
                 button("node-name-confirm", t!("Confirm rename"))
                     .icon(ActionIcon::Check)

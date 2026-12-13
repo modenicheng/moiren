@@ -276,11 +276,8 @@ fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl Int
             "Endpoint name (1-63 UTF-16 units; no control characters)"
         )))
         .child(
-            component::input::Input::new(&shell.devices.export_controls.name)
-                .id("export-create-name")
-                .bg(theme::controls::RAISED)
-                .text_color(theme::TEXT)
-                .border_color(theme::BORDER),
+            crate::ui::widgets::text_input(&shell.devices.export_controls.name)
+                .id("export-create-name"),
         )
         .child(
             div()
@@ -429,13 +426,10 @@ fn export_row(
                     .items_center()
                     .gap(px(theme::SPACE_2))
                     .child(
-                        component::input::Input::new(&draft.input)
+                        crate::ui::widgets::text_input(&draft.input)
                             .id(SharedString::from(format!("export-name-{id}")))
                             .flex_1()
-                            .min_w_0()
-                            .bg(theme::controls::RAISED)
-                            .text_color(theme::TEXT)
-                            .border_color(theme::BORDER),
+                            .min_w_0(),
                     )
                     .child(
                         button(

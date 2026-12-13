@@ -48,13 +48,7 @@ pub(super) fn card(
     let query = search.trim().to_lowercase();
     let items = matching_items(&library, state.filter, &query);
     let body = stack()
-        .child(
-            Input::new(&state.search)
-                .id("settings-plugins-search")
-                .bg(theme::controls::RAISED)
-                .text_color(theme::TEXT)
-                .border_color(theme::BORDER),
-        )
+        .child(crate::ui::widgets::text_input(&state.search).id("settings-plugins-search"))
         .child(filters(shell, cx));
     let body = if items.is_empty() {
         body.child(feedback(
