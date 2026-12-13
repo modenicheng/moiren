@@ -86,6 +86,23 @@ fn sha256_file(path: &Path) -> String {
     hex
 }
 
+/// Repo-relative posix key of a path under the repository root; the form the
+/// manifest uses and the drift guard resolves from the workspace root.
+fn repo_key(repo_root: &Path, path: &Path) -> String {
+    path.strip_prefix(repo_root)
+        .unwrap()
+        .to_str()
+        .expect("repo-relative path is valid UTF-8")
+        .replace('\\', "/")
+}
+
+/// Reads one SVG and returns its text with the manifest entry pinning the
+/// bytes just read.
+fn read_input(repo_root: &Path, path: &Path) -> Result<(String, (String, String)), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok((text, (repo_key(repo_root, path), sha256_file(path))))
+}
+
 // Hand-rolled JSON keeps the tool's dependency set to resvg + sha2; the shape
 // is consumed by the moiren-app drift-guard test and is stable.
 struct Manifest {
@@ -132,8 +149,11 @@ fn run() -> Result<(), String> {
 
     let light_svg = logos.join("moiren-2c-mark-light.svg");
     let dark_svg = logos.join("moiren-2c-mark-dark.svg");
-    let light = fs::read_to_string(&light_svg).map_err(|e| format!("read {}: {e}", light_svg.display()))?;
-    let dark = fs::read_to_string(&dark_svg).map_err(|e| format!("read {}: {e}", dark_svg.display()))?;
+    let (light, light_entry) = read_input(&repo_root, &light_svg)?;
+    let (dark, dark_entry) = read_input(&repo_root, &dark_svg)?;
+    // Inputs are pinned where they are read: nothing reaches the artifacts
+    // without a manifest entry.
+    let mut inputs: Vec<(String, String)> = vec![light_entry, dark_entry];
     // The app variant gets an opaque rounded square behind the mark so taskbar
     // icons survive light backgrounds; identical to the build-script rule.
     let app = light.replacen(
@@ -144,13 +164,7 @@ fn run() -> Result<(), String> {
 
     let mut outputs: Vec<(String, String)> = Vec::new();
     let mut record = |path: &Path| {
-        let key = path
-            .strip_prefix(&repo_root)
-            .unwrap()
-            .to_str()
-            .expect("repo-relative path is valid UTF-8")
-            .replace('\\', "/");
-        outputs.push((key, sha256_file(path)));
+        outputs.push((repo_key(&repo_root, path), sha256_file(path)));
     };
 
     let mut icon_images = Vec::new();
@@ -181,9 +195,9 @@ fn run() -> Result<(), String> {
         ("plugin-close", "x.svg"),
     ] {
         let path = strip_icons.join(file);
-        let svg = fs::read_to_string(&path)
-            .map_err(|e| format!("read {}: {e}", path.display()))?
-            .replace("currentColor", "#FFFFFF");
+        let (svg, entry) = read_input(&repo_root, &path)?;
+        inputs.push(entry);
+        let svg = svg.replace("currentColor", "#FFFFFF");
         for size in STRIP_SIZES {
             let out = out_strip.join(format!("{name}-{size}.rgba"));
             fs::write(&out, rgba(&render(&svg, size)))
@@ -194,16 +208,7 @@ fn run() -> Result<(), String> {
 
     let generator_source = manifest_dir.join("src/main.rs");
     let manifest = Manifest {
-        inputs: vec![
-            (
-                "assets/logos/moiren-2c-mark-light.svg".to_string(),
-                sha256_file(&light_svg),
-            ),
-            (
-                "assets/logos/moiren-2c-mark-dark.svg".to_string(),
-                sha256_file(&dark_svg),
-            ),
-        ],
+        inputs,
         outputs,
         generator: (
             "tools/gen-icons/src/main.rs".to_string(),

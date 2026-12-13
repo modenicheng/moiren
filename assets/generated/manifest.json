@@ -1,7 +1,11 @@
 {
   "inputs": {
     "assets/logos/moiren-2c-mark-light.svg": "50c3b79a22135e9a98d6e7dec9a758564e9c7b50b310c9795f0626bd08c3facb",
-    "assets/logos/moiren-2c-mark-dark.svg": "fd2f0f670faa656481c7f40accb7bc5bc422e97c8195afe7d7d3f5a5116f904c"
+    "assets/logos/moiren-2c-mark-dark.svg": "fd2f0f670faa656481c7f40accb7bc5bc422e97c8195afe7d7d3f5a5116f904c",
+    "crates/moiren-app/assets/icons/pin.svg": "d0c988c867a42df84680ef148379ed1803fefecbb420d1550d9042f5818a39bc",
+    "crates/moiren-app/assets/icons/arrows-maximize.svg": "b2c0a74ec0bbb1207584ec55b57d2e3338db7c9d708b165ee9d838a01c0c86df",
+    "crates/moiren-app/assets/icons/arrows-minimize.svg": "fa5590638f1c428ca5c9675054ad5b8d2553441738a29eadc559e9cb3c70ec65",
+    "crates/moiren-app/assets/icons/x.svg": "a03ea92e247e0878cebea34e37bf461d1439d437e17a66933ba93b1b624b28e9"
   },
   "outputs": {
     "assets/generated/app/tray-light-32.rgba": "7bbc4ae79368f41c42148461eff9429751130887bcb7d72a9eab1f6fd0e8d8f4",
@@ -22,6 +26,6 @@
     "assets/generated/plugin-host/plugin-close-32.rgba": "248e953050945c1b3f96af66f223417e701cb1f7a6c1b699177c579c4ce093fb"
   },
   "generator": {
-    "tools/gen-icons/src/main.rs": "fe203248b9a47881dad102b4456234f5a26476ee6e0f488feba67f94367f17e7"
+    "tools/gen-icons/src/main.rs": "488a5b343894a07c331058171c365a2a068e2dc925f67fd8ef723351fed2c463"
   }
 }

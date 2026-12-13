@@ -154,3 +154,62 @@ fn generated_assets_match_the_manifest() {
     check_for_unpinned_files(&manifest, &mut violations);
     report(&violations);
 }
+
+/// Every plain `<file>.svg` literal of a Rust source, wherever one is
+/// spelled (code, comment or doc). Each quote is tried as an opener, so the
+/// scan keeps no state and a stray quote in a character literal cannot
+/// desynchronize it.
+fn svg_file_names(source: &str) -> Vec<&str> {
+    source
+        .match_indices('"')
+        .filter_map(|(open, _)| {
+            let after = &source[open + 1..];
+            let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c)))?;
+            let name = &after[..end];
+            (name.ends_with(".svg") && after[end..].starts_with('"')).then_some(name)
+        })
+        .collect()
+}
+
+#[test]
+fn svg_file_names_keep_their_bearings_across_quotes() {
+    let source = "let q = '\"'; // \"logo.svg\"\njoin(\"pin.svg\").join(\"x.svg\")\n\"not an svg.svg name\"\n";
+    assert_eq!(svg_file_names(source), ["logo.svg", "pin.svg", "x.svg"]);
+}
+
+/// The manifest only proves what it lists: an SVG the generator reads without
+/// pinning lets its artifacts go stale silently. The generator names each SVG
+/// it reads by a plain file-name literal, so every such name must appear
+/// under `inputs`.
+#[test]
+fn every_svg_the_generator_names_is_a_pinned_input() {
+    let source = fs::read_to_string(repo_root().join("tools/gen-icons/src/main.rs"))
+        .expect("tools/gen-icons/src/main.rs is tracked");
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(generated_dir().join("manifest.json"))
+            .expect("assets/generated/manifest.json exists"),
+    )
+    .expect("manifest.json parses as JSON");
+    let pinned = manifest["inputs"]
+        .as_object()
+        .expect("manifest.json has an inputs table");
+    let names = svg_file_names(&source);
+    let unpinned: Vec<&str> = names
+        .iter()
+        .filter(|name| {
+            !pinned
+                .keys()
+                .any(|key| Path::new(key).file_name().and_then(|f| f.to_str()) == Some(**name))
+        })
+        .copied()
+        .collect();
+    assert!(
+        names.len() >= 2,
+        "tools/gen-icons/src/main.rs names no SVG file literal; the cross-check lost its subject"
+    );
+    assert!(
+        unpinned.is_empty(),
+        "the generator names {unpinned:?} but manifest.json does not pin them; \
+         regenerate with `cargo run --release --manifest-path tools/gen-icons/Cargo.toml`"
+    );
+}
