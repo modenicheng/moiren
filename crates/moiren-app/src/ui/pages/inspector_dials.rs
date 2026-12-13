@@ -531,6 +531,12 @@ impl Dial {
                 let domain = match parameter {
                     BuiltinParameter::DelayTime => domain.card(KnobControl::DelayTime),
                     BuiltinParameter::DelayMix => domain.card(KnobControl::DelayMix),
+                    BuiltinParameter::DuckerThreshold => domain.card(KnobControl::DuckerThreshold),
+                    BuiltinParameter::DuckerDepth => domain.card(KnobControl::DuckerDepth),
+                    BuiltinParameter::ExpanderThreshold => {
+                        domain.card(KnobControl::ExpanderThreshold)
+                    }
+                    BuiltinParameter::ExpanderRatio => domain.card(KnobControl::ExpanderRatio),
                     BuiltinParameter::GateThreshold => domain.card(KnobControl::GateThreshold),
                     BuiltinParameter::LimiterThreshold => {
                         domain.card(KnobControl::LimiterThreshold)
@@ -1026,6 +1032,8 @@ mod tests {
         source: NodeId,
         compressor: NodeId,
         delay: NodeId,
+        ducker: NodeId,
+        expander: NodeId,
         gate: NodeId,
         limiter: NodeId,
     }
@@ -1081,6 +1089,8 @@ mod tests {
             source: add(&mut graph, &mut nodes, NodeKind::Source),
             compressor: add(&mut graph, &mut nodes, NodeKind::Compressor),
             delay: add(&mut graph, &mut nodes, NodeKind::Delay),
+            ducker: add(&mut graph, &mut nodes, NodeKind::Ducker),
+            expander: add(&mut graph, &mut nodes, NodeKind::Expander),
             gate: add(&mut graph, &mut nodes, NodeKind::Gate),
             limiter: add(&mut graph, &mut nodes, NodeKind::Limiter),
         };
@@ -1113,7 +1123,7 @@ mod tests {
     fn the_card_and_the_inspector_wheel_the_same_physical_step_for_shared_parameters() {
         let (snapshot, ids) = shared_parameter_snapshot();
         let gain_db = 20. * 0.5f64.log10();
-        let cases: [(Dial, KnobControl, f64, f64); 10] = [
+        let cases: [(Dial, KnobControl, f64, f64); 14] = [
             (
                 Dial::Gain(ids.gain),
                 KnobControl::GainLevel,
@@ -1156,6 +1166,30 @@ mod tests {
                 KnobControl::DelayMix,
                 0.5,
                 0.525,
+            ),
+            (
+                Dial::Builtin(ids.ducker, BuiltinParameter::DuckerThreshold),
+                KnobControl::DuckerThreshold,
+                -32.,
+                -31.,
+            ),
+            (
+                Dial::Builtin(ids.ducker, BuiltinParameter::DuckerDepth),
+                KnobControl::DuckerDepth,
+                12.,
+                13.,
+            ),
+            (
+                Dial::Builtin(ids.expander, BuiltinParameter::ExpanderThreshold),
+                KnobControl::ExpanderThreshold,
+                -40.,
+                -39.,
+            ),
+            (
+                Dial::Builtin(ids.expander, BuiltinParameter::ExpanderRatio),
+                KnobControl::ExpanderRatio,
+                2.,
+                2.2,
             ),
             (
                 Dial::Builtin(ids.gate, BuiltinParameter::GateThreshold),
