@@ -9,27 +9,27 @@ use super::*;
 
 const WAV: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
+    "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
 ));
 const FLAC: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.flac"
+    "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.flac"
 ));
 const MP3: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.mp3"
+    "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.mp3"
 ));
 const OGG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.ogg"
+    "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.ogg"
 ));
 const M4A: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.m4a"
+    "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.m4a"
 ));
 const TRUNCATED_MP3: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/truncated-440-8k.mp3"
+    "/../../moiren-engine/tests/fixtures/media/truncated-440-8k.mp3"
 ));
 
 /// RIFF header plus a fmt chunk header whose data is cut off: the marker

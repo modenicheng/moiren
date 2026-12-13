@@ -20,7 +20,7 @@ flexi_logger = { workspace = true }
 log = { workspace = true }
 gpui-kit = "0.7.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-moiren-app-model = { path = "../app/moiren-app-model" }
+moiren-service = { path = "../app/moiren-service" }
 moiren-core = { path = "../moiren-core" }
 moiren-project = { path = "../app/moiren-project" }
 moiren-engine = { path = "../moiren-engine", features = ["mp3", "flac"] }
@@ -45,17 +45,18 @@ tray-icon = "0.21"
 embed-resource = "3.0"
 
 [dev-dependencies]
+moiren-service = { path = "../app/moiren-service", features = ["test-support"] }
 # tests/icons_ledger.rs hashes the icon ledger; the requirement mirrors the
 # rust-embed-utils entry already resolved in Cargo.lock.
 sha2 = "0.11.1"
 
 [features]
 # UI headless tests activate gpui-kit test-support without affecting release builds.
-gpui-test = ["gpui-kit/test-support"]
+gpui-test = ["gpui-kit/test-support", "moiren-service/test-support"]
 # Native capture diagnostics; never enabled in ordinary application builds.
 ui-profiler = ["gpui-test", "gpui-kit/profiler"]
 # Explicit target service/VAD integration probe; ordinary builds never run it.
-vad-integration-probe = []
+vad-integration-probe = ["moiren-service/vad-integration-probe"]
 # Native design-review gallery; only the component_preview example consumes it,
 # so the module stays out of ordinary application builds.
 component-gallery = []

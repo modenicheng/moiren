@@ -1,4 +1,4 @@
-use moiren_app::service::LevelSource;
+use moiren_service::service::LevelSource;
 
 /// The level lease is the whole demand chain (decision D-4 route B):
 /// subscribing through the running service arms the registry's consumer

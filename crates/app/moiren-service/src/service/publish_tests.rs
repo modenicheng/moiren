@@ -236,7 +236,7 @@ fn service_loop_skips_snapshot_rebuilds_while_inputs_unchanged() {
         steady.iter().all(|&builds| builds == rebuilt),
         "rounds after the change must skip snapshot rebuilds again: {steady:?}"
     );
-    crate::ui::finish_service(runtime);
+    crate::test_harness::finish_service(runtime);
 }
 
 /// Drives one missing-file observation into an otherwise idle loop. The setup
@@ -337,7 +337,7 @@ fn the_service_loop_publishes_a_missing_observation_while_otherwise_idle() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    crate::ui::finish_service(runtime);
+    crate::test_harness::finish_service(runtime);
 }
 
 /// Every tokened domain must move the revision exactly when its content

@@ -239,10 +239,10 @@ fn settings_plugins_projects_scan_progress_and_dispatches_cancel(cx: &mut TestAp
         ) {
             match request {
                 AppRequest::CancelPluginScan => {
-                    if context.plugin_scan.phase == PluginScanPhase::Cancelling {
-                        context.plugin_scan.result = Some(PluginScanSummary::Cancelled);
+                    if context.plugin_scan_mut().phase == PluginScanPhase::Cancelling {
+                        context.plugin_scan_mut().result = Some(PluginScanSummary::Cancelled);
                     }
-                    context.plugin_scan.phase = PluginScanPhase::Cancelling;
+                    context.plugin_scan_mut().phase = PluginScanPhase::Cancelling;
                 }
                 request => CoreDriver.request(context, pool, request),
             }
@@ -252,7 +252,7 @@ fn settings_plugins_projects_scan_progress_and_dispatches_cancel(cx: &mut TestAp
         }
     }
     let mut context = ServiceContext::default();
-    context.plugin_scan = PluginScanSnapshot {
+    *context.plugin_scan_mut() = PluginScanSnapshot {
         id: Some(PluginScanId(1)),
         phase: PluginScanPhase::Scanning,
         progress: Some(PluginScanProgress {

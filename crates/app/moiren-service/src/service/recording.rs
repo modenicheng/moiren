@@ -91,13 +91,13 @@ impl RecordingEntry {
 
 /// Available disk space for a configured destination, independent of recordings.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecordingPreview {
+pub struct RecordingPreview {
     directory: PathBuf,
     free_bytes: u64,
 }
 
 impl RecordingPreview {
-    pub(crate) fn estimate(
+    pub fn estimate(
         &self,
         directory: &Path,
         format: RecordingFormat,
@@ -337,7 +337,7 @@ pub struct DateTimeParts {
 }
 
 /// The Win32 clock call is unsafe by nature; it is isolated in this module
-/// behind the same `allow` pattern as `crate::console`.
+/// behind a local `allow` so the rest of the crate stays checked.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod clock {

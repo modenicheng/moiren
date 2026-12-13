@@ -1,4 +1,6 @@
-use moiren_app::service::{DispatchError, InputSelection, ServiceCore, SessionPhase, SessionSpec};
+use moiren_service::service::{
+    DispatchError, InputSelection, ServiceCore, SessionPhase, SessionSpec,
+};
 fn tone_spec() -> SessionSpec {
     SessionSpec {
         source: InputSelection::Tone {

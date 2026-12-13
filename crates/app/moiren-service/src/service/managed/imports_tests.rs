@@ -118,7 +118,7 @@ impl Drop for TempRoot {
 fn fixture_copy(root: &TempRoot, name: &str) -> PathBuf {
     let source = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
+        "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
     ));
     let target = root.path().join(name);
     fs::copy(source, &target).expect("copy the wav fixture");
@@ -373,7 +373,7 @@ fn the_core_driver_degrades_a_transport_action_into_a_failed_line() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    crate::ui::finish_service(runtime);
+    crate::test_harness::finish_service(runtime);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! the cheap probes the service loop consults to skip rebuilds.
 use super::*;
 
-pub(crate) fn snapshot(c: &ServiceContext) -> AppSnapshot {
+pub fn snapshot(c: &ServiceContext) -> AppSnapshot {
     #[cfg(test)]
     c.snapshot_builds
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

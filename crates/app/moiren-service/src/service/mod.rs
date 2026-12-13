@@ -1,36 +1,61 @@
 //! Application intent and bounded workers; the service owns the active control
 //! endpoint and native session driver, while the UI receives owned snapshots.
 
+#[forbid(unsafe_code)]
 mod backend;
+#[forbid(unsafe_code)]
 mod context;
+#[forbid(unsafe_code)]
 mod core;
+#[forbid(unsafe_code)]
 mod exports;
+#[forbid(unsafe_code)]
 mod fault_causes;
+#[forbid(unsafe_code)]
 mod graph;
+#[forbid(unsafe_code)]
 mod jobs;
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod jobs_tests;
+#[forbid(unsafe_code)]
 mod mailbox;
+#[forbid(unsafe_code)]
 mod managed;
+#[forbid(unsafe_code)]
 mod media;
+#[forbid(unsafe_code)]
 mod model;
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod persist_tests;
+#[forbid(unsafe_code)]
 mod plugin_cache;
+#[forbid(unsafe_code)]
 mod plugins;
+#[forbid(unsafe_code)]
 mod publish;
 mod recording;
+#[forbid(unsafe_code)]
 mod runtime;
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod settings_tests;
+#[forbid(unsafe_code)]
 mod signals;
+#[forbid(unsafe_code)]
 mod startup;
-#[cfg(any(test, feature = "gpui-test"))]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "managed/test_backend.rs"]
-pub(crate) mod test_backend;
+#[forbid(unsafe_code)]
+pub mod test_backend;
+#[cfg(feature = "test-support")]
+pub use managed::rig::Rig;
 #[cfg(windows)]
+#[forbid(unsafe_code)]
 mod vad_sessions;
 #[cfg(windows)]
+#[forbid(unsafe_code)]
 mod windows;
 pub use crate::plugin_host::PluginLiveStatus;
 pub use backend::*;
@@ -50,23 +75,23 @@ pub use managed::{LevelLease, LevelSource, ManagedDriver};
 pub use media::*;
 pub use moiren_app_model::AudioLatencyProfile;
 pub use moiren_engine::audio_config::*;
-#[cfg(test)]
-pub(crate) use plugins::test_support;
+#[cfg(feature = "test-support")]
+pub use plugins::test_support;
 pub use plugins::{
     PluginAssignment, PluginAvailability, PluginEntry, PluginLibrary, PluginProbeFailure,
     PluginProbeFailureKind, PluginQuarantine, PluginScanScope, PluginUnsupported, empty_library,
     run_forced_plugin_scan, run_sandbox_scan,
 };
-pub(crate) use publish::snapshot;
+pub use publish::snapshot;
 use publish::{small_snapshot_inputs_match, snapshot_revision};
 pub use recording::{
-    DateTimeParts, RecordingCard, RecordingFormat, RecordingPhase, RecordingService,
-    RecordingSnapshot,
+    DateTimeParts, RecordingCard, RecordingFormat, RecordingPhase, RecordingPreview,
+    RecordingService, RecordingSnapshot,
 };
-#[cfg(feature = "gpui-test")]
-pub(crate) use runtime::CoreDriver;
+#[cfg(feature = "test-support")]
+pub use runtime::CoreDriver;
 pub use runtime::{RoundBudget, ServiceDriver, ServiceJoinError, ServiceRuntime};
-pub(crate) use runtime::{service_round_us, service_wakes};
+pub use runtime::{service_round_us, service_wakes};
 pub use signals::{SignalTopics, SpectrumTopic, SubscriptionDeliveryError, SubscriptionTicket};
 pub use startup::context_from_startup_documents;
 #[cfg(any(windows, test))]
@@ -89,7 +114,7 @@ pub fn start_service() -> Result<ServiceRuntime, ServiceStartError> {
     start_desktop_service().map(|(runtime, _)| runtime)
 }
 
-pub(crate) fn start_desktop_service()
+pub fn start_desktop_service()
 -> Result<(ServiceRuntime, moiren_project::DesktopPreferences), ServiceStartError> {
     #[cfg(windows)]
     {

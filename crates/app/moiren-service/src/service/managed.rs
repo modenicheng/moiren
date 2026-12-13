@@ -24,6 +24,8 @@ mod meters;
 mod parameters;
 mod playback;
 mod recordings;
+#[cfg(any(test, feature = "test-support"))]
+pub mod rig;
 #[cfg(test)]
 mod tests;
 

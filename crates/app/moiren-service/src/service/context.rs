@@ -82,6 +82,10 @@ pub struct ServiceContext {
     pub(super) snapshot_builds: std::sync::atomic::AtomicU64,
 }
 impl ServiceContext {
+    #[cfg(feature = "test-support")]
+    pub fn plugin_scan_mut(&mut self) -> &mut PluginScanSnapshot {
+        &mut self.plugin_scan
+    }
     pub(super) fn record_vad_move_failure(
         &mut self,
         request: VadApplicationMove,
@@ -179,6 +183,10 @@ impl Drop for DeferredPermit {
     }
 }
 impl ServiceContext {
+    #[cfg(feature = "test-support")]
+    pub fn plugin_scan_mut(&mut self) -> &mut PluginScanSnapshot {
+        &mut self.plugin_scan
+    }
     pub(crate) fn with_settings(
         audio_settings: AudioSettings,
         latency_profile: AudioLatencyProfile,
@@ -190,7 +198,7 @@ impl ServiceContext {
         }
     }
 
-    pub(crate) fn restore_plugin_scan(
+    pub fn restore_plugin_scan(
         &mut self,
         config: PluginScanConfig,
         preferences_path: Option<&std::path::Path>,
@@ -273,7 +281,7 @@ impl ServiceContext {
 
     /// A complete draft replaces the requested configuration atomically. The
     /// running owner keeps its own snapshot until an explicit Apply or Start.
-    pub(crate) fn set_audio_settings(&mut self, settings: AudioSettings) -> bool {
+    pub fn set_audio_settings(&mut self, settings: AudioSettings) -> bool {
         if let Err(error) = settings.validate() {
             self.graph.record_error(error);
             return false;

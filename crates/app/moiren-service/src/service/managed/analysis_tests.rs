@@ -99,7 +99,7 @@ impl Rig {
 fn wav_fixture() -> PathBuf {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
+        "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
     ))
     .to_path_buf()
 }
@@ -172,7 +172,7 @@ impl TempFixture {
         fs::create_dir_all(&dir).expect("create temp dir");
         let source = Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
+            "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
         ));
         let target = dir.join(name);
         fs::copy(source, &target).expect("copy the wav fixture");

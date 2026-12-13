@@ -1,16 +1,10 @@
+use super::rig::Rig;
 use super::*;
-use crate::service::test_backend::{FakeBackend, State};
+use crate::service::test_backend::FakeBackend;
 use moiren_core::graph::NodeKind;
 use moiren_engine::host::{ManagedEffectiveSource, ManagedEffectiveSourceSubscription};
 use moiren_engine::processor::EffectiveSource;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-struct Rig {
-    driver: ManagedDriver,
-    c: ServiceContext,
-    pool: JobPool,
-    state: Arc<State>,
-}
 
 /// Poll the recording worker's written-frame counter until it passes
 /// `beyond`, returning the observed value. Realtime-render independent, so
@@ -1153,69 +1147,6 @@ fn f64_settings_open_the_f64_host_and_retire_on_precision_change() {
     assert_eq!(rig.c.active_audio_settings, None);
 }
 
-#[test]
-fn graph_reduction_monitor_follows_confirmed_visible_nodes_and_expires() {
-    use crate::{service::snapshot, ui::monitoring::NodeReductions};
-
-    let mut rig = Rig::new();
-    rig.start();
-    let mut reductions = NodeReductions::default();
-    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
-        kind: NodeKind::Limiter,
-        channels: 2,
-    }));
-    let limiter = rig.node(NodeKind::Limiter);
-    reductions.update(&snapshot(&rig.c), [limiter]);
-    assert_eq!(reductions.reading_db(limiter), None);
-
-    let graph = rig.c.graph.snapshot().graph;
-    let pan = rig.node(NodeKind::Pan);
-    let sink = rig.node(NodeKind::Sink);
-    let edge = graph
-        .edges()
-        .iter()
-        .find(|edge| edge.dst() == sink)
-        .unwrap();
-    rig.request(AppRequest::EditGraph(GraphEdit::Disconnect(edge.id())));
-    for (from, to) in [(pan, limiter), (limiter, sink)] {
-        rig.request(AppRequest::EditGraph(GraphEdit::Connect {
-            source: graph.get_node(from).unwrap().outputs()[0].id(),
-            destination: graph.get_node(to).unwrap().inputs()[0].id(),
-        }));
-    }
-    rig.request(AppRequest::ApplyGraph);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let live = loop {
-        rig.tick();
-        let snapshot = snapshot(&rig.c);
-        reductions.update(&snapshot, [limiter]);
-        if let Some(db) = reductions.reading_db(limiter) {
-            assert!((db - 1.0).abs() < 1e-4, "{db}");
-            break snapshot;
-        }
-        assert!(Instant::now() < deadline, "limiter reading never arrived");
-    };
-
-    rig.state.pause_audio.store(true, Ordering::SeqCst);
-    while reductions.reading_db(limiter).is_some() {
-        rig.tick();
-        reductions.update(&live, [limiter]);
-        assert!(Instant::now() < deadline, "paused reading never expired");
-    }
-
-    reductions.update(&live, []);
-    reductions.update(&live, [limiter]);
-    assert_eq!(reductions.reading_db(limiter), None);
-    rig.state.pause_audio.store(false, Ordering::SeqCst);
-    while reductions.reading_db(limiter).is_none() {
-        rig.tick();
-        reductions.update(&live, [limiter]);
-        assert!(Instant::now() < deadline, "resumed reading never arrived");
-    }
-    assert!(reductions.update(&live, []));
-    assert_eq!(reductions.reading_db(limiter), None);
-}
-
 /// Holds one effective-source subscription across ticks and follows the
 /// topic the service advertises for the node: each subscription only reads
 /// publications made after it (the engine's watermark excludes replay), so
@@ -1801,79 +1732,6 @@ fn solo_edits_fan_out_live_strip_mutes_to_parallel_sources() {
     // The soloed chain itself stays audible at unity gain.
     assert_eq!(rig.driver.strip_live.get(&source), Some(&(1.0, false)));
 }
-impl Rig {
-    fn new() -> Self {
-        let backend = FakeBackend::default();
-        let state = backend.0.clone();
-        let driver = ManagedDriver::new(move |_| Ok(Box::new(backend.clone())));
-        Self {
-            driver,
-            c: ServiceContext::default(),
-            pool: JobPool::new().unwrap(),
-            state,
-        }
-    }
-    fn request(&mut self, request: AppRequest) {
-        self.driver.request(&mut self.c, &mut self.pool, request);
-    }
-    fn tick(&mut self) {
-        self.tick_with_budget(RoundBudget::default());
-    }
-    fn tick_with_budget(&mut self, budget: RoundBudget) {
-        self.driver.poll(&mut self.c, &mut self.pool, budget);
-        self.c.dispatch(&mut self.pool);
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    fn wait(&mut self, predicate: impl Fn(&Self) -> bool) {
-        self.wait_with_budget(predicate, RoundBudget::default());
-    }
-    fn wait_with_budget(&mut self, predicate: impl Fn(&Self) -> bool, budget: RoundBudget) {
-        // Generous slack: the rig polls a 2 ms cadence, so progress normally
-        // lands in milliseconds; the margin only matters when a loaded CI
-        // runner starves the rig's threads for seconds at a time.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !predicate(self) {
-            assert!(
-                Instant::now() < deadline,
-                "phase {:?}, graph {:?}",
-                self.c.core.phase(),
-                self.c.graph.snapshot()
-            );
-            self.tick_with_budget(budget);
-        }
-    }
-    fn start(&mut self) {
-        self.request(AppRequest::Start(SessionSpec {
-            source: InputSelection::Tone {
-                frequency_hz: 440.0,
-            },
-            output_endpoint_id: "output".into(),
-            gain: 1.0,
-            pan: 0.0,
-            max_block_frames: 256,
-        }));
-        self.wait(|r| r.c.core.phase() == SessionPhase::Running);
-    }
-    fn confirmation_revision(&self) -> Option<(u64, u64)> {
-        self.driver
-            .confirm_parameters
-            .map(|confirmation| (confirmation.revision, confirmation.host_revision))
-    }
-    fn sample(&self) -> f64 {
-        f64::from_bits(self.state.last_sample.load(Ordering::SeqCst))
-    }
-    fn node(&self, kind: NodeKind) -> moiren_core::graph::NodeId {
-        self.c
-            .graph
-            .snapshot()
-            .graph
-            .nodes()
-            .iter()
-            .find(|n| n.kind() == kind)
-            .unwrap()
-            .id()
-    }
-}
 
 #[test]
 fn overflowing_live_parameter_queue_counts_the_dropped_update() {
@@ -2251,13 +2109,6 @@ fn repeated_same_candidate_apply_keeps_its_own_future_target_ack_barrier() {
         r.c.graph.snapshot().active_revision == Some(revision) && r.c.control.accepted_pending == 0
     });
     assert_eq!(r.state.starts.load(Ordering::SeqCst), 1);
-}
-impl Drop for Rig {
-    fn drop(&mut self) {
-        self.c.core.begin_exit();
-        self.driver.begin_exit(&mut self.c, &mut self.pool);
-        self.wait(|r| r.driver.is_drained() && r.pool.is_idle() && r.c.pending_jobs() == 0);
-    }
 }
 
 #[test]
@@ -3290,7 +3141,7 @@ fn automatic_startup_uses_catalog_defaults_once_and_catalog_refreshes_do_not_res
 
 #[test]
 fn desktop_startup_scans_once_while_audio_catalog_and_control_keep_running() {
-    use crate::ui::{finish_service, wait_for, wait_until};
+    use crate::test_harness::{finish_service, wait_for, wait_until};
 
     let catalog = Arc::new(FakeCatalog::filled());
     let backend = FakeBackend::default();

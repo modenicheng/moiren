@@ -11,7 +11,7 @@ pub use moiren_app_model::{
 };
 /// Backend is part of the persisted endpoint identity, not a global preference.
 /// A missing ASIO registration must still resolve as ASIO, never as WASAPI.
-pub(crate) fn physical_device_backend(id: &str) -> super::AudioBackend {
+pub fn physical_device_backend(id: &str) -> super::AudioBackend {
     if id.starts_with("asio:") {
         super::AudioBackend::Asio
     } else {
@@ -297,7 +297,7 @@ pub struct AppSnapshot {
     pub starting_progress: Option<StartingProgress>,
     /// Per-recorder worker state and disk estimate. Clocks use whole seconds.
     pub recordings: Vec<super::RecordingSnapshot>,
-    pub(crate) recording_preview: Option<super::recording::RecordingPreview>,
+    pub recording_preview: Option<super::recording::RecordingPreview>,
     /// Slow media playback readings (quantized to 250 ms), one entry per
     /// media node with a playback line. Hot-layer data, out of the cache key.
     pub media: Vec<super::MediaSnapshot>,

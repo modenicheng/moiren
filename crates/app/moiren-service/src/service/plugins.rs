@@ -627,8 +627,8 @@ pub use worker::{run_forced_plugin_scan, run_sandbox_scan};
 /// Library fixtures for the suites that classify a plugin's extra inputs
 /// by bus role — one copy for `ui::ports`, the canvas, the matrix, the
 /// inspector and the mixer (design 27 R-8).
-#[cfg(test)]
-pub(crate) mod test_support {
+#[cfg(feature = "test-support")]
+pub mod test_support {
     use super::PluginLibrary;
     use crate::service::{GraphEdit, PluginAssignment, ServiceContext};
     use moiren_plugins::sandbox::{SandboxDescriptor, SandboxReport};
@@ -640,7 +640,7 @@ pub(crate) mod test_support {
     /// `roles` in declaration order; returns the library and the entry's
     /// stable id. The classifiers read the role alone — the format is
     /// incidental (real `Aux` inputs come from VST2, design 27 R-8).
-    pub(crate) fn role_library(roles: &[PluginBusRole]) -> (PluginLibrary, String) {
+    pub fn role_library(roles: &[PluginBusRole]) -> (PluginLibrary, String) {
         let descriptor = PluginDescriptor {
             format: PluginFormat::Clap,
             path: "/plugins/roles-fixture.clap".into(),
@@ -687,7 +687,7 @@ pub(crate) mod test_support {
     /// library entry with the given bus roles. `replace_plugins` is the
     /// only entry point that may swap the library: it also installs it
     /// into the graph domain the plugin edits read.
-    pub(crate) fn plugin_with_roles(
+    pub fn plugin_with_roles(
         roles: &[PluginBusRole],
     ) -> (ServiceContext, moiren_core::graph::NodeId) {
         let (library, key) = role_library(roles);

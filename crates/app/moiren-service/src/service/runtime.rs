@@ -39,7 +39,7 @@ pub trait ServiceDriver: Send + 'static {
     /// True only when no owned completion, preparation or session remains.
     fn is_drained(&self) -> bool;
 }
-pub(crate) struct CoreDriver;
+pub struct CoreDriver;
 impl ServiceDriver for CoreDriver {
     fn is_drained(&self) -> bool {
         true
@@ -187,12 +187,12 @@ static SERVICE_WAKES: AtomicU64 = AtomicU64::new(0);
 static SERVICE_ROUND_US: AtomicU64 = AtomicU64::new(0);
 
 /// Service-loop wake count since process start.
-pub(crate) fn service_wakes() -> u64 {
+pub fn service_wakes() -> u64 {
     SERVICE_WAKES.load(Ordering::Relaxed)
 }
 
 /// The last completed round's work duration in microseconds.
-pub(crate) fn service_round_us() -> u64 {
+pub fn service_round_us() -> u64 {
     SERVICE_ROUND_US.load(Ordering::Relaxed)
 }
 
@@ -231,7 +231,7 @@ impl ServiceRuntime {
         Self::spawn_with_context(driver, context)
     }
 
-    pub(crate) fn spawn_with_context(
+    pub fn spawn_with_context(
         mut driver: impl ServiceDriver,
         mut c: ServiceContext,
     ) -> io::Result<Self> {

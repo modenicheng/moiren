@@ -4573,13 +4573,13 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
- "moiren-app-model",
  "moiren-core",
  "moiren-engine",
  "moiren-i18n",
  "moiren-plugin-host",
  "moiren-plugins",
  "moiren-project",
+ "moiren-service",
  "moiren-signal",
  "moiren-windows-audio",
  "raw-window-handle",
@@ -4669,6 +4669,28 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moiren-service"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "log",
+ "moiren-app-model",
+ "moiren-core",
+ "moiren-engine",
+ "moiren-i18n",
+ "moiren-plugin-host",
+ "moiren-plugins",
+ "moiren-project",
+ "moiren-signal",
+ "moiren-windows-audio",
+ "rust-i18n",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
 ]
 
 [[package]]

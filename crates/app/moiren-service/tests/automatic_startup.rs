@@ -2,7 +2,7 @@
 #[test]
 #[ignore = "requires live default capture/output devices; automatic startup must be muted"]
 fn desktop_service_starts_without_a_ui_start_request() {
-    use moiren_app::service::{SessionPhase, start_service};
+    use moiren_service::service::{SessionPhase, start_service};
     use std::time::{Duration, Instant};
 
     let runtime = start_service().unwrap();

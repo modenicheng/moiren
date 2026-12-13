@@ -26,11 +26,11 @@ use super::*;
 
 const WAV_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
+    "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
 );
 const FLAC_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../moiren-engine/tests/fixtures/media/tone-440-8k-2s.flac"
+    "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.flac"
 );
 
 struct Rig {

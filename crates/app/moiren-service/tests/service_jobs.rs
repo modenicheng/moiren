@@ -1,4 +1,4 @@
-use moiren_app::service::*;
+use moiren_service::service::*;
 use std::{
     sync::{Arc, Barrier, mpsc},
     thread,

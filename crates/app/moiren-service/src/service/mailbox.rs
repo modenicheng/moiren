@@ -193,7 +193,7 @@ impl ServiceMailbox {
     pub fn new(wake: Thread) -> (AppHandle, Self) {
         Self::with_snapshot(wake, snapshot(&ServiceContext::default()))
     }
-    pub(crate) fn with_snapshot(wake: Thread, initial: AppSnapshot) -> (AppHandle, Self) {
+    pub fn with_snapshot(wake: Thread, initial: AppSnapshot) -> (AppHandle, Self) {
         let (sender, receiver) = mpsc::sync_channel(REQUEST_CAPACITY);
         let exit = Arc::new(AtomicBool::new(false));
         let rejected_requests = Arc::new(AtomicU64::new(0));
@@ -270,7 +270,7 @@ impl ServiceMailbox {
             .take()
             .or_else(|| self.receiver.try_recv().ok())
     }
-    pub(crate) fn publish(&self, mut value: AppSnapshot) {
+    pub fn publish(&self, mut value: AppSnapshot) {
         // The service publishes only after handling its drained round. A UI
         // holding an older phase snapshot cannot observe the newer receipt.
         value.consumed_request_id = self.consumed_request_id.get();
