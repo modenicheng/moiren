@@ -361,11 +361,8 @@ pub(super) fn section(
                     SharedString::from(format!("media-mode-{}", mode_slug(mode))),
                     media_mode_label(mode),
                 )
-                .variant(if media.mode == mode {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Ghost
-                })
+                .variant(ButtonVariant::Ghost)
+                .choice(media.mode == mode)
                 .icon(media_mode_icon(mode))
                 .full_width()
                 .on_click(edit(
@@ -406,11 +403,8 @@ pub(super) fn section(
                             SharedString::from(format!("media-playlist-{index}")),
                             list.name.clone(),
                         )
-                        .variant(if media.active == index {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
+                        .variant(ButtonVariant::Ghost)
+                        .choice(media.active == index)
                         .full_width()
                         .when_some(name_overflow, |button, name| button.tooltip(name))
                         .on_click(edit(
@@ -429,7 +423,6 @@ pub(super) fn section(
                     )
                     .icon(ActionIcon::Pencil)
                     .icon_only()
-                    .tooltip(t!("Rename playlist"))
                     .variant(ButtonVariant::Ghost)
                     .on_click({
                         let this = this.clone();
@@ -450,7 +443,6 @@ pub(super) fn section(
                 )
                 .icon(ActionIcon::Trash)
                 .icon_only()
-                .tooltip(t!("Delete playlist"))
                 .variant(ButtonVariant::Ghost)
                 .on_click(edit(
                     cx.entity(),
@@ -685,7 +677,6 @@ fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>)
                     )
                     .icon(ActionIcon::Check)
                     .icon_only()
-                    .tooltip(t!("Confirm rename"))
                     .on_click({
                         let this = cx.entity();
                         move |_, _, cx| {
@@ -700,7 +691,6 @@ fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>)
                     )
                     .icon(ActionIcon::Cancel)
                     .icon_only()
-                    .tooltip(t!("Cancel rename"))
                     .on_click({
                         let this = cx.entity();
                         move |_, _, cx| {
@@ -755,11 +745,8 @@ pub(super) fn buffer_row(
                 // A preset is lit only while the stored frame count is exactly
                 // this preset's frame count; an off-grid stored value leaves
                 // every preset unlit rather than mislabeling one as active.
-                .variant(if frames == settings.buffer_frames {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Ghost
-                })
+                .variant(ButtonVariant::Ghost)
+                .choice(frames == settings.buffer_frames)
                 .full_width()
                 .on_click(edit(
                     cx.entity(),

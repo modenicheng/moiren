@@ -114,11 +114,7 @@ fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Sta
     mode_row = mode_row.child(
         div().flex_1().child(
             button("recorder-mp3-cbr", t!("CBR"))
-                .variant(if matches!(mp3.mode, Mp3Mode::Cbr) {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(matches!(mp3.mode, Mp3Mode::Cbr))
                 .full_width()
                 .on_click(persist(Mp3Encoding {
                     mode: Mp3Mode::Cbr,
@@ -129,11 +125,7 @@ fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Sta
     mode_row = mode_row.child(
         div().flex_1().child(
             button("recorder-mp3-vbr", t!("VBR"))
-                .variant(if matches!(mp3.mode, Mp3Mode::Vbr { .. }) {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(matches!(mp3.mode, Mp3Mode::Vbr { .. }))
                 .full_width()
                 .on_click(persist(Mp3Encoding {
                     mode: Mp3Mode::Vbr { quality },
@@ -431,28 +423,19 @@ pub(super) fn controls(
             RecordingFormat::Flac => t!("FLAC"),
         };
         let this = this.clone();
-        format_row = format_row.child(
-            div().flex_1().child(
-                button(key, label)
-                    .variant(if selected {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .full_width()
-                    .on_click(
-                        move |_: &gpui_kit::ClickEvent,
-                              _: &mut gpui_kit::Window,
-                              cx: &mut gpui_kit::App| {
-                            this.update(cx, |shell, cx| {
-                                shell.preferences.values.recording_format = next_format;
-                                shell.save_preferences_quiet(cx);
-                                cx.notify();
-                            });
-                        },
-                    ),
+        format_row = format_row.child(div().flex_1().child(
+            button(key, label).choice(selected).full_width().on_click(
+                move |_: &gpui_kit::ClickEvent,
+                      _: &mut gpui_kit::Window,
+                      cx: &mut gpui_kit::App| {
+                    this.update(cx, |shell, cx| {
+                        shell.preferences.values.recording_format = next_format;
+                        shell.save_preferences_quiet(cx);
+                        cx.notify();
+                    });
+                },
             ),
-        );
+        ));
     }
     output = output.child(format_row);
     // Encoding knobs apply to the next encoded start, like the format itself.

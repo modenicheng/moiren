@@ -256,11 +256,7 @@ fn spectrum_controls(
                         let choice = SpectrumSettings::for_fft_size(size)?;
                         Some(
                             button(format!("spectrum-size-{size}"), size.to_string())
-                                .variant(if settings.fft_size == size {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                })
+                                .choice(settings.fft_size == size)
                                 .on_click(edit(
                                     cx.entity(),
                                     GraphEdit::SetBuiltin {

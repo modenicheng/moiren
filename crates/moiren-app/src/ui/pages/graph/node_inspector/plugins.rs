@@ -395,23 +395,15 @@ fn preset_picker(
         .when(!presets.is_empty(), |view| {
             view.child(
                 button("preset-default", t!("Factory default"))
-                    .variant(
-                        if assignment.preset.is_none() && assignment.preset_program.is_none() {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        },
-                    )
+                    .variant(ButtonVariant::Ghost)
+                    .choice(assignment.preset.is_none() && assignment.preset_program.is_none())
                     .on_click(rebind(None)),
             )
             .children(presets.iter().enumerate().map(|(index, name)| {
                 let program = Some(index as u32);
                 button(SharedString::from(format!("preset-{index}")), name.clone())
-                    .variant(if assignment.preset_program == program {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
+                    .variant(ButtonVariant::Ghost)
+                    .choice(assignment.preset_program == program)
                     .on_click(rebind(program))
             }))
         })

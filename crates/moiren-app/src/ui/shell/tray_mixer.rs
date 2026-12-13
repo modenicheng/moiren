@@ -461,22 +461,14 @@ fn strip(
                 .pb(px(theme::SPACE_1_5))
                 .child(
                     button(SharedString::from(format!("tray-strip-mute-{id:?}")), "M")
-                        .variant(if entry.mixer.muted {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .choice(entry.mixer.muted)
                         .on_click(mixer_edit(flyout.state.clone(), cx.entity(), id, |state| {
                             state.muted = !state.muted
                         })),
                 )
                 .child(
                     button(SharedString::from(format!("tray-strip-solo-{id:?}")), "S")
-                        .variant(if entry.mixer.solo {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
+                        .choice(entry.mixer.solo)
                         .on_click(mixer_edit(flyout.state.clone(), cx.entity(), id, |state| {
                             state.solo = !state.solo
                         })),

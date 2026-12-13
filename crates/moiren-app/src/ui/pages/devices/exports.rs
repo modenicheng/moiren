@@ -234,11 +234,7 @@ fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl Int
         let this = cx.entity();
         choices = choices.child(
             button(id, title)
-                .variant(if shell.devices.export_controls.direction == direction {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(shell.devices.export_controls.direction == direction)
                 .disabled(pending)
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
@@ -260,11 +256,7 @@ fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl Int
         let this = cx.entity();
         channels = channels.child(
             button(id, title)
-                .variant(if shell.devices.export_controls.channels == channel_count {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(shell.devices.export_controls.channels == channel_count)
                 .disabled(pending)
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
@@ -419,11 +411,7 @@ fn export_row(
             let this = cx.entity();
             shape = shape.child(
                 button(SharedString::from(format!("export-{key}-{id}")), title)
-                    .variant(if desired.channels == channels {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
+                    .choice(desired.channels == channels)
                     .disabled(state.pending_request || desired.channels == channels)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {

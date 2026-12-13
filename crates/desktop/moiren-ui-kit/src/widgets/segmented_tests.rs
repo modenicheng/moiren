@@ -83,6 +83,7 @@ fn segments_render_in_order_and_route_clicks_by_index(cx: &mut gpui_kit::TestApp
             let segment = window.find(id);
             assert!(segment.bounds().size.width > px(0.), "{id} must paint");
             assert_eq!(segment.label(), Some(title), "{id} carries its title");
+            assert_eq!(segment.checked(), Some(id == "probe-1"));
         }
     });
     for (expected, id) in [(0usize, "probe-0"), (1, "probe-1"), (2, "probe-2")] {

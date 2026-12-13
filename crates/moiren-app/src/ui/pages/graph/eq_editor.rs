@@ -2,7 +2,7 @@
 use super::*;
 use crate::service::{AppRequest, BuiltinParameter, EqBandEdit, GraphEdit};
 use crate::ui::pages::inspector_dials::{Dial, dial_bank};
-use crate::ui::theme::controls::{ControlSize, Density};
+use crate::ui::theme::controls::Density;
 use crate::ui::{ButtonVariant, theme};
 use gpui_kit::{
     AnyElement, Bounds, Hsla, MouseButton, Pixels, Point, Window, canvas, fill, point, px, size,
@@ -120,9 +120,7 @@ fn compact(
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<gpui_kit::SharedString>,
 ) -> crate::ui::widgets::actions::ActionButton {
-    controls::button(id, label)
-        .size(ControlSize::Small)
-        .density(Density::Compact)
+    controls::button(id, label).density(Density::Compact)
 }
 
 pub(super) fn eq_section(
@@ -148,11 +146,7 @@ pub(super) fn eq_section(
         let this = this.clone();
         selector = selector.child(
             compact(("eq-band", usize::from(id)), (id + 1).to_string())
-                .variant(if selected.is_some_and(|band| band.id == id) {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(selected.is_some_and(|band| band.id == id))
                 .tooltip(format!(
                     "{} · {:.1} Hz",
                     shape_label(band.shape),
@@ -171,7 +165,6 @@ pub(super) fn eq_section(
         compact("eq-add-band", t!("Add band"))
             .icon(ActionIcon::Plus)
             .icon_only()
-            .tooltip(t!("Add band"))
             .disabled(settings.bands.len() >= Eq::MAX_BANDS)
             .on_click({
                 let this = this.clone();
@@ -222,14 +215,13 @@ pub(super) fn eq_section(
                     ),
                 )
                 .child(
-                    compact("eq-toggle-band", toggle_label.clone())
+                    compact("eq-toggle-band", toggle_label)
                         .icon(if band.enabled {
                             ActionIcon::Check
                         } else {
                             ActionIcon::VolumeOff
                         })
                         .icon_only()
-                        .tooltip(toggle_label)
                         .on_click({
                             let this = this.clone();
                             move |_, _, cx| {
@@ -244,7 +236,6 @@ pub(super) fn eq_section(
                         .variant(ButtonVariant::Ghost)
                         .icon(ActionIcon::Trash)
                         .icon_only()
-                        .tooltip(t!("Remove band"))
                         .on_click({
                             let this = this.clone();
                             move |_, _, cx| {
@@ -261,11 +252,8 @@ pub(super) fn eq_section(
                 SHAPES.into_iter().enumerate().map(|(index, shape)| {
                     let this = this.clone();
                     compact(("eq-shape-choice", index), shape_label(shape))
-                        .variant(if shape == band.shape {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
+                        .variant(ButtonVariant::Ghost)
+                        .choice(shape == band.shape)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 shell.inspector.dials.eq_shape_menu = None;
@@ -283,11 +271,8 @@ pub(super) fn eq_section(
                 SLOPES.into_iter().enumerate().map(|(index, (slope, _))| {
                     let this = this.clone();
                     compact(("eq-slope", index), slope_label(slope))
-                        .variant(if slope == band.slope {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
+                        .variant(ButtonVariant::Ghost)
+                        .choice(slope == band.slope)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 if slope != band.slope {

@@ -126,13 +126,8 @@ fn filters(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 SharedString::from(format!("settings-plugins-filter-{id}")),
                 title,
             )
-            .size(ControlSize::Small)
             .density(shell.chrome.density)
-            .variant(if filter == shell.settings.plugins.filter {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            })
+            .choice(filter == shell.settings.plugins.filter)
             .on_click(move |_, _, cx| {
                 this.update(cx, |shell, cx| {
                     let plugins = &mut shell.settings.plugins;

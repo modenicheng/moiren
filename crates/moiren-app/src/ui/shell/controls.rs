@@ -405,11 +405,7 @@ pub(crate) fn stereo_controls(
         .gap(px(theme::SPACE_1_5))
         .child(
             button("mix-mono", t!("Mono"))
-                .variant(if node.mono {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(node.mono)
                 .on_click(edit(
                     cx.entity(),
                     GraphEdit::SetMono {
@@ -420,11 +416,7 @@ pub(crate) fn stereo_controls(
         )
         .child(
             button("mix-swap", t!("Swap"))
-                .variant(if node.swap {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
+                .choice(node.swap)
                 .on_click(edit(
                     cx.entity(),
                     GraphEdit::SetSwap {

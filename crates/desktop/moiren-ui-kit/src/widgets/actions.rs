@@ -73,6 +73,7 @@ pub struct ActionButton {
     density: Density,
     icon: Option<ActionIcon>,
     icon_only: bool,
+    selected: Option<bool>,
     disabled: bool,
     on_click: Option<ClickHandler>,
     tooltip: Option<SharedString>,
@@ -95,6 +96,7 @@ impl ActionButton {
             density: Density::default(),
             icon: None,
             icon_only: false,
+            selected: None,
             disabled: false,
             on_click: None,
             tooltip: None,
@@ -107,6 +109,27 @@ impl ActionButton {
             focus: None,
         }
     }
+    /// A caller-owned choice, not a momentary primary action. Keep the
+    /// pressed state exposed to assistive technology in sync with its fill.
+    pub fn choice(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
+
+    /// Full-width option in a dropdown, including the current selection.
+    pub fn menu_item(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: impl Into<Option<bool>>,
+    ) -> Self {
+        Self::new(id, label)
+            .size(ControlSize::Small)
+            .variant(ButtonVariant::Ghost)
+            .when_some(selected.into(), Self::choice)
+            .full_width()
+            .justify_start()
+    }
+
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
@@ -183,12 +206,23 @@ impl RenderOnce for ActionButton {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let m = self.size.metrics(self.density);
         let icon_only = self.icon_only && self.icon.is_some();
+        let tooltip = self
+            .tooltip
+            .or_else(|| icon_only.then(|| self.label.clone()));
+        let variant = if self.selected == Some(true) {
+            ButtonVariant::Primary
+        } else {
+            self.variant
+        };
         styled_control(
             base::Button::new(self.id)
                 .disabled(self.disabled)
                 .accessibility_label(self.label.clone())
+                .when_some(self.selected, |button, selected| {
+                    button.selected(selected).aria_toggled(selected.into())
+                })
                 .when_some(self.focus, |button, focus| button.track_focus(&focus)),
-            self.variant.skin(),
+            variant.skin(),
             self.disabled,
             self.sample,
         )
@@ -209,7 +243,7 @@ impl RenderOnce for ActionButton {
         .when(!icon_only, |s| s.child(self.label))
         .when_some(self.trailing_icon, |s, icon| s.child(icon.element()))
         .when_some(self.trailing, |s, text| s.child(div().flex_1()).child(text))
-        .when_some(self.tooltip, |s, text| {
+        .when_some(tooltip, |s, text| {
             s.tooltip(move |window, cx| {
                 component::tooltip::Tooltip::new(text.clone()).build(window, cx)
             })

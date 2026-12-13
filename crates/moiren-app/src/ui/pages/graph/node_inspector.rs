@@ -100,7 +100,6 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 button("node-name-confirm", t!("Confirm rename"))
                     .icon(ActionIcon::Check)
                     .icon_only()
-                    .tooltip(t!("Confirm rename"))
                     .on_click({
                         let this = cx.entity();
                         move |_, _, cx| {
@@ -112,7 +111,6 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 button("node-name-cancel", t!("Cancel rename"))
                     .icon(ActionIcon::Cancel)
                     .icon_only()
-                    .tooltip(t!("Cancel rename"))
                     .on_click({
                         let this = cx.entity();
                         move |_, _, cx| {
@@ -133,7 +131,6 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .variant(ButtonVariant::Ghost)
                     .icon(ActionIcon::Pencil)
                     .icon_only()
-                    .tooltip(t!("Rename"))
                     .track_focus(&shell.inspector.rename_focus)
                     .on_click({
                         let this = cx.entity();
