@@ -12,6 +12,7 @@ members = [
     "crates/app/moiren-project",
     "crates/app/moiren-service",
     "crates/desktop/moiren-plugin-host",
+    "crates/desktop/moiren-ui-kit",
 ]
 exclude = ["vendor/gpui-pre"]
 

@@ -24,8 +24,8 @@ use gpui_kit::InteractiveElement;
 use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode, ScrollbarStyles};
 use gpui_kit::*;
 
-use crate::ui::observe::TestObserve;
-use crate::ui::theme;
+use crate::observe::TestObserve;
+use crate::theme;
 
 /// Hit strip across the content edge. Narrower than the library default
 /// (16px) so the bar reads as Firefox's thin overlay, still wide enough to
@@ -121,7 +121,7 @@ pub fn overlay_scrollbar(
 }
 
 /// Shared scrollbar styling for viewports painted directly onto a canvas.
-pub(crate) fn styled_scrollbar(
+pub fn styled_scrollbar(
     handle: &(impl ScrollbarHandle + Clone),
     axis: ScrollbarAxis,
     scale: f32,
@@ -133,7 +133,7 @@ pub(crate) fn styled_scrollbar(
 }
 
 /// The vertical hit strip includes the transparent track around the thumb.
-pub(crate) fn vertical_scrollbar_track(viewport: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+pub fn vertical_scrollbar_track(viewport: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     let width = px(TRACK_WIDTH * scale);
     Bounds::new(
         point(viewport.right() - width, viewport.top()),
@@ -194,7 +194,7 @@ mod tests {
         Styled, Window, div, point, px,
     };
 
-    use crate::ui::observe::TestObserve;
+    use crate::observe::TestObserve;
 
     /// Ten 50px rows in a 100px viewport: 400px of vertical overflow.
     struct SpikeView {

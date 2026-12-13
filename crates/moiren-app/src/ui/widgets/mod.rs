@@ -1,19 +1,15 @@
-//! Shared native components and status text helpers.
+//! Shared kit controls plus the application-specific asset and model adapters.
 
 pub mod action_assets;
-pub(super) mod action_style;
-pub mod actions;
-pub mod anchored_popover;
-pub mod fader;
 pub mod meters;
-pub mod navigation;
-pub mod occluding_page;
-pub mod overlay_scrollbar;
 pub(crate) mod rotary;
-pub mod scroll_step;
-pub mod segmented;
 
-#[cfg(all(test, feature = "gpui-test"))]
-mod action_tests;
-#[cfg(all(test, feature = "gpui-test"))]
-mod segmented_tests;
+pub use moiren_ui_kit::widgets::{
+    actions, anchored_popover, fader, navigation, occluding_page, overlay_scrollbar, scroll_step,
+    segmented,
+};
+
+#[cfg(feature = "component-gallery")]
+pub(super) mod action_style {
+    pub use moiren_ui_kit::widgets::SampleState;
+}

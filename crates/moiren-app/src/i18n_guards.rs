@@ -29,7 +29,6 @@ use std::path::{Path, PathBuf};
 mod i18n_roots;
 use i18n_roots::SOURCE_ROOTS;
 
-const UI_DIR: &str = "src/ui";
 // The catalog lives beside the moiren-i18n crate since the S2 split.
 const CATALOG_YML: &str = "../foundation/moiren-i18n/locales/zh-CN.yml";
 
@@ -501,10 +500,13 @@ fn rel_path(src_root: &Path, path: &Path) -> String {
 
 #[test]
 fn debug_format_does_not_reach_ui_text() {
-    let src_root = manifest_path("src");
-    let ui_root = manifest_path(UI_DIR);
-    let files = collect_rs_files(&ui_root);
+    let src_root = manifest_path("..");
+    let mut files = collect_rs_files(&src_root.join("moiren-app/src/ui"));
     assert!(files.len() > 30, "ui source tree went missing");
+    let kit = src_root.join(i18n_roots::KIT_ROOT);
+    let controls = collect_rs_files(&kit);
+    assert!(controls.contains(&kit.join("widgets/fader.rs")));
+    files.extend(controls);
 
     let mut leaks = Vec::new();
     let mut debug_calls = 0;
@@ -759,7 +761,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     // Toolbar page tabs: src/ui/pages/mod.rs `Page::title`.
     "Graph",
     "Matrix",
-    // Window controls: src/ui/widgets/navigation.rs `WindowAction::label`.
+    // Window controls: crates/desktop/moiren-ui-kit/src/widgets/navigation.rs `WindowAction::label`.
     "Minimize window",
     "Maximize window",
     "Close window",

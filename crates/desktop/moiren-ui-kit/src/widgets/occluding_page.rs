@@ -15,7 +15,7 @@ use gpui_kit::*;
 /// Claims a popover subtree's presses: the press stops at the popover and
 /// never reaches the [`occluding_page`] behind it, so inside clicks cannot
 /// close the popover that owns them.
-pub(crate) fn claim_presses<E: InteractiveElement>(element: E) -> E {
+pub fn claim_presses<E: InteractiveElement>(element: E) -> E {
     element.on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn claim_presses<E: InteractiveElement>(element: E) -> E {
 /// popovers that own their keyboard dismissal (a popover whose host page
 /// peels it on Escape itself — the settings value menu — passes `false`);
 /// `popover` is the claimed popover subtree ([`claim_presses`]).
-pub(crate) fn occluding_page(
+pub fn occluding_page(
     id: &'static str,
     escape_closes: bool,
     dismiss: impl Fn(&mut App) + Clone + 'static,

@@ -1,7 +1,7 @@
 //! Real native events verify the segmented contract independently of audio hardware.
 
-use crate::ui::widgets::actions::Density;
-use crate::ui::widgets::segmented::SegmentedControl;
+use crate::widgets::actions::Density;
+use crate::widgets::segmented::SegmentedControl;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use std::{cell::Cell, rc::Rc};

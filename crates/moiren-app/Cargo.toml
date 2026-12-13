@@ -26,6 +26,7 @@ moiren-project = { path = "../app/moiren-project" }
 moiren-engine = { path = "../moiren-engine", features = ["mp3", "flac"] }
 moiren-i18n = { path = "../foundation/moiren-i18n" }
 moiren-plugin-host = { path = "../desktop/moiren-plugin-host" }
+moiren-ui-kit = { path = "../desktop/moiren-ui-kit" }
 moiren-plugins = { path = "../moiren-plugins" }
 moiren-signal = { path = "../moiren-signal" }
 moiren-windows-audio = { path = "../moiren-windows-audio" }
@@ -52,14 +53,14 @@ sha2 = "0.11.1"
 
 [features]
 # UI headless tests activate gpui-kit test-support without affecting release builds.
-gpui-test = ["gpui-kit/test-support", "moiren-service/test-support"]
+gpui-test = ["gpui-kit/test-support", "moiren-service/test-support", "moiren-ui-kit/gpui-test"]
 # Native capture diagnostics; never enabled in ordinary application builds.
 ui-profiler = ["gpui-test", "gpui-kit/profiler"]
 # Explicit target service/VAD integration probe; ordinary builds never run it.
 vad-integration-probe = ["moiren-service/vad-integration-probe"]
 # Native design-review gallery; only the component_preview example consumes it,
 # so the module stays out of ordinary application builds.
-component-gallery = []
+component-gallery = ["moiren-ui-kit/component-gallery"]
 
 [[example]]
 name = "ui_capture"

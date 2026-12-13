@@ -1,0 +1,106 @@
+//! Action icon paths resolved by the application's asset source.
+
+use crate::theme::controls;
+use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::{IntoElement, px};
+
+#[derive(Clone, Copy, Debug)]
+pub enum ActionIcon {
+    Plus,
+    Settings,
+    Graph,
+    Mixer,
+    Matrix,
+    Devices,
+    Minimize,
+    Maximize,
+    Close,
+    Cursor,
+    HandMove,
+    ZoomOut,
+    ZoomIn,
+    Wave,
+    Sliders,
+    ListDetails,
+    ChevronDown,
+    Play,
+    Stop,
+    Record,
+    Pause,
+    Pencil,
+    Trash,
+    Link,
+    Unlink,
+    Volume,
+    VolumeOff,
+    Check,
+    Cancel,
+    Restore,
+    Adjustments,
+    Plug,
+    Users,
+    Activity,
+    ArrowRight,
+    ZoomScan,
+    ArrowBarToRight,
+    RepeatOnce,
+    Repeat,
+    ArrowsShuffle,
+}
+
+impl ActionIcon {
+    /// The asset path is a literal: every toolbar rebuild used to pay a
+    /// format! allocation for a string that never varies per variant.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Plus => "figma-actions/plus.svg",
+            Self::Settings => "icons/settings.svg",
+            Self::Graph => "figma-actions/graph.svg",
+            Self::Mixer => "icons/sliders.svg",
+            Self::Matrix => "icons/route.svg",
+            Self::Devices => "icons/devices.svg",
+            Self::Minimize => "figma-actions/minimize.svg",
+            Self::Maximize => "figma-actions/maximize.svg",
+            Self::Close => "figma-actions/close.svg",
+            Self::Cursor => "icons/cursor-arrow.svg",
+            Self::HandMove => "icons/hand-move.svg",
+            Self::ZoomOut => "icons/minus.svg",
+            Self::ZoomIn => "icons/plus.svg",
+            Self::Wave => "icons/wave.svg",
+            Self::Sliders => "icons/sliders.svg",
+            Self::ListDetails => "icons/list-details.svg",
+            Self::ChevronDown => "icons/chevron-down.svg",
+            Self::Play => "icons/player-play.svg",
+            Self::Stop => "icons/player-stop.svg",
+            Self::Record => "icons/player-record.svg",
+            Self::Pause => "icons/player-pause.svg",
+            Self::Pencil => "icons/pencil.svg",
+            Self::Trash => "icons/trash.svg",
+            Self::Link => "icons/link.svg",
+            Self::Unlink => "icons/unlink.svg",
+            Self::Volume => "icons/speaker.svg",
+            Self::VolumeOff => "icons/volume-off.svg",
+            Self::Check => "icons/check.svg",
+            Self::Cancel => "icons/x.svg",
+            Self::Restore => "icons/arrow-back-up.svg",
+            Self::Adjustments => "icons/adjustments.svg",
+            Self::Plug => "icons/plug.svg",
+            Self::Users => "icons/users.svg",
+            Self::Activity => "icons/activity.svg",
+            Self::ArrowRight => "icons/arrow-right.svg",
+            Self::ZoomScan => "icons/zoom-scan.svg",
+            Self::ArrowBarToRight => "icons/arrow-bar-to-right.svg",
+            Self::RepeatOnce => "icons/repeat-once.svg",
+            Self::Repeat => "icons/repeat.svg",
+            Self::ArrowsShuffle => "icons/arrows-shuffle.svg",
+        }
+    }
+
+    pub fn element(self) -> impl IntoElement {
+        // Kit's Icon resolves inherited text color before painting Svg. A bare
+        // Svg with no explicit color silently skips painting in this GPUI version.
+        Icon::default()
+            .path(self.path())
+            .with_size(Size::Size(px(controls::ICON)))
+    }
+}

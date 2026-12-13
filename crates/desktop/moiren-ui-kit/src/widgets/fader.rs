@@ -1,7 +1,7 @@
 //! One numerical scale for the main Mixer's fader, ruler and meters.
-use crate::ui::observe::TestObserve;
-use crate::ui::theme;
-use crate::ui::widgets::scroll_step::{ScrollGesture, scroll_gesture};
+use crate::observe::TestObserve;
+use crate::theme;
+use crate::widgets::scroll_step::{ScrollGesture, scroll_gesture};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use moiren_i18n::t;
@@ -113,7 +113,7 @@ pub fn ruler() -> Div {
     )
 }
 
-pub(super) fn paint_text(
+fn paint_text(
     text: &str,
     origin: Point<Pixels>,
     font_size: f32,
@@ -146,7 +146,7 @@ pub(super) fn paint_text(
 /// family, weight and color are compile-time constants of the shared
 /// painter above, and any future parameterization must join the key.
 #[derive(Default)]
-pub(crate) struct LabelShapes {
+pub struct LabelShapes {
     /// Shaped lines grouped by font size (raw `f32` bits): the inner maps
     /// look up by `&str`, so a hit never allocates.
     lines: HashMap<u32, HashMap<String, gpui_kit::ShapedLine>>,
@@ -174,7 +174,7 @@ impl LabelShapes {
     /// then paint exactly like the free [`paint_text`]. The signature mirrors
     /// that free painter one receiver wider.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn paint_text(
+    pub fn paint_text(
         &mut self,
         text: &str,
         origin: Point<Pixels>,
@@ -234,19 +234,19 @@ impl LabelShapes {
     }
 }
 
-#[cfg(all(test, feature = "gpui-test"))]
+#[cfg(feature = "gpui-test")]
 impl LabelShapes {
     /// How many shaper runs the cache has needed, and how many distinct
     /// (text, size) entries it holds. Every run inserts exactly one entry,
     /// so the pair pins "one shape per distinct label, everything else is a
     /// lookup".
-    pub(crate) fn stats(&self) -> (usize, usize) {
+    pub fn stats(&self) -> (usize, usize) {
         let entries: usize = self.lines.values().map(HashMap::len).sum();
         (self.census.shapes, entries)
     }
 
     /// The distinct texts painted through the cache so far.
-    pub(crate) fn painted(&self) -> std::collections::BTreeSet<String> {
+    pub fn painted(&self) -> std::collections::BTreeSet<String> {
         self.census.painted.clone()
     }
 }

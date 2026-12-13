@@ -140,7 +140,7 @@ const ALLOWED_RUNTIME_KEYS: &[&str] = &[
     "Makeup gain",
     "Output gain",
     "Dry / wet",
-    // Window controls: `WindowAction::label` in src/ui/widgets/navigation.rs.
+    // Window controls: `WindowAction::label` in crates/desktop/moiren-ui-kit/src/widgets/navigation.rs.
     "Minimize window",
     "Maximize window",
     "Close window",
