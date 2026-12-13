@@ -438,8 +438,11 @@ pub(crate) fn stereo_controls(
 
 #[cfg(all(test, feature = "gpui-test"))]
 mod tests {
-    use super::*;
+    use super::{heading, inspector_caption, label, theme};
+    use gpui_kit::prelude::*;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Context, IntoElement, Render, Window, div, px};
+    use moiren_ui_kit::observe::TestObserve;
 
     struct TextProbes;
 

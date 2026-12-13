@@ -496,7 +496,7 @@ impl RenderOnce for ToggleIconButton {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ButtonVariant, IconIntent, theme};
 
     /// `0xRRGGBB`, because `Hsla` has no `PartialEq`.
     fn rgb8(color: gpui_kit::Hsla) -> u32 {
