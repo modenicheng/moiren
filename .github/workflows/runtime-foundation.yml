@@ -28,6 +28,7 @@ jobs:
       rtcheck: ${{ steps.surfaces.outputs.rtcheck }}
       vad: ${{ steps.surfaces.outputs.vad }}
       app: ${{ steps.surfaces.outputs.app }}
+      windows_pkgs: ${{ steps.surfaces.outputs.windows_pkgs }}
       any: ${{ steps.surfaces.outputs.any }}
       linux_any: ${{ steps.surfaces.outputs.linux_any }}
       linux_test_features: ${{ steps.surfaces.outputs.linux_test_features }}
@@ -227,6 +228,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     env:
+      # Word-split on purpose: the cargo -p list is space-separated.
+      WINDOWS_PKGS: ${{ needs.changes.outputs.windows_pkgs }}
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -262,17 +265,30 @@ jobs:
           cache-directories: ${{ runner.temp }}/moiren-cache
       - name: Sync source mtimes with restored Cargo cache
         run: python .github/scripts/sync-cache-mtimes.py --manifest "${RUNNER_TEMP}/moiren-cache/file-hashes.json"
-      - name: Run moiren-app tests and headless checks
+      - name: Run Windows-only crate tests and headless checks
         env:
-          # From moiren-app's [package.metadata.moiren.ci] features-test.
+          # pkg/feature csv derived from the crates'
+          # [package.metadata.moiren.ci] tables by detect-changes.sh.
           FEATURES: ${{ needs.changes.outputs.windows_test_features }}
         run: |
           rm -rf target/tmp
           mkdir -p target/tmp
-          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features "$FEATURES"
-          cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features "$FEATURES" --example vad_integration
-          cargo +stable test --locked --doc -p moiren-app --features "$FEATURES"
-          cargo +stable run --locked -p moiren-app --features "$FEATURES" -- --gain 0.25
+          # Every windows-platform crate in the test set runs here; the app
+          # adds its example suite and the headless smoke run.
+          pkgs=()
+          app=false
+          for pkg in $WINDOWS_PKGS; do
+            pkgs+=(-p "$pkg")
+            if [ "$pkg" = moiren-app ]; then app=true; fi
+          done
+          cargo +stable nextest run --locked --no-tests=fail "${pkgs[@]}" --features "$FEATURES"
+          if $app; then
+            cargo +stable nextest run --locked --no-tests=fail -p moiren-app --features "$FEATURES" --example vad_integration
+          fi
+          cargo +stable test --locked --doc "${pkgs[@]}" --features "$FEATURES"
+          if $app; then
+            cargo +stable run --locked -p moiren-app --features "$FEATURES" -- --gain 0.25
+          fi
 
   clippy-linux:
     needs: changes

@@ -31,6 +31,9 @@
 #                         core/engine/windows-audio source contracts)
 #   vad                   the C++ VAD driver host suites
 #   app                   true when a windows-platform crate is in the test set
+#   windows_pkgs          the windows-platform crates in pkgs; the app job's
+#                         `-p` list, so a new windows-only crate needs no
+#                         workflow edit
 #   any                   true when any Windows test surface applies
 #   linux_any             true when any Linux test surface applies
 #   linux_test_features   pkg/feature csv for the portable test lanes
@@ -305,7 +308,10 @@ miri_pkgs = [n for n in pkgs if crates[n]["miri"]]
 # windows-audio closure transitively covers the other two. Test-only changes
 # below windows-audio leave the harness alone.
 rtcheck = rtcheck_path or bool(closure.get("moiren-windows-audio"))
-app = any(crates[n]["platform"] == "windows" for n in pkgs)
+# Windows-only crates (the desktop GPUI stack) have no Linux lane; the app
+# job runs exactly this list, so adding one needs no workflow edit.
+windows_pkgs = [n for n in pkgs if crates[n]["platform"] == "windows"]
+app = bool(windows_pkgs)
 any_flag = bool(pkgs) or rtcheck
 linux_any = bool(linux_pkgs) or rtcheck
 
@@ -318,8 +324,7 @@ def feature_csv(names, key):
 linux_test_features = feature_csv(linux_pkgs, "ftest")
 linux_lint_features = feature_csv(linux_lint, "flint")
 windows_lint_features = feature_csv(lint, "flint")
-windows_test_features = feature_csv(
-    [n for n in pkgs if crates[n]["platform"] == "windows"], "ftest")
+windows_test_features = feature_csv(windows_pkgs, "ftest")
 
 entries = [
     json.dumps(row, separators=(",", ":"))
@@ -349,6 +354,7 @@ lines = [
     f"app={flag(app)}",
     f"any={flag(any_flag)}",
     f"linux_any={flag(linux_any)}",
+    f"windows_pkgs={join(windows_pkgs)}",
     f"linux_test_features={linux_test_features}",
     f"linux_lint_features={linux_lint_features}",
     f"windows_lint_features={windows_lint_features}",
@@ -366,6 +372,7 @@ print(
     f"linux_pkgs=[{join(linux_pkgs)}] lint=[{join(lint)}] "
     f"linux_lint=[{join(linux_lint)}] miri=[{join(miri_pkgs)}] "
     f"miri_jobs={len(entries)} rtcheck={flag(rtcheck)} vad={flag(vad)} "
-    f"app={flag(app)} any={flag(any_flag)} linux_any={flag(linux_any)}",
+    f"app={flag(app)} windows=[{join(windows_pkgs)}] "
+    f"any={flag(any_flag)} linux_any={flag(linux_any)}",
     file=sys.stderr)
 PY

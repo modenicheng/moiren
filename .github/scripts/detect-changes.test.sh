@@ -56,6 +56,7 @@ assert app-only miri_matrix '[]' "$(value "$out" miri_matrix)"
 assert app-only rtcheck false "$(value "$out" rtcheck)"
 assert app-only vad false "$(value "$out" vad)"
 assert app-only app true "$(value "$out" app)"
+assert app-only windows_pkgs 'moiren-app' "$(value "$out" windows_pkgs)"
 assert app-only any true "$(value "$out" any)"
 assert app-only linux_any false "$(value "$out" linux_any)"
 
@@ -72,6 +73,7 @@ assert engine engine-unsafe-tree true "$(case "$engine_matrix" in *'{"package":"
 assert engine rtcheck true "$(value "$out" rtcheck)"
 assert engine vad false "$(value "$out" vad)"
 assert engine app true "$(value "$out" app)"
+assert engine windows_pkgs 'moiren-app' "$(value "$out" windows_pkgs)"
 assert engine linux_any true "$(value "$out" linux_any)"
 
 # Core and signal fan out to their dependents. moiren-signal does not depend
@@ -127,6 +129,7 @@ assert rtcheck linux_pkgs '' "$(value "$out" linux_pkgs)"
 assert rtcheck lint_pkgs '' "$(value "$out" lint_pkgs)"
 assert rtcheck rtcheck true "$(value "$out" rtcheck)"
 assert rtcheck app false "$(value "$out" app)"
+assert rtcheck windows_pkgs '' "$(value "$out" windows_pkgs)"
 assert rtcheck any true "$(value "$out" any)"
 assert rtcheck linux_any true "$(value "$out" linux_any)"
 
@@ -142,6 +145,7 @@ assert inert pkgs '' "$(value "$out" pkgs)"
 assert inert miri_matrix '[]' "$(value "$out" miri_matrix)"
 assert inert vad false "$(value "$out" vad)"
 assert inert app false "$(value "$out" app)"
+assert inert windows_pkgs '' "$(value "$out" windows_pkgs)"
 assert inert rtcheck false "$(value "$out" rtcheck)"
 
 # Root manifest, lockfile, toolchain and workflow/script edits run everything.
@@ -167,6 +171,7 @@ assert all-mode miri_pkgs "$ALL_MIRI" "$(value "$out" miri_pkgs)"
 assert all-mode rtcheck true "$(value "$out" rtcheck)"
 assert all-mode vad true "$(value "$out" vad)"
 assert all-mode app true "$(value "$out" app)"
+assert all-mode windows_pkgs 'moiren-app' "$(value "$out" windows_pkgs)"
 assert all-mode any true "$(value "$out" any)"
 assert all-mode linux_any true "$(value "$out" linux_any)"
 
@@ -196,6 +201,7 @@ out=$(surfaces 'crates/moiren-core/README.md')
 assert crate-doc pkgs 'moiren-core' "$(value "$out" pkgs)"
 assert crate-doc lint_pkgs 'moiren-core' "$(value "$out" lint_pkgs)"
 assert crate-doc app false "$(value "$out" app)"
+assert crate-doc windows_pkgs '' "$(value "$out" windows_pkgs)"
 
 # Test-only crate change: the crate keeps its own test, lint and Miri surface
 # but dependents do not re-test, and rt-check — which pins engine source
@@ -207,6 +213,7 @@ assert engine-tests-only lint_pkgs 'moiren-engine' "$(value "$out" lint_pkgs)"
 assert engine-tests-only linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 assert engine-tests-only miri_pkgs 'moiren-engine' "$(value "$out" miri_pkgs)"
 assert engine-tests-only app false "$(value "$out" app)"
+assert engine-tests-only windows_pkgs '' "$(value "$out" windows_pkgs)"
 assert engine-tests-only rtcheck false "$(value "$out" rtcheck)"
 assert engine-tests-only any true "$(value "$out" any)"
 assert engine-tests-only linux_test_features 'moiren-engine/mp3,moiren-engine/flac' "$(value "$out" linux_test_features)"
@@ -221,6 +228,7 @@ assert engine-fixture rtcheck true "$(value "$out" rtcheck)"
 out=$(surfaces 'crates/moiren-app/examples/ui_capture.rs')
 assert examples-only pkgs 'moiren-app' "$(value "$out" pkgs)"
 assert examples-only app true "$(value "$out" app)"
+assert examples-only windows_pkgs 'moiren-app' "$(value "$out" windows_pkgs)"
 
 # Feature csv outputs follow the selected set; lint lanes carry the extra
 # probe features.
