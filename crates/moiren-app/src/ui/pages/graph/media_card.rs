@@ -331,10 +331,6 @@ pub(in crate::ui) fn sync_media_scroll(shell: &StudioShell, cx: &App) {
     }
 }
 
-pub(in crate::ui::pages::graph) type ScrollMedia = Box<
-    dyn Fn((moiren_core::graph::NodeId, Point<Pixels>, f32, f32), &mut Window, &mut App) -> bool,
->;
-
 /// Opens the system file dialog and dispatches one
 /// [`AppRequest::ImportMedia`] for `node` with the chosen paths.
 /// `directories == false` picks files, `true` picks a folder; both allow
@@ -516,43 +512,24 @@ pub(in crate::ui::pages::graph) fn press(
     })
 }
 
-/// The media list wheel: the application rows' gates (hand tool, any
-/// in-flight gesture, HUD under the cursor) return unconsumed, and the
-/// offset is clamped against the window's remaining range before it is
-/// written — a shrunk list cannot rest past its own limit.
-pub(in crate::ui::pages::graph) fn scroll(this: &Entity<StudioShell>) -> ScrollMedia {
-    let this = this.clone();
-    Box::new(move |(node, position, delta, limit), window, cx| {
-        this.update(cx, |shell, cx| {
-            if shell.graph_gestures.hand_tool
-                || shell.drag_active()
-                || shell
-                    .graph_view
-                    .overlays
-                    .rects()
-                    .iter()
-                    .any(|hud| hud.contains(&position))
-            {
-                return false;
-            }
-            let offsets = &shell.graph_view.media_scroll;
-            let previous = offsets.get(node).min(limit);
-            let next = (previous - delta).clamp(0., limit);
-            if next != previous {
-                offsets.set(node, next);
-                // Scrolling moves the rows under a stationary cursor; the
-                // stale hover dies here and the next pointer report
-                // re-resolves it.
-                clear_hovered_row(shell);
-                cx.notify();
-                // The tooltip hangs off the scrolled rows: re-derive it from
-                // where the pointer now rests — a no-op unless the hit says
-                // something new.
-                super::media_tooltip::sync(shell, window, cx);
-            }
-            true
-        })
-    })
+pub(super) fn scroll(
+    shell: &mut StudioShell,
+    node: moiren_core::graph::NodeId,
+    delta: f32,
+    limit: f32,
+    window: &mut Window,
+    cx: &mut Context<StudioShell>,
+) {
+    let offsets = &shell.graph_view.media_scroll;
+    let previous = offsets.get(node).min(limit);
+    let next = (previous - delta).clamp(0., limit);
+    if next != previous {
+        offsets.set(node, next);
+        // Scrolling moves the rows under a stationary cursor.
+        clear_hovered_row(shell);
+        cx.notify();
+        super::media_tooltip::sync(shell, window, cx);
+    }
 }
 
 /// Ends the media hover without a pointer report — the list wheel's path,

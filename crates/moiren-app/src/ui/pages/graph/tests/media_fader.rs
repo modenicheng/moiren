@@ -219,7 +219,7 @@ fn wheeling_over_the_media_fader_steps_the_gain_up(cx: &mut gpui_kit::TestAppCon
     cx.simulate_mouse_move(center, None, Modifiers::default());
     cx.simulate_event(ScrollWheelEvent {
         position: center,
-        delta: ScrollDelta::Lines(point(0., 1.)),
+        delta: ScrollDelta::Lines(point(0., 3.)),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
     });
@@ -228,10 +228,146 @@ fn wheeling_over_the_media_fader_steps_the_gain_up(cx: &mut gpui_kit::TestAppCon
             .node(node)
             .is_some_and(|entry| entry.mixer.gain > before_gain)
     });
+    assert_close((20. * strip_gain(&view, cx, node).log10()) as f32, 1.);
     let after = canvas_frame(&view, cx);
     assert_close(after.camera.zoom, before_camera.zoom);
     assert_close(after.camera.pan_x, before_camera.pan_x);
     assert_close(after.camera.pan_y, before_camera.pan_y);
+    finish_service(runtime);
+}
+
+fn touchpad(
+    cx: &mut VisualTestContext,
+    position: Point<Pixels>,
+    phase: TouchPhase,
+    dx: f32,
+    dy: f32,
+) {
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+        modifiers: Modifiers::default(),
+        touch_phase: phase,
+    });
+}
+
+#[gpui_kit::test]
+fn a_canvas_pan_stays_a_pan_when_the_media_fader_passes_under_the_pointer(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime, node, dial, _) = media_fader_rig(cx);
+    let before = canvas_frame(&view, cx).camera;
+    let pointer = dial.center() + point(px(48.), px(0.));
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    touchpad(cx, pointer, TouchPhase::Started, 48., 0.);
+    let panned = canvas_frame(&view, cx);
+    assert_close(panned.camera.pan_x, before.pan_x + 48.);
+    let sent = view.read_with(cx, |shell, cx| shell.state.read(cx).dispatched.len());
+    touchpad(cx, pointer, TouchPhase::Moved, 0., -24.);
+    view.read_with(cx, |shell, cx| {
+        assert_eq!(shell.state.read(cx).dispatched.len(), sent)
+    });
+    let after = canvas_frame(&view, cx);
+    assert_close(after.camera.pan_y, before.pan_y - 24.);
+    assert_eq!(strip_gain(&view, cx, node), 1.);
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn the_media_fader_tracks_vertical_touchpad_travel_like_a_strip(cx: &mut gpui_kit::TestAppContext) {
+    use crate::ui::widgets::fader::FaderScale;
+    let (view, cx, runtime, node, dial, scale) = media_fader_rig(cx);
+    let pointer = dial.center();
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    // No service poll between samples: the second delta builds on the first.
+    // The cap's extra grab area overhangs both ends of the actual rail.
+    let rail =
+        f32::from(dial.size.height) - crate::ui::theme::card::VIRTUAL_INPUT_FADER_GRAB * scale;
+    let travel = rail * 0.05;
+    touchpad(cx, pointer, TouchPhase::Started, 0., -travel);
+    touchpad(cx, pointer, TouchPhase::Moved, 0., -travel);
+    touchpad(cx, pointer, TouchPhase::Ended, 0., 0.);
+    wait_until(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            !shell.state.read(cx).pending_request
+        })
+    });
+    let actual = FaderScale::position(strip_gain(&view, cx, node));
+    assert_close(actual, FaderScale::position(1.) - 0.1);
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn horizontal_start_on_a_fader_pans_until_a_new_vertical_gesture(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (view, cx, runtime, node, dial, _) = media_fader_rig(cx);
+    let before = canvas_frame(&view, cx).camera;
+    let pointer = dial.center();
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    touchpad(cx, pointer, TouchPhase::Started, 3., 1.);
+    touchpad(cx, pointer, TouchPhase::Moved, 0., -8.);
+    touchpad(cx, pointer, TouchPhase::Ended, 0., 0.);
+    let after = canvas_frame(&view, cx).camera;
+    assert_close(after.pan_x, before.pan_x + 3.);
+    assert_close(after.pan_y, before.pan_y - 7.);
+    view.read_with(cx, |shell, cx| {
+        assert!(!shell.state.read(cx).pending_request)
+    });
+    touchpad(cx, pointer, TouchPhase::Started, 0., -8.);
+    touchpad(cx, pointer, TouchPhase::Cancelled, 0., 0.);
+    wait_for_graph(&view, cx, |graph| graph.node(node).unwrap().mixer.gain > 1.);
+    assert_eq!(canvas_frame(&view, cx).camera, after);
+    touchpad(cx, pointer, TouchPhase::Moved, 0., -8.);
+    assert_close(canvas_frame(&view, cx).camera.pan_y, after.pan_y - 8.);
+    finish_service(runtime);
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn virtual_input_scroll_stays_with_the_original_strip(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime, _) = virtual_input_shell(cx, 0);
+    let frame = canvas_frame(&view, cx);
+    let mut strips = frame
+        .world
+        .nodes
+        .iter()
+        .zip(&frame.nodes)
+        .filter(|(_, layout)| layout.virtual_fader);
+    let (source, a) = strips.next().unwrap();
+    let (_, b) = strips.next().unwrap();
+    let p = frame.window_rect(a.knobs[0].dial).center();
+    let q = frame.window_rect(b.knobs[0].dial).center();
+    let travel = a.meter.size.height * 0.04;
+    cx.simulate_mouse_move(p, None, Modifiers::default());
+    touchpad(cx, p, TouchPhase::Started, 0., -travel);
+    render(cx);
+    touchpad(cx, q, TouchPhase::Moved, 0., -travel);
+    touchpad(cx, q, TouchPhase::Ended, 0., 0.);
+    render(cx);
+    view.read_with(cx, |shell, cx| {
+        let sent: Vec<_> = shell
+            .state
+            .read(cx)
+            .dispatched
+            .iter()
+            .filter_map(|request| match request {
+                AppRequest::EditGraph(GraphEdit::SetStripGain { node, gain }) => {
+                    Some((*node, *gain))
+                }
+                _ => None,
+            })
+            .collect();
+        let id = source.node_id.unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|(node, _)| *node == id));
+        let value = source.knobs[0].position + 0.08;
+        assert_close(KnobControl::VirtualInputGain.position(sent[1].1), value);
+        let painted = shell.graph_view.canvas_frame.read().unwrap();
+        assert_close(painted.fader_value(source).unwrap(), value);
+        assert_eq!(painted.camera, frame.camera);
+    });
     finish_service(runtime);
 }
 

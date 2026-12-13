@@ -34,7 +34,7 @@ pub(in crate::ui) fn paint_virtual_fader(
             point(dial.left(), px(axis.center(1.))),
             size(dial.size.width, px(axis.center(0.) - axis.center(1.))),
         );
-        let y = px(axis.center(knob.position));
+        let y = px(axis.center(frame.fader_value(node).unwrap_or(knob.position)));
         let unity = px(axis.center(knob.origin));
         let scale = layout.scale;
         let middle = track.center().x;

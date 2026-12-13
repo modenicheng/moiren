@@ -331,7 +331,7 @@ pub(in crate::ui) fn paint_node(
                     let color = theme::TEXT_MUTED;
                     let line = shapes.fitted(
                         window,
-                        &knob.value_text,
+                        &frame.fader_text(node, knob),
                         ShapeStyle::new(
                             readout.font_size / scale,
                             theme::FONT_MONO,

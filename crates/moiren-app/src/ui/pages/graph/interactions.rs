@@ -187,7 +187,7 @@ pub(super) fn background_move(
                 {
                     return;
                 }
-                press_knob_drag(shell, position, y, cx);
+                press_knob_drag(shell, position, y, window, cx);
                 press_selection_drag(shell, x, y, cx);
                 press_node_drag(shell, window, x, y, cx);
                 press_pan_grab(shell, x, y, cx);
@@ -213,6 +213,7 @@ pub(super) fn background_move(
 /// fields are the only state.
 fn background_release(shell: &mut StudioShell, x: f32, y: f32, cx: &mut Context<StudioShell>) {
     shell.graph_gestures.pan_grab = None;
+    card_fader::release(shell, cx);
     shell.graph_gestures.knob_drag = None;
     let application_ended = shell.graph_gestures.application.take().is_some();
     // The reorder gesture ends here too when its release
@@ -430,6 +431,7 @@ fn press_knob_drag(
     shell: &mut StudioShell,
     position: Point<Pixels>,
     y: f32,
+    window: &mut Window,
     cx: &mut Context<StudioShell>,
 ) {
     if let Some(super::KnobDrag {
@@ -445,20 +447,28 @@ fn press_knob_drag(
         } else {
             control.drag(start_value, f64::from(y - start_axis))
         };
-        let edit = {
-            let state = shell.state.read(cx);
-            state
-                .snapshot
-                .graph
-                .node(id)
-                .and_then(|entry| control.edit(id, entry, value))
-        };
-        if let Some(edit) = edit {
-            shell
-                .state
-                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
-            cx.notify();
-        }
+        change_knob(shell, id, control, value, window, cx);
+    }
+}
+
+fn change_knob(
+    shell: &StudioShell,
+    id: moiren_core::graph::NodeId,
+    control: graph_canvas::KnobControl,
+    value: f64,
+    window: &mut Window,
+    cx: &mut Context<StudioShell>,
+) {
+    if control == graph_canvas::KnobControl::VirtualInputGain {
+        card_fader::change(shell, id, control.position(value), window, cx);
+        return;
+    }
+    let entry = shell.state.read(cx).snapshot.graph.node(id);
+    if let Some(edit) = entry.and_then(|entry| control.edit(id, entry, value)) {
+        shell
+            .state
+            .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+        cx.notify();
     }
 }
 
@@ -597,6 +607,7 @@ pub(super) fn background_down(
                     shell.graph_gestures.application = None;
                     shell.graph_gestures.media = None;
                     shell.graph_gestures.media_seek = None;
+                    card_fader::cancel(shell);
                     shell.graph_gestures.knob_drag = None;
                 }
                 match event.button {
@@ -998,7 +1009,17 @@ pub(super) fn knob_down(
                     .snapshot
                     .graph
                     .node(node_id)
-                    .map(|entry| control.current(entry));
+                    .map(|entry| {
+                        if control == graph_canvas::KnobControl::VirtualInputGain {
+                            crate::ui::editors::fader_readout_gain(
+                                shell.graph_gestures.faders.get(&node_id),
+                                entry.mixer.gain,
+                                cx,
+                            )
+                        } else {
+                            control.current(entry)
+                        }
+                    });
                 let Some(current) = current else {
                     return;
                 };
@@ -1007,6 +1028,13 @@ pub(super) fn knob_down(
                 if shell
                     .element_double_clicked(StudioShell::element_key("knob", (node_id, control)))
                 {
+                    if control == graph_canvas::KnobControl::VirtualInputGain {
+                        if let Some(slot) = shell.graph_gestures.faders.get(&node_id) {
+                            (slot.behavior.commit)(slot.behavior.reset, window, cx);
+                            cx.notify();
+                        }
+                        return;
+                    }
                     let edit =
                         {
                             let state = shell.state.read(cx);
@@ -1032,19 +1060,14 @@ pub(super) fn knob_down(
                     if let Some(travel) = fader
                         && offset.is_none()
                     {
-                        let value = control.value_at(travel.fraction(axis));
-                        let edit = shell
-                            .state
-                            .read(cx)
-                            .snapshot
-                            .graph
-                            .node(node_id)
-                            .and_then(|entry| control.edit(node_id, entry, value));
-                        if let Some(edit) = edit {
-                            shell
-                                .state
-                                .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
-                        }
+                        change_knob(
+                            shell,
+                            node_id,
+                            control,
+                            control.value_at(travel.fraction(axis)),
+                            window,
+                            cx,
+                        );
                     }
                     shell.sync_drag_demand();
                 }
@@ -1218,43 +1241,6 @@ pub(super) fn badge(
                 anchor,
             });
             cx.notify();
-        })
-    })
-}
-
-pub(super) fn knob_wheel(
-    this: &Entity<StudioShell>,
-    world: &std::sync::Arc<CanvasWorld>,
-) -> Rc<
-    WindowAppCallback<(
-        String,
-        crate::ui::pages::graph::graph_canvas::KnobControl,
-        f32,
-    )>,
-> {
-    let this = this.clone();
-    let nodes = world.clone();
-    Rc::new(move |(id, control, notches), _, cx| {
-        this.update(cx, |shell, cx| {
-            let Some(node_id) = nodes.node_id(&id) else {
-                return;
-            };
-            let edit = {
-                let state = shell.state.read(cx);
-                state.snapshot.graph.node(node_id).and_then(|entry| {
-                    control.edit(
-                        node_id,
-                        entry,
-                        control.wheel(control.current(entry), notches as f64),
-                    )
-                })
-            };
-            if let Some(edit) = edit {
-                shell
-                    .state
-                    .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
-                cx.notify();
-            }
         })
     })
 }
