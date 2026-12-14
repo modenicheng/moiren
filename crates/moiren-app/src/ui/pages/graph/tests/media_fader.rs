@@ -263,12 +263,20 @@ fn a_canvas_pan_stays_a_pan_when_the_media_fader_passes_under_the_pointer(
     let panned = canvas_frame(&view, cx);
     assert_close(panned.camera.pan_x, before.pan_x + 48.);
     let sent = view.read_with(cx, |shell, cx| shell.state.read(cx).dispatched.len());
-    touchpad(cx, pointer, TouchPhase::Moved, 0., -24.);
+    // The first small turn must move the canvas immediately, even over the
+    // fader. Turning back must not require a second Started event either.
+    touchpad(cx, pointer, TouchPhase::Moved, 0., -0.25);
+    let corner = canvas_frame(&view, cx).camera;
+    assert_close(corner.pan_y, before.pan_y - 0.25);
+    touchpad(cx, pointer, TouchPhase::Moved, 0., -23.75);
+    touchpad(cx, pointer, TouchPhase::Moved, 0.5, 0.);
     view.read_with(cx, |shell, cx| {
         assert_eq!(shell.state.read(cx).dispatched.len(), sent)
     });
     let after = canvas_frame(&view, cx);
+    assert_close(after.camera.pan_x, before.pan_x + 48.5);
     assert_close(after.camera.pan_y, before.pan_y - 24.);
+    assert_close(after.camera.zoom, before.zoom);
     assert_eq!(strip_gain(&view, cx, node), 1.);
     finish_service(runtime);
 }
