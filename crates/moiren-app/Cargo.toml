@@ -1,6 +1,6 @@
 [package]
 name = "moiren-app"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # Integration tests build as a single binary (tests/tests.rs, matklad style);
 # auto-discovery stays off so the module files next to it are not separate
