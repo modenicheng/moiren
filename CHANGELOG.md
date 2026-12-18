@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/modenicheng/moiren/compare/v0.1.1...v0.1.2) (2026-12-18)
+
+
+### Features
+
+* **ui:** add port selection, live matrix/mixer drag-reorder, and page deselection ([a9b7dbe](https://github.com/modenicheng/moiren/commit/a9b7dbea40232bd929abaaba426cadca22e09c29))
+
 ## [0.1.1](https://github.com/modenicheng/moiren/compare/v0.1.0...v0.1.1) (2026-12-14)
 
 
