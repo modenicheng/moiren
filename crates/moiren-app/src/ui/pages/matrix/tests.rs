@@ -724,3 +724,221 @@ fn switching_selection_retires_the_armed_question(cx: &mut TestAppContext) {
     assert!(has_edge(&view, cx, source, destination), "nothing was cut");
     finish_service(runtime);
 }
+
+#[gpui_kit::test]
+fn matrix_header_click_selects_port_and_cell_click_flips_to_route(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+
+    let (first_row_port, first_row_node) = view.read_with(cx, |shell, cx| {
+        let port = shell.matrix.order.rows[0];
+        let node = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .find(|n| n.outputs().iter().any(|p| p.id() == port))
+            .unwrap()
+            .id();
+        (port, node)
+    });
+    let row_header_id = SharedString::from(format!("matrix-row-{first_row_port:?}"));
+
+    // Single click selects the port + owner node without opening the inspector.
+    cx.update(|window, cx| window.click(row_header_id.clone(), cx));
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.selection.node, Some(first_row_node));
+        assert_eq!(shell.selection.port, Some(first_row_port));
+        assert!(shell.selection.route.is_none());
+        assert!(!shell.chrome.inspector_open);
+    });
+
+    // Second click within the double-click window opens the node inspector.
+    cx.update(|window, cx| window.click(row_header_id, cx));
+    settle_panels(cx);
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.chrome.inspector_open);
+    });
+    assert!(
+        cx.update(|window, _| window.try_find("graph-inspector").is_some()),
+        "holding a port/node on Matrix must show the node inspector"
+    );
+
+    // Clicking a route cell drops node & port selection and flips to the connection inspector.
+    cx.update(|window, cx| window.click("route-0-0", cx));
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.selection.node.is_none());
+        assert!(shell.selection.port.is_none());
+        assert!(shell.selection.route.is_some());
+    });
+    assert!(
+        cx.update(|window, _| window.try_find("matrix-inspector").is_some()),
+        "holding a route on Matrix must show the connection inspector"
+    );
+
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn matrix_header_reorder_moves_rows_and_columns(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+    add_spare_gain(&view, cx);
+
+    let (r0, r1, c0, c1) = view.read_with(cx, |shell, _| {
+        (
+            shell.matrix.order.rows[0],
+            shell.matrix.order.rows[1],
+            shell.matrix.order.cols[0],
+            shell.matrix.order.cols[1],
+        )
+    });
+    let r0_id = SharedString::from(format!("matrix-row-{r0:?}"));
+    let r1_id = SharedString::from(format!("matrix-row-{r1:?}"));
+    let c0_id = SharedString::from(format!("matrix-col-{c0:?}"));
+    let c1_id = SharedString::from(format!("matrix-col-{c1:?}"));
+
+    let r0_before = cx.update(|window, _| window.find(r0_id.clone()).bounds().origin.y);
+    let r1_before = cx.update(|window, _| window.find(r1_id.clone()).bounds().origin.y);
+    assert!(r0_before < r1_before);
+
+    // Drag row 0 onto row 1: order updates live while moving, before release.
+    let from = cx.update(|window, _| window.find(r0_id.clone()).bounds().center());
+    let to = cx.update(|window, _| window.find(r1_id.clone()).bounds().center());
+    cx.simulate_mouse_down(
+        from,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        to,
+        Some(gpui_kit::MouseButton::Left),
+        gpui_kit::Modifiers::default(),
+    );
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.matrix.order.rows[0], r1,
+            "row order must update live during drag before mouse_up"
+        );
+        assert_eq!(shell.matrix.order.rows[1], r0);
+    });
+    cx.simulate_mouse_up(
+        to,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    settle_panels(cx);
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.matrix.order.rows[0], r1);
+        assert_eq!(shell.matrix.order.rows[1], r0);
+    });
+    let r0_after = cx.update(|window, _| window.find(r0_id).bounds().origin.y);
+    let r1_after = cx.update(|window, _| window.find(r1_id).bounds().origin.y);
+    assert!(
+        r1_after < r0_after,
+        "row spring must settle r1 above r0 ({r1_after:?} vs {r0_after:?})"
+    );
+
+    // Drag col 0 onto col 1: order updates live while moving, before release.
+    let from = cx.update(|window, _| window.find(c0_id.clone()).bounds().center());
+    let to = cx.update(|window, _| window.find(c1_id.clone()).bounds().center());
+    cx.simulate_mouse_down(
+        from,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        to,
+        Some(gpui_kit::MouseButton::Left),
+        gpui_kit::Modifiers::default(),
+    );
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.matrix.order.cols[0], c1,
+            "column order must update live during drag before mouse_up"
+        );
+        assert_eq!(shell.matrix.order.cols[1], c0);
+    });
+    cx.simulate_mouse_up(
+        to,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    settle_panels(cx);
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.matrix.order.cols[0], c1);
+        assert_eq!(shell.matrix.order.cols[1], c0);
+    });
+
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn matrix_blank_click_and_escape_clear_selection(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    open_matrix_page(&view, cx);
+
+    let first_row_port = view.read_with(cx, |shell, _| shell.matrix.order.rows[0]);
+    let row_header_id = SharedString::from(format!("matrix-row-{first_row_port:?}"));
+
+    // Select a port header, then click empty space in the page footer/margin to clear.
+    cx.update(|window, cx| window.click(row_header_id, cx));
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.selection.has_any());
+    });
+    let blank_point = cx.update(|window, _| {
+        let bounds = window.find("matrix-page").bounds();
+        point(
+            bounds.origin.x + bounds.size.width - px(20.),
+            bounds.origin.y + bounds.size.height - px(10.),
+        )
+    });
+    cx.simulate_mouse_down(
+        blank_point,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        blank_point,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(
+            !shell.selection.has_any(),
+            "clicking empty space on Matrix must clear port selection"
+        );
+    });
+
+    // Select a route cell, then press Escape to clear.
+    cx.update(|window, cx| window.click("route-0-0", cx));
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.selection.route.is_some());
+    });
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(
+            !shell.selection.has_any(),
+            "pressing Escape on Matrix must clear route selection"
+        );
+    });
+
+    finish_service(runtime);
+}

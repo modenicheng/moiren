@@ -25,6 +25,7 @@ pub(crate) struct InspectorKey {
     eq_expanded: Option<moiren_core::graph::NodeId>,
     spectrum_options: crate::ui::monitoring::SpectrumViewOptions,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
+    selected_port: Option<moiren_core::graph::PortId>,
     // `page_inspector` switches its whole tree on the active page (graph/mixer
     // node editors vs the matrix router vs the device inspector), so a page
     // switch must rebuild even when a selection rides along unchanged; keyed
@@ -112,6 +113,7 @@ impl CachedPanel for InspectorPanel {
             eq_expanded: shell.inspector.dials.eq_expanded,
             spectrum_options: state.node_spectra.options(),
             selected_route: shell.selection.route,
+            selected_port: shell.selection.port,
             page: shell.presentation.page(),
             device_tab: shell.devices.device_tab,
             selected_device: shell.devices.selected_device.clone(),
@@ -940,11 +942,7 @@ fn deselecting_in_nodes_tab(content: AnyElement, this: &Entity<StudioShell>) -> 
                 return;
             }
             this.update(cx, |shell, cx| {
-                if shell.library.tab == LibraryTab::Nodes
-                    && (shell.selection.node.is_some()
-                        || !shell.selection.nodes.is_empty()
-                        || shell.selection.route.is_some())
-                {
+                if shell.library.tab == LibraryTab::Nodes && shell.selection.has_any() {
                     shell.clear_canvas_selection();
                     cx.notify();
                 }
@@ -974,10 +972,7 @@ fn deselecting(content: AnyElement, this: &Entity<StudioShell>) -> AnyElement {
                 return;
             }
             this.update(cx, |shell, cx| {
-                if shell.selection.node.is_some()
-                    || !shell.selection.nodes.is_empty()
-                    || shell.selection.route.is_some()
-                {
+                if shell.selection.has_any() {
                     shell.clear_canvas_selection();
                     cx.notify();
                 }
@@ -1090,14 +1085,19 @@ fn edge_handle(
 /// consistent host width across all of them.
 fn page_inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     match shell.presentation.page() {
-        Page::Graph | Page::Mixer => {
-            if shell.selection.node.is_none() && shell.selection.route.is_some() {
+        // One selection contract across Graph, Mixer, and Matrix: a held
+        // route shows the connection inspector, a held node (or port) shows
+        // the node inspector, and an empty selection keeps each page's own
+        // empty-state copy.
+        Page::Graph | Page::Mixer | Page::Matrix => {
+            if shell.selection.route.is_some()
+                || (shell.selection.node.is_none() && shell.presentation.page() == Page::Matrix)
+            {
                 matrix::inspector(shell, cx)
             } else {
                 graph::inspector(shell, cx)
             }
         }
-        Page::Matrix => matrix::inspector(shell, cx),
         Page::Devices => devices::inspector(shell, cx),
     }
 }

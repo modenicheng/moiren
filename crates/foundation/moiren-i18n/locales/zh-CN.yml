@@ -851,9 +851,6 @@ _version: 2
 "SENDS":
   en: SENDS
   zh-CN: 发送
-"Move channel":
-  en: Move channel
-  zh-CN: 移动通道
 "No strips · open Moiren to build a graph":
   en: No strips · open Moiren to build a graph
   zh-CN: 没有通道条 · 打开 Moiren 搭建图
@@ -1307,9 +1304,6 @@ _version: 2
 "Dim attenuates the post-fader signal by 12 dB":
   en: Dim attenuates the post-fader signal by 12 dB
   zh-CN: 衰减将推子后信号降低 12 dB
-"Drag to reorder channels within the same mixer section":
-  en: Drag to reorder channels within the same mixer section
-  zh-CN: 拖动以调整同一混音区域内的通道顺序
 "Scroll to adjust · double-click to reset":
   en: Scroll to adjust · double-click to reset
   zh-CN: 滚动调整 · 双击复位

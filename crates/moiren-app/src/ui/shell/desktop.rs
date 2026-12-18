@@ -38,9 +38,12 @@ struct PresentationSnapshot {
     camera: Camera,
     node_positions: std::collections::HashMap<moiren_core::graph::NodeId, (f32, f32)>,
     mixer_order: Vec<moiren_core::graph::NodeId>,
+    matrix_rows: Vec<moiren_core::graph::PortId>,
+    matrix_cols: Vec<moiren_core::graph::PortId>,
     pending_node_spawn: Option<graph::PendingNodeSpawn>,
     selected_node: Option<moiren_core::graph::NodeId>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
+    selected_port: Option<moiren_core::graph::PortId>,
     sidebar_open: bool,
     inspector_open: bool,
     compact: bool,
@@ -64,9 +67,12 @@ impl PresentationSnapshot {
             camera: shell.graph_view.camera,
             node_positions: std::mem::take(&mut shell.graph_view.node_positions),
             mixer_order: shell.mixer.presentation.order.clone(),
+            matrix_rows: shell.matrix.order.rows.clone(),
+            matrix_cols: shell.matrix.order.cols.clone(),
             pending_node_spawn: shell.graph_view.pending_node_spawn.take(),
             selected_node: shell.selection.node.take(),
             selected_route: shell.selection.route,
+            selected_port: shell.selection.port.take(),
             sidebar_open: shell.chrome.sidebar_open,
             inspector_open: shell.chrome.inspector_open,
             compact: shell.chrome.compact,
@@ -85,10 +91,15 @@ impl PresentationSnapshot {
         shell.graph_view.camera = self.camera;
         shell.graph_view.node_positions = self.node_positions;
         shell.mixer.presentation.order = self.mixer_order;
+        shell
+            .matrix
+            .order
+            .restore(self.matrix_rows, self.matrix_cols);
         shell.graph_view.pending_node_spawn = self.pending_node_spawn;
         shell.inspector.node_name_editing = None;
         shell.selection.node = self.selected_node;
         shell.selection.route = self.selected_route;
+        shell.selection.port = self.selected_port;
         shell.chrome.sidebar_open = self.sidebar_open;
         shell.chrome.inspector_open = self.inspector_open;
         shell.chrome.compact = self.compact;

@@ -136,10 +136,71 @@ fn mixer_header_drag_reorders_channels(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.render_frame(cx));
     cx.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::default());
     cx.update(|window, cx| window.render_frame(cx));
+    view.update(cx, |shell, _| {
+        assert_eq!(
+            shell.mixer.presentation.order[0], order[1],
+            "mixer strip order must update live during drag before mouse_up"
+        );
+    });
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     view.update(cx, |shell, _| {
         assert_eq!(shell.mixer.presentation.order[0], order[1])
     });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn mixer_blank_click_and_escape_clear_selection(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+
+    let first = view.read_with(cx, |shell, _| shell.mixer.presentation.order[0]);
+    let header_id = SharedString::from(format!("strip-header-{first:?}"));
+
+    // Click strip header to select node, then click empty area of mixer-strips to clear.
+    cx.update(|window, cx| window.click(header_id.clone(), cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.selection.node, Some(first));
+    });
+    let blank_point = cx.update(|window, _| {
+        let strips = window.find("mixer-strips").bounds();
+        point(
+            strips.origin.x + strips.size.width - px(20.),
+            strips.origin.y + strips.size.height - px(20.),
+        )
+    });
+    cx.simulate_mouse_down(blank_point, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(blank_point, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.render_frame(cx));
+    view.read_with(cx, |shell, _| {
+        assert!(
+            !shell.selection.has_any(),
+            "clicking empty space in mixer must clear selection"
+        );
+    });
+
+    // Select again, then press Escape to clear.
+    cx.update(|window, cx| window.click(header_id, cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    view.read_with(cx, |shell, _| {
+        assert_eq!(shell.selection.node, Some(first));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.render_frame(cx));
+    view.read_with(cx, |shell, _| {
+        assert!(
+            !shell.selection.has_any(),
+            "pressing Escape in mixer must clear selection"
+        );
+    });
+
     finish_service(runtime);
 }
 

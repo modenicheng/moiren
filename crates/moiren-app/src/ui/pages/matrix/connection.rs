@@ -170,8 +170,7 @@ pub(crate) fn press_cell(
     double: bool,
     cx: &mut Context<StudioShell>,
 ) {
-    shell.selection.node = None;
-    shell.selection.route = Some((source, destination));
+    shell.selection.select_route(Some((source, destination)));
     shell.open_inspector();
     // The question belongs to the object the inspector shows: selecting
     // another cell retires a stale arming before this press is judged.

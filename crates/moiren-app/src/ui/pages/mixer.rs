@@ -17,7 +17,7 @@ use crate::ui::widgets::fader::{FaderScale, fader, ruler};
 // The slider/click-to-type editing kernel shared with the graph inspector
 // and the tray flyout lives in `crate::ui::editors`; this page consumes it
 // like any other surface and only re-exports its own presentation model.
-use model::StripDrag;
+use model::StripReorderDrag;
 pub(crate) use model::{InputPopover, MixerPresentation};
 
 #[cfg(all(test, feature = "gpui-test"))]
@@ -60,9 +60,39 @@ pub(crate) struct MixerPageState {
     pub(crate) scroll: ScrollHandle,
     pub(crate) dock_scroll: ScrollHandle,
     pub(crate) hovered_strip: Option<moiren_core::graph::NodeId>,
+    drag: Option<StripReorderDrag>,
+    pub(crate) focus: FocusHandle,
     /// The hovered strip's fault banner shapes from this cache, the same
     /// text-keyed policy the graph page's tooltip uses (audit A-1).
     pub(in crate::ui) shapes: crate::ui::pages::graph::graph_canvas_view::CanvasShapesHandle,
+}
+
+impl MixerPageState {
+    pub(crate) fn new(
+        geometry: page::Geometry,
+        frame: Entity<page::MixerMeterLayer>,
+        focus: FocusHandle,
+    ) -> Self {
+        Self {
+            presentation: MixerPresentation::default(),
+            geometry,
+            frame,
+            scroll: ScrollHandle::new(),
+            dock_scroll: ScrollHandle::new(),
+            hovered_strip: None,
+            drag: None,
+            focus,
+            shapes: Default::default(),
+        }
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(crate) fn cancel_drag(&mut self) -> bool {
+        self.drag.take().is_some()
+    }
 }
 
 fn strip_body(
@@ -95,7 +125,7 @@ fn strip_body(
         .justify_center()
         .border_t_1()
         .border_color(theme::BORDER)
-        .cursor_pointer()
+        .cursor_grab()
         .child(
             div()
                 .flex()
@@ -130,27 +160,16 @@ fn strip_body(
             ))
             .text_size(px(theme::TEXT_TINY)),
         )
-        .on_click({
+        .on_mouse_down(MouseButton::Left, {
             let this = cx.entity();
-            move |_, _, cx| {
+            move |event, window, cx| {
+                cx.stop_propagation();
+                let press_x = f32::from(event.position.x);
                 this.update(cx, |shell, cx| {
-                    shell.selection.node = Some(id);
-                    shell.selection.route = None;
-                    // Single click selects the strip; a double click also
-                    // opens the inspector.
-                    if shell.element_double_clicked(StudioShell::element_key("node", id)) {
-                        shell.open_inspector();
-                    }
-                    cx.notify();
-                })
+                    window.focus(&shell.mixer.focus, cx);
+                    shell.start_mixer_strip_drag(id, press_x, cx);
+                });
             }
-        })
-        .on_drag(id, move |_, _, _, cx| cx.new(|_| StripDrag))
-        .tooltip(|window, cx| {
-            component::tooltip::Tooltip::new(
-                t!("Drag to reorder channels within the same mixer section").into_owned(),
-            )
-            .build(window, cx)
         })
         .gpui_test_observe();
     div()

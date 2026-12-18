@@ -565,16 +565,8 @@ impl StudioShell {
                 shapes: Default::default(),
                 media_import_dialog: false,
             },
-            matrix: matrix::MatrixPageState::default(),
-            mixer: mixer::MixerPageState {
-                presentation: mixer::MixerPresentation::default(),
-                geometry: mixer_geometry,
-                frame: mixer_frame,
-                scroll: ScrollHandle::new(),
-                dock_scroll: ScrollHandle::new(),
-                hovered_strip: None,
-                shapes: Default::default(),
-            },
+            matrix: matrix::MatrixPageState::new(cx.focus_handle()),
+            mixer: mixer::MixerPageState::new(mixer_geometry, mixer_frame, cx.focus_handle()),
             #[cfg(feature = "gpui-test")]
             trace: Default::default(),
             inspector: sidebar::InspectorState {
@@ -1450,6 +1442,7 @@ impl StudioShell {
         self.keep_graph_focus(window, cx);
         self.sync_export_controls(window, cx);
         self.sync_mixer_controls(window, cx);
+        self.sync_matrix_presentation(cx);
         self.sync_inspector_dials(window, cx);
     }
 }
@@ -1535,13 +1528,45 @@ impl Render for StudioShell {
         div()
             .id("studio-shell")
             .key_context(SHELL_KEY_CONTEXT)
-            .when(self.inspector.dials.eq_expanded.is_some(), |root| {
-                root.on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        shell.restore_eq_view(cx);
-                    }
-                }))
-            })
+            .when(
+                self.inspector.dials.eq_expanded.is_some()
+                    || (matches!(
+                        self.presentation.workspace,
+                        WorkspaceView::Page(Page::Matrix | Page::Mixer)
+                    ) && (self.selection.has_any()
+                        || self.matrix.is_dragging()
+                        || self.mixer.is_dragging())),
+                |root| {
+                    root.on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            if shell.inspector.dials.eq_expanded.is_some() {
+                                shell.restore_eq_view(cx);
+                            } else if matches!(
+                                shell.presentation.workspace,
+                                WorkspaceView::Page(Page::Matrix | Page::Mixer)
+                            ) {
+                                if shell.presentation.workspace == WorkspaceView::Page(Page::Mixer)
+                                    && shell.mixer.presentation.input_popover.take().is_some()
+                                {
+                                    cx.notify();
+                                    return;
+                                }
+                                let ended_drag =
+                                    shell.matrix.cancel_drag() || shell.mixer.cancel_drag();
+                                let cleared = if shell.selection.has_any() {
+                                    shell.clear_canvas_selection();
+                                    true
+                                } else {
+                                    false
+                                };
+                                if ended_drag || cleared {
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    }))
+                },
+            )
             .relative()
             .size_full()
             .flex()

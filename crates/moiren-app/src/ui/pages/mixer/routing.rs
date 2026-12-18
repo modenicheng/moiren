@@ -97,8 +97,7 @@ fn route_click(
             if !exists {
                 return;
             }
-            shell.selection.node = None;
-            shell.selection.route = Some(ports);
+            shell.selection.select_route(Some(ports));
             if jump {
                 shell.set_page(Page::Graph, cx);
             }

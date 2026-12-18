@@ -6220,3 +6220,110 @@ fn application_icon_press_sends_a_mute_and_a_second_press_unmutes(
     );
     finish_service(runtime);
 }
+
+#[gpui_kit::test]
+fn port_click_selects_port_and_owner_without_mutating_topology(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    settle_panels(cx);
+
+    let (edge_before, src_node, src_port, dst_node, dst_port) = view.read_with(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let edge = &graph.edges()[0];
+        (
+            graph.edges().len(),
+            edge.src(),
+            edge.src_port(),
+            edge.dst(),
+            edge.dst_port(),
+        )
+    });
+    let frame = canvas_frame(&view, cx);
+    let src_idx = frame
+        .world
+        .nodes
+        .iter()
+        .position(|n| n.node_id == Some(src_node))
+        .unwrap();
+    let dst_idx = frame
+        .world
+        .nodes
+        .iter()
+        .position(|n| n.node_id == Some(dst_node))
+        .unwrap();
+    let src_pt = frame.bounds.origin
+        + point(
+            px(frame.nodes[src_idx].outputs[0].0),
+            px(frame.nodes[src_idx].outputs[0].1),
+        );
+    let dst_pt = frame.bounds.origin
+        + point(
+            px(frame.nodes[dst_idx].inputs[0].0),
+            px(frame.nodes[dst_idx].inputs[0].1),
+        );
+
+    // Clicking an output port selects the port and its owner without mutating topology.
+    cx.simulate_mouse_down(src_pt, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(src_pt, MouseButton::Left, Modifiers::default());
+    render(cx);
+    view.read_with(cx, |shell, cx| {
+        assert_eq!(shell.selection.node, Some(src_node));
+        assert_eq!(shell.selection.port, Some(src_port));
+        assert_eq!(
+            shell.state.read(cx).snapshot.graph.graph.edges().len(),
+            edge_before
+        );
+        assert!(!shell.chrome.inspector_open);
+    });
+
+    // Clicking an occupied input port selects it instead of disconnecting the edge.
+    cx.simulate_mouse_down(dst_pt, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(dst_pt, MouseButton::Left, Modifiers::default());
+    render(cx);
+    view.read_with(cx, |shell, cx| {
+        assert_eq!(shell.selection.node, Some(dst_node));
+        assert_eq!(shell.selection.port, Some(dst_port));
+        assert_eq!(
+            shell.state.read(cx).snapshot.graph.graph.edges().len(),
+            edge_before
+        );
+    });
+
+    // A second click within the double-click window opens the inspector.
+    cx.simulate_mouse_down(dst_pt, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(dst_pt, MouseButton::Left, Modifiers::default());
+    settle_panels(cx);
+    view.read_with(cx, |shell, _| {
+        assert!(shell.chrome.inspector_open);
+    });
+
+    // Clicking a port row in the inspector switches the selected port.
+    let dst_out_port = view.read_with(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .get_node(dst_node)
+            .unwrap()
+            .outputs()
+            .first()
+            .map(|p| p.id())
+    });
+    if let Some(out_port) = dst_out_port {
+        let row_id = gpui_kit::SharedString::from(format!("inspector-port-{out_port:?}"));
+        cx.update(|window, cx| window.click(row_id, cx));
+        render(cx);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.selection.port, Some(out_port));
+        });
+    }
+
+    finish_service(runtime);
+}

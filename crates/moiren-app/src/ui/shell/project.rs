@@ -452,8 +452,9 @@ impl StudioShell {
             },
             cx,
         );
-        self.selection.node = None;
-        self.selection.route = None;
+        self.selection.clear();
+        self.matrix.clear();
+        self.mixer.cancel_drag();
         Ok(())
     }
 }

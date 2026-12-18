@@ -18,16 +18,168 @@ use gpui_kit::base::ScrollbarAxis;
 use moiren_core::graph::{LogicalGraph, Node, Port, PortId, PortKind};
 
 mod connection;
+mod model;
 #[cfg(test)]
 use connection::find_route;
 pub(crate) use connection::{inspector, press_cell};
+use model::{ActiveDrag, DragAxis};
 
-/// The Matrix page's shell-owned state (design 20 §4): today only the
-/// grid's scroll handle; gesture and selection state join their groups in
-/// later PRs as the domain grows.
-#[derive(Default)]
+/// Panel-grade motion for resting/displaced rows and columns: quick with a
+/// slight damped overshoot and no wobble, matching the sidebar panels.
+const MATRIX_SPRING: SpringConfig = SpringConfig::new(320., 30., 1.);
+/// Critically damped, tight spring used while a row or column tracks the
+/// pointer directly so it feels 1:1 under the cursor and hands off seamlessly
+/// to [`MATRIX_SPRING`] with its live position and velocity on release.
+const DRAG_SPRING: SpringConfig = SpringConfig::new(2500., 100., 1.);
+const COLUMN_WIDTH: f32 = 112.;
+const ROW_HEADER_WIDTH: f32 = 156.;
+
+/// The Matrix page's shell-owned state (design 20 §4): the grid's scroll
+/// handle, the session row/column presentation order, and any active live
+/// header drag.
 pub(crate) struct MatrixPageState {
     pub(crate) scroll: ScrollHandle,
+    pub(crate) order: model::MatrixOrder,
+    drag: Option<ActiveDrag>,
+    pub(crate) focus: FocusHandle,
+}
+
+impl MatrixPageState {
+    pub(crate) fn new(focus: FocusHandle) -> Self {
+        Self {
+            scroll: ScrollHandle::default(),
+            order: model::MatrixOrder::default(),
+            drag: None,
+            focus,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.order.clear();
+        self.drag = None;
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(crate) fn cancel_drag(&mut self) -> bool {
+        self.drag.take().is_some()
+    }
+}
+
+impl StudioShell {
+    /// Reconciles the matrix row/column presentation order with the graph:
+    /// dropped ports fall out and new ports append in graph order. Gated on
+    /// the candidate revision like the mixer's sync.
+    pub(crate) fn sync_matrix_presentation(&mut self, cx: &mut Context<Self>) {
+        let revision = self.state.read(cx).snapshot.graph.candidate_revision;
+        if self.matrix.order.is_synced(revision) {
+            return;
+        }
+        let snapshot = self.state.read(cx).snapshot.graph.clone();
+        let graph = &snapshot.graph;
+        let live_rows: Vec<PortId> = graph
+            .nodes()
+            .iter()
+            .flat_map(|node| node.outputs().iter().map(|port| port.id()))
+            .collect();
+        let live_cols: Vec<PortId> = input_columns(graph)
+            .into_iter()
+            .map(|(_, _, port)| port.id())
+            .collect();
+        self.matrix
+            .order
+            .reconcile(revision, &live_rows, &live_cols);
+        if let Some(drag) = self.matrix.drag
+            && !self.matrix.order.contains(drag.axis, drag.port)
+        {
+            self.matrix.drag = None;
+        }
+    }
+}
+
+struct HeaderSpec {
+    axis: DragAxis,
+    slot_index: usize,
+    pitch: f32,
+    selected: bool,
+    dragging: bool,
+    node_id: moiren_core::graph::NodeId,
+    port_id: PortId,
+}
+
+/// Shared interactive chrome for matrix row and column headers: port selection
+/// on click, double-click-to-open-inspector, and direct pointer drag-reorder
+/// without a detached ghost chip.
+fn header_cell(id: SharedString, spec: HeaderSpec, this: Entity<StudioShell>) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .relative()
+        .size_full()
+        .flex()
+        .items_center()
+        .px(px(theme::SPACE_2))
+        .bg(if spec.dragging {
+            theme::SURFACE_4
+        } else if spec.selected {
+            theme::soft(theme::controls::PRIMARY)
+        } else {
+            theme::controls::RAISED
+        })
+        .when(!spec.dragging && !spec.selected, |el| {
+            el.hover(|s| s.bg(theme::SURFACE_4))
+        })
+        .when(spec.dragging, |el| el.cursor_grabbing().shadow_md())
+        .when(!spec.dragging, |el| el.cursor_grab());
+    // Keep border thickness constant across rest/selected/dragging so the
+    // header label never shifts by 1-2px; draw the selection/drag accent as an
+    // inset overlay bar instead of repurposing the hairline divider border.
+    let border_color = if spec.dragging {
+        theme::BORDER_STRONG
+    } else {
+        theme::HAIRLINE
+    };
+    let styled = match spec.axis {
+        DragAxis::Column => base.border_r_1().border_b_1().border_color(border_color),
+        DragAxis::Row => base.border_b_1().border_r_1().border_color(border_color),
+    }
+    .when(spec.selected || spec.dragging, |el| {
+        el.child(match spec.axis {
+            DragAxis::Column => div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(theme::ACCENT_BAR_W))
+                .bg(theme::controls::PRIMARY),
+            DragAxis::Row => div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(px(theme::ACCENT_BAR_W))
+                .bg(theme::controls::PRIMARY),
+        })
+    });
+    styled.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        cx.stop_propagation();
+        let press_pos = match spec.axis {
+            DragAxis::Row => f32::from(event.position.y),
+            DragAxis::Column => f32::from(event.position.x),
+        };
+        this.update(cx, |s, cx| {
+            window.focus(&s.matrix.focus, cx);
+            s.matrix.drag = Some(ActiveDrag::start(
+                spec.axis,
+                spec.port_id,
+                spec.node_id,
+                press_pos,
+                spec.slot_index,
+                spec.pitch,
+            ));
+        });
+    })
 }
 
 #[cfg(test)]
@@ -40,12 +192,34 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
     let snapshot = &state.snapshot.graph;
     let graph = &snapshot.graph;
     let plugins = &state.snapshot.plugins;
-    let outputs: Vec<_> = graph
+    let by_output: std::collections::HashMap<PortId, (&Node, usize, &Port)> = graph
         .nodes()
         .iter()
-        .flat_map(|n| n.outputs().iter().enumerate().map(move |(i, p)| (n, i, p)))
+        .flat_map(|n| {
+            n.outputs()
+                .iter()
+                .enumerate()
+                .map(move |(i, p)| (p.id(), (n, i, p)))
+        })
         .collect();
-    let inputs = input_columns(graph);
+    let by_input: std::collections::HashMap<PortId, (&Node, usize, &Port)> = input_columns(graph)
+        .into_iter()
+        .map(|entry| (entry.2.id(), entry))
+        .collect();
+    let outputs: Vec<(&Node, usize, &Port)> = shell
+        .matrix
+        .order
+        .rows
+        .iter()
+        .filter_map(|port| by_output.get(port).copied())
+        .collect();
+    let inputs: Vec<(&Node, usize, &Port)> = shell
+        .matrix
+        .order
+        .cols
+        .iter()
+        .filter_map(|port| by_input.get(port).copied())
+        .collect();
     // One classification per input column (design 27 R-8): the header
     // caption, the mark chip and the cell labels all read it.
     let marks: Vec<InputMark> = inputs
@@ -64,7 +238,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
     } else {
         48.
     };
-    let width = inputs.len() as f32 * 112.;
+    let width = inputs.len() as f32 * COLUMN_WIDTH;
     let height = outputs.len() as f32 * row_height;
     // The headers read the clamped offset: the scroll container clamps at its
     // prepaint — after this render — so an unclamped read would push a header
@@ -79,35 +253,58 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
             .map(|n| n.label.clone())
             .unwrap_or_default()
     };
+    let this = cx.entity();
+    let selected_port = shell.selection.port;
+    let active_drag = shell.matrix.drag;
     let mut column_header = div()
         .id("matrix-column-header-strip")
         .gpui_test_observe()
         .absolute()
         .left(offset.x)
-        .flex()
         .w(px(width))
         .h(px(row_height));
-    for (column, (node, i, _)) in inputs.iter().enumerate() {
+    let mut dragged_col_header = None;
+    for (column, (node, i, port)) in inputs.iter().enumerate() {
         let mark = marks[column];
-        column_header = column_header.child(
-            div()
-                .flex()
-                .flex_none()
-                .w(px(112.))
-                .h_full()
-                .p(px(theme::SPACE_2))
-                .bg(theme::controls::RAISED)
+        let port_id = port.id();
+        let node_id = node.id();
+        let caption = input_column_label(&name(node_id), mark, *i);
+        let dragging = active_drag.is_some_and(|d| d.is_dragging(DragAxis::Column, port_id));
+        let (spring, target_x) = match active_drag.filter(|_| dragging) {
+            Some(drag) => (DRAG_SPRING, drag.visual_pos(inputs.len())),
+            None => (MATRIX_SPRING, column as f32 * COLUMN_WIDTH),
+        };
+        let item = div()
+            .absolute()
+            .top_0()
+            .w(px(COLUMN_WIDTH))
+            .h_full()
+            .with_spring(
+                SharedString::from(format!("matrix-col-spring-{port_id:?}")),
+                SpringAnimation::new(spring).to(target_x),
+                |cell, x| cell.left(px(x)),
+            )
+            .child(
+                header_cell(
+                    SharedString::from(format!("matrix-col-{port_id:?}")),
+                    HeaderSpec {
+                        axis: DragAxis::Column,
+                        slot_index: column,
+                        pitch: COLUMN_WIDTH,
+                        selected: selected_port == Some(port_id),
+                        dragging,
+                        node_id,
+                        port_id,
+                    },
+                    this.clone(),
+                )
                 // Design 21 §2: header cells carry user node labels —
                 // ellipsized inside the fixed cell, never past it. A
                 // sidechain-kind column's mark rides beside the name as a
                 // chip that never truncates (design 27 R-8): the name's
                 // label eats the shrink first, so a long name drops
                 // letters, not the SC/AUX term.
-                .child(
-                    label(input_column_label(&name(node.id()), mark, *i))
-                        .min_w_0()
-                        .truncate(),
-                )
+                .child(label(caption).min_w_0().truncate())
                 .when_some(mark.term(), |cell, term| {
                     cell.child(
                         div()
@@ -116,10 +313,6 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                                 term.to_lowercase()
                             )))
                             .flex_none()
-                            .self_start()
-                            // The name row's line box, so the chip's
-                            // glyphs sit on the same line as the name.
-                            .h(px(20.))
                             .ml(px(theme::SPACE_1))
                             .flex()
                             .items_center()
@@ -129,39 +322,81 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             .child(term)
                             .gpui_test_observe(),
                     )
-                }),
-        );
+                })
+                .gpui_test_observe(),
+            );
+        if dragging {
+            dragged_col_header = Some(item);
+        } else {
+            column_header = column_header.child(item);
+        }
     }
+    if let Some(item) = dragged_col_header {
+        column_header = column_header.child(item);
+    }
+
     let mut row_header = div()
         .id("matrix-row-header-strip")
         .gpui_test_observe()
         .absolute()
         .top(offset.y)
-        .flex()
-        .flex_col()
-        .w(px(156.))
+        .w(px(ROW_HEADER_WIDTH))
         .h(px(height));
-    for (node, i, _) in &outputs {
-        row_header = row_header.child(
-            div()
-                .flex_none()
-                .h(px(row_height))
-                .p(px(theme::SPACE_2))
-                .bg(theme::controls::RAISED)
+    let mut dragged_row_header = None;
+    for (ri, (node, i, port)) in outputs.iter().enumerate() {
+        let port_id = port.id();
+        let node_id = node.id();
+        let caption = t!(
+            "%{name} / out %{index}",
+            name = name(node_id),
+            index = i + 1
+        )
+        .to_string();
+        let dragging = active_drag.is_some_and(|d| d.is_dragging(DragAxis::Row, port_id));
+        let (spring, target_y) = match active_drag.filter(|_| dragging) {
+            Some(drag) => (DRAG_SPRING, drag.visual_pos(outputs.len())),
+            None => (MATRIX_SPRING, ri as f32 * row_height),
+        };
+        let item = div()
+            .absolute()
+            .left_0()
+            .w(px(ROW_HEADER_WIDTH))
+            .h(px(row_height))
+            .with_spring(
+                SharedString::from(format!("matrix-row-spring-{port_id:?}")),
+                SpringAnimation::new(spring).to(target_y),
+                |cell, y| cell.top(px(y)),
+            )
+            .child(
+                header_cell(
+                    SharedString::from(format!("matrix-row-{port_id:?}")),
+                    HeaderSpec {
+                        axis: DragAxis::Row,
+                        slot_index: ri,
+                        pitch: row_height,
+                        selected: selected_port == Some(port_id),
+                        dragging,
+                        node_id,
+                        port_id,
+                    },
+                    this.clone(),
+                )
                 // Design 21 §2: header cells carry user node labels —
                 // ellipsized inside the fixed cell, never past it.
-                .child(
-                    label(t!(
-                        "%{name} / out %{index}",
-                        name = name(node.id()),
-                        index = i + 1
-                    ))
-                    .min_w_0()
-                    .truncate(),
-                ),
-        );
+                .child(label(caption).min_w_0().truncate())
+                .gpui_test_observe(),
+            );
+        if dragging {
+            dragged_row_header = Some(item);
+        } else {
+            row_header = row_header.child(item);
+        }
     }
-    let mut grid = div().flex().flex_col().w(px(width)).h(px(height));
+    if let Some(item) = dragged_row_header {
+        row_header = row_header.child(item);
+    }
+
+    let mut grid = div().relative().w(px(width)).h(px(height));
     // One port-pair lookup for the whole grid instead of an edge scan per
     // cell; `edges()` order is stable for the lifetime of this render.
     let route_index: std::collections::HashMap<(PortId, PortId), usize> = graph
@@ -183,11 +418,33 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
             }
             sidebar::DangerTarget::DeleteNode(_) => None,
         });
+    let mut dragged_grid_row = None;
     for (ri, (source, _, out)) in outputs.iter().enumerate() {
-        let mut row = div().flex().flex_none().h(px(row_height));
+        let src = out.id();
+        let row_dragging = active_drag.is_some_and(|d| d.is_dragging(DragAxis::Row, src));
+        let (row_spring, target_y) = match active_drag.filter(|_| row_dragging) {
+            Some(drag) => (DRAG_SPRING, drag.visual_pos(outputs.len())),
+            None => (MATRIX_SPRING, ri as f32 * row_height),
+        };
+        let mut row = div()
+            .absolute()
+            .left_0()
+            .w(px(width))
+            .h(px(row_height))
+            .when(row_dragging, |r| r.shadow_sm())
+            .with_spring(
+                SharedString::from(format!("matrix-grid-row-{src:?}")),
+                SpringAnimation::new(row_spring).to(target_y),
+                |row, y| row.top(px(y)),
+            );
+        let mut dragged_grid_cell = None;
         for (ci, (destination, _, input)) in inputs.iter().enumerate() {
-            let src = out.id();
             let dst = input.id();
+            let col_dragging = active_drag.is_some_and(|d| d.is_dragging(DragAxis::Column, dst));
+            let (col_spring, target_x) = match active_drag.filter(|_| col_dragging) {
+                Some(drag) => (DRAG_SPRING, drag.visual_pos(inputs.len())),
+                None => (MATRIX_SPRING, ci as f32 * COLUMN_WIDTH),
+            };
             let edge = route_index
                 .get(&(src, dst))
                 .and_then(|index| graph.edges().get(*index));
@@ -218,67 +475,163 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                 Some(suffix) => format!("{}{suffix}", name(destination.id())),
                 None => name(destination.id()),
             };
-            row = row.child(
-                base::Button::new(SharedString::from(format!("route-{ri}-{ci}")))
-                    .accessibility_label(
-                        t!(
-                            "%{source} to %{destination}: %{value}",
-                            source = name(source.id()),
-                            destination = destination_name,
-                            value = value
+            let cell = div()
+                .absolute()
+                .top_0()
+                .w(px(COLUMN_WIDTH))
+                .h(px(row_height))
+                .with_spring(
+                    SharedString::from(format!("matrix-grid-cell-{src:?}-{dst:?}")),
+                    SpringAnimation::new(col_spring).to(target_x),
+                    |cell, x| cell.left(px(x)),
+                )
+                .child(
+                    base::Button::new(SharedString::from(format!("route-{ri}-{ci}")))
+                        .accessibility_label(
+                            t!(
+                                "%{source} to %{destination}: %{value}",
+                                source = name(source.id()),
+                                destination = destination_name,
+                                value = value
+                            )
+                            .to_string(),
                         )
-                        .to_string(),
-                    )
-                    .w(px(112.))
-                    .h(px(row_height))
-                    .rounded_none()
-                    .border_0()
-                    .bg(if armed {
-                        theme::WARNING
-                    } else if selected {
-                        theme::soft(theme::controls::FOCUS)
-                    } else if edge.is_some() {
-                        theme::controls::RAISED
-                    } else if ri % 2 == 0 {
-                        theme::SURFACE
-                    } else {
-                        theme::WINDOW_BG
-                    })
-                    .text_size(px(theme::TEXT_SM))
-                    .text_color(if armed {
-                        theme::ON_WARNING
-                    } else if edge.is_some() {
-                        theme::controls::FOCUS
-                    } else {
-                        theme::TEXT_FAINT
-                    })
-                    // Design 21 §2: cell values (localized "Muted", dB
-                    // readouts) ellipsize inside the fixed cell instead of
-                    // spilling into neighbors.
-                    .child(div().min_w_0().truncate().child(value))
-                    .on_click(move |event, _, cx| {
-                        // A double click is exactly two presses: the first
-                        // selects, the second connects or arms the
-                        // disconnect question — never a third action, and a
-                        // blocked pair only selects (the inspector explains
-                        // why). The armed cell's next single press confirms.
-                        let double = event.click_count() == 2;
-                        this.update(cx, |s, cx| {
-                            press_cell(s, src, dst, double, cx);
+                        .w(px(COLUMN_WIDTH))
+                        .h(px(row_height))
+                        .rounded_none()
+                        .border_0()
+                        .bg(if armed {
+                            theme::WARNING
+                        } else if selected {
+                            theme::soft(theme::controls::FOCUS)
+                        } else if edge.is_some() {
+                            theme::controls::RAISED
+                        } else if ri % 2 == 0 {
+                            theme::SURFACE
+                        } else {
+                            theme::WINDOW_BG
                         })
-                    }),
-            );
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(if armed {
+                            theme::ON_WARNING
+                        } else if edge.is_some() {
+                            theme::controls::FOCUS
+                        } else {
+                            theme::TEXT_FAINT
+                        })
+                        // Design 21 §2: cell values (localized "Muted", dB
+                        // readouts) ellipsize inside the fixed cell instead of
+                        // spilling into neighbors.
+                        .child(div().min_w_0().truncate().child(value))
+                        .on_click(move |event, _, cx| {
+                            cx.stop_propagation();
+                            // A double click is exactly two presses: the first
+                            // selects, the second connects or arms the
+                            // disconnect question — never a third action, and a
+                            // blocked pair only selects (the inspector explains
+                            // why). The armed cell's next single press confirms.
+                            let double = event.click_count() == 2;
+                            this.update(cx, |s, cx| {
+                                press_cell(s, src, dst, double, cx);
+                            })
+                        }),
+                );
+            if col_dragging {
+                dragged_grid_cell = Some(cell);
+            } else {
+                row = row.child(cell);
+            }
         }
+        if let Some(cell) = dragged_grid_cell {
+            row = row.child(cell);
+        }
+        if row_dragging {
+            dragged_grid_row = Some(row);
+        } else {
+            grid = grid.child(row);
+        }
+    }
+    if let Some(row) = dragged_grid_row {
         grid = grid.child(row);
     }
     let this = cx.entity();
     div()
         .id("matrix-page")
+        .track_focus(&shell.matrix.focus)
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .overflow_hidden()
+        .when(active_drag.is_some_and(|d| d.moved), |el| {
+            el.cursor_grabbing()
+        })
+        .on_mouse_move({
+            let this = this.clone();
+            move |event, _, cx| {
+                this.update(cx, |s, cx| {
+                    let Some(mut drag) = s.matrix.drag else {
+                        return;
+                    };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        s.matrix.drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    let pos = match drag.axis {
+                        DragAxis::Row => f32::from(event.position.y),
+                        DragAxis::Column => f32::from(event.position.x),
+                    };
+                    let changed = drag.update(pos, s.matrix.order.slice_mut(drag.axis));
+                    s.matrix.drag = Some(drag);
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let this = this.clone();
+            move |_, _, cx| {
+                this.update(cx, |s, cx| {
+                    let Some(drag) = s.matrix.drag.take() else {
+                        return;
+                    };
+                    if !drag.moved {
+                        s.selection.select_port(drag.node, drag.port);
+                        if s.element_double_clicked(StudioShell::element_key(
+                            "matrix-port",
+                            drag.port,
+                        )) {
+                            s.open_inspector();
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let this = this.clone();
+            move |_, _, cx| {
+                this.update(cx, |s, cx| {
+                    if s.matrix.drag.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_click({
+            let this = this.clone();
+            move |_, window, cx| {
+                this.update(cx, |s, cx| {
+                    window.focus(&s.matrix.focus, cx);
+                    if s.selection.has_any() {
+                        s.clear_canvas_selection();
+                        cx.notify();
+                    }
+                });
+            }
+        })
         .child(
             div()
                 .flex()
@@ -307,8 +660,13 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                                     div()
                                         .w(px(156.))
                                         .flex_none()
-                                        .p(px(theme::SPACE_2))
+                                        .flex()
+                                        .items_center()
+                                        .px(px(theme::SPACE_2))
                                         .bg(theme::controls::RAISED)
+                                        .border_r_1()
+                                        .border_b_1()
+                                        .border_color(theme::HAIRLINE)
                                         .child(label(t!("Outputs → Inputs"))),
                                 )
                                 .child(

@@ -102,13 +102,83 @@ pub(crate) struct GraphInteractionState {
 }
 
 /// The workspace selection (design 20 §4): the multi-selection set, its
-/// primary (last-clicked) member that drives the inspector, and the route
-/// pick the matrix/inspectors target.
+/// primary (last-clicked) member that drives the inspector, the optional
+/// selected port (always owned by `node`; `PortId` is unique across inputs
+/// and outputs in `LogicalGraph`), and the route pick the matrix/inspectors
+/// target.
 #[derive(Default)]
 pub(crate) struct Selection {
     pub(crate) node: Option<moiren_core::graph::NodeId>,
     pub(crate) nodes: std::collections::BTreeSet<moiren_core::graph::NodeId>,
     pub(crate) route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
+    pub(crate) port: Option<moiren_core::graph::PortId>,
+}
+
+impl Selection {
+    pub(crate) fn clear(&mut self) {
+        self.nodes.clear();
+        self.node = None;
+        self.route = None;
+        self.port = None;
+    }
+
+    pub(crate) fn select_node(&mut self, node: moiren_core::graph::NodeId) {
+        self.nodes.clear();
+        self.nodes.insert(node);
+        self.node = Some(node);
+        self.route = None;
+        self.port = None;
+    }
+
+    pub(crate) fn select_port(
+        &mut self,
+        owner: moiren_core::graph::NodeId,
+        port: moiren_core::graph::PortId,
+    ) {
+        self.nodes.clear();
+        self.nodes.insert(owner);
+        self.node = Some(owner);
+        self.route = None;
+        self.port = Some(port);
+    }
+
+    pub(crate) fn select_route(
+        &mut self,
+        route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
+    ) {
+        self.nodes.clear();
+        self.node = None;
+        self.port = None;
+        self.route = route;
+    }
+
+    pub(crate) fn has_any(&self) -> bool {
+        self.node.is_some() || !self.nodes.is_empty() || self.route.is_some() || self.port.is_some()
+    }
+
+    /// Drops deleted nodes and clears a port selection whose owner is no
+    /// longer primary or whose port was removed from the graph.
+    pub(crate) fn reconcile(&mut self, graph: &moiren_core::graph::LogicalGraph) {
+        self.nodes.retain(|id| graph.get_node(*id).is_ok());
+        if let Some(id) = self.node
+            && graph.get_node(id).is_err()
+        {
+            self.node = None;
+        }
+        if let Some(port) = self.port {
+            let valid = self.node.is_some_and(|owner| {
+                graph.get_node(owner).is_ok_and(|node| {
+                    node.inputs()
+                        .iter()
+                        .chain(node.outputs())
+                        .any(|p| p.id() == port)
+                })
+            });
+            if !valid {
+                self.port = None;
+            }
+        }
+    }
 }
 
 #[cfg(all(test, feature = "gpui-test"))]
@@ -123,9 +193,16 @@ struct DetachedEdge {
     destination: moiren_core::graph::PortId,
 }
 
-/// One port's wire end in flight during a connection drag.
+/// One port's wire end in flight during a connection drag. `pressed` is the
+/// port the press landed on before a detached-edge rewrite (a grabbed
+/// occupied input keeps its own identity so a click can select it), `origin`
+/// is the world-space press point, and `moved` latches once the pointer
+/// leaves the click slop so dragging out and back never misfires as a click.
 #[derive(Clone, Copy)]
 pub(crate) struct ConnectionDrag {
+    pressed: crate::ui::pages::graph::graph_canvas::PortTarget,
+    origin: (f32, f32),
+    moved: bool,
     port: crate::ui::pages::graph::graph_canvas::PortTarget,
     cursor: (f32, f32),
     detached: Option<DetachedEdge>,
@@ -205,6 +282,7 @@ impl StudioShell {
         }
         if !self.selection.nodes.is_empty() {
             self.selection.route = None;
+            self.selection.port = None;
         }
         true
     }
@@ -312,9 +390,23 @@ impl StudioShell {
     }
 
     pub(crate) fn clear_canvas_selection(&mut self) {
-        self.selection.nodes.clear();
-        self.selection.node = None;
-        self.selection.route = None;
+        self.selection.clear();
+    }
+
+    /// Selects a port on the canvas: the owner becomes the primary selection
+    /// (the inspector keeps showing the node and calls the port out), any
+    /// route selection drops. A port the current frame no longer knows only
+    /// drops a stale selection.
+    pub(crate) fn select_port(
+        &mut self,
+        port: moiren_core::graph::PortId,
+        owner: Option<moiren_core::graph::NodeId>,
+    ) {
+        let Some(owner) = owner else {
+            self.selection.port = None;
+            return;
+        };
+        self.selection.select_port(owner, port);
     }
 
     /// The "arrange" action: re-lays the whole graph into DAG layers, writes
@@ -359,10 +451,7 @@ impl StudioShell {
     /// Single selection over a node, clearing routes and the rest of the
     /// band — the context menu's identity actions act on this node alone.
     fn select_single_node(&mut self, node: moiren_core::graph::NodeId) {
-        self.selection.nodes.clear();
-        self.selection.nodes.insert(node);
-        self.selection.node = Some(node);
-        self.selection.route = None;
+        self.selection.select_node(node);
     }
 
     /// Jump navigation for "locate in graph" affordances (design 23 §3.6):
@@ -471,9 +560,7 @@ impl StudioShell {
                 self.selection.route = None;
             }
         } else {
-            self.selection.nodes.clear();
-            self.selection.node = None;
-            self.selection.route = None;
+            self.selection.clear();
         }
         self.graph_gestures.connection_drag = None;
         self.commit_node_drag();
@@ -631,6 +718,7 @@ pub(crate) fn page(
             selected_nodes: selected_ids,
             fader_values: card_fader::leading(shell, cx),
             selected_wire,
+            selected_port: shell.selection.port,
             guides,
             drag_hidden,
             application_scroll: shell.graph_view.application_scroll.snapshot(),

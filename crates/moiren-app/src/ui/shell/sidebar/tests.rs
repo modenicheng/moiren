@@ -239,9 +239,10 @@ fn inspector_panel_stays_cached_across_key_neutral_shell_notifications(cx: &mut 
     finish_service(runtime);
 }
 
-/// `page_inspector` switches its whole content on the presentation page, so a
-/// page switch with a selection held must repaint the inspector into the new
-/// page's inspector on that notification alone.
+/// `page_inspector` uses one selection contract across Graph, Mixer, and
+/// Matrix (a held node keeps the node inspector) and switches to the device
+/// inspector on Devices, so a page switch with a selection held repaints the
+/// inspector on that notification alone.
 #[gpui_kit::test]
 fn inspector_panel_follows_the_active_page_with_a_selection_held(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
@@ -261,10 +262,26 @@ fn inspector_panel_follows_the_active_page_with_a_selection_held(cx: &mut TestAp
         before + 1,
         "the page switch must repaint the inspector exactly once"
     );
-    assert!(cx.update(|window, _| window.find("matrix-inspector").visible()));
+    assert!(
+        cx.update(|window, _| window.find("node-name-display").visible()),
+        "holding a node across a switch to Matrix must keep the node inspector"
+    );
+
+    let before_devices = inspector_rebuilds(&view, cx);
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace =
+            crate::ui::pages::WorkspaceView::Page(crate::ui::pages::Page::Devices);
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        before_devices + 1,
+        "switching to Devices must repaint the inspector once"
+    );
     assert!(
         cx.update(|window, _| window.try_find("node-name-display").is_none()),
-        "the graph node editor must not survive the page switch"
+        "the graph node editor must not survive a switch to Devices"
     );
     finish_service(runtime);
 }
@@ -498,5 +515,62 @@ fn library_rail_replays_key_neutral_notifications_and_rebuilds_on_a_publish(
         rail,
         "a publish that moves no rail pixel must keep the icon column in place"
     );
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn matrix_inspector_follows_unified_selection_contract_and_port_key(cx: &mut TestAppContext) {
+    use crate::ui::pages::{Page, WorkspaceView};
+
+    let (view, cx, runtime) = test_shell(cx);
+    open_graph_page(cx);
+    let (node_id, port_id, route) = view.read_with(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let edge = &graph.edges()[0];
+        (
+            edge.src(),
+            edge.src_port(),
+            (edge.src_port(), edge.dst_port()),
+        )
+    });
+
+    // Holding a node across a switch to Matrix keeps the node inspector.
+    view.update(cx, |shell, cx| {
+        shell.selection.select_node(node_id);
+        shell.presentation.workspace = WorkspaceView::Page(Page::Matrix);
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    settle_spring(cx);
+    assert!(
+        cx.update(|window, _| window.try_find("graph-inspector").is_some()),
+        "holding a node on Matrix must keep the node inspector"
+    );
+
+    // Changing selected_port must invalidate the cached inspector panel once.
+    burn_in(&view, |cx| inspector_rebuilds(&view, cx), cx);
+    let before = inspector_rebuilds(&view, cx);
+    view.update(cx, |shell, cx| {
+        shell.selection.select_port(node_id, port_id);
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        before + 1,
+        "selected_port change must rebuild the inspector cache once"
+    );
+
+    // Switching to a route flips Matrix to the connection inspector.
+    view.update(cx, |shell, cx| {
+        shell.selection.select_route(Some(route));
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert!(
+        cx.update(|window, _| window.try_find("matrix-inspector").is_some()),
+        "holding a route must show the connection inspector"
+    );
+
     finish_service(runtime);
 }

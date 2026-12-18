@@ -188,7 +188,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             InspectorSection::Ports,
             t!("Ports"),
             None,
-            || node_ports(&snapshot.graph, &snapshot.plugins, node),
+            || node_ports(shell, &snapshot.graph, &snapshot.plugins, node, cx),
         ))
         .child(hairline());
     // The delete is destructive, so it asks in place first (the same
@@ -297,17 +297,44 @@ fn node_properties(
 }
 
 fn node_ports(
+    shell: &StudioShell,
     graph: &crate::service::GraphSnapshot,
     plugins: &crate::service::PluginLibrary,
     node: &moiren_core::graph::Node,
+    cx: &Context<StudioShell>,
 ) -> Div {
     let mut ports = inspector_section_body();
+    let owner = node.id();
+    let this = cx.entity();
     // The node's ports in order: every input, then every output. Each port
-    // is classified once (design 27 R-8) and its mark names the row.
+    // is classified once (design 27 R-8) and its mark names the row. The
+    // selected port gets a soft primary wash, and clicking a row selects it.
     for port in node.inputs().iter().chain(node.outputs().iter()) {
-        let mark = input_mark(graph, plugins, node.id(), port.id());
+        let port_id = port.id();
+        let selected = shell.selection.port == Some(port_id);
+        let mark = input_mark(graph, plugins, owner, port_id);
         let (label, value) = port_row(&graph.graph, node, port, mark);
-        ports = ports.child(detail(&label, value));
+        let row = div()
+            .id(SharedString::from(format!("inspector-port-{port_id:?}")))
+            .w_full()
+            .rounded(px(theme::RADIUS_SM))
+            .px(px(theme::SPACE_1))
+            .cursor_pointer()
+            .when(selected, |row| {
+                row.bg(theme::soft(theme::controls::PRIMARY))
+            })
+            .on_click({
+                let this = this.clone();
+                move |_, _, cx| {
+                    this.update(cx, |shell, cx| {
+                        shell.selection.select_port(owner, port_id);
+                        cx.notify();
+                    });
+                }
+            })
+            .child(detail(&label, value))
+            .gpui_test_observe();
+        ports = ports.child(row);
     }
     ports
 }
@@ -445,9 +472,7 @@ impl StudioShell {
             self.inspector.node_name_editing = None;
         }
         let snapshot = self.state.read(cx).snapshot.clone();
-        self.selection
-            .nodes
-            .retain(|id| snapshot.graph.node(*id).is_some());
+        self.selection.reconcile(&snapshot.graph.graph);
         // Materialize the presentation class of source nodes that arrived
         // without one — the default rig, projects saved before the split,
         // or any service-side topology step (undo/redo). The binding infers

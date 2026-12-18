@@ -92,6 +92,7 @@ pub(crate) struct ControlsKey {
     // tick per poll and the hot layer reads them from the snapshot.
     importing_nodes: Vec<moiren_core::graph::NodeId>,
     selected_route: Option<(moiren_core::graph::PortId, moiren_core::graph::PortId)>,
+    selected_port: Option<moiren_core::graph::PortId>,
     // The connection drag's identity: which port it pulls from and — when
     // it picked an edge up off its input — that input. The cursor moves per
     // frame and paints through the hot layer instead.
@@ -140,6 +141,7 @@ impl ControlsKey {
             media_scroll: shell.graph_view.media_scroll.snapshot(),
             importing_nodes: importing_nodes(snapshot),
             selected_route: shell.selection.route,
+            selected_port: shell.selection.port,
             connection_drag: shell
                 .graph_gestures
                 .connection_drag
@@ -598,7 +600,10 @@ fn paint_dragged_entities(
                     frame,
                     node,
                     &layout,
-                    true,
+                    crate::ui::pages::graph::graph_canvas_view::CardSelection {
+                        selected: true,
+                        port: shell.selection.port,
+                    },
                     crate::ui::pages::graph::graph_canvas_view::NodeLive {
                         meters: reading.as_ref(),
                         spectrum,

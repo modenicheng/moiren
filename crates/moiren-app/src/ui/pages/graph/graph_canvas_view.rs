@@ -86,6 +86,14 @@ impl NodeSpectrumReading {
 pub(in crate::ui) type NodeSpectrumFn =
     dyn Fn(moiren_core::graph::NodeId, &App) -> Option<NodeSpectrumReading>;
 
+/// Selection state for a single painted card: whether the card itself is
+/// selected and which port (if any) carries the port-selection halo.
+#[derive(Clone, Copy, Default)]
+pub(in crate::ui) struct CardSelection {
+    pub selected: bool,
+    pub port: Option<moiren_core::graph::PortId>,
+}
+
 /// What a card's live surfaces show in one paint: the meter reading, the
 /// analyzer curve and the media card's scroll/drag bundle, all read (or
 /// assembled) at paint time, none part of the projection.
@@ -300,6 +308,7 @@ pub struct CanvasPaintState {
     pub selected_nodes: std::rc::Rc<Vec<String>>,
     pub(super) fader_values: super::card_fader::Values,
     pub selected_wire: Option<std::rc::Rc<str>>,
+    pub selected_port: Option<moiren_core::graph::PortId>,
     pub guides: DragGuides,
     pub drag_hidden: Vec<moiren_core::graph::NodeId>,
     pub application_scroll: std::collections::BTreeMap<moiren_core::graph::NodeId, f32>,
@@ -321,6 +330,7 @@ fn paint_canvas_layer(
     let CanvasPaintState {
         selected_nodes,
         selected_wire,
+        selected_port,
         guides,
         drag_hidden,
         media_drag,
@@ -374,7 +384,10 @@ fn paint_canvas_layer(
                         frame,
                         node,
                         layout,
-                        selected_nodes.iter().any(|selected| selected == &node.id),
+                        CardSelection {
+                            selected: selected_nodes.iter().any(|selected| selected == &node.id),
+                            port: *selected_port,
+                        },
                         NodeLive {
                             meters: meters.as_ref(),
                             spectrum: spectrum.as_ref().map(NodeSpectrumReading::curve),
@@ -663,7 +676,7 @@ fn drag_preview_canvas(node: CanvasNode) -> impl IntoElement {
                     &frame,
                     &frame.world.nodes[0],
                     &frame.nodes[0],
-                    false,
+                    CardSelection::default(),
                     NodeLive::default(),
                     Paint {
                         shapes: &mut shapes,

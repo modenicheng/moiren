@@ -8,7 +8,7 @@ use moiren_i18n::t;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout};
 use crate::ui::theme;
 
-use super::super::NodeLive;
+use super::super::{CardSelection, NodeLive};
 use super::chips::paint_binding_chip;
 use super::curve_thumb::paint_curve_thumb;
 use super::dial::paint_knob;
@@ -71,6 +71,8 @@ struct PortPaint<'a> {
     /// shape — only the hint text tells them apart.
     sidechain: bool,
     occupied: bool,
+    /// The port is the shell's selection: a soft halo sits behind the socket.
+    selected: bool,
 }
 
 fn paint_port(
@@ -83,6 +85,22 @@ fn paint_port(
     let Paint { shapes, window } = paint;
     let diameter = (theme::card::PORT_SOCKET * scale).max(4.);
     let (x, y) = port.anchor;
+    if port.selected {
+        let halo = if port.sidechain {
+            diameter * 0.72 + 2. * scale
+        } else {
+            diameter / 2. + 3. * scale
+        };
+        rounded(
+            frame.window_rect(Bounds {
+                origin: point(x - halo, y - halo),
+                size: size(halo * 2., halo * 2.),
+            }),
+            theme::soft(theme::controls::PRIMARY),
+            halo,
+            window,
+        );
+    }
     if port.sidechain {
         // The sidechain role reads through shape, never through the main
         // socket's ring (FRONTEND.md): an isosceles triangle pointing into
@@ -244,11 +262,13 @@ pub(in crate::ui) fn paint_node(
     frame: &CanvasFrame,
     node: &CanvasNode,
     layout: &NodeLayout,
-    selected: bool,
+    selection: CardSelection,
     live: NodeLive<'_>,
     paint: Paint<'_>,
     cx: &mut App,
 ) {
+    let selected = selection.selected;
+    let selected_port = selection.port;
     let Paint { shapes, window } = paint;
     let tint = node.tint();
     let card = frame.window_rect(layout.card);
@@ -538,6 +558,7 @@ pub(in crate::ui) fn paint_node(
                     .wires
                     .iter()
                     .any(|wire| wire.dst_port == port.id),
+                selected: selected_port == Some(port.id),
             },
             Paint {
                 shapes: &mut *shapes,
@@ -568,6 +589,7 @@ pub(in crate::ui) fn paint_node(
                         .iter()
                         .any(|wire| wire.src_port == port.id)
                 }),
+                selected: port.is_some_and(|port| selected_port == Some(port.id)),
             },
             Paint {
                 shapes: &mut *shapes,

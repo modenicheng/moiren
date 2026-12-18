@@ -347,12 +347,43 @@ const DOCK_RESIZE_REACH: f32 = 3.;
 /// cache hits (the cache replays baked coordinates), and a cached scrollbar
 /// thumb loses its drag target with them. The cached body replays beneath
 /// the sections; the selection styles this live column, not the cache.
+/// Panel-grade motion for resting/displaced strips: quick with a slight
+/// damped overshoot and no wobble, matching the matrix and sidebar panels.
+const STRIP_SPRING: SpringConfig = SpringConfig::new(320., 30., 1.);
+/// Critically damped, tight spring used while a strip tracks the pointer
+/// directly so it feels 1:1 under the cursor and hands off seamlessly on release.
+const DRAG_SPRING: SpringConfig = SpringConfig::new(2500., 100., 1.);
+
+impl StudioShell {
+    pub(crate) fn start_mixer_strip_drag(&mut self, id: NodeId, press_x: f32, cx: &Context<Self>) {
+        let graph = &self.state.read(cx).snapshot.graph.graph;
+        let is_docked = |node_id: NodeId| {
+            graph
+                .get_node(node_id)
+                .is_ok_and(|node| matches!(node.kind(), NodeKind::Bus | NodeKind::Sink))
+        };
+        let docked = is_docked(id);
+        let slot_index = self
+            .mixer
+            .presentation
+            .order
+            .iter()
+            .filter(|node_id| is_docked(**node_id) == docked)
+            .position(|node_id| *node_id == id)
+            .unwrap_or(0);
+        self.mixer.drag = Some(super::model::StripReorderDrag::start(
+            id, docked, press_x, slot_index,
+        ));
+    }
+}
+
 fn strip_column(
     shell: &StudioShell,
     id: NodeId,
     entry: &crate::service::GraphNodeState,
     kind: NodeKind,
     host: &Entity<StripPanelHost>,
+    dragging: bool,
     cx: &Context<StudioShell>,
 ) -> impl IntoElement {
     let selected = shell.selection.node == Some(id);
@@ -380,7 +411,9 @@ fn strip_column(
         .w(px(MixerPresentation::STRIP_WIDTH))
         .h_full()
         .min_h_0()
-        .bg(if selected {
+        .bg(if dragging {
+            theme::SURFACE_4
+        } else if selected {
             theme::controls::RAISED
         } else {
             theme::SURFACE
@@ -393,9 +426,13 @@ fn strip_column(
         .border_r_1()
         .border_color(if faulted {
             theme::DANGER
+        } else if dragging {
+            theme::controls::PRIMARY
         } else {
             theme::BORDER
         })
+        .when(dragging, |el| el.cursor_grabbing().shadow_md())
+        .on_click(|_, _, cx| cx.stop_propagation())
         .on_hover({
             let this = this.clone();
             move |hovered, _, cx| {
@@ -491,15 +528,81 @@ impl Render for DockResize {
     }
 }
 
+fn strip_track(
+    shell: &StudioShell,
+    entries: &[(
+        NodeId,
+        &crate::service::GraphNodeState,
+        NodeKind,
+        &Entity<StripPanelHost>,
+    )],
+    active_drag: Option<super::model::StripReorderDrag>,
+    cx: &Context<StudioShell>,
+) -> Div {
+    let total = entries.len();
+    let mut track = div()
+        .relative()
+        .flex_none()
+        .h_full()
+        .w(px(total as f32 * MixerPresentation::STRIP_WIDTH));
+    let mut dragged_item = None;
+    for (index, &(id, entry, kind, host)) in entries.iter().enumerate() {
+        let dragging = active_drag.is_some_and(|d| d.is_dragging(id));
+        let (spring, target_x) = match active_drag.filter(|_| dragging) {
+            Some(drag) => (DRAG_SPRING, drag.visual_pos(total)),
+            None => (STRIP_SPRING, index as f32 * MixerPresentation::STRIP_WIDTH),
+        };
+        let item = div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .w(px(MixerPresentation::STRIP_WIDTH))
+            .with_spring(
+                SharedString::from(format!("mixer-strip-spring-{id:?}")),
+                SpringAnimation::new(spring).to(target_x),
+                |cell, x| cell.left(px(x)),
+            )
+            .child(strip_column(shell, id, entry, kind, host, dragging, cx));
+        if dragging {
+            dragged_item = Some(item);
+        } else {
+            track = track.child(item);
+        }
+    }
+    if let Some(item) = dragged_item {
+        track = track.child(item);
+    }
+    track
+}
+
 /// The Mixer page: a light container (rebuilt per shell render) splicing the
 /// per-strip cached panels, with the meter hot layer as a sibling above them.
 pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShell>) -> AnyElement {
     let graph = &shell.state.read(cx).snapshot.graph;
+    let active_drag = shell.mixer.drag;
+    let mut channel_entries = Vec::new();
+    let mut dock_entries = Vec::new();
+    for id in &shell.mixer.presentation.order {
+        let Ok(node) = graph.graph.get_node(*id) else {
+            continue;
+        };
+        let Some(entry) = graph.node(*id) else {
+            continue;
+        };
+        let Some(host) = shell.mixer.presentation.strips.get(id) else {
+            continue;
+        };
+        if matches!(node.kind(), NodeKind::Bus | NodeKind::Sink) {
+            dock_entries.push((*id, entry, node.kind(), host));
+        } else {
+            channel_entries.push((*id, entry, node.kind(), host));
+        }
+    }
     // The strip rows' scrollbar overlays are siblings of their scroll
     // containers, never children (see `scroll_region`); the containers are
     // built here and wrapped below. The outer sizing lives on the relative
     // wrapper.
-    let mut channels_area = div()
+    let channels_area = div()
         .id("mixer-strips")
         .w_full()
         .h_full()
@@ -508,8 +611,15 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
         .restrict_scroll_to_axis()
         .overflow_x_scroll()
         .overflow_y_scroll()
-        .on_scroll_wheel(notify_owner(cx.entity()));
-    let mut dock = div().flex().flex_none().min_w_full().h_full().justify_end();
+        .on_scroll_wheel(notify_owner(cx.entity()))
+        .child(strip_track(shell, &channel_entries, active_drag, cx));
+    let dock = div()
+        .flex()
+        .flex_none()
+        .min_w_full()
+        .h_full()
+        .justify_end()
+        .child(strip_track(shell, &dock_entries, active_drag, cx));
     let dock_container = div()
         .id("mixer-dock")
         .w_full()
@@ -522,23 +632,6 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
         .overflow_x_scroll()
         .overflow_y_scroll()
         .on_scroll_wheel(notify_owner(cx.entity()));
-    for id in &shell.mixer.presentation.order {
-        let Ok(node) = graph.graph.get_node(*id) else {
-            continue;
-        };
-        let Some(entry) = graph.node(*id) else {
-            continue;
-        };
-        let Some(host) = shell.mixer.presentation.strips.get(id) else {
-            continue;
-        };
-        let column = strip_column(shell, *id, entry, node.kind(), host, cx);
-        if matches!(node.kind(), NodeKind::Bus | NodeKind::Sink) {
-            dock = dock.child(column);
-        } else {
-            channels_area = channels_area.child(column);
-        }
-    }
     let channels = scroll_region(
         "scrollbar-mixer-strips",
         &shell.mixer.scroll,
@@ -600,8 +693,10 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
                 })
                 .gpui_test_observe(),
         );
+    let this = cx.entity();
     div()
         .id("mixer-page")
+        .track_focus(&shell.mixer.focus)
         .relative()
         .size_full()
         .flex()
@@ -609,6 +704,75 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
         .flex_1()
         .min_h_0()
         .overflow_hidden()
+        .when(active_drag.is_some_and(|d| d.moved), |el| {
+            el.cursor_grabbing()
+        })
+        .on_mouse_move({
+            let this = this.clone();
+            move |event, _, cx| {
+                this.update(cx, |s, cx| {
+                    let Some(mut drag) = s.mixer.drag else {
+                        return;
+                    };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        s.mixer.drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    let graph = &s.state.read(cx).snapshot.graph.graph;
+                    let is_docked = |node_id: NodeId| {
+                        graph
+                            .get_node(node_id)
+                            .is_ok_and(|node| matches!(node.kind(), NodeKind::Bus | NodeKind::Sink))
+                    };
+                    let changed = drag.update(
+                        f32::from(event.position.x),
+                        &mut s.mixer.presentation.order,
+                        is_docked,
+                    );
+                    s.mixer.drag = Some(drag);
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let this = this.clone();
+            move |_, _, cx| {
+                this.update(cx, |s, cx| {
+                    let Some(drag) = s.mixer.drag.take() else {
+                        return;
+                    };
+                    if !drag.moved {
+                        s.selection.select_node(drag.node);
+                        if s.element_double_clicked(StudioShell::element_key("node", drag.node)) {
+                            s.open_inspector();
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let this = this.clone();
+            move |_, _, cx| {
+                this.update(cx, |s, cx| {
+                    if s.mixer.drag.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_click(move |_, window, cx| {
+            this.update(cx, |s, cx| {
+                window.focus(&s.mixer.focus, cx);
+                if s.mixer.presentation.input_popover.is_none() && s.selection.has_any() {
+                    s.clear_canvas_selection();
+                    cx.notify();
+                }
+            });
+        })
         .child(
             div()
                 .relative()

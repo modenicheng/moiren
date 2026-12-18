@@ -6,8 +6,11 @@ use crate::ui::editors::{
     sync_sliders, sync_value_inputs,
 };
 use crate::ui::widgets::fader::{send_gain, send_value};
-use moiren_i18n::t;
 use std::collections::BTreeMap;
+
+/// Minimum horizontal pointer travel before a strip header press becomes a
+/// live reorder instead of a strip selection click.
+pub(super) const STRIP_DRAG_SLOP: f32 = 6.;
 
 pub(crate) struct MixerPresentation {
     pub order: Vec<NodeId>,
@@ -447,13 +450,80 @@ pub(super) fn reorder(order: &mut Vec<NodeId>, dragged: NodeId, target: NodeId) 
     order.insert(index, dragged);
 }
 
-pub(super) struct StripDrag;
-impl Render for StripDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p(px(theme::SPACE_3))
-            .bg(theme::controls::RAISED)
-            .text_color(theme::TEXT)
-            .child(t!("Move channel"))
+/// Live horizontal pointer drag on a mixer strip header. The dragged strip
+/// tracks the pointer directly inside its section (channels or dock), and
+/// crossing a neighbor's midpoint immediately shifts the section order while
+/// other strips spring out of the way.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StripReorderDrag {
+    pub(super) node: NodeId,
+    pub(super) docked: bool,
+    press_x: f32,
+    initial_slot_x: f32,
+    current_x: f32,
+    pub(super) moved: bool,
+}
+
+impl StripReorderDrag {
+    pub(super) fn start(node: NodeId, docked: bool, press_x: f32, slot_index: usize) -> Self {
+        Self {
+            node,
+            docked,
+            press_x,
+            initial_slot_x: slot_index as f32 * MixerPresentation::STRIP_WIDTH,
+            current_x: press_x,
+            moved: false,
+        }
+    }
+
+    pub(super) fn update(
+        &mut self,
+        pointer_x: f32,
+        order: &mut [NodeId],
+        is_docked: impl Fn(NodeId) -> bool,
+    ) -> bool {
+        self.current_x = pointer_x;
+        let delta = self.current_x - self.press_x;
+        if !self.moved {
+            if delta.abs() < STRIP_DRAG_SLOP {
+                return false;
+            }
+            self.moved = true;
+        }
+        let mut section: Vec<NodeId> = order
+            .iter()
+            .copied()
+            .filter(|id| is_docked(*id) == self.docked)
+            .collect();
+        if section.len() <= 1 {
+            return true;
+        }
+        let visual = self.visual_pos(section.len());
+        let target = ((visual / MixerPresentation::STRIP_WIDTH).round() as usize)
+            .min(section.len().saturating_sub(1));
+        if let Some(from) = section.iter().position(|id| *id == self.node)
+            && from != target
+        {
+            section.remove(from);
+            section.insert(target, self.node);
+            let mut next = section.into_iter();
+            for slot in order.iter_mut() {
+                if is_docked(*slot) == self.docked
+                    && let Some(updated) = next.next()
+                {
+                    *slot = updated;
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn visual_pos(&self, slot_count: usize) -> f32 {
+        let max = slot_count.saturating_sub(1) as f32 * MixerPresentation::STRIP_WIDTH;
+        (self.initial_slot_x + (self.current_x - self.press_x)).clamp(0., max)
+    }
+
+    pub(super) fn is_dragging(&self, id: NodeId) -> bool {
+        self.moved && self.node == id
     }
 }

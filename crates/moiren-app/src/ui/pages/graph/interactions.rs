@@ -120,6 +120,7 @@ pub(super) fn select_node(
                 shell.selection.node = Some(node_id);
             }
             shell.selection.route = None;
+            shell.selection.port = None;
             // Dragging moves the whole selection; seed every member so the
             // world positions survive a move of untouched nodes.
             for selected in shell.selection.nodes.clone() {
@@ -853,6 +854,9 @@ pub(super) fn port_down(
         this.update(cx, |shell, cx| {
             if !shell.begin_pointer_session(window) {
                 use crate::ui::pages::graph::graph_canvas::PortDirection;
+                // The press target keeps its own identity through a
+                // detached-edge rewrite so a click (no drag) can select it.
+                let pressed = port;
                 shell.graph_view.camera.adjusted = true;
                 for node in &nodes.nodes {
                     if let Some(node_id) = node.node_id {
@@ -901,6 +905,9 @@ pub(super) fn port_down(
                     })
                     .unwrap_or(port);
                 shell.graph_gestures.connection_drag = Some(ConnectionDrag {
+                    pressed,
+                    origin: cursor,
+                    moved: false,
                     port,
                     cursor,
                     detached: picked,
@@ -911,12 +918,21 @@ pub(super) fn port_down(
     })
 }
 
+/// The screen-px slop a port press may jiggle within and still count as a
+/// click (a select) rather than the start of a connection gesture.
+const PORT_CLICK_SLOP_SCREEN: f32 = 6.;
+
 pub(super) fn connection_move(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<(f32, f32)>> {
     let this = this.clone();
     Rc::new(move |cursor, _, cx| {
         this.update(cx, |shell, cx| {
+            let slop = PORT_CLICK_SLOP_SCREEN / shell.graph_view.camera.zoom.max(f32::EPSILON);
             if let Some(drag) = &mut shell.graph_gestures.connection_drag {
                 drag.cursor = cursor;
+                if !drag.moved && (cursor.0 - drag.origin.0).hypot(cursor.1 - drag.origin.1) > slop
+                {
+                    drag.moved = true;
+                }
                 cx.notify();
             }
         })
@@ -936,6 +952,25 @@ pub(super) fn port_up(
             let Some(drag) = shell.graph_gestures.connection_drag.take() else {
                 return;
             };
+            // A release that never left the click slop is a port click:
+            // select the port (and its owner node), never connect — and a
+            // picked-up edge head stays attached instead of disconnecting.
+            if !drag.moved {
+                let owner = shell
+                    .graph_view
+                    .canvas_frame
+                    .read()
+                    .and_then(|frame| frame.world.node_of_port(drag.pressed));
+                shell.select_port(drag.pressed.id, owner);
+                if owner.is_some()
+                    && shell
+                        .element_double_clicked(StudioShell::element_key("port", drag.pressed.id))
+                {
+                    shell.open_inspector();
+                }
+                cx.notify();
+                return;
+            }
             let edit = match (drag.detached, candidate) {
                 (Some(picked), None) => Some(GraphEdit::Disconnect(picked.edge)),
                 (picked, Some(candidate))
@@ -1103,6 +1138,7 @@ pub(super) fn chip(
             shell.selection.nodes.insert(node_id);
             shell.selection.node = Some(node_id);
             shell.selection.route = None;
+            shell.selection.port = None;
             let plugin_node = {
                 let snapshot = &shell.state.read(cx).snapshot;
                 snapshot
@@ -1207,6 +1243,7 @@ pub(super) fn record(
             shell.selection.nodes.insert(node_id);
             shell.selection.node = Some(node_id);
             shell.selection.route = None;
+            shell.selection.port = None;
             let request = match action {
                 RecordAction::Record => AppRequest::StartRecording {
                     node: node_id,
@@ -1333,7 +1370,7 @@ pub(super) fn select_wire(this: &Entity<StudioShell>) -> Rc<SelectFn> {
             if shell.begin_pointer_session(window) {
                 return;
             }
-            shell.selection.route = shell
+            let route = shell
                 .state
                 .read(cx)
                 .snapshot
@@ -1343,8 +1380,7 @@ pub(super) fn select_wire(this: &Entity<StudioShell>) -> Rc<SelectFn> {
                 .iter()
                 .find(|e| format!("{:?}", e.id()) == id)
                 .map(|e| (e.src_port(), e.dst_port()));
-            shell.selection.node = None;
-            shell.selection.nodes.clear();
+            shell.selection.select_route(route);
             if let Some(route) = shell.selection.route
                 && shell.element_double_clicked(StudioShell::element_key("route", route))
             {
