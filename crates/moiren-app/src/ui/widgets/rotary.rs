@@ -8,6 +8,7 @@ use super::scroll_step::{ScrollGesture, scroll_gesture};
 use crate::ui::{editors::SliderSlot, observe::TestObserve, theme};
 
 const SWEEP: f32 = 180.;
+const FINE_SENSITIVITY: f32 = 0.2;
 const SIZE: f32 = 40.;
 
 #[derive(Clone)]
@@ -65,10 +66,17 @@ pub(crate) fn rotary(id: String, slot: &SliderSlot, neutral: f32, cx: &App) -> i
             if event.drag(cx).0 != identity {
                 return;
             }
-            let Some((y, start)) = origin.get() else {
+            let Some((last_y, current)) = origin.get() else {
                 return;
             };
-            let value = (start + f32::from(y - event.event.position.y) / SWEEP).clamp(0., 1.);
+            let sensitivity = if event.event.modifiers.shift {
+                FINE_SENSITIVITY
+            } else {
+                1.
+            };
+            let next_y = event.event.position.y;
+            let value = (current + f32::from(last_y - next_y) / SWEEP * sensitivity).clamp(0., 1.);
+            origin.set(Some((next_y, value)));
             state.update(cx, |state, cx| {
                 if value != state.value().end() {
                     state.set_value(value, window, cx);

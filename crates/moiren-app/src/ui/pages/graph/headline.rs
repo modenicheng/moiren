@@ -2,10 +2,16 @@
 
 use super::graph_canvas::curves::DynamicsCurve;
 use super::*;
+use crate::service::{AppRequest, BuiltinParameter, CompressorParameter, GraphEdit};
+use crate::ui::pages::inspector_dials::DynamicsDrag;
 use crate::ui::theme;
+use crate::ui::widgets::fader::LabelShapes;
 use crate::ui::widgets::plot::{self, Plot, XAxis};
-use gpui_kit::{AnyElement, Bounds, Hsla, Pixels, Window, canvas, point, px, size};
-use moiren_core::graph::NodeId;
+use gpui_kit::{
+    AnyElement, App, Bounds, CursorStyle, Entity, Hsla, MouseButton, Pixels, TextAlign, Window,
+    canvas, fill, point, px, size,
+};
+use moiren_core::graph::{NodeId, NodeKind};
 use moiren_engine::processor::{DynamicsPoint, EffectiveSource};
 
 pub(crate) const DYNAMICS_INSPECTOR_HEIGHT: f32 = 180.;
@@ -15,7 +21,8 @@ fn host(height: f32) -> gpui_kit::Div {
 }
 
 pub(crate) fn dynamics_section(
-    kind: moiren_core::graph::NodeKind,
+    this: Entity<StudioShell>,
+    kind: NodeKind,
     entry: &crate::service::GraphNodeState,
     node: NodeId,
     plots: super::InspectorPlotFrame,
@@ -23,17 +30,20 @@ pub(crate) fn dynamics_section(
 ) -> AnyElement {
     let curve = dynamics_curve(kind, entry);
     let tint = super::node_catalog::kind_tint(kind);
-    plot_section(height, node, plots, move |bounds, window| {
+    plot_section(this, kind, height, node, plots, move |bounds, window| {
         paint_dynamics_plot(bounds, curve, tint, theme::RADIUS_MD, 1., window)
     })
 }
 
 pub(super) fn ducker_section(
+    this: Entity<StudioShell>,
     settings: moiren_engine::processor::DuckerSettings,
     node: NodeId,
     plots: super::InspectorPlotFrame,
 ) -> AnyElement {
     plot_section(
+        this,
+        NodeKind::Ducker,
         DYNAMICS_INSPECTOR_HEIGHT,
         node,
         plots,
@@ -41,12 +51,190 @@ pub(super) fn ducker_section(
     )
 }
 
+fn start_dynamics_drag(
+    entry: &crate::service::GraphNodeState,
+    node: NodeId,
+    kind: NodeKind,
+    position: gpui_kit::Point<Pixels>,
+) -> Option<DynamicsDrag> {
+    let (primary, secondary) = match kind {
+        NodeKind::Compressor => (entry.compressor.threshold_db, entry.compressor.ratio),
+        NodeKind::Limiter => (entry.builtin.limiter()?.threshold_db, 0.),
+        NodeKind::Gate => {
+            let s = entry.builtin.gate()?;
+            (s.threshold_db, s.ratio)
+        }
+        NodeKind::Expander => {
+            let s = entry.builtin.expander()?;
+            (s.threshold_db, s.ratio)
+        }
+        NodeKind::Ducker => {
+            let s = entry.builtin.ducker()?;
+            (s.threshold_db, s.depth_db)
+        }
+        _ => return None,
+    };
+    Some(DynamicsDrag {
+        node,
+        primary,
+        secondary,
+        last_pos: position,
+    })
+}
+
+fn apply_dynamics_drag(
+    shell: &mut StudioShell,
+    kind: NodeKind,
+    mut drag: DynamicsDrag,
+    position: gpui_kit::Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    fine: bool,
+    cx: &mut Context<StudioShell>,
+) {
+    let node = drag.node;
+    let delta = position - drag.last_pos;
+    drag.last_pos = position;
+    let width = f64::from(bounds.size.width).max(1.);
+    let height = f64::from(bounds.size.height).max(1.);
+    let sensitivity = if fine { 0.2 } else { 1. };
+    let dx_frac = f64::from(delta.x) / width * sensitivity;
+    let dy_frac = f64::from(delta.y) / height * sensitivity;
+    let prev_primary = drag.primary;
+    let prev_secondary = drag.secondary;
+    let mut edits: Vec<GraphEdit> = Vec::with_capacity(2);
+    match kind {
+        NodeKind::Compressor => {
+            let (min, max) = {
+                let snapshot = &shell.state.read(cx).snapshot;
+                snapshot
+                    .graph
+                    .node(node)
+                    .map(|e| DynamicsCurve::compressor(&e.compressor).plot_range())
+                    .unwrap_or((-60., 6.))
+            };
+            let (t_min, t_max) = CompressorParameter::Threshold.range();
+            drag.primary = (drag.primary + dx_frac * (max - min)).clamp(t_min, t_max);
+            if (drag.primary - prev_primary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetCompressor {
+                    node,
+                    parameter: CompressorParameter::Threshold,
+                    value: drag.primary,
+                });
+            }
+            let (r_min, r_max) = CompressorParameter::Ratio.range();
+            drag.secondary = (drag.secondary * 2f64.powf(dy_frac * 3.)).clamp(r_min, r_max);
+            if (drag.secondary - prev_secondary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetCompressor {
+                    node,
+                    parameter: CompressorParameter::Ratio,
+                    value: drag.secondary,
+                });
+            }
+        }
+        NodeKind::Limiter => {
+            let (min, max) = (-60., 6.);
+            drag.primary = (drag.primary + dx_frac * (max - min)).clamp(-60., 0.);
+            if (drag.primary - prev_primary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetBuiltinParameter {
+                    node,
+                    parameter: BuiltinParameter::LimiterThreshold,
+                    value: drag.primary,
+                });
+            }
+        }
+        NodeKind::Gate => {
+            let (min, max) = (-60., 6.);
+            drag.primary = (drag.primary + dx_frac * (max - min)).clamp(-80., 0.);
+            if (drag.primary - prev_primary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetBuiltinParameter {
+                    node,
+                    parameter: BuiltinParameter::GateThreshold,
+                    value: drag.primary,
+                });
+            }
+            drag.secondary = (drag.secondary * 2f64.powf(dy_frac * 3.)).clamp(1., 100.);
+            if (drag.secondary - prev_secondary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetBuiltinParameter {
+                    node,
+                    parameter: BuiltinParameter::GateRatio,
+                    value: drag.secondary,
+                });
+            }
+        }
+        NodeKind::Expander => {
+            let (min, max) = (-60., 6.);
+            drag.primary = (drag.primary + dx_frac * (max - min)).clamp(-80., 0.);
+            if (drag.primary - prev_primary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetBuiltinParameter {
+                    node,
+                    parameter: BuiltinParameter::ExpanderThreshold,
+                    value: drag.primary,
+                });
+            }
+            drag.secondary = (drag.secondary * 2f64.powf(dy_frac * 3.)).clamp(1., 20.);
+            if (drag.secondary - prev_secondary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetBuiltinParameter {
+                    node,
+                    parameter: BuiltinParameter::ExpanderRatio,
+                    value: drag.secondary,
+                });
+            }
+        }
+        NodeKind::Ducker => {
+            let (min, max) = DUCKER_RANGE;
+            drag.primary = (drag.primary + dx_frac * (max - min)).clamp(-80., 0.);
+            if (drag.primary - prev_primary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetBuiltinParameter {
+                    node,
+                    parameter: BuiltinParameter::DuckerThreshold,
+                    value: drag.primary,
+                });
+            }
+            drag.secondary = (drag.secondary + dy_frac * (max - min)).clamp(0., 60.);
+            if (drag.secondary - prev_secondary).abs() > 1e-6 {
+                edits.push(GraphEdit::SetBuiltinParameter {
+                    node,
+                    parameter: BuiltinParameter::DuckerDepth,
+                    value: drag.secondary,
+                });
+            }
+        }
+        _ => {}
+    }
+    shell.inspector.dials.dynamics_drag = Some(drag);
+    if !edits.is_empty() {
+        shell.state.update(cx, |state, _| {
+            for edit in edits {
+                state.dispatch(AppRequest::EditGraph(edit));
+            }
+        });
+    }
+}
+
 fn plot_section(
+    this: Entity<StudioShell>,
+    kind: NodeKind,
     height: f32,
     node: NodeId,
     plots: super::InspectorPlotFrame,
     paint: impl Fn(Bounds<Pixels>, &mut Window) + 'static,
 ) -> AnyElement {
+    let plate_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+    let canvas_bounds = plate_bounds.clone();
+    let release = {
+        let this = this.clone();
+        move |_: &gpui_kit::MouseUpEvent, window: &mut Window, cx: &mut App| {
+            this.update(cx, |shell, _| {
+                shell.inspector.dials.dynamics_drag = None;
+            });
+            window.refresh();
+        }
+    };
+    let cursor = if kind == NodeKind::Limiter {
+        CursorStyle::ResizeLeftRight
+    } else {
+        CursorStyle::OpenHand
+    };
     div()
         .flex()
         .flex_col()
@@ -54,12 +242,57 @@ fn plot_section(
         .child(
             host(height)
                 .id("dynamics-curve")
+                .relative()
                 .m(px(theme::SPACE_3))
                 .rounded(px(theme::RADIUS_MD))
+                .overflow_hidden()
+                .cursor(cursor)
+                .on_mouse_down(MouseButton::Left, {
+                    let this = this.clone();
+                    move |event, window, cx| {
+                        this.update(cx, |shell, cx| {
+                            if let Some(entry) = shell.state.read(cx).snapshot.graph.node(node) {
+                                shell.inspector.dials.dynamics_drag =
+                                    start_dynamics_drag(entry, node, kind, event.position);
+                            }
+                        });
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
+                })
+                .on_mouse_move({
+                    let this = this.clone();
+                    move |event, window, cx| {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        this.update(cx, |shell, cx| {
+                            let Some(drag) = shell.inspector.dials.dynamics_drag else {
+                                return;
+                            };
+                            if drag.node != node {
+                                return;
+                            }
+                            apply_dynamics_drag(
+                                shell,
+                                kind,
+                                drag,
+                                event.position,
+                                plate_bounds.get(),
+                                event.modifiers.shift,
+                                cx,
+                            );
+                        });
+                        window.refresh();
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, release.clone())
+                .on_mouse_up_out(MouseButton::Left, release)
                 .gpui_test_observe()
                 .child(
                     canvas(
                         move |bounds, window, _| {
+                            canvas_bounds.set(bounds);
                             // The cached panel freezes per-frame paint, so the
                             // live attenuation point must ride the inspector's
                             // plot layer; this canvas only publishes the plate.
@@ -184,6 +417,19 @@ pub(super) fn paint_dynamics_plot(
     let at = |x: f64, y: f64| (plot.x_of(x, min, max), plot.y_of(y, min, max));
     plot::background(&plot, radius, window);
     plot::clip(&plot, window, |window| {
+        if scale >= 0.75 {
+            for db in [-48., -24., 0.] {
+                if (min..=max).contains(&db) {
+                    let rule_color = if db == 0. {
+                        theme::BORDER_STRONG.opacity(0.6)
+                    } else {
+                        theme::HAIRLINE
+                    };
+                    plot::hline(&plot, plot.y_of(db, min, max), rule_color, scale, window);
+                    plot::vline(&plot, plot.x_of(db, min, max), rule_color, scale, window);
+                }
+            }
+        }
         let (from, to) = (at(min, min), at(max, max));
         plot::reference(from, to, theme::HAIRLINE, scale.max(0.75), window);
         let threshold = curve.input_threshold_db();
@@ -201,6 +447,96 @@ pub(super) fn paint_dynamics_plot(
             window,
         );
     });
+}
+
+const GR_METER_MAX_DB: f32 = 24.;
+const GR_BAR_WIDTH: f32 = 4.;
+
+/// Inspector-only overlay for dynamics plots: live GR bar on the right edge,
+/// observed gain reduction top-right when a real observation is present, and
+/// live threshold/ratio (or ceiling/depth) readout top-left only while dragging
+/// so static text does not duplicate the dial bank below.
+pub(super) fn paint_dynamics_overlay(
+    bounds: Bounds<Pixels>,
+    kind: NodeKind,
+    drag: Option<DynamicsDrag>,
+    point_obs: Option<DynamicsPoint>,
+    labels: &mut LabelShapes,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(plot) = transfer_plot(bounds, 1.) else {
+        return;
+    };
+    let tint = if kind == NodeKind::Ducker {
+        theme::SIDECHAIN_ACTIVE
+    } else {
+        super::node_catalog::kind_tint(kind)
+    };
+    let active_obs = point_obs.filter(|p| {
+        p.reduction_db.is_finite()
+            && p.input_db.is_finite()
+            && p.source != EffectiveSource::ExternalSilent
+    });
+    if let Some(obs) = active_obs
+        && obs.reduction_db > 0.05
+    {
+        let frac = (obs.reduction_db / GR_METER_MAX_DB).clamp(0., 1.);
+        let bar_h = plot.height() * frac;
+        let bar_tint = if obs.source == EffectiveSource::External {
+            theme::SIDECHAIN_ACTIVE
+        } else {
+            tint
+        };
+        window.paint_quad(
+            fill(
+                Bounds::new(
+                    point(
+                        px(plot.left() + plot.width() - GR_BAR_WIDTH - 2.),
+                        px(plot.top() + 2.),
+                    ),
+                    size(px(GR_BAR_WIDTH), px((bar_h - 4.).max(2.))),
+                ),
+                bar_tint.opacity(0.85),
+            )
+            .corner_radii(px(2.)),
+        );
+    }
+    let text_size = theme::TEXT_XS;
+    let top = px(plot.top() + 3.);
+    if let Some(drag) = drag {
+        let summary = match kind {
+            NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander => {
+                format!("{:.1} dB · {:.1}:1", drag.primary, drag.secondary)
+            }
+            NodeKind::Limiter => format!("{:.1} dB", drag.primary),
+            NodeKind::Ducker => format!("{:.1} dB · -{:.1} dB", drag.primary, drag.secondary),
+            _ => String::new(),
+        };
+        if !summary.is_empty() {
+            labels.paint_text(
+                &summary,
+                point(px(plot.left() + 5.), top),
+                text_size,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+    if let Some(obs) = active_obs {
+        let gr_text = format!("GR -{:.1} dB", obs.reduction_db.max(0.));
+        labels.paint_text(
+            &gr_text,
+            point(px(plot.left()), top),
+            text_size,
+            TextAlign::Right,
+            Some(px((plot.width() - GR_BAR_WIDTH - 8.).max(0.))),
+            window,
+            cx,
+        );
+    }
 }
 
 /// Rising sidechain levels switch the main gain from unity to the fixed
@@ -357,6 +693,89 @@ mod tests {
             painted >= registered,
             "the plot layer must paint every registered dynamics plate"
         );
+        finish_service(runtime);
+    }
+
+    #[gpui_kit::test]
+    fn dragging_the_compressor_curve_adjusts_threshold_and_ratio(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, cx, runtime) = test_shell(cx);
+        cx.update(|window, cx| {
+            window.resize(size(px(1440.), px(900.)));
+            window.render_frame(cx);
+        });
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| {
+                state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                    kind: NodeKind::Compressor,
+                    channels: 2,
+                }));
+            });
+        });
+        let compressor = wait_for(Duration::from_secs(3), || {
+            view.update(cx, |shell, cx| {
+                shell.state.update(cx, |state, _| state.poll());
+                shell
+                    .state
+                    .read(cx)
+                    .snapshot
+                    .graph
+                    .graph
+                    .nodes()
+                    .iter()
+                    .find(|node| node.kind() == NodeKind::Compressor)
+                    .map(|node| node.id())
+            })
+        });
+        view.update(cx, |shell, cx| {
+            shell.presentation.workspace = WorkspaceView::Page(Page::Graph);
+            shell.chrome.inspector_open = true;
+            shell.selection.node = Some(compressor);
+            cx.notify();
+        });
+        settle_panels(cx);
+        let (before_thr, before_ratio) = view.update(cx, |shell, cx| {
+            let comp = &shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(compressor)
+                .unwrap()
+                .compressor;
+            (comp.threshold_db, comp.ratio)
+        });
+        let center = cx.update(|window, _| window.find("dynamics-curve").bounds().center());
+        cx.simulate_mouse_down(center, gpui_kit::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(
+            center + point(px(30.), px(30.)),
+            Some(gpui_kit::MouseButton::Left),
+            Default::default(),
+        );
+        cx.simulate_mouse_up(
+            center + point(px(30.), px(30.)),
+            gpui_kit::MouseButton::Left,
+            Default::default(),
+        );
+        let (after_thr, after_ratio) = wait_for(Duration::from_secs(3), || {
+            view.update(cx, |shell, cx| {
+                shell.state.update(cx, |state, _| state.poll());
+                let comp = &shell
+                    .state
+                    .read(cx)
+                    .snapshot
+                    .graph
+                    .node(compressor)
+                    .unwrap()
+                    .compressor;
+                ((comp.threshold_db - before_thr).abs() > 0.5
+                    && (comp.ratio - before_ratio).abs() > 0.1)
+                    .then_some((comp.threshold_db, comp.ratio))
+            })
+        });
+        assert!(after_thr > before_thr, "dragging right raises threshold");
+        assert!(after_ratio > before_ratio, "dragging down increases ratio");
         finish_service(runtime);
     }
 }

@@ -252,6 +252,7 @@ fn node_properties(
         NodeKind::Eq => properties.child(super::eq_editor::eq_section(id, entry, shell, cx)),
         NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander | NodeKind::Limiter => {
             properties.child(headline::dynamics_section(
+                cx.entity(),
                 node.kind(),
                 entry,
                 id,

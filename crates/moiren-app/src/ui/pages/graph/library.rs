@@ -56,19 +56,24 @@ pub(super) fn ghost_sidechain_inputs(buses: &PluginBusLayout) -> usize {
     buses.aux_inputs.len()
 }
 
-impl Render for NodeTemplate {
+struct TemplateDragGhost(NodeTemplate, f32);
+
+impl Render for TemplateDragGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        crate::ui::pages::graph::graph_canvas_view::node_drag_preview(*self)
+        crate::ui::pages::graph::graph_canvas_view::node_drag_preview(self.0, self.1)
     }
 }
 
-impl Render for PluginDragItem {
+struct PluginDragGhost(PluginDragItem, f32);
+
+impl Render for PluginDragGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         crate::ui::pages::graph::graph_canvas_view::plugin_drag_preview(
-            self.name.clone(),
-            format_name(self.format).into_owned(),
-            self.channels,
-            self.sidechain_inputs,
+            self.0.name.clone(),
+            format_name(self.0.format).into_owned(),
+            self.0.channels,
+            self.0.sidechain_inputs,
+            self.1,
         )
     }
 }
@@ -240,6 +245,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     ),
             )
             .when(enabled, |card| {
+                let drag_shell = this.clone();
                 card.cursor_pointer()
                     .hover(|style| style.bg(theme::controls::RAISED))
                     .on_click(move |_, _, cx| {
@@ -247,7 +253,10 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             shell.spawn_template_at_center(template, cx);
                         });
                     })
-                    .on_drag(template, |template, _, _, cx| cx.new(|_| *template))
+                    .on_drag(template, move |template, _, _, cx| {
+                        let zoom = drag_shell.read(cx).graph_view.camera.zoom;
+                        cx.new(|_| TemplateDragGhost(*template, zoom))
+                    })
             })
             .gpui_test_observe();
         // The harness addresses drop origins by `library-{template:?}` while
@@ -766,7 +775,13 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .tooltip(move |window, cx| {
                                 component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
                             })
-                            .on_drag(drag_item, |item, _, _, cx| cx.new(|_| item.clone()))
+                            .on_drag(drag_item, {
+                                let drag_shell = this.clone();
+                                move |item, _, _, cx| {
+                                    let zoom = drag_shell.read(cx).graph_view.camera.zoom;
+                                    cx.new(|_| PluginDragGhost(item.clone(), zoom))
+                                }
+                            })
                             .on_click(move |_, _, cx| {
                                 this.update(cx, |shell, cx| {
                                     shell.library.selected_plugin = Some(click_id.clone());
@@ -1117,6 +1132,7 @@ pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> im
                         }),
                 )
                 .when(enabled, |icon| {
+                    let drag_shell = this.clone();
                     icon.cursor_pointer()
                         .hover(|style| style.bg(theme::SURFACE_4))
                         .on_click(move |_, _, cx| {
@@ -1124,7 +1140,10 @@ pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> im
                                 shell.spawn_template_at_center(template, cx);
                             });
                         })
-                        .on_drag(template, |template, _, _, cx| cx.new(|_| *template))
+                        .on_drag(template, move |template, _, _, cx| {
+                            let zoom = drag_shell.read(cx).graph_view.camera.zoom;
+                            cx.new(|_| TemplateDragGhost(*template, zoom))
+                        })
                 })
                 .gpui_test_observe(),
         );

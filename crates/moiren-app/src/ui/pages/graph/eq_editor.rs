@@ -3,15 +3,15 @@ use super::*;
 use crate::service::{AppRequest, BuiltinParameter, EqBandEdit, GraphEdit, SessionPhase};
 #[cfg(test)]
 use crate::ui::monitoring::SPECTRUM_FLOOR_DB;
-use crate::ui::pages::inspector_dials::{Dial, dial_bank};
+use crate::ui::pages::inspector_dials::{Dial, EqDrag, dial_bank};
 use crate::ui::state::UiState;
 use crate::ui::theme::controls::Density;
 use crate::ui::widgets::fader::LabelShapes;
 use crate::ui::widgets::plot::{self, Domain, Plot, XAxis};
 use crate::ui::{ButtonVariant, theme};
 use gpui_kit::{
-    AnyElement, App, Bounds, MouseButton, Pixels, Point, TextAlign, Window, canvas, fill, point,
-    px, size,
+    AnyElement, App, Bounds, CursorStyle, MouseButton, Pixels, Point, TextAlign, Window, canvas,
+    fill, point, px, size,
 };
 use moiren_core::graph::NodeId;
 use moiren_engine::processor::{Eq, EqBand, EqSettings, EqShape, EqSlope};
@@ -19,7 +19,8 @@ use moiren_engine::processor::{Eq, EqBand, EqSettings, EqShape, EqSlope};
 use super::graph_canvas::curves::{EQ_SPAN_DB as DB_SPAN, FREQUENCY_AXIS_HZ, eq_response};
 const MIN_HZ: f64 = FREQUENCY_AXIS_HZ.0;
 const MAX_HZ: f64 = FREQUENCY_AXIS_HZ.1;
-const DOT_RADIUS: f32 = 4.;
+const DOT_RADIUS: f32 = 6.;
+const HIT_RADIUS: f32 = 14.;
 const AXIS_INSET: f32 = 10.;
 const AXIS_FOOTER: f32 = 17.;
 /// The plate's resting height inside the inspector column.
@@ -390,13 +391,58 @@ fn hit_band(
         .filter_map(|band| {
             let delta = position(area, band.frequency_hz, band_gain(band)) - at;
             let distance = f32::from(delta.x).hypot(f32::from(delta.y));
-            (distance <= 10.).then_some((band, distance))
+            (distance <= HIT_RADIUS).then_some((band, distance))
         })
         .min_by(|(a, da), (b, db)| {
             da.total_cmp(db)
                 .then_with(|| (selected != Some(a.id)).cmp(&(selected != Some(b.id))))
         })
         .map(|(band, _)| band)
+}
+
+fn format_freq_hz(hz: f64) -> String {
+    if hz >= 1_000. {
+        format!("{:.2} kHz", hz / 1_000.)
+    } else if hz >= 100. {
+        format!("{hz:.0} Hz")
+    } else {
+        format!("{hz:.1} Hz")
+    }
+}
+
+fn format_freq_compact(hz: f64) -> String {
+    if hz >= 1_000. {
+        format!("{:.2}k", hz / 1_000.)
+    } else if hz >= 100. {
+        format!("{hz:.0}Hz")
+    } else {
+        format!("{hz:.1}Hz")
+    }
+}
+
+fn band_readout(band: EqBand) -> String {
+    let idx = band.id + 1;
+    let freq = format_freq_compact(band.frequency_hz);
+    if band.gain_adjustable() {
+        format!("#{idx} {freq} {:+.1}dB Q{:.1}", band.gain_db, band.q)
+    } else if matches!(band.shape, EqShape::LowCut | EqShape::HighCut) && band.slope == EqSlope::Db6
+    {
+        format!("#{idx} {freq} {}", slope_label(band.slope))
+    } else {
+        format!("#{idx} {freq} Q{:.1}", band.q)
+    }
+}
+
+fn cursor_readout(area: Bounds<Pixels>, at: Point<Pixels>) -> Option<String> {
+    if !area.contains(&at) {
+        return None;
+    }
+    let relative = at - area.origin;
+    let x = f64::from(relative.x / area.size.width);
+    let y = f64::from(relative.y / area.size.height);
+    let hz = frequency(x);
+    let db = (DB_SPAN * (1. - 2. * y)).clamp(-DB_SPAN, DB_SPAN);
+    Some(format!("{} · {db:+.1} dB", format_freq_hz(hz)))
 }
 
 fn plot(
@@ -453,6 +499,25 @@ fn plot(
                 .id("eq-editor-input")
                 .absolute()
                 .inset_0()
+                .cursor(CursorStyle::Crosshair)
+                .on_hover({
+                    let this = this.clone();
+                    move |hovered, window, cx| {
+                        if !hovered {
+                            this.update(cx, |shell, _| {
+                                if shell
+                                    .inspector
+                                    .dials
+                                    .eq_hover
+                                    .is_some_and(|(owner, _)| owner == node)
+                                {
+                                    shell.inspector.dials.eq_hover = None;
+                                }
+                            });
+                            window.refresh();
+                        }
+                    }
+                })
                 .on_mouse_down(MouseButton::Left, {
                     let this = this.clone();
                     move |event, _, cx| {
@@ -461,9 +526,33 @@ fn plot(
                             if let Some(band) = hit_band(&settings, area, event.position, selected)
                             {
                                 shell.inspector.dials.eq_selection = Some((node, band.id));
-                                shell.inspector.dials.eq_drag = Some((node, band, event.position));
                                 shell.inspector.dials.eq_shape_menu = None;
-                                cx.notify();
+                                if event.modifiers.alt {
+                                    edit_band(shell, node, EqBandEdit::Toggle(band.id), cx);
+                                } else if event.click_count >= 2 && band.gain_adjustable() {
+                                    shell.inspector.dials.eq_drag = None;
+                                    shell.state.update(cx, |state, _| {
+                                        state.dispatch(AppRequest::EditGraph(
+                                            GraphEdit::SetEqPoint {
+                                                node,
+                                                band: band.id,
+                                                frequency_hz: band.frequency_hz,
+                                                gain_db: Some(0.),
+                                            },
+                                        ));
+                                    });
+                                    cx.notify();
+                                } else {
+                                    shell.inspector.dials.eq_drag = Some(EqDrag {
+                                        node,
+                                        band: band.id,
+                                        gain_adjustable: band.gain_adjustable(),
+                                        frequency_hz: band.frequency_hz,
+                                        gain_db: band.gain_db,
+                                        last_pos: event.position,
+                                    });
+                                    cx.notify();
+                                }
                             } else if event.click_count == 2 {
                                 let relative = event.position - area.origin;
                                 let x = f64::from(relative.x / area.size.width);
@@ -484,49 +573,61 @@ fn plot(
                 })
                 .on_mouse_move({
                     let this = this.clone();
-                    move |event, _, cx| {
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            return;
-                        }
+                    move |event, window, cx| {
                         this.update(cx, |shell, cx| {
-                            let Some((owner, band, anchor)) = shell.inspector.dials.eq_drag else {
+                            shell.inspector.dials.eq_hover = Some((node, event.position));
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                return;
+                            }
+                            let Some(mut drag) = shell.inspector.dials.eq_drag else {
                                 return;
                             };
-                            if owner != node {
+                            if drag.node != node {
                                 return;
                             }
                             let area = plot_area(move_bounds.get());
-                            let delta = event.position - anchor;
+                            let delta = event.position - drag.last_pos;
                             let sensitivity = if event.modifiers.shift { 0.2 } else { 1. };
                             let fraction =
                                 |value: Pixels, span: Pixels| f64::from(value / span) * sensitivity;
-                            let frequency_hz = frequency(
-                                log_x(band.frequency_hz) + fraction(delta.x, area.size.width),
+                            drag.last_pos = event.position;
+                            drag.frequency_hz = frequency(
+                                log_x(drag.frequency_hz) + fraction(delta.x, area.size.width),
                             );
-                            let gain_db = band.gain_adjustable().then(|| {
-                                (band.gain_db - 2. * DB_SPAN * fraction(delta.y, area.size.height))
-                                    .clamp(-DB_SPAN, DB_SPAN)
+                            let gain_db = drag.gain_adjustable.then(|| {
+                                drag.gain_db = (drag.gain_db
+                                    - 2. * DB_SPAN * fraction(delta.y, area.size.height))
+                                .clamp(-DB_SPAN, DB_SPAN);
+                                drag.gain_db
                             });
+                            shell.inspector.dials.eq_drag = Some(drag);
                             shell.state.update(cx, |state, _| {
                                 state.dispatch(AppRequest::EditGraph(GraphEdit::SetEqPoint {
                                     node,
-                                    band: band.id,
-                                    frequency_hz,
+                                    band: drag.band,
+                                    frequency_hz: drag.frequency_hz,
                                     gain_db,
                                 }))
                             });
                         });
+                        window.refresh();
                     }
                 })
                 .on_mouse_up(MouseButton::Left, release.clone())
                 .on_mouse_up_out(MouseButton::Left, release)
                 .on_scroll_wheel(move |event, _, cx| {
-                    let Some(band) = hit_band(
+                    let band = hit_band(
                         &wheel_settings,
                         plot_area(bounds.get()),
                         event.position,
                         selected,
-                    ) else {
+                    )
+                    .or_else(|| {
+                        selected.and_then(|id| {
+                            wheel_settings.bands.iter().find(|b| b.id == id).copied()
+                        })
+                    });
+                    let Some(band) = band else {
                         return;
                     };
                     if matches!(band.shape, EqShape::LowCut | EqShape::HighCut)
@@ -632,6 +733,18 @@ fn eq_spectrum_status(state: &UiState, node: NodeId) -> String {
     spectrum_status_text(state.snapshot.phase, state.node_spectra.status(node))
 }
 
+pub(super) struct EqInteraction {
+    pub(super) selection: Option<(NodeId, u8)>,
+    pub(super) hover: Option<Point<Pixels>>,
+    pub(super) drag: Option<EqDrag>,
+}
+
+pub(super) struct EqOverlay {
+    pub(super) status: Option<String>,
+    pub(super) readout: Option<String>,
+    pub(super) badges: Vec<(Point<Pixels>, u8)>,
+}
+
 /// Paint one EQ plate: the shared logarithmic grid, the Eq node's real
 /// post-strip spectrum and its max-hold line under it, then the response and
 /// the band points. The two vertical scales stay distinct: the analyzer trace
@@ -641,10 +754,16 @@ pub(super) fn paint_eq_plot(
     bounds: Bounds<Pixels>,
     node: NodeId,
     state: &UiState,
-    selection: Option<(NodeId, u8)>,
+    interaction: EqInteraction,
     response: &mut EqResponseCache,
     window: &mut Window,
-) -> Option<String> {
+) -> Option<EqOverlay> {
+    let EqInteraction {
+        selection,
+        hover,
+        drag,
+    } = interaction;
+    let dragging = drag.map(|d| d.band);
     let area = plot_area(bounds);
     let plot = Plot::new(area)?;
     let settings = state
@@ -658,11 +777,25 @@ pub(super) fn paint_eq_plot(
         .and_then(|(_, id)| settings.bands.iter().find(|band| band.id == id))
         .or_else(|| settings.bands.first())
         .map(|band| band.id);
+    let hovered_band = hover.and_then(|at| hit_band(settings, area, at, selected));
     let spectrum = state.node_spectra.curve(node);
     let status = spectrum.is_none().then(|| eq_spectrum_status(state, node));
+    let readout = drag
+        .and_then(|d| {
+            let mut band = settings.bands.iter().find(|b| b.id == d.band).copied()?;
+            band.frequency_hz = d.frequency_hz;
+            if d.gain_adjustable {
+                band.gain_db = d.gain_db;
+            }
+            Some(band)
+        })
+        .or(hovered_band)
+        .map(band_readout)
+        .or_else(|| hover.and_then(|at| cursor_readout(area, at)));
     response.sync(node, settings, sample_rate, selected);
     let response_domain = Domain::new(XAxis::Log, (MIN_HZ, MAX_HZ), (-DB_SPAN, DB_SPAN));
     let stroke = 1.0_f32;
+    let mut badges = Vec::with_capacity(settings.bands.len());
     plot::clip(&plot, window, |window| {
         plot::frequency_grid(&plot, (MIN_HZ, MAX_HZ), stroke, window);
         for db in [-18., -12., -6., 0., 6., 12., 18.] {
@@ -678,6 +811,25 @@ pub(super) fn paint_eq_plot(
                 window,
             );
         }
+        if let Some(at) = hover
+            && dragging.is_none()
+            && area.contains(&at)
+        {
+            plot::vline(
+                &plot,
+                f32::from(at.x),
+                theme::BORDER_STRONG.opacity(0.45),
+                stroke,
+                window,
+            );
+            plot::hline(
+                &plot,
+                f32::from(at.y),
+                theme::BORDER_STRONG.opacity(0.45),
+                stroke,
+                window,
+            );
+        }
         if let Some(spectrum) = spectrum {
             plot::spectrum(
                 &plot,
@@ -688,15 +840,23 @@ pub(super) fn paint_eq_plot(
                 window,
             );
         }
-        // The selected band first, the aggregate response over it: the summed
-        // curve is what the cascade actually does.
+        // The selected band first (with soft fill to unity), then the aggregate
+        // response over it: the summed curve is what the cascade actually does.
         if !response.band.is_empty() {
+            plot::curve_fill(
+                &plot,
+                response.band.iter().copied(),
+                response_domain,
+                0.,
+                theme::halo(theme::controls::FOCUS),
+                window,
+            );
             plot::curve(
                 &plot,
                 response.band.iter().copied(),
                 response_domain,
                 theme::controls::FOCUS.opacity(0.85),
-                1.0,
+                1.25,
                 window,
             );
         }
@@ -720,8 +880,24 @@ pub(super) fn paint_eq_plot(
             )
         {
             let active = Some(band.id) == selected;
-            let radius = if active { DOT_RADIUS + 2. } else { DOT_RADIUS };
+            let emphasized =
+                dragging == Some(band.id) || hovered_band.is_some_and(|h| h.id == band.id);
+            let radius = if active { DOT_RADIUS + 1.5 } else { DOT_RADIUS };
             let center = position(area, band.frequency_hz, band_gain(*band));
+            badges.push((center, band.id));
+            if emphasized || active {
+                let halo_r = radius + if emphasized { 4.5 } else { 2.5 };
+                window.paint_quad(
+                    fill(
+                        Bounds {
+                            origin: center - point(px(halo_r), px(halo_r)),
+                            size: size(px(halo_r * 2.), px(halo_r * 2.)),
+                        },
+                        theme::halo(theme::controls::FOCUS),
+                    )
+                    .corner_radii(px(halo_r)),
+                );
+            }
             window.paint_quad(
                 fill(
                     Bounds {
@@ -730,17 +906,33 @@ pub(super) fn paint_eq_plot(
                     },
                     if !band.enabled {
                         theme::TEXT_FAINT
-                    } else if active {
-                        theme::TEXT
+                    } else if active || emphasized {
+                        theme::controls::FOCUS
                     } else {
                         theme::TEXT_MUTED
                     },
                 )
                 .corner_radii(px(radius)),
             );
+            // Crisp center dot so the handle reads as a precision point.
+            let core_r = 2.0_f32;
+            window.paint_quad(
+                fill(
+                    Bounds {
+                        origin: center - point(px(core_r), px(core_r)),
+                        size: size(px(core_r * 2.), px(core_r * 2.)),
+                    },
+                    theme::WINDOW_BG,
+                )
+                .corner_radii(px(core_r)),
+            );
         }
     });
-    status
+    Some(EqOverlay {
+        status,
+        readout,
+        badges,
+    })
 }
 
 /// The plot's scale furniture: the response is dB of band gain, the analyzer
@@ -750,7 +942,7 @@ pub(super) fn paint_eq_plot(
 pub(super) fn paint_eq_captions(
     bounds: Bounds<Pixels>,
     labels: &mut LabelShapes,
-    status: Option<&str>,
+    overlay: Option<&EqOverlay>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -811,18 +1003,48 @@ pub(super) fn paint_eq_captions(
         window,
         cx,
     );
-    if let Some(status) = status {
-        // Above the response's unity line, where a resting EQ curve is not:
-        // the status must not read as a trace.
-        labels.paint_text(
-            status,
-            point(area.origin.x, area.origin.y + px(size + 6.)),
-            size,
-            TextAlign::Center,
-            Some(area.size.width),
-            window,
-            cx,
-        );
+    if let Some(overlay) = overlay {
+        for &(center, id) in &overlay.badges {
+            let label = (id + 1).to_string();
+            let above_y = center.y - px(DOT_RADIUS + size + 4.);
+            let y = if above_y < area.origin.y + px(size + 2.) {
+                center.y + px(DOT_RADIUS + 3.)
+            } else {
+                above_y
+            };
+            labels.paint_text(
+                &label,
+                point(center.x - px(12.), y),
+                size,
+                TextAlign::Center,
+                Some(px(24.)),
+                window,
+                cx,
+            );
+        }
+        if let Some(readout) = &overlay.readout {
+            labels.paint_text(
+                readout,
+                point(area.origin.x, top),
+                size,
+                TextAlign::Center,
+                Some(area.size.width),
+                window,
+                cx,
+            );
+        } else if let Some(status) = &overlay.status {
+            // Above the response's unity line, where a resting EQ curve is not:
+            // the status must not read as a trace.
+            labels.paint_text(
+                status,
+                point(area.origin.x, area.origin.y + px(size + 6.)),
+                size,
+                TextAlign::Center,
+                Some(area.size.width),
+                window,
+                cx,
+            );
+        }
     }
 }
 
@@ -971,5 +1193,25 @@ mod tests {
         assert_eq!(swept.first().copied(), Some(MIN_HZ));
         assert!((swept.last().copied().unwrap() - MAX_HZ).abs() < 1e-9);
         assert!(swept.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn readouts_format_frequency_band_and_cursor() {
+        assert_eq!(super::format_freq_hz(80.5), "80.5 Hz");
+        assert_eq!(super::format_freq_hz(440.), "440 Hz");
+        assert_eq!(super::format_freq_hz(1_250.), "1.25 kHz");
+        let band = super::EqBand {
+            id: 0,
+            frequency_hz: 1_000.,
+            gain_db: 3.5,
+            q: 1.4,
+            ..Default::default()
+        };
+        assert_eq!(super::band_readout(band), "#1 1.00k +3.5dB Q1.4");
+        let area = plate();
+        let mid = area.center();
+        let text = super::cursor_readout(area, mid).expect("center is inside plot");
+        assert!(text.contains("Hz"));
+        assert!(text.contains("dB"));
     }
 }

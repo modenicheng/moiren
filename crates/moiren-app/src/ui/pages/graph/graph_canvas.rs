@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::*;
+use moiren_core::graph::NodeKind;
 use moiren_i18n::t;
 
 use crate::service::AppSnapshot;
@@ -549,98 +550,12 @@ impl CanvasWorld {
             card.input_count = logical.inputs().len();
             card.node_id = Some(id);
             card.is_bus = logical.kind() == NodeKind::Bus;
-            card.gain_reduction = matches!(
-                logical.kind(),
-                NodeKind::Compressor
-                    | NodeKind::Gate
-                    | NodeKind::Expander
-                    | NodeKind::Ducker
-                    | NodeKind::Limiter
-            );
+            card.gain_reduction = has_gain_reduction(logical.kind());
             card.faults = faulted.remove(&id).unwrap_or_default();
             card.faulted = !card.faults.is_empty();
             card.preparing = preparing.contains(&id);
             card.channels = logical.channels();
-            let knob = |control: KnobControl, label: String| {
-                let value = control.current(state);
-                CardKnob {
-                    control,
-                    label,
-                    value_text: control.snapshot_text(state, value),
-                    position: control.position(value),
-                    origin: control.spec().origin as f32,
-                }
-            };
-            match logical.kind() {
-                NodeKind::Source | NodeKind::Sink | NodeKind::Bus => {
-                    card.knobs
-                        .push(knob(KnobControl::StripLevel, t!("Gain").to_string()));
-                    if matches!(
-                        state.source,
-                        Some(crate::service::InputSelection::Tone { .. })
-                    ) {
-                        card.knobs.push(knob(
-                            KnobControl::ToneFrequency,
-                            t!("Frequency").to_string(),
-                        ));
-                    }
-                }
-                NodeKind::Gain => {
-                    card.knobs
-                        .push(knob(KnobControl::GainLevel, t!("Gain").to_string()));
-                }
-                NodeKind::Pan => {
-                    card.knobs
-                        .push(knob(KnobControl::PanPosition, t!("Balance").to_string()));
-                }
-                NodeKind::Delay => {
-                    card.knobs
-                        .push(knob(KnobControl::DelayTime, t!("Time").to_string()));
-                    card.knobs
-                        .push(knob(KnobControl::DelayMix, t!("Wet mix").to_string()));
-                }
-                NodeKind::Compressor => {
-                    card.knobs.push(knob(
-                        KnobControl::CompressorThreshold,
-                        t!("Threshold").to_string(),
-                    ));
-                    card.knobs
-                        .push(knob(KnobControl::CompressorRatio, t!("Ratio").to_string()));
-                }
-                NodeKind::Ducker => {
-                    card.knobs.push(knob(
-                        KnobControl::DuckerThreshold,
-                        t!("Threshold").to_string(),
-                    ));
-                    card.knobs
-                        .push(knob(KnobControl::DuckerDepth, t!("Depth").to_string()));
-                }
-                NodeKind::Expander => {
-                    card.knobs.push(knob(
-                        KnobControl::ExpanderThreshold,
-                        t!("Threshold").to_string(),
-                    ));
-                    card.knobs
-                        .push(knob(KnobControl::ExpanderRatio, t!("Ratio").to_string()));
-                }
-                NodeKind::Gate => card.knobs.push(knob(
-                    KnobControl::GateThreshold,
-                    t!("Threshold").to_string(),
-                )),
-                NodeKind::Limiter => card.knobs.push(knob(
-                    KnobControl::LimiterThreshold,
-                    t!("Threshold").to_string(),
-                )),
-                _ => {}
-            }
-            if !card.knobs.is_empty() {
-                card.body_height = theme::card::KNOB_BODY_H
-                    * if card.knobs[0].control.horizontal() {
-                        card.knobs.len() as f32
-                    } else {
-                        1.
-                    };
-            }
+            populate_default_knobs(&mut card, logical.kind(), state);
             if logical.kind() == NodeKind::Recorder {
                 let state = recording.remove(&id);
                 card.recording = Some(CardRecording {
@@ -715,8 +630,11 @@ impl CanvasWorld {
                 // and writes the node's strip gain like the virtual input's
                 // does. Pushed after the body-height settle above, so the
                 // "knobs own the body height" rule never applies here.
-                card.knobs
-                    .push(knob(KnobControl::VirtualInputGain, t!("Gain").to_string()));
+                card.knobs.push(make_knob(
+                    state,
+                    KnobControl::VirtualInputGain,
+                    t!("Gain").to_string(),
+                ));
             }
             // IO binding chips: sources and sinks name what they are wired
             // to; tone sources show their frequency knob instead.
@@ -731,8 +649,11 @@ impl CanvasWorld {
                             card.vad_playback = Some(export.endpoint_id);
                             // The export owns this input even when a saved tone binding is present.
                             card.knobs.clear();
-                            card.knobs
-                                .push(knob(KnobControl::VirtualInputGain, t!("Gain").to_string()));
+                            card.knobs.push(make_knob(
+                                state,
+                                KnobControl::VirtualInputGain,
+                                t!("Gain").to_string(),
+                            ));
                             if let Some((_, sessions)) =
                                 super::virtual_apps::sessions(snapshot, export.endpoint_id)
                             {
@@ -821,57 +742,15 @@ impl CanvasWorld {
             }
             // Curve thumbnails (design 18 B3): EQ response and the
             // dynamics family's transfer curve, with a vertical meter.
-            match logical.kind() {
-                NodeKind::Eq => {
-                    card.curve = Some(curves::CurveSpec::Eq {
-                        settings: state.builtin.eq().cloned().unwrap_or_default(),
-                        sample_rate: snapshot.audio_settings.processing.sample_rate as f64,
-                    });
-                }
-                NodeKind::Compressor => {
-                    card.curve = Some(curves::CurveSpec::Dynamics(
-                        curves::DynamicsCurve::compressor(&state.compressor),
-                    ));
-                }
-                NodeKind::Ducker => {
-                    card.detail = ducker_trigger(graph, logical);
-                    card.curve = state
-                        .builtin
-                        .ducker()
-                        .copied()
-                        .map(curves::CurveSpec::Ducker);
-                }
-                NodeKind::Expander => {
-                    card.curve = state
-                        .builtin
-                        .expander()
-                        .map(curves::DynamicsCurve::expander)
-                        .map(curves::CurveSpec::Dynamics);
-                }
-                NodeKind::Gate => {
-                    if let Some(settings) = state.builtin.gate() {
-                        card.curve = Some(curves::CurveSpec::Dynamics(
-                            curves::DynamicsCurve::gate(settings),
-                        ));
-                    }
-                }
-                NodeKind::Limiter => {
-                    if let Some(settings) = state.builtin.limiter() {
-                        card.curve = Some(curves::CurveSpec::Dynamics(
-                            curves::DynamicsCurve::limiter(settings),
-                        ));
-                    }
-                }
-                _ => {}
+            if logical.kind() == NodeKind::Ducker {
+                card.detail = ducker_trigger(graph, logical);
             }
-            if card.curve.is_some() {
-                card.body_height = theme::card::CURVE_BODY_H
-                    + if card.knobs.is_empty() {
-                        0.
-                    } else {
-                        theme::card::KNOB_BODY_H + 8.
-                    };
-            }
+            populate_curve(
+                &mut card,
+                logical.kind(),
+                state,
+                snapshot.audio_settings.processing.sample_rate as f64,
+            );
             // The spectrum analyzer's live body (design 18 B3): a square
             // card with a log-frequency plot the hot layer paints into, and
             // the vertical meter the curve nodes use.
@@ -880,32 +759,7 @@ impl CanvasWorld {
                 card.body_height = theme::card::SPECTRUM_BODY_H;
             }
             card.channel_splitter = logical.kind() == NodeKind::ChannelSplitter;
-            let details = match logical.kind() {
-                NodeKind::ChannelMapper => Some((t!("Edit routing"), "route", false)),
-                NodeKind::Plugin => Some(if state.plugin.is_some() {
-                    (t!("Open UI"), "sliders", false)
-                } else {
-                    (t!("Choose plugin"), "plug", true)
-                }),
-                NodeKind::Meter | NodeKind::SpectrumAnalyzer => {
-                    Some((t!("Settings"), "settings", false))
-                }
-                _ => None,
-            };
-            if let Some((label, icon, unbound)) = details {
-                card.binding = Some(BindingChip {
-                    label: label.into_owned(),
-                    icon,
-                    unbound,
-                });
-                card.opens_details = true;
-                if matches!(
-                    logical.kind(),
-                    NodeKind::ChannelMapper | NodeKind::SpectrumAnalyzer
-                ) {
-                    card.body_height += theme::card::CHIP_BODY_H;
-                }
-            }
+            populate_details_chip(&mut card, logical.kind(), state.plugin.is_some());
             // Source widths wired into this node's inputs: one input port
             // carries at most one edge, so the width of whichever edge lands
             // on it is the port's connected width (a sidechain hint shows it,
@@ -1174,4 +1028,305 @@ impl CanvasNode {
         self.tint = Some(tint);
         self
     }
+}
+
+fn has_gain_reduction(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Compressor
+            | NodeKind::Gate
+            | NodeKind::Expander
+            | NodeKind::Ducker
+            | NodeKind::Limiter
+    )
+}
+
+fn make_knob(
+    state: &crate::service::GraphNodeState,
+    control: KnobControl,
+    label: String,
+) -> CardKnob {
+    let value = control.current(state);
+    CardKnob {
+        control,
+        label,
+        value_text: control.snapshot_text(state, value),
+        position: control.position(value),
+        origin: control.spec().origin as f32,
+    }
+}
+
+fn populate_default_knobs(
+    card: &mut CanvasNode,
+    kind: NodeKind,
+    state: &crate::service::GraphNodeState,
+) {
+    let knob = |control: KnobControl, label: String| make_knob(state, control, label);
+    match kind {
+        NodeKind::Source | NodeKind::Sink | NodeKind::Bus => {
+            card.knobs
+                .push(knob(KnobControl::StripLevel, t!("Gain").to_string()));
+            if matches!(
+                state.source,
+                Some(crate::service::InputSelection::Tone { .. })
+            ) {
+                card.knobs.push(knob(
+                    KnobControl::ToneFrequency,
+                    t!("Frequency").to_string(),
+                ));
+            }
+        }
+        NodeKind::Gain => {
+            card.knobs
+                .push(knob(KnobControl::GainLevel, t!("Gain").to_string()));
+        }
+        NodeKind::Pan => {
+            card.knobs
+                .push(knob(KnobControl::PanPosition, t!("Balance").to_string()));
+        }
+        NodeKind::Delay => {
+            card.knobs
+                .push(knob(KnobControl::DelayTime, t!("Time").to_string()));
+            card.knobs
+                .push(knob(KnobControl::DelayMix, t!("Wet mix").to_string()));
+        }
+        NodeKind::Compressor => {
+            card.knobs.push(knob(
+                KnobControl::CompressorThreshold,
+                t!("Threshold").to_string(),
+            ));
+            card.knobs
+                .push(knob(KnobControl::CompressorRatio, t!("Ratio").to_string()));
+        }
+        NodeKind::Ducker => {
+            card.knobs.push(knob(
+                KnobControl::DuckerThreshold,
+                t!("Threshold").to_string(),
+            ));
+            card.knobs
+                .push(knob(KnobControl::DuckerDepth, t!("Depth").to_string()));
+        }
+        NodeKind::Expander => {
+            card.knobs.push(knob(
+                KnobControl::ExpanderThreshold,
+                t!("Threshold").to_string(),
+            ));
+            card.knobs
+                .push(knob(KnobControl::ExpanderRatio, t!("Ratio").to_string()));
+        }
+        NodeKind::Gate => card.knobs.push(knob(
+            KnobControl::GateThreshold,
+            t!("Threshold").to_string(),
+        )),
+        NodeKind::Limiter => card.knobs.push(knob(
+            KnobControl::LimiterThreshold,
+            t!("Threshold").to_string(),
+        )),
+        _ => {}
+    }
+    if !card.knobs.is_empty() {
+        card.body_height = theme::card::KNOB_BODY_H
+            * if card.knobs[0].control.horizontal() {
+                card.knobs.len() as f32
+            } else {
+                1.
+            };
+    }
+}
+
+fn populate_curve(
+    card: &mut CanvasNode,
+    kind: NodeKind,
+    state: &crate::service::GraphNodeState,
+    sample_rate: f64,
+) {
+    match kind {
+        NodeKind::Eq => {
+            card.curve = Some(curves::CurveSpec::Eq {
+                settings: state.builtin.eq().cloned().unwrap_or_default(),
+                sample_rate,
+            });
+        }
+        NodeKind::Compressor => {
+            card.curve = Some(curves::CurveSpec::Dynamics(
+                curves::DynamicsCurve::compressor(&state.compressor),
+            ));
+        }
+        NodeKind::Ducker => {
+            card.curve = state
+                .builtin
+                .ducker()
+                .copied()
+                .map(curves::CurveSpec::Ducker);
+        }
+        NodeKind::Expander => {
+            card.curve = state
+                .builtin
+                .expander()
+                .map(curves::DynamicsCurve::expander)
+                .map(curves::CurveSpec::Dynamics);
+        }
+        NodeKind::Gate => {
+            if let Some(settings) = state.builtin.gate() {
+                card.curve = Some(curves::CurveSpec::Dynamics(curves::DynamicsCurve::gate(
+                    settings,
+                )));
+            }
+        }
+        NodeKind::Limiter => {
+            if let Some(settings) = state.builtin.limiter() {
+                card.curve = Some(curves::CurveSpec::Dynamics(curves::DynamicsCurve::limiter(
+                    settings,
+                )));
+            }
+        }
+        _ => {}
+    }
+    if card.curve.is_some() {
+        card.body_height = theme::card::CURVE_BODY_H
+            + if card.knobs.is_empty() {
+                0.
+            } else {
+                theme::card::KNOB_BODY_H + 8.
+            };
+    }
+}
+
+pub(super) fn populate_details_chip(card: &mut CanvasNode, kind: NodeKind, has_plugin: bool) {
+    let details = match kind {
+        NodeKind::ChannelMapper => Some((t!("Edit routing"), "route", false)),
+        NodeKind::Plugin => Some(if has_plugin {
+            (t!("Open UI"), "sliders", false)
+        } else {
+            (t!("Choose plugin"), "plug", true)
+        }),
+        NodeKind::Meter | NodeKind::SpectrumAnalyzer => Some((t!("Settings"), "settings", false)),
+        _ => None,
+    };
+    if let Some((label, icon, unbound)) = details {
+        card.binding = Some(BindingChip {
+            label: label.into_owned(),
+            icon,
+            unbound,
+        });
+        card.opens_details = true;
+        if matches!(kind, NodeKind::ChannelMapper | NodeKind::SpectrumAnalyzer) {
+            card.body_height += theme::card::CHIP_BODY_H;
+        }
+    }
+}
+
+/// Build the WYSIWYG drag-preview card for a library template using the exact
+/// same knob, curve, chip and body-height assembly as live canvas cards.
+pub(super) fn template_preview_card(
+    template: super::node_catalog::NodeTemplate,
+    origin: (f32, f32),
+    (input_count, has_output): (usize, bool),
+) -> CanvasNode {
+    use super::node_catalog::NodeTemplate;
+    let kind = template.kind().unwrap_or(NodeKind::Plugin);
+    let icon = template.icon();
+    let tint = template.tint();
+    let mut preview_graph = moiren_core::graph::LogicalGraph::new();
+    let preview_id = preview_graph
+        .create_node(kind, 2)
+        .expect("stereo preview node");
+    let state = crate::service::GraphNodeState {
+        id: preview_id,
+        label: String::new(),
+        gain: 1.,
+        pan: 0.,
+        mono: false,
+        swap: false,
+        mixer: Default::default(),
+        compressor: Default::default(),
+        builtin: crate::service::BuiltinState::for_kind(kind),
+        source: (template == NodeTemplate::Tone)
+            .then_some(crate::service::InputSelection::Tone { frequency_hz: 440. }),
+        output_endpoint_id: None,
+        plugin: None,
+        tint: None,
+        media: None,
+    };
+    let detail = match template {
+        NodeTemplate::Input => t!("Choose a source").into_owned(),
+        NodeTemplate::VirtualDevice => t!("Choose virtual input").into_owned(),
+        NodeTemplate::Output => t!("Choose an output").into_owned(),
+        NodeTemplate::Ducker => t!("Not connected").into_owned(),
+        _ => t!("L/R").into_owned(),
+    };
+    let mut card = node("drag-preview", &t!(template.title()), detail)
+        .at(origin.0, origin.1)
+        .icon(icon)
+        .with_tint(tint);
+    card.is_bus = kind == NodeKind::Bus;
+    card.input_count = input_count;
+    card.output_count = usize::from(has_output);
+    card.gain_reduction = has_gain_reduction(kind);
+    populate_default_knobs(&mut card, kind, &state);
+    if kind == NodeKind::Recorder {
+        card.recording = Some(CardRecording { phase: None });
+        card.body_height = card.body_height.max(theme::card::RECORD_BODY_H);
+    }
+    if kind == NodeKind::MediaPlaylist {
+        card.media = Some(CardMedia {
+            phase: crate::service::MediaPhase::Stopped,
+            mode: crate::service::PlayMode::Sequential,
+            playlist_name: String::new(),
+            tracks: Vec::new(),
+            current: None,
+            importing: false,
+            console: CardConsole::default(),
+        });
+        card.body_height = card.body_height.max(theme::card::MEDIA_BODY_H);
+        card.knobs.push(make_knob(
+            &state,
+            KnobControl::VirtualInputGain,
+            t!("Gain").to_string(),
+        ));
+    }
+    match template {
+        NodeTemplate::Input => {
+            card.binding = Some(BindingChip {
+                label: t!("Choose a source").into_owned(),
+                icon,
+                unbound: true,
+            });
+            card.body_height += theme::card::CHIP_BODY_H;
+        }
+        NodeTemplate::VirtualDevice => {
+            card.binding = Some(BindingChip {
+                label: t!("Choose virtual input").into_owned(),
+                icon,
+                unbound: true,
+            });
+            card.body_height += theme::card::CHIP_BODY_H;
+        }
+        NodeTemplate::Output => {
+            card.binding = Some(BindingChip {
+                label: t!("Choose an output").into_owned(),
+                icon: "speaker",
+                unbound: true,
+            });
+            card.body_height += theme::card::CHIP_BODY_H;
+        }
+        _ => {}
+    }
+    if kind == NodeKind::ChannelMapper
+        && let Some(settings) = state.builtin.channel_mapper()
+    {
+        let preview = crate::service::channel_weights(settings, 2, 2);
+        let shown_rows = preview.len().min(theme::card::MATRIX_LIMIT);
+        card.matrix = Some(preview);
+        card.body_height =
+            theme::card::MATRIX_LABEL_H + theme::card::MATRIX_STRIDE * shown_rows as f32 + 8.;
+    }
+    populate_curve(&mut card, kind, &state, 48_000.);
+    if kind == NodeKind::SpectrumAnalyzer {
+        card.spectrum = true;
+        card.body_height = theme::card::SPECTRUM_BODY_H;
+    }
+    card.channel_splitter = kind == NodeKind::ChannelSplitter;
+    populate_details_chip(&mut card, kind, false);
+    card
 }

@@ -547,69 +547,26 @@ pub(super) fn ghost_card_ports(template: super::node_catalog::NodeTemplate) -> (
 }
 
 /// Drag ghost for a library template: the exact default card the drop will
-/// create, painted by the shared node painter instead of a bare placeholder.
+/// create, assembled by the shared card builder at the canvas's live zoom.
 pub(in crate::ui) fn node_drag_preview(
     template: super::node_catalog::NodeTemplate,
+    zoom: f32,
 ) -> impl IntoElement {
-    use super::node_catalog::NodeTemplate;
-    // The ghost paints the library's own glyph for the kind, so the card
-    // that lands looks exactly like the card that was dragged.
-    let icon = template.icon();
-    let tint = template.tint();
-    let (input_count, has_output) = ghost_card_ports(template);
-    // The analyzer's ghost is the analyzer's shape: the wide 4:3 card with
-    // its plot furniture, so the drop lands what the drag showed.
-    let spectrum = template == NodeTemplate::Spectrum;
-    let node = CanvasNode {
-        node_id: None,
-        is_bus: template == NodeTemplate::Bus,
-        id: "drag-preview".into(),
-        name: t!(template.title()).to_string(),
-        detail: match template {
-            NodeTemplate::Input => t!("Choose a source").to_string(),
-            NodeTemplate::Output => t!("Choose an output").to_string(),
-            _ => t!("L/R").into_owned(),
-        },
-        icon: Some(icon),
-        x: PREVIEW_PORT_PAD,
-        y: PREVIEW_PORT_PAD,
-        input_count,
-        input_ports: Vec::new(),
-        output_ports: Vec::new(),
-        output_count: usize::from(has_output),
-        tint: Some(tint),
-        faulted: false,
-        preparing: false,
-        faults: Vec::new(),
-        body_height: if spectrum {
-            theme::card::SPECTRUM_BODY_H
-        } else {
-            theme::card::BODY_H
-        },
-        gain_reduction: false,
-        channels: 2,
-        knobs: Vec::new(),
-        binding: None,
-        vad_playback: None,
-        application_rows: Vec::new(),
-        application_generation: None,
-        opens_details: false,
-        matrix: None,
-        channel_splitter: false,
-        curve: None,
-        spectrum,
-        recording: None,
-        media: None,
-    };
-    drag_preview_canvas(node)
+    let node = super::graph_canvas::template_preview_card(
+        template,
+        (PREVIEW_PORT_PAD, PREVIEW_PORT_PAD),
+        ghost_card_ports(template),
+    );
+    drag_preview_canvas(node, zoom)
 }
 pub(in crate::ui) fn plugin_drag_preview(
     name: String,
     format_label: String,
     channels: usize,
     sidechain_inputs: usize,
+    zoom: f32,
 ) -> impl IntoElement {
-    let node = CanvasNode {
+    let mut node = CanvasNode {
         node_id: None,
         is_bus: false,
         id: "plugin-drag-preview".into(),
@@ -645,13 +602,23 @@ pub(in crate::ui) fn plugin_drag_preview(
         recording: None,
         media: None,
     };
-    drag_preview_canvas(node)
+    super::graph_canvas::populate_details_chip(
+        &mut node,
+        moiren_core::graph::NodeKind::Plugin,
+        true,
+    );
+    drag_preview_canvas(node, zoom)
 }
 
-fn drag_preview_canvas(node: CanvasNode) -> impl IntoElement {
+fn drag_preview_canvas(node: CanvasNode, zoom: f32) -> impl IntoElement {
+    let zoom = if zoom.is_finite() && zoom > 0. {
+        zoom.clamp(0.25, 2.)
+    } else {
+        1.
+    };
     let size = (
-        node.width() + PREVIEW_PORT_PAD * 2.,
-        node.height() + PREVIEW_PORT_PAD * 2.,
+        (node.width() + PREVIEW_PORT_PAD * 2.) * zoom,
+        (node.height() + PREVIEW_PORT_PAD * 2.) * zoom,
     );
     let world = Arc::new(CanvasWorld::new(vec![node], Vec::new()));
     // The preview paints per frame while a template drag moves; its ghost
@@ -662,6 +629,7 @@ fn drag_preview_canvas(node: CanvasNode) -> impl IntoElement {
             CanvasFrame::new(
                 world,
                 Camera {
+                    zoom,
                     adjusted: true,
                     ..Default::default()
                 },

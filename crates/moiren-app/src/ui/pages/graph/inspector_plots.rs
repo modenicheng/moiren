@@ -1,6 +1,6 @@
 //! One inspector overlay for live spectrum and dynamics plots. Cached
 //! panels publish geometry; frame paints read only current observations.
-use super::eq_editor::{EqResponseCache, paint_eq_captions, paint_eq_plot};
+use super::eq_editor::{EqInteraction, EqResponseCache, paint_eq_captions, paint_eq_plot};
 use super::*;
 use crate::ui::shell::hot::{HotLayerView, HotSurface, MeterTracks};
 use crate::ui::widgets::fader::LabelShapes;
@@ -82,16 +82,25 @@ impl HotSurface for InspectorPlots {
                 let kind = shell.state.read(cx).snapshot.graph.kind_of(node);
                 match kind {
                     Some(NodeKind::Eq) => {
-                        let selection = shell.inspector.dials.eq_selection;
-                        let status = window.with_content_mask(Some(mask), |window| {
+                        let interaction = EqInteraction {
+                            selection: shell.inspector.dials.eq_selection,
+                            hover: shell
+                                .inspector
+                                .dials
+                                .eq_hover
+                                .filter(|(owner, _)| *owner == node)
+                                .map(|(_, at)| at),
+                            drag: shell.inspector.dials.eq_drag.filter(|d| d.node == node),
+                        };
+                        let overlay = window.with_content_mask(Some(mask), |window| {
                             let state = shell.state.read(cx);
-                            paint_eq_plot(bounds, node, state, selection, &mut response, window)
+                            paint_eq_plot(bounds, node, state, interaction, &mut response, window)
                         });
                         window.with_content_mask(Some(mask), |window| {
                             paint_eq_captions(
                                 bounds,
                                 &mut labels,
-                                status.as_deref(),
+                                overlay.as_ref(),
                                 window,
                                 &mut *cx,
                             );
@@ -105,26 +114,51 @@ impl HotSurface for InspectorPlots {
                     ) => {
                         // The cached transfer curve freezes between panel
                         // rebuilds, so only this layer may place the live
-                        // attenuation point, from the reading at paint time.
-                        // No reading means no point: never invent a 0 dB dot.
-                        let state = shell.state.read(cx);
-                        if let Some(point) = state.node_reductions.point(node)
-                            && let Some(entry) = state.snapshot.graph.node(node)
-                        {
-                            let curve = super::headline::dynamics_curve(kind, entry);
+                        // attenuation point and GR bar, from the reading at
+                        // paint time. No reading means no point: never invent
+                        // a 0 dB dot.
+                        let drag = shell
+                            .inspector
+                            .dials
+                            .dynamics_drag
+                            .filter(|d| d.node == node);
+                        let (entry, point) = {
+                            let state = shell.state.read(cx);
+                            (
+                                state.snapshot.graph.node(node).cloned(),
+                                state.node_reductions.point(node),
+                            )
+                        };
+                        if let Some(entry) = entry {
+                            let tint = super::node_catalog::kind_tint(kind);
+                            if let Some(point) = point {
+                                let curve = super::headline::dynamics_curve(kind, &entry);
+                                window.with_content_mask(Some(mask), |window| {
+                                    super::headline::WorkPlot::Transfer(curve)
+                                        .paint(bounds, point, tint, 1., window);
+                                });
+                            }
                             window.with_content_mask(Some(mask), |window| {
-                                super::headline::WorkPlot::Transfer(curve).paint(
+                                super::headline::paint_dynamics_overlay(
                                     bounds,
+                                    kind,
+                                    drag,
                                     point,
-                                    super::node_catalog::kind_tint(kind),
-                                    1.,
+                                    &mut labels,
                                     window,
+                                    &mut *cx,
                                 );
                             });
                         }
                     }
                     Some(NodeKind::Ducker) => {
-                        if let Some(point) = shell.state.read(cx).node_reductions.point(node) {
+                        let drag = shell
+                            .inspector
+                            .dials
+                            .dynamics_drag
+                            .filter(|d| d.node == node);
+                        let point = shell.state.read(cx).node_reductions.point(node);
+                        if let Some(point) = point {
                             window.with_content_mask(Some(mask), |window| {
                                 super::headline::WorkPlot::Ducker.paint(
                                     bounds,
@@ -135,6 +169,17 @@ impl HotSurface for InspectorPlots {
                                 );
                             });
                         }
+                        window.with_content_mask(Some(mask), |window| {
+                            super::headline::paint_dynamics_overlay(
+                                bounds,
+                                NodeKind::Ducker,
+                                drag,
+                                point,
+                                &mut labels,
+                                window,
+                                &mut *cx,
+                            );
+                        });
                     }
                     _ => {}
                 }

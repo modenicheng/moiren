@@ -226,6 +226,42 @@ pub(crate) fn curve(
     }
 }
 
+/// Fill the area between a polyline and a horizontal baseline (e.g. 0 dB for an
+/// EQ band), clamping out-of-frame vertices to the plot's vertical span so the
+/// polygon stays closed inside the clip rect.
+pub(crate) fn curve_fill(
+    plot: &Plot,
+    points: impl IntoIterator<Item = (f64, f64)>,
+    domain: Domain,
+    baseline_y: f64,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let base = px(plot.y_of(
+        baseline_y.clamp(domain.y_range.0, domain.y_range.1),
+        domain.y_range.0,
+        domain.y_range.1,
+    ));
+    let mut builder = PathBuilder::fill();
+    let mut last_x = None;
+    for (x, y) in points {
+        let clamped_y = y.clamp(domain.y_range.0, domain.y_range.1);
+        let (px_x, px_y) = plot.at(x, clamped_y, domain);
+        if last_x.is_none() {
+            builder.move_to(point(px(px_x), base));
+        }
+        builder.line_to(point(px(px_x), px(px_y)));
+        last_x = Some(px(px_x));
+    }
+    if let Some(end_x) = last_x {
+        builder.line_to(point(end_x, base));
+        builder.close();
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
 /// Major rules at powers of ten; minor rules at each integer subdivision.
 pub(crate) fn frequency_grid(plot: &Plot, (lo, hi): (f64, f64), stroke: f32, window: &mut Window) {
     for decade in lo.log10().floor() as i32..=hi.log10().floor() as i32 {

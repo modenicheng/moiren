@@ -3388,3 +3388,43 @@ fn media_card_projects_the_strip_fader_with_disjoint_meter_and_knob_hits() {
     );
     assert_eq!(hit(&layout.meter), Some(HitTarget::Meter { node: "media" }));
 }
+
+#[test]
+fn template_preview_cards_carry_their_real_controls_and_curves() {
+    use super::super::node_catalog::NodeTemplate;
+    let preview = |template| super::template_preview_card(template, (0., 0.), (1, true));
+
+    let gain = preview(NodeTemplate::Gain);
+    assert_eq!(gain.knobs.len(), 1);
+    assert_eq!(gain.knobs[0].control, super::KnobControl::GainLevel);
+
+    let comp = preview(NodeTemplate::Compressor);
+    assert!(comp.curve.is_some());
+    assert!(comp.gain_reduction);
+    assert_eq!(comp.knobs.len(), 2);
+
+    let eq = preview(NodeTemplate::Eq);
+    assert!(eq.curve.is_some());
+
+    let delay = preview(NodeTemplate::Delay);
+    assert_eq!(delay.knobs.len(), 2);
+
+    let mapper = preview(NodeTemplate::ChannelMapper);
+    assert!(mapper.matrix.is_some());
+    assert!(mapper.binding.is_some());
+
+    let spectrum = preview(NodeTemplate::Spectrum);
+    assert!(spectrum.spectrum);
+    assert!(spectrum.binding.is_some());
+
+    let media = preview(NodeTemplate::MediaPlaylist);
+    assert!(media.media.is_some());
+    assert_eq!(media.knobs.len(), 1);
+
+    let recorder = preview(NodeTemplate::Recorder);
+    assert!(recorder.recording.is_some());
+
+    let input = preview(NodeTemplate::Input);
+    assert!(input.binding.is_some());
+    assert_eq!(input.knobs.len(), 1);
+}

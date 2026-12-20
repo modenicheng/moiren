@@ -601,14 +601,36 @@ impl Dial {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EqDrag {
+    pub(crate) node: NodeId,
+    pub(crate) band: u8,
+    pub(crate) gain_adjustable: bool,
+    pub(crate) frequency_hz: f64,
+    pub(crate) gain_db: f64,
+    pub(crate) last_pos: gpui_kit::Point<Pixels>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DynamicsDrag {
+    pub(crate) node: NodeId,
+    /// Threshold (dB) for all dynamics nodes.
+    pub(crate) primary: f64,
+    /// Ratio (Compressor/Gate/Expander) or Depth dB (Ducker); unused for Limiter.
+    pub(crate) secondary: f64,
+    pub(crate) last_pos: gpui_kit::Point<Pixels>,
+}
+
 pub(crate) struct InspectorDials {
     pub(crate) input: Entity<component::input::InputState>,
     pub(crate) editing: Option<Dial>,
     pub(crate) slots: BTreeMap<Dial, SliderSlot>,
     pub(crate) eq_selection: Option<(NodeId, u8)>,
-    pub(crate) eq_drag: Option<(NodeId, EqBand, gpui_kit::Point<Pixels>)>,
+    pub(crate) eq_drag: Option<EqDrag>,
+    pub(crate) eq_hover: Option<(NodeId, gpui_kit::Point<Pixels>)>,
     pub(crate) eq_shape_menu: Option<NodeId>,
     pub(crate) eq_expanded: Option<NodeId>,
+    pub(crate) dynamics_drag: Option<DynamicsDrag>,
 }
 
 impl InspectorDials {
@@ -641,8 +663,10 @@ impl InspectorDials {
             slots: BTreeMap::new(),
             eq_selection: None,
             eq_drag: None,
+            eq_hover: None,
             eq_shape_menu: None,
             eq_expanded: None,
+            dynamics_drag: None,
         }
     }
 }

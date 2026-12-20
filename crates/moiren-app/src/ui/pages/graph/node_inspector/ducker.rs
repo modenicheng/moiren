@@ -104,6 +104,7 @@ pub(super) fn controls(
         ))
         .child(inspector_caption(t!("Y: Main target gain (dB)")))
         .child(headline::ducker_section(
+            cx.entity(),
             *settings,
             id,
             shell.inspector.plots.clone(),
