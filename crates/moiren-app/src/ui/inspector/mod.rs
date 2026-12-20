@@ -27,8 +27,6 @@ pub(crate) mod view;
 
 pub(crate) use node_inspector::inspector;
 pub(crate) use plots::{InspectorPlotFrame, InspectorPlotLayer, InspectorPlots};
-pub(crate) use view::{DangerTarget, InspectorSection, InspectorView};
 #[cfg(test)]
-pub(crate) use view::{
-    ArmedDanger, DANGER_DEAD_ZONE, DANGER_PATIENCE, DangerPress, danger_press,
-};
+pub(crate) use view::{ArmedDanger, DANGER_DEAD_ZONE, DANGER_PATIENCE, DangerPress, danger_press};
+pub(crate) use view::{DangerTarget, InspectorSection, InspectorView};

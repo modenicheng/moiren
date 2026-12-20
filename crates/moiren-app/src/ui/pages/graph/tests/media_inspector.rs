@@ -232,7 +232,10 @@ fn open_playlist_rename(view: &Entity<StudioShell>, cx: &mut VisualTestContext, 
     });
     view.update(cx, |shell, cx| {
         let (first, _) = playlist_at(shell, cx, node, 0);
-        assert_eq!(shell.inspector.read(cx).media_playlist_editing, Some((node, first)));
+        assert_eq!(
+            shell.inspector.read(cx).media_playlist_editing,
+            Some((node, first))
+        );
     });
 }
 
@@ -333,7 +336,10 @@ fn an_over_long_playlist_rename_keeps_the_editor_and_shows_the_hint(
     render(cx);
     view.update(cx, |shell, cx| {
         let (first, _) = playlist_at(shell, cx, node, 0);
-        assert_eq!(shell.inspector.read(cx).media_playlist_editing, Some((node, first)));
+        assert_eq!(
+            shell.inspector.read(cx).media_playlist_editing,
+            Some((node, first))
+        );
         assert!(shell.inspector.read(cx).media_playlist_name_invalid);
     });
     cx.update(|window, _| assert!(window.find("media-playlist-rename-error").visible()));

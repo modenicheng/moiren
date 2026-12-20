@@ -318,7 +318,8 @@ fn binding_menu_and_inspector_list_the_same_source_choices(cx: &mut gpui_kit::Te
             let snapshot = &shell.state.read(cx).snapshot;
             let entry = snapshot.graph.node(source).expect("source entry");
             let stored = shell.graph_view.source_classes.get(&source).copied();
-            let class = super::super::binding_choices::effective_source_class(snapshot, entry, stored);
+            let class =
+                super::super::binding_choices::effective_source_class(snapshot, entry, stored);
             super::super::binding_choices::source_choices(snapshot, entry, class)
         });
         assert!(!expected.is_empty());

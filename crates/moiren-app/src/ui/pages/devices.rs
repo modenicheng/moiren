@@ -651,8 +651,8 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             shell,
             "icons/devices.svg",
             t!("Select a device to view its configuration and monitoring."),
-        cx,
-    );
+            cx,
+        );
     }
     let (icon, sentence) = match shell.devices.device_tab {
         DeviceTab::Exports => (

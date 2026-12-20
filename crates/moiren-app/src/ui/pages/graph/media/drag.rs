@@ -10,9 +10,9 @@
 
 use std::time::{Duration, Instant};
 
+use super::card;
 use super::*;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, MediaLayout, carve};
-use super::card;
 // Imported by name: the `super::*` glob also carries gpui_kit's own
 // `Style`, which would otherwise win the name for these constructors.
 use super::live::{Style, fitted_line};

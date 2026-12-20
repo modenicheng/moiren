@@ -9,10 +9,10 @@ use gpui_kit::Context;
 use moiren_core::graph::NodeId;
 
 use super::MeterStatus;
+use crate::ui::inspector::InspectorSection;
 use crate::ui::pages::Page;
 use crate::ui::presentation::dbfs_text;
 use crate::ui::shell::StudioShell;
-use crate::ui::inspector::InspectorSection;
 
 /// The inspector's runtime-observation readout, sampled for the cache key
 /// (issue #118). The status transitions are discrete and re-key immediately;

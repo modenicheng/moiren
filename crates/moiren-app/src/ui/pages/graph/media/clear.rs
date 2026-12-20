@@ -135,11 +135,7 @@ pub(in crate::ui) fn arm(
 /// emptied since that frame, and an empty or vanished list keeps the old
 /// no-op (it never arms). A confirmed press dispatches exactly the plain
 /// `Clear` edit; the callers own their own repaint notification.
-pub(in crate::ui) fn press(
-    shell: &mut StudioShell,
-    node: NodeId,
-    cx: &mut Context<StudioShell>,
-) {
+pub(in crate::ui) fn press(shell: &mut StudioShell, node: NodeId, cx: &mut Context<StudioShell>) {
     let target = {
         let state = shell.state.read(cx);
         state

@@ -1,4 +1,7 @@
 #[cfg(windows)]
+use super::*;
+
+#[cfg(windows)]
 #[gpui_kit::test]
 fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::TestAppContext) {
     use super::super::graph_canvas_view::fader_clip_bounds;
@@ -231,7 +234,7 @@ fn virtual_input_rows_own_their_drag_fader_and_clip_gestures(cx: &mut gpui_kit::
 /// snapshot phase is pinned to Idle: the session is stopped, so these
 /// rows' motion is the only frame source the shell has.
 #[cfg(windows)]
-fn virtual_input_shell(
+pub(super) fn virtual_input_shell(
     cx: &mut gpui_kit::TestAppContext,
     live_rows: usize,
 ) -> (

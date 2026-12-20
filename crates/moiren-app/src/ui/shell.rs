@@ -26,10 +26,10 @@ use crate::ui::editors;
 
 #[cfg(feature = "gpui-test")]
 use bootstrap::OwnedService;
-pub use bootstrap::run;
 #[cfg(all(test, feature = "gpui-test"))]
 pub(crate) use bootstrap::bind_graph_history_shortcuts;
 use bootstrap::pump_wait;
+pub use bootstrap::run;
 pub(crate) use metering::{AppMeterView, MeteringInfra};
 
 /// Presentation survives hiding independently of the service/audio lifetime.
@@ -697,7 +697,10 @@ impl StudioShell {
     /// and the inspector panel's nested observers consume this single walk,
     /// so a new editor family cannot land in one enumeration site and miss
     /// the other (the shared root cause of audit SD-1/SD-2).
-    pub(crate) fn text_input_entities(&self, cx: &App) -> Vec<Entity<component::input::InputState>> {
+    pub(crate) fn text_input_entities(
+        &self,
+        cx: &App,
+    ) -> Vec<Entity<component::input::InputState>> {
         let inspector = self.inspector.read(cx);
         let mut inputs = vec![
             inspector.node_name.clone(),

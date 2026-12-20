@@ -17,10 +17,10 @@
 //! (design 28 R-10), shared with the node inspector's delete.
 
 use crate::service::GraphEdit;
+use crate::ui::inspector::DangerTarget;
 use crate::ui::inspector::dials::{Dial, dial_bank};
 use crate::ui::ports::{InputMark, input_mark};
 use crate::ui::shell::controls::*;
-use crate::ui::inspector::DangerTarget;
 use moiren_core::graph::{GraphError, LogicalGraph, NodeId, PortId, SendParams};
 
 use super::*;

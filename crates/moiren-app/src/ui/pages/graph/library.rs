@@ -1229,11 +1229,13 @@ impl StudioShell {
             };
             if valid_target {
                 self.state.update(cx, |state, _| {
-                    if let Some(edit) = crate::ui::inspector::node_inspector::plugins::plugin_bind_edit(
-                        &state.snapshot,
-                        target,
-                        id,
-                    ) {
+                    if let Some(edit) =
+                        crate::ui::inspector::node_inspector::plugins::plugin_bind_edit(
+                            &state.snapshot,
+                            target,
+                            id,
+                        )
+                    {
                         state.dispatch(AppRequest::EditGraph(edit));
                     }
                 });

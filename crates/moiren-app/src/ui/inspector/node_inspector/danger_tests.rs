@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 
-use crate::ui::pages::{Page, WorkspaceView};
-use crate::ui::shell::StudioShell;
 use crate::ui::inspector::{
     ArmedDanger, DANGER_DEAD_ZONE, DANGER_PATIENCE, DangerPress, DangerTarget, danger_press,
 };
+use crate::ui::pages::{Page, WorkspaceView};
+use crate::ui::shell::StudioShell;
 use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell, wait_until};
 
 /// The shared two-step boundaries are pure and time-parametered (the media
@@ -183,7 +183,10 @@ fn delete_asks_in_place_before_it_removes_the_node(cx: &mut TestAppContext) {
         "the confirming press removes the node"
     );
     view.update(cx, |shell, cx| {
-        assert!(shell.inspector.read(cx).danger.is_none(), "the question retires");
+        assert!(
+            shell.inspector.read(cx).danger.is_none(),
+            "the question retires"
+        );
     });
     finish_service(runtime);
 }

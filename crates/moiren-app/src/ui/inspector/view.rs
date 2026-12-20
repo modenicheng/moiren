@@ -566,7 +566,12 @@ impl Render for InspectorView {
             .relative()
             .flex_none()
             .h_full()
-            .child(sidebar::panel("inspector-panel-width", open, width, content))
+            .child(sidebar::panel(
+                "inspector-panel-width",
+                open,
+                width,
+                content,
+            ))
             .child(self.meter_layer.clone())
             .child(self.plot_layer.clone())
             .child(sidebar::edge_handle(

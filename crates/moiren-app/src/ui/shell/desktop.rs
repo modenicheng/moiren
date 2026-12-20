@@ -96,7 +96,9 @@ impl PresentationSnapshot {
             .order
             .restore(self.matrix_rows, self.matrix_cols);
         shell.graph_view.pending_node_spawn = self.pending_node_spawn;
-        shell.inspector.update(cx, |inspector, _| inspector.node_name_editing = None);
+        shell
+            .inspector
+            .update(cx, |inspector, _| inspector.node_name_editing = None);
         shell.selection.node = self.selected_node;
         shell.selection.route = self.selected_route;
         shell.selection.port = self.selected_port;

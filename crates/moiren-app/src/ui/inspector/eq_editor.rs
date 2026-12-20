@@ -1,9 +1,9 @@
 //! Inspector editor for the candidate EQ. The engine owns the response math.
 use super::*;
 use crate::service::{AppRequest, BuiltinParameter, EqBandEdit, GraphEdit, SessionPhase};
+use crate::ui::inspector::dials::{Dial, EqDrag, dial_bank};
 #[cfg(test)]
 use crate::ui::monitoring::SPECTRUM_FLOOR_DB;
-use crate::ui::inspector::dials::{Dial, EqDrag, dial_bank};
 use crate::ui::state::UiState;
 use crate::ui::theme::controls::Density;
 use crate::ui::widgets::fader::LabelShapes;
@@ -100,7 +100,9 @@ fn add_band(
         return;
     };
     let (frequency_hz, gain_db) = point.unwrap_or_else(|| (free_frequency(&settings.bands), 0.));
-    shell.inspector.update(cx, |inspector, _| inspector.dials.eq_selection = Some((node, id)));
+    shell.inspector.update(cx, |inspector, _| {
+        inspector.dials.eq_selection = Some((node, id))
+    });
     edit_band(
         shell,
         node,
@@ -302,7 +304,9 @@ pub(super) fn eq_section(
                             let this = this.clone();
                             move |_, _, cx| {
                                 this.update(cx, |shell, cx| {
-                                    shell.inspector.update(cx, |inspector, _| inspector.dials.eq_shape_menu = None);
+                                    shell.inspector.update(cx, |inspector, _| {
+                                        inspector.dials.eq_shape_menu = None
+                                    });
                                     edit_band(shell, node, EqBandEdit::Remove(id), cx);
                                 })
                             }
@@ -318,7 +322,9 @@ pub(super) fn eq_section(
                         .choice(shape == band.shape)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
-                                shell.inspector.update(cx, |inspector, _| inspector.dials.eq_shape_menu = None);
+                                shell.inspector.update(cx, |inspector, _| {
+                                    inspector.dials.eq_shape_menu = None
+                                });
                                 if shape != band.shape {
                                     edit_band(shell, node, EqBandEdit::SetShape(id, shape), cx);
                                 }
@@ -475,7 +481,9 @@ fn plot(
         let this = this.clone();
         move |_: &gpui_kit::MouseUpEvent, _: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
-                shell.inspector.update(cx, |inspector, _| inspector.dials.eq_drag = None);
+                shell
+                    .inspector
+                    .update(cx, |inspector, _| inspector.dials.eq_drag = None);
             });
         }
     };
@@ -622,7 +630,9 @@ fn plot(
                                 .clamp(-DB_SPAN, DB_SPAN);
                                 drag.gain_db
                             });
-                            shell.inspector.update(cx, |inspector, _| inspector.dials.eq_drag = Some(drag));
+                            shell
+                                .inspector
+                                .update(cx, |inspector, _| inspector.dials.eq_drag = Some(drag));
                             shell.state.update(cx, |state, _| {
                                 state.dispatch(AppRequest::EditGraph(GraphEdit::SetEqPoint {
                                     node,
@@ -662,7 +672,9 @@ fn plot(
                         gpui_kit::ScrollDelta::Pixels(delta) => f32::from(delta.y) / 60.,
                     };
                     this.update(cx, |shell, cx| {
-                        shell.inspector.update(cx, |inspector, _| inspector.dials.eq_selection = Some((node, band.id)));
+                        shell.inspector.update(cx, |inspector, _| {
+                            inspector.dials.eq_selection = Some((node, band.id))
+                        });
                         shell.state.update(cx, |state, _| {
                             let q = state
                                 .snapshot

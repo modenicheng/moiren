@@ -167,7 +167,9 @@ pub(in crate::ui) fn pointer_move(
 /// plain cancel; `Some` dispatches exactly one seek for the final pointer
 /// position — a press that never crossed the threshold seeks here too,
 /// which is the click-to-seek dispatch.
-pub(in crate::ui) fn release(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
+pub(in crate::ui) fn release(
+    this: &Entity<StudioShell>,
+) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
     let this = this.clone();
     Rc::new(move |position, _, cx| {
         this.update(cx, |shell, cx| {

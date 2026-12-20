@@ -641,7 +641,10 @@ fn a_double_click_arms_the_disconnect_question_before_cutting(cx: &mut TestAppCo
     poll(&view, cx);
     assert!(!has_edge(&view, cx, source, destination));
     view.update(cx, |shell, cx| {
-        assert!(shell.inspector.read(cx).danger.is_none(), "the question retires");
+        assert!(
+            shell.inspector.read(cx).danger.is_none(),
+            "the question retires"
+        );
         assert_eq!(
             shell.selection.route,
             Some((source, destination)),
@@ -686,7 +689,9 @@ fn the_inspector_disconnect_button_confirms_before_it_cuts(cx: &mut TestAppConte
     cx.update(|window, cx| window.click("disconnect-route", cx));
     poll(&view, cx);
     assert!(!has_edge(&view, cx, source, destination));
-    view.update(cx, |shell, cx| assert!(shell.inspector.read(cx).danger.is_none()));
+    view.update(cx, |shell, cx| {
+        assert!(shell.inspector.read(cx).danger.is_none())
+    });
     finish_service(runtime);
 }
 

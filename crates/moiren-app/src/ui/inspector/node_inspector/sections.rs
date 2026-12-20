@@ -8,8 +8,8 @@ use moiren_i18n::t;
 
 use super::*;
 use crate::service::InputSelection;
-use crate::ui::pages::graph::{binding_choices, binding_menu};
 use crate::ui::inspector::dials::{Dial, dial_bank, dial_control};
+use crate::ui::pages::graph::{binding_choices, binding_menu};
 
 pub(super) fn source_section(
     mut view: Stateful<Div>,

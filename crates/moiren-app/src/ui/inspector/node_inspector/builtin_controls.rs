@@ -39,8 +39,7 @@ pub(super) fn builtin_controls(
                 .child(inspector_caption(t!("Expander")))
                 .child(dial_bank(
                     shell,
-                    &crate::ui::inspector::dials::EXPANDER_DIALS
-                        .map(|p| Dial::Builtin(id, p)),
+                    &crate::ui::inspector::dials::EXPANDER_DIALS.map(|p| Dial::Builtin(id, p)),
                     cx,
                 ));
         }

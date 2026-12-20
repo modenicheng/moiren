@@ -201,7 +201,9 @@ fn apply_dynamics_drag(
         }
         _ => {}
     }
-    shell.inspector.update(cx, |inspector, _| inspector.dials.dynamics_drag = Some(drag));
+    shell.inspector.update(cx, |inspector, _| {
+        inspector.dials.dynamics_drag = Some(drag)
+    });
     if !edits.is_empty() {
         shell.state.update(cx, |state, _| {
             for edit in edits {
@@ -225,7 +227,9 @@ fn plot_section(
         let this = this.clone();
         move |_: &gpui_kit::MouseUpEvent, window: &mut Window, cx: &mut App| {
             this.update(cx, |shell, cx| {
-                shell.inspector.update(cx, |inspector, _| inspector.dials.dynamics_drag = None);
+                shell
+                    .inspector
+                    .update(cx, |inspector, _| inspector.dials.dynamics_drag = None);
             });
             window.refresh();
         }
@@ -251,13 +255,16 @@ fn plot_section(
                     let this = this.clone();
                     move |event, window, cx| {
                         this.update(cx, |shell, cx| {
-                            let drag = shell
-                                .state
-                                .read(cx)
-                                .snapshot
-                                .graph
-                                .node(node)
-                                .and_then(|entry| start_dynamics_drag(entry, node, kind, event.position));
+                            let drag =
+                                shell
+                                    .state
+                                    .read(cx)
+                                    .snapshot
+                                    .graph
+                                    .node(node)
+                                    .and_then(|entry| {
+                                        start_dynamics_drag(entry, node, kind, event.position)
+                                    });
                             if drag.is_some() {
                                 shell.inspector.update(cx, |inspector, _| {
                                     inspector.dials.dynamics_drag = drag;

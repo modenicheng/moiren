@@ -534,7 +534,10 @@ fn virtual_device_template_spawns_a_class_filtered_source_picker(
         .iter()
         .find(|node| node.node_id == Some(id))
         .expect("spawned card");
-    assert_eq!(card.icon, Some(super::super::node_catalog::VIRTUAL_DEVICE_ICON));
+    assert_eq!(
+        card.icon,
+        Some(super::super::node_catalog::VIRTUAL_DEVICE_ICON)
+    );
     // Undo removes the spawn, redo restores it — with the template class
     // intact, because class entries outlive their node (ids never repeat).
     // The spawn is the only journal entry so far, so one step each way.
@@ -1024,7 +1027,12 @@ fn inspector_observation_readout_follows_meter_status_changes(cx: &mut gpui_kit:
     });
     view.update(cx, |shell, cx| {
         assert_eq!(
-            shell.inspector.read(cx).observation.as_ref().map(|s| &s.status),
+            shell
+                .inspector
+                .read(cx)
+                .observation
+                .as_ref()
+                .map(|s| &s.status),
             Some(&MeterStatus::Live)
         );
     });
@@ -1061,9 +1069,14 @@ fn inspector_observation_readout_follows_meter_status_changes(cx: &mut gpui_kit:
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
             shell.update_node_meters(true, cx);
-            shell.inspector.read(cx).observation.as_ref().is_some_and(|sampled| {
-                sampled.status == MeterStatus::Live && !sampled.texts.is_empty()
-            })
+            shell
+                .inspector
+                .read(cx)
+                .observation
+                .as_ref()
+                .is_some_and(|sampled| {
+                    sampled.status == MeterStatus::Live && !sampled.texts.is_empty()
+                })
         })
     });
 

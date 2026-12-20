@@ -43,6 +43,8 @@ mod wiring;
 
 use inspector::preset_library_fixture;
 use meters_and_cache::{census_shapes, controls_rebuilds, publish_snapshot, world_projections};
+#[cfg(windows)]
+use virtual_inputs::virtual_input_shell;
 
 fn render(cx: &mut VisualTestContext) -> Bounds<Pixels> {
     cx.update(|window, cx| {

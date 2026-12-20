@@ -77,7 +77,8 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .gpui_test_observe(),
             )
             .gpui_test_observe();
-        return panel_host("graph-inspector", &shell.inspector.read(cx).scroll, view).into_any_element();
+        return panel_host("graph-inspector", &shell.inspector.read(cx).scroll, view)
+            .into_any_element();
     };
     let id = node.id();
     let entry = snapshot.graph.node(id).expect("service node metadata");
@@ -90,7 +91,9 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1))
-            .child(crate::ui::widgets::text_input(&shell.inspector.read(cx).node_name).id("node-name"))
+            .child(
+                crate::ui::widgets::text_input(&shell.inspector.read(cx).node_name).id("node-name"),
+            )
             .child(
                 button("node-name-confirm", t!("Confirm rename"))
                     .icon(ActionIcon::Check)
@@ -214,10 +217,9 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 let this = cx.entity();
                 move |_, _, cx| {
                     this.update(cx, |shell, cx| {
-                        if shell.press_danger(
-                            crate::ui::inspector::DangerTarget::DeleteNode(id),
-                            cx,
-                        ) {
+                        if shell
+                            .press_danger(crate::ui::inspector::DangerTarget::DeleteNode(id), cx)
+                        {
                             shell.state.update(cx, |state, _| {
                                 state.dispatch(AppRequest::EditGraph(GraphEdit::RemoveNode(id)))
                             });
@@ -531,9 +533,9 @@ impl StudioShell {
 
     /// Discards the inline name edit without touching the stored label.
     fn cancel_node_rename(&mut self, cx: &mut Context<Self>) {
-        let cleared = self
-            .inspector
-            .update(cx, |inspector, _| inspector.node_name_editing.take().is_some());
+        let cleared = self.inspector.update(cx, |inspector, _| {
+            inspector.node_name_editing.take().is_some()
+        });
         if cleared {
             cx.notify();
         }

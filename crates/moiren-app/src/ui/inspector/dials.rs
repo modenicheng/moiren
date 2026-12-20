@@ -724,64 +724,65 @@ impl StudioShell {
                     dials.push(Dial::Balance(id));
                 }
                 use BuiltinParameter::*;
-                let builtin: &[_] = match node.kind() {
-                    NodeKind::Source => {
-                        dials.push(Dial::Tone(id));
-                        &[]
-                    }
-                    NodeKind::Gain => {
-                        dials.push(Dial::Gain(id));
-                        &[]
-                    }
-                    NodeKind::Pan => {
-                        dials.push(Dial::Pan(id));
-                        &[]
-                    }
-                    NodeKind::Compressor => {
-                        dials.extend(CompressorParameter::ALL.map(|p| Dial::Compressor(id, p)));
-                        &[]
-                    }
-                    NodeKind::Eq => {
-                        if let Some(band) = graph
-                            .node(id)
-                            .and_then(|entry| entry.builtin.eq())
-                            .and_then(|settings| self.inspector.read(cx).dials.eq_band(id, settings))
-                        {
-                            dials.extend(
-                                [EqFrequency(band.id), EqGain(band.id), EqQ(band.id)]
-                                    .map(|parameter| Dial::Builtin(id, parameter)),
-                            );
+                let builtin: &[_] =
+                    match node.kind() {
+                        NodeKind::Source => {
+                            dials.push(Dial::Tone(id));
+                            &[]
                         }
-                        &[]
-                    }
-                    NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
-                    NodeKind::Ducker => {
-                        if self
-                            .inspector
-                            .read(cx)
-                            .section_open(crate::ui::inspector::InspectorSection::DuckerAdvanced)
-                        {
-                            dials.push(Dial::Builtin(id, DuckerHysteresis));
-                            dials.extend(
-                                DuckerSidechainDial::ALL
-                                    .map(|dial| Dial::DuckerSidechain(id, dial)),
-                            );
+                        NodeKind::Gain => {
+                            dials.push(Dial::Gain(id));
+                            &[]
                         }
-                        &DUCKER_DIALS
-                    }
-                    NodeKind::Expander => &EXPANDER_DIALS,
-                    NodeKind::Gate => &[
-                        GateThreshold,
-                        GateAttack,
-                        GateRelease,
-                        GateHold,
-                        GateRange,
-                        GateRatio,
-                        GateKnee,
-                    ],
-                    NodeKind::Limiter => &[LimiterThreshold, LimiterRelease, LimiterInputGain],
-                    _ => &[],
-                };
+                        NodeKind::Pan => {
+                            dials.push(Dial::Pan(id));
+                            &[]
+                        }
+                        NodeKind::Compressor => {
+                            dials.extend(CompressorParameter::ALL.map(|p| Dial::Compressor(id, p)));
+                            &[]
+                        }
+                        NodeKind::Eq => {
+                            if let Some(band) = graph
+                                .node(id)
+                                .and_then(|entry| entry.builtin.eq())
+                                .and_then(|settings| {
+                                    self.inspector.read(cx).dials.eq_band(id, settings)
+                                })
+                            {
+                                dials.extend(
+                                    [EqFrequency(band.id), EqGain(band.id), EqQ(band.id)]
+                                        .map(|parameter| Dial::Builtin(id, parameter)),
+                                );
+                            }
+                            &[]
+                        }
+                        NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
+                        NodeKind::Ducker => {
+                            if self.inspector.read(cx).section_open(
+                                crate::ui::inspector::InspectorSection::DuckerAdvanced,
+                            ) {
+                                dials.push(Dial::Builtin(id, DuckerHysteresis));
+                                dials.extend(
+                                    DuckerSidechainDial::ALL
+                                        .map(|dial| Dial::DuckerSidechain(id, dial)),
+                                );
+                            }
+                            &DUCKER_DIALS
+                        }
+                        NodeKind::Expander => &EXPANDER_DIALS,
+                        NodeKind::Gate => &[
+                            GateThreshold,
+                            GateAttack,
+                            GateRelease,
+                            GateHold,
+                            GateRange,
+                            GateRatio,
+                            GateKnee,
+                        ],
+                        NodeKind::Limiter => &[LimiterThreshold, LimiterRelease, LimiterInputGain],
+                        _ => &[],
+                    };
                 dials.extend(builtin.iter().map(|p| Dial::Builtin(id, *p)));
             } else if matches!(page, Page::Graph | Page::Mixer | Page::Matrix)
                 && let Some((src, dst)) = self.selection.route

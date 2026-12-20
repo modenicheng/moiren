@@ -1,8 +1,8 @@
 //! Small, shared workstation building blocks. Actions always use ActionButton.
 use moiren_i18n::t;
 
-pub(crate) use crate::ui::inspector::InspectorSection;
 use super::*;
+pub(crate) use crate::ui::inspector::InspectorSection;
 use crate::ui::widgets::overlay_scrollbar::scroll_region;
 use gpui_kit::base::ScrollbarAxis;
 
@@ -166,7 +166,9 @@ pub(crate) fn inspector_section<E: IntoElement>(
                 )
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
-                        shell.inspector.update(cx, |inspector, _| inspector.toggle_section(section));
+                        shell
+                            .inspector
+                            .update(cx, |inspector, _| inspector.toggle_section(section));
                         cx.notify();
                     });
                 }),

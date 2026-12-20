@@ -579,7 +579,10 @@ fn graph_backspace_in_node_name_edits_text_without_removing_node(
     view.update(cx, |shell, cx| {
         assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 4);
         assert!(shell.selection.node.is_some());
-        assert_eq!(shell.inspector.read(cx).node_name.read(cx).value().as_str(), "");
+        assert_eq!(
+            shell.inspector.read(cx).node_name.read(cx).value().as_str(),
+            ""
+        );
     });
     finish_service(runtime);
 }

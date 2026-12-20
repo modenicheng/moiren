@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use super::StudioShell;
 use crate::service::{AppRequest, GraphEdit};
-use crate::ui::shell::test_harness::{cached_frame, finish_service, settle_panels, test_shell, wait_until};
+use crate::ui::shell::test_harness::{
+    cached_frame, finish_service, settle_panels, test_shell, wait_until,
+};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, SharedString, TestAppContext, VisualTestContext, size};
 
@@ -125,7 +127,17 @@ fn eq_view_controls_rebuild_one_plate_without_dispatching_project_edits(cx: &mut
             SpectrumSmoothing::Light
         );
         assert_eq!(state.node_spectra.options().peak_hold, SpectrumPeakHold::On);
-        assert_eq!(shell.inspector.read(cx).plots.read().unwrap().iter().count(), 1);
+        assert_eq!(
+            shell
+                .inspector
+                .read(cx)
+                .plots
+                .read()
+                .unwrap()
+                .iter()
+                .count(),
+            1
+        );
         assert_eq!(state.dispatched.len(), requests);
     });
     cx.simulate_keystrokes("escape");

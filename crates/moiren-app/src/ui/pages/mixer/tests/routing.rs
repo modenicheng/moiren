@@ -350,9 +350,7 @@ fn io_block_heights_are_uniform_and_fold_globally(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let heights = io_heights(window, cx);
         assert!(
-            heights
-                .iter()
-                .all(|h| *h == px(IO_EXPANDED_H)),
+            heights.iter().all(|h| *h == px(IO_EXPANDED_H)),
             "every strip expanded: {heights:?}"
         );
     });
@@ -366,9 +364,7 @@ fn io_block_heights_are_uniform_and_fold_globally(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let heights = io_heights(window, cx);
         assert!(
-            heights
-                .iter()
-                .all(|h| *h == px(IO_COLLAPSED_H)),
+            heights.iter().all(|h| *h == px(IO_COLLAPSED_H)),
             "one head folds every strip: {heights:?}"
         );
     });
@@ -376,9 +372,7 @@ fn io_block_heights_are_uniform_and_fold_globally(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let heights = io_heights(window, cx);
         assert!(
-            heights
-                .iter()
-                .all(|h| *h == px(IO_EXPANDED_H)),
+            heights.iter().all(|h| *h == px(IO_EXPANDED_H)),
             "one head unfolds every strip: {heights:?}"
         );
     });

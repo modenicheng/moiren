@@ -149,7 +149,9 @@ pub(in crate::ui) struct HandlePress {
 /// A row-handle press starts the reorder gesture (see [`Gesture`]). Like
 /// any card control press it selects its card first, but it arms no
 /// `node_drag`: the handle drags rows, not the card.
-pub(in crate::ui) fn handle_press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<HandlePress>> {
+pub(in crate::ui) fn handle_press(
+    this: &Entity<StudioShell>,
+) -> Rc<WindowAppCallback<HandlePress>> {
     let this = this.clone();
     Rc::new(move |press, window, cx| {
         this.update(cx, |shell, cx| {
@@ -211,7 +213,9 @@ pub(in crate::ui) fn pointer_move(
 /// plain cancel; a press that never crossed the drag threshold is a no-op;
 /// anything else dispatches exactly one `MoveTrack` against the active
 /// playlist.
-pub(in crate::ui) fn release(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
+pub(in crate::ui) fn release(
+    this: &Entity<StudioShell>,
+) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
     let this = this.clone();
     Rc::new(move |position, _, cx| {
         this.update(cx, |shell, cx| {
