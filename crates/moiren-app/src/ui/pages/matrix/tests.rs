@@ -17,7 +17,6 @@ use super::connection::{RouteVerdict, route_verdict};
 use super::{Page, WorkspaceView, input_columns};
 use crate::service::{AppRequest, GraphEdit};
 use crate::ui::shell::StudioShell;
-use crate::ui::shell::sidebar;
 use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell, wait_until};
 use crate::ui::widgets::actions::Density;
 use moiren_core::graph::{LogicalGraph, NodeId, PortId};
@@ -444,13 +443,14 @@ fn cell_id(row: usize, column: usize) -> SharedString {
 /// media-clear tests' move): the arming time is data, so the boundary
 /// itself already has its pure unit test.
 fn age_danger(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
-    view.update(cx, |shell, _| {
-        let armed = shell
-            .inspector
-            .danger
-            .as_mut()
-            .expect("a dangerous action is armed");
-        armed.armed_at = Instant::now() - Duration::from_secs(1);
+    view.update(cx, |shell, cx| {
+        shell.inspector.update(cx, |inspector, _| {
+            let armed = inspector
+                .danger
+                .as_mut()
+                .expect("the disconnect confirmation is armed");
+            armed.armed_at = Instant::now() - Duration::from_secs(1);
+        });
     });
 }
 
@@ -468,14 +468,14 @@ fn a_single_click_selects_a_cell_without_connecting_it(cx: &mut TestAppContext) 
     let before = edge_count(&view, cx);
     cx.update(|window, cx| window.click(cell_id(row, column), cx));
     frame(cx);
-    view.update(cx, |shell, _| {
+    view.update(cx, |shell, cx| {
         assert_eq!(shell.selection.route, Some((source, destination)));
         assert!(
             shell.chrome.inspector_open,
             "selection reveals the inspector"
         );
         assert!(
-            shell.inspector.danger.is_none(),
+            shell.inspector.read(cx).danger.is_none(),
             "a plain click asks nothing"
         );
     });
@@ -529,7 +529,7 @@ fn a_double_click_on_a_self_route_only_selects(cx: &mut TestAppContext) {
     view.update(cx, |shell, cx| {
         assert_eq!(shell.selection.route, Some((source, destination)));
         assert_eq!(shell.state.read(cx).snapshot.graph.last_error, None);
-        assert!(shell.inspector.danger.is_none());
+        assert!(shell.inspector.read(cx).danger.is_none());
     });
     assert_eq!(edge_count(&view, cx), before, "no self-route was written");
     assert!(!has_edge(&view, cx, source, destination));
@@ -615,11 +615,11 @@ fn a_double_click_arms_the_disconnect_question_before_cutting(cx: &mut TestAppCo
     // Arm the question: the edge survives and the cell asks it.
     cx.update(|window, cx| window.double_click(cell.clone(), cx));
     frame(cx);
-    view.update(cx, |shell, _| {
+    view.update(cx, |shell, cx| {
         assert!(
             matches!(
-                shell.inspector.danger.map(|armed| armed.target),
-                Some(sidebar::DangerTarget::DisconnectRoute(s, d))
+                shell.inspector.read(cx).danger.map(|armed| armed.target),
+                Some(crate::ui::inspector::DangerTarget::DisconnectRoute(s, d))
                     if s == source && d == destination
             ),
             "the wired cell arms its own route"
@@ -640,8 +640,8 @@ fn a_double_click_arms_the_disconnect_question_before_cutting(cx: &mut TestAppCo
     cx.update(|window, cx| window.click(cell.clone(), cx));
     poll(&view, cx);
     assert!(!has_edge(&view, cx, source, destination));
-    view.update(cx, |shell, _| {
-        assert!(shell.inspector.danger.is_none(), "the question retires");
+    view.update(cx, |shell, cx| {
+        assert!(shell.inspector.read(cx).danger.is_none(), "the question retires");
         assert_eq!(
             shell.selection.route,
             Some((source, destination)),
@@ -686,7 +686,7 @@ fn the_inspector_disconnect_button_confirms_before_it_cuts(cx: &mut TestAppConte
     cx.update(|window, cx| window.click("disconnect-route", cx));
     poll(&view, cx);
     assert!(!has_edge(&view, cx, source, destination));
-    view.update(cx, |shell, _| assert!(shell.inspector.danger.is_none()));
+    view.update(cx, |shell, cx| assert!(shell.inspector.read(cx).danger.is_none()));
     finish_service(runtime);
 }
 
@@ -704,7 +704,7 @@ fn switching_selection_retires_the_armed_question(cx: &mut TestAppContext) {
     poll(&view, cx);
     cx.update(|window, cx| window.double_click(cell_id(row, column), cx));
     frame(cx);
-    assert!(view.read_with(cx, |shell, _| shell.inspector.danger.is_some()));
+    assert!(view.read_with(cx, |shell, cx| shell.inspector.read(cx).danger.is_some()));
 
     // A different cell's press runs the shell sync first; the old question
     // is gone even though the edge it named still exists.
@@ -715,9 +715,9 @@ fn switching_selection_retires_the_armed_question(cx: &mut TestAppContext) {
     };
     cx.update(|window, cx| window.click(cell_id(other_row, other_column), cx));
     frame(cx);
-    view.update(cx, |shell, _| {
+    view.update(cx, |shell, cx| {
         assert!(
-            shell.inspector.danger.is_none(),
+            shell.inspector.read(cx).danger.is_none(),
             "a new selection retires it"
         );
     });

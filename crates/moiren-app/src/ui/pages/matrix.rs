@@ -410,13 +410,14 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
     // cell.
     let armed_route = shell
         .inspector
+        .read(cx)
         .danger
         .filter(|armed| !armed.expired(std::time::Instant::now()))
         .and_then(|armed| match armed.target {
-            sidebar::DangerTarget::DisconnectRoute(source, destination) => {
+            crate::ui::inspector::DangerTarget::DisconnectRoute(source, destination) => {
                 Some((source, destination))
             }
-            sidebar::DangerTarget::DeleteNode(_) => None,
+            crate::ui::inspector::DangerTarget::DeleteNode(_) => None,
         });
     let mut dragged_grid_row = None;
     for (ri, (source, _, out)) in outputs.iter().enumerate() {

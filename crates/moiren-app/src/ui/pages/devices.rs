@@ -651,7 +651,8 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             shell,
             "icons/devices.svg",
             t!("Select a device to view its configuration and monitoring."),
-        );
+        cx,
+    );
     }
     let (icon, sentence) = match shell.devices.device_tab {
         DeviceTab::Exports => (
@@ -663,18 +664,19 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             t!("The clock overview groups every live stream by device. Start audio to see it."),
         ),
     };
-    inspector_hint(shell, icon, sentence)
+    inspector_hint(shell, icon, sentence, cx)
 }
 
 fn inspector_hint(
     shell: &StudioShell,
     icon: &'static str,
     sentence: Cow<'static, str>,
+    cx: &App,
 ) -> AnyElement {
     panel_host(
         "device-inspector",
-        &shell.inspector.scroll,
-        panel("device-inspector", &shell.inspector.scroll)
+        &shell.inspector.read(cx).scroll,
+        panel("device-inspector", &shell.inspector.read(cx).scroll)
             .child(inspector_caption(t!("Devices")))
             .child(empty_state("device-inspector-empty", icon, None, sentence))
             .gpui_test_observe(),

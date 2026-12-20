@@ -108,7 +108,7 @@ pub struct StudioShell {
     /// (design 20 §4). Cached panels' scroll offsets ride the panel keys,
     /// since a cached panel replays baked paint coordinates until its key
     /// changes.
-    pub(crate) inspector: sidebar::InspectorState,
+    pub(crate) inspector: Entity<crate::ui::inspector::InspectorView>,
     pub(crate) library: sidebar::LibraryState,
     pub(crate) mixer: mixer::MixerPageState,
     /// Render/frame instrumentation for the whole window (shell, chrome,
@@ -294,16 +294,22 @@ impl StudioShell {
     /// shell. Both routes restore the same editor, but a gesture, text field
     /// or open menu gets first refusal. Focus loss alone is not Escape.
     pub(crate) fn restore_eq_view(&mut self, cx: &mut Context<Self>) {
-        if self.inspector.dials.eq_expanded.is_some()
-            && self.inspector.dials.editing.is_none()
-            && self.inspector.dials.eq_drag.is_none()
+        let can_restore = {
+            let inspector = self.inspector.read(cx);
+            inspector.dials.eq_expanded.is_some()
+                && inspector.dials.editing.is_none()
+                && inspector.dials.eq_drag.is_none()
+        };
+        if can_restore
             && !self.drag_active()
             && !self.chrome.project_menu
             && self.graph_view.context_menu.is_none()
             && self.graph_view.binding_menu.is_none()
             && self.graph_view.playlist_menu.is_none()
         {
-            self.inspector.dials.eq_expanded = None;
+            self.inspector.update(cx, |inspector, _| {
+                inspector.dials.eq_expanded = None;
+            });
             cx.notify();
         }
     }
@@ -468,7 +474,8 @@ impl Render for StudioShell {
         }
         self.chrome.compact = compact;
         // A wide EQ is temporary, never a persistent mixer/layout preference.
-        if let Some(id) = self.inspector.dials.eq_expanded
+        let eq_expanded_id = self.inspector.read(cx).dials.eq_expanded;
+        if let Some(id) = eq_expanded_id
             && (!self.chrome.inspector_open
                 || self.selection.node != Some(id)
                 || !matches!(
@@ -477,11 +484,14 @@ impl Render for StudioShell {
                 )
                 || !self
                     .inspector
-                    .section_open(sidebar::InspectorSection::NodeParameters)
+                    .read(cx)
+                    .section_open(crate::ui::inspector::InspectorSection::NodeParameters)
                 || self.state.read(cx).snapshot.graph.kind_of(id)
                     != Some(moiren_core::graph::NodeKind::Eq))
         {
-            self.inspector.dials.eq_expanded = None;
+            self.inspector.update(cx, |inspector, _| {
+                inspector.dials.eq_expanded = None;
+            });
         }
         self.sync_buffer_editor(window, cx);
         let visible =
@@ -510,7 +520,7 @@ impl Render for StudioShell {
             .id("studio-shell")
             .key_context(SHELL_KEY_CONTEXT)
             .when(
-                self.inspector.dials.eq_expanded.is_some()
+                self.inspector.read(cx).dials.eq_expanded.is_some()
                     || (matches!(
                         self.presentation.workspace,
                         WorkspaceView::Page(Page::Matrix | Page::Mixer)
@@ -520,7 +530,7 @@ impl Render for StudioShell {
                 |root| {
                     root.on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, _, cx| {
                         if event.keystroke.key == "escape" {
-                            if shell.inspector.dials.eq_expanded.is_some() {
+                            if shell.inspector.read(cx).dials.eq_expanded.is_some() {
                                 shell.restore_eq_view(cx);
                             } else if matches!(
                                 shell.presentation.workspace,
@@ -581,7 +591,7 @@ impl Render for StudioShell {
                             Page::Matrix => matrix::page(self, cx),
                             Page::Devices => devices::mount(self, window, cx),
                         })
-                        .child(sidebar::inspector_host(self, window, cx)),
+                        .child(self.inspector.clone()),
                 }
             })
             .child(chrome::status_for_page(self, window))
@@ -676,7 +686,7 @@ impl StudioShell {
                 .iter()
                 .any(|input| input.read(cx).focus_handle(cx) == *focused)
             || self
-                .text_input_entities()
+                .text_input_entities(cx)
                 .iter()
                 .any(|input| input.read(cx).focus_handle(cx) == *focused)
     }
@@ -687,15 +697,16 @@ impl StudioShell {
     /// and the inspector panel's nested observers consume this single walk,
     /// so a new editor family cannot land in one enumeration site and miss
     /// the other (the shared root cause of audit SD-1/SD-2).
-    pub(crate) fn text_input_entities(&self) -> Vec<Entity<component::input::InputState>> {
+    pub(crate) fn text_input_entities(&self, cx: &App) -> Vec<Entity<component::input::InputState>> {
+        let inspector = self.inspector.read(cx);
         let mut inputs = vec![
-            self.inspector.node_name.clone(),
-            self.inspector.media_playlist_name.clone(),
+            inspector.node_name.clone(),
+            inspector.media_playlist_name.clone(),
             self.library.plugin_search.clone(),
             self.settings.plugins.search.clone(),
         ];
         inputs.extend(self.mixer.presentation.text_input_entities().cloned());
-        inputs.push(self.inspector.dials.input.clone());
+        inputs.push(inspector.dials.input.clone());
         inputs.extend(self.devices.export_controls.input_entities());
         inputs.push(self.settings.editor.buffer_inputs.device().clone());
         inputs
@@ -708,7 +719,7 @@ impl StudioShell {
     /// consumes this single walk so a new slot family cannot land in one
     /// enumeration site and keep its drags un-cancellable — the same
     /// single-walk rule as [`Self::text_input_entities`].
-    fn slider_slots(&self) -> impl Iterator<Item = &editors::SliderSlot> {
+    fn slider_slots<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = &'a editors::SliderSlot> {
         self.mixer
             .presentation
             .faders
@@ -716,7 +727,7 @@ impl StudioShell {
             .chain(self.mixer.presentation.sends.values())
             .chain(self.mixer.presentation.inspector_faders.values())
             .chain(self.graph_gestures.faders.values())
-            .chain(self.inspector.dials.slots.values())
+            .chain(self.inspector.read(cx).dials.slots.values())
     }
 
     pub(crate) fn open_plugin_browser_for_replace(
@@ -740,9 +751,9 @@ impl StudioShell {
     /// where the stuck `dragging` flag would suppress the snapshot
     /// write-back forever (issue #81). Returns whether any drag was in
     /// flight, so the caller can fold that into its notify decision.
-    pub(crate) fn cancel_active_drags(&self) -> bool {
+    pub(crate) fn cancel_active_drags(&self, cx: &App) -> bool {
         let mut cancelled = false;
-        for slot in self.slider_slots() {
+        for slot in self.slider_slots(cx) {
             if slot.dragging.get() || slot.rotary_press.get().is_some() {
                 slot.cancel_drag();
                 cancelled = true;
@@ -777,7 +788,7 @@ impl StudioShell {
         // release and the release would then land the stale pointer value
         // over it. Cancelling first reopens the write-back and drops the
         // gesture's tail; moving the pointer again starts a fresh drag.
-        self.cancel_active_drags();
+        self.cancel_active_drags(cx);
         self.state.update(cx, |state, _| {
             state.dispatch(if redo {
                 AppRequest::RedoGraph
@@ -801,9 +812,10 @@ impl StudioShell {
         let focused = window.focused(cx);
         let editor_focused = focused.is_some_and(|focused| {
             self.typing_focus(&focused, cx)
-                || (self.chrome.inspector_open
-                    && (self.inspector.rename_focus == focused
-                        || self.inspector.section_focus.contains(&focused)))
+                || (self.chrome.inspector_open && {
+                    let inspector = self.inspector.read(cx);
+                    inspector.rename_focus == focused || inspector.section_focus.contains(&focused)
+                })
         });
         if !editor_focused && !self.plugin_scan_focused(window, cx) {
             window.focus(&self.graph_view.focus, cx);

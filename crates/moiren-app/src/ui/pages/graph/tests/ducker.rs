@@ -52,8 +52,9 @@ fn ducker_card_and_inspector_edit_the_same_fixed_depth(cx: &mut gpui_kit::TestAp
         window.click("ducker-depth", cx);
         window.render_frame(cx);
         view.update(cx, |shell, cx| {
-            assert!(shell.inspector.dials.editing.is_some());
-            shell.inspector.dials.input.update(cx, |input, cx| {
+            assert!(shell.inspector.read(cx).dials.editing.is_some());
+            let input = shell.inspector.read(cx).dials.input.clone();
+            input.update(cx, |input, cx| {
                 input.set_value("18 dB", window, cx);
                 cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
                     secondary: false,

@@ -692,7 +692,9 @@ fn graph_backspace_in_node_name_edits_text_without_removing_node(
         view.update(cx, |shell, cx| {
             shell
                 .inspector
+                .read(cx)
                 .node_name
+                .clone()
                 .update(cx, |input, cx| input.set_value("Rename me", window, cx));
         });
         window.click("node-name", cx);
@@ -701,7 +703,7 @@ fn graph_backspace_in_node_name_edits_text_without_removing_node(
     view.update(cx, |shell, cx| {
         assert_eq!(shell.state.read(cx).snapshot.graph.nodes.len(), 4);
         assert!(shell.selection.node.is_some());
-        assert_eq!(shell.inspector.node_name.read(cx).value().as_str(), "");
+        assert_eq!(shell.inspector.read(cx).node_name.read(cx).value().as_str(), "");
     });
     finish_service(runtime);
 }
@@ -819,8 +821,8 @@ fn compressor_inspector_edits_only_its_selected_node_and_hides_on_other_selectio
     });
     cx.update(|window, cx| {
         view.update(cx, |shell, cx| {
-            assert!(shell.inspector.dials.editing.is_some());
-            let input = shell.inspector.dials.input.clone();
+            assert!(shell.inspector.read(cx).dials.editing.is_some());
+            let input = shell.inspector.read(cx).dials.input.clone();
             input.update(cx, |state, cx| {
                 state.set_value("-30", window, cx);
                 cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
@@ -1166,8 +1168,9 @@ fn builtin_library_creation_opens_real_inspector_controls_and_updates_candidate_
         window.click("eq-frequency", cx);
         window.render_frame(cx);
         view.update(cx, |shell, cx| {
-            assert!(shell.inspector.dials.editing.is_some());
-            shell.inspector.dials.input.update(cx, |input, cx| {
+            assert!(shell.inspector.read(cx).dials.editing.is_some());
+            let input = shell.inspector.read(cx).dials.input.clone();
+            input.update(cx, |input, cx| {
                 input.set_value("1100 Hz", window, cx);
                 cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
                     secondary: false,
@@ -1790,12 +1793,12 @@ fn inspector_observation_readout_follows_meter_status_changes(cx: &mut gpui_kit:
             shell.state.update(cx, |state, _| state.poll());
             shell.update_node_meters(true, cx);
             let live = observation_snapshot(&shell.state.read(cx).node_meters, node);
-            !live.texts.is_empty() && shell.inspector.observation.as_ref() == Some(&live)
+            !live.texts.is_empty() && shell.inspector.read(cx).observation.as_ref() == Some(&live)
         })
     });
-    view.update(cx, |shell, _| {
+    view.update(cx, |shell, cx| {
         assert_eq!(
-            shell.inspector.observation.as_ref().map(|s| &s.status),
+            shell.inspector.read(cx).observation.as_ref().map(|s| &s.status),
             Some(&MeterStatus::Live)
         );
     });
@@ -1820,6 +1823,7 @@ fn inspector_observation_readout_follows_meter_status_changes(cx: &mut gpui_kit:
             shell.update_node_meters(true, cx);
             shell
                 .inspector
+                .read(cx)
                 .observation
                 .as_ref()
                 .is_some_and(|sampled| sampled.status == MeterStatus::Stale)
@@ -1831,7 +1835,7 @@ fn inspector_observation_readout_follows_meter_status_changes(cx: &mut gpui_kit:
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
             shell.update_node_meters(true, cx);
-            shell.inspector.observation.as_ref().is_some_and(|sampled| {
+            shell.inspector.read(cx).observation.as_ref().is_some_and(|sampled| {
                 sampled.status == MeterStatus::Live && !sampled.texts.is_empty()
             })
         })
@@ -3940,8 +3944,8 @@ fn context_menu_actions_open_the_inspector_rename_and_tint(cx: &mut gpui_kit::Te
     right_click(cx);
     cx.update(|window, cx| window.click("context-menu-rename", cx));
     render(cx);
-    view.update(cx, |shell, _| {
-        assert_eq!(shell.inspector.node_name_editing, Some(node));
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).node_name_editing, Some(node));
     });
     // 调色 rides straight in the menu: the swatches are visible on open
     // and picking one applies the tint.

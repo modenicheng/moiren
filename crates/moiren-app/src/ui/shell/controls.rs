@@ -1,7 +1,7 @@
 //! Small, shared workstation building blocks. Actions always use ActionButton.
 use moiren_i18n::t;
 
-pub(crate) use super::sidebar::InspectorSection;
+pub(crate) use crate::ui::inspector::InspectorSection;
 use super::*;
 use crate::ui::widgets::overlay_scrollbar::scroll_region;
 use gpui_kit::base::ScrollbarAxis;
@@ -115,7 +115,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
     summary: Option<SharedString>,
     content: impl FnOnce() -> E,
 ) -> Div {
-    let open = shell.inspector.section_open(section);
+    let open = shell.inspector.read(cx).section_open(section);
     let title = title.into();
     let this = cx.entity();
     div()
@@ -125,7 +125,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
         .child(hairline())
         .child(
             base::Button::new(section.trigger_id())
-                .track_focus(shell.inspector.section_focus(section))
+                .track_focus(shell.inspector.read(cx).section_focus(section))
                 .aria_expanded(open)
                 .accessibility_label(title.clone())
                 .w_full()
@@ -166,7 +166,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
                 )
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
-                        shell.inspector.toggle_section(section);
+                        shell.inspector.update(cx, |inspector, _| inspector.toggle_section(section));
                         cx.notify();
                     });
                 }),

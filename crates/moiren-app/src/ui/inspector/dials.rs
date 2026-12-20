@@ -641,18 +641,28 @@ impl InspectorDials {
             .or_else(|| settings.bands.first())
     }
 
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<StudioShell>) -> Self {
+    pub(crate) fn new(
+        shell: gpui_kit::WeakEntity<StudioShell>,
+        window: &mut Window,
+        cx: &mut Context<crate::ui::inspector::InspectorView>,
+    ) -> Self {
         let input = cx.new(|cx| component::input::InputState::new(window, cx));
         cx.subscribe(
             &input,
-            |shell, _, event: &component::input::InputEvent, cx| {
+            move |inspector, _, event: &component::input::InputEvent, cx| {
                 if matches!(
                     event,
                     component::input::InputEvent::PressEnter { .. }
                         | component::input::InputEvent::Blur
-                ) && shell.commit_inspector_dial(cx)
+                ) && let Some(dial) = inspector.dials.editing.take()
                 {
-                    cx.notify();
+                    let text = inspector.dials.input.read(cx).value().to_string();
+                    if let Some(shell) = shell.upgrade() {
+                        shell.update(cx, |shell, cx| {
+                            shell.apply_inspector_dial_text(dial, &text, cx);
+                            cx.notify();
+                        });
+                    }
                 }
             },
         )
@@ -672,21 +682,31 @@ impl InspectorDials {
 }
 
 impl StudioShell {
-    pub(crate) fn commit_inspector_dial(&mut self, cx: &mut App) -> bool {
-        let Some(dial) = self.inspector.dials.editing.take() else {
-            return false;
-        };
-        let text = self.inspector.dials.input.read(cx).value().to_string();
+    fn apply_inspector_dial_text(&mut self, dial: Dial, text: &str, cx: &mut App) {
         self.state.update(cx, |state, _| {
             let graph = &state.snapshot.graph;
             if let Some((domain, current)) = dial.read(graph)
-                && let Some(value) = domain.parse(&text, matches!(dial, Dial::SendGain(_)))
+                && let Some(value) = domain.parse(text, matches!(dial, Dial::SendGain(_)))
                 && value != current
                 && let Some(request) = dial.request(graph, value)
             {
                 state.dispatch(request);
             }
         });
+    }
+
+    pub(crate) fn commit_inspector_dial(&mut self, cx: &mut App) -> bool {
+        let Some((dial, input)) = self.inspector.update(cx, |inspector, _| {
+            inspector
+                .dials
+                .editing
+                .take()
+                .map(|dial| (dial, inspector.dials.input.clone()))
+        }) else {
+            return false;
+        };
+        let text = input.read(cx).value().to_string();
+        self.apply_inspector_dial_text(dial, &text, cx);
         true
     }
 
@@ -725,7 +745,7 @@ impl StudioShell {
                         if let Some(band) = graph
                             .node(id)
                             .and_then(|entry| entry.builtin.eq())
-                            .and_then(|settings| self.inspector.dials.eq_band(id, settings))
+                            .and_then(|settings| self.inspector.read(cx).dials.eq_band(id, settings))
                         {
                             dials.extend(
                                 [EqFrequency(band.id), EqGain(band.id), EqQ(band.id)]
@@ -736,9 +756,11 @@ impl StudioShell {
                     }
                     NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
                     NodeKind::Ducker => {
-                        if self.inspector.section_open(
-                            crate::ui::shell::sidebar::InspectorSection::DuckerAdvanced,
-                        ) {
+                        if self
+                            .inspector
+                            .read(cx)
+                            .section_open(crate::ui::inspector::InspectorSection::DuckerAdvanced)
+                        {
                             dials.push(Dial::Builtin(id, DuckerHysteresis));
                             dials.extend(
                                 DuckerSidechainDial::ALL
@@ -787,43 +809,47 @@ impl StudioShell {
                 Some((dial, domain.position(current), edit))
             })
             .collect();
-        self.inspector.dials.slots.retain(|dial, slot| {
-            let keep = rows.iter().any(|(key, _, _)| key == dial);
-            if !keep {
-                slot.cancel_drag();
-            }
-            keep
-        });
-        if self
-            .inspector
-            .dials
-            .editing
-            .is_some_and(|key| !rows.iter().any(|(dial, _, _)| *dial == key))
-        {
-            self.inspector.dials.editing = None;
-        }
-        sync_slider_range(
-            window,
-            cx,
-            &self.state,
-            &mut self.inspector.dials.slots,
-            rows,
-            [0., 1., 0.001],
-            |dial, dispatch, slider| {
-                let (domain, _) = dial.read(graph).expect("visible dial domain");
-                SliderBehavior {
-                    step: std::rc::Rc::new(move |current, notches| domain.wheel(current, notches)),
-                    reset: domain.position(domain.default),
-                    commit: commit_closure(dispatch, &slider),
+        let state = self.state.clone();
+        self.inspector.update(cx, |inspector, cx| {
+            inspector.dials.slots.retain(|dial, slot| {
+                let keep = rows.iter().any(|(key, _, _)| key == dial);
+                if !keep {
+                    slot.cancel_drag();
                 }
-            },
-        );
+                keep
+            });
+            if inspector
+                .dials
+                .editing
+                .is_some_and(|key| !rows.iter().any(|(dial, _, _)| *dial == key))
+            {
+                inspector.dials.editing = None;
+            }
+            sync_slider_range(
+                window,
+                cx,
+                &state,
+                &mut inspector.dials.slots,
+                rows,
+                [0., 1., 0.001],
+                |dial, dispatch, slider| {
+                    let (domain, _) = dial.read(graph).expect("visible dial domain");
+                    SliderBehavior {
+                        step: std::rc::Rc::new(move |current, notches| {
+                            domain.wheel(current, notches)
+                        }),
+                        reset: domain.position(domain.default),
+                        commit: commit_closure(dispatch, &slider),
+                    }
+                },
+            );
+        });
     }
 }
 
 pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     let graph = &shell.state.read(cx).snapshot.graph;
-    let Some(slot) = shell.inspector.dials.slots.get(&dial) else {
+    let Some(slot) = shell.inspector.read(cx).dials.slots.get(&dial) else {
         return div();
     };
     let (domain, published) = dial.read(graph).expect("visible dial value");
@@ -884,16 +910,19 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
             TextAlign::Center,
         )
     } else {
+        let inspector = shell.inspector.read(cx);
         editable_value(
             key.clone(),
             readout,
-            shell.inspector.dials.editing == Some(dial),
-            &shell.inspector.dials.input,
+            inspector.dials.editing == Some(dial),
+            &inspector.dials.input,
             move |_, window, cx| {
                 let input = this.update(cx, |shell, cx| {
                     let (domain, value) = dial.read(&shell.state.read(cx).snapshot.graph)?;
-                    shell.inspector.dials.editing = Some(dial);
-                    let input = shell.inspector.dials.input.clone();
+                    let input = shell.inspector.update(cx, |inspector, _| {
+                        inspector.dials.editing = Some(dial);
+                        inspector.dials.input.clone()
+                    });
                     let text = match domain.units {
                         Units::Gain if !value.is_finite() => "-inf".into(),
                         Units::Pan => value.to_string(),

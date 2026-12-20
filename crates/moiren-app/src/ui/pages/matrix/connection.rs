@@ -20,7 +20,7 @@ use crate::service::GraphEdit;
 use crate::ui::inspector::dials::{Dial, dial_bank};
 use crate::ui::ports::{InputMark, input_mark};
 use crate::ui::shell::controls::*;
-use crate::ui::shell::sidebar::DangerTarget;
+use crate::ui::inspector::DangerTarget;
 use moiren_core::graph::{GraphError, LogicalGraph, NodeId, PortId, SendParams};
 
 use super::*;
@@ -176,7 +176,7 @@ pub(crate) fn press_cell(
     // another cell retires a stale arming before this press is judged.
     shell.sync_danger(cx);
     let target = DangerTarget::DisconnectRoute(source, destination);
-    let armed = shell.danger_armed(target);
+    let armed = shell.danger_armed(target, cx);
     if live_edge(shell, cx, source, destination).is_some() {
         if double || armed {
             press_disconnect(shell, source, destination, cx);
@@ -204,7 +204,7 @@ pub(crate) fn press_cell(
 pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let state = shell.state.read(cx);
     let snapshot = &state.snapshot.graph;
-    let mut view = panel("matrix-inspector", &shell.inspector.scroll);
+    let mut view = panel("matrix-inspector", &shell.inspector.read(cx).scroll);
     if let Some((source, destination)) = shell.selection.route
         && let Some((src, dst, channels)) =
             find_nodes(snapshot, &state.snapshot.plugins, source, destination)
@@ -215,7 +215,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .iter()
             .find(|e| e.src_port() == source && e.dst_port() == destination);
         let disconnect_armed =
-            shell.danger_armed(DangerTarget::DisconnectRoute(source, destination));
+            shell.danger_armed(DangerTarget::DisconnectRoute(source, destination), cx);
         view = view.child(inspector_identity(
             t!("Connection"),
             theme::controls::FOCUS,
@@ -382,7 +382,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     }
     panel_host(
         "matrix-inspector",
-        &shell.inspector.scroll,
+        &shell.inspector.read(cx).scroll,
         view.gpui_test_observe(),
     )
     .into_any_element()

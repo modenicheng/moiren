@@ -395,7 +395,7 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
     cached_frame(cx);
     let devices_before = devices_rebuilds(&view, cx);
     let inspector_before = view.read_with(cx, |shell, cx| {
-        shell.inspector.panel.read(cx).rebuild_count()
+        shell.inspector.read(cx).panel.read(cx).rebuild_count()
     });
 
     // Drive the Override button's handler body directly: `window.click`
@@ -424,7 +424,7 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
         "the draft edit must rebuild the devices page exactly once"
     );
     let inspector_after = view.read_with(cx, |shell, cx| {
-        shell.inspector.panel.read(cx).rebuild_count()
+        shell.inspector.read(cx).panel.read(cx).rebuild_count()
     });
     // Mounting the native text input can notify its nested observers once.
     // The structural edit still must rebuild, and its replay must settle.
@@ -484,6 +484,7 @@ fn override_draft_revision_rebuilds_the_devices_and_inspector_panels(
     assert_eq!(
         view.read_with(cx, |shell, cx| shell
             .inspector
+            .read(cx)
             .panel
             .read(cx)
             .rebuild_count()),

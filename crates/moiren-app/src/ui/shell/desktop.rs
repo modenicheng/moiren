@@ -86,7 +86,7 @@ impl PresentationSnapshot {
         }
     }
 
-    fn restore(self, shell: &mut StudioShell) {
+    fn restore(self, shell: &mut StudioShell, cx: &mut Context<StudioShell>) {
         shell.presentation.workspace = WorkspaceView::Page(self.page);
         shell.graph_view.camera = self.camera;
         shell.graph_view.node_positions = self.node_positions;
@@ -96,7 +96,7 @@ impl PresentationSnapshot {
             .order
             .restore(self.matrix_rows, self.matrix_cols);
         shell.graph_view.pending_node_spawn = self.pending_node_spawn;
-        shell.inspector.node_name_editing = None;
+        shell.inspector.update(cx, |inspector, _| inspector.node_name_editing = None);
         shell.selection.node = self.selected_node;
         shell.selection.route = self.selected_route;
         shell.selection.port = self.selected_port;
@@ -243,7 +243,7 @@ impl Desktop {
                     };
                     shell.presentation.workspace = WorkspaceView::Page(page(saved.workspace));
                     if let Some(resume) = resume {
-                        resume.restore(&mut shell);
+                        resume.restore(&mut shell, cx);
                     }
                     shell.window_state = capture_window_state(window, shell.presentation.page());
                     shell

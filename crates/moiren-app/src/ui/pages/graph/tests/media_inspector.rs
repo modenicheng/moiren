@@ -219,7 +219,9 @@ fn open_playlist_rename(view: &Entity<StudioShell>, cx: &mut VisualTestContext, 
         let handle = view.read_with(cx, |shell, cx| {
             shell
                 .inspector
+                .read(cx)
                 .media_playlist_name
+                .clone()
                 .read(cx)
                 .focus_handle(cx)
         });
@@ -230,7 +232,7 @@ fn open_playlist_rename(view: &Entity<StudioShell>, cx: &mut VisualTestContext, 
     });
     view.update(cx, |shell, cx| {
         let (first, _) = playlist_at(shell, cx, node, 0);
-        assert_eq!(shell.inspector.media_playlist_editing, Some((node, first)));
+        assert_eq!(shell.inspector.read(cx).media_playlist_editing, Some((node, first)));
     });
 }
 
@@ -273,8 +275,8 @@ fn the_inspector_renames_a_playlist_inline_and_enter_commits(cx: &mut gpui_kit::
             .and_then(|entry| entry.media.as_ref())
             .is_some_and(|media| media.playlists[0].name == "Road trip")
     });
-    view.update(cx, |shell, _| {
-        assert_eq!(shell.inspector.media_playlist_editing, None);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).media_playlist_editing, None);
     });
     render(cx);
     cx.update(|window, _| assert!(window.try_find("media-playlist-name-input").is_none()));
@@ -291,9 +293,9 @@ fn escape_cancels_the_playlist_rename_without_touching_the_name(cx: &mut gpui_ki
     type_into_rename_input(cx, "Road trip");
     cx.simulate_keystrokes("escape");
     render(cx);
-    view.update(cx, |shell, _| {
-        assert_eq!(shell.inspector.media_playlist_editing, None);
-        assert!(!shell.inspector.media_playlist_name_invalid);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).media_playlist_editing, None);
+        assert!(!shell.inspector.read(cx).media_playlist_name_invalid);
     });
     assert_eq!(playlist_name(&view, cx, node), "Playlist");
     cx.update(|window, _| assert!(window.try_find("media-playlist-name-input").is_none()));
@@ -310,8 +312,8 @@ fn an_empty_playlist_rename_cancels_instead_of_dispatching(cx: &mut gpui_kit::Te
     cx.simulate_keystrokes("ctrl-a backspace");
     cx.simulate_keystrokes("enter");
     render(cx);
-    view.update(cx, |shell, _| {
-        assert_eq!(shell.inspector.media_playlist_editing, None);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).media_playlist_editing, None);
     });
     assert_eq!(playlist_name(&view, cx, node), "Playlist");
     finish_service(runtime);
@@ -331,8 +333,8 @@ fn an_over_long_playlist_rename_keeps_the_editor_and_shows_the_hint(
     render(cx);
     view.update(cx, |shell, cx| {
         let (first, _) = playlist_at(shell, cx, node, 0);
-        assert_eq!(shell.inspector.media_playlist_editing, Some((node, first)));
-        assert!(shell.inspector.media_playlist_name_invalid);
+        assert_eq!(shell.inspector.read(cx).media_playlist_editing, Some((node, first)));
+        assert!(shell.inspector.read(cx).media_playlist_name_invalid);
     });
     cx.update(|window, _| assert!(window.find("media-playlist-rename-error").visible()));
     assert_eq!(playlist_name(&view, cx, node), "Playlist");
@@ -379,8 +381,8 @@ fn losing_focus_commits_the_playlist_rename(cx: &mut gpui_kit::TestAppContext) {
             .and_then(|entry| entry.media.as_ref())
             .is_some_and(|media| media.playlists[0].name == "Road trip")
     });
-    view.update(cx, |shell, _| {
-        assert_eq!(shell.inspector.media_playlist_editing, None);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).media_playlist_editing, None);
     });
     finish_service(runtime);
 }
@@ -416,9 +418,9 @@ fn a_rename_follows_its_playlist_when_another_list_is_removed_mid_edit(
         .0;
     cx.update(|window, cx| window.click("media-playlist-rename-2", cx));
     render(cx);
-    view.update(cx, |shell, _| {
+    view.update(cx, |shell, cx| {
         assert_eq!(
-            shell.inspector.media_playlist_editing,
+            shell.inspector.read(cx).media_playlist_editing,
             Some((node, renamed))
         );
     });
@@ -447,8 +449,8 @@ fn a_rename_follows_its_playlist_when_another_list_is_removed_mid_edit(
                     == ["Second", "Concert"]
             })
     });
-    view.update(cx, |shell, _| {
-        assert_eq!(shell.inspector.media_playlist_editing, None);
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.inspector.read(cx).media_playlist_editing, None);
     });
     finish_service(runtime);
 }
@@ -555,7 +557,7 @@ fn active_playlist(view: &Entity<StudioShell>, cx: &mut VisualTestContext, node:
 /// How many times the inspector's cached panel actually rendered.
 fn inspector_rebuilds(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usize {
     view.read_with(cx, |shell, cx| {
-        shell.inspector.panel.read(cx).rebuild_count()
+        shell.inspector.read(cx).panel.read(cx).rebuild_count()
     })
 }
 

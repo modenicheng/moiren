@@ -61,8 +61,9 @@ fn expander_card_and_inspector_edit_the_same_ratio(cx: &mut gpui_kit::TestAppCon
         window.click("expander-ratio", cx);
         window.render_frame(cx);
         view.update(cx, |shell, cx| {
-            assert!(shell.inspector.dials.editing.is_some());
-            shell.inspector.dials.input.update(cx, |input, cx| {
+            assert!(shell.inspector.read(cx).dials.editing.is_some());
+            let input = shell.inspector.read(cx).dials.input.clone();
+            input.update(cx, |input, cx| {
                 input.set_value("4:1", window, cx);
                 cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
                     secondary: false,

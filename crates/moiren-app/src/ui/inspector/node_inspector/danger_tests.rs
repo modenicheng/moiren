@@ -11,7 +11,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 
 use crate::ui::pages::{Page, WorkspaceView};
 use crate::ui::shell::StudioShell;
-use crate::ui::shell::sidebar::{
+use crate::ui::inspector::{
     ArmedDanger, DANGER_DEAD_ZONE, DANGER_PATIENCE, DangerPress, DangerTarget, danger_press,
 };
 use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell, wait_until};
@@ -133,13 +133,14 @@ fn node_exists(
 }
 
 fn age_question(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
-    view.update(cx, |shell, _| {
-        let armed = shell
-            .inspector
-            .danger
-            .as_mut()
-            .expect("the delete question is armed");
-        armed.armed_at = Instant::now() - Duration::from_secs(1);
+    view.update(cx, |shell, cx| {
+        shell.inspector.update(cx, |inspector, _| {
+            let armed = inspector
+                .danger
+                .as_mut()
+                .expect("the delete confirmation is armed");
+            armed.armed_at = Instant::now() - Duration::from_secs(1);
+        });
     });
 }
 
@@ -161,9 +162,9 @@ fn delete_asks_in_place_before_it_removes_the_node(cx: &mut TestAppContext) {
         node_exists(&view, cx, node),
         "the first press only asks the question"
     );
-    view.update(cx, |shell, _| {
+    view.update(cx, |shell, cx| {
         assert!(
-            shell.inspector.danger.is_some(),
+            shell.inspector.read(cx).danger.is_some(),
             "the delete question is armed"
         );
     });
@@ -181,8 +182,8 @@ fn delete_asks_in_place_before_it_removes_the_node(cx: &mut TestAppContext) {
         !node_exists(&view, cx, node),
         "the confirming press removes the node"
     );
-    view.update(cx, |shell, _| {
-        assert!(shell.inspector.danger.is_none(), "the question retires");
+    view.update(cx, |shell, cx| {
+        assert!(shell.inspector.read(cx).danger.is_none(), "the question retires");
     });
     finish_service(runtime);
 }
@@ -197,7 +198,7 @@ fn switching_nodes_retires_the_delete_question(cx: &mut TestAppContext) {
     let gain = inspect_node(&view, cx, moiren_core::graph::NodeKind::Gain);
     cx.update(|window, cx| window.click("remove-node", cx));
     frame(cx);
-    assert!(view.read_with(cx, |shell, _| shell.inspector.danger.is_some()));
+    assert!(view.read_with(cx, |shell, cx| shell.inspector.read(cx).danger.is_some()));
 
     let source = view.read_with(cx, |shell, cx| {
         shell
@@ -217,9 +218,9 @@ fn switching_nodes_retires_the_delete_question(cx: &mut TestAppContext) {
         cx.notify();
     });
     frame(cx);
-    view.update(cx, |shell, _| {
+    view.update(cx, |shell, cx| {
         assert!(
-            shell.inspector.danger.is_none(),
+            shell.inspector.read(cx).danger.is_none(),
             "a new selection retires the old question"
         );
     });

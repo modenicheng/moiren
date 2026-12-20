@@ -386,7 +386,7 @@ pub(super) fn section(
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1));
-        list_row = if shell.inspector.media_playlist_editing == Some((id, list.id)) {
+        list_row = if shell.inspector.read(cx).media_playlist_editing == Some((id, list.id)) {
             // The edited row swaps its name button for the editor; the
             // other rows keep their read-only shape.
             list_row.child(playlist_editor(shell, index, cx))
@@ -663,7 +663,7 @@ fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>)
                 })
                 .child(
                     div().flex_1().child(
-                        crate::ui::widgets::text_input(&shell.inspector.media_playlist_name)
+                        crate::ui::widgets::text_input(&shell.inspector.read(cx).media_playlist_name)
                             .id("media-playlist-name-input"),
                     ),
                 )
@@ -696,7 +696,7 @@ fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>)
                     }),
                 ),
         );
-    if shell.inspector.media_playlist_name_invalid {
+    if shell.inspector.read(cx).media_playlist_name_invalid {
         return cell.child(
             div()
                 .id("media-playlist-rename-error")
@@ -786,12 +786,12 @@ impl StudioShell {
         let Some((playlist, initial)) = list else {
             return;
         };
-        self.inspector.media_playlist_editing = Some((node, playlist));
-        self.inspector.media_playlist_name_invalid = false;
-        self.inspector
-            .media_playlist_name
-            .update(cx, |input, cx| input.set_value(initial, window, cx));
-        let input = self.inspector.media_playlist_name.clone();
+        let input = self.inspector.update(cx, |inspector, _| {
+            inspector.media_playlist_editing = Some((node, playlist));
+            inspector.media_playlist_name_invalid = false;
+            inspector.media_playlist_name.clone()
+        });
+        input.update(cx, |input, cx| input.set_value(initial, window, cx));
         let handle = input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     }
@@ -802,16 +802,17 @@ impl StudioShell {
     /// open with the hint; everything else dispatches `RenamePlaylist` and
     /// closes the editor.
     pub(crate) fn confirm_media_playlist_rename(&mut self, cx: &mut Context<Self>) {
-        let Some((node, playlist)) = self.inspector.media_playlist_editing else {
+        let (editing, input) = {
+            let inspector = self.inspector.read(cx);
+            (
+                inspector.media_playlist_editing,
+                inspector.media_playlist_name.clone(),
+            )
+        };
+        let Some((node, playlist)) = editing else {
             return;
         };
-        let name = self
-            .inspector
-            .media_playlist_name
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
+        let name = input.read(cx).value().trim().to_string();
         // The edited list's row today: found by id, because another list
         // may have come or gone since the edit began.
         let stored = {
@@ -846,12 +847,16 @@ impl StudioShell {
         if !valid {
             // Keep the editor (and the typed value) so the user can trim
             // the name instead of retyping it from scratch.
-            self.inspector.media_playlist_name_invalid = true;
+            self.inspector.update(cx, |inspector, _| {
+                inspector.media_playlist_name_invalid = true;
+            });
             cx.notify();
             return;
         }
-        self.inspector.media_playlist_editing = None;
-        self.inspector.media_playlist_name_invalid = false;
+        self.inspector.update(cx, |inspector, _| {
+            inspector.media_playlist_editing = None;
+            inspector.media_playlist_name_invalid = false;
+        });
         self.state.update(cx, |state, _| {
             state.dispatch(AppRequest::EditGraph(GraphEdit::EditMedia {
                 node,
@@ -867,8 +872,15 @@ impl StudioShell {
     /// Discards the inline playlist rename without touching the stored
     /// names. Explicit cancel is the ✗ button and the row's Escape.
     fn cancel_media_playlist_rename(&mut self, cx: &mut Context<Self>) {
-        if self.inspector.media_playlist_editing.take().is_some() {
-            self.inspector.media_playlist_name_invalid = false;
+        let cleared = self.inspector.update(cx, |inspector, _| {
+            if inspector.media_playlist_editing.take().is_some() {
+                inspector.media_playlist_name_invalid = false;
+                true
+            } else {
+                false
+            }
+        });
+        if cleared {
             cx.notify();
         }
     }
@@ -878,7 +890,7 @@ impl StudioShell {
     /// going away — or the selection moving off the node — must end the
     /// edit before the next commit.
     pub(crate) fn sync_media_playlist_edit(&mut self, cx: &mut Context<Self>) {
-        let Some((node, playlist)) = self.inspector.media_playlist_editing else {
+        let Some((node, playlist)) = self.inspector.read(cx).media_playlist_editing else {
             return;
         };
         let still_editable = self.selection.node == Some(node)
@@ -891,8 +903,10 @@ impl StudioShell {
                 .and_then(|entry| entry.media.as_ref())
                 .is_some_and(|media| media.playlists.iter().any(|list| list.id == playlist));
         if !still_editable {
-            self.inspector.media_playlist_editing = None;
-            self.inspector.media_playlist_name_invalid = false;
+            self.inspector.update(cx, |inspector, _| {
+                inspector.media_playlist_editing = None;
+                inspector.media_playlist_name_invalid = false;
+            });
         }
     }
 }

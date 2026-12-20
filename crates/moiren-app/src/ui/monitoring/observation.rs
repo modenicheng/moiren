@@ -12,7 +12,7 @@ use super::MeterStatus;
 use crate::ui::pages::Page;
 use crate::ui::presentation::dbfs_text;
 use crate::ui::shell::StudioShell;
-use crate::ui::shell::sidebar::InspectorSection;
+use crate::ui::inspector::InspectorSection;
 
 /// The inspector's runtime-observation readout, sampled for the cache key
 /// (issue #118). The status transitions are discrete and re-key immediately;
@@ -61,10 +61,14 @@ impl StudioShell {
         // page switch must not keep the node's level topic demanded.
         // `visible` alone proves a Graph/Mixer frame gate or a graph
         // gesture, not that the current page's inspector paints the node.
-        let strip_open = self.inspector.section_open(InspectorSection::ChannelStrip);
-        let observation_open = self
-            .inspector
-            .section_open(InspectorSection::RuntimeObservation);
+        let (strip_open, observation_open, parameters_open) = {
+            let inspector = self.inspector.read(cx);
+            (
+                inspector.section_open(InspectorSection::ChannelStrip),
+                inspector.section_open(InspectorSection::RuntimeObservation),
+                inspector.section_open(InspectorSection::NodeParameters),
+            )
+        };
         let selected = self
             .selection
             .node
@@ -79,10 +83,7 @@ impl StudioShell {
             .map(|node| node.id);
         // Parameter plots remain live even when the card is offscreen or
         // the mixer has replaced the graph. Only the EQ needs an FFT.
-        let parameters = selected.filter(|_| {
-            self.inspector
-                .section_open(InspectorSection::NodeParameters)
-        });
+        let parameters = selected.filter(|_| parameters_open);
         let ducker = parameters
             .filter(|node| node.builtin.ducker().is_some())
             .map(|node| node.id);
@@ -92,7 +93,7 @@ impl StudioShell {
             .filter(|node| node.builtin.eq().is_some())
             .map(|node| node.id)
             .filter(|id| {
-                self.inspector.plots.read().is_some_and(|tracks| {
+                self.inspector.read(cx).plots.read().is_some_and(|tracks| {
                     tracks.iter().any(|(owner, bounds, mask)| {
                         owner == *id && bounds.intersects(&mask.bounds)
                     })
@@ -176,8 +177,10 @@ impl StudioShell {
             // samples immediately instead of inheriting another node's
             // texts. No notify — nothing displays the snapshot, and the key
             // fields that ended the demand already rebuilt the panel.
-            self.inspector.observation = None;
-            self.inspector.observation_sampled = None;
+            self.inspector.update(cx, |inspector, _| {
+                inspector.observation = None;
+                inspector.observation_sampled = None;
+            });
             return;
         };
         let status_now = self.state.read(cx).node_meters.status(node);
@@ -185,7 +188,7 @@ impl StudioShell {
         let now = std::time::Instant::now();
         // A first sample for this node (fresh selection) is due at once;
         // otherwise the texts follow the cadence.
-        let due = match self.inspector.observation_sampled {
+        let due = match self.inspector.read(cx).observation_sampled {
             None => true,
             Some((sampled_node, sampled_at)) => {
                 sampled_node != node || now.duration_since(sampled_at) >= OBSERVATION_SAMPLE_CADENCE
@@ -210,9 +213,16 @@ impl StudioShell {
                     .map_or_else(|| "—".into(), dbfs_text),
             );
         }
-        self.inspector.observation_sampled = Some((node, now));
-        if self.inspector.observation.as_ref() != Some(&snapshot) {
-            self.inspector.observation = Some(snapshot);
+        let changed = self.inspector.update(cx, |inspector, _| {
+            inspector.observation_sampled = Some((node, now));
+            if inspector.observation.as_ref() != Some(&snapshot) {
+                inspector.observation = Some(snapshot);
+                true
+            } else {
+                false
+            }
+        });
+        if changed {
             cx.notify();
         }
     }

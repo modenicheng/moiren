@@ -201,7 +201,7 @@ fn apply_dynamics_drag(
         }
         _ => {}
     }
-    shell.inspector.dials.dynamics_drag = Some(drag);
+    shell.inspector.update(cx, |inspector, _| inspector.dials.dynamics_drag = Some(drag));
     if !edits.is_empty() {
         shell.state.update(cx, |state, _| {
             for edit in edits {
@@ -224,8 +224,8 @@ fn plot_section(
     let release = {
         let this = this.clone();
         move |_: &gpui_kit::MouseUpEvent, window: &mut Window, cx: &mut App| {
-            this.update(cx, |shell, _| {
-                shell.inspector.dials.dynamics_drag = None;
+            this.update(cx, |shell, cx| {
+                shell.inspector.update(cx, |inspector, _| inspector.dials.dynamics_drag = None);
             });
             window.refresh();
         }
@@ -251,9 +251,17 @@ fn plot_section(
                     let this = this.clone();
                     move |event, window, cx| {
                         this.update(cx, |shell, cx| {
-                            if let Some(entry) = shell.state.read(cx).snapshot.graph.node(node) {
-                                shell.inspector.dials.dynamics_drag =
-                                    start_dynamics_drag(entry, node, kind, event.position);
+                            let drag = shell
+                                .state
+                                .read(cx)
+                                .snapshot
+                                .graph
+                                .node(node)
+                                .and_then(|entry| start_dynamics_drag(entry, node, kind, event.position));
+                            if drag.is_some() {
+                                shell.inspector.update(cx, |inspector, _| {
+                                    inspector.dials.dynamics_drag = drag;
+                                });
                             }
                         });
                         window.refresh();
@@ -267,7 +275,7 @@ fn plot_section(
                             return;
                         }
                         this.update(cx, |shell, cx| {
-                            let Some(drag) = shell.inspector.dials.dynamics_drag else {
+                            let Some(drag) = shell.inspector.read(cx).dials.dynamics_drag else {
                                 return;
                             };
                             if drag.node != node {
@@ -681,7 +689,7 @@ mod tests {
             window.render_frame(cx);
         });
         let (registered, painted) = view.update(cx, |shell, cx| {
-            let plots = shell.inspector.plot_layer.read(cx).surface();
+            let plots = shell.inspector.read(cx).plot_layer.read(cx).surface();
             let plots = plots.borrow();
             (plots.registered_plots(), plots.painted_plots())
         });

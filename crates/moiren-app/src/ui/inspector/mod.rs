@@ -1,5 +1,6 @@
-//! Cross-page right-hand inspector modules: node inspector, rotary dials,
-//! EQ editor, headline plots, spectrum controls, and live plot hot layer.
+//! Cross-page right-hand inspector modules: standalone `InspectorView` entity,
+//! node inspector, rotary dials, EQ editor, headline plots, spectrum controls,
+//! and live plot hot layer.
 
 pub(crate) use std::rc::Rc;
 
@@ -22,6 +23,12 @@ pub(in crate::ui) mod headline;
 pub(in crate::ui) mod node_inspector;
 pub(crate) mod plots;
 mod spectrum_controls;
+pub(crate) mod view;
 
 pub(crate) use node_inspector::inspector;
 pub(crate) use plots::{InspectorPlotFrame, InspectorPlotLayer, InspectorPlots};
+pub(crate) use view::{DangerTarget, InspectorSection, InspectorView};
+#[cfg(test)]
+pub(crate) use view::{
+    ArmedDanger, DANGER_DEAD_ZONE, DANGER_PATIENCE, DangerPress, danger_press,
+};

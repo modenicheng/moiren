@@ -337,7 +337,7 @@ impl StudioShell {
         // exactly as the per-frame writes used to (audit A-1).
         let committed = self.commit_node_drag();
         self.graph_gestures.scroll_target = None;
-        let sliders_cancelled = self.cancel_active_drags();
+        let sliders_cancelled = self.cancel_active_drags(cx);
         let cancelled = self.drag_active()
             || committed
             || self.graph_gestures.background_click.is_some()
@@ -490,13 +490,13 @@ impl StudioShell {
                 .node(node)
                 .map(crate::ui::presentation::display_label)
         };
-        self.inspector.node_name_editing = Some(node);
+        let input = self.inspector.update(cx, |inspector, _| {
+            inspector.node_name_editing = Some(node);
+            inspector.node_name.clone()
+        });
         if let Some(initial) = initial {
-            self.inspector
-                .node_name
-                .update(cx, |input, cx| input.set_value(initial, window, cx));
+            input.update(cx, |input, cx| input.set_value(initial, window, cx));
         }
-        let input = self.inspector.node_name.clone();
         let handle = input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     }

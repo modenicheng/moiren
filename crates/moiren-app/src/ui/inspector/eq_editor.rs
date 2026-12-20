@@ -100,7 +100,7 @@ fn add_band(
         return;
     };
     let (frequency_hz, gain_db) = point.unwrap_or_else(|| (free_frequency(&settings.bands), 0.));
-    shell.inspector.dials.eq_selection = Some((node, id));
+    shell.inspector.update(cx, |inspector, _| inspector.dials.eq_selection = Some((node, id)));
     edit_band(
         shell,
         node,
@@ -161,8 +161,10 @@ fn expand_toggle(this: &Entity<StudioShell>, node: NodeId, expanded: bool) -> im
         .icon_only()
         .on_click(move |_, _, cx| {
             this.update(cx, |shell, cx| {
-                let open = shell.inspector.dials.eq_expanded == Some(node);
-                shell.inspector.dials.eq_expanded = (!open).then_some(node);
+                shell.inspector.update(cx, |inspector, _| {
+                    let open = inspector.dials.eq_expanded == Some(node);
+                    inspector.dials.eq_expanded = (!open).then_some(node);
+                });
                 cx.notify();
             });
         })
@@ -178,9 +180,15 @@ pub(super) fn eq_section(
         return div().into_any_element();
     };
     let this = cx.entity();
-    let selected = shell.inspector.dials.eq_band(node, settings).copied();
-    let menu_open = shell.inspector.dials.eq_shape_menu == Some(node);
-    let expanded = shell.inspector.dials.eq_expanded == Some(node);
+    let (selected, menu_open, expanded, plots) = {
+        let inspector = shell.inspector.read(cx);
+        (
+            inspector.dials.eq_band(node, settings).copied(),
+            inspector.dials.eq_shape_menu == Some(node),
+            inspector.dials.eq_expanded == Some(node),
+            inspector.plots.clone(),
+        )
+    };
     let mut selector = div()
         .flex()
         .flex_wrap()
@@ -199,8 +207,10 @@ pub(super) fn eq_section(
                 ))
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
-                        shell.inspector.dials.eq_selection = Some((node, id));
-                        shell.inspector.dials.eq_shape_menu = None;
+                        shell.inspector.update(cx, |inspector, _| {
+                            inspector.dials.eq_selection = Some((node, id));
+                            inspector.dials.eq_shape_menu = None;
+                        });
                         cx.notify();
                     })
                 }),
@@ -227,7 +237,7 @@ pub(super) fn eq_section(
             node,
             settings.clone(),
             selected.map(|band| band.id),
-            shell.inspector.plots.clone(),
+            plots,
             plot_height(expanded),
         ))
         // The analyzer controls for the trace under the response: one row
@@ -256,8 +266,10 @@ pub(super) fn eq_section(
                                 let this = this.clone();
                                 move |_, _, cx| {
                                     this.update(cx, |shell, cx| {
-                                        shell.inspector.dials.eq_shape_menu =
-                                            (!menu_open).then_some(node);
+                                        shell.inspector.update(cx, |inspector, _| {
+                                            inspector.dials.eq_shape_menu =
+                                                (!menu_open).then_some(node);
+                                        });
                                         cx.notify();
                                     })
                                 }
@@ -290,7 +302,7 @@ pub(super) fn eq_section(
                             let this = this.clone();
                             move |_, _, cx| {
                                 this.update(cx, |shell, cx| {
-                                    shell.inspector.dials.eq_shape_menu = None;
+                                    shell.inspector.update(cx, |inspector, _| inspector.dials.eq_shape_menu = None);
                                     edit_band(shell, node, EqBandEdit::Remove(id), cx);
                                 })
                             }
@@ -306,7 +318,7 @@ pub(super) fn eq_section(
                         .choice(shape == band.shape)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
-                                shell.inspector.dials.eq_shape_menu = None;
+                                shell.inspector.update(cx, |inspector, _| inspector.dials.eq_shape_menu = None);
                                 if shape != band.shape {
                                     edit_band(shell, node, EqBandEdit::SetShape(id, shape), cx);
                                 }
@@ -462,8 +474,8 @@ fn plot(
     let release = {
         let this = this.clone();
         move |_: &gpui_kit::MouseUpEvent, _: &mut Window, cx: &mut App| {
-            this.update(cx, |shell, _| {
-                shell.inspector.dials.eq_drag = None;
+            this.update(cx, |shell, cx| {
+                shell.inspector.update(cx, |inspector, _| inspector.dials.eq_drag = None);
             });
         }
     };
@@ -504,15 +516,16 @@ fn plot(
                     let this = this.clone();
                     move |hovered, window, cx| {
                         if !hovered {
-                            this.update(cx, |shell, _| {
-                                if shell
-                                    .inspector
-                                    .dials
-                                    .eq_hover
-                                    .is_some_and(|(owner, _)| owner == node)
-                                {
-                                    shell.inspector.dials.eq_hover = None;
-                                }
+                            this.update(cx, |shell, cx| {
+                                shell.inspector.update(cx, |inspector, _| {
+                                    if inspector
+                                        .dials
+                                        .eq_hover
+                                        .is_some_and(|(owner, _)| owner == node)
+                                    {
+                                        inspector.dials.eq_hover = None;
+                                    }
+                                });
                             });
                             window.refresh();
                         }
@@ -525,12 +538,16 @@ fn plot(
                         this.update(cx, |shell, cx| {
                             if let Some(band) = hit_band(&settings, area, event.position, selected)
                             {
-                                shell.inspector.dials.eq_selection = Some((node, band.id));
-                                shell.inspector.dials.eq_shape_menu = None;
+                                shell.inspector.update(cx, |inspector, _| {
+                                    inspector.dials.eq_selection = Some((node, band.id));
+                                    inspector.dials.eq_shape_menu = None;
+                                });
                                 if event.modifiers.alt {
                                     edit_band(shell, node, EqBandEdit::Toggle(band.id), cx);
                                 } else if event.click_count >= 2 && band.gain_adjustable() {
-                                    shell.inspector.dials.eq_drag = None;
+                                    shell.inspector.update(cx, |inspector, _| {
+                                        inspector.dials.eq_drag = None;
+                                    });
                                     shell.state.update(cx, |state, _| {
                                         state.dispatch(AppRequest::EditGraph(
                                             GraphEdit::SetEqPoint {
@@ -543,13 +560,15 @@ fn plot(
                                     });
                                     cx.notify();
                                 } else {
-                                    shell.inspector.dials.eq_drag = Some(EqDrag {
-                                        node,
-                                        band: band.id,
-                                        gain_adjustable: band.gain_adjustable(),
-                                        frequency_hz: band.frequency_hz,
-                                        gain_db: band.gain_db,
-                                        last_pos: event.position,
+                                    shell.inspector.update(cx, |inspector, _| {
+                                        inspector.dials.eq_drag = Some(EqDrag {
+                                            node,
+                                            band: band.id,
+                                            gain_adjustable: band.gain_adjustable(),
+                                            frequency_hz: band.frequency_hz,
+                                            gain_db: band.gain_db,
+                                            last_pos: event.position,
+                                        });
                                     });
                                     cx.notify();
                                 }
@@ -575,11 +594,14 @@ fn plot(
                     let this = this.clone();
                     move |event, window, cx| {
                         this.update(cx, |shell, cx| {
-                            shell.inspector.dials.eq_hover = Some((node, event.position));
+                            let drag = shell.inspector.update(cx, |inspector, _| {
+                                inspector.dials.eq_hover = Some((node, event.position));
+                                inspector.dials.eq_drag
+                            });
                             if event.pressed_button != Some(MouseButton::Left) {
                                 return;
                             }
-                            let Some(mut drag) = shell.inspector.dials.eq_drag else {
+                            let Some(mut drag) = drag else {
                                 return;
                             };
                             if drag.node != node {
@@ -600,7 +622,7 @@ fn plot(
                                 .clamp(-DB_SPAN, DB_SPAN);
                                 drag.gain_db
                             });
-                            shell.inspector.dials.eq_drag = Some(drag);
+                            shell.inspector.update(cx, |inspector, _| inspector.dials.eq_drag = Some(drag));
                             shell.state.update(cx, |state, _| {
                                 state.dispatch(AppRequest::EditGraph(GraphEdit::SetEqPoint {
                                     node,
@@ -640,7 +662,7 @@ fn plot(
                         gpui_kit::ScrollDelta::Pixels(delta) => f32::from(delta.y) / 60.,
                     };
                     this.update(cx, |shell, cx| {
-                        shell.inspector.dials.eq_selection = Some((node, band.id));
+                        shell.inspector.update(cx, |inspector, _| inspector.dials.eq_selection = Some((node, band.id)));
                         shell.state.update(cx, |state, _| {
                             let q = state
                                 .snapshot

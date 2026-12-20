@@ -1588,11 +1588,13 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             }
                         };
                         if matches!(kind, NodeKind::Ducker | NodeKind::Expander | NodeKind::Eq | NodeKind::Compressor | NodeKind::Gate | NodeKind::Limiter) && show_inspector {
-                            shell.update(cx, |shell, _| {
-                                use super::sidebar::InspectorSection::ChannelStrip;
-                                if shell.inspector.section_open(ChannelStrip) {
-                                    shell.inspector.toggle_section(ChannelStrip);
-                                }
+                            shell.update(cx, |shell, cx| {
+                                use crate::ui::inspector::InspectorSection::ChannelStrip;
+                                shell.inspector.update(cx, |inspector, _| {
+                                    if inspector.section_open(ChannelStrip) {
+                                        inspector.toggle_section(ChannelStrip);
+                                    }
+                                });
                             });
                         }
                         if !live_cards {
@@ -1657,13 +1659,14 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 None
                             };
                             let mut found = false;
+                            let mut expand_eq = None;
                             for node in graph.nodes().iter().rev() {
                                 let focused = !found && node.kind() == kind;
                                 found |= focused;
                                 if focused && show_inspector {
                                     shell.selection.node = Some(node.id());
                                     shell.chrome.inspector_open = true;
-                                    if expanded && kind == NodeKind::Eq {shell.inspector.dials.eq_expanded = Some(node.id());}
+                                    if expanded && kind == NodeKind::Eq { expand_eq = Some(node.id()); }
                                 }
                                 let position = if focused {
                                     let x = if comparison_gain.is_some() { 540. } else { 160. };
@@ -1675,6 +1678,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                                 };
                                 shell.graph_view.node_positions.insert(node.id(), position);
                             }
+                            if let Some(id) = expand_eq { shell.inspector.update(cx, |inspector, _| inspector.dials.eq_expanded = Some(id)); }
                             if !found {
                                 eprintln!("Graph card did not appear: {requested}");
                                 capture_failure.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1723,7 +1727,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                             // Live meters never settle. Wait for the cached inspector to
                             // sample after both readings arrived, not for an idle window.
                             let ready = Instant::now();
-                            while !shell.update(cx, |shell, _| shell.inspector.observation_sampled
+                            while !shell.update(cx, |shell, cx| shell.inspector.read(cx).observation_sampled
                                 .is_some_and(|(id, at)| Some(id) == shell.selection.node && at >= ready)) {
                                 if ready.elapsed() >= WAIT_DEADLINE {
                                     eprintln!("Capture: no fresh Ducker inspector sample");
@@ -2325,14 +2329,14 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                         settle(window, &shell, Some(compact), &capture_failure, cx).await;
                         shell.update(cx, |shell, cx| {
                             shell.open_inspector();
-                            shell.inspector.toggle_section(sidebar::InspectorSection::RuntimeObservation);
+                            shell.inspector.update(cx, |inspector, _| inspector.toggle_section(crate::ui::inspector::InspectorSection::RuntimeObservation));
                             cx.notify();
                         });
                         settle(window, &shell, Some(compact), &capture_failure, cx).await;
                         capture(cx, directory.join("inspector-accordion.png"));
                         let _ = window.update(cx, |_, window, _| window.resize(viewport));
                         shell.update(cx, |shell, cx| {
-                            shell.inspector.toggle_section(sidebar::InspectorSection::RuntimeObservation);
+                            shell.inspector.update(cx, |inspector, _| inspector.toggle_section(crate::ui::inspector::InspectorSection::RuntimeObservation));
                             cx.notify();
                         });
                     }

@@ -40,7 +40,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         .nodes()
         .iter()
         .find(|node| shell.selection.node == Some(node.id()));
-    let mut view = panel("graph-inspector", &shell.inspector.scroll);
+    let mut view = panel("graph-inspector", &shell.inspector.read(cx).scroll);
     let Some(node) = selected else {
         let view = view
             .child(inspector_caption(t!("Inspector")))
@@ -77,12 +77,12 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .gpui_test_observe(),
             )
             .gpui_test_observe();
-        return panel_host("graph-inspector", &shell.inspector.scroll, view).into_any_element();
+        return panel_host("graph-inspector", &shell.inspector.read(cx).scroll, view).into_any_element();
     };
     let id = node.id();
     let entry = snapshot.graph.node(id).expect("service node metadata");
     let display = crate::ui::presentation::display_label(entry);
-    let editing = shell.inspector.node_name_editing == Some(id);
+    let editing = shell.inspector.read(cx).node_name_editing == Some(id);
     // The pencil replaces the heading with an editor in the same row.
     let name_control: AnyElement = if editing {
         div()
@@ -90,7 +90,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1))
-            .child(crate::ui::widgets::text_input(&shell.inspector.node_name).id("node-name"))
+            .child(crate::ui::widgets::text_input(&shell.inspector.read(cx).node_name).id("node-name"))
             .child(
                 button("node-name-confirm", t!("Confirm rename"))
                     .icon(ActionIcon::Check)
@@ -126,7 +126,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .variant(ButtonVariant::Ghost)
                     .icon(ActionIcon::Pencil)
                     .icon_only()
-                    .track_focus(&shell.inspector.rename_focus)
+                    .track_focus(&shell.inspector.read(cx).rename_focus)
                     .on_click({
                         let this = cx.entity();
                         move |_, window, cx| {
@@ -196,8 +196,8 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     // the resting face names the edit, the armed face asks the short
     // question, and a press past the dead zone removes the node. The edit,
     // like every graph edit, stays undoable.
-    let target = crate::ui::shell::sidebar::DangerTarget::DeleteNode(id);
-    let armed = shell.danger_armed(target);
+    let target = crate::ui::inspector::DangerTarget::DeleteNode(id);
+    let armed = shell.danger_armed(target, cx);
     view.child(groups)
         .child(
             button(
@@ -215,7 +215,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 move |_, _, cx| {
                     this.update(cx, |shell, cx| {
                         if shell.press_danger(
-                            crate::ui::shell::sidebar::DangerTarget::DeleteNode(id),
+                            crate::ui::inspector::DangerTarget::DeleteNode(id),
                             cx,
                         ) {
                             shell.state.update(cx, |state, _| {
@@ -256,7 +256,7 @@ fn node_properties(
                 node.kind(),
                 entry,
                 id,
-                shell.inspector.plots.clone(),
+                shell.inspector.read(cx).plots.clone(),
                 headline::DYNAMICS_INSPECTOR_HEIGHT,
             ))
         }
@@ -467,10 +467,12 @@ impl StudioShell {
     /// longer selected, drop selection members the graph no longer has, and
     /// keep the primary selection inside the canvas multi-selection.
     pub(crate) fn sync_node_name(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.inspector.node_name_editing
+        if let Some(id) = self.inspector.read(cx).node_name_editing
             && self.selection.node != Some(id)
         {
-            self.inspector.node_name_editing = None;
+            self.inspector.update(cx, |inspector, _| {
+                inspector.node_name_editing = None;
+            });
         }
         let snapshot = self.state.read(cx).snapshot.clone();
         self.selection.reconcile(&snapshot.graph.graph);
@@ -507,10 +509,15 @@ impl StudioShell {
     /// Commits the inline name edit: dispatches SetLabel unless the value is
     /// empty (treated as cancel). Enter, ✓ and focus loss land here.
     pub(crate) fn confirm_node_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.inspector.node_name_editing.take() else {
+        let Some((id, input)) = self.inspector.update(cx, |inspector, _| {
+            inspector
+                .node_name_editing
+                .take()
+                .map(|id| (id, inspector.node_name.clone()))
+        }) else {
             return;
         };
-        let label = self.inspector.node_name.read(cx).value().trim().to_string();
+        let label = input.read(cx).value().trim().to_string();
         if !label.is_empty() {
             self.state.update(cx, |state, _| {
                 state.dispatch(AppRequest::EditGraph(GraphEdit::SetLabel {
@@ -524,7 +531,10 @@ impl StudioShell {
 
     /// Discards the inline name edit without touching the stored label.
     fn cancel_node_rename(&mut self, cx: &mut Context<Self>) {
-        if self.inspector.node_name_editing.take().is_some() {
+        let cleared = self
+            .inspector
+            .update(cx, |inspector, _| inspector.node_name_editing.take().is_some());
+        if cleared {
             cx.notify();
         }
     }
@@ -552,7 +562,7 @@ fn channel_strip(
                 .h(px(140.))
                 .my(px(theme::SPACE_3))
                 .child(ruler())
-                .child(inspector_meter_track(shell, cx.entity(), id, channels))
+                .child(inspector_meter_track(shell, cx.entity(), id, channels, cx))
                 .child(fader(&slot.state, &slot.behavior, cx)),
         )
         .child(inspector_caption(t!("Fader")))
@@ -612,8 +622,9 @@ fn inspector_meter_track(
     this: Entity<StudioShell>,
     id: moiren_core::graph::NodeId,
     channels: usize,
+    cx: &App,
 ) -> impl IntoElement {
-    let geometry = shell.inspector.meters.clone();
+    let geometry = shell.inspector.read(cx).meters.clone();
     // Clicking the meter resets the clip latch, like every meter surface.
     div()
         .id(SharedString::from(format!("inspector-meter-{id:?}")))

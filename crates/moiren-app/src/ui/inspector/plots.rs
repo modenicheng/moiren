@@ -82,15 +82,16 @@ impl HotSurface for InspectorPlots {
                 let kind = shell.state.read(cx).snapshot.graph.kind_of(node);
                 match kind {
                     Some(NodeKind::Eq) => {
-                        let interaction = EqInteraction {
-                            selection: shell.inspector.dials.eq_selection,
-                            hover: shell
-                                .inspector
-                                .dials
-                                .eq_hover
-                                .filter(|(owner, _)| *owner == node)
-                                .map(|(_, at)| at),
-                            drag: shell.inspector.dials.eq_drag.filter(|d| d.node == node),
+                        let interaction = {
+                            let dials = &shell.inspector.read(cx).dials;
+                            EqInteraction {
+                                selection: dials.eq_selection,
+                                hover: dials
+                                    .eq_hover
+                                    .filter(|(owner, _)| *owner == node)
+                                    .map(|(_, at)| at),
+                                drag: dials.eq_drag.filter(|d| d.node == node),
+                            }
                         };
                         let overlay = window.with_content_mask(Some(mask), |window| {
                             let state = shell.state.read(cx);
@@ -119,6 +120,7 @@ impl HotSurface for InspectorPlots {
                         // a 0 dB dot.
                         let drag = shell
                             .inspector
+                            .read(cx)
                             .dials
                             .dynamics_drag
                             .filter(|d| d.node == node);
@@ -154,6 +156,7 @@ impl HotSurface for InspectorPlots {
                     Some(NodeKind::Ducker) => {
                         let drag = shell
                             .inspector
+                            .read(cx)
                             .dials
                             .dynamics_drag
                             .filter(|d| d.node == node);

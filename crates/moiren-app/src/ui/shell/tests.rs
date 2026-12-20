@@ -422,7 +422,7 @@ struct Rebuilds {
 fn rebuilds(shell: &gpui_kit::Entity<StudioShell>, cx: &mut gpui_kit::TestAppContext) -> Rebuilds {
     shell.read_with(cx, |shell, cx| Rebuilds {
         graph_controls: shell.graph_view.controls.read(cx).rebuild_count(),
-        inspector: shell.inspector.panel.read(cx).rebuild_count(),
+        inspector: shell.inspector.read(cx).panel.read(cx).rebuild_count(),
         library: shell.library.panel.read(cx).rebuild_count(),
     })
 }
@@ -2083,7 +2083,7 @@ fn inspector_hot_layer_paints_the_registered_meter_tracks(cx: &mut gpui_kit::Tes
     // the frame and the fresh subtree's canvases re-registered their tracks;
     // the live hot layer paints them on every rendered frame after that.
     let (registered, painted) = view.update(cx, |shell, cx| {
-        let meters = shell.inspector.meter_layer.read(cx).surface();
+        let meters = shell.inspector.read(cx).meter_layer.read(cx).surface();
         let meters = meters.borrow();
         (meters.registered_tracks(), meters.painted_tracks())
     });
@@ -2159,7 +2159,7 @@ fn inspector_plot_layer_paints_the_registered_plate(cx: &mut gpui_kit::TestAppCo
         window.render_frame(cx);
     });
     let (registered, painted) = view.update(cx, |shell, cx| {
-        let plots = shell.inspector.plot_layer.read(cx).surface();
+        let plots = shell.inspector.read(cx).plot_layer.read(cx).surface();
         let plots = plots.borrow();
         (plots.registered_plots(), plots.painted_plots())
     });

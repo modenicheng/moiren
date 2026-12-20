@@ -107,7 +107,7 @@ pub(super) fn controls(
             cx.entity(),
             *settings,
             id,
-            shell.inspector.plots.clone(),
+            shell.inspector.read(cx).plots.clone(),
         ))
         .child(inspector_caption(t!("X: Sidechain level (dBFS)")).text_right())
         .child(detail_mono(

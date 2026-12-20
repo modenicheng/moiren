@@ -210,26 +210,29 @@ impl StudioShell {
         let shell_entity = cx.entity();
         // Meter infrastructure: the mixer/graph/inspector meter layers and
         // their shared frames (see `meter_infra` below).
-        let (
-            mixer_frame,
-            graph_meter_frame,
-            inspector_meters,
-            inspector_meter_layer,
-            plots,
-            plot_layer,
-        ) = Self::meter_infra(&shell_entity, &mixer_geometry, &graph_canvas_frame, cx);
+        let (mixer_frame, graph_meter_frame) =
+            Self::meter_infra(&shell_entity, &mixer_geometry, &graph_canvas_frame, cx);
         // Panel assembly: the page panel hosts and the toolbar/status
         // chrome (see `panel_assembly` below).
         let (
             devices_panel,
             settings_panel,
-            inspector_panel,
             library_panel,
             library_rail_panel,
             graph_controls,
             toolbar_chrome,
             status_chrome,
         ) = Self::panel_assembly(&shell_entity, cx);
+        let inspector = cx.new(|cx| {
+            crate::ui::inspector::InspectorView::new(
+                shell_entity.clone(),
+                inputs.node_name,
+                inputs.media_playlist_name,
+                window,
+                cx,
+            )
+        });
+        cx.observe(&inspector, |_, _, cx| cx.notify()).detach();
         let mut shell = Self {
             state,
             metering: MeteringInfra {
@@ -340,26 +343,7 @@ impl StudioShell {
             mixer: mixer::MixerPageState::new(mixer_geometry, mixer_frame, cx.focus_handle()),
             #[cfg(feature = "gpui-test")]
             trace: Default::default(),
-            inspector: sidebar::InspectorState {
-                node_name: inputs.node_name,
-                rename_focus: cx.focus_handle(),
-                node_name_editing: None,
-                media_playlist_name: inputs.media_playlist_name,
-                media_playlist_editing: None,
-                media_playlist_name_invalid: false,
-                dials: crate::ui::inspector::dials::InspectorDials::new(window, cx),
-                meters: inspector_meters,
-                meter_layer: inspector_meter_layer,
-                plots,
-                plot_layer,
-                scroll: ScrollHandle::new(),
-                panel: inspector_panel,
-                collapsed_sections: 1 << sidebar::InspectorSection::DuckerAdvanced as u8,
-                section_focus: std::array::from_fn(|_| cx.focus_handle()),
-                observation: None,
-                observation_sampled: None,
-                danger: None,
-            },
+            inspector,
             library: sidebar::LibraryState {
                 scroll: ScrollHandle::new(),
                 rail_scroll: ScrollHandle::new(),
@@ -545,10 +529,6 @@ impl StudioShell {
     ) -> (
         Entity<mixer::page::MixerMeterLayer>,
         Entity<graph::page::GraphMeterLayer>,
-        sidebar::InspectorMeterFrame,
-        Entity<sidebar::InspectorMeterLayer>,
-        crate::ui::inspector::InspectorPlotFrame,
-        Entity<crate::ui::inspector::InspectorPlotLayer>,
     ) {
         let mixer_meters = std::rc::Rc::new(std::cell::RefCell::new(
             mixer::page::MixerMeters::new(shell_entity.downgrade(), mixer_geometry.clone()),
@@ -558,26 +538,7 @@ impl StudioShell {
             graph::page::GraphMeters::new(shell_entity.downgrade(), graph_canvas_frame.clone()),
         ));
         let graph_meter_frame = cx.new(|_| graph::page::GraphMeterLayer::new(graph_meters));
-        let inspector_meters = sidebar::InspectorMeterFrame::default();
-        let inspector_meter_layer = cx.new(|_| {
-            sidebar::InspectorMeterLayer::new(std::rc::Rc::new(std::cell::RefCell::new(
-                sidebar::InspectorMeters::new(shell_entity.downgrade(), inspector_meters.clone()),
-            )))
-        });
-        let plots = crate::ui::inspector::InspectorPlotFrame::default();
-        let plot_layer = cx.new(|_| {
-            crate::ui::inspector::InspectorPlotLayer::new(std::rc::Rc::new(std::cell::RefCell::new(
-                crate::ui::inspector::InspectorPlots::new(shell_entity.downgrade(), plots.clone()),
-            )))
-        });
-        (
-            mixer_frame,
-            graph_meter_frame,
-            inspector_meters,
-            inspector_meter_layer,
-            plots,
-            plot_layer,
-        )
+        (mixer_frame, graph_meter_frame)
     }
 
     /// The page panel hosts and the toolbar/status chrome (extraction only:
@@ -589,7 +550,6 @@ impl StudioShell {
     ) -> (
         Entity<devices::DevicesPanelHost>,
         Entity<settings::SettingsPanelHost>,
-        Entity<sidebar::InspectorPanelHost>,
         Entity<sidebar::LibraryPanelHost>,
         Entity<sidebar::LibraryRailPanelHost>,
         Entity<graph::page::GraphPanelHost>,
@@ -601,9 +561,6 @@ impl StudioShell {
         });
         let settings_panel = cx.new(|cx| {
             settings::SettingsPanelHost::new(settings::SettingsPanel, shell_entity.clone(), cx)
-        });
-        let inspector_panel = cx.new(|cx| {
-            sidebar::InspectorPanelHost::new(sidebar::InspectorPanel, shell_entity.clone(), cx)
         });
         let library_panel = cx.new(|cx| {
             sidebar::LibraryPanelHost::new(sidebar::LibraryPanel, shell_entity.clone(), cx)
@@ -626,7 +583,6 @@ impl StudioShell {
         (
             devices_panel,
             settings_panel,
-            inspector_panel,
             library_panel,
             library_rail_panel,
             graph_controls,

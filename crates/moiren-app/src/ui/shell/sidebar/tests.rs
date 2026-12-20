@@ -21,7 +21,7 @@ fn cached_frame(cx: &mut VisualTestContext) {
 
 fn inspector_rebuilds(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usize {
     view.read_with(cx, |shell, cx| {
-        shell.inspector.panel.read(cx).rebuild_count()
+        shell.inspector.read(cx).panel.read(cx).rebuild_count()
     })
 }
 
@@ -135,7 +135,7 @@ fn eq_view_controls_rebuild_one_plate_without_dispatching_project_edits(cx: &mut
             SpectrumSmoothing::Light
         );
         assert_eq!(state.node_spectra.options().peak_hold, SpectrumPeakHold::On);
-        assert_eq!(shell.inspector.plots.read().unwrap().iter().count(), 1);
+        assert_eq!(shell.inspector.read(cx).plots.read().unwrap().iter().count(), 1);
         assert_eq!(state.dispatched.len(), requests);
     });
     cx.simulate_keystrokes("escape");
