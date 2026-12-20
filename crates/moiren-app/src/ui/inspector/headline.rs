@@ -3,7 +3,7 @@
 use super::graph_canvas::curves::DynamicsCurve;
 use super::*;
 use crate::service::{AppRequest, BuiltinParameter, CompressorParameter, GraphEdit};
-use crate::ui::pages::inspector_dials::DynamicsDrag;
+use crate::ui::inspector::dials::DynamicsDrag;
 use crate::ui::theme;
 use crate::ui::widgets::fader::LabelShapes;
 use crate::ui::widgets::plot::{self, Plot, XAxis};
@@ -35,7 +35,7 @@ pub(crate) fn dynamics_section(
     })
 }
 
-pub(super) fn ducker_section(
+pub(in crate::ui) fn ducker_section(
     this: Entity<StudioShell>,
     settings: moiren_engine::processor::DuckerSettings,
     node: NodeId,
@@ -314,7 +314,7 @@ fn plot_section(
 /// The dynamics family's transfer curve for `kind`, read from the node state
 /// the inspector shows. Both the cached canvas and the live plot layer build
 /// it here so the static curve and the work point share one shape.
-pub(super) fn dynamics_curve(
+pub(in crate::ui) fn dynamics_curve(
     kind: moiren_core::graph::NodeKind,
     entry: &crate::service::GraphNodeState,
 ) -> DynamicsCurve {
@@ -332,7 +332,7 @@ pub(super) fn dynamics_curve(
 /// stroke so the reference and threshold caps stay inside the plate at
 /// every zoom. Shared with the hot layer's work-point paint so the dot
 /// rides exactly the same mapping as the cached curve.
-pub(super) fn transfer_plot(bounds: Bounds<Pixels>, scale: f32) -> Option<Plot> {
+pub(in crate::ui) fn transfer_plot(bounds: Bounds<Pixels>, scale: f32) -> Option<Plot> {
     let inset = px(scale);
     Plot::new(Bounds {
         origin: bounds.origin + point(inset, inset),
@@ -347,7 +347,7 @@ pub(super) fn transfer_plot(bounds: Bounds<Pixels>, scale: f32) -> Option<Plot> 
 /// axis is gain rather than wet transfer. An external key is never a main
 /// input meter: use the same sidechain tint on both surfaces.
 #[derive(Clone, Copy)]
-pub(super) enum WorkPlot {
+pub(in crate::ui) enum WorkPlot {
     Transfer(DynamicsCurve),
     Ducker,
 }
@@ -374,7 +374,7 @@ impl WorkPlot {
         ))
     }
 
-    pub(super) fn paint(
+    pub(in crate::ui) fn paint(
         self,
         bounds: Bounds<Pixels>,
         point: DynamicsPoint,
@@ -402,7 +402,7 @@ impl WorkPlot {
 /// The static transfer curve at detail scale, painted through the shared
 /// plotting language: the plate, unity reference, threshold rule and the
 /// transfer stroke in the kind's tint. Only the hot layer paints a dot.
-pub(super) fn paint_dynamics_plot(
+pub(in crate::ui) fn paint_dynamics_plot(
     bounds: Bounds<Pixels>,
     curve: DynamicsCurve,
     tint: Hsla,
@@ -456,7 +456,7 @@ const GR_BAR_WIDTH: f32 = 4.;
 /// observed gain reduction top-right when a real observation is present, and
 /// live threshold/ratio (or ceiling/depth) readout top-left only while dragging
 /// so static text does not duplicate the dial bank below.
-pub(super) fn paint_dynamics_overlay(
+pub(in crate::ui) fn paint_dynamics_overlay(
     bounds: Bounds<Pixels>,
     kind: NodeKind,
     drag: Option<DynamicsDrag>,
@@ -556,7 +556,7 @@ fn ducker_step(settings: &moiren_engine::processor::DuckerSettings) -> [(f64, f6
 // threshold domain. Changing a parameter never rescales the plot.
 const DUCKER_RANGE: (f64, f64) = (-86., 6.);
 
-pub(super) fn paint_ducker_plot(
+pub(in crate::ui) fn paint_ducker_plot(
     bounds: Bounds<Pixels>,
     settings: &moiren_engine::processor::DuckerSettings,
     scale: f32,

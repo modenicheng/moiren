@@ -408,7 +408,7 @@ pub fn detail_string(
 }
 
 /// The trigger name is a candidate routing fact, not a detector reading.
-pub(super) fn ducker_trigger(
+pub(in crate::ui) fn ducker_trigger(
     graph: &crate::service::GraphSnapshot,
     node: &moiren_core::graph::Node,
 ) -> String {

@@ -141,7 +141,7 @@ pub(in crate::ui::pages::graph) fn update_insert_at(
 
 /// A press on a track row's drag handle: the canvas hit has already
 /// resolved the card's id to its `NodeId`.
-pub(super) struct HandlePress {
+pub(in crate::ui) struct HandlePress {
     pub node: moiren_core::graph::NodeId,
     pub index: usize,
 }
@@ -149,7 +149,7 @@ pub(super) struct HandlePress {
 /// A row-handle press starts the reorder gesture (see [`Gesture`]). Like
 /// any card control press it selects its card first, but it arms no
 /// `node_drag`: the handle drags rows, not the card.
-pub(super) fn handle_press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<HandlePress>> {
+pub(in crate::ui) fn handle_press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<HandlePress>> {
     let this = this.clone();
     Rc::new(move |press, window, cx| {
         this.update(cx, |shell, cx| {
@@ -179,7 +179,7 @@ pub(super) fn handle_press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<H
 /// (no node drag, no rubber band) and, once the drag threshold is behind
 /// the press anchor, keep the drop position current. Returns whether the
 /// gesture consumed the event.
-pub(super) fn pointer_move(
+pub(in crate::ui) fn pointer_move(
     shell: &mut StudioShell,
     position: Point<Pixels>,
     cx: &mut Context<StudioShell>,
@@ -211,7 +211,7 @@ pub(super) fn pointer_move(
 /// plain cancel; a press that never crossed the drag threshold is a no-op;
 /// anything else dispatches exactly one `MoveTrack` against the active
 /// playlist.
-pub(super) fn release(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
+pub(in crate::ui) fn release(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
     let this = this.clone();
     Rc::new(move |position, _, cx| {
         this.update(cx, |shell, cx| {
@@ -434,7 +434,7 @@ pub(in crate::ui::pages::graph) fn press(
             // so an empty list keeps its old no-op, and the dispatched edit
             // is exactly the plain `Clear` it used to be.
             if control == MediaControl::Clear {
-                super::media_clear::press(shell, node_id, cx);
+                super::clear::press(shell, node_id, cx);
                 cx.notify();
                 return;
             }
@@ -512,7 +512,7 @@ pub(in crate::ui::pages::graph) fn press(
     })
 }
 
-pub(super) fn scroll(
+pub(in crate::ui) fn scroll(
     shell: &mut StudioShell,
     node: moiren_core::graph::NodeId,
     delta: f32,
@@ -528,7 +528,7 @@ pub(super) fn scroll(
         // Scrolling moves the rows under a stationary cursor.
         clear_hovered_row(shell);
         cx.notify();
-        super::media_tooltip::sync(shell, window, cx);
+        super::tooltip::sync(shell, window, cx);
     }
 }
 
@@ -542,10 +542,10 @@ fn clear_hovered_row(shell: &mut StudioShell) {
     let slot = shell.graph_view.hovered_media.and_then(|(node, control)| {
         control
             .row()
-            .map(|row| super::media_hover::HandleSlot { node, row })
+            .map(|row| super::hover::HandleSlot { node, row })
     });
     if let Some(slot) = slot {
-        shell.graph_view.media_handle_fade = Some(super::media_hover::HandleFade::begin(
+        shell.graph_view.media_handle_fade = Some(super::hover::HandleFade::begin(
             shell.graph_view.media_handle_fade,
             slot,
             false,

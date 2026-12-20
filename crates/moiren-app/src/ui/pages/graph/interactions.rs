@@ -174,7 +174,7 @@ pub(super) fn background_move(
                     return;
                 }
                 if pressed == Some(MouseButton::Left)
-                    && super::media_seek::pointer_move(shell, position, cx)
+                    && super::media::seek::pointer_move(shell, position, cx)
                 {
                     return;
                 }
@@ -184,7 +184,7 @@ pub(super) fn background_move(
                     return;
                 }
                 if pressed == Some(MouseButton::Left)
-                    && super::media_card::pointer_move(shell, position, cx)
+                    && super::media::card::pointer_move(shell, position, cx)
                 {
                     return;
                 }
@@ -198,7 +198,7 @@ pub(super) fn background_move(
             // gesture branch's borrow of `window` ends with the update
             // above). A no-op unless the hit says something new.
             this.update(cx, |shell, cx| {
-                super::media_tooltip::sync(shell, window, cx)
+                super::media::tooltip::sync(shell, window, cx)
             });
         },
     )
@@ -330,18 +330,18 @@ fn release_hover_tracking(
         let old_slot = shell.graph_view.hovered_media.and_then(|(node, control)| {
             control
                 .row()
-                .map(|row| super::media_hover::HandleSlot { node, row })
+                .map(|row| super::media::hover::HandleSlot { node, row })
         });
         let new_slot = media.and_then(|(node, control)| {
             control
                 .row()
-                .map(|row| super::media_hover::HandleSlot { node, row })
+                .map(|row| super::media::hover::HandleSlot { node, row })
         });
         if old_slot != new_slot {
             let slot = new_slot
                 .or(old_slot)
                 .expect("the slots differ, so one of them is set");
-            shell.graph_view.media_handle_fade = Some(super::media_hover::HandleFade::begin(
+            shell.graph_view.media_handle_fade = Some(super::media::hover::HandleFade::begin(
                 shell.graph_view.media_handle_fade,
                 slot,
                 new_slot.is_some(),

@@ -3,7 +3,7 @@ use super::*;
 use crate::service::{AppRequest, BuiltinParameter, EqBandEdit, GraphEdit, SessionPhase};
 #[cfg(test)]
 use crate::ui::monitoring::SPECTRUM_FLOOR_DB;
-use crate::ui::pages::inspector_dials::{Dial, EqDrag, dial_bank};
+use crate::ui::inspector::dials::{Dial, EqDrag, dial_bank};
 use crate::ui::state::UiState;
 use crate::ui::theme::controls::Density;
 use crate::ui::widgets::fader::LabelShapes;

@@ -42,7 +42,7 @@ pub(in crate::ui::pages::graph) fn application_volume_text(
     application_volume_text_in(session, &rust_i18n::locale())
 }
 
-pub(super) fn panel(
+pub(in crate::ui) fn panel(
     node: NodeId,
     snapshot: &AppSnapshot,
     cx: &Context<StudioShell>,

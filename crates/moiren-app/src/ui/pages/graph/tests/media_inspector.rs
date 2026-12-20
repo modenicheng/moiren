@@ -7,7 +7,7 @@
 use super::*;
 
 use crate::service::{AppRequest, BuiltinState, GraphEdit, MediaEdit, PlayMode, Track};
-use crate::ui::pages::graph::node_inspector::media_controls::{
+use crate::ui::inspector::node_inspector::media_controls::{
     buffer_preset_frames, media_error_text_in,
 };
 use gpui_kit::test::TestWindowExt;
@@ -725,7 +725,7 @@ fn the_inspector_confirm_face_follows_the_shared_arming(cx: &mut gpui_kit::TestA
     });
 
     cx.executor()
-        .advance_clock(crate::ui::pages::graph::media_clear::CLEAR_PATIENCE);
+        .advance_clock(crate::ui::pages::graph::media::clear::CLEAR_PATIENCE);
     cx.run_until_parked();
     cached_frame(cx);
     assert_eq!(

@@ -8,7 +8,8 @@ use super::*;
 
 use crate::service::{AppRequest, GraphEdit, MediaEdit, ServiceRuntime, Track};
 use crate::ui::pages::graph::graph_canvas::HitTarget;
-use crate::ui::pages::graph::media_drop::{self, MediaDrop};
+use crate::ui::pages::graph::media::drop as media_drop;
+use crate::ui::pages::graph::media::drop::MediaDrop;
 use moiren_core::graph::NodeKind;
 use std::path::{Path, PathBuf};
 

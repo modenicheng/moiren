@@ -23,7 +23,8 @@ pub(in crate::ui::pages::graph) use nodes::{
     ApplicationsPaint, MediaRowContext, paint_app_drag, paint_application_status,
     paint_applications, paint_media_row_content, warning_lead,
 };
-pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, media_mode_icon};
+pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds};
+pub(in crate::ui) use nodes::media_mode_icon;
 
 /// The transport-look decision, re-exported for the canvas
 /// layout tests.
@@ -160,13 +161,13 @@ pub struct CanvasCallbacks {
     pub(super) on_media_control: Rc<WindowAppCallback<(String, MediaControl)>>,
     /// A track row's drag handle was pressed: the resolved node id plus the
     /// row index. Starts the track reorder gesture.
-    pub(super) on_media_handle: Rc<WindowAppCallback<super::media_card::HandlePress>>,
+    pub(super) on_media_handle: Rc<WindowAppCallback<super::media::card::HandlePress>>,
     /// The left button came up (or was lost outside the window): commits
     /// or cancels the track reorder gesture.
     pub(super) on_media_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
     /// A waveform scrub press on a media card: the resolved node id. Arms
     /// the seek gesture; the release dispatches.
-    pub(super) on_media_seek_press: Rc<WindowAppCallback<super::media_seek::SeekPress>>,
+    pub(super) on_media_seek_press: Rc<WindowAppCallback<super::media::seek::SeekPress>>,
     /// The left button came up (or was lost outside the window): settles
     /// the waveform scrub — one final seek, or a cancel when lost.
     pub(super) on_media_seek_release: Rc<WindowAppCallback<Option<Point<Pixels>>>>,
@@ -826,7 +827,7 @@ pub fn graph_canvas_view(
                 // hover-out settles both.
                 .on_hover(|hovered, window, cx| {
                     if !hovered {
-                        super::media_tooltip::leave(window, cx);
+                        super::media::tooltip::leave(window, cx);
                     }
                 })
                 .on_key_down(move |event, window, cx| {
@@ -883,15 +884,15 @@ pub fn graph_canvas_view(
                 // off the window root; the drop never spawns a node, it
                 // only imports into the media card under the pointer.
                 .on_drag_move::<ExternalPaths>(move |event, window, cx| {
-                    super::media_drop::drag_move(event.event.position, window, cx);
+                    super::media::drop::drag_move(event.event.position, window, cx);
                 })
                 .on_drop::<ExternalPaths>(move |paths: &ExternalPaths, window, cx| {
-                    super::media_drop::dropped(paths.paths(), window, cx);
+                    super::media::drop::dropped(paths.paths(), window, cx);
                 })
                 // The OS drag left the window without dropping: kill the
                 // hover highlight so it cannot outlive the drag.
                 .on_file_drop_exit(move |_, window, cx| {
-                    super::media_drop::drag_exit(window, cx);
+                    super::media::drop::drag_exit(window, cx);
                 })
                 .on_mouse_down(MouseButton::Left, {
                     let prepared = prepared.clone();
@@ -906,7 +907,7 @@ pub fn graph_canvas_view(
                         window.focus(&focus, cx);
                         // A press dismisses the canvas tooltip at once, the
                         // way the element-side triggers do.
-                        super::media_tooltip::press(window, cx);
+                        super::media::tooltip::press(window, cx);
                         let Some(frame) = prepared.read() else {
                             return;
                         };
@@ -1030,7 +1031,7 @@ pub fn graph_canvas_view(
                                     && let Some(index) = control.row()
                                 {
                                     on_media_handle(
-                                        super::media_card::HandlePress {
+                                        super::media::card::HandlePress {
                                             node: node_id,
                                             index,
                                         },
@@ -1046,7 +1047,7 @@ pub fn graph_canvas_view(
                                         .and_then(|card| card.node_id)
                                 {
                                     on_media_seek_press(
-                                        super::media_seek::SeekPress { node: node_id },
+                                        super::media::seek::SeekPress { node: node_id },
                                         window,
                                         cx,
                                     );

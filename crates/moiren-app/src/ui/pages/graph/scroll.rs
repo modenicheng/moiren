@@ -3,7 +3,7 @@
 use super::graph_canvas::{CanvasFrame, HitTarget, KnobControl, MediaLayout};
 use super::graph_canvas_view::ZoomInput;
 use super::virtual_apps::RowControl;
-use super::{StudioShell, interactions, media_card, virtual_apps};
+use super::{StudioShell, interactions, media, virtual_apps};
 use crate::service::AppRequest;
 use crate::ui::scroll_policy::{ScrollAction, scroll_action};
 use crate::ui::widgets::scroll_step::{line_notches, scroll_gesture};
@@ -83,7 +83,7 @@ impl Target {
         match self.control {
             Control::Media => {
                 if let Some(media) = &card.media {
-                    media_card::scroll(
+                    media::card::scroll(
                         shell,
                         id,
                         dy / layout.scale,

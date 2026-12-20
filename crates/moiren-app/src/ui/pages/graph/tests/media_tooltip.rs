@@ -10,7 +10,7 @@ use super::*;
 
 use crate::service::{PlayMode, ServiceRuntime, Track};
 use crate::ui::pages::graph::graph_canvas::{MediaControl, MediaLayout};
-use crate::ui::pages::graph::media_hover::{HANDLE_FADE, HandleSlot, handle_mix};
+use crate::ui::pages::graph::media::hover::{HANDLE_FADE, HandleSlot, handle_mix};
 use crate::ui::presentation::media_mode_label;
 use moiren_core::graph::NodeKind;
 

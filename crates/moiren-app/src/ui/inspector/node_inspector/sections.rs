@@ -9,7 +9,7 @@ use moiren_i18n::t;
 use super::*;
 use crate::service::InputSelection;
 use crate::ui::pages::graph::{binding_choices, binding_menu};
-use crate::ui::pages::inspector_dials::{Dial, dial_bank, dial_control};
+use crate::ui::inspector::dials::{Dial, dial_bank, dial_control};
 
 pub(super) fn source_section(
     mut view: Stateful<Div>,

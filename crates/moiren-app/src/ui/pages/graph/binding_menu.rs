@@ -79,7 +79,7 @@ fn empty_row() -> Div {
         .child(controls::label(t!("None available")))
 }
 
-pub(super) fn sink_group_heading(group: SinkGroup, empty: bool) -> Div {
+pub(in crate::ui) fn sink_group_heading(group: SinkGroup, empty: bool) -> Div {
     let (icon, title) = match group {
         SinkGroup::Physical => ("icons/speaker.svg", t!("Physical outputs")),
         SinkGroup::VirtualMicrophones => ("icons/mic.svg", t!("Virtual microphones")),

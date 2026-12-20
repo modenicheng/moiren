@@ -13,7 +13,7 @@ use moiren_engine::{
 };
 
 use crate::service::BuiltinParameter::*;
-use crate::ui::pages::inspector_dials::{Dial, dial_bank};
+use crate::ui::inspector::dials::{Dial, dial_bank};
 
 const MAX_MATRIX_EDITOR_CHANNELS: usize = 8;
 
@@ -39,7 +39,7 @@ pub(super) fn builtin_controls(
                 .child(inspector_caption(t!("Expander")))
                 .child(dial_bank(
                     shell,
-                    &crate::ui::pages::inspector_dials::EXPANDER_DIALS
+                    &crate::ui::inspector::dials::EXPANDER_DIALS
                         .map(|p| Dial::Builtin(id, p)),
                     cx,
                 ));

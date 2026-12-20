@@ -6,13 +6,13 @@
 //! reach the shell, so this module paints the hover visuals above it. The
 //! drag-sort overlay (drop line, list outline, ghost row) lives in
 //! `media_drag`; the waveform scrub is the one drag gesture read here
-//! directly (its fill and preview, from `media_seek::Gesture`), everything
+//! directly (its fill and preview, from `seek::Gesture`), everything
 //! else keeps to the shared "a gesture owns the pointer" gate.
 
 use std::time::{Instant, SystemTime};
 
-use super::media_hover::{HandleFade, HandleSlot, handle_mix};
-use super::media_seek;
+use super::hover::{HandleFade, HandleSlot, handle_mix};
+use super::seek;
 use super::*;
 use crate::service::MediaPhase;
 use crate::ui::pages::graph::graph_canvas::{
@@ -372,7 +372,7 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
         .clamp(0., 1.);
         let overlays = shell.graph_view.overlays.rects();
         let pieces = carve(frame.window_rect(layout.card), &overlays);
-        let time_ms = media_seek::target_ms(fraction, duration_ms);
+        let time_ms = seek::target_ms(fraction, duration_ms);
         window.with_content_mask(
             Some(ContentMask {
                 bounds: frame.bounds,

@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, MediaLayout, carve};
-use crate::ui::pages::graph::media_card;
+use super::card;
 // Imported by name: the `super::*` glob also carries gpui_kit's own
 // `Style`, which would otherwise win the name for these constructors.
-use crate::ui::pages::graph::media_live::{Style, fitted_line};
+use super::live::{Style, fitted_line};
 
 /// The auto-scroll's engage band inside the list window's edges, in
 /// unscaled px: a pointer this close starts dragging the offset, faster
@@ -36,10 +36,10 @@ const DROP_LINE_H: f32 = 2.;
 /// Pure: the drop indicator line's y in unscaled list content coordinates
 /// (`insert_at * MEDIA_ROW_H`, the boundary row's upper edge) and whether
 /// to draw it at all — `None` exactly when the release would dispatch no
-/// edit (`media_card::move_target`): the boundary is one of the dragged
+/// edit (`card::move_target`): the boundary is one of the dragged
 /// row's own slot's two edges, its original position.
 pub(in crate::ui::pages::graph) fn drop_line(insert_at: usize, from: usize) -> Option<f32> {
-    media_card::move_target(insert_at, from)?;
+    card::move_target(insert_at, from)?;
     Some(insert_at as f32 * theme::card::MEDIA_ROW_H)
 }
 
@@ -171,7 +171,7 @@ pub(in crate::ui::pages::graph) fn pump(
     // The rows moved under a stationary pointer: the drop line follows the
     // content, not the pointer, so re-resolve the boundary — the same call
     // the pointer-move path makes.
-    media_card::update_insert_at(shell, pointer);
+    card::update_insert_at(shell, pointer);
     cx.notify();
     true
 }
@@ -307,7 +307,7 @@ fn paint_ghost_row(
     frame: &CanvasFrame,
     node: &CanvasNode,
     media_layout: &MediaLayout,
-    gesture: &media_card::Gesture,
+    gesture: &card::Gesture,
     overlays: &[Bounds<Pixels>],
     window: &mut Window,
     cx: &mut App,

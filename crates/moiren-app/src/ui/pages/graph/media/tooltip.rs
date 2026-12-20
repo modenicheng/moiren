@@ -135,7 +135,7 @@ pub(in crate::ui::pages::graph) fn sync(
 /// A press landed on the canvas: the bubble goes away at once (the managed
 /// tooltips' own rule — the element-side triggers hide on mouse-down too).
 pub(in crate::ui::pages::graph) fn press(window: &mut Window, cx: &mut App) {
-    let Some(shell) = super::media_drop::shell_of(window, cx) else {
+    let Some(shell) = super::drop::shell_of(window, cx) else {
         return;
     };
     shell.update(cx, dismiss);
@@ -147,7 +147,7 @@ pub(in crate::ui::pages::graph) fn press(window: &mut Window, cx: &mut App) {
 /// settles it instead, or the bubble would stay anchored to a control the
 /// pointer left long ago. The canvas's hover dress leaves the same way.
 pub(in crate::ui::pages::graph) fn leave(window: &mut Window, cx: &mut App) {
-    let Some(shell) = super::media_drop::shell_of(window, cx) else {
+    let Some(shell) = super::drop::shell_of(window, cx) else {
         return;
     };
     shell.update(cx, |shell, cx| {

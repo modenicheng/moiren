@@ -11,7 +11,7 @@ use moiren_i18n::t;
 use super::*;
 use crate::service::{MediaAction, MediaEdit, MediaPhase, PlayMode};
 use crate::ui::pages::graph::graph_canvas_view::media_mode_icon;
-use crate::ui::pages::graph::media_card::prompt_import;
+use crate::ui::pages::graph::media::card::prompt_import;
 use crate::ui::presentation::{media_duration_text, media_mode_label, media_phase_text};
 use moiren_engine::media::MediaSettings;
 
@@ -534,7 +534,7 @@ pub(super) fn section(
             let this = this.clone();
             move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
                 this.update(cx, |shell, cx| {
-                    crate::ui::pages::graph::media_clear::press(shell, id, cx);
+                    crate::ui::pages::graph::media::clear::press(shell, id, cx);
                     cx.notify();
                 });
             }

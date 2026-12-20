@@ -40,8 +40,8 @@ pub(in crate::ui::pages::graph) const CLEAR_PATIENCE: Duration = Duration::from_
 /// stay scoped to the graph page, which is where every reader lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) struct ClearConfirm {
-    pub(in crate::ui::pages::graph) node: NodeId,
-    pub(in crate::ui::pages::graph) playlist: u64,
+    pub(in crate::ui) node: NodeId,
+    pub(in crate::ui) playlist: u64,
     pub(in crate::ui::pages::graph) armed_at: Instant,
 }
 
@@ -55,7 +55,7 @@ impl ClearConfirm {
 
     /// Whether the arming has outlived [`CLEAR_PATIENCE`] at `now`: an
     /// expired arming counts as no confirmation at all.
-    pub(in crate::ui::pages::graph) fn expired(&self, now: Instant) -> bool {
+    pub(in crate::ui) fn expired(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.armed_at) >= CLEAR_PATIENCE
     }
 }
@@ -135,7 +135,7 @@ pub(in crate::ui) fn arm(
 /// emptied since that frame, and an empty or vanished list keeps the old
 /// no-op (it never arms). A confirmed press dispatches exactly the plain
 /// `Clear` edit; the callers own their own repaint notification.
-pub(in crate::ui::pages::graph) fn press(
+pub(in crate::ui) fn press(
     shell: &mut StudioShell,
     node: NodeId,
     cx: &mut Context<StudioShell>,

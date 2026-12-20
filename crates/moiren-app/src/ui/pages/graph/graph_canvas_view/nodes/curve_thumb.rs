@@ -1,7 +1,7 @@
 use gpui_kit::{Hsla, Window};
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CurveSpec, curves};
-use crate::ui::pages::graph::headline;
+use crate::ui::inspector::headline;
 use crate::ui::theme;
 use crate::ui::widgets::plot;
 

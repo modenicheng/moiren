@@ -1,0 +1,27 @@
+//! Cross-page right-hand inspector modules: node inspector, rotary dials,
+//! EQ editor, headline plots, spectrum controls, and live plot hot layer.
+
+pub(crate) use std::rc::Rc;
+
+pub(crate) use crate::service::AppRequest;
+pub(crate) use gpui_kit::prelude::*;
+pub(crate) use gpui_kit::*;
+pub(crate) use moiren_i18n::t;
+
+pub(crate) use super::observe::TestObserve;
+pub(crate) use super::pages::Page;
+pub(crate) use super::pages::graph::{binding_choices, graph_canvas, node_catalog};
+pub(crate) use super::shell::{StudioShell, controls};
+pub(crate) use super::theme;
+pub(crate) use super::widgets::action_assets::ActionIcon;
+pub(crate) use super::widgets::actions::{ActionButton, ButtonVariant, Density};
+
+pub(crate) mod dials;
+mod eq_editor;
+pub(in crate::ui) mod headline;
+pub(in crate::ui) mod node_inspector;
+pub(crate) mod plots;
+mod spectrum_controls;
+
+pub(crate) use node_inspector::inspector;
+pub(crate) use plots::{InspectorPlotFrame, InspectorPlotLayer, InspectorPlots};

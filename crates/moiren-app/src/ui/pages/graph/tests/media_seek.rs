@@ -16,8 +16,8 @@ use crate::service::{
     Track, WAVE_COLUMNS,
 };
 use crate::ui::pages::graph::graph_canvas::{MediaControl, MediaLayout};
-use crate::ui::pages::graph::media_live;
-use crate::ui::pages::graph::media_seek;
+use crate::ui::pages::graph::media::live;
+use crate::ui::pages::graph::media::seek;
 use moiren_core::graph::NodeKind;
 
 /// Two fake tracks land in the node's active list, so the card projects
@@ -466,7 +466,7 @@ fn hovering_the_wave_paints_the_time_cursor(cx: &mut gpui_kit::TestAppContext) {
 fn a_scrub_drag_paints_its_target_preview(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, node) = crafted_card(cx, Some(180_000));
     view.update(cx, |shell, cx| {
-        shell.graph_gestures.media_seek = Some(media_seek::Gesture {
+        shell.graph_gestures.media_seek = Some(seek::Gesture {
             node,
             anchor: point(px(0.), px(0.)),
             moved: true,
@@ -520,7 +520,7 @@ fn analyzed_peaks_render_in_every_wave_state(cx: &mut gpui_kit::TestAppContext) 
     render(cx);
     view.update(cx, |shell, cx| {
         shell.graph_view.hovered_media = None;
-        shell.graph_gestures.media_seek = Some(media_seek::Gesture {
+        shell.graph_gestures.media_seek = Some(seek::Gesture {
             node,
             anchor: point(px(0.), px(0.)),
             moved: true,
@@ -590,7 +590,7 @@ fn a_report_inside_the_wave_costs_a_frame_without_a_control_change(
 fn a_card_drag_keeps_painting_the_console_readouts(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, node) = crafted_card(cx, Some(180_000));
     render(cx);
-    let at_rest = media_live::dragged_readout_frames();
+    let at_rest = live::dragged_readout_frames();
     let frame = canvas_frame(&view, cx);
     let index = frame
         .world
@@ -610,7 +610,7 @@ fn a_card_drag_keeps_painting_the_console_readouts(cx: &mut gpui_kit::TestAppCon
     });
     render(cx);
     render(cx);
-    let during = media_live::dragged_readout_frames();
+    let during = live::dragged_readout_frames();
     assert!(
         during >= at_rest + 2,
         "every drag frame paints the readouts at the card's live position: {at_rest} -> {during}"
@@ -693,10 +693,10 @@ fn a_later_card_over_the_list_alone_keeps_the_wave_painting(cx: &mut gpui_kit::T
     // replace the reading with one that has no length.
     finish_service(runtime);
     craft_duration(&view, cx, node, Some(180_000));
-    let at_rest = media_live::covered_wave_frames();
+    let at_rest = live::covered_wave_frames();
     render(cx);
     render(cx);
-    let during = media_live::covered_wave_frames();
+    let during = live::covered_wave_frames();
     assert!(
         during > at_rest,
         "the strip the later card left clear keeps painting: {at_rest} -> {during}"

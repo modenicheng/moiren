@@ -326,7 +326,7 @@ pub(crate) struct GraphViewState {
     /// Media card list offsets (unscaled), the same shape as the
     /// application rows': shared between the wheel handler and the cached
     /// canvas frame, snapshotted into the cache key.
-    pub(in crate::ui) media_scroll: super::media_card::MediaScroll,
+    pub(in crate::ui) media_scroll: super::media::card::MediaScroll,
     pub(crate) hovered_node: Option<moiren_core::graph::NodeId>,
     pub(in crate::ui) hovered_application: Option<super::virtual_apps::HoveredApplication>,
     /// The media card control under the pointer, maintained by
@@ -338,19 +338,19 @@ pub(crate) struct GraphViewState {
     /// animates so a grip keeps fading after the pointer left its row;
     /// `None` means at rest (it is dropped once the fade settles, by
     /// `StudioShell::expire_handle_fade`).
-    pub(in crate::ui) media_handle_fade: Option<super::media_hover::HandleFade>,
+    pub(in crate::ui) media_handle_fade: Option<super::media::hover::HandleFade>,
     /// The clear action's armed confirmation (`media_clear`): the card and
     /// active playlist it waits on plus when it armed; `None` is at rest.
     /// Retired by its one-shot patience timer, by the render sync, or by
     /// the confirming press.
-    pub(in crate::ui) media_clear_confirm: Option<super::media_clear::ClearConfirm>,
+    pub(in crate::ui) media_clear_confirm: Option<super::media::clear::ClearConfirm>,
     /// The external file drag's hover target: the media card an OS drag
     /// currently points at, driving the hot layer's drop highlight.
-    pub(in crate::ui) media_drop: Option<super::media_drop::MediaDrop>,
+    pub(in crate::ui) media_drop: Option<super::media::drop::MediaDrop>,
     /// The most recent media-card tooltip `media_tooltip::sync` requested —
     /// the dedup record: the same text at the same anchor must not re-run
     /// the overlay's show/switch animation on every pointer report.
-    pub(in crate::ui) media_tooltip: Option<super::media_tooltip::MediaTooltip>,
+    pub(in crate::ui) media_tooltip: Option<super::media::tooltip::MediaTooltip>,
     /// The page's own managed-tooltip layer instance: mounted by [`mount`],
     /// driven by `media_tooltip::sync`/`::press`, hidden by `set_page`.
     pub(crate) media_tooltip_overlay: Entity<gpui_kit::base::TooltipOverlay>,
@@ -427,7 +427,7 @@ pub(crate) fn mount(shell: &StudioShell, this: &Entity<StudioShell>) -> AnyEleme
         // Keep interactive scrollbars outside the cached canvas and above its
         // live row paint. Prepaint uses the just-published canvas geometry.
         .child(super::virtual_apps::scrollbars(shell, this))
-        .child(super::media_scrollbar::scrollbars(shell, this))
+        .child(super::media::scrollbar::scrollbars(shell, this))
         // The media card's managed tooltips: an empty overlay renders an
         // empty div, so it takes no room until a bubble is up; its deferred
         // bubble draws at the window layer, above every card.
@@ -468,7 +468,7 @@ impl HotSurface for GraphMeters {
             #[cfg(feature = "gpui-test")]
             let began = std::time::Instant::now();
             shell.pump_meters(cx);
-            super::media_drag::pump(shell, cx);
+            super::media::drag::pump(shell, cx);
             shell.expire_handle_fade();
             #[cfg(feature = "gpui-test")]
             {
@@ -498,15 +498,15 @@ impl HotSurface for GraphMeters {
         shell.update(cx, |shell, cx| {
             paint_graph_meter_frame(frame, shell, window, cx);
             paint_recorder_readouts(frame, shell, window, cx);
-            super::media_live::paint_readouts(frame, shell, window, cx);
+            super::media::live::paint_readouts(frame, shell, window, cx);
             paint_dragged_entities(frame, shell, window, cx);
             paint_connection_ghost(frame, shell, window, cx);
             paint_box_select_band(frame, shell, window, cx);
             paint_fault_tooltip(frame, shell, window, cx);
             paint_app_interaction(frame, shell, window, cx);
-            super::media_live::paint_interaction(frame, shell, window, cx);
-            super::media_drag::paint(frame, shell, window, cx);
-            super::media_drop::paint(frame, shell, window, cx);
+            super::media::live::paint_interaction(frame, shell, window, cx);
+            super::media::drag::paint(frame, shell, window, cx);
+            super::media::drop::paint(frame, shell, window, cx);
         });
     }
 }
@@ -669,9 +669,9 @@ fn paint_dragged_entities(
                 // card — clock, waveform and progress, playing bars — read
                 // every frame like at rest, at the card's live position.
                 if node.media.is_some() {
-                    super::media_live::paint_card_readouts(
+                    super::media::live::paint_card_readouts(
                         frame,
-                        super::media_live::CardReadouts {
+                        super::media::live::CardReadouts {
                             node,
                             layout: &layout,
                             resting: None,
@@ -1239,10 +1239,11 @@ fn read_work_point(
     id: moiren_core::graph::NodeId,
     spec: Option<&super::graph_canvas::CurveSpec>,
 ) -> Option<(
-    super::headline::WorkPlot,
+    crate::ui::inspector::headline::WorkPlot,
     moiren_engine::processor::DynamicsPoint,
 )> {
-    use super::{graph_canvas::CurveSpec, headline::WorkPlot};
+    use super::graph_canvas::CurveSpec;
+    use crate::ui::inspector::headline::WorkPlot;
     let plot = match spec? {
         CurveSpec::Dynamics(curve) => WorkPlot::Transfer(*curve),
         CurveSpec::Ducker(_) => WorkPlot::Ducker,

@@ -72,7 +72,7 @@ pub(crate) struct InspectorKey {
     /// entries wear their disabled skin from it, so the dialog opening and
     /// closing must reach the cached panel.
     media_import_dialog: bool,
-    editing_dial: Option<crate::ui::pages::inspector_dials::Dial>,
+    editing_dial: Option<crate::ui::inspector::dials::Dial>,
     editing_value: Option<moiren_core::graph::NodeId>,
     editing_balance: Option<moiren_core::graph::NodeId>,
     editing_node_gain: Option<moiren_core::graph::NodeId>,
@@ -737,15 +737,15 @@ pub(crate) struct InspectorState {
     /// open with the hint under the input until the value is fixed or
     /// the edit is cancelled.
     pub(crate) media_playlist_name_invalid: bool,
-    pub(crate) dials: crate::ui::pages::inspector_dials::InspectorDials,
+    pub(crate) dials: crate::ui::inspector::dials::InspectorDials,
     pub(crate) meters: InspectorMeterFrame,
     pub(crate) meter_layer: Entity<InspectorMeterLayer>,
     /// The plot bounds the cached panel registered this rebuild, painted
-    /// live by [`crate::ui::pages::graph::InspectorPlots`]: the cached
+    /// live by [`crate::ui::inspector::InspectorPlots`]: the cached
     /// panel freezes per-frame paint, so the analyzer trace and response
     /// belong on the layer.
-    pub(crate) plots: crate::ui::pages::graph::InspectorPlotFrame,
-    pub(crate) plot_layer: Entity<crate::ui::pages::graph::InspectorPlotLayer>,
+    pub(crate) plots: crate::ui::inspector::InspectorPlotFrame,
+    pub(crate) plot_layer: Entity<crate::ui::inspector::InspectorPlotLayer>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) panel: Entity<InspectorPanelHost>,
     pub(super) collapsed_sections: u16,
@@ -1095,7 +1095,7 @@ fn page_inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement 
             {
                 matrix::inspector(shell, cx)
             } else {
-                graph::inspector(shell, cx)
+                crate::ui::inspector::inspector(shell, cx)
             }
         }
         Page::Devices => devices::inspector(shell, cx),

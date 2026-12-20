@@ -16,7 +16,7 @@ use crate::service::{
     AppRequest, AppSnapshot, ExportDirection, ExportIntent, GraphEdit, GraphNodeState,
     InputSelection,
 };
-pub(super) use crate::ui::presentation::bound_export;
+pub(in crate::ui) use crate::ui::presentation::bound_export;
 use moiren_core::graph::{NodeId, NodeKind};
 
 use super::node_catalog::SourceClass;
@@ -28,7 +28,7 @@ pub(crate) enum BindingAction {
     CreateVirtualPlayback(NodeId),
 }
 
-pub(super) fn create_virtual_playback(snapshot: &AppSnapshot, node: NodeId) -> GraphEdit {
+pub(in crate::ui) fn create_virtual_playback(snapshot: &AppSnapshot, node: NodeId) -> GraphEdit {
     let name = (1..)
         .map(|number| t!("Moiren Playback %{number}", number = number).into_owned())
         .find(|name| {
@@ -53,7 +53,7 @@ pub(super) fn create_virtual_playback(snapshot: &AppSnapshot, node: NodeId) -> G
 /// the click sees, never the frame that drew the list. The chip menu and the
 /// inspector both route their picks through here, so neither can drift in
 /// how a choice reaches the service.
-pub(super) fn submit(
+pub(in crate::ui) fn submit(
     shell: &mut StudioShell,
     cx: &mut Context<StudioShell>,
     action: BindingAction,
@@ -113,12 +113,12 @@ pub(crate) struct BindingChoice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SinkGroup {
+pub(in crate::ui) enum SinkGroup {
     Physical,
     VirtualMicrophones,
 }
 
-pub(super) enum BindingRow {
+pub(in crate::ui) enum BindingRow {
     Choice(BindingChoice),
     SinkGroup { group: SinkGroup, empty: bool },
 }
@@ -127,7 +127,7 @@ pub(super) enum BindingRow {
 /// for kinds that carry no endpoint binding (the menu never opens).
 /// `stored` is the presentation-tier source class remembered for the node
 /// (spawn template or restored project intent), when the shell has one.
-pub(super) fn picker_rows(
+pub(in crate::ui) fn picker_rows(
     snapshot: &AppSnapshot,
     id: NodeId,
     stored: Option<SourceClass>,
@@ -274,7 +274,7 @@ fn physical_label(row: &crate::service::DeviceRow) -> String {
 
 /// Clear is available for any saved binding, even if its device is missing.
 /// Both resource groups remain identifiable when their lists are empty.
-pub(super) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<BindingRow> {
+pub(in crate::ui) fn sink_rows(snapshot: &AppSnapshot, entry: &GraphNodeState) -> Vec<BindingRow> {
     let id = entry.id;
     let mut rows = Vec::new();
     if entry.output_endpoint_id.is_some() || bound_export(snapshot, id).is_some() {

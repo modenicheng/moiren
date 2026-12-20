@@ -5,56 +5,37 @@ use std::rc::Rc;
 use super::*;
 
 mod arrange;
-mod binding_choices;
-mod binding_menu;
+pub(crate) mod binding_choices;
+pub(in crate::ui) mod binding_menu;
 pub(in crate::ui) mod card_fader;
 mod chip_menu;
 mod context_menu;
-mod eq_editor;
 pub mod graph_canvas;
 pub mod graph_canvas_view;
-mod headline;
-mod inspector_plots;
 mod interactions;
 mod library;
-mod media_card;
-mod media_clear;
-mod media_drag;
-mod media_drop;
-mod media_hover;
-mod media_live;
-mod media_scrollbar;
-mod media_seek;
-// Visible past the graph module: the shell constructor builds the page's
-// tooltip overlay (`graph::media_tooltip::overlay`).
-pub(in crate::ui) mod media_tooltip;
+pub(in crate::ui) mod media;
 pub mod node_catalog;
 mod playlist_menu;
 mod scroll;
-mod spectrum_controls;
 pub(in crate::ui) mod virtual_apps;
 pub(crate) use binding_menu::{
     BindingMenu, overlay as binding_menu_overlay, sync as sync_binding_menu,
 };
-// The inspector's plot layer is assembled by the shell beside the other
-// hot surfaces, so its frame and layer types cross the module boundary.
-pub(crate) use inspector_plots::{InspectorPlotFrame, InspectorPlotLayer, InspectorPlots};
-pub(in crate::ui) use media_card::sync_media_scroll;
+pub(in crate::ui) use media::card::sync_media_scroll;
 // Only the screenshot scenes arm the confirmation directly; they exist
 // under the test feature alone.
 #[cfg(feature = "gpui-test")]
-pub(in crate::ui) use media_clear::arm as arm_media_clear;
-pub(in crate::ui) use media_clear::sync as sync_media_clear;
+pub(in crate::ui) use media::clear::arm as arm_media_clear;
+pub(in crate::ui) use media::clear::sync as sync_media_clear;
 pub(crate) use playlist_menu::{
     PlaylistMenu, overlay as playlist_menu_overlay, sync as sync_playlist_menu,
 };
-mod node_inspector;
-pub(super) mod vad_sessions;
+pub(in crate::ui) mod vad_sessions;
 pub(crate) use context_menu::overlay as context_menu_overlay;
 pub(crate) mod page;
 pub(crate) use library::PendingNodeSpawn;
 pub(crate) use library::{library, library_rail};
-pub(crate) use node_inspector::inspector;
 
 #[derive(Clone, Copy)]
 pub(crate) struct KnobDrag {
@@ -88,12 +69,12 @@ pub(crate) struct GraphInteractionState {
     pub(in crate::ui) application: Option<virtual_apps::Gesture>,
     /// The media card's in-flight track-row reorder drag; its `moved` flag
     /// drives the same frame demand and canvas yield as the gestures above.
-    pub(in crate::ui) media: Option<media_card::Gesture>,
+    pub(in crate::ui) media: Option<media::card::Gesture>,
     /// The media card's in-flight waveform scrub: armed by a press on the
     /// strip, it paces seeks while the pointer drags and settles one final
     /// seek at release. Armed counts as a drag for the frame demand and the
     /// canvas yield, like every other card gesture.
-    pub(in crate::ui) media_seek: Option<media_seek::Gesture>,
+    pub(in crate::ui) media_seek: Option<media::seek::Gesture>,
     pub(crate) pan_grab: Option<(f32, f32)>,
     background_click: Option<(f32, f32)>,
     right_press: Option<(f32, f32)>,
@@ -495,7 +476,7 @@ impl StudioShell {
 
     /// Enters the inspector's inline rename for `node`, seeded with the
     /// label it shows today and focused so typing replaces it immediately.
-    fn begin_node_rename(
+    pub(in crate::ui) fn begin_node_rename(
         &mut self,
         node: moiren_core::graph::NodeId,
         window: &mut Window,
@@ -754,11 +735,11 @@ pub(crate) fn page(
             on_app_row: virtual_apps::press(&this),
             on_app_release: virtual_apps::release(&this),
             on_record: interactions::record(&this, &world),
-            on_media_control: media_card::press(&this, &world),
-            on_media_handle: media_card::handle_press(&this),
-            on_media_release: media_card::release(&this),
-            on_media_seek_press: media_seek::press(&this),
-            on_media_seek_release: media_seek::release(&this),
+            on_media_control: media::card::press(&this, &world),
+            on_media_handle: media::card::handle_press(&this),
+            on_media_release: media::card::release(&this),
+            on_media_seek_press: media::seek::press(&this),
+            on_media_seek_release: media::seek::release(&this),
             on_badge: interactions::badge(&this, &world),
             on_expand: interactions::expand(&this, &world),
             on_delete: interactions::delete(&this),

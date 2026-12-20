@@ -2,7 +2,7 @@
 //! unlike Gate, there is no source selector or ratio to configure.
 use super::*;
 use crate::service::{BuiltinParameter, BuiltinValue, DynamicsProcessor, SidechainParameter};
-use crate::ui::pages::inspector_dials::{DUCKER_DIALS, DuckerSidechainDial, dial_bank};
+use crate::ui::inspector::dials::{DUCKER_DIALS, DuckerSidechainDial, dial_bank};
 use moiren_core::graph::{Node, NodeId};
 use moiren_engine::processor::DuckerSettings;
 use moiren_i18n::t;

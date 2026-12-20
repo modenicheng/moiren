@@ -768,7 +768,7 @@ fn the_list_wheel_yields_while_the_reorder_drag_is_under_way(cx: &mut gpui_kit::
 
 #[test]
 fn insert_index_splits_each_row_at_its_midline_and_clamps_past_the_window() {
-    use crate::ui::pages::graph::media_card::insert_index;
+    use crate::ui::pages::graph::media::card::insert_index;
     let row = crate::ui::theme::card::MEDIA_ROW_H;
     // At or above a row's midline the boundary is its upper edge.
     assert_eq!(insert_index(row / 2., 0., 7), 0);
@@ -796,7 +796,7 @@ fn insert_index_splits_each_row_at_its_midline_and_clamps_past_the_window() {
 
 #[test]
 fn move_target_counts_the_shortened_list_and_skips_the_own_slot() {
-    use crate::ui::pages::graph::media_card::move_target;
+    use crate::ui::pages::graph::media::card::move_target;
     // A drop on the dragged row's own slot — either edge of it — is no
     // move at all.
     assert_eq!(move_target(2, 2), None);

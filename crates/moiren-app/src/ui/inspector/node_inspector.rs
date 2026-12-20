@@ -14,7 +14,7 @@ use crate::ui::editors::{
     EditSurface, EditableValueFamily, fader_readout_gain, gain_db_text, node_controls,
     reset_clip_on_click, start_value_edit,
 };
-use crate::ui::pages::inspector_dials::{Dial, dial_control};
+use crate::ui::inspector::dials::{Dial, dial_control};
 use crate::ui::ports::{InputMark, input_mark, main_input_index};
 use crate::ui::presentation::{db_text, dbfs_text};
 use crate::ui::widgets::{
@@ -26,8 +26,8 @@ use moiren_core::graph::{NodeKind, PortRole};
 
 mod builtin_controls;
 mod ducker;
-pub(super) mod media_controls;
-pub(super) mod plugins;
+pub(in crate::ui) mod media_controls;
+pub(in crate::ui) mod plugins;
 mod recorder_controls;
 mod sections;
 

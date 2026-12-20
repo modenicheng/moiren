@@ -7,8 +7,8 @@ use super::*;
 
 use crate::service::{AppRequest, GraphEdit, MediaEdit, ServiceRuntime, Track};
 use crate::ui::pages::graph::graph_canvas::MediaLayout;
-use crate::ui::pages::graph::media_card::{self, insert_index};
-use crate::ui::pages::graph::media_drag;
+use crate::ui::pages::graph::media::card::{self, insert_index};
+use crate::ui::pages::graph::media::drag;
 use moiren_core::graph::NodeKind;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -108,7 +108,7 @@ fn arm_gesture(
     let list = frame.window_rect(media.list);
     let pointer = point(list.center().x, list.origin.y + px(y_in_list * media.scale));
     view.update(cx, |shell, cx| {
-        shell.graph_gestures.media = Some(media_card::Gesture {
+        shell.graph_gestures.media = Some(card::Gesture {
             node,
             from: 0,
             anchor: pointer,
@@ -144,7 +144,7 @@ fn pump_frames(
             if let Some(gesture) = shell.graph_gestures.media.as_mut() {
                 gesture.tick = Some(tick);
             }
-            media_drag::pump(shell, cx);
+            drag::pump(shell, cx);
             steps.push(shell.graph_view.media_scroll.get(node) - before);
         });
     }
@@ -269,7 +269,7 @@ fn resting_the_dragged_pointer_at_the_bottom_edge_scrolls_the_list(
             gesture.tick = None;
         }
         assert!(
-            !media_drag::pump(shell, cx),
+            !drag::pump(shell, cx),
             "the pump without a clock only starts it"
         );
         assert!(!shell.graph_view.media_scroll.snapshot().contains_key(&node));
@@ -354,7 +354,7 @@ fn a_pointer_in_the_window_middle_and_no_gesture_leave_the_scroll_alone(
     let list = frame.window_rect(media.list);
     let pointer = point(list.center().x, list.origin.y + px(2.5 * 24. * media.scale));
     view.update(cx, |shell, cx| {
-        shell.graph_gestures.media = Some(media_card::Gesture {
+        shell.graph_gestures.media = Some(card::Gesture {
             node,
             from: 0,
             anchor: pointer,
@@ -368,7 +368,7 @@ fn a_pointer_in_the_window_middle_and_no_gesture_leave_the_scroll_alone(
     for _ in 0..4 {
         view.update(cx, |shell, cx| {
             assert!(
-                !media_drag::pump(shell, cx),
+                !drag::pump(shell, cx),
                 "the middle of the window holds still"
             );
         });
@@ -399,7 +399,7 @@ fn a_pointer_in_the_window_middle_and_no_gesture_leave_the_scroll_alone(
     // Without a gesture the pump is a no-op.
     view.update(cx, |shell, cx| {
         shell.graph_gestures.media = None;
-        assert!(!media_drag::pump(shell, cx));
+        assert!(!drag::pump(shell, cx));
     });
     view.read_with(cx, |shell, _| {
         assert!(!shell.graph_view.media_scroll.snapshot().contains_key(&node));

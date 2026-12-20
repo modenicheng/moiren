@@ -12,7 +12,7 @@ use crate::ui::shell::StudioShell;
 #[derive(Clone)]
 struct MediaScrollbar {
     node: moiren_core::graph::NodeId,
-    scroll: super::media_card::MediaScroll,
+    scroll: super::card::MediaScroll,
     viewport: Bounds<Pixels>,
     /// The list's remaining scroll range, unscaled like the offset.
     limit: f32,

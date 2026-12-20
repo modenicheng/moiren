@@ -6,7 +6,7 @@ use super::*;
 
 use crate::service::{MediaCard, MediaImport, MediaPhase, MediaSnapshot, Track};
 use crate::ui::pages::graph::graph_canvas::MediaControl;
-use crate::ui::pages::graph::media_hover::{HandleFade, HandleSlot};
+use crate::ui::pages::graph::media::hover::{HandleFade, HandleSlot};
 use moiren_core::graph::NodeKind;
 use std::path::Path;
 

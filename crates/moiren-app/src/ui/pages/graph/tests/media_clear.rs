@@ -290,7 +290,7 @@ fn the_arming_restores_itself_when_its_patience_runs_out(cx: &mut gpui_kit::Test
     click(cx, center);
     assert!(armed(&view, cx).is_some(), "the press arms");
     cx.executor()
-        .advance_clock(crate::ui::pages::graph::media_clear::CLEAR_PATIENCE);
+        .advance_clock(crate::ui::pages::graph::media::clear::CLEAR_PATIENCE);
     cx.run_until_parked();
     view.read_with(cx, |shell, _| {
         assert!(
@@ -453,7 +453,7 @@ fn the_confirm_face_shows_its_question_whole(cx: &mut gpui_kit::TestAppContext) 
         let frame = canvas_frame(&view, cx);
         let media = media_of(&frame, node);
         let (text, width, room) = cx.update(|window, _| {
-            let line = crate::ui::pages::graph::media_live::confirm_label_line(
+            let line = crate::ui::pages::graph::media::live::confirm_label_line(
                 media.clear.size.width,
                 media.scale,
                 window,
