@@ -5,19 +5,9 @@ use std::time::Duration;
 
 use super::StudioShell;
 use crate::service::{AppRequest, GraphEdit};
-use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell, wait_until};
+use crate::ui::shell::test_harness::{cached_frame, finish_service, settle_panels, test_shell, wait_until};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, SharedString, TestAppContext, VisualTestContext, size};
-
-/// One cached-path frame: notified views re-render, unnotified cached
-/// subtrees replay their paint. `render_frame` refreshes the whole window and
-/// would rebuild every panel regardless of the caches.
-fn cached_frame(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| {
-        window.simulate_next_frame(cx);
-        window.draw(cx).clear(cx);
-    });
-}
 
 fn inspector_rebuilds(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usize {
     view.read_with(cx, |shell, cx| {

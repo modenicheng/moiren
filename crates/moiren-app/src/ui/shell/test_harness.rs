@@ -40,6 +40,103 @@ pub fn settle_panels(cx: &mut gpui_kit::VisualTestContext) {
     });
 }
 
+/// One cached-path frame: notified views re-render, unnotified cached
+/// subtrees replay their paint. `render_frame` refreshes the whole window and
+/// would rebuild every panel regardless of the caches.
+#[cfg(all(test, feature = "gpui-test"))]
+pub fn cached_frame(cx: &mut gpui_kit::VisualTestContext) {
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// Polls the service state and renders frames until no request is pending.
+#[cfg(all(test, feature = "gpui-test"))]
+pub fn poll_until_idle(
+    view: &gpui_kit::Entity<super::StudioShell>,
+    cx: &mut gpui_kit::VisualTestContext,
+) {
+    wait_until(Duration::from_secs(2), || {
+        let pending = view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell.state.read(cx).pending_request
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        !pending
+    });
+}
+
+/// Switches the shell to `page` and renders one frame.
+#[cfg(all(test, feature = "gpui-test"))]
+pub fn show_page(
+    view: &gpui_kit::Entity<super::StudioShell>,
+    cx: &mut gpui_kit::VisualTestContext,
+    page: crate::ui::pages::Page,
+) {
+    view.update(cx, |shell, cx| shell.set_page(page, cx));
+    cx.update(|window, cx| window.render_frame(cx));
+}
+
+/// Polls the service until `predicate` holds for the published graph snapshot.
+#[cfg(all(test, feature = "gpui-test"))]
+pub fn wait_for_graph_state(
+    view: &gpui_kit::Entity<super::StudioShell>,
+    cx: &mut gpui_kit::VisualTestContext,
+    predicate: impl Fn(&crate::service::GraphSnapshot) -> bool,
+) {
+    wait_until(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            predicate(&shell.state.read(cx).snapshot.graph)
+        })
+    });
+}
+
+/// Dispatches `GraphEdit::AddNode` and waits for the newly created node to
+/// appear in the published snapshot, returning its id.
+#[cfg(all(test, feature = "gpui-test"))]
+pub fn add_node_of_kind(
+    view: &gpui_kit::Entity<super::StudioShell>,
+    cx: &mut gpui_kit::VisualTestContext,
+    kind: moiren_core::graph::NodeKind,
+    channels: usize,
+) -> moiren_core::graph::NodeId {
+    let existing: std::collections::BTreeSet<_> = view.update(cx, |shell, cx| {
+        let ids = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .nodes()
+            .iter()
+            .map(|node| node.id())
+            .collect();
+        shell.state.update(cx, |state, _| {
+            state.dispatch(crate::service::AppRequest::EditGraph(
+                crate::service::GraphEdit::AddNode { kind, channels },
+            ));
+        });
+        ids
+    });
+    wait_for(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .nodes()
+                .iter()
+                .find(|node| node.kind() == kind && !existing.contains(&node.id()))
+                .map(|node| node.id())
+        })
+    })
+}
+
 /// Builds the production shell against a caller-owned service and state
 /// (custom drivers, mutated snapshots): init, window, first frame.
 #[cfg(feature = "gpui-test")]
