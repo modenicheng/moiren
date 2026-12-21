@@ -175,6 +175,12 @@ impl Drop for ListingProbe<'_> {
 }
 
 fn sessions(device: &IMMDevice) -> Result<Vec<SessionSnapshot>> {
+    // SAFETY: `endpoint` only runs inside `probe_endpoint`'s Apartment, so
+    // `device` and every interface obtained from it stay on one initialized COM
+    // thread. The manager, enumerator, session and volume locals are owned live
+    // interfaces. The raw `GetProcessId` vtable call uses the live `session`
+    // pointer and a valid `u32` slot; `take_string` hands the returned CoTaskMem
+    // identifier to TaskMemory.
     unsafe {
         let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let enumerator = manager.GetSessionEnumerator()?;
@@ -225,6 +231,14 @@ fn sessions(device: &IMMDevice) -> Result<Vec<SessionSnapshot>> {
 }
 
 fn endpoint(device: &IMMDevice, flow: &'static str) -> Result<EndpointSnapshot> {
+    // SAFETY: `endpoint` runs under `probe_endpoint`'s Apartment with `device`
+    // borrowed from a live owned interface on that thread. `take_string` owns
+    // GetId's CoTaskMem string; a successful GetMixFormat allocates a non-null
+    // CoTaskMem descriptor owned by TaskMemory. The base read covers
+    // WAVEFORMATEX, and the WAVEFORMATEXTENSIBLE read happens only after the
+    // format tag and cbSize prove the appended bytes cover that extension.
+    // GetDevicePeriod and the volume calls write only to initialized locals
+    // through live interfaces.
     unsafe {
         let id = take_string(device.GetId()?)?;
         let mut errors = Vec::new();
@@ -425,6 +439,10 @@ fn probe_endpoint(
     id: &str,
     probe: impl FnOnce(&IMMDevice) -> Result<EndpointSnapshot>,
 ) -> Result<EndpointSnapshot> {
+    // SAFETY: This call creates its own Apartment first (so it is dropped last),
+    // letting in-process MMDeviceEnumerator activation and GetDevice run with
+    // COM initialized on this thread. The HSTRING temporary outlives the lookup,
+    // and `device` stays alive for the synchronous `probe` call.
     unsafe {
         let _apartment = crate::win32_raii::Apartment::new()?;
         let enumerator: IMMDeviceEnumerator =
@@ -441,6 +459,12 @@ pub fn snapshot() -> Result<CatalogSnapshot> {
 }
 
 fn snapshot_with(probe: EndpointProbe) -> Result<CatalogSnapshot> {
+    // SAFETY: All callers reach this block with a live Apartment on the calling
+    // thread: CatalogListing::snapshot holds its guard, and every snapshot()
+    // call (probe.rs, physical.rs, swdevice.rs) holds one. The in-process
+    // enumerator and device/count interfaces are owned locals used only here;
+    // spawned probes create their own apartments in probe_endpoint and receive
+    // only endpoint ID strings, never COM pointers.
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
