@@ -3,6 +3,10 @@ use super::r#move::{QueuedMove, WaitingMove, begin_move, observe_move};
 use super::rows::{Admission, ObservedSession, Targets, group_sessions, valid_scalar};
 use super::*;
 use crate::{
+    negotiation::{
+        activate, device_enumerator, device_id, device_is_active, endpoint_data_flow, get_device,
+        session_enumerator, session_process_id,
+    },
     process_loopback::{ProcessIdentity, ancestor_ids, process_parent_ids},
     win32_raii::{Apartment, Process, take_string},
 };
@@ -22,14 +26,11 @@ use windows::{
             AudioSessionStateActive as ACTIVE, AudioSessionStateExpired as EXPIRED,
             AudioSessionStateInactive as INACTIVE, DEVICE_STATE_ACTIVE, IAudioSessionControl,
             IAudioSessionControl2, IAudioSessionManager2, IAudioSessionNotification,
-            IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, IMMEndpoint,
-            ISimpleAudioVolume, MMDeviceEnumerator, eRender,
+            IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume,
+            eRender,
         },
-        System::Com::{CLSCTX_ALL, CoCreateInstance},
     },
-    core::{
-        AgileReference, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, implement,
-    },
+    core::{AgileReference, Error, HRESULT, Interface, PWSTR, Ref, Result, implement},
 };
 
 const REFRESH: Duration = Duration::from_millis(250);
@@ -296,6 +297,65 @@ pub(super) struct Write {
     pub(super) value: SessionWrite,
 }
 
+/// Borrowed view of the endpoint states a mixer pass could publish.
+///
+/// Mirrors the supervisor's `HostStateInputs`/`apply_to` shape (audit 04-7):
+/// the published map is compared against the live endpoint states by
+/// reference, and rows are cloned only when the content actually differs.
+pub(super) struct SnapshotInputs<'a> {
+    endpoints: &'a BTreeMap<String, Endpoint>,
+    expected: &'a BTreeMap<String, Admission>,
+}
+
+impl<'a> SnapshotInputs<'a> {
+    pub(super) fn new(
+        endpoints: &'a BTreeMap<String, Endpoint>,
+        expected: &'a BTreeMap<String, Admission>,
+    ) -> Self {
+        Self {
+            endpoints,
+            expected,
+        }
+    }
+
+    /// Replace the published snapshot only when its content differs from the
+    /// borrowed endpoints admitted at both the start and the current mailbox
+    /// state. Returns whether a new snapshot was published.
+    pub(super) fn apply_to(
+        &self,
+        published: &mut Arc<Sessions>,
+        admitted: &BTreeMap<String, Admission>,
+    ) -> bool {
+        if self.matches(published, admitted) {
+            return false;
+        }
+        *published = Arc::new(self.build(admitted));
+        true
+    }
+
+    fn matches(&self, published: &Sessions, admitted: &BTreeMap<String, Admission>) -> bool {
+        let mut count = 0;
+        for (id, entry) in self.endpoints {
+            if admitted.get(id) != self.expected.get(id) {
+                continue;
+            }
+            count += 1;
+            if published.get(id) != Some(&entry.state) {
+                return false;
+            }
+        }
+        published.len() == count
+    }
+
+    fn build(&self, admitted: &BTreeMap<String, Admission>) -> Sessions {
+        self.endpoints
+            .iter()
+            .filter(|(id, _)| admitted.get(*id) == self.expected.get(*id))
+            .map(|(id, entry)| (id.clone(), entry.state.clone()))
+            .collect()
+    }
+}
+
 fn run(mailbox: &Mutex<Mailbox>) {
     let mut endpoints = BTreeMap::<String, Endpoint>::new();
     let mut generation = 0;
@@ -405,21 +465,12 @@ fn run(mailbox: &Mutex<Mailbox>) {
             }
         }
         update_icons(&mut endpoints, &mut icons);
-        let rows: Sessions = endpoints
-            .iter()
-            .map(|(id, entry)| (id.clone(), entry.state.clone()))
-            .collect();
         {
-            let mut state = mailbox.lock().unwrap();
-            let current: Sessions = rows
-                .into_iter()
-                .filter(|(id, _)| state.targets.admitted.get(id) == targets.get(id))
-                .collect();
-            let metadata_changed = *state.snapshot != current;
+            let mut mailbox = mailbox.lock().unwrap();
+            let state = &mut *mailbox;
+            let inputs = SnapshotInputs::new(&endpoints, &targets);
+            let metadata_changed = inputs.apply_to(&mut state.snapshot, &state.targets.admitted);
             let routes_changed = !updates.is_empty();
-            if metadata_changed {
-                state.snapshot = Arc::new(current);
-            }
             state.move_updates.extend(updates);
             if (metadata_changed || routes_changed)
                 && let Some(listener) = &state.listener
@@ -528,7 +579,7 @@ fn reconcile_meters(
 fn all_render_sessions(
     admitted: &BTreeMap<String, Endpoint>,
     subscriptions: &mut BTreeMap<String, Subscription>,
-) -> std::result::Result<BTreeMap<u32, BTreeSet<String>>, String> {
+) -> std::result::Result<BTreeMap<u32, BTreeSet<String>>, SessionMixerError> {
     let devices = active_render_ids()?;
     subscriptions.retain(|id, _| devices.contains(id) && !admitted.contains_key(id));
     let mut observed = BTreeMap::<u32, BTreeSet<String>>::new();
@@ -537,7 +588,7 @@ fn all_render_sessions(
             endpoint
                 .subscription
                 .as_ref()
-                .ok_or("Virtual endpoint session observation unavailable")?
+                .ok_or(SessionMixerError::SessionObservationUnavailable)?
         } else {
             if !subscriptions.contains_key(&id) {
                 subscriptions.insert(id.clone(), Subscription::open(&id)?);
@@ -558,13 +609,10 @@ fn all_render_sessions(
     Ok(observed)
 }
 
-fn active_render_ids() -> std::result::Result<BTreeSet<String>, String> {
+fn active_render_ids() -> std::result::Result<BTreeSet<String>, SessionMixerError> {
     // SAFETY: All endpoint enumerators belong to the mixer MTA.
     unsafe {
-        let enumerator: IMMDeviceEnumerator = call(
-            "MMDeviceEnumerator",
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL),
-        )?;
+        let enumerator: IMMDeviceEnumerator = call("MMDeviceEnumerator", device_enumerator())?;
         let devices = call(
             "EnumAudioEndpoints",
             enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE),
@@ -572,8 +620,7 @@ fn active_render_ids() -> std::result::Result<BTreeSet<String>, String> {
         (0..call("IMMDeviceCollection::GetCount", devices.GetCount())?)
             .map(|index| {
                 let device = call("IMMDeviceCollection::Item", devices.Item(index))?;
-                let id = call("IMMDevice::GetId", device.GetId())?;
-                call("MMDevice identifier", take_string(id))
+                call("IMMDevice::GetId", device_id(&device))
             })
             .collect()
     }
@@ -629,7 +676,7 @@ impl Endpoint {
                     log::warn!(target: "moiren::audio::session_mixer", "{error}");
                 }
                 self.state.rows.clear();
-                self.state.error = Some(error);
+                self.state.error = Some(error.to_string());
                 self.subscription = None;
             }
         }
@@ -638,17 +685,17 @@ impl Endpoint {
     fn write(&mut self, write: &Write, mailbox: &Mutex<Mailbox>) {
         let result = (|| {
             if !self.state.permits(write.generation, &write.instances) {
-                return Err("session mixer write: stale generation or row membership".to_owned());
+                return Err(SessionMixerError::StaleWrite);
             }
             let subscription = self
                 .subscription
                 .as_ref()
-                .ok_or("session mixer write: no subscription")?;
+                .ok_or(SessionMixerError::SubscriptionLost)?;
             subscription.write(&write.instances, write.value, || {
                 mailbox.lock().unwrap().is_current(write)
             })
         })();
-        self.state.write_error = result.err();
+        self.state.write_error = result.err().map(|error| error.to_string());
     }
 }
 
@@ -675,34 +722,31 @@ pub(super) struct Subscription {
     pub(super) sessions: BTreeMap<String, NativeSession>,
 }
 
-fn call<T>(operation: &str, result: Result<T>) -> std::result::Result<T, String> {
-    result.map_err(|e| format!("{operation}: {e}"))
+fn call<T>(
+    operation: &'static str,
+    result: Result<T>,
+) -> std::result::Result<T, SessionMixerError> {
+    result.map_err(|error| SessionMixerError::Com { operation, error })
 }
 
 impl Subscription {
-    fn open(id: &str) -> std::result::Result<Self, String> {
+    fn open(id: &str) -> std::result::Result<Self, SessionMixerError> {
         if id.is_empty() || id.contains('\0') {
-            return Err("MMDevice endpoint ID is empty or contains NUL".into());
+            return Err(SessionMixerError::InvalidEndpointId);
         }
-        // SAFETY: The MTA worker owns the enumerator, device and manager. HSTRING
-        // keeps the NUL-terminated endpoint ID alive across GetDevice.
+        // SAFETY: The MTA worker owns the enumerator, device and manager; the
+        // shared lookup helper builds its own HSTRING for GetDevice.
         unsafe {
-            let enumerator: IMMDeviceEnumerator = call(
-                "MMDeviceEnumerator",
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL),
-            )?;
-            let id = HSTRING::from(id);
+            let enumerator: IMMDeviceEnumerator = call("MMDeviceEnumerator", device_enumerator())?;
             let device = call(
                 "IMMDeviceEnumerator::GetDevice",
-                enumerator.GetDevice(PCWSTR(id.as_ptr())),
+                get_device(&enumerator, id),
             )?;
-            let endpoint: IMMEndpoint = call("IMMEndpoint", device.cast())?;
-            if call("IMMEndpoint::GetDataFlow", endpoint.GetDataFlow())? != eRender {
-                return Err("MMDevice endpoint is not a render endpoint".into());
+            if call("IMMEndpoint::GetDataFlow", endpoint_data_flow(&device))? != eRender {
+                return Err(SessionMixerError::NotRenderEndpoint);
             }
             check_active(&device)?;
-            let manager: IAudioSessionManager2 =
-                call("IAudioSessionManager2", device.Activate(CLSCTX_ALL, None))?;
+            let manager: IAudioSessionManager2 = call("IAudioSessionManager2", activate(&device))?;
             let (sender, created) = mpsc::channel();
             let callback: IAudioSessionNotification = SessionCreated(sender).into();
             call(
@@ -719,13 +763,13 @@ impl Subscription {
         }
     }
 
-    fn gather(&mut self) -> std::result::Result<(), String> {
+    fn gather(&mut self) -> std::result::Result<(), SessionMixerError> {
         check_active(&self.device)?;
         // SAFETY: Owned MTA interfaces. Creation notification is registered before the
         // first enumerator/GetCount. GetCount enables delivery; the enumerator alone
         // need not include sessions already delivered to the callback.
         unsafe {
-            let enumerator = call("GetSessionEnumerator", self.manager.GetSessionEnumerator())?;
+            let enumerator = call("GetSessionEnumerator", session_enumerator(&self.manager))?;
             for index in 0..call("IAudioSessionEnumerator::GetCount", enumerator.GetCount())? {
                 let control = call(
                     "IAudioSessionEnumerator::GetSession",
@@ -744,7 +788,7 @@ impl Subscription {
         Ok(())
     }
 
-    fn observe(&mut self) -> std::result::Result<Vec<ApplicationSession>, String> {
+    fn observe(&mut self) -> std::result::Result<Vec<ApplicationSession>, SessionMixerError> {
         self.gather()?;
         let mut expired = Vec::new();
         let mut observed = BTreeMap::new();
@@ -820,7 +864,7 @@ impl Subscription {
         ids: &[String],
         value: SessionWrite,
         still_current: impl Fn() -> bool,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), SessionMixerError> {
         check_active(&self.device)?;
         // Preflight the entire group before making any changes. Core Audio has no
         // group transaction: a later setter can still fail after an earlier success.
@@ -829,20 +873,20 @@ impl Subscription {
             let session = self
                 .sessions
                 .get(id)
-                .ok_or("session mixer write: session disappeared")?;
+                .ok_or(SessionMixerError::SessionDisappeared)?;
             if session.live()?.is_none() {
-                return Err("session mixer write: session expired".into());
+                return Err(SessionMixerError::SessionExpired);
             }
             targets.push(
                 session
                     .volume
                     .as_ref()
-                    .ok_or("session mixer write: volume interface unavailable")?,
+                    .ok_or(SessionMixerError::VolumeUnavailable)?,
             );
         }
         for target in targets {
             if !still_current() {
-                return Err("session mixer write: endpoint admission retired".into());
+                return Err(SessionMixerError::AdmissionRetired);
             }
             // SAFETY: The worker retains the validated session volume interface;
             // null requests no event context, so other volume listeners see a
@@ -871,10 +915,10 @@ impl Drop for Subscription {
     }
 }
 
-pub(super) fn check_active(device: &IMMDevice) -> std::result::Result<(), String> {
+pub(super) fn check_active(device: &IMMDevice) -> std::result::Result<(), SessionMixerError> {
     // SAFETY: The device is held by the calling MTA.
-    if call("IMMDevice::GetState", unsafe { device.GetState() })? != DEVICE_STATE_ACTIVE {
-        return Err("MMDevice endpoint is no longer active".into());
+    if !call("IMMDevice::GetState", device_is_active(device))? {
+        return Err(SessionMixerError::EndpointLost);
     }
     Ok(())
 }
@@ -891,7 +935,7 @@ pub(super) struct NativeSession {
 fn track_session(
     sessions: &mut BTreeMap<String, NativeSession>,
     control: IAudioSessionControl,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), SessionMixerError> {
     let control: IAudioSessionControl2 = call("IAudioSessionControl2", control.cast())?;
     // SAFETY: The control is held in the MTA. Core Audio returns task memory;
     // read_session_string rejects null and transfers ownership to take_string.
@@ -923,7 +967,7 @@ fn read_session_string(result: Result<PWSTR>) -> Result<String> {
 }
 
 impl NativeSession {
-    fn live(&self) -> std::result::Result<Option<bool>, String> {
+    fn live(&self) -> std::result::Result<Option<bool>, SessionMixerError> {
         // SAFETY: The worker owns this control in its MTA.
         match call("IAudioSessionControl::GetState", unsafe {
             self.control.GetState()
@@ -931,7 +975,7 @@ impl NativeSession {
             ACTIVE => Ok(Some(true)),
             INACTIVE => Ok(Some(false)),
             EXPIRED => Ok(None),
-            _ => Err("IAudioSessionControl::GetState: unrecognized state".into()),
+            _ => Err(SessionMixerError::UnrecognizedSessionState),
         }
     }
 
@@ -942,7 +986,7 @@ impl NativeSession {
             })
     }
 
-    fn active_render_pid(&self) -> std::result::Result<Option<u32>, String> {
+    fn active_render_pid(&self) -> std::result::Result<Option<u32>, SessionMixerError> {
         if self.live()? != Some(true) {
             return Ok(None);
         }
@@ -951,20 +995,18 @@ impl NativeSession {
             match self.control.IsSystemSoundsSession() {
                 S_OK => Ok(None),
                 S_FALSE => {
-                    let mut pid = 0;
-                    let status =
-                        (self.control.vtable().GetProcessId)(self.control.as_raw(), &mut pid);
+                    let (status, pid) = session_process_id(&self.control);
                     if status == S_OK && pid != 0 {
                         Ok(Some(pid))
                     } else {
-                        Err("Active audio session has no unique process".into())
+                        Err(SessionMixerError::SessionWithoutUniqueProcess)
                     }
                 }
                 status => call("IsSystemSoundsSession", status.ok()).map(|()| None),
             }
         }
     }
-    fn observe(&mut self) -> std::result::Result<Option<ObservedSession<'_>>, String> {
+    fn observe(&mut self) -> std::result::Result<Option<ObservedSession<'_>>, SessionMixerError> {
         let Some(active) = self.live()? else {
             return Ok(None);
         };
@@ -973,11 +1015,11 @@ impl NativeSession {
         // valid u32 so S_OK can be distinguished from a multi-process result.
         unsafe {
             let system = self.control.IsSystemSoundsSession();
-            let mut pid = 0;
             let kind = if system == S_OK {
                 SessionRowKind::System
             } else if system == S_FALSE {
-                match (self.control.vtable().GetProcessId)(self.control.as_raw(), &mut pid) {
+                let (status, pid) = session_process_id(&self.control);
+                match status {
                     S_OK if pid != 0 => {
                         // An inactive session can outlive its process; never first
                         // attribute it to whatever process now owns that PID.
@@ -1039,7 +1081,10 @@ impl NativeSession {
     }
 }
 
-fn read_value<T>(operation: &str, result: Result<T>) -> std::result::Result<Option<T>, String> {
+fn read_value<T>(
+    operation: &'static str,
+    result: Result<T>,
+) -> std::result::Result<Option<T>, SessionMixerError> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error)

@@ -3,8 +3,8 @@ use super::{EndpointReport, RenderSummary};
 use crate::{
     catalog::{ApiFailure, FormatSnapshot},
     negotiation::{
-        ParsedDescriptor, SUBFORMAT_FLOAT, endpoint_data_flow, mix_format, open_endpoint_device,
-        parse_descriptor,
+        ParsedDescriptor, SUBFORMAT_FLOAT, activate, endpoint_data_flow, mix_format,
+        open_endpoint_device, parse_descriptor,
     },
     stats::CaptureStats,
     win32_raii::{Apartment, Mmcss, OwnedHandle, Streaming, current_shared_mode_engine_period},
@@ -20,10 +20,7 @@ use windows::{
             IAudioClock, IAudioClock2, IAudioRenderClient, IAudioSessionControl,
             IAudioSessionControl2, eCapture, eRender,
         },
-        System::{
-            Com::{CLSCTX_ALL, CoCreateGuid},
-            Threading::WaitForSingleObject,
-        },
+        System::{Com::CoCreateGuid, Threading::WaitForSingleObject},
     },
     core::{Interface, Result},
 };
@@ -51,7 +48,7 @@ pub(super) fn prepare_and_sample(report: &mut EndpointReport, seconds: u32) -> R
     };
     let event = OwnedHandle::event()?;
     report.last_stage = "Activate(IAudioClient) / category";
-    let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
+    let client: IAudioClient = activate(&device)?;
     let client2: IAudioClient2 = client.cast()?;
     unsafe {
         client2.SetClientProperties(&AudioClientProperties {

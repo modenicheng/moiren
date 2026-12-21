@@ -2,6 +2,7 @@
 
 use super::{Candidate, EndpointNameReader, ObserverClock, select};
 use crate::{
+    negotiation::{activate, device_enumerator, get_device},
     vad::DeviceInterface,
     win32_raii::{Apartment, TaskMemory},
 };
@@ -20,10 +21,10 @@ use windows::{
         Foundation::PROPERTYKEY,
         Media::Audio::{
             DEVICE_STATE, DEVICE_STATEMASK_ALL, IDeviceTopology, IMMDevice, IMMDeviceEnumerator,
-            MMDeviceEnumerator, eCapture, eRender,
+            eCapture, eRender,
         },
         System::{
-            Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ, StructuredStorage::PROPVARIANT},
+            Com::{STGM_READ, StructuredStorage::PROPVARIANT},
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
             Variant::VT_LPWSTR,
         },
@@ -73,14 +74,13 @@ impl EndpointNameReader for WindowsEndpointNameReader {
                 return requests.iter().map(|_| Err(error.clone())).collect();
             }
         };
-        let enumerator: IMMDeviceEnumerator =
-            match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
-                Ok(enumerator) => enumerator,
-                Err(error) => {
-                    let error = hresult("CoCreateInstance(MMDeviceEnumerator)", &error);
-                    return requests.iter().map(|_| Err(error.clone())).collect();
-                }
-            };
+        let enumerator: IMMDeviceEnumerator = match device_enumerator() {
+            Ok(enumerator) => enumerator,
+            Err(error) => {
+                let error = hresult("CoCreateInstance(MMDeviceEnumerator)", &error);
+                return requests.iter().map(|_| Err(error.clone())).collect();
+            }
+        };
         let root = match root_instance(&self.interface) {
             Ok(root) => root,
             Err(error) => return requests.iter().map(|_| Err(error.clone())).collect(),
@@ -206,7 +206,7 @@ fn read_name(
         return Err(owned_candidate_errors.join("; "));
     }
     let selected = select(candidates, stable_id, intent, root)?;
-    let device = unsafe { enumerator.GetDevice(&HSTRING::from(selected.mmdevice_id.as_str())) }
+    let device = get_device(enumerator, &selected.mmdevice_id)
         .map_err(|error| hresult("IMMDeviceEnumerator::GetDevice(exact ID)", &error))?;
     let store = unsafe { device.OpenPropertyStore(STGM_READ) }
         .map_err(|error| hresult("IMMDevice::OpenPropertyStore(exact endpoint)", &error))?;
@@ -228,7 +228,7 @@ fn owned_identity_hint(
     device: &IMMDevice,
     stable_id: super::super::StableEndpointId,
 ) -> Result<bool, String> {
-    let topology: IDeviceTopology = unsafe { device.Activate(CLSCTX_ALL, None) }
+    let topology: IDeviceTopology = activate(device)
         .map_err(|error| hresult("IMMDevice::Activate(error attribution)", &error))?;
     let count = unsafe { topology.GetConnectorCount() }.map_err(|error| {
         hresult(
@@ -250,7 +250,7 @@ fn owned_identity_hint(
         })?,
         "IConnector::GetDeviceIdConnectedTo(error attribution)",
     )?;
-    let adapter = unsafe { enumerator.GetDevice(&HSTRING::from(adapter_id)) }
+    let adapter = get_device(enumerator, &adapter_id)
         .map_err(|error| hresult("GetDevice(error attribution)", &error))?;
     let store = unsafe { adapter.OpenPropertyStore(STGM_READ) }
         .map_err(|error| hresult("OpenPropertyStore(error attribution)", &error))?;
@@ -271,7 +271,7 @@ fn candidate(
         unsafe { device.GetId() }.map_err(|error| hresult("IMMDevice::GetId", &error))?,
         "IMMDevice::GetId",
     )?;
-    let topology: IDeviceTopology = unsafe { device.Activate(CLSCTX_ALL, None) }
+    let topology: IDeviceTopology = activate(device)
         .map_err(|error| hresult("IMMDevice::Activate(IDeviceTopology)", &error))?;
     let connectors = unsafe { topology.GetConnectorCount() }
         .map_err(|error| hresult("IDeviceTopology::GetConnectorCount", &error))?;
@@ -287,7 +287,7 @@ fn candidate(
             .map_err(|error| hresult("IConnector::GetDeviceIdConnectedTo", &error))?,
         "IConnector::GetDeviceIdConnectedTo",
     )?;
-    let adapter = unsafe { enumerator.GetDevice(&HSTRING::from(adapter_id)) }
+    let adapter = get_device(enumerator, &adapter_id)
         .map_err(|error| hresult("IMMDeviceEnumerator::GetDevice(opaque adapter ID)", &error))?;
     let store = unsafe { adapter.OpenPropertyStore(STGM_READ) }
         .map_err(|error| hresult("IMMDevice::OpenPropertyStore(adapter)", &error))?;

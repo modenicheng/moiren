@@ -5,10 +5,6 @@
 //! IAudioClient3 rejection matrix, endpoint friendly names, and the shared
 //! and exclusive initialization sequences.
 
-#[cfg(feature = "probe-tools")]
-use windows::Win32::Media::Audio::{EDataFlow, IMMEndpoint};
-#[cfg(feature = "probe-tools")]
-use windows::core::Interface;
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -16,12 +12,17 @@ use windows::{
         Media::Audio::{
             AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient, IAudioClient3, IMMDevice,
-            WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
+            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, EDataFlow, IAudioClient,
+            IAudioClient3, IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2,
+            IMMDevice, IMMDeviceEnumerator, IMMEndpoint, MMDeviceEnumerator, WAVEFORMATEX,
+            WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
         },
-        System::{Com::STGM_READ, Variant::VT_LPWSTR},
+        System::{
+            Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ},
+            Variant::VT_LPWSTR,
+        },
     },
-    core::GUID,
+    core::{GUID, HRESULT, HSTRING, Interface},
 };
 
 /// KSDATAFORMAT_SUBTYPE_PCM: integer samples in the container.
@@ -71,37 +72,92 @@ pub(crate) fn stage<T>(
     result.map_err(|error| StageError::new(label, error))
 }
 
+/// Create the in-process `MMDeviceEnumerator` on the caller's initialized
+/// apartment. Every endpoint lookup path starts from this same activation.
+pub(crate) fn device_enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
+    // SAFETY: in-process COM activation on the caller's initialized apartment.
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+}
+
+/// Look up one endpoint through an existing enumerator. Callers keep their
+/// own stage labels and error mapping.
+pub(crate) fn get_device(
+    enumerator: &IMMDeviceEnumerator,
+    endpoint_id: &str,
+) -> windows::core::Result<IMMDevice> {
+    // SAFETY: the enumerator belongs to the caller's initialized apartment;
+    // the temporary HSTRING outlives the call.
+    unsafe { enumerator.GetDevice(&HSTRING::from(endpoint_id)) }
+}
+
 /// Project a device onto its endpoint data flow. Callers map the two calls
 /// through their own stage reporting; this only shares the projection.
-#[cfg(feature = "probe-tools")]
 pub(crate) fn endpoint_data_flow(device: &IMMDevice) -> windows::core::Result<EDataFlow> {
     let endpoint: IMMEndpoint = device.cast()?;
+    // SAFETY: endpoint is the live interface just cast from the caller's device.
     unsafe { endpoint.GetDataFlow() }
 }
 
 /// Open a pinned endpoint by ID on the calling thread's apartment: the
-/// `MMDeviceEnumerator` creation and `GetDevice` pair shared by the probe
-/// stacks. Callers keep their own stage labels and error mapping.
-#[cfg(feature = "probe-tools")]
+/// `MMDeviceEnumerator` creation and `GetDevice` pair shared by production
+/// and probe stacks. Callers keep their own stage labels and error mapping.
 pub(crate) fn open_endpoint_device(
     endpoint_id: &str,
 ) -> windows::core::Result<windows::Win32::Media::Audio::IMMDevice> {
-    use windows::Win32::{
-        Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator},
-        System::Com::{CLSCTX_ALL, CoCreateInstance},
+    get_device(&device_enumerator()?, endpoint_id)
+}
+
+/// Activate an endpoint service (`IAudioClient`, session manager, topology)
+/// with the crate's single in-process activation context.
+pub(crate) fn activate<T: Interface>(device: &IMMDevice) -> windows::core::Result<T> {
+    // SAFETY: the caller owns the COM apartment and the live endpoint.
+    unsafe { device.Activate(CLSCTX_ALL, None) }
+}
+
+/// Read an endpoint's MMDevice identifier, taking ownership of the
+/// task-allocated string.
+pub(crate) fn device_id(device: &IMMDevice) -> windows::core::Result<String> {
+    // SAFETY: GetId returns an owned task-memory string on success.
+    let id = unsafe { device.GetId()? };
+    crate::win32_raii::take_string(id)
+}
+
+/// Whether the endpoint currently reports `DEVICE_STATE_ACTIVE`.
+pub(crate) fn device_is_active(device: &IMMDevice) -> windows::core::Result<bool> {
+    // SAFETY: device is live on the caller's apartment thread.
+    Ok(unsafe { device.GetState()? } == DEVICE_STATE_ACTIVE)
+}
+
+/// Activate the per-endpoint session manager shared by the catalog and the
+/// session mixer.
+pub(crate) fn session_manager(device: &IMMDevice) -> windows::core::Result<IAudioSessionManager2> {
+    activate(device)
+}
+
+/// Open a session manager's enumerator.
+pub(crate) fn session_enumerator(
+    manager: &IAudioSessionManager2,
+) -> windows::core::Result<IAudioSessionEnumerator> {
+    // SAFETY: manager is live on the caller's apartment thread.
+    unsafe { manager.GetSessionEnumerator() }
+}
+
+/// Raw `IAudioSessionControl2::GetProcessId` keeping the HRESULT status beside
+/// the PID: success statuses (`S_OK`, `AUDCLNT_S_NO_SINGLE_PROCESS`) must stay
+/// distinguishable, while the convenience binding discards them.
+pub(crate) fn session_process_id(control: &IAudioSessionControl2) -> (HRESULT, u32) {
+    let mut process_id = 0;
+    // SAFETY: control is live on the caller's apartment thread and
+    // process_id is a valid writable u32 slot for the vtable call.
+    let status = unsafe {
+        (Interface::vtable(control).GetProcessId)(Interface::as_raw(control), &mut process_id)
     };
-    use windows::core::HSTRING;
-    // SAFETY: in-process COM activation and a device lookup, per the
-    // apartment the caller must already own.
-    let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-    unsafe { enumerator.GetDevice(&HSTRING::from(endpoint_id)) }
+    (status, process_id)
 }
 
 /// GetMixFormat with the shared null-descriptor guard: the audio engine must
 /// always hand back a format, so a null pointer is an unexpected failure.
 /// The returned allocation stays owned by the caller until its TaskMemory drop.
-#[cfg(feature = "probe-tools")]
 pub(crate) fn mix_format(
     client: &IAudioClient,
 ) -> windows::core::Result<crate::win32_raii::TaskMemory<WAVEFORMATEX>> {

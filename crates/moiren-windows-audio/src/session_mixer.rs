@@ -12,6 +12,8 @@
 //! models from `moiren_windows_sessions::session_mixer` directly.
 
 #[cfg(windows)]
+mod error;
+#[cfg(windows)]
 mod meters;
 #[cfg(windows)]
 mod r#move;
@@ -23,6 +25,8 @@ mod tests;
 #[cfg(windows)]
 mod worker;
 
+#[cfg(windows)]
+pub use error::SessionMixerError;
 #[cfg(windows)]
 pub use worker::SessionMixer;
 

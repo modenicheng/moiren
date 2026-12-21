@@ -4,7 +4,7 @@ use crate::{
     StopSignal,
     catalog::{ApiFailure, FormatSnapshot},
     negotiation::{
-        endpoint_data_flow, exclusive_format_supported, exclusive_frames_duration,
+        activate, endpoint_data_flow, exclusive_format_supported, exclusive_frames_duration,
         initialize_exclusive, mix_format, open_endpoint_device,
     },
     win32_raii::{Apartment, Mmcss, OwnedHandle, Streaming},
@@ -26,7 +26,7 @@ use windows::{
             AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
             AUDCLNT_E_UNSUPPORTED_FORMAT, IAudioClient, IAudioRenderClient, WAVEFORMATEX, eRender,
         },
-        System::{Com::CLSCTX_ALL, Threading::WaitForMultipleObjects},
+        System::Threading::WaitForMultipleObjects,
     },
     core::Result,
 };
@@ -130,7 +130,7 @@ fn serve(
         return Err(windows::core::Error::from_hresult(E_INVALIDARG));
     }
     let event = OwnedHandle::event()?;
-    let mut client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
+    let mut client: IAudioClient = activate(&device)?;
     report.last_stage = "GetMixFormat / IsFormatSupported(Exclusive)";
     let mix = mix_format(&client)?;
     // The CoTaskMem allocation retains the complete extensible format, if any.
@@ -181,7 +181,7 @@ fn serve(
         period = exclusive_frames_duration(frames, base.nSamplesPerSec);
         // A failed client cannot be initialized twice; release and re-Activate.
         drop(client);
-        client = unsafe { device.Activate(CLSCTX_ALL, None)? };
+        client = activate(&device)?;
         report.alignment_retried = true;
         // SAFETY: same live descriptor remains valid across the client retry.
         unsafe { initialize_exclusive(&client, format, period) }?;
