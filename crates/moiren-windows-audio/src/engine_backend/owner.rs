@@ -1022,9 +1022,14 @@ impl<S: ProcessingSample> Transport<S> {
             .map(|failure| failure.error.clone())
     }
     fn status(&self) -> OwnerStatus {
-        if let Some(error) = self.failure() {
+        // The failure is read twice on purpose: `cancel` may itself panic in
+        // an auxiliary's cancel hook, and that panic is recorded as the
+        // worker failure; the status must report it over the native error
+        // that triggered the cancel (rt-check: native_failure_and_
+        // auxiliary_cancel_panic_do_not_deadlock_status).
+        if self.failure().is_some() {
             self.cancel();
-            return OwnerStatus::Failed(error);
+            return OwnerStatus::Failed(self.failure().expect("failure retained until join"));
         }
         let mut starting = false;
         for auxiliary in &self.auxiliaries {
