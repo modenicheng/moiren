@@ -87,6 +87,9 @@ pub struct StudioShell {
     pub(crate) state: Entity<UiState>,
     pub(crate) chrome: chrome::ShellChrome,
     pub(crate) selection: graph::Selection,
+    /// Cross-page double-click detection: the last selectable-element press
+    /// (target hash + time); single clicks select, double clicks also open
+    /// the inspector.
     press: PressTracker,
     pub(crate) metering: MeteringInfra,
     pub(crate) settings: settings::SettingsPageState,
@@ -116,6 +119,9 @@ pub struct StudioShell {
     /// Lives on the shell because its scope is the window, not the mixer.
     #[cfg(feature = "gpui-test")]
     pub(crate) trace: std::cell::RefCell<performance::MeterTrace>,
+    /// The window host (main window, tray, mixer flyout) as a weak handle.
+    /// The desktop owns the window lifecycle and calls back into the shell,
+    /// so the shell must not keep it alive.
     pub(crate) desktop: Option<WeakEntity<desktop::Desktop>>,
     window_state: crate::project::WindowState,
     /// Precision-touchpad subclass state (Windows pointer input). Held for
