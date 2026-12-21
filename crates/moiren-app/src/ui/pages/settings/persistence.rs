@@ -26,12 +26,12 @@ impl StudioShell {
     }
 
     /// MP3 knobs applied to the next MP3 recording start.
-    pub(crate) fn recording_mp3(&self) -> moiren_engine::recorder::Mp3Encoding {
+    pub(crate) fn recording_mp3(&self) -> moiren_recorder::Mp3Encoding {
         self.preferences.values.recording_mp3
     }
 
     /// FLAC knobs applied to the next FLAC recording start.
-    pub(crate) fn recording_flac(&self) -> moiren_engine::recorder::FlacEncoding {
+    pub(crate) fn recording_flac(&self) -> moiren_recorder::FlacEncoding {
         self.preferences.values.recording_flac
     }
 

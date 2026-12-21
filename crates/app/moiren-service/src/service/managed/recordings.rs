@@ -7,7 +7,7 @@ use crate::service::recording::{
 };
 
 use moiren_core::graph::NodeKind;
-use moiren_engine::recorder::{RecordingSession, RecordingState};
+use moiren_recorder::{ManagedRecording, RecordingSession, RecordingState};
 
 /// One live recording: the worker session plus the cleanup slot reserved for
 /// its eventual drop, mirroring how the lifecycle owner reserves before it
@@ -32,8 +32,8 @@ impl ManagedDriver {
         node: NodeId,
         directory: std::path::PathBuf,
         format: crate::service::RecordingFormat,
-        mp3: moiren_engine::recorder::Mp3Encoding,
-        flac: moiren_engine::recorder::FlacEncoding,
+        mp3: moiren_recorder::Mp3Encoding,
+        flac: moiren_recorder::FlacEncoding,
     ) {
         if c.recordings
             .phase(node)
@@ -93,25 +93,15 @@ impl ManagedDriver {
             channels = count;
             match format {
                 crate::service::RecordingFormat::Wav => Ok(Box::new(
-                    moiren_engine::recorder::WavRecording::create(&path, channels, sample_rate)?,
+                    moiren_recorder::WavRecording::create(&path, channels, sample_rate)?,
                 )
-                    as Box<dyn moiren_engine::recorder::RecordingSink>),
-                crate::service::RecordingFormat::Mp3 => {
-                    Ok(Box::new(moiren_engine::recorder::Mp3Recording::create(
-                        &path,
-                        channels,
-                        sample_rate,
-                        mp3,
-                    )?))
-                }
-                crate::service::RecordingFormat::Flac => {
-                    Ok(Box::new(moiren_engine::recorder::FlacRecording::create(
-                        &path,
-                        channels,
-                        sample_rate,
-                        flac,
-                    )?))
-                }
+                    as Box<dyn moiren_recorder::RecordingSink>),
+                crate::service::RecordingFormat::Mp3 => Ok(Box::new(
+                    moiren_recorder::Mp3Recording::create(&path, channels, sample_rate, mp3)?,
+                )),
+                crate::service::RecordingFormat::Flac => Ok(Box::new(
+                    moiren_recorder::FlacRecording::create(&path, channels, sample_rate, flac)?,
+                )),
             }
         });
         match started {

@@ -17,7 +17,7 @@ pub use signals::{
     ManagedEffectiveSource, ManagedEffectiveSourceSubscription, ManagedLevelSubscription,
     ManagedLevelTopic, ManagedMediaFeed, ManagedPointSubscription, ManagedRecorderReader,
     ManagedReductionSource, ManagedReductionSubscription, ManagedSignalSubscription,
-    ManagedSpectrumSubscription, ManagedSpectrumTopic, SubscriptionError,
+    ManagedSpectrumSubscription, ManagedSpectrumTopic, RecorderLease, SubscriptionError,
 };
 pub use snapshot::*;
 

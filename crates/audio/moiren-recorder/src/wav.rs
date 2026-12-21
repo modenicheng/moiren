@@ -4,14 +4,17 @@ use std::{
     path::Path,
 };
 
-use super::{MAX_CHANNELS, RecorderReader, session::DRAIN_CHUNK_FRAMES, sink::RecordingSink};
+use moiren_engine::{processor::builtin::MAX_CHANNELS, recorder::RecorderReader};
+
+use crate::{session::DRAIN_CHUNK_FRAMES, sink::RecordingSink};
 
 const RIFF_PREFIX_BYTES: u64 = 50;
 const MAX_DATA_BYTES: u64 = u32::MAX as u64 - RIFF_PREFIX_BYTES;
 
 /// Control-side IEEE float32 WAV output. Stop capture, wait for the reader's
 /// `is_quiescent`, drain the tail, then call `finish` to patch lengths and report
-/// flush errors. `RecorderReader::record_wav` manages these steps. Dropping
+/// flush errors. The plain recording entry points
+/// ([`crate::PlainRecording::record_wav`]) manage these steps. Dropping
 /// this helper does not finalize a file or conceal a failed finalization.
 pub struct WavRecording<W: Write + Seek = BufWriter<File>> {
     writer: W,

@@ -3,7 +3,7 @@
 //! deliberately kept out of `ServiceGraph` so recording never enters the edit
 //! journal. The clocks are quantized to whole seconds to limit UI updates.
 use moiren_core::graph::NodeId;
-use moiren_engine::recorder::{RecordingState, RecordingStatus};
+use moiren_recorder::{RecordingState, RecordingStatus};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -101,7 +101,7 @@ impl RecordingPreview {
         &self,
         directory: &Path,
         format: RecordingFormat,
-        mp3: moiren_engine::recorder::Mp3Encoding,
+        mp3: moiren_recorder::Mp3Encoding,
         sample_rate: u32,
         channels: usize,
     ) -> Option<u64> {

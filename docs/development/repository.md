@@ -12,6 +12,7 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/moiren-engine` | DSP 处理器、图编译、buffer、`EngineHost` 托管运行时 | [moiren-engine](crates/moiren-engine.md) |
 | `crates/moiren-signal` | 有界 Latest/Stream 信号存储与发布所有权 | [moiren-signal](crates/moiren-signal.md) |
 | `crates/moiren-plugins` | CLAP/VST2/VST3 ABI、扫描、实时实例（叶子 crate） | [moiren-plugins](crates/moiren-plugins.md) |
+| `crates/audio/moiren-recorder` | 录制管线：格式 sink（WAV/MP3/FLAC）、`moiren-recording` worker、managed/plain reader 录制入口 | [moiren-recorder](crates/moiren-recorder.md) |
 | `crates/audio/moiren-audio-clock` | 可移植时钟桥、伺服、SRC、延迟遥测与采集统计 | [moiren-audio-clock](crates/moiren-audio-clock.md) |
 | `crates/audio/moiren-vad-protocol` | VAD 驱动 ABI v2 契约、PCM 槽位簿记、引擎桥与 cfg(windows) 直连 owner | [moiren-vad-protocol](crates/moiren-vad-protocol.md) |
 | `crates/moiren-windows-audio` | 专业音频后端：WASAPI Shared/Exclusive、ASIO、引擎侧 capture/render、VAD 传输适配、探针 | [moiren-windows-audio](crates/moiren-windows-audio.md) |
@@ -45,14 +46,16 @@ core, engine → app-model → project → service
 i18n → project
 core, engine, plugins → plugin-host → service
 i18n → ui-kit → app
+engine → recorder → project / service → app
 ```
 
-`audio-clock` 与 `vad-protocol` 依赖 engine；`vad-protocol` 的契约测试套件 dev 依赖 `audio-clock`；两者都被 `windows-audio` 依赖。`windows-sessions` 只依赖 `audio-clock`（`NATIVE_SAMPLE_RATE` 常量），被 `windows-audio`、`service` 与 `app` 依赖。`threads` 只依赖 `plugins`（`ThreadGuard::enter` 的 CLAP 线程 tag 预热），被 `engine`、`plugin-host`、`windows-audio`、`service` 与 `app` 直接依赖。
+`audio-clock` 与 `vad-protocol` 依赖 engine；`vad-protocol` 的契约测试套件 dev 依赖 `audio-clock`；两者都被 `windows-audio` 依赖。`windows-sessions` 只依赖 `audio-clock`（`NATIVE_SAMPLE_RATE` 常量），被 `windows-audio`、`service` 与 `app` 依赖。`threads` 只依赖 `plugins`（`ThreadGuard::enter` 的 CLAP 线程 tag 预热），被 `engine`、`plugin-host`、`windows-audio`、`service` 与 `app` 直接依赖。`recorder` 只依赖 `engine`（queue 端点）与 `threads`（worker 登记），被 `project`、`service` 与 `app` 直接依赖；engine 不重导出旧 `recorder::` worker/sink 路径。
 
 - `moiren-core` 是叶子，仅依赖 `thiserror`；不得引入 engine、平台或 UI 依赖。
 - `moiren-signal`、`moiren-plugins` 也是叶子；`plugins` 不得依赖任何 `moiren-*` crate，由 engine 适配。
 - `moiren-threads`（`crates/foundation/`）是引擎之下的叶子：只依赖 `moiren-plugins`（`ThreadGuard::enter` 为 RT 线程预热 CLAP 线程 tag 的 TLS 分配，使首块零分配；这是它唯一且有意为之的 `moiren-*` 依赖），不得依赖 engine、transport 或 UI crate；各消费方（含 engine 自身）直接依赖它，engine 不重导出旧 `threads` 路径。
 - `moiren-audio-clock`、`moiren-vad-protocol` 不得依赖任何平台 transport crate；平台耦合只留在 `moiren-windows-audio`（它经再导出保持原有路径与公开面）。
+- `moiren-recorder`（`crates/audio/`）只做控制侧录制管线：只依赖 `moiren-engine` 与 `moiren-threads`，不得依赖平台 transport 或 UI crate；文件 IO 只在 `moiren-recording` worker 线程上运行。
 - `moiren-windows-sessions` 是叶子：只依赖 `moiren-audio-clock` 与 `windows`（图标提取），不得依赖 `moiren-windows-audio`；边保持 transport → sessions 单向。
 - `moiren-windows-audio` 不依赖 app；`moiren-app` 是栈顶，可依赖所有库 crate。
 - `moiren-i18n`（`crates/foundation/`）与 `crates/app/` 下的 `moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`i18n` 是不依赖任何 `moiren-*` crate 的叶子，`app-model` 只依赖 `core` 与 `engine`，`project` 可以引用 `core`、`engine`、`app-model` 与 `i18n`，不能反向依赖服务。

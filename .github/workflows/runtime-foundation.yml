@@ -130,14 +130,13 @@ jobs:
             # vad_native/vad_active_lifecycle read endpoint identity through
             # the probe-tools module (audit 03-5), so the examples lane needs it.
             audio_feats+=",probe-tools"
-            if $has_engine; then audio_feats+=",moiren-engine/mp3,moiren-engine/flac"; fi
             cargo +stable nextest run --locked --no-tests=fail -p moiren-windows-audio --features "$audio_feats" --example vad_lifecycle --example vad_native --example vad_active_lifecycle
           fi
           cargo +stable test --locked --doc "${feature_flags[@]}" "${pkgs[@]}"
           if $has_engine; then
-            cargo +stable run --locked -p moiren-engine --features mp3,flac --example offline
-            cargo +stable run --locked -p moiren-engine --features mp3,flac --example logical_graph
-            cargo +stable run --locked -p moiren-engine --features mp3,flac --example managed_graph
+            cargo +stable run --locked -p moiren-engine --example offline
+            cargo +stable run --locked -p moiren-engine --example logical_graph
+            cargo +stable run --locked -p moiren-engine --example managed_graph
           fi
       - name: Test native-owner realtime contracts
         if: needs.changes.outputs.rtcheck == 'true'
@@ -215,14 +214,13 @@ jobs:
             # vad_native/vad_active_lifecycle read endpoint identity through
             # the probe-tools module (audit 03-5), so the examples lane needs it.
             audio_feats+=",probe-tools"
-            if $has_engine; then audio_feats+=",moiren-engine/mp3,moiren-engine/flac"; fi
             cargo +stable nextest run --locked --no-tests=fail -p moiren-windows-audio --features "$audio_feats" --example vad_lifecycle --example vad_native --example vad_active_lifecycle
           fi
           cargo +stable test --locked --doc "${feature_flags[@]}" "${pkgs[@]}"
           if $has_engine; then
-            cargo +stable run --locked -p moiren-engine --features mp3,flac --example offline
-            cargo +stable run --locked -p moiren-engine --features mp3,flac --example logical_graph
-            cargo +stable run --locked -p moiren-engine --features mp3,flac --example managed_graph
+            cargo +stable run --locked -p moiren-engine --example offline
+            cargo +stable run --locked -p moiren-engine --example logical_graph
+            cargo +stable run --locked -p moiren-engine --example managed_graph
           fi
       - name: Test native-owner realtime contracts
         if: needs.changes.outputs.rtcheck == 'true'

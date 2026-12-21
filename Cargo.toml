@@ -16,6 +16,7 @@ members = [
     "crates/desktop/moiren-ui-kit",
     "crates/audio/moiren-audio-clock",
     "crates/audio/moiren-vad-protocol",
+    "crates/audio/moiren-recorder",
     "crates/moiren-windows-sessions",
 ]
 exclude = ["vendor/gpui-pre"]

@@ -4579,6 +4579,7 @@ dependencies = [
  "moiren-plugin-host",
  "moiren-plugins",
  "moiren-project",
+ "moiren-recorder",
  "moiren-service",
  "moiren-signal",
  "moiren-threads",
@@ -4630,13 +4631,10 @@ name = "moiren-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "claxon",
- "flacenc",
  "moiren-core",
  "moiren-plugins",
  "moiren-signal",
  "moiren-threads",
- "mp3lame-encoder",
  "rtrb",
  "serde",
  "symphonia",
@@ -4684,9 +4682,23 @@ dependencies = [
  "moiren-core",
  "moiren-engine",
  "moiren-i18n",
+ "moiren-recorder",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moiren-recorder"
+version = "0.1.0"
+dependencies = [
+ "claxon",
+ "flacenc",
+ "moiren-core",
+ "moiren-engine",
+ "moiren-threads",
+ "mp3lame-encoder",
+ "serde",
 ]
 
 [[package]]
@@ -4702,6 +4714,7 @@ dependencies = [
  "moiren-plugin-host",
  "moiren-plugins",
  "moiren-project",
+ "moiren-recorder",
  "moiren-signal",
  "moiren-threads",
  "moiren-windows-audio",

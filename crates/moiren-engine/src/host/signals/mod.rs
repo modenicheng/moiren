@@ -32,7 +32,7 @@ pub use dynamics::{
 };
 pub use media::ManagedMediaFeed;
 use media::MediaEndpoint;
-pub use recorder::ManagedRecorderReader;
+pub use recorder::{ManagedRecorderReader, RecorderLease};
 use recorder::{ReaderSlot, RecorderEndpoint};
 pub use subscriptions::{
     ManagedLevelSubscription, ManagedLevelTopic, ManagedSignalSubscription,

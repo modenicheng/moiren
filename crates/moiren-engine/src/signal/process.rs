@@ -53,7 +53,12 @@ impl<'a> ProcessSignals<'a> {
         }
     }
 
-    pub(crate) fn empty(_call: &'a mut ()) -> Self {
+    /// The no-scope signals for control-side drivers of observers: tests and
+    /// harnesses that call `RtObserver::observe` outside a render call. Every
+    /// publish/demand/write through it reports the inactive-binding error, so
+    /// it grants no publishing power; the borrowed `()` token ties the value
+    /// to a call site instead of a stored default.
+    pub fn empty(_call: &'a mut ()) -> Self {
         Self {
             scope: None,
             marker: PhantomData,

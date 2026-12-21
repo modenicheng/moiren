@@ -3820,9 +3820,9 @@ fn mp3_recording_start_finalizes_a_playable_file_through_the_service_domain() {
         format: crate::service::RecordingFormat::Mp3,
         // Deliberately off-default knobs prove the settings ride the
         // request into the encoder, not just the default path.
-        mp3: moiren_engine::recorder::Mp3Encoding {
+        mp3: moiren_recorder::Mp3Encoding {
             bitrate_kbps: 192,
-            mode: moiren_engine::recorder::Mp3Mode::Vbr { quality: 4 },
+            mode: moiren_recorder::Mp3Mode::Vbr { quality: 4 },
         },
         flac: Default::default(),
     });
@@ -3874,7 +3874,7 @@ fn flac_recording_start_finalizes_a_playable_file_through_the_service_domain() {
         mp3: Default::default(),
         // An off-default level proves the setting rides the request into the
         // encoder; level 0 also exercises the smallest block preset.
-        flac: moiren_engine::recorder::FlacEncoding { level: 0 },
+        flac: moiren_recorder::FlacEncoding { level: 0 },
     });
     rig.wait(|r| r.c.recordings.phase(recorder) == Some(RecordingPhase::Recording));
     rig.request(AppRequest::StopRecording { node: recorder });

@@ -14,14 +14,22 @@ path = "tests/tests.rs"
 [features]
 test-support = []
 vad-integration-probe = []
+# Recording codec passthrough: the service builds MP3/FLAC sinks itself and
+# constructs the recording worker's destinations, so both features stay on by
+# default exactly like the engine's codec features were before the pipeline
+# moved to moiren-recorder.
+default = ["mp3", "flac"]
+mp3 = ["moiren-recorder/mp3"]
+flac = ["moiren-recorder/flac"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 log = { workspace = true }
 moiren-app-model = { path = "../moiren-app-model" }
 moiren-core = { path = "../../moiren-core" }
-moiren-engine = { path = "../../moiren-engine", features = ["mp3", "flac"] }
+moiren-engine = { path = "../../moiren-engine" }
 moiren-plugins = { path = "../../moiren-plugins" }
+moiren-recorder = { path = "../../audio/moiren-recorder" }
 moiren-project = { path = "../moiren-project" }
 moiren-signal = { path = "../../moiren-signal" }
 moiren-threads = { path = "../../foundation/moiren-threads" }

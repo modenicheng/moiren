@@ -23,7 +23,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 moiren-service = { path = "../app/moiren-service" }
 moiren-core = { path = "../moiren-core" }
 moiren-project = { path = "../app/moiren-project" }
-moiren-engine = { path = "../moiren-engine", features = ["mp3", "flac"] }
+moiren-engine = { path = "../moiren-engine" }
+# Recorder settings pages build the encoding values the service persists; the
+# codec features mirror the service so the UI steppers walk the real ladders.
+moiren-recorder = { path = "../audio/moiren-recorder", features = ["mp3", "flac"] }
 moiren-i18n = { path = "../foundation/moiren-i18n" }
 moiren-threads = { path = "../foundation/moiren-threads" }
 moiren-plugin-host = { path = "../desktop/moiren-plugin-host" }
