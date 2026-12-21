@@ -14,7 +14,7 @@
 use std::{
     ffi::c_void,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, TryLockError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
@@ -133,12 +133,15 @@ unsafe extern "system" fn handler_restart_component(
     if !this.is_null() && flags != 0 {
         // SAFETY: `this` is the first field of ComponentHandlerObject.
         let handler = unsafe { &*(this as *mut ComponentHandlerObject) };
+        // Host callbacks can be reached from a misbehaving plugin's audio
+        // thread, so this must never block: on lock contention we skip the
+        // callback; the dirty flag above is an independent, already-set atomic.
         handler.dirty.store(true, Ordering::Release);
-        let cb = handler
-            .callbacks
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let cb = match handler.callbacks.try_lock() {
+            Ok(guard) => guard.clone(),
+            Err(TryLockError::Poisoned(err)) => err.into_inner().clone(),
+            Err(TryLockError::WouldBlock) => None,
+        };
         if let Some(cb) = cb {
             cb.mark_dirty();
         }
@@ -155,18 +158,21 @@ unsafe extern "system" fn handler_perform_edit(
     }
     // SAFETY: `this` is the first field of a live ComponentHandlerObject.
     let handler = unsafe { &*(this as *mut ComponentHandlerObject) };
-    if let Ok(mut tx) = handler.ui_to_rt.lock() {
+    // Like `restart_component`, this host callback may be reached from a
+    // misbehaving plugin's audio thread, so nothing here may block: on
+    // contention we drop the regenerable event or callback, never wait.
+    if let Ok(mut tx) = handler.ui_to_rt.try_lock() {
         let _ = tx.push(PluginParamEvent {
             parameter: id,
             value,
         });
     }
     handler.dirty.store(true, Ordering::Release);
-    let cb = handler
-        .callbacks
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
+    let cb = match handler.callbacks.try_lock() {
+        Ok(guard) => guard.clone(),
+        Err(TryLockError::Poisoned(err)) => err.into_inner().clone(),
+        Err(TryLockError::WouldBlock) => None,
+    };
     if let Some(cb) = cb {
         cb.mark_dirty();
     }
