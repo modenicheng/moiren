@@ -1604,11 +1604,26 @@ fn a_seek_placed_while_a_switch_owns_the_worker_is_dropped() {
     );
 
     // Now drain and let the new track open: it must start from zero with
-    // its own length, untouched by the seek.
-    rig.pump_while(BLOCK, deadline, |status, _| {
+    // its own length, untouched by the seek. One block empties the parked
+    // ring — under the draining gate a read discards everything still
+    // queued — and pumping stops there: the worker finishes the switch on
+    // the drained ring without the consumer's help. Pumping through the
+    // completion races the open instead: `open_track` queues the prefill
+    // and flips the gate to `Playing` before it publishes
+    // `switching == false`, so a block served inside that window advances
+    // the position before any status read can see the switch end (this
+    // read 256 here once — the same window the new-load test above had to
+    // close by stopping its pump). With the consumer parked for the rest
+    // of the wait, the completing status read cannot race the flag.
+    rig.pump(BLOCK);
+    assert_eq!(
+        rig.source.queued_frames(),
+        0,
+        "the draining gate discarded the parked audio"
+    );
+    let opened = rig.wait_for(deadline, |status| {
         status.load_id == second && !status.switching
     });
-    let opened = rig.session.status();
     assert_eq!(opened.state, PlaybackState::Playing, "{opened:?}");
     assert_eq!(opened.load_id, second);
     assert_eq!(
