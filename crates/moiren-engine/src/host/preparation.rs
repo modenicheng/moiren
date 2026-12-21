@@ -274,6 +274,33 @@ fn bind_host_processors<S: ProcessingSample>(
                 .find(|value| value.target == ParameterTarget::Node { node, parameter })
                 .map_or(fallback, |value| value.value)
         };
+        /// Binds one dynamics node: resolves recorded parameter intent
+        /// through the kernel's own settings resolver, prepares the paired
+        /// publishers and the work point from the host signal hub, then
+        /// records the settings in [`NodeBindings`]. The optional fourth
+        /// argument names the detector-level publisher that Ducker's binding
+        /// alone carries; its topic is prepared under the reduction
+        /// publisher's key, the same key the effective-source topic uses.
+        macro_rules! bind_dynamics {
+            ($kernel:ident, $settings:expr, $bind:ident $(, $detector:ident)?) => {{
+                let settings = $kernel::resolve_settings($settings, initial);
+                let publishers = prepare_dynamics_publishers(
+                    shared,
+                    bindings,
+                    node,
+                    ReductionKind::$kernel,
+                    signals,
+                )
+                .map_err(Diagnostic::Backend)?;
+                $(
+                    let $detector = shared
+                        .signals
+                        .prepare_detector_level(node, publishers.reduction.erase().key(), signals)
+                        .map_err(Diagnostic::Backend)?;
+                )?
+                bindings.$bind(node, settings, publishers $(, $detector)?)
+            }};
+        }
         let bind_analyzer = || {
             let logical = job
                 .project
@@ -301,16 +328,7 @@ fn bind_host_processors<S: ProcessingSample>(
                 bindings.bind_pan_with_stereo(node, position, mono, swap)
             }
             NodeConfig::Compressor(settings) => {
-                let settings = Compressor::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Compressor,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_compressor_with_signals(node, settings, publishers)
+                bind_dynamics!(Compressor, *settings, bind_compressor_with_signals)
             }
             NodeConfig::Eq(settings) => {
                 // Observe the EQ's own post-strip output without inserting
@@ -321,56 +339,16 @@ fn bind_host_processors<S: ProcessingSample>(
                     .and_then(|()| bindings.observe_output(output, analyzer))
             }
             NodeConfig::Ducker(settings) => {
-                let settings = Ducker::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Ducker,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                let detector_level = shared
-                    .signals
-                    .prepare_detector_level(node, publishers.reduction.erase().key(), signals)
-                    .map_err(Diagnostic::Backend)?;
-                bindings.bind_ducker_with_signals(node, settings, publishers, detector_level)
+                bind_dynamics!(Ducker, *settings, bind_ducker_with_signals, detector_level)
             }
             NodeConfig::Gate(settings) => {
-                let settings = Gate::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Gate,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_gate_with_signals(node, settings, publishers)
+                bind_dynamics!(Gate, *settings, bind_gate_with_signals)
             }
             NodeConfig::Expander(settings) => {
-                let settings = Expander::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Expander,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_expander_with_signals(node, settings, publishers)
+                bind_dynamics!(Expander, *settings, bind_expander_with_signals)
             }
             NodeConfig::Limiter(settings) => {
-                let settings = Limiter::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Limiter,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_limiter_with_signals(node, settings, publishers)
+                bind_dynamics!(Limiter, *settings, bind_limiter_with_signals)
             }
             NodeConfig::Delay(settings) => {
                 bindings.bind_delay(node, Delay::resolve_settings(*settings, initial))

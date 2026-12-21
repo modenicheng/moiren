@@ -6,8 +6,8 @@ use moiren_core::{
 use moiren_engine::{
     host::*,
     processor::{
-        Compressor, CompressorSettings, EffectiveSource, GateSettings, LimiterSettings,
-        SidechainSettings, SidechainSource,
+        Compressor, CompressorSettings, DuckerSettings, EffectiveSource, ExpanderSettings,
+        GateSettings, LimiterSettings, SidechainSettings, SidechainSource,
     },
 };
 use std::{
@@ -427,4 +427,72 @@ fn a_graph_without_dynamics_nodes_has_no_effective_sources() {
         snapshot.execution == ExecutionState::Running
     });
     assert!(observer.effective_sources().is_empty());
+}
+
+/// Every builtin dynamics kind binds through preparation: the paired
+/// publishers, the work point and the reduction/effective-source readings
+/// all appear on the confirmed node's topics. Ducker's default external
+/// detector has no wired sidechain key, so its effective source reads
+/// `ExternalSilent` and its work point carries no dot.
+#[test]
+fn every_dynamics_kind_binds_with_paired_publishers() {
+    let cases: [(NodeKind, NodeConfig, EffectiveSource); 5] = [
+        (
+            NodeKind::Compressor,
+            NodeConfig::Compressor(CompressorSettings::default()),
+            EffectiveSource::Internal,
+        ),
+        (
+            NodeKind::Ducker,
+            NodeConfig::Ducker(DuckerSettings::default()),
+            EffectiveSource::ExternalSilent,
+        ),
+        (
+            NodeKind::Expander,
+            NodeConfig::Expander(ExpanderSettings::default()),
+            EffectiveSource::Internal,
+        ),
+        (
+            NodeKind::Gate,
+            NodeConfig::Gate(GateSettings::default()),
+            EffectiveSource::Internal,
+        ),
+        (
+            NodeKind::Limiter,
+            NodeConfig::Limiter(LimiterSettings::default()),
+            EffectiveSource::Internal,
+        ),
+    ];
+    for (kind, config, expected_source) in cases {
+        let (project, _input, node, _output) = dynamics_project(kind, config);
+        let host = EngineHost::<f64>::open(HostConfig::default(), project, FakeBackend::default())
+            .unwrap();
+        let observer = host.observer();
+        wait(&observer, |snapshot| {
+            snapshot.execution == ExecutionState::Running
+        });
+        let sources = observer.effective_sources();
+        assert_eq!(sources[&node].kind(), kind, "{kind:?}");
+        let mut effective = sources[&node].subscribe().unwrap();
+        let source = wait_until("effective source did not publish", TIMEOUT, || {
+            effective.read_latest()
+        });
+        assert_eq!(source, expected_source, "{kind:?}");
+        let reduction = &observer.gain_reduction_sources()[&node];
+        let mut reading = reduction.subscribe().unwrap();
+        let value = wait_until("gain reduction did not publish", TIMEOUT, || {
+            reading.read_latest()
+        });
+        assert!(value.is_finite(), "{kind:?}: {value}");
+        let mut points = reduction.subscribe_work_point().unwrap();
+        let point = wait_until("work point did not publish", TIMEOUT, || {
+            points.read_latest()
+        });
+        if kind == NodeKind::Ducker {
+            assert_eq!(point, None, "{kind:?}");
+        } else {
+            assert!(point.is_some(), "{kind:?}");
+        }
+        drop(host);
+    }
 }
