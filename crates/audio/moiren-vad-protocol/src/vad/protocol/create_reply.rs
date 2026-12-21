@@ -17,19 +17,40 @@ pub(crate) fn decode_create_reply(
     channels: Channels,
 ) -> Result<CreateReply, ProtocolError> {
     validate_header(bytes, SNAPSHOT_SIZE)?;
-    if read_u32(bytes, 16) == DEFERRED_REPLY_KIND {
+    if read_u32(bytes, CREATE_DEFERRED_KIND_OFFSET) == DEFERRED_REPLY_KIND {
         if capabilities.flags() & CAP_CREATE_DEFERRED == 0 {
             return Err(ProtocolError::Inconsistent(
                 "CREATE deferral was not negotiated",
             ));
         }
         capabilities.validate_create(intent, channels)?;
-        let mut expected = request_header::<SNAPSHOT_SIZE>();
-        write_u32(&mut expected, 16, DEFERRED_REPLY_KIND);
-        write_u32(&mut expected, 20, intent as u32);
-        write_u32(&mut expected, 24, channels as u32);
-        write_u64(&mut expected, 40, capabilities.session_epoch());
-        expected[72..88].copy_from_slice(&id.to_le_bytes());
+        // Build the whole reply from the header's field offsets; the sentinel
+        // makes any byte no published field covers a deliberate mismatch.
+        let mut expected = [0xFF_u8; SNAPSHOT_SIZE];
+        write_u32(&mut expected, HEADER_SIZE_OFFSET, SNAPSHOT_SIZE as u32);
+        write_u32(&mut expected, HEADER_VERSION_OFFSET, ABI_VERSION);
+        write_u64(&mut expected, CREATE_DEFERRED_ENDPOINT_ID_OFFSET, 0);
+        write_u32(
+            &mut expected,
+            CREATE_DEFERRED_KIND_OFFSET,
+            DEFERRED_REPLY_KIND,
+        );
+        write_u32(&mut expected, CREATE_DEFERRED_INTENT_OFFSET, intent as u32);
+        write_u32(
+            &mut expected,
+            CREATE_DEFERRED_CHANNELS_OFFSET,
+            channels as u32,
+        );
+        expected[CREATE_DEFERRED_RESERVED0_OFFSET..CREATE_DEFERRED_SESSION_EPOCH_OFFSET].fill(0);
+        write_u64(
+            &mut expected,
+            CREATE_DEFERRED_SESSION_EPOCH_OFFSET,
+            capabilities.session_epoch(),
+        );
+        expected[CREATE_DEFERRED_RESERVED1_OFFSET..CREATE_DEFERRED_STABLE_ID_OFFSET].fill(0);
+        expected[CREATE_DEFERRED_STABLE_ID_OFFSET..CREATE_DEFERRED_STABLE_ID_OFFSET + 16]
+            .copy_from_slice(&id.to_le_bytes());
+        expected[CREATE_DEFERRED_RESERVED2_OFFSET..].fill(0);
         // This acknowledgment carries no owned key. Any unexpected bit keeps
         // CREATE uncertain rather than authorizing a retry after partial work.
         if bytes != expected {
