@@ -505,6 +505,9 @@ impl Admission {
             .store(revision.unwrap_or(0), Ordering::Release);
         ticket
     }
+    // The second ticket load is deliberate: `set()` zeroes the revision, bumps
+    // the ticket, then stores the new revision. A reader that saw the old
+    // ticket before the bump can see the new revision after it and must fail here.
     pub fn matches(&self, ticket: u64, revision: u64) -> bool {
         revision != 0
             && self.ticket.load(Ordering::Acquire) == ticket
