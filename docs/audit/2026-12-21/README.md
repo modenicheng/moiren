@@ -179,6 +179,38 @@
 - 12-10 的"三轮审计共同未解主线"GraphFault 伞：本轮补充了两条更具体的证据——08-6（候选编辑路径的 core Display 直入 fault 且绕过守卫）与 04-5（engine 残余 String 面的精确清单）——建议并入伞的收口一并处理（批次 3）。
 - 11-09 "明确不建议"项与 11-11 冻结项：本轮未触碰；所有拆分建议都明确写了"不做什么"。
 
+## 整改对账（2026-12-21，分支 `refactor/audit-1221`，57 提交，未推送）
+
+整改在 worktree 分支上按 ID 原子提交（Conventional Commits，正文引用审计 ID）；每波结束串行跑门：`cargo fmt --check`、`cargo clippy --all-targets -D warnings`（engine `mp3,flac`、service `test-support,vad-integration-probe`、windows-audio `vad-probe,probe-tools`、app `vad-integration-probe,ui-profiler,component-gallery`）、`cargo test --workspace --exclude moiren-app`、`cargo test -p moiren-app --features gpui-test,vad-integration-probe`（773 + 42 + 示例 58）、`tools/rt-check`（109）、`.github/scripts/detect-changes.test.sh`（229）。本地构建须把 `CARGO_TARGET_DIR` 放到工作区外（DSH 沙箱把工作区树标为 Low IL，`target/` 内的 build script 拉不起 `cl.exe`，MSVC D8050）。
+
+状态：✅ 已整改 · ⏸ 按既有决议缓做 · ❌ 前提不成立/不做 · 🔵 未排期（P3，记录）。
+
+| 分片 | ✅ | ⏸ / ❌ / 🔵 |
+|---|---|---|
+| 01 | 01-1、01-2、01-3、01-5、01-6、01-7（UiState 暴露的 4 个类型保持 `pub`，`raw_levels` 改 `cfg(test)`）、01-8（测试迁出；`MeterSubscriptions` 有 shell/mixer 消费者，保留） | ⏸ 01-4（随 F-1） |
+| 02 | 02-1、02-2、02-3（经 sessions 叶子 crate，无镜像结构体）、02-6、02-7、02-8、02-9、02-10 | ⏸ 02-4、02-5（F-1 证据） |
+| 03 | 03-1、03-2、03-3（差分 427 文件零差异后合并 lexer）、03-4、03-5、03-7、03-9、03-10 | ⏸ 03-6（存档）、03-8（已文档化权衡） |
+| 04 | 04-1、04-3、04-4、04-5、04-7、04-8 | ❌ 04-6（`record_rebindable_now` 不保留 plain 语义，见下）；⏳ 04-2（批次 7，待拍板） |
+| 05 | k1（四核块级常量，golden 位等价 + 新测试）、k2、k3、k4、k5、k6、k7、k8、k9、k10、k11 | — |
+| 06 | 06-1（行模型迁入 `moiren-windows-sessions`，COM worker 留 audio，见下）、06-2、06-3、06-4、06-5、06-6、06-7、06-9、06-11 | 🔵 06-8（ASIO detach 忙等 2 s）、06-10（示例平行客户端） |
+| 07 | 07-1、07-2、07-3、07-4、07-5、07-6、07-7（+ 回归修复）、07-8、07-10、07-11 | 🔵 07-9（10 ms QUERY 轮询，事件化需重新设计） |
+| 08 | 08-1、08-2、08-3（UI 直接依赖 sessions crate）、08-4、08-5、08-6、08-7 | — |
+| 09 | k1、k2、k3、k4、k5、k6、k7 | — |
+| 10 | 10-1（32/32 偏移）、10-2（80/80 SAFETY）、10-3、10-4、10-5、10-6、10-7 | — |
+
+**实施中对审计前提的修正**（主代理裁决）：
+
+- **06 §1.2 "session_mixer 传输路径 0 引用"不成立**：worker/meters/move/catalog/session gate 反向依赖 `win32_raii`、`process_loopback`、`negotiation` 共 5 条边。实际拆出的 `moiren-windows-sessions`（tier 49，portable）只含行模型 + meter readings + icons（≈736 行）；UI 的全部 session 类型消费已脱离传输 crate（主目标达成）。全量迁出需先设 `win32_raii` 基座 crate + meter spawn 注入——未排期。
+- **04-6 "迁出 `record_*` 家族可行"不成立**：`RecorderReader::record_rebindable` 无条件 `skip_queued()` 且会话结束后不归还 hub slot，`tests/host/recording.rs` 的多条断言会失效。`record_*` 与 `SessionSpawn::Plain` 原样保留。这也意味着 04-2 第 2 步需要改为依赖倒举（engine 定义录制 spawner 钩子，service 注册）——**待拍板**。
+- **07-7 引入回归，rt-check 抓到**：`Transport::status` 两次读 `failure()` 是有意的（`cancel()` 可能在辅助 cancel 钩子里 panic，panic 要成为上报的失败）。已恢复并加注释说明。
+- **06-5 审计证据偏差**：`examples/asio_probe.rs` 原本缺 `required-features`；`vad_*` 示例用 anyhow，需进 dev-deps。均已修正。
+
+**未做与待拍板**：
+
+- 批次 7（engine media/recorder 出 crate）：第 1 步 `threads.rs` 独立成 crate 可直接做；第 2–4 步依赖上面的录制 spawner 倒置设计。
+- 批次 8（虚拟设备栈出 crate）：与 sessions 全量迁出共享同一前置（`win32_raii` 基座 crate）。
+- 07-9、06-8、06-10：P3，记录不排期。
+
 ## 批次日志
 
 | 批 | 代理 | 状态 |
