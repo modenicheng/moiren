@@ -37,6 +37,7 @@ pub mod vst3;
 mod guard;
 mod instance;
 mod module;
+mod plumbing;
 
 pub use editor::{
     EditorHostCallbacks, EditorSize, NoopEditorCallbacks, PluginController, PluginInstanceId,

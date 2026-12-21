@@ -31,6 +31,7 @@ use crate::{
     guard::guarded,
     instance::{PluginInstance, PluginProcessAudio},
     module::{SharedModule, acquire_module},
+    plumbing,
     spec::{
         PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
         PluginParameterSpec, PluginProcessError,
@@ -570,7 +571,8 @@ fn instantiate_parts(
         .as_ref()
         .is_some_and(|layout| layout.main_flag_misplaced)
     {
-        eprintln!(
+        log::warn!(
+            target: "moiren::plugins",
             "clap audio ports for {}: CLAP_AUDIO_PORT_IS_MAIN sits off index 0; keeping index 0 as the main port",
             source.path.display()
         );
@@ -647,21 +649,15 @@ fn instantiate_parts(
     // order. Outputs: the main port first, then every aux output — whose
     // runs are re-pointed at the port's scratch plane on every call.
     let main_input_channels = input_channels as usize;
-    let mut input_slots = main_input_channels;
-    let mut aux_input_offsets = Vec::with_capacity(descriptor.buses.aux_inputs.len());
-    for bus in &descriptor.buses.aux_inputs {
-        aux_input_offsets.push(input_slots);
-        input_slots += bus.channels as usize;
-    }
-    let mut input_ptrs = vec![std::ptr::null_mut::<f32>(); input_slots].into_boxed_slice();
+    let input_plan =
+        plumbing::ChannelPlan::from_buses(main_input_channels, &descriptor.buses.aux_inputs);
+    let mut input_ptrs =
+        vec![std::ptr::null_mut::<f32>(); input_plan.total_channels()].into_boxed_slice();
     let main_output_channels = output_channels as usize;
-    let mut output_slots = main_output_channels;
-    let mut aux_output_offsets = Vec::with_capacity(descriptor.buses.aux_outputs.len());
-    for bus in &descriptor.buses.aux_outputs {
-        aux_output_offsets.push(output_slots);
-        output_slots += bus.channels as usize;
-    }
-    let mut output_ptrs = vec![std::ptr::null_mut::<f32>(); output_slots].into_boxed_slice();
+    let output_plan =
+        plumbing::ChannelPlan::from_buses(main_output_channels, &descriptor.buses.aux_outputs);
+    let mut output_ptrs =
+        vec![std::ptr::null_mut::<f32>(); output_plan.total_channels()].into_boxed_slice();
     // One table slot per declared port keeps `ClapProcess.audio_inputs` at
     // the plugin's own port indices; the main port sits at index 0 per the
     // official header, holes (ports whose `get` failed at discovery) occupy
@@ -678,17 +674,14 @@ fn instantiate_parts(
                 latency: 0,
                 constant_mask: 0,
             }
-        } else if let Some(slot) = descriptor
-            .buses
-            .aux_inputs
-            .iter()
-            .position(|bus| bus.index == index)
+        } else if let Some(slot) =
+            plumbing::slot_of_native(&descriptor.buses.aux_inputs, index as usize)
         {
             // SAFETY: the run base is inside the never-moving `input_ptrs`
-            // storage (the offsets sum exactly to its length). At rest the
-            // port counts as unrouted; the RT path stamps the real verdict
-            // before the plugin ever sees the entry.
-            let base = unsafe { input_ptrs.as_mut_ptr().add(aux_input_offsets[slot]) };
+            // storage (the plan's offsets sum exactly to its length). At
+            // rest the port counts as unrouted; the RT path stamps the real
+            // verdict before the plugin ever sees the entry.
+            let base = unsafe { plumbing::run_base(input_ptrs.as_mut_ptr(), &input_plan, slot) };
             input_port_entry(
                 base,
                 descriptor.buses.aux_inputs[slot].channels as usize,
@@ -715,15 +708,12 @@ fn instantiate_parts(
                 latency: 0,
                 constant_mask: 0,
             }
-        } else if let Some(slot) = descriptor
-            .buses
-            .aux_outputs
-            .iter()
-            .position(|bus| bus.index == index)
+        } else if let Some(slot) =
+            plumbing::slot_of_native(&descriptor.buses.aux_outputs, index as usize)
         {
             // SAFETY: the run base is inside the never-moving `output_ptrs`
-            // storage (the offsets sum exactly to its length).
-            let base = unsafe { output_ptrs.as_mut_ptr().add(aux_output_offsets[slot]) };
+            // storage (the plan's offsets sum exactly to its length).
+            let base = unsafe { plumbing::run_base(output_ptrs.as_mut_ptr(), &output_plan, slot) };
             ClapAudioBuffer {
                 data32: base,
                 data64: std::ptr::null_mut(),
@@ -748,20 +738,8 @@ fn instantiate_parts(
     // hint set. Each extra output port gets a scratch plane with the same
     // bounds: cleared before every call, discarded after.
     let plane_frames = max_block_frames.max(1) as usize;
-    let aux_zero_planes: Box<[Box<[f32]>]> = descriptor
-        .buses
-        .aux_inputs
-        .iter()
-        .map(|bus| vec![0.0f32; bus.channels as usize * plane_frames].into_boxed_slice())
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let output_zero_planes: Box<[Box<[f32]>]> = descriptor
-        .buses
-        .aux_outputs
-        .iter()
-        .map(|bus| vec![0.0f32; bus.channels as usize * plane_frames].into_boxed_slice())
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
+    let aux_zero_planes = plumbing::zero_planes(&descriptor.buses.aux_inputs, plane_frames);
+    let output_zero_planes = plumbing::zero_planes(&descriptor.buses.aux_outputs, plane_frames);
     let event_capacity = (parameters.len() + 256).max(256);
     let mut in_events = Box::new(EventQueue {
         list: ClapInputEvents {
@@ -994,17 +972,7 @@ impl PluginInstance for ClapAudio {
         for (slot, bus) in self.descriptor.buses.aux_inputs.iter().enumerate() {
             let native = bus.index as usize;
             let channels = bus.channels as usize;
-            if let Some(aux) = aux_inputs.get(slot) {
-                debug_assert!(
-                    !aux.connected || aux.channels.len() == channels,
-                    "connected aux inputs arrive channel-adapted to the declared width"
-                );
-            }
-            // A zero-width port has no rows to fill; its entry already
-            // reports channel_count 0 from instantiation.
-            if channels == 0 {
-                continue;
-            }
+            plumbing::assert_connected_aux_width(aux_inputs, slot, channels);
             // The native index comes from discovery's enumeration while the
             // table length comes from the declared port count read at the
             // same time; a misreporting plugin must not panic the audio
@@ -1018,30 +986,12 @@ impl PluginInstance for ClapAudio {
             // port's `channels` slots inside the never-moving pointer
             // storage.
             let slots = unsafe { std::slice::from_raw_parts_mut(entry.data32, channels) };
-            match aux_inputs
-                .get(slot)
-                .filter(|aux| aux.connected && aux.channels.len() == channels)
-            {
-                Some(aux) => {
-                    for (target, source) in slots.iter_mut().zip(aux.channels) {
-                        *target = source.as_ptr() as *mut f32;
-                    }
-                    entry.constant_mask = 0;
-                }
-                None => {
-                    let frames = plane.len() / channels.max(1);
-                    debug_assert!(
-                        block_frames <= frames,
-                        "block length must not exceed the zero plane's per-row capacity"
-                    );
-                    for (row, target) in slots.iter_mut().enumerate() {
-                        // SAFETY: the plane holds channels × frames samples
-                        // and is never written.
-                        *target = unsafe { plane.as_ptr().add(row * frames) } as *mut f32;
-                    }
-                    entry.constant_mask = constant_mask(channels);
-                }
-            }
+            let verdict =
+                plumbing::refresh_aux_input(slots, plane, aux_inputs, slot, channels, block_frames);
+            entry.constant_mask = match verdict {
+                plumbing::AuxVerdict::Routed => 0,
+                plumbing::AuxVerdict::Zeroed => constant_mask(channels),
+            };
         }
         // Extra output ports (design 27 §4.2.4): every declared port gets a
         // buffer, so each aux output is fed the host's own scratch plane —
@@ -1049,28 +999,20 @@ impl PluginInstance for ClapAudio {
         for (slot, bus) in self.descriptor.buses.aux_outputs.iter().enumerate() {
             let native = bus.index as usize;
             let channels = bus.channels as usize;
-            if channels == 0 {
-                continue;
-            }
             // Same bounds-check defense as the aux inputs above.
             let Some(entry) = self.output_buffers.get_mut(native) else {
                 continue;
             };
-            let plane = &mut self.output_zero_planes[slot];
-            plane.fill(0.0);
-            let frames = plane.len() / channels;
-            debug_assert!(
-                block_frames <= frames,
-                "block length must not exceed the scratch plane's per-row capacity"
-            );
             // SAFETY: the entry's run was stamped at instantiation to this
             // port's `channels` slots inside the never-moving pointer
             // storage.
             let slots = unsafe { std::slice::from_raw_parts_mut(entry.data32, channels) };
-            for (row, target) in slots.iter_mut().enumerate() {
-                // SAFETY: the plane holds channels × frames samples.
-                *target = unsafe { plane.as_mut_ptr().add(row * frames) };
-            }
+            plumbing::refresh_scratch_output(
+                slots,
+                &mut self.output_zero_planes[slot],
+                channels,
+                block_frames,
+            );
         }
         let mut count = 0usize;
         while count < self.in_events.events.len() {

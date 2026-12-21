@@ -35,6 +35,7 @@ use crate::{
     editor::{PluginController, SplitPluginInstance, SplitPluginPair},
     instance::{PluginInstance, PluginProcessAudio},
     module::{SharedModule, acquire_module},
+    plumbing,
     spec::{
         PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
         PluginParameterSpec, PluginProcessError,
@@ -513,7 +514,8 @@ fn instantiate_split_typed(
     let bus_layout = match discovered {
         Ok(discovered) => discovered.layout,
         Err(error) => {
-            eprintln!(
+            log::warn!(
+                target: "moiren::plugins",
                 "vst3 bus discovery failed for {}: {error}; continuing with no auxiliary buses",
                 source.name
             );
@@ -762,13 +764,9 @@ fn instantiate_split_typed(
     // the main bus first, then every exposed auxiliary input in descriptor
     // order. Outputs: only the main bus is fed.
     let main_channels = output_channels as usize;
-    let mut input_slots = main_channels;
-    let mut aux_input_offsets = Vec::with_capacity(bus_layout.aux_inputs.len());
-    for bus in &bus_layout.aux_inputs {
-        aux_input_offsets.push(input_slots);
-        input_slots += bus.channels as usize;
-    }
-    let mut input_ptrs = vec![std::ptr::null_mut::<f32>(); input_slots].into_boxed_slice();
+    let input_plan = plumbing::ChannelPlan::from_buses(main_channels, &bus_layout.aux_inputs);
+    let mut input_ptrs =
+        vec![std::ptr::null_mut::<f32>(); input_plan.total_channels()].into_boxed_slice();
     let output_ptrs = vec![std::ptr::null_mut::<f32>(); main_channels].into_boxed_slice();
 
     // One table slot per *declared* bus keeps `ProcessData.inputs[i]` at
@@ -800,14 +798,10 @@ fn instantiate_split_typed(
     for index in 0..input_bus_count {
         let entry = if index == main_input_index {
             input_bus_entry(input_ptrs.as_mut_ptr(), main_channels, false)
-        } else if let Some(slot) = bus_layout
-            .aux_inputs
-            .iter()
-            .position(|bus| bus.index as usize == index)
-        {
+        } else if let Some(slot) = plumbing::slot_of_native(&bus_layout.aux_inputs, index) {
             // SAFETY: the run base is inside the never-moving `input_ptrs`
-            // storage (the offsets sum exactly to its length).
-            let base = unsafe { input_ptrs.as_mut_ptr().add(aux_input_offsets[slot]) };
+            // storage (the plan's offsets sum exactly to its length).
+            let base = unsafe { plumbing::run_base(input_ptrs.as_mut_ptr(), &input_plan, slot) };
             input_bus_entry(base, bus_layout.aux_inputs[slot].channels as usize, false)
         } else {
             // Inactive buses occupy their native slot with an empty entry
@@ -846,12 +840,7 @@ fn instantiate_split_typed(
     // every unconnected, absent, or width-mismatched bus with the silence
     // bits set.
     let plane_frames = max_block_frames.max(1) as usize;
-    let aux_zero_planes: Box<[Box<[f32]>]> = bus_layout
-        .aux_inputs
-        .iter()
-        .map(|bus| vec![0.0f32; bus.channels as usize * plane_frames].into_boxed_slice())
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
+    let aux_zero_planes = plumbing::zero_planes(&bus_layout.aux_inputs, plane_frames);
     // Engine automation + queued GUI edits can arrive in one block.
     // Keep headroom above the exposed parameter count for concurrent gestures.
     let queue_capacity = (parameters.len() + 256).max(MIN_PARAM_QUEUES);
@@ -1022,12 +1011,7 @@ impl PluginInstance for Vst3Audio {
         for (slot, bus) in self.core.descriptor.buses.aux_inputs.iter().enumerate() {
             let native = bus.index as usize;
             let channels = bus.channels as usize;
-            if let Some(aux) = aux_inputs.get(slot) {
-                debug_assert!(
-                    !aux.connected || aux.channels.len() == channels,
-                    "connected aux inputs arrive channel-adapted to the declared width"
-                );
-            }
+            plumbing::assert_connected_aux_width(aux_inputs, slot, channels);
             let plane = &self.aux_zero_planes[slot];
             // The native index comes from discovery's enumeration while the
             // table length comes from a later getBusCount; a misreporting
@@ -1041,30 +1025,18 @@ impl PluginInstance for Vst3Audio {
             // storage.
             let slots =
                 unsafe { std::slice::from_raw_parts_mut(entry.channel_buffers32, channels) };
-            match aux_inputs
-                .get(slot)
-                .filter(|aux| aux.connected && aux.channels.len() == channels)
-            {
-                Some(aux) => {
-                    for (target, source) in slots.iter_mut().zip(aux.channels) {
-                        *target = source.as_ptr() as *mut f32;
-                    }
-                    entry.silence_flags = 0;
-                }
-                None => {
-                    let frames = plane.len() / channels.max(1);
-                    debug_assert!(
-                        outputs.first().map_or(0, |c| c.len()) <= frames,
-                        "block length must not exceed the zero plane's per-row capacity"
-                    );
-                    for (row, target) in slots.iter_mut().enumerate() {
-                        // SAFETY: the plane holds channels × frames samples
-                        // and is never written.
-                        *target = unsafe { plane.as_ptr().add(row * frames) } as *mut f32;
-                    }
-                    entry.silence_flags = silence_mask(channels);
-                }
-            }
+            let verdict = plumbing::refresh_aux_input(
+                slots,
+                plane,
+                aux_inputs,
+                slot,
+                channels,
+                outputs.first().map_or(0, |c| c.len()),
+            );
+            entry.silence_flags = match verdict {
+                plumbing::AuxVerdict::Routed => 0,
+                plumbing::AuxVerdict::Zeroed => silence_mask(channels),
+            };
         }
         // Fill the parameter-change container field-directly: no FFI round
         // trip, no allocation, and the plugin reads it through the vtable.
