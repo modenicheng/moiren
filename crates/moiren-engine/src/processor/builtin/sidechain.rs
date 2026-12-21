@@ -1,8 +1,10 @@
 //! Shared sidechain detector conditioning for the builtin dynamics
 //! processors (design 27, S3a-3): detection-source selection, sidechain
 //! HPF/LPF, the audition crossfade coefficient and the linked-detection
-//! interpolation. The Compressor, Gate, Ducker and Limiter drive one conditioner
-//! each; production routing truth stays in the processor kernels.
+//! interpolation. One conditioner per kernel: compressor, gate/expander,
+//! limiter and ducker — the same consumer list [`super::dynamics`]'s module
+//! doc owns for the shared builtin support, so the two docs cannot drift.
+//! Production routing truth stays in the processor kernels.
 
 use super::dynamics::{resolve_bool, resolve_float, resolve_int, sanitize_sample_rate};
 use super::eq::filter::{Coefficients, State};

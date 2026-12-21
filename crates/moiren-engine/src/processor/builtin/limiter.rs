@@ -1,8 +1,9 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
-    resolve_float, sanitize_sample_rate, smooth, validate_float_domains, validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, constant_ramp_values,
+    db_to_gain, float_specs, resolve_float, sanitize_sample_rate, smooth_coefficient, smooth_step,
+    validate_float_domains, validate_sidechain_io,
 };
 use super::sidechain::{
     SidechainConditioner, SidechainControls, SidechainFrame, SidechainParamIds, SidechainSettings,
@@ -70,6 +71,36 @@ pub struct Limiter {
     gains: Box<[f64]>,
     was_linked: bool,
     signal: Option<DynamicsSignals>,
+}
+
+/// One frame's detector constants. Built from this frame's ramp samples on
+/// the per-frame path, or once per block from completed ramp targets (audit
+/// 05-k1) — both run [`LimiterBlock::per_frame`], so a hoisted block is
+/// bit-identical to the per-frame values it replaces.
+#[derive(Clone, Copy)]
+struct LimiterBlock {
+    values: [f64; 3],
+    threshold: f64,
+    input_gain: f64,
+    release_coefficient: f64,
+    hpf_hz: f64,
+    lpf_hz: f64,
+    link: f64,
+}
+
+impl LimiterBlock {
+    /// The same expressions the per-frame path always ran, now in one place.
+    fn per_frame(values: [f64; 3], side: [f64; 3], sample_rate: f64) -> Self {
+        Self {
+            threshold: db_to_gain(values[0]),
+            input_gain: db_to_gain(values[2]),
+            release_coefficient: smooth_coefficient(values[1], sample_rate),
+            values,
+            hpf_hz: side[0],
+            lpf_hz: side[1],
+            link: side[2],
+        }
+    }
 }
 
 impl std::fmt::Debug for Limiter {
@@ -224,20 +255,25 @@ impl Limiter {
     /// Advances one channel's limiter gain toward the frame's `peak` and
     /// returns it. Body moved verbatim from the pre-sidechain frame loop;
     /// only the state moved from `self` into the passed envelope, whose
-    /// per-channel slots the unlinked path advances (R-ae). `values` are the
-    /// raw ramp samples (threshold, release, input gain); the peak arrives
-    /// with the input gain already folded in by the detector fold.
-    fn envelope_gain(envelope: &mut LimiterEnvelope, peak: f64, values: [f64; 3], sr: f64) -> f64 {
-        let threshold = db_to_gain(values[0]);
-        let target = if peak > threshold {
-            threshold / peak
+    /// per-channel slots the unlinked path advances (R-ae). The frame
+    /// constants arrive preformed in `block` (audit 05-k1): the threshold
+    /// and input-gain conversions and the release smoothing fraction are
+    /// built once per frame — once per block when the ramps are at rest.
+    fn envelope_gain(envelope: &mut LimiterEnvelope, peak: f64, block: &LimiterBlock) -> f64 {
+        let target = if peak > block.threshold {
+            block.threshold / peak
         } else {
             1.0
         };
         envelope.gain = if target < envelope.gain {
             target
         } else {
-            smooth(envelope.gain, target, values[1], sr)
+            smooth_step(
+                envelope.gain,
+                target,
+                block.values[1],
+                block.release_coefficient,
+            )
         };
         envelope.gain
     }
@@ -284,6 +320,17 @@ impl Limiter {
         self.conditioner.set_sample_rate(sample_rate);
         let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
         let channels = io.channel_count();
+        // Audit 05-k1: when every core and sidechain ramp has completed, the
+        // per-frame samples are the bare ramp targets, so one block built
+        // from `constant_ramp_values` serves the whole frame loop. One active
+        // ramp keeps the per-frame construction below.
+        let hoisted = match (
+            constant_ramp_values(&ramps),
+            constant_ramp_values(&side_ramps),
+        ) {
+            (Some(values), Some(side)) => Some(LimiterBlock::per_frame(values, side, sample_rate)),
+            _ => None,
+        };
         for frame in 0..io.frames() {
             // Complete detection before overwriting any linked channel.
             for channel in 0..channels {
@@ -295,8 +342,14 @@ impl Limiter {
                     self.side_frame[channel] = feed.channel(channel)[frame].to_f64();
                 }
             }
-            let values = ramps.map(|ramp| ramp.sample(frame));
-            let [hpf_hz, lpf_hz, link] = side_ramps.map(|ramp| ramp.sample(frame));
+            let block = match hoisted {
+                Some(block) => block,
+                None => {
+                    let values = ramps.map(|ramp| ramp.sample(frame));
+                    let side = side_ramps.map(|ramp| ramp.sample(frame));
+                    LimiterBlock::per_frame(values, side, sample_rate)
+                }
+            };
             // Disjoint-field borrows: `sc` keeps the conditioner and its
             // (possibly borrowed-back) detection slice alive, while the
             // envelope, gain and flag updates below go through other fields.
@@ -307,13 +360,13 @@ impl Limiter {
                     source: controls.source,
                     audition: controls.audition,
                     hpf_enabled: controls.hpf_enabled,
-                    hpf_freq_hz: hpf_hz,
+                    hpf_freq_hz: block.hpf_hz,
                     lpf_enabled: controls.lpf_enabled,
-                    lpf_freq_hz: lpf_hz,
+                    lpf_freq_hz: block.lpf_hz,
                 },
             );
-            let input_gain = db_to_gain(values[2]);
-            if link >= 1.0 {
+            let input_gain = block.input_gain;
+            if block.link >= 1.0 {
                 // Linked fast path (the link >= 1.0 clause of R-ak),
                 // numerically the pre-sidechain kernel: the gained amplitude
                 // maximum drives slot 0's envelope and its gain serves every
@@ -321,9 +374,9 @@ impl Limiter {
                 let peak = (0..channels).fold(0.0_f64, |peak, channel| {
                     peak.max(sc.samples[channel].abs() * input_gain)
                 });
-                let gain = Self::envelope_gain(&mut self.envelopes[0], peak, values, sample_rate);
+                let gain = Self::envelope_gain(&mut self.envelopes[0], peak, &block);
                 if let Some(point) = point.as_deref_mut() {
-                    point.observe(peak, gain, values[2], 0.);
+                    point.observe(peak, gain, block.values[2], 0.);
                 }
                 self.gains[..channels].fill(gain);
                 self.was_linked = true;
@@ -343,16 +396,15 @@ impl Limiter {
                     peak.max(sc.samples[channel].abs() * input_gain)
                 });
                 for channel in 0..channels {
-                    let peak =
-                        linked_amplitude(sc.samples[channel].abs() * input_gain, peak_max, link);
-                    self.gains[channel] = Self::envelope_gain(
-                        &mut self.envelopes[channel],
-                        peak,
-                        values,
-                        sample_rate,
+                    let peak = linked_amplitude(
+                        sc.samples[channel].abs() * input_gain,
+                        peak_max,
+                        block.link,
                     );
+                    self.gains[channel] =
+                        Self::envelope_gain(&mut self.envelopes[channel], peak, &block);
                     if let Some(point) = point.as_deref_mut() {
-                        point.observe(peak, self.gains[channel], values[2], 0.);
+                        point.observe(peak, self.gains[channel], block.values[2], 0.);
                     }
                 }
             }

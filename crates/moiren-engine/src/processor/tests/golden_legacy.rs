@@ -24,9 +24,9 @@
 use crate::{buffer::FrameIo, sample::ProcessingSample};
 
 /// One-pole step from `current` toward `target` with time constant `ms`,
-/// copied from `builtin::dynamics::smooth`; see there for the `exp_m1`
-/// rationale. Renamed so the frozen copy can never silently track the
-/// production helper after a later edit.
+/// copied from `builtin::dynamics::smooth_step` + `smooth_coefficient`; see
+/// there for the `exp_m1` rationale. Renamed so the frozen copy can never
+/// silently track the production helper after a later edit.
 fn legacy_smooth(current: f64, target: f64, ms: f64, sample_rate: f64) -> f64 {
     if ms == 0.0 {
         target
