@@ -9,8 +9,8 @@ use super::{
 use crate::bridge::unsupported;
 use crate::codec::SampleCodec;
 use crate::negotiation::{
-    EnginePeriods, MAX_CHANNELS, SUBFORMAT_FLOAT, SUBFORMAT_PCM, exclusive_format_supported,
-    exclusive_frames_duration, initialize_exclusive,
+    EnginePeriods, MAX_CHANNELS, SUBFORMAT_FLOAT, SUBFORMAT_PCM, activate,
+    exclusive_format_supported, exclusive_frames_duration, initialize_exclusive,
 };
 use moiren_engine::{
     audio_config::SampleFormat,
@@ -21,7 +21,6 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient, IMMDevice,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
 };
-use windows::Win32::System::Com::CLSCTX_ALL;
 
 pub(super) struct SelectedFormat {
     pub(super) format: WAVEFORMATEXTENSIBLE,
@@ -189,9 +188,7 @@ pub(super) fn negotiate_exclusive(
         }
         // Failed initialization requires a fresh audio client.
         drop(client);
-        client = api("Activate(aligned client)", unsafe {
-            device.Activate(CLSCTX_ALL, None)
-        })?;
+        client = api("Activate(aligned client)", activate(device))?;
         api(
             "Initialize(Exclusive aligned)",
             // The shared negotiation helper owns the raw COM call; this map

@@ -21,18 +21,14 @@ use windows::{
         Media::Audio::{
             DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATEMASK_ALL,
             EDataFlow, IDeviceTopology, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
-            MMDeviceEnumerator,
         },
-        System::{
-            Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ},
-            Variant::VT_LPWSTR,
-        },
+        System::{Com::STGM_READ, Variant::VT_LPWSTR},
     },
     core::HSTRING,
 };
 
 use crate::{
-    negotiation::friendly_name,
+    negotiation::{activate, device_enumerator, device_id, friendly_name, get_device},
     win32_raii::{Apartment, take_string},
 };
 
@@ -124,7 +120,7 @@ fn endpoint_state(
     id: &str,
 ) -> Result<Option<DEVICE_STATE>, PlaybackError> {
     // SAFETY: the enumerator stays in its COM apartment and the ID is terminated.
-    let device = match unsafe { enumerator.GetDevice(&HSTRING::from(id)) } {
+    let device = match get_device(enumerator, id) {
         Ok(device) => device,
         Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
         Err(error) => return Err(enumeration_error("opening USB/IP audio device", error)),
@@ -192,9 +188,8 @@ fn find_endpoint(
 }
 
 fn enumerator() -> Result<IMMDeviceEnumerator, PlaybackError> {
-    // SAFETY: the caller holds its apartment until all COM objects are released.
-    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-        .map_err(|error| enumeration_error("creating IMMDeviceEnumerator", error))
+    // The caller holds its apartment until all COM objects are released.
+    device_enumerator().map_err(|error| enumeration_error("creating IMMDeviceEnumerator", error))
 }
 
 fn audio_devices(
@@ -219,10 +214,7 @@ fn device_at(devices: &IMMDeviceCollection, index: u32) -> Result<IMMDevice, Pla
 }
 
 fn endpoint_id(device: &IMMDevice) -> Result<String, PlaybackError> {
-    // SAFETY: GetId returns an owned COM task-memory string.
-    unsafe { device.GetId() }
-        .and_then(take_string)
-        .map_err(|error| enumeration_error("IMMDevice::GetId", error))
+    device_id(device).map_err(|error| enumeration_error("IMMDevice::GetId", error))
 }
 
 fn adapter_instance(
@@ -231,10 +223,10 @@ fn adapter_instance(
 ) -> windows::core::Result<String> {
     // SAFETY: all objects are apartment-local and the PROPVARIANT owns its string.
     unsafe {
-        let topology: IDeviceTopology = device.Activate(CLSCTX_ALL, None)?;
+        let topology: IDeviceTopology = activate(device)?;
         let connector = topology.GetConnector(0)?;
         let adapter_id = take_string(connector.GetDeviceIdConnectedTo()?)?;
-        let adapter = enumerator.GetDevice(&HSTRING::from(adapter_id))?;
+        let adapter = get_device(enumerator, &adapter_id)?;
         let property = adapter
             .OpenPropertyStore(STGM_READ)?
             .GetValue(&PKEY_Device_InstanceId)?;

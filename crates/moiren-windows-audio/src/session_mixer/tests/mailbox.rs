@@ -1,4 +1,5 @@
-use super::super::worker::Mailbox;
+use super::super::rows::Admission;
+use super::super::worker::{Endpoint, Mailbox, SnapshotInputs};
 use super::super::{ApplicationSession, EndpointSessions, SessionRowKind, SessionWrite};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -86,4 +87,72 @@ fn a_mute_write_replaces_the_rows_pending_write() {
     assert_eq!(write.endpoint, id);
     assert_eq!(write.generation, 5);
     assert_eq!(write.instances, instance);
+}
+
+#[test]
+fn unchanged_endpoint_content_keeps_the_published_snapshot_arc() {
+    let id = "endpoint".to_owned();
+    let admission = Admission {
+        token: [1, 2, 3],
+        serial: 7,
+    };
+    let state = EndpointSessions {
+        native_identity: [1, 2, 3],
+        generation: 5,
+        rows: vec![ApplicationSession {
+            key: "instance:session".to_owned(),
+            kind: SessionRowKind::Unknown,
+            name: None,
+            icon: None,
+            instances: vec!["session".to_owned()],
+            active: true,
+            can_move: false,
+            meter: None,
+            volume: Some(0.6),
+            mixed: false,
+            muted: false,
+        }],
+        error: None,
+        write_error: None,
+    };
+    let endpoints = BTreeMap::from([(
+        id.clone(),
+        Endpoint {
+            admission,
+            state: state.clone(),
+            subscription: None,
+        },
+    )]);
+    let admitted = BTreeMap::from([(id.clone(), admission)]);
+    let mut published: Arc<BTreeMap<String, EndpointSessions>> = Arc::new(BTreeMap::new());
+    let inputs = SnapshotInputs::new(&endpoints, &admitted);
+    assert!(inputs.apply_to(&mut published, &admitted));
+    let first = Arc::clone(&published);
+    assert_eq!(published.get(&id), Some(&state));
+
+    // Identical content on the next pass must not clone rows or swap the Arc.
+    assert!(!inputs.apply_to(&mut published, &admitted));
+    assert!(Arc::ptr_eq(&first, &published));
+
+    // A real metadata change rebuilds and publishes a fresh snapshot.
+    let mut changed = endpoints;
+    changed.get_mut(&id).unwrap().state.generation = 6;
+    let inputs = SnapshotInputs::new(&changed, &admitted);
+    assert!(inputs.apply_to(&mut published, &admitted));
+    assert!(!Arc::ptr_eq(&first, &published));
+    assert_eq!(published[&id].generation, 6);
+
+    // A mailbox admission change under the same endpoints removes the row.
+    let mut replaced = admitted.clone();
+    replaced.insert(
+        id.clone(),
+        Admission {
+            token: [1, 2, 4],
+            serial: 8,
+        },
+    );
+    let inputs = SnapshotInputs::new(&changed, &admitted);
+    assert!(inputs.apply_to(&mut published, &replaced));
+    assert!(published.is_empty());
+    assert!(!inputs.apply_to(&mut published, &replaced));
 }

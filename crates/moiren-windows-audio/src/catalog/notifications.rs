@@ -1,4 +1,4 @@
-use crate::win32_raii::Apartment;
+use crate::{negotiation::device_enumerator, win32_raii::Apartment};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -8,7 +8,7 @@ use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
         Media::Audio::*,
-        System::Com::{CLSCTX_ALL, CoCreateInstance, IAgileObject, IAgileObject_Impl},
+        System::Com::{IAgileObject, IAgileObject_Impl},
     },
     core::{PCWSTR, implement},
 };
@@ -52,8 +52,7 @@ fn listen(changed: Arc<AtomicBool>, stopped: mpsc::Receiver<()>) -> windows::cor
     // SAFETY: The worker owns an MTA and retains both COM interfaces until
     // the callback has been unregistered on this same thread.
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let enumerator: IMMDeviceEnumerator = device_enumerator()?;
         let callback: IMMNotificationClient = Notifications(changed.clone()).into();
         enumerator.RegisterEndpointNotificationCallback(&callback)?;
         // Cover changes between startup enumeration and registration.

@@ -1,7 +1,8 @@
 //! W00 software-device management. Fixed namespace; never install a driver.
 use crate::{
     catalog::{self, ApiFailure, CatalogSnapshot},
-    win32_raii::{Apartment, OwnedHandle, take_string},
+    negotiation::{device_enumerator, device_id},
+    win32_raii::{Apartment, OwnedHandle},
 };
 use serde::Serialize;
 use windows::{
@@ -11,10 +12,10 @@ use windows::{
             Enumeration::Pnp::{SWDeviceLifetimeHandle, SwDeviceGetLifetime, SwDeviceSetLifetime},
         },
         Foundation::{E_ACCESSDENIED, E_UNEXPECTED, HANDLE},
-        Media::Audio::{DEVICE_STATEMASK_ALL, IMMDeviceEnumerator, MMDeviceEnumerator, eAll},
+        Media::Audio::{DEVICE_STATEMASK_ALL, IMMDeviceEnumerator, eAll},
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
-            Com::{CLSCTX_ALL, CoCreateGuid, CoCreateInstance},
+            Com::CoCreateGuid,
             Threading::{GetCurrentProcess, OpenProcessToken},
         },
     },
@@ -44,8 +45,7 @@ fn all_audio_ids() -> Result<Vec<String>> {
     // SAFETY: `all_audio_ids` runs on the `run` thread after its Apartment has
     // initialized COM (directly or through `cycle`); in-process activation
     // returns an owned enumerator that stays alive for this function.
-    let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+    let enumerator: IMMDeviceEnumerator = device_enumerator()?;
     // SAFETY: `enumerator` is the live owned interface above on this Apartment
     // thread; EnumAudioEndpoints returns a new owned collection on success.
     let devices = unsafe {
@@ -59,9 +59,10 @@ fn all_audio_ids() -> Result<Vec<String>> {
     // no pointer arguments and only reads its interface.
     for i in 0..unsafe { devices.GetCount()? } {
         // SAFETY: `i` is an index below the count just returned for this live
-        // collection; Item returns an owned device whose GetId output becomes a
-        // CoTaskMem string owned by `take_string`.
-        ids.push(take_string(unsafe { devices.Item(i)?.GetId()? })?);
+        // collection; Item returns an owned device whose GetId output is
+        // transferred to `device_id`.
+        let device = unsafe { devices.Item(i)? };
+        ids.push(device_id(&device)?);
     }
     ids.sort();
     Ok(ids)

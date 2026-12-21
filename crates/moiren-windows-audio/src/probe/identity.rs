@@ -6,7 +6,10 @@
 //! which made another crate's `examples/` a de-facto interface (audit 03-5).
 //! Reuse only read-only topology identity from here, never the native probe's
 //! control owner.
-use crate::vad::{DeviceInterface, Intent};
+use crate::{
+    negotiation::{activate, get_device},
+    vad::{DeviceInterface, Intent},
+};
 use anyhow::{Context, ensure};
 use windows::{
     Win32::{
@@ -24,7 +27,7 @@ use windows::{
             DEVICE_STATE_ACTIVE, IDeviceTopology, IMMDevice, IMMDeviceEnumerator, eCapture, eRender,
         },
         System::{
-            Com::{CLSCTX_ALL, CoTaskMemFree, STGM_READ},
+            Com::{CoTaskMemFree, STGM_READ},
             Variant::VT_LPWSTR,
         },
     },
@@ -134,13 +137,13 @@ pub fn candidate(
     // connector supplies an opaque adapter ID for GetDevice, never string parsing.
     unsafe {
         let id = take_string(device.GetId()?)?;
-        let topology: IDeviceTopology = device.Activate(CLSCTX_ALL, None)?;
+        let topology: IDeviceTopology = activate(device)?;
         ensure!(
             topology.GetConnectorCount()? == 1,
             "endpoint has no unique connector"
         );
         let adapter_id = take_string(topology.GetConnector(0)?.GetDeviceIdConnectedTo()?)?;
-        let adapter = enumerator.GetDevice(&HSTRING::from(adapter_id))?;
+        let adapter = get_device(enumerator, &adapter_id)?;
         let properties = adapter.OpenPropertyStore(STGM_READ)?;
         let property = properties.GetValue(&PKEY_Device_InstanceId)?;
         // PROPVARIANT owns its contents and clears them after this copy.

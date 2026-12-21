@@ -11,23 +11,19 @@
 //! Writing it updates `PKEY_Device_FriendlyName` ("speakers (name)") without
 //! touching the device instance, so per-device volume and routing survive.
 
-use super::super::win32_raii::Apartment;
+use super::super::{negotiation::device_enumerator, win32_raii::Apartment};
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Foundation::PROPERTYKEY,
-        Media::Audio::{IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator},
         System::{
-            Com::{
-                CLSCTX_ALL, CoCreateInstance, CoTaskMemAlloc, STGM_READWRITE,
-                StructuredStorage::PROPVARIANT,
-            },
+            Com::{CoTaskMemAlloc, STGM_READWRITE, StructuredStorage::PROPVARIANT},
             Variant::VT_LPWSTR,
         },
         UI::Shell::PropertiesSystem::IPropertyStore,
     },
-    core::{GUID, HSTRING, PWSTR},
+    core::{GUID, PWSTR},
 };
 
 #[cfg(test)]
@@ -50,8 +46,10 @@ const NAME_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// attachment and reports the observed name instead of failing audio.
 pub(super) fn set_endpoint_name(endpoint_id: &str, name: &str) -> Result<String, String> {
     let _apartment = Apartment::new().map_err(|error| format!("CoInitializeEx: {error}"))?;
-    let enumerator = enumerator()?;
-    let device = get_device(&enumerator, endpoint_id)?;
+    let enumerator = device_enumerator()
+        .map_err(|error| format!("CoCreateInstance(MMDeviceEnumerator): {error}"))?;
+    let device = crate::negotiation::get_device(&enumerator, endpoint_id)
+        .map_err(|error| format!("IMMDeviceEnumerator::GetDevice({endpoint_id}): {error}"))?;
     let store = unsafe { device.OpenPropertyStore(STGM_READWRITE) }
         .map_err(|error| format!("OpenPropertyStore(read/write): {error}"))?;
     let current = property_string(&store, &PKEY_DEVICE_INTERFACE_FRIENDLY_NAME)
@@ -90,16 +88,6 @@ pub(super) fn display_name_matches(display: &str, name: &str) -> bool {
         Some(adapter) => adapter == name,
         None => false,
     }
-}
-
-fn enumerator() -> Result<IMMDeviceEnumerator, String> {
-    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-        .map_err(|error| format!("CoCreateInstance(MMDeviceEnumerator): {error}"))
-}
-
-fn get_device(enumerator: &IMMDeviceEnumerator, endpoint_id: &str) -> Result<IMMDevice, String> {
-    unsafe { enumerator.GetDevice(&HSTRING::from(endpoint_id)) }
-        .map_err(|error| format!("IMMDeviceEnumerator::GetDevice({endpoint_id}): {error}"))
 }
 
 fn property_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {

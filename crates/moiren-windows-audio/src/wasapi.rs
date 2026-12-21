@@ -7,7 +7,8 @@ use crate::codec::SampleCodec;
 use crate::native::{NativeStream, NativeStreamInfo, NativeStreamStats, StereoFrame};
 use crate::negotiation::{
     EnginePeriods, MAX_BUFFER_FRAMES, MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ, SUBFORMAT_FLOAT,
-    SUBFORMAT_PCM, StageError, client3_rejects_format, friendly_name, initialize_legacy_shared,
+    SUBFORMAT_PCM, StageError, activate, client3_rejects_format, device_enumerator, device_id,
+    device_is_active, endpoint_data_flow, friendly_name, get_device, initialize_legacy_shared,
     parse_descriptor, shared_engine_periods,
 };
 use crate::win32_raii::{Apartment, LeaseFallback, OwnedHandle, PacketLease, TaskMemory};
@@ -27,12 +28,9 @@ use windows::{
     Win32::{
         Foundation::{ERROR_NOT_FOUND, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Audio::*,
-        System::{
-            Com::{CLSCTX_ALL, CoCreateInstance},
-            Threading::WaitForSingleObject,
-        },
+        System::Threading::WaitForSingleObject,
     },
-    core::{HRESULT, HSTRING, Interface},
+    core::{HRESULT, Interface},
 };
 
 // Split-out child modules (pure moves): `notifications.rs` holds the COM
@@ -128,9 +126,7 @@ pub(super) fn resolve_endpoint(
         .validate()
         .map_err(|error| unsupported(UnsupportedKind::InvalidSelector, error))?;
     let _apartment = api("CoInitializeEx(resolve)", Apartment::new())?;
-    let enumerator: IMMDeviceEnumerator = api("MMDeviceEnumerator", unsafe {
-        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-    })?;
+    let enumerator: IMMDeviceEnumerator = api("MMDeviceEnumerator", device_enumerator())?;
     let flow = if input { eCapture } else { eRender };
     let device = match selector {
         EndpointSelector::PinnedEndpoint { endpoint_id, .. } => {
@@ -140,7 +136,7 @@ pub(super) fn resolve_endpoint(
                     "endpoint ID contains NUL",
                 ));
             }
-            unsafe { enumerator.GetDevice(&HSTRING::from(endpoint_id)) }
+            get_device(&enumerator, endpoint_id)
         }
         EndpointSelector::FollowDefault(role) => unsafe {
             enumerator.GetDefaultAudioEndpoint(
@@ -164,9 +160,8 @@ pub(super) fn resolve_endpoint(
         }
         Err(error) => return Err(error),
     };
-    let endpoint: IMMEndpoint = api("IMMEndpoint", device.cast())?;
-    if api("GetState", unsafe { device.GetState() })? != DEVICE_STATE_ACTIVE
-        || api("GetDataFlow", unsafe { endpoint.GetDataFlow() })? != flow
+    if !api("GetState", device_is_active(&device))?
+        || api("GetDataFlow", endpoint_data_flow(&device))? != flow
     {
         log::debug!(
             target: "moiren::audio::wasapi",
@@ -174,8 +169,7 @@ pub(super) fn resolve_endpoint(
         );
         return Ok(None);
     }
-    let id = api("GetId", unsafe { device.GetId() })?;
-    api("endpoint ID", crate::win32_raii::take_string(id)).map(Some)
+    api("GetId", device_id(&device)).map(Some)
 }
 
 pub struct WasapiStream {
@@ -238,10 +232,10 @@ impl WasapiStream {
         // Close the race where the endpoint becomes inactive just before
         // notification registration begins; subsequent changes are latched by
         // the registered callback.
-        if api("GetState(after notification registration)", unsafe {
-            device.GetState()
-        })? != DEVICE_STATE_ACTIVE
-        {
+        if !api(
+            "GetState(after notification registration)",
+            device_is_active(&device),
+        )? {
             return Err(BackendError::ResourceAbsent {
                 kind: AbsentKind::EndpointInactive,
                 detail: "selected WASAPI endpoint became inactive during stream preparation".into(),
@@ -351,7 +345,7 @@ pub(super) fn query_buffer_support(
     validate_endpoint_request(&options)?;
     let _apartment = api("CoInitializeEx(WASAPI)", Apartment::new())?;
     let (_enumerator, device) = open_device(&options)?;
-    if api("GetState", unsafe { device.GetState() })? != DEVICE_STATE_ACTIVE {
+    if !api("GetState", device_is_active(&device))? {
         return Err(BackendError::ResourceAbsent {
             kind: AbsentKind::EndpointInactive,
             detail: "selected WASAPI endpoint is not active".into(),
@@ -396,14 +390,9 @@ fn validate_endpoint_request(options: &WasapiOptions) -> Result<(), BackendError
 fn open_device(options: &WasapiOptions) -> Result<(IMMDeviceEnumerator, IMMDevice), BackendError> {
     // SAFETY: the caller owns the COM apartment; all interfaces and the
     // borrowed endpoint ID remain live for the duration of their calls.
-    let enumerator: IMMDeviceEnumerator = api("MMDeviceEnumerator", unsafe {
-        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-    })?;
-    let device = api("GetDevice", unsafe {
-        enumerator.GetDevice(&HSTRING::from(&options.endpoint_id))
-    })?;
-    let endpoint: IMMEndpoint = api("IMMEndpoint", device.cast())?;
-    if api("GetDataFlow", unsafe { endpoint.GetDataFlow() })?
+    let enumerator: IMMDeviceEnumerator = api("MMDeviceEnumerator", device_enumerator())?;
+    let device = api("GetDevice", get_device(&enumerator, &options.endpoint_id))?;
+    if api("GetDataFlow", endpoint_data_flow(&device))?
         != if options.input { eCapture } else { eRender }
     {
         return Err(unsupported(
@@ -421,9 +410,7 @@ fn select_client_format(
 ) -> Result<(IAudioClient, SelectedFormat), BackendError> {
     // SAFETY: activation and GetMixFormat run in the caller's apartment;
     // the returned complete packed descriptor is owned by TaskMemory.
-    let client: IAudioClient = api("Activate(IAudioClient)", unsafe {
-        device.Activate(CLSCTX_ALL, None)
-    })?;
+    let client: IAudioClient = api("Activate(IAudioClient)", activate(device))?;
     let memory = TaskMemory(api("GetMixFormat", unsafe { client.GetMixFormat() })?);
     if memory.0.is_null() {
         return Err(unsupported(
