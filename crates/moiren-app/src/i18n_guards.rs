@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[path = "../tests/i18n_roots.rs"]
 mod i18n_roots;
@@ -498,33 +499,89 @@ fn rel_path(src_root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// One production source after the shared read, `#[cfg(test)]` strip,
+/// normalize and macro-lex pass.
+struct LexedSource {
+    path: PathBuf,
+    rel: String,
+    text: String,
+    calls: Vec<MacroCall>,
+}
+
+/// Every production source under [`SOURCE_ROOTS`], read and lexed once for
+/// the whole test binary. All guards below consume this shared tree instead
+/// of walking the roots again. The scan sanity checks live here so a missing
+/// root or service file fails loudly whichever guard asks first.
+fn lexed_sources() -> &'static [LexedSource] {
+    static SOURCES: OnceLock<Vec<LexedSource>> = OnceLock::new();
+    SOURCES.get_or_init(|| {
+        let crates = manifest_path("..");
+        let mut files = BTreeSet::new();
+        for root in SOURCE_ROOTS {
+            for path in collect_rs_files(&crates.join(root)) {
+                assert!(files.insert(path), "overlapping i18n source root: {root}");
+            }
+        }
+        // The service can produce only dynamic keys, so a literal count alone
+        // cannot detect a missing service tree or a walk starting one level too low.
+        for file in ["service/fault_causes.rs", "scanner.rs"] {
+            let path = crates.join("app/moiren-service/src").join(file);
+            assert!(files.contains(&path), "not scanned: {}", path.display());
+        }
+        files
+            .into_iter()
+            .map(|path| {
+                let source = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                let text = normalize(&strip_cfg_test_items(&source));
+                let calls = scan_macro_calls(&text);
+                LexedSource {
+                    rel: rel_path(&crates, &path),
+                    path,
+                    text,
+                    calls,
+                }
+            })
+            .collect()
+    })
+}
+
 #[test]
 fn debug_format_does_not_reach_ui_text() {
     let src_root = manifest_path("..");
-    let mut files = collect_rs_files(&src_root.join("moiren-app/src/ui"));
-    assert!(files.len() > 30, "ui source tree went missing");
+    let sources = lexed_sources();
+    let ui_root = src_root.join("moiren-app/src/ui");
+    let ui_sources: Vec<&LexedSource> = sources
+        .iter()
+        .filter(|source| source.path.starts_with(&ui_root))
+        .collect();
+    assert!(ui_sources.len() > 30, "ui source tree went missing");
     let kit = src_root.join(i18n_roots::KIT_ROOT);
-    let controls = collect_rs_files(&kit);
+    let controls: Vec<PathBuf> = sources
+        .iter()
+        .filter(|source| source.path.starts_with(&kit))
+        .map(|source| source.path.clone())
+        .collect();
     assert!(controls.contains(&kit.join("widgets/fader.rs")));
-    files.extend(controls);
 
     let mut leaks = Vec::new();
     let mut debug_calls = 0;
-    for path in &files {
-        let source = std::fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let stripped = strip_cfg_test_items(&source);
-        let text = normalize(&stripped);
+    for source in ui_sources.into_iter().chain(
+        sources
+            .iter()
+            .filter(|source| source.path.starts_with(&kit)),
+    ) {
+        let text = &source.text;
         let chars: Vec<char> = text.chars().collect();
-        for call in scan_macro_calls(&text) {
-            if call.kind != Macro::Format || !has_debug_spec(&text, &call) {
+        for call in &source.calls {
+            if call.kind != Macro::Format || !has_debug_spec(text, call) {
                 continue;
             }
             debug_calls += 1;
-            if is_ui_text_flow(&chars, &call) {
+            if is_ui_text_flow(&chars, call) {
                 leaks.push(format!(
                     "  {} -> {}",
-                    rel_path(&src_root, path),
+                    source.rel,
                     chars[call.open..=call.close].iter().collect::<String>()
                 ));
             }
@@ -564,40 +621,28 @@ struct TCite {
 /// Every literal-key `t!` call across the source roots, conservatively
 /// approximated by "first argument is a plain string literal". Dynamically
 /// keyed calls (`t!(cause.as_str())`) are covered by `DYNAMIC_KEY_EXCEPTIONS`
-/// in the reverse direction.
-fn collect_literal_t_calls() -> BTreeMap<String, Vec<TCite>> {
-    let crates = manifest_path("..");
-    let mut files = BTreeSet::new();
-    for root in SOURCE_ROOTS {
-        for path in collect_rs_files(&crates.join(root)) {
-            assert!(files.insert(path), "overlapping i18n source root: {root}");
-        }
-    }
-    // The service can produce only dynamic keys, so a literal count alone
-    // cannot detect a missing service tree or a walk starting one level too low.
-    for file in ["service/fault_causes.rs", "scanner.rs"] {
-        let path = crates.join("app/moiren-service/src").join(file);
-        assert!(files.contains(&path), "not scanned: {}", path.display());
-    }
-    let mut calls: BTreeMap<String, Vec<TCite>> = BTreeMap::new();
-    for path in files {
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let text = normalize(&strip_cfg_test_items(&source));
-        for call in scan_macro_calls(&text) {
-            if call.kind != Macro::T {
-                continue;
+/// in the reverse direction. The map is built once from the shared
+/// [`lexed_sources`] tree and reused by every ledger guard.
+fn collect_literal_t_calls() -> &'static BTreeMap<String, Vec<TCite>> {
+    static CALLS: OnceLock<BTreeMap<String, Vec<TCite>>> = OnceLock::new();
+    CALLS.get_or_init(|| {
+        let mut calls: BTreeMap<String, Vec<TCite>> = BTreeMap::new();
+        for source in lexed_sources() {
+            for call in &source.calls {
+                if call.kind != Macro::T {
+                    continue;
+                }
+                let Some(key) = first_arg_literal(&source.text, call) else {
+                    continue;
+                };
+                calls.entry(key).or_default().push(TCite {
+                    rel: source.rel.clone(),
+                    args: named_args(&source.text, call),
+                });
             }
-            let Some(key) = first_arg_literal(&text, &call) else {
-                continue;
-            };
-            calls.entry(key).or_default().push(TCite {
-                rel: rel_path(&crates, &path),
-                args: named_args(&text, &call),
-            });
         }
-    }
-    calls
+        calls
+    })
 }
 
 /// Named interpolation arguments after the key literal (`name = value`),
@@ -661,27 +706,34 @@ fn placeholders(text: &str) -> BTreeSet<String> {
 
 /// The zh-CN catalog: top-level key -> zh-CN value. Tolerant parse of the
 /// rust_i18n version-2 shape (`"Key":` then indented `en:` / `zh-CN:` lines);
-/// block scalars and anchors are not used in this catalog.
-fn parse_zh_cn_catalog() -> BTreeMap<String, String> {
-    let path = manifest_path(CATALOG_YML);
-    let source = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    let mut catalog = BTreeMap::new();
-    let mut current: Option<String> = None;
-    for line in source.lines() {
-        let trimmed_end = line.trim_end();
-        if !line.starts_with(' ') && trimmed_end.starts_with('"') && trimmed_end.ends_with("\":") {
-            current = Some(trimmed_end[1..trimmed_end.len() - 2].to_string());
-            catalog
-                .entry(current.clone().expect("just set"))
-                .or_default();
-        } else if let Some(value) = trimmed_end.trim_start().strip_prefix("zh-CN: ")
-            && let Some(key) = &current
-        {
-            catalog.insert(key.clone(), value.trim().to_string());
+/// block scalars and anchors are not used in this catalog. Parsed once and
+/// shared by all three ledger guards.
+fn parse_zh_cn_catalog() -> &'static BTreeMap<String, String> {
+    static CATALOG: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let path = manifest_path(CATALOG_YML);
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let mut catalog = BTreeMap::new();
+        let mut current: Option<String> = None;
+        for line in source.lines() {
+            let trimmed_end = line.trim_end();
+            if !line.starts_with(' ')
+                && trimmed_end.starts_with('"')
+                && trimmed_end.ends_with("\":")
+            {
+                current = Some(trimmed_end[1..trimmed_end.len() - 2].to_string());
+                catalog
+                    .entry(current.clone().expect("just set"))
+                    .or_default();
+            } else if let Some(value) = trimmed_end.trim_start().strip_prefix("zh-CN: ")
+                && let Some(key) = &current
+            {
+                catalog.insert(key.clone(), value.trim().to_string());
+            }
         }
-    }
-    catalog
+        catalog
+    })
 }
 
 #[test]
@@ -996,7 +1048,7 @@ fn placeholders_agree_between_call_sites_and_the_catalog() {
     let catalog = parse_zh_cn_catalog();
     let calls = collect_literal_t_calls();
     let mut problems = Vec::new();
-    for (key, cites) in &calls {
+    for (key, cites) in calls {
         let literal = placeholders(key);
         if let Some(value) = catalog.get(key) {
             let in_catalog = placeholders(value);

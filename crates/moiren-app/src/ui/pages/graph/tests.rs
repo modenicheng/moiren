@@ -124,6 +124,39 @@ fn wait_for_graph(
     render(cx);
 }
 
+/// Drives animation frames until the graph page's panel springs stop moving
+/// the layout: the page bounds and the library handle hold still across a
+/// short real-time window. The wait is deadline-bounded and returns as soon
+/// as the springs rest instead of sleeping for a fixed duration.
+fn wait_for_graph_panels_to_settle(cx: &mut VisualTestContext) {
+    let mut last_geometry = None;
+    let mut stable_since = None;
+    wait_until(Duration::from_secs(3), || {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        let geometry = cx.update(|window, _| {
+            let page = window.find("graph-page").bounds();
+            let library_toggle = window.find("library-toggle").bounds();
+            [
+                f32::from(page.origin.x),
+                f32::from(page.origin.y),
+                f32::from(page.size.width),
+                f32::from(page.size.height),
+                f32::from(library_toggle.origin.x),
+                f32::from(library_toggle.size.width),
+            ]
+        });
+        if last_geometry != Some(geometry) {
+            last_geometry = Some(geometry);
+            stable_since = Some(Instant::now());
+            return false;
+        }
+        stable_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(50))
+    });
+}
+
 #[gpui_kit::test]
 fn graph_port_drag_connects_real_topology_in_both_directions(cx: &mut gpui_kit::TestAppContext) {
     use crate::service::{AppRequest, GraphEdit};
@@ -2785,7 +2818,7 @@ fn graph_meter_animation_does_not_rebuild_the_cached_page(cx: &mut gpui_kit::Tes
     });
     // The panels' opening springs animate against the shell; let them settle
     // before measuring so only the meter frame can request frames.
-    std::thread::sleep(Duration::from_millis(900));
+    wait_for_graph_panels_to_settle(cx);
     for _ in 0..3 {
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
@@ -2914,7 +2947,7 @@ fn graph_meter_frame_repaints_node_bars_across_animation_only_frames(
     });
     // The panels' opening springs animate against the shell; let them settle
     // before measuring so only the meter frame can request frames.
-    std::thread::sleep(Duration::from_millis(900));
+    wait_for_graph_panels_to_settle(cx);
     for _ in 0..3 {
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
@@ -2924,7 +2957,18 @@ fn graph_meter_frame_repaints_node_bars_across_animation_only_frames(
     // Stop the source so the measured hold is the delivery-gap semantics,
     // not fresh publications resetting the bar upward.
     backend_state.pause_audio.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(20));
+    // A render already in flight when the pause lands still delivers a
+    // window: wait until the backend has stayed quiet for the drain window.
+    let mut rendered = backend_state.render_history.lock().unwrap().len();
+    let mut quiet_since = Instant::now();
+    wait_until(Duration::from_secs(2), || {
+        let count = backend_state.render_history.lock().unwrap().len();
+        if count != rendered {
+            rendered = count;
+            quiet_since = Instant::now();
+        }
+        quiet_since.elapsed() >= Duration::from_millis(20)
+    });
     cx.update(|window, cx| {
         window.simulate_next_frame(cx);
         window.draw(cx).clear(cx);
@@ -2938,7 +2982,16 @@ fn graph_meter_frame_repaints_node_bars_across_animation_only_frames(
             trace.graph_renders,
         )
     });
-    std::thread::sleep(Duration::from_millis(30));
+    // Let real time pass across pumped frames: a stalled publisher ingests
+    // no windows, so the delivery-gap semantics hold the bar.
+    let hold_until = Instant::now() + Duration::from_millis(30);
+    wait_until(Duration::from_secs(2), || {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        Instant::now() >= hold_until
+    });
     for _ in 0..10 {
         cx.update(|window, cx| {
             assert!(window.simulate_next_frame(cx) > 0);
@@ -3087,7 +3140,9 @@ fn graph_spectrum_curve_repaints_across_animation_only_frames_and_parks_when_sta
             shell.state.read(cx).node_spectra.curve(spectrum).is_some()
         })
     });
-    std::thread::sleep(Duration::from_millis(900));
+    // The panels' opening springs animate against the shell; let them settle
+    // before measuring so only the meter frame can request frames.
+    wait_for_graph_panels_to_settle(cx);
     for _ in 0..3 {
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
@@ -5823,9 +5878,8 @@ fn pump_until_application_rest(view: &Entity<StudioShell>, cx: &mut gpui_kit::Vi
         view.update(cx, |shell, cx| {
             shell.update_application_meters(cx);
         });
-        // `MeterDisplay::poll` reads the real clock, so the decay and the
-        // staleness migration advance by sleeping between pumps.
-        std::thread::sleep(Duration::from_millis(16));
+        // `MeterDisplay::poll` reads the real clock; the deadline-bounded
+        // poll keeps pumping until the staleness migration parks the rows.
         !view.read_with(cx, |shell, cx| shell.frames_wanted(cx))
     });
 }
@@ -5858,12 +5912,13 @@ fn application_row_follows_the_shared_ballistics(cx: &mut gpui_kit::TestAppConte
             levels[0].marker
         );
     });
-    // One silent window, twenty real milliseconds, one more pump: the bar
+    // One silent window, the real interval before the next pump: the bar
     // has started falling at the falloff preference while the marker is
     // still inside its hold — the shared ballistics, not a static echo of
-    // the raw reading.
+    // the raw reading. The interval is a deadline-bounded poll.
     publisher.publish([(0., 0.); 2], 480);
-    std::thread::sleep(Duration::from_millis(20));
+    let read_at = Instant::now() + Duration::from_millis(20);
+    wait_until(Duration::from_secs(1), || Instant::now() >= read_at);
     view.update(cx, |shell, cx| {
         shell.update_application_meters(cx);
     });

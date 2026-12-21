@@ -158,7 +158,6 @@ pub(crate) fn bind_graph_history_shortcuts(cx: &mut App) {
     ]);
 }
 
-/// Root view: toolbar, active page, status bar.
 /// Cross-page double-click detection (design 20 §4): the last selectable
 /// element press (target hash + time).
 #[derive(Default)]
@@ -282,6 +281,9 @@ pub(crate) struct MeteringInfra {
     /// place so membership is a binary search. Kept across pumps and only
     /// cleared (capacity retained), so the pump allocates nothing (HC-14).
     application_seen: Vec<usize>,
+    /// Why this window currently needs display-rate frames (design 17 Tier
+    /// H): sources register while active, and the control-side poll is the
+    /// complement.
     frame_demand: hot::FrameDemand,
     pub(crate) observation_nodes: Option<(
         crate::service::SessionGeneration,
@@ -290,10 +292,14 @@ pub(crate) struct MeteringInfra {
     )>,
 }
 
+/// Root view: toolbar, active page, status bar.
 pub struct StudioShell {
     pub(crate) state: Entity<UiState>,
     pub(crate) chrome: chrome::ShellChrome,
     pub(crate) selection: graph::Selection,
+    /// Cross-page double-click detection: the last selectable-element press
+    /// (target hash + time); single clicks select, double clicks also open
+    /// the inspector.
     press: PressTracker,
     pub(crate) metering: MeteringInfra,
     pub(crate) settings: settings::SettingsPageState,
@@ -310,19 +316,8 @@ pub struct StudioShell {
     pub(crate) presentation: WindowPresentation,
     pub(crate) graph_gestures: graph::GraphInteractionState,
     pub(crate) graph_view: graph::page::GraphViewState,
-    /// Multi-selection on the graph canvas; `selected_node` is the primary
-    /// (last-clicked) member that drives the inspector.
-    /// Active rubber-band drag; see [`graph::SelectionDrag`].
-    /// The open canvas context menu, over a node or the background.
-    /// A right press on the canvas awaiting its release: within the drag
-    /// threshold the release opens the context menu, beyond it the stroke
-    /// was a pan.
-    /// Snap alignment guides for the in-flight card drag; painted by the
-    /// canvas layer, cleared when the gesture ends.
-    /// The card drag's live world-space offset: painted by the hot layer
-    /// during the gesture and committed into `node_positions` at release,
-    /// so no pointer report has to rebuild the page. Zero outside a drag.
-    /// Active card-knob value drag: node, control, press y, press value.
+    /// The Matrix page's shell-owned state (design 20 §4): the grid's scroll
+    /// handle.
     pub(crate) matrix: matrix::MatrixPageState,
     /// The inspector column and node library's shell-owned state groups
     /// (design 20 §4). Cached panels' scroll offsets ride the panel keys,
@@ -339,33 +334,9 @@ pub struct StudioShell {
     /// Lives on the shell because its scope is the window, not the mixer.
     #[cfg(feature = "gpui-test")]
     pub(crate) trace: std::cell::RefCell<performance::MeterTrace>,
-    /// The graph canvas's most recent projected frame, shared with the meter
-    /// frame's overlay paint. Refreshed by the canvas prepaint on cache
-    /// rebuilds; between them the geometry the cached canvas painted stands.
-    /// Window rects of the graph page's HUD overlays (editing toolbar,
-    /// overview, library handle), registered by the cached panel's probes
-    /// and carved out of the meter frame's paint so live bars stay under
-    /// them.
-    /// The meter frame's copy of the spectrum curve it is painting: the
-    /// subscription table cannot stay borrowed across the paint, and a
-    /// per-frame allocation would be a wakeup cost of its own.
-    /// The canvas card under the pointer, tracked on idle moves for the
-    /// fault tooltip the meter frame paints; never part of a panel key.
-    /// The mixer strip under the pointer, tracked by the strip's hover
-    /// listener for the fault banner the meter frame paints; the graph
-    /// field's twin, likewise never part of a panel key.
-    /// The endpoint menu hanging off a source/sink card's binding chip.
-    /// The fault detail popover hanging off a faulted object's "!" marker
-    /// (graph badge, mixer strip badge, status bar summary).
-    /// Why this window currently needs display-rate frames (design 17 Tier
-    /// H): sources register while active, and the control-side poll is the
-    /// complement.
-    /// Where the inspector's meter tracks sit; registered by the inspector's
-    /// canvases each frame and read by the sidebar hot layer.
-    /// Screen-space anchor of an active pan drag (window coordinates).
-    /// Left background clicks deselect only on release; a pan keeps selection.
-    /// Last selectable-element press (target hash + time) for double-click
-    /// detection: single clicks select, double clicks also open the inspector.
+    /// The window host (main window, tray, mixer flyout) as a weak handle.
+    /// The desktop owns the window lifecycle and calls back into the shell,
+    /// so the shell must not keep it alive.
     pub(crate) desktop: Option<WeakEntity<desktop::Desktop>>,
     window_state: crate::project::WindowState,
     /// Precision-touchpad subclass state (Windows pointer input). Held for
