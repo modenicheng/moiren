@@ -132,6 +132,13 @@ fn sync_plugin_ports_to_descriptor(
         .map_err(|e| e.to_string())
 }
 
+fn node_state_mut(next: &mut GraphSnapshot, node: NodeId) -> Result<&mut GraphNodeState, String> {
+    next.nodes
+        .iter_mut()
+        .find(|entry| entry.id == node)
+        .ok_or_else(|| "The node does not exist".to_string())
+}
+
 pub(super) fn edit_candidate(
     next: &mut GraphSnapshot,
     edit: GraphEdit,
@@ -183,11 +190,7 @@ pub(super) fn edit_candidate(
                 )
             };
             state.validate(kind, input_channels, output_channels)?;
-            next.nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?
-                .builtin = state.resolved(kind);
+            node_state_mut(next, node)?.builtin = state.resolved(kind);
         }
         GraphEdit::EditEqBand { node, edit } => {
             use super::EqBandEdit::*;
@@ -230,11 +233,7 @@ pub(super) fn edit_candidate(
             value,
         } => {
             use BuiltinParameter::*;
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             match (&mut entry.builtin, parameter) {
                 (BuiltinState::Delay(settings), DelayTime) => settings.delay_ms = value,
                 (BuiltinState::Delay(settings), DelayMix) => settings.mix = value,
@@ -293,11 +292,7 @@ pub(super) fn edit_candidate(
                 .map_err(|error| error.to_string())?;
             let inputs = topology.inputs().first().map_or(0, |port| port.channels());
             let outputs = topology.channels();
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             let Some(settings) = entry.builtin.channel_mapper() else {
                 return Err("Channel routes only apply to a Channel Mapper node".into());
             };
@@ -314,12 +309,7 @@ pub(super) fn edit_candidate(
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetStripGain { node, gain } => {
-            next.nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?
-                .mixer
-                .gain = gain;
+            node_state_mut(next, node)?.mixer.gain = gain;
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetCompressor {
@@ -331,12 +321,7 @@ pub(super) fn edit_candidate(
             {
                 return Err("Compressor parameters only apply to Compressor nodes".into());
             }
-            next.nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?
-                .compressor
-                .set(parameter, value);
+            node_state_mut(next, node)?.compressor.set(parameter, value);
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetSidechainParameter {
@@ -353,11 +338,7 @@ pub(super) fn edit_candidate(
             {
                 return Err("Sidechain parameters require a matching dynamics processor".into());
             }
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             let settings = match processor {
                 // Compressor keeps its sidechain state on the dedicated
                 // CompressorState; the others live in BuiltinState.
@@ -392,11 +373,7 @@ pub(super) fn edit_candidate(
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetDuckerBypass { node, enabled } => {
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             let BuiltinState::Ducker(settings) = &mut entry.builtin else {
                 return Err("Parameter does not belong to this processor".into());
             };
@@ -407,11 +384,7 @@ pub(super) fn edit_candidate(
             if next.graph.get_node(node).map_err(|e| e.to_string())?.kind() != NodeKind::Gate {
                 return Err("Duck only applies to Gate nodes".into());
             }
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             match &mut entry.builtin {
                 BuiltinState::Gate(settings) => settings.duck = enabled,
                 _ => return Err("Parameter does not belong to this processor".into()),
@@ -483,19 +456,11 @@ pub(super) fn edit_candidate(
             validate_edited_node(next, id)?;
         }
         GraphEdit::SetMixer { node, state } => {
-            next.nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?
-                .mixer = state;
+            node_state_mut(next, node)?.mixer = state;
             validate_edited_node(next, node)?;
         }
         GraphEdit::ClearBinding(node) => {
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             entry.source = None;
             entry.output_endpoint_id = None;
             entry.plugin = None;
@@ -591,30 +556,18 @@ pub(super) fn edit_candidate(
                 .map_err(|e| e.to_string())?;
         }
         GraphEdit::SetLabel { node, label } => {
-            next.nodes
-                .iter_mut()
-                .find(|s| s.id == node)
-                .ok_or("The node does not exist")?
-                .label = label;
+            node_state_mut(next, node)?.label = label;
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetNodeTint { node, tint } => {
             if tint.is_some_and(|tint| tint >= super::NODE_TINT_COUNT) {
                 return Err("Unknown tint".into());
             }
-            next.nodes
-                .iter_mut()
-                .find(|s| s.id == node)
-                .ok_or("The node does not exist")?
-                .tint = tint;
+            node_state_mut(next, node)?.tint = tint;
             validate_edited_node(next, node)?;
         }
         GraphEdit::EditMedia { node, edit } => {
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             // Only a Media Playlist node carries playlist state, so the
             // `None` case doubles as the kind check.
             let Some(media) = entry.media.as_mut() else {
@@ -629,22 +582,14 @@ pub(super) fn edit_candidate(
             if next.graph.get_node(node).map_err(|e| e.to_string())?.kind() != NodeKind::Gain {
                 return Err("Only Gain nodes have an adjustable gain".into());
             }
-            next.nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?
-                .gain = gain;
+            node_state_mut(next, node)?.gain = gain;
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetPan { node, pan } => {
             if next.graph.get_node(node).map_err(|e| e.to_string())?.kind() != NodeKind::Pan {
                 return Err("Only Balance nodes have an adjustable position".into());
             }
-            next.nodes
-                .iter_mut()
-                .find(|entry| entry.id == node)
-                .ok_or("The node does not exist")?
-                .pan = pan;
+            node_state_mut(next, node)?.pan = pan;
             validate_edited_node(next, node)?;
         }
         GraphEdit::BindSource { node, source } => {
@@ -656,27 +601,15 @@ pub(super) fn edit_candidate(
                     export.binding = None;
                 }
             }
-            next.nodes
-                .iter_mut()
-                .find(|s| s.id == node)
-                .ok_or("The node does not exist")?
-                .source = Some(source);
+            node_state_mut(next, node)?.source = Some(source);
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetMono { node, mono } => {
-            next.nodes
-                .iter_mut()
-                .find(|state| state.id == node)
-                .ok_or("The node does not exist")?
-                .mono = mono;
+            node_state_mut(next, node)?.mono = mono;
             validate_edited_node(next, node)?;
         }
         GraphEdit::SetSwap { node, swap } => {
-            next.nodes
-                .iter_mut()
-                .find(|state| state.id == node)
-                .ok_or("The node does not exist")?
-                .swap = swap;
+            node_state_mut(next, node)?.swap = swap;
             validate_edited_node(next, node)?;
         }
         GraphEdit::BindOutput { node, endpoint_id } => {
@@ -688,11 +621,7 @@ pub(super) fn edit_candidate(
                     export.binding = None;
                 }
             }
-            next.nodes
-                .iter_mut()
-                .find(|s| s.id == node)
-                .ok_or("The node does not exist")?
-                .output_endpoint_id = Some(endpoint_id);
+            node_state_mut(next, node)?.output_endpoint_id = Some(endpoint_id);
             validate_edited_node(next, node)?;
         }
         GraphEdit::BindPlugin {
@@ -722,20 +651,12 @@ pub(super) fn edit_candidate(
                     .map_err(|e| e.to_string())?;
                 // A strip channel mode picked for the old width may not
                 // exist at the new one; Normal is valid at every width.
-                let state = next
-                    .nodes
-                    .iter_mut()
-                    .find(|s| s.id == node)
-                    .ok_or("The node does not exist")?;
+                let state = node_state_mut(next, node)?;
                 if state.mixer.channel_mode > channels + 2 {
                     state.mixer.channel_mode = 0;
                 }
             }
-            let entry = next
-                .nodes
-                .iter_mut()
-                .find(|s| s.id == node)
-                .ok_or("The node does not exist")?;
+            let entry = node_state_mut(next, node)?;
             let changed = entry.plugin != assignment;
             entry.plugin = assignment.clone();
             if assignment.is_none() {
@@ -795,11 +716,8 @@ pub(super) fn edit_candidate(
                         other.binding = None;
                     }
                 }
-                let state = next
-                    .nodes
-                    .iter_mut()
-                    .find(|state| state.id == node)
-                    .ok_or("The graph node does not exist")?;
+                let state = node_state_mut(next, node)
+                    .map_err(|_| "The graph node does not exist".to_string())?;
                 match direction {
                     super::super::ExportDirection::Playback => state.source = None,
                     super::super::ExportDirection::Microphone => state.output_endpoint_id = None,
@@ -840,13 +758,9 @@ fn eq_settings_mut(
     next: &mut super::GraphSnapshot,
     node: NodeId,
 ) -> Result<&mut moiren_engine::processor::EqSettings, String> {
-    match next
-        .nodes
-        .iter_mut()
-        .find(|entry| entry.id == node)
-        .map(|entry| &mut entry.builtin)
-    {
-        Some(BuiltinState::Eq(settings)) => Ok(settings),
+    let entry = node_state_mut(next, node).map_err(|_| "The EQ node does not exist".to_string())?;
+    match &mut entry.builtin {
+        BuiltinState::Eq(settings) => Ok(settings),
         _ => Err("The EQ node does not exist".into()),
     }
 }
