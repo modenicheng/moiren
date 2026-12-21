@@ -12,10 +12,33 @@ use moiren_engine::{
     meter::MeterSettings, processor::ChannelMapperSettings, spectrum::SpectrumSettings,
 };
 
-use crate::service::BuiltinParameter::*;
-use crate::ui::inspector::dials::{Dial, dial_bank};
+use crate::ui::inspector::dials::{
+    DELAY_DIALS, Dial, EXPANDER_DIALS, GATE_DIALS, LIMITER_DIALS, dial_bank,
+};
 
 const MAX_MATRIX_EDITOR_CHANNELS: usize = 8;
+
+/// The dial rows `builtin_controls` itself paints for `state`: the Expander,
+/// Gate, Limiter and Delay banks, all from the shared per-family lists.
+/// Other states place their dials elsewhere — the Ducker in its controls
+/// section, the Compressor in `sections::compressor_section` — so this yields
+/// no rows for them.
+pub(crate) fn dials_for_state(
+    id: moiren_core::graph::NodeId,
+    state: &crate::service::BuiltinState,
+) -> Vec<Dial> {
+    let parameters: &[crate::service::BuiltinParameter] = match state {
+        crate::service::BuiltinState::Expander(_) => &EXPANDER_DIALS,
+        crate::service::BuiltinState::Gate(_) => &GATE_DIALS,
+        crate::service::BuiltinState::Limiter(_) => &LIMITER_DIALS,
+        crate::service::BuiltinState::Delay(_) => &DELAY_DIALS,
+        _ => &[],
+    };
+    parameters
+        .iter()
+        .map(|parameter| Dial::Builtin(id, *parameter))
+        .collect()
+}
 
 pub(super) fn builtin_controls(
     id: moiren_core::graph::NodeId,
@@ -37,42 +60,24 @@ pub(super) fn builtin_controls(
         crate::service::BuiltinState::Expander(_) => {
             view = view
                 .child(inspector_caption(t!("Expander")))
-                .child(dial_bank(
-                    shell,
-                    &crate::ui::inspector::dials::EXPANDER_DIALS.map(|p| Dial::Builtin(id, p)),
-                    cx,
-                ));
+                .child(dial_bank(shell, &dials_for_state(id, state), cx));
         }
         crate::service::BuiltinState::Gate(_) => {
             view = view.child(inspector_caption(t!("Gate"))).child(dial_bank(
                 shell,
-                &[
-                    GateThreshold,
-                    GateAttack,
-                    GateRelease,
-                    GateHold,
-                    GateRange,
-                    GateRatio,
-                    GateKnee,
-                ]
-                .map(|p| Dial::Builtin(id, p)),
+                &dials_for_state(id, state),
                 cx,
             ));
         }
         crate::service::BuiltinState::Limiter(_) => {
             view = view
                 .child(inspector_caption(t!("Limiter")))
-                .child(dial_bank(
-                    shell,
-                    &[LimiterThreshold, LimiterRelease, LimiterInputGain]
-                        .map(|p| Dial::Builtin(id, p)),
-                    cx,
-                ));
+                .child(dial_bank(shell, &dials_for_state(id, state), cx));
         }
         crate::service::BuiltinState::Delay(_) => {
             view = view.child(inspector_caption(t!("Delay"))).child(dial_bank(
                 shell,
-                &[DelayTime, DelayFeedback, DelayMix].map(|p| Dial::Builtin(id, p)),
+                &dials_for_state(id, state),
                 cx,
             ));
         }
@@ -325,5 +330,145 @@ fn matrix_cell_edit(
             mapping: Vec::new(),
             matrix,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // No `use super::*`: the pages prelude re-exports gpui's `test` attribute
+    // macro, so under that glob the plain `#[test]` below would expand into
+    // itself until the recursion limit.
+    use super::dials_for_state;
+    use crate::service::{BuiltinParameter, BuiltinState};
+    use crate::ui::inspector::dials::{DUCKER_DIALS, Dial, DuckerSidechainDial, builtin_dial_rows};
+    use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
+    use std::collections::BTreeSet;
+
+    fn set(dials: impl IntoIterator<Item = Dial>) -> BTreeSet<Dial> {
+        dials.into_iter().collect()
+    }
+
+    fn test_id() -> NodeId {
+        LogicalGraph::new()
+            .create_node(NodeKind::Gain, 2)
+            .expect("a test node id")
+    }
+
+    /// The Ducker's render rows: `ducker::controls` paints `DUCKER_DIALS` and
+    /// `ducker::advanced` adds the hysteresis and three sidechain dials while
+    /// the sidebar's Advanced section is open.
+    fn ducker_dials(id: NodeId, advanced: bool) -> Vec<Dial> {
+        let mut dials: Vec<Dial> = DUCKER_DIALS
+            .iter()
+            .map(|parameter| Dial::Builtin(id, *parameter))
+            .collect();
+        if advanced {
+            dials.push(Dial::Builtin(id, BuiltinParameter::DuckerHysteresis));
+            dials.extend(DuckerSidechainDial::ALL.map(|dial| Dial::DuckerSidechain(id, dial)));
+        }
+        dials
+    }
+
+    /// The render-side enumeration for `state`: `builtin_controls` for
+    /// Expander/Gate/Limiter/Delay, the Ducker's own controls for the Ducker,
+    /// and nothing here for states whose controls have no dial bank. The
+    /// Compressor has no `BuiltinState` variant, so the NodeKind table below
+    /// compares it through `sections::compressor_dials` instead.
+    fn render_side_dials(id: NodeId, state: &BuiltinState) -> BTreeSet<Dial> {
+        match state {
+            BuiltinState::Ducker(_) => set(ducker_dials(id, false)),
+            BuiltinState::Expander(_)
+            | BuiltinState::Gate(_)
+            | BuiltinState::Limiter(_)
+            | BuiltinState::Delay(_) => set(dials_for_state(id, state)),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Every BuiltinState and NodeKind variant must enumerate the same dials
+    /// on the render side as the sync rows reserve slots for. Comparison is
+    /// by set, not order: `CompressorParameter::ALL` and the controls' layout
+    /// order are not required to agree, only the membership must.
+    #[test]
+    fn builtin_dial_sets_match_the_sync_rows_for_every_kind_and_state() {
+        let id = test_id();
+        // The closed NodeKind list: a new variant has to be classified here
+        // as well as in the production matches.
+        let kinds = [
+            NodeKind::Source,
+            NodeKind::Sink,
+            NodeKind::Gain,
+            NodeKind::Compressor,
+            NodeKind::Eq,
+            NodeKind::Gate,
+            NodeKind::Ducker,
+            NodeKind::Expander,
+            NodeKind::Limiter,
+            NodeKind::Delay,
+            NodeKind::Bus,
+            NodeKind::Pan,
+            NodeKind::ChannelMapper,
+            NodeKind::ChannelSplitter,
+            NodeKind::Recorder,
+            NodeKind::MediaPlaylist,
+            NodeKind::Meter,
+            NodeKind::SpectrumAnalyzer,
+            NodeKind::Plugin,
+        ];
+        for kind in kinds {
+            let sync = set(builtin_dial_rows(id, kind, false));
+            let render = if kind == NodeKind::Compressor {
+                set(super::super::sections::compressor_dials(id))
+            } else {
+                render_side_dials(id, &BuiltinState::for_kind(kind))
+            };
+            assert_eq!(render, sync, "{kind:?}: render and sync dial sets differ");
+        }
+
+        // Every BuiltinState variant (all twelve come out of `for_kind`
+        // across the kinds above): the state's render-side rows equal the
+        // sync rows of the node kind it belongs to.
+        let states = [
+            BuiltinState::for_kind(NodeKind::Gain),
+            BuiltinState::for_kind(NodeKind::Eq),
+            BuiltinState::for_kind(NodeKind::Gate),
+            BuiltinState::for_kind(NodeKind::Expander),
+            BuiltinState::for_kind(NodeKind::Ducker),
+            BuiltinState::for_kind(NodeKind::Limiter),
+            BuiltinState::for_kind(NodeKind::Delay),
+            BuiltinState::for_kind(NodeKind::ChannelMapper),
+            BuiltinState::for_kind(NodeKind::Recorder),
+            BuiltinState::for_kind(NodeKind::Meter),
+            BuiltinState::for_kind(NodeKind::SpectrumAnalyzer),
+            BuiltinState::for_kind(NodeKind::MediaPlaylist),
+        ];
+        for state in &states {
+            let kind = match state {
+                BuiltinState::Ducker(_) => NodeKind::Ducker,
+                BuiltinState::Expander(_) => NodeKind::Expander,
+                BuiltinState::Gate(_) => NodeKind::Gate,
+                BuiltinState::Limiter(_) => NodeKind::Limiter,
+                BuiltinState::Delay(_) => NodeKind::Delay,
+                BuiltinState::Eq(_) => NodeKind::Eq,
+                BuiltinState::ChannelMapper(_) => NodeKind::ChannelMapper,
+                BuiltinState::Recorder(_) => NodeKind::Recorder,
+                BuiltinState::Meter(_) => NodeKind::Meter,
+                BuiltinState::SpectrumAnalyzer(_) => NodeKind::SpectrumAnalyzer,
+                BuiltinState::MediaPlaylist(_) => NodeKind::MediaPlaylist,
+                BuiltinState::None => NodeKind::Gain,
+            };
+            assert_eq!(
+                render_side_dials(id, state),
+                set(builtin_dial_rows(id, kind, false)),
+                "{state:?}: render and sync dial sets differ"
+            );
+        }
+
+        // The Ducker's open Advanced section reserves its extra rows too.
+        assert_eq!(
+            set(builtin_dial_rows(id, NodeKind::Ducker, true)),
+            set(ducker_dials(id, true)),
+            "Ducker advanced dial set"
+        );
     }
 }

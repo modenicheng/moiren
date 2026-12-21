@@ -13,7 +13,8 @@ use super::*;
 use crate::service::{GraphEdit, GraphSnapshot, PluginLibrary};
 use crate::ui::editors::send_readout_gain;
 use crate::ui::ports::{
-    InputMark, input_mark, main_in_edges, main_input_count, main_input_index, main_inputs,
+    InputMark, RouteVerdict, classify, input_mark, main_in_edges, main_input_count,
+    main_input_index, main_inputs,
 };
 use crate::ui::widgets::anchored_popover;
 use crate::ui::widgets::fader::{SEND_BAR_H, send_bar};
@@ -21,6 +22,7 @@ use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
 use gpui_kit::component::{Icon, Sizable, Size};
+use moiren_core::graph::{Edge, PortId};
 
 // --- I/O block geometry (the approved prototype's measurements) -------------
 // No value here may depend on a strip's content: the block's height in each
@@ -346,15 +348,7 @@ fn input_row(
     // strip, otherwise the first edge — main inputs first, sidechain inputs
     // after, so a sidechain route can represent the strip while every count
     // and button below stays main-input-only (design 27).
-    let edge = ins
-        .iter()
-        .chain(side_ins.iter().map(|(edge, _)| edge))
-        .find(|edge| shell.selection.route == Some((edge.src_port(), edge.dst_port())))
-        .or_else(|| {
-            ins.first()
-                .or_else(|| side_ins.first().map(|(edge, _)| edge))
-        })
-        .copied();
+    let edge = representative_edge(shell.selection.route, &ins, &side_ins);
 
     let selected =
         edge.is_some_and(|edge| shell.selection.route == Some((edge.src_port(), edge.dst_port())));
@@ -363,144 +357,24 @@ fn input_row(
     // lights the tag, names the route line's port and makes a tag press
     // advance to the next such edge (design 27 R-8).
     let row_mark = edge.map(|edge| destination_mark(graph, plugins, edge));
-    let sidechain = row_mark.is_some_and(|mark| mark != InputMark::Main);
     let name = edge
         .and_then(|edge| graph.node(edge.src()))
         .map(crate::ui::presentation::display_label)
         .unwrap_or_else(|| t!("No inputs").into_owned());
 
-    let multi = dynamic || cap > 1;
-    let manage_tip = t!(
-        "Manage inputs (%{used} of %{max})",
-        used = ins.len(),
-        max = cap
-    )
-    .into_owned();
-    let chip = (!dynamic && multi && !ins.is_empty()).then(|| {
-        let this = this.clone();
-        let bounds = row_bounds.clone();
-        let tip = manage_tip.clone();
-        div()
-            .id(SharedString::from(format!("input-cap-{id:?}")))
-            .flex_none()
-            .h(px(14.))
-            .px(px(3.))
-            .rounded(px(2.))
-            .font_family(theme::FONT_MONO)
-            .text_size(px(theme::TEXT_TINY))
-            .line_height(px(14.))
-            .text_color(theme::TEXT_FAINT)
-            .cursor_pointer()
-            .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
-            .child(format!("{}/{}", ins.len(), cap))
-            .tooltip(move |window, cx| {
-                component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| open_input_popover(&this, id, &bounds, cx))
-            .gpui_test_observe()
+    let (chip, sc_chip, button) = input_row_chips(InputRowChips {
+        this: &this,
+        row_bounds: &row_bounds,
+        graph,
+        id,
+        dynamic,
+        cap,
+        ins: &ins,
+        side_ins: &side_ins,
+        edge,
+        row_mark,
+        hovered_route: shell.mixer.presentation.hovered_route,
     });
-    // The sidechain tag rides the chip column styled like the n/max chip,
-    // written `SC` or `AUX` after the route's mark (design 27 R-8). It is
-    // there as long as the strip has any sidechain-kind input — a wired
-    // sidechain input must stay reachable from the strip even while the row
-    // stands on a main edge (the review's gap) — lit when the row stands on
-    // one, faint otherwise. A press selects a sidechain route: the first one
-    // when the row is on a main edge, else the next in port order (wrapping),
-    // so every sidechain input of a plugin stays one press away; the press is
-    // stopped so the row's own click does not also fire.
-    let sc_chip = (!side_ins.is_empty()).then(|| {
-        // The route a press selects, and the one the tooltip reports: the
-        // next in port order (wrapping) when the row already stands on a
-        // sidechain edge, else the first.
-        let side = if sidechain {
-            let at = edge
-                .and_then(|edge| side_ins.iter().position(|side| side.0.id() == edge.id()))
-                .map_or(0, |at| (at + 1) % side_ins.len());
-            side_ins[at]
-        } else {
-            side_ins[0]
-        };
-        let tip = graph
-            .node(side.0.src())
-            .map(crate::ui::presentation::display_label)
-            .unwrap_or_else(|| t!("Unknown").into_owned());
-        let tip = input_tag_tip(side.1, tip);
-        let this = this.clone();
-        div()
-            .id(SharedString::from(format!(
-                "input-{}-{id:?}",
-                side.1.term().unwrap_or_default().to_lowercase()
-            )))
-            .flex_none()
-            .h(px(14.))
-            .px(px(3.))
-            .rounded(px(2.))
-            .font_family(theme::FONT_MONO)
-            .text_size(px(theme::TEXT_TINY))
-            .line_height(px(14.))
-            .text_color(if sidechain {
-                theme::TEXT
-            } else {
-                theme::TEXT_FAINT
-            })
-            .cursor_pointer()
-            .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
-            .child(side.1.term().unwrap_or_default())
-            .tooltip(move |window, cx| {
-                component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(route_click(this, (side.0.src_port(), side.0.dst_port())))
-            .gpui_test_observe()
-    });
-    let button = if ins.is_empty() || multi {
-        let tip = if dynamic {
-            t!("Choose inputs").into_owned()
-        } else if ins.is_empty() {
-            t!("Add input (up to %{max})", max = cap).into_owned()
-        } else {
-            manage_tip
-        };
-        let this = this.clone();
-        let bounds = row_bounds.clone();
-        ghost_button(
-            SharedString::from(format!("input-add-{id:?}")),
-            icon("icons/plus.svg"),
-            tip,
-            false,
-            true,
-            move |_, _, cx| open_input_popover(&this, id, &bounds, cx),
-        )
-    } else {
-        // The single input's remove control: invisible until the pointer is
-        // over the row, so the row reads as a plain label at rest.
-        let edge_id = edge.expect("single-input row with its edge").id();
-        let revealed = shell.mixer.presentation.hovered_route == Some((id, edge_id));
-        let ports = edge.map(|edge| (edge.src_port(), edge.dst_port()));
-        let this = this.clone();
-        ghost_button(
-            SharedString::from(format!("input-remove-{id:?}")),
-            icon("icons/minus.svg"),
-            t!("Remove this input").into_owned(),
-            false,
-            revealed,
-            move |_, _, cx| {
-                this.update(cx, |shell, cx| {
-                    // Deselect before the dispatch: the route is known here,
-                    // gone by the time the publish lands.
-                    if shell.selection.route == ports {
-                        shell.selection.route = None;
-                    }
-                    shell.state.update(cx, |state, _| {
-                        state.dispatch(AppRequest::EditGraph(GraphEdit::Disconnect(edge_id)));
-                    });
-                    shell.mixer.presentation.input_popover = None;
-                    cx.notify();
-                })
-            },
-        )
-    };
 
     let row_id = edge
         .map(|edge| format!("input-{:?}", edge.id()))
@@ -541,30 +415,7 @@ fn input_row(
     row = row.child(button);
     if let Some(edge) = edge {
         // The ports' display positions, off the nodes' own port lists.
-        let input_port = match row_mark.and_then(InputMark::term) {
-            // A sidechain-kind destination has no ordinary-input position: the
-            // route line names it by its mark instead of a number.
-            Some(term) => term.to_owned(),
-            None => (graph
-                .graph
-                .get_node(id)
-                .ok()
-                .and_then(|node| main_input_index(node, edge.dst_port()))
-                .unwrap_or(0)
-                + 1)
-            .to_string(),
-        };
-        let source_port = graph
-            .graph
-            .get_node(edge.src())
-            .ok()
-            .and_then(|node| {
-                node.outputs()
-                    .iter()
-                    .position(|port| port.id() == edge.src_port())
-            })
-            .unwrap_or(0)
-            + 1;
+        let (input_port, source_port) = port_position_text(graph, id, edge, row_mark);
         let edge_id = edge.id();
         row = row
             .when(selected, |row| {
@@ -594,6 +445,245 @@ fn input_row(
             .inset_0(),
     )
     .gpui_test_observe()
+}
+
+/// The edge the row stands for: the selected route when it feeds this strip,
+/// otherwise the first edge — main inputs first, sidechain inputs after, so a
+/// sidechain route can represent the strip while every count and button stays
+/// main-input-only (design 27).
+fn representative_edge<'a>(
+    selection: Option<(PortId, PortId)>,
+    ins: &[&'a Edge],
+    side_ins: &[(&'a Edge, InputMark)],
+) -> Option<&'a Edge> {
+    ins.iter()
+        .chain(side_ins.iter().map(|(edge, _)| edge))
+        .find(|edge| selection == Some((edge.src_port(), edge.dst_port())))
+        .or_else(|| {
+            ins.first()
+                .or_else(|| side_ins.first().map(|(edge, _)| edge))
+        })
+        .copied()
+}
+
+/// The route a sidechain tag press selects: the next sidechain edge in port
+/// order (wrapping) when the row already stands on one, else the first.
+fn side_chip_target<'a>(
+    edge: Option<&Edge>,
+    sidechain: bool,
+    side_ins: &[(&'a Edge, InputMark)],
+) -> Option<(&'a Edge, InputMark)> {
+    if side_ins.is_empty() {
+        return None;
+    }
+    let at = if sidechain {
+        edge.and_then(|edge| side_ins.iter().position(|side| side.0.id() == edge.id()))
+            .map_or(0, |at| (at + 1) % side_ins.len())
+    } else {
+        0
+    };
+    Some(side_ins[at])
+}
+
+/// The route line's port labels: the destination's sidechain term (`SC` /
+/// `AUX`) or its ordinary-input position, and the source's output position.
+fn port_position_text(
+    graph: &GraphSnapshot,
+    id: NodeId,
+    edge: &Edge,
+    row_mark: Option<InputMark>,
+) -> (String, usize) {
+    let input_port = match row_mark.and_then(InputMark::term) {
+        // A sidechain-kind destination has no ordinary-input position: the
+        // route line names it by its mark instead of a number.
+        Some(term) => term.to_owned(),
+        None => (graph
+            .graph
+            .get_node(id)
+            .ok()
+            .and_then(|node| main_input_index(node, edge.dst_port()))
+            .unwrap_or(0)
+            + 1)
+        .to_string(),
+    };
+    let source_port = graph
+        .graph
+        .get_node(edge.src())
+        .ok()
+        .and_then(|node| {
+            node.outputs()
+                .iter()
+                .position(|port| port.id() == edge.src_port())
+        })
+        .unwrap_or(0)
+        + 1;
+    (input_port, source_port)
+}
+
+/// Everything the input row's trailing controls read, derived once by
+/// [`input_row`].
+struct InputRowChips<'a> {
+    this: &'a Entity<StudioShell>,
+    row_bounds: &'a std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    graph: &'a GraphSnapshot,
+    id: NodeId,
+    dynamic: bool,
+    cap: usize,
+    ins: &'a [&'a Edge],
+    side_ins: &'a [(&'a Edge, InputMark)],
+    edge: Option<&'a Edge>,
+    row_mark: Option<InputMark>,
+    hovered_route: Option<(NodeId, EdgeId)>,
+}
+
+/// The input row's trailing controls in paint order: the `n/max` cap chip,
+/// the `SC`/`AUX` tag and the `+`/`−` button (design 27).
+fn input_row_chips(
+    chips: InputRowChips<'_>,
+) -> (Option<AnyElement>, Option<AnyElement>, AnyElement) {
+    let InputRowChips {
+        this,
+        row_bounds,
+        graph,
+        id,
+        dynamic,
+        cap,
+        ins,
+        side_ins,
+        edge,
+        row_mark,
+        hovered_route,
+    } = chips;
+    let sidechain = row_mark.is_some_and(|mark| mark != InputMark::Main);
+    let multi = dynamic || cap > 1;
+    let manage_tip = t!(
+        "Manage inputs (%{used} of %{max})",
+        used = ins.len(),
+        max = cap
+    )
+    .into_owned();
+    let chip = (!dynamic && multi && !ins.is_empty())
+        .then(|| {
+            let this = this.clone();
+            let bounds = row_bounds.clone();
+            let tip = manage_tip.clone();
+            div()
+                .id(SharedString::from(format!("input-cap-{id:?}")))
+                .flex_none()
+                .h(px(14.))
+                .px(px(3.))
+                .rounded(px(2.))
+                .font_family(theme::FONT_MONO)
+                .text_size(px(theme::TEXT_TINY))
+                .line_height(px(14.))
+                .text_color(theme::TEXT_FAINT)
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
+                .child(format!("{}/{}", ins.len(), cap))
+                .tooltip(move |window, cx| {
+                    component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| open_input_popover(&this, id, &bounds, cx))
+                .gpui_test_observe()
+        })
+        .map(|element| element.into_any_element());
+    // The sidechain tag rides the chip column styled like the n/max chip,
+    // written `SC` or `AUX` after the route's mark (design 27 R-8). It is
+    // there as long as the strip has any sidechain-kind input — a wired
+    // sidechain input must stay reachable from the strip even while the row
+    // stands on a main edge (the review's gap) — lit when the row stands on
+    // one, faint otherwise. A press selects a sidechain route: the first one
+    // when the row is on a main edge, else the next in port order (wrapping),
+    // so every sidechain input of a plugin stays one press away; the press is
+    // stopped so the row's own click does not also fire.
+    let sc_chip = side_chip_target(edge, sidechain, side_ins)
+        .map(|(side_edge, side_mark)| {
+            let tip = graph
+                .node(side_edge.src())
+                .map(crate::ui::presentation::display_label)
+                .unwrap_or_else(|| t!("Unknown").into_owned());
+            let tip = input_tag_tip(side_mark, tip);
+            let this = this.clone();
+            div()
+                .id(SharedString::from(format!(
+                    "input-{}-{id:?}",
+                    side_mark.term().unwrap_or_default().to_lowercase()
+                )))
+                .flex_none()
+                .h(px(14.))
+                .px(px(3.))
+                .rounded(px(2.))
+                .font_family(theme::FONT_MONO)
+                .text_size(px(theme::TEXT_TINY))
+                .line_height(px(14.))
+                .text_color(if sidechain {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_FAINT
+                })
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
+                .child(side_mark.term().unwrap_or_default())
+                .tooltip(move |window, cx| {
+                    component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(route_click(
+                    this,
+                    (side_edge.src_port(), side_edge.dst_port()),
+                ))
+                .gpui_test_observe()
+        })
+        .map(|element| element.into_any_element());
+    let button = if ins.is_empty() || multi {
+        let tip = if dynamic {
+            t!("Choose inputs").into_owned()
+        } else if ins.is_empty() {
+            t!("Add input (up to %{max})", max = cap).into_owned()
+        } else {
+            manage_tip
+        };
+        let this = this.clone();
+        let bounds = row_bounds.clone();
+        ghost_button(
+            SharedString::from(format!("input-add-{id:?}")),
+            icon("icons/plus.svg"),
+            tip,
+            false,
+            true,
+            move |_, _, cx| open_input_popover(&this, id, &bounds, cx),
+        )
+    } else {
+        // The single input's remove control: invisible until the pointer is
+        // over the row, so the row reads as a plain label at rest.
+        let edge_id = edge.expect("single-input row with its edge").id();
+        let revealed = hovered_route == Some((id, edge_id));
+        let ports = edge.map(|edge| (edge.src_port(), edge.dst_port()));
+        let this = this.clone();
+        ghost_button(
+            SharedString::from(format!("input-remove-{id:?}")),
+            icon("icons/minus.svg"),
+            t!("Remove this input").into_owned(),
+            false,
+            revealed,
+            move |_, _, cx| {
+                this.update(cx, |shell, cx| {
+                    // Deselect before the dispatch: the route is known here,
+                    // gone by the time the publish lands.
+                    if shell.selection.route == ports {
+                        shell.selection.route = None;
+                    }
+                    shell.state.update(cx, |state, _| {
+                        state.dispatch(AppRequest::EditGraph(GraphEdit::Disconnect(edge_id)));
+                    });
+                    shell.mixer.presentation.input_popover = None;
+                    cx.notify();
+                })
+            },
+        )
+    };
+    (chip, sc_chip, button)
 }
 
 /// The tag's tooltip: which kind of input the route lands on, and from where.
@@ -1066,21 +1156,6 @@ pub(crate) fn input_popover_overlay(
     )
 }
 
-/// Why checking a candidate cannot connect it: the dropdown shows these rows
-/// dead instead of dispatching a connection the service would only reject
-/// with a fault on both strips.
-enum Blocked {
-    /// Every input port of the node is wired.
-    Full,
-    /// The candidate already listens to this strip, directly or further
-    /// down: feeding it back in would close a loop.
-    Loop,
-    /// The candidate's output and the free input differ in width.
-    Width { from: usize, to: usize },
-    /// Anything else the graph refuses.
-    Refused,
-}
-
 /// The node's lowest unwired ordinary input port: where the dropdown's next
 /// check connects. Each input port takes one connection; a sidechain input
 /// is never offered as the free port (design 27).
@@ -1111,32 +1186,30 @@ struct InputChoice<'a> {
 }
 
 /// Whether checking `candidate` could connect its first output to `free`,
-/// the node's next free input: `None` when it can.
+/// the node's next free input: `None` when it can, else the shared verdict
+/// naming the obstacle. The dropdown shows a blocked row dead instead of
+/// dispatching a connection the service would only reject with a fault on
+/// both strips. `Full` is the one mixer-only verdict — the graph has no
+/// error for "no free input left", so the dropdown overlays it here when
+/// `free` is `None`; every other verdict comes from `ui::ports::classify`.
 fn connect_blocker(
     graph: &moiren_core::graph::LogicalGraph,
     candidate: NodeId,
     free: Option<moiren_core::graph::PortId>,
-) -> Option<Blocked> {
-    use moiren_core::graph::GraphError;
+) -> Option<RouteVerdict> {
     let Some(free) = free else {
-        return Some(Blocked::Full);
+        return Some(RouteVerdict::Full);
     };
     let Some(source) = graph
         .get_node(candidate)
         .ok()
         .and_then(|node| node.outputs().first())
+        .map(|port| port.id())
     else {
-        return Some(Blocked::Refused);
+        return Some(RouteVerdict::Refused);
     };
-    match graph.can_connect(source.id(), free) {
-        Ok(()) => None,
-        Err(GraphError::CycleDetected) => Some(Blocked::Loop),
-        Err(GraphError::ChannelMismatch) => Some(Blocked::Width {
-            from: source.channels(),
-            to: graph.get_port(free).map_or(0, |port| port.channels()),
-        }),
-        Err(_) => Some(Blocked::Refused),
-    }
+    let verdict = classify(graph, source, free);
+    verdict.blocked().then_some(verdict)
 }
 
 /// One dropdown row: checkbox + candidate name + the connected input port.
@@ -1175,30 +1248,17 @@ fn pop_row(
             .and_then(|target| main_input_index(target, edge.dst_port()))
             .map(|at| at + 1)
     });
-    let tip = if connected {
-        t!("Connected — uncheck to disconnect")
+    let tip: String = if connected {
+        t!("Connected — uncheck to disconnect").into_owned()
     } else {
         match blocked {
-            Some(Blocked::Full) => t!(
-                "Input limit reached (%{max}) — release one first",
-                max = target.cap
-            ),
-            Some(Blocked::Loop) => {
-                t!("Would close a feedback loop — this source already listens to the strip")
-            }
-            Some(Blocked::Width { from, to }) => {
-                t!(
-                    "Channel counts differ (%{from} → %{to})",
-                    from = from,
-                    to = to
-                )
-            }
-            Some(Blocked::Refused) => t!("This connection is not possible"),
-            None if target.dynamic => t!("Check to connect to a new input"),
-            None => t!("Check to connect to the next free input"),
+            Some(verdict) => verdict
+                .mixer_reason(target.cap)
+                .map_or_else(String::new, |reason| reason.to_string()),
+            None if target.dynamic => t!("Check to connect to a new input").into_owned(),
+            None => t!("Check to connect to the next free input").into_owned(),
         }
     };
-    let tip = tip.into_owned();
     let row = div()
         .id(SharedString::from(format!("input-pop-row-{candidate:?}")))
         .flex()
@@ -1337,8 +1397,11 @@ fn toggle_connect(this: &Entity<StudioShell>, node: NodeId, candidate: NodeId, c
 mod tests {
     // No `use super::*` here: it would bring gpui's `test` attribute macro
     // into scope, and the plain `#[test]` below would expand into itself.
-    use super::lowest_free_input;
-    use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, SendParams};
+    use super::{
+        InputMark, RouteVerdict, connect_blocker, lowest_free_input, representative_edge,
+        side_chip_target,
+    };
+    use moiren_core::graph::{Edge, LogicalGraph, NodeId, NodeKind, PortId, SendParams};
 
     /// A Source upstream of a plugin whose layout carries one sidechain
     /// input (design 27): the fixture the dropdown's free-input judgments
@@ -1394,5 +1457,161 @@ mod tests {
     fn an_unwired_node_connects_at_its_main_input() {
         let f = fixture();
         assert_eq!(lowest_free_input(&f.graph, f.plugin), Some(f.main_in));
+    }
+
+    /// What the dropdown checks against the candidate's first output and the
+    /// target's next free input: the verdict table pins the classification
+    /// the page showed before `RouteVerdict` moved to `ui::ports`, and the
+    /// shared reason copy is still the catalog key for width mismatches and
+    /// for an input the graph otherwise refuses.
+    #[test]
+    fn connect_blocker_table_pins_the_verdicts_and_shared_reason_copy() {
+        use moiren_i18n::t;
+        let mut graph = LogicalGraph::new();
+        let source = graph.create_node(NodeKind::Source, 2).unwrap();
+        let target = graph.create_node(NodeKind::Gain, 2).unwrap();
+        let downstream = graph.create_node(NodeKind::Gain, 2).unwrap();
+        let mono = graph.create_node(NodeKind::Gain, 1).unwrap();
+        let target_in = graph.get_node(target).unwrap().inputs()[0].id();
+        let target_out = graph.get_node(target).unwrap().outputs()[0].id();
+        let downstream_in = graph.get_node(downstream).unwrap().inputs()[0].id();
+        graph
+            .connect(target_out, downstream_in, SendParams::default())
+            .unwrap();
+
+        let cases = [
+            (source, Some(target_in), None),
+            (source, None, Some(RouteVerdict::Full)),
+            (source, Some(downstream_in), Some(RouteVerdict::Refused)),
+            (
+                mono,
+                Some(target_in),
+                Some(RouteVerdict::Width { from: 1, to: 2 }),
+            ),
+            (downstream, Some(target_in), Some(RouteVerdict::Loop)),
+        ];
+        for (candidate, free, expected) in cases {
+            assert_eq!(
+                connect_blocker(&graph, candidate, free),
+                expected,
+                "candidate {candidate:?}, free {free:?}"
+            );
+        }
+        assert_eq!(
+            RouteVerdict::Width { from: 1, to: 917 }.reason(),
+            Some(
+                t!(
+                    "Channel counts differ (%{from} → %{to})",
+                    from = 1,
+                    to = 917
+                )
+                .into()
+            )
+        );
+        assert_eq!(
+            RouteVerdict::Refused.reason(),
+            Some(t!("This connection is not possible").into())
+        );
+        assert_eq!(
+            RouteVerdict::Loop.mixer_reason(0),
+            Some(
+                t!("Would close a feedback loop — this source already listens to the strip").into()
+            )
+        );
+        assert_eq!(
+            RouteVerdict::Full.mixer_reason(8),
+            Some(t!("Input limit reached (%{max}) — release one first", max = 8).into())
+        );
+    }
+
+    /// The sidechain tag walks the strip's sidechain routes in port order and
+    /// wraps; a row on a main edge starts at the first one.
+    #[test]
+    fn side_chip_target_walks_sidechain_routes_in_port_order_and_wraps() {
+        let mut f = fixture();
+        let second_side = f.graph.get_node(f.plugin).unwrap().inputs()[2].id();
+        let main_edge = f
+            .graph
+            .connect(f.out, f.main_in, SendParams::default())
+            .unwrap();
+        let first_edge = f
+            .graph
+            .connect(f.out, f.sidechain, SendParams::default())
+            .unwrap();
+        let second_edge = f
+            .graph
+            .connect(f.out, second_side, SendParams::default())
+            .unwrap();
+        let main = f.graph.get_edge(main_edge).unwrap();
+        let first = f.graph.get_edge(first_edge).unwrap();
+        let second = f.graph.get_edge(second_edge).unwrap();
+        let side_ins = [(first, InputMark::Sidechain), (second, InputMark::Aux)];
+
+        assert_eq!(
+            side_chip_target(Some(main), false, &side_ins).map(|(edge, mark)| (edge.id(), mark)),
+            Some((first_edge, InputMark::Sidechain)),
+            "a row on a main edge starts at the first sidechain route"
+        );
+        assert_eq!(
+            side_chip_target(Some(first), true, &side_ins).map(|(edge, mark)| (edge.id(), mark)),
+            Some((second_edge, InputMark::Aux)),
+            "a sidechain row advances to the next sidechain route"
+        );
+        assert_eq!(
+            side_chip_target(Some(second), true, &side_ins).map(|(edge, mark)| (edge.id(), mark)),
+            Some((first_edge, InputMark::Sidechain)),
+            "the last sidechain route wraps to the first"
+        );
+        assert_eq!(
+            side_chip_target(Some(main), false, &[]),
+            None,
+            "no sidechain routes means no tag"
+        );
+    }
+
+    /// The representative edge is the selected route when it feeds the strip,
+    /// else the first main edge, else the first sidechain edge.
+    #[test]
+    fn representative_edge_prefers_the_selected_route_then_main_then_sidechain() {
+        let mut f = fixture();
+        let second_side = f.graph.get_node(f.plugin).unwrap().inputs()[2].id();
+        let main_edge = f
+            .graph
+            .connect(f.out, f.main_in, SendParams::default())
+            .unwrap();
+        let first_edge = f
+            .graph
+            .connect(f.out, f.sidechain, SendParams::default())
+            .unwrap();
+        let second_edge = f
+            .graph
+            .connect(f.out, second_side, SendParams::default())
+            .unwrap();
+        let main = f.graph.get_edge(main_edge).unwrap();
+        let first = f.graph.get_edge(first_edge).unwrap();
+        let second = f.graph.get_edge(second_edge).unwrap();
+        let main_ins = [main];
+        let side_ins = [(first, InputMark::Sidechain), (second, InputMark::Aux)];
+        let route = |edge: &Edge| Some((edge.src_port(), edge.dst_port()));
+
+        assert_eq!(
+            representative_edge(None, &main_ins, &side_ins).map(Edge::id),
+            Some(main_edge)
+        );
+        assert_eq!(
+            representative_edge(route(second), &main_ins, &side_ins).map(Edge::id),
+            Some(second_edge),
+            "the selected sidechain route represents the strip"
+        );
+        assert_eq!(
+            representative_edge(route(main), &main_ins, &side_ins).map(Edge::id),
+            Some(main_edge)
+        );
+        assert_eq!(
+            representative_edge(None, &[], &side_ins).map(Edge::id),
+            Some(first_edge),
+            "without a main edge the first sidechain edge represents the strip"
+        );
+        assert_eq!(representative_edge(None, &[], &[]), None);
     }
 }

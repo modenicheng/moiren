@@ -17,9 +17,18 @@
 //! `Aux` input bus — it carries no bus semantics, so an extra input is
 //! `Sidechain` only where its pin label says so; VST3 and CLAP record every
 //! extra input bus as `Sidechain`.
+//!
+//! How a prospective connection is judged is a separate shared rule:
+//! [`RouteVerdict`] and [`classify`] are the one owner of the verdict the
+//! Matrix connection inspector and the mixer's input dropdown both show,
+//! and [`RouteVerdict::reason`] is the one copy for their shared reasons.
 
 use crate::service::{GraphSnapshot, PluginLibrary};
-use moiren_core::graph::{Edge, LogicalGraph, Node, NodeId, NodeKind, Port, PortId, PortKind};
+use gpui_kit::SharedString;
+use moiren_core::graph::{
+    Edge, GraphError, LogicalGraph, Node, NodeId, NodeKind, Port, PortId, PortKind,
+};
+use moiren_i18n::t;
 use moiren_plugins::spec::PluginBusRole;
 
 /// The node's main (ordinary) inputs. A `Sidechain` input is a real port
@@ -137,6 +146,122 @@ pub(crate) fn input_mark(
         Some(bus) if bus.role == PluginBusRole::Sidechain => InputMark::Sidechain,
         _ => InputMark::Aux,
     }
+}
+
+/// Why a prospective connection cannot be made, classified once for every
+/// routing surface. [`LogicalGraph::can_connect`] answers what `connect`
+/// would enforce; this enum gives the pages a shared vocabulary for the
+/// refusal, and [`RouteVerdict::reason`] the copy they show for it.
+///
+/// [`Self::Full`] is not a graph error: only the mixer's input dropdown knows
+/// that every ordinary input of its strip is already wired, so that surface
+/// overlays it on top of [`classify`]'s verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteVerdict {
+    Allowed,
+    /// The output and the input belong to the same node.
+    SelfRoute,
+    /// The destination already listens to the source, directly or further
+    /// down; wiring it would close a loop.
+    Loop,
+    /// The two ends carry different channel counts.
+    Width {
+        from: usize,
+        to: usize,
+    },
+    /// Every ordinary input port of the node is wired (mixer-side overlay).
+    Full,
+    /// Anything else the graph refuses.
+    Refused,
+}
+
+impl RouteVerdict {
+    pub(crate) fn blocked(self) -> bool {
+        !matches!(self, Self::Allowed)
+    }
+
+    /// The surface-independent refusal copy, `None` when the pair is allowed
+    /// or the verdict has a surface-specific sentence instead ([`Self::Full`]
+    /// has no graph error; the mixer supplies its cap through
+    /// [`Self::mixer_reason`]). The connection inspector reads its reasons
+    /// here, and the mixer dropdown falls back to them for every shared one.
+    pub(crate) fn reason(self) -> Option<SharedString> {
+        match self {
+            Self::Allowed | Self::Full => None,
+            Self::SelfRoute => Some(t!("A node cannot feed itself").into()),
+            Self::Loop => Some(t!("This connection would create a feedback loop").into()),
+            Self::Width { from, to } => Some(
+                t!(
+                    "Channel counts differ (%{from} → %{to})",
+                    from = from,
+                    to = to
+                )
+                .into(),
+            ),
+            Self::Refused => Some(t!("This connection is not possible").into()),
+        }
+    }
+
+    /// The mixer input dropdown's tooltip for a blocked row. Two verdicts
+    /// keep the dropdown's existing surface-specific sentence: its loop
+    /// explanation names the strip the source already feeds, and its full
+    /// row names the input cap. Every other blocked verdict is the shared
+    /// [`Self::reason`] text.
+    pub(crate) fn mixer_reason(self, cap: usize) -> Option<SharedString> {
+        match self {
+            Self::Full => Some(
+                t!(
+                    "Input limit reached (%{max}) — release one first",
+                    max = cap
+                )
+                .into(),
+            ),
+            Self::Loop => Some(
+                t!("Would close a feedback loop — this source already listens to the strip").into(),
+            ),
+            _ => self.reason(),
+        }
+    }
+}
+
+/// The verdict for `source` → `destination` against the complete graph,
+/// without making the connection. Missing endpoints and a same-node pair are
+/// classified before the graph's own `can_connect` check, so a self-route
+/// names itself instead of the loop error `can_connect` reports for it.
+pub(crate) fn classify(graph: &LogicalGraph, source: PortId, destination: PortId) -> RouteVerdict {
+    let Some(src) = port_node(graph, source) else {
+        return RouteVerdict::Refused;
+    };
+    let Some(dst) = port_node(graph, destination) else {
+        return RouteVerdict::Refused;
+    };
+    if src == dst {
+        return RouteVerdict::SelfRoute;
+    }
+    match graph.can_connect(source, destination) {
+        Ok(()) => RouteVerdict::Allowed,
+        Err(GraphError::CycleDetected) => RouteVerdict::Loop,
+        Err(GraphError::ChannelMismatch) => RouteVerdict::Width {
+            from: graph.get_port(source).map_or(0, |port| port.channels()),
+            to: graph
+                .get_port(destination)
+                .map_or(0, |port| port.channels()),
+        },
+        Err(_) => RouteVerdict::Refused,
+    }
+}
+
+fn port_node(graph: &LogicalGraph, port: PortId) -> Option<NodeId> {
+    graph
+        .nodes()
+        .iter()
+        .find(|node| {
+            node.inputs()
+                .iter()
+                .chain(node.outputs().iter())
+                .any(|wired| wired.id() == port)
+        })
+        .map(|node| node.id())
 }
 
 #[cfg(test)]
