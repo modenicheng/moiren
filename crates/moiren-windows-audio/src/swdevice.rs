@@ -41,8 +41,13 @@ fn cr(value: CONFIGRET) -> String {
 }
 
 fn all_audio_ids() -> Result<Vec<String>> {
+    // SAFETY: `all_audio_ids` runs on the `run` thread after its Apartment has
+    // initialized COM (directly or through `cycle`); in-process activation
+    // returns an owned enumerator that stays alive for this function.
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+    // SAFETY: `enumerator` is the live owned interface above on this Apartment
+    // thread; EnumAudioEndpoints returns a new owned collection on success.
     let devices = unsafe {
         enumerator.EnumAudioEndpoints(
             eAll,
@@ -50,7 +55,12 @@ fn all_audio_ids() -> Result<Vec<String>> {
         )?
     };
     let mut ids = Vec::new();
+    // SAFETY: `devices` is a live owned collection on this thread; GetCount has
+    // no pointer arguments and only reads its interface.
     for i in 0..unsafe { devices.GetCount()? } {
+        // SAFETY: `i` is an index below the count just returned for this live
+        // collection; Item returns an owned device whose GetId output becomes a
+        // CoTaskMem string owned by `take_string`.
         ids.push(take_string(unsafe { devices.Item(i)?.GetId()? })?);
     }
     ids.sort();
@@ -58,12 +68,18 @@ fn all_audio_ids() -> Result<Vec<String>> {
 }
 fn elevated() -> Result<bool> {
     let mut token = HANDLE::default();
+    // SAFETY: GetCurrentProcess returns the always-valid pseudo-handle; `token`
+    // is a writable local that receives an owned handle only on success, after
+    // which OwnedHandle closes it on drop.
     unsafe {
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
     }
     let token = OwnedHandle(token);
     let mut elevation = TOKEN_ELEVATION::default();
     let mut length = 0;
+    // SAFETY: `token.0` is the open TOKEN_QUERY handle owned by `token` above;
+    // TOKEN_ELEVATION fits the exact buffer size passed, and both `elevation` and
+    // `length` are live locals that GetTokenInformation writes.
     unsafe {
         GetTokenInformation(
             token.0,
@@ -142,7 +158,11 @@ fn cycle(instance: &str, iteration: u32, driver_required: bool, audio_ids: &[Str
         }
         stage = "GetLifetime / SetLifetime(Handle)";
         let handle = created.handle()?;
+        // SAFETY: `handle` is the live HSWDEVICE owned by `created`'s lease;
+        // `created` is not closed until after this closure, so it stays valid.
         report.lifetime = Some(unsafe { SwDeviceGetLifetime(handle)? }.0);
+        // SAFETY: same live, still-open HSWDEVICE as the query above; the
+        // lifetime value is a plain enum constant.
         unsafe {
             SwDeviceSetLifetime(handle, SWDeviceLifetimeHandle)?;
         }
@@ -243,6 +263,8 @@ pub fn run(iterations: u32, observe_pid: Option<u32>) -> anyhow::Result<Report> 
     let elevated = elevated()?;
     let mut cycles = Vec::new();
     for driver_required in [false, true] {
+        // SAFETY: CoCreateGuid has no pointer inputs; run holds the Apartment,
+        // and windows-rs returns the GUID by value.
         let instance = format!("W00-{:?}", unsafe { CoCreateGuid()? });
         for iteration in 1..=iterations {
             let report = cycle(&instance, iteration, driver_required, &audio_ids_before);
