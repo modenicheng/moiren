@@ -28,6 +28,7 @@ mod media_cover;
 mod media_drag;
 mod media_drop;
 mod media_fader;
+mod media_harness;
 mod media_import;
 mod media_inspector;
 mod media_live;
@@ -108,4 +109,37 @@ fn wait_for_graph(
 ) {
     wait_for_graph_state(view, cx, predicate);
     render(cx);
+}
+
+/// Drives animation frames until the graph page's panel springs stop moving
+/// the layout: the page bounds and the library handle hold still across a
+/// short real-time window. The wait is deadline-bounded and returns as soon
+/// as the springs rest instead of sleeping for a fixed duration.
+fn wait_for_graph_panels_to_settle(cx: &mut VisualTestContext) {
+    let mut last_geometry = None;
+    let mut stable_since = None;
+    wait_until(Duration::from_secs(3), || {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        let geometry = cx.update(|window, _| {
+            let page = window.find("graph-page").bounds();
+            let library_toggle = window.find("library-toggle").bounds();
+            [
+                f32::from(page.origin.x),
+                f32::from(page.origin.y),
+                f32::from(page.size.width),
+                f32::from(page.size.height),
+                f32::from(library_toggle.origin.x),
+                f32::from(library_toggle.size.width),
+            ]
+        });
+        if last_geometry != Some(geometry) {
+            last_geometry = Some(geometry);
+            stable_since = Some(Instant::now());
+            return false;
+        }
+        stable_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(50))
+    });
 }

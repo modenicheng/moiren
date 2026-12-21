@@ -9,6 +9,8 @@ use super::*;
 use crate::service::{AppRequest, GraphEdit, MediaEdit, ServiceRuntime, Track};
 use moiren_core::graph::NodeKind;
 
+use super::media_harness::place_at;
+
 /// A media card with a second playlist ("Second"), alone on a clear
 /// canvas, its service state settled.
 fn menu_fixture(
@@ -44,23 +46,6 @@ fn menu_fixture(
             .is_some_and(|media| media.playlists.len() == 2)
     });
     (view, cx, runtime, node)
-}
-
-/// The default rig's fixed chain owns the fit layout's first band; a media
-/// card parked at an explicit spot stays clear of every other card, so the
-/// presses below can never land on a covering card.
-fn place_at(
-    view: &Entity<StudioShell>,
-    cx: &mut VisualTestContext,
-    node: moiren_core::graph::NodeId,
-    x: f32,
-    y: f32,
-) {
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (x, y));
-        cx.notify();
-    });
-    wait_for_graph(view, cx, |graph| graph.node(node).is_some());
 }
 
 /// Dispatches one media edit for `node` straight to the service — the
