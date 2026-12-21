@@ -1,20 +1,21 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
-    resolve_bool, resolve_float, resolve_int, sanitize_sample_rate, smooth, validate_float_domains,
-    validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, constant_ramp_values,
+    db_to_gain, float_specs, resolve_float, sanitize_sample_rate, smooth_coefficient, smooth_step,
+    validate_float_domains, validate_sidechain_io,
 };
 use super::sidechain::{
-    FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
-    SidechainSource, linked_amplitude,
+    SidechainConditioner, SidechainControls, SidechainFrame, SidechainParamIds, SidechainSettings,
+    decode_sidechain_controls, linked_amplitude, resolve_sidechain_settings, sidechain_specs,
+    validate_sidechain_schema,
 };
 use crate::{
     buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
-    control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
+    control::{FloatRamp, ParamSpec, ProcessParameters},
     sample::ProcessingSample,
 };
-use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
+use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
 use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher};
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -72,6 +73,36 @@ pub struct Limiter {
     signal: Option<DynamicsSignals>,
 }
 
+/// One frame's detector constants. Built from this frame's ramp samples on
+/// the per-frame path, or once per block from completed ramp targets (audit
+/// 05-k1) — both run [`LimiterBlock::per_frame`], so a hoisted block is
+/// bit-identical to the per-frame values it replaces.
+#[derive(Clone, Copy)]
+struct LimiterBlock {
+    values: [f64; 3],
+    threshold: f64,
+    input_gain: f64,
+    release_coefficient: f64,
+    hpf_hz: f64,
+    lpf_hz: f64,
+    link: f64,
+}
+
+impl LimiterBlock {
+    /// The same expressions the per-frame path always ran, now in one place.
+    fn per_frame(values: [f64; 3], side: [f64; 3], sample_rate: f64) -> Self {
+        Self {
+            threshold: db_to_gain(values[0]),
+            input_gain: db_to_gain(values[2]),
+            release_coefficient: smooth_coefficient(values[1], sample_rate),
+            values,
+            hpf_hz: side[0],
+            lpf_hz: side[1],
+            link: side[2],
+        }
+    }
+}
+
 impl std::fmt::Debug for Limiter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The conditioner's internals stay module-private; its detection
@@ -104,6 +135,7 @@ impl Limiter {
     pub const SC_LPF_ENABLED: ParameterId = ParameterId(7);
     pub const SC_LPF_FREQ: ParameterId = ParameterId(8);
     pub const SC_LINK: ParameterId = ParameterId(9);
+    const SIDECHAIN_IDS: SidechainParamIds = SidechainParamIds::consecutive(Self::SC_SOURCE);
 
     const DOMAINS: [(f64, f64); 3] = [(-60.0, 0.0), (0.0, 5_000.0), (-60.0, 60.0)];
 
@@ -173,59 +205,7 @@ impl Limiter {
                 settings.input_gain_db,
             ],
         );
-        let spec = |parameter, domain, initial| ParamSpec {
-            key: ParameterKey {
-                processor: id,
-                parameter,
-            },
-            domain,
-            initial,
-        };
-        let side = settings.sidechain;
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        let sidechain = [
-            spec(
-                Self::SC_SOURCE,
-                ParamDomain::Int { min: 0, max: 2 },
-                ParamValue::Int(side.source.to_int()),
-            ),
-            spec(
-                Self::SC_AUDITION,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.audition),
-            ),
-            spec(
-                Self::SC_HPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.hpf_enabled),
-            ),
-            spec(
-                Self::SC_HPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.hpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.lpf_enabled),
-            ),
-            spec(
-                Self::SC_LPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.lpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LINK,
-                ParamDomain::Float { min: 0.0, max: 1.0 },
-                ParamValue::Float(side.stereo_link),
-            ),
-        ];
+        let sidechain = sidechain_specs(id, Self::SC_SOURCE, &settings.sidechain);
         std::array::from_fn(|index| {
             if index < floats.len() {
                 floats[index]
@@ -261,43 +241,39 @@ impl Limiter {
         settings: LimiterSettings,
         mut intent: impl FnMut(ParameterId, ParamValue) -> ParamValue,
     ) -> LimiterSettings {
-        let sidechain = settings.sidechain;
         LimiterSettings {
             threshold_db: resolve_float(&mut intent, Self::THRESHOLD, settings.threshold_db),
             release_ms: resolve_float(&mut intent, Self::RELEASE, settings.release_ms),
             input_gain_db: resolve_float(&mut intent, Self::INPUT_GAIN, settings.input_gain_db),
-            sidechain: SidechainSettings {
-                source: SidechainSource::from_int(resolve_int(
-                    &mut intent,
-                    Self::SC_SOURCE,
-                    sidechain.source.to_int(),
-                )),
-                audition: resolve_bool(&mut intent, Self::SC_AUDITION, sidechain.audition),
-                hpf_enabled: resolve_bool(&mut intent, Self::SC_HPF_ENABLED, sidechain.hpf_enabled),
-                hpf_freq_hz: resolve_float(&mut intent, Self::SC_HPF_FREQ, sidechain.hpf_freq_hz),
-                lpf_enabled: resolve_bool(&mut intent, Self::SC_LPF_ENABLED, sidechain.lpf_enabled),
-                lpf_freq_hz: resolve_float(&mut intent, Self::SC_LPF_FREQ, sidechain.lpf_freq_hz),
-                stereo_link: resolve_float(&mut intent, Self::SC_LINK, sidechain.stereo_link),
-            },
+            sidechain: resolve_sidechain_settings(
+                &mut intent,
+                Self::SIDECHAIN_IDS,
+                settings.sidechain,
+            ),
         }
     }
     /// Advances one channel's limiter gain toward the frame's `peak` and
     /// returns it. Body moved verbatim from the pre-sidechain frame loop;
     /// only the state moved from `self` into the passed envelope, whose
-    /// per-channel slots the unlinked path advances (R-ae). `values` are the
-    /// raw ramp samples (threshold, release, input gain); the peak arrives
-    /// with the input gain already folded in by the detector fold.
-    fn envelope_gain(envelope: &mut LimiterEnvelope, peak: f64, values: [f64; 3], sr: f64) -> f64 {
-        let threshold = db_to_gain(values[0]);
-        let target = if peak > threshold {
-            threshold / peak
+    /// per-channel slots the unlinked path advances (R-ae). The frame
+    /// constants arrive preformed in `block` (audit 05-k1): the threshold
+    /// and input-gain conversions and the release smoothing fraction are
+    /// built once per frame — once per block when the ramps are at rest.
+    fn envelope_gain(envelope: &mut LimiterEnvelope, peak: f64, block: &LimiterBlock) -> f64 {
+        let target = if peak > block.threshold {
+            block.threshold / peak
         } else {
             1.0
         };
         envelope.gain = if target < envelope.gain {
             target
         } else {
-            smooth(envelope.gain, target, values[1], sr)
+            smooth_step(
+                envelope.gain,
+                target,
+                block.values[1],
+                block.release_coefficient,
+            )
         };
         envelope.gain
     }
@@ -344,6 +320,17 @@ impl Limiter {
         self.conditioner.set_sample_rate(sample_rate);
         let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
         let channels = io.channel_count();
+        // Audit 05-k1: when every core and sidechain ramp has completed, the
+        // per-frame samples are the bare ramp targets, so one block built
+        // from `constant_ramp_values` serves the whole frame loop. One active
+        // ramp keeps the per-frame construction below.
+        let hoisted = match (
+            constant_ramp_values(&ramps),
+            constant_ramp_values(&side_ramps),
+        ) {
+            (Some(values), Some(side)) => Some(LimiterBlock::per_frame(values, side, sample_rate)),
+            _ => None,
+        };
         for frame in 0..io.frames() {
             // Complete detection before overwriting any linked channel.
             for channel in 0..channels {
@@ -355,8 +342,14 @@ impl Limiter {
                     self.side_frame[channel] = feed.channel(channel)[frame].to_f64();
                 }
             }
-            let values = ramps.map(|ramp| ramp.sample(frame));
-            let [hpf_hz, lpf_hz, link] = side_ramps.map(|ramp| ramp.sample(frame));
+            let block = match hoisted {
+                Some(block) => block,
+                None => {
+                    let values = ramps.map(|ramp| ramp.sample(frame));
+                    let side = side_ramps.map(|ramp| ramp.sample(frame));
+                    LimiterBlock::per_frame(values, side, sample_rate)
+                }
+            };
             // Disjoint-field borrows: `sc` keeps the conditioner and its
             // (possibly borrowed-back) detection slice alive, while the
             // envelope, gain and flag updates below go through other fields.
@@ -367,13 +360,13 @@ impl Limiter {
                     source: controls.source,
                     audition: controls.audition,
                     hpf_enabled: controls.hpf_enabled,
-                    hpf_freq_hz: hpf_hz,
+                    hpf_freq_hz: block.hpf_hz,
                     lpf_enabled: controls.lpf_enabled,
-                    lpf_freq_hz: lpf_hz,
+                    lpf_freq_hz: block.lpf_hz,
                 },
             );
-            let input_gain = db_to_gain(values[2]);
-            if link >= 1.0 {
+            let input_gain = block.input_gain;
+            if block.link >= 1.0 {
                 // Linked fast path (the link >= 1.0 clause of R-ak),
                 // numerically the pre-sidechain kernel: the gained amplitude
                 // maximum drives slot 0's envelope and its gain serves every
@@ -381,9 +374,9 @@ impl Limiter {
                 let peak = (0..channels).fold(0.0_f64, |peak, channel| {
                     peak.max(sc.samples[channel].abs() * input_gain)
                 });
-                let gain = Self::envelope_gain(&mut self.envelopes[0], peak, values, sample_rate);
+                let gain = Self::envelope_gain(&mut self.envelopes[0], peak, &block);
                 if let Some(point) = point.as_deref_mut() {
-                    point.observe(peak, gain, values[2], 0.);
+                    point.observe(peak, gain, block.values[2], 0.);
                 }
                 self.gains[..channels].fill(gain);
                 self.was_linked = true;
@@ -403,21 +396,20 @@ impl Limiter {
                     peak.max(sc.samples[channel].abs() * input_gain)
                 });
                 for channel in 0..channels {
-                    let peak =
-                        linked_amplitude(sc.samples[channel].abs() * input_gain, peak_max, link);
-                    self.gains[channel] = Self::envelope_gain(
-                        &mut self.envelopes[channel],
-                        peak,
-                        values,
-                        sample_rate,
+                    let peak = linked_amplitude(
+                        sc.samples[channel].abs() * input_gain,
+                        peak_max,
+                        block.link,
                     );
+                    self.gains[channel] =
+                        Self::envelope_gain(&mut self.envelopes[channel], peak, &block);
                     if let Some(point) = point.as_deref_mut() {
-                        point.observe(peak, self.gains[channel], values[2], 0.);
+                        point.observe(peak, self.gains[channel], block.values[2], 0.);
                     }
                 }
             }
             for channel in 0..channels {
-                let out = io.read(channel, frame) * input_gain * self.gains[channel];
+                let out = self.main_frame[channel] * input_gain * self.gains[channel];
                 // Audition blends the conditioned detection signal in; the
                 // plain path must not add a single multiplication (R-af).
                 let out = if sc.audition_mix > 0.0 {
@@ -465,41 +457,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Limiter {
                 .ok_or(ProcessorError::MissingParameter)?;
         }
         validate_float_domains(&params, &Self::DOMAINS)?;
-        // Discrete shapes must match exactly: the source is an Int over the
-        // three requestable sources, the switches are Bools. The sidechain
-        // Float domains must fit the same supported ranges the parameter
-        // table publishes, mirroring `validate_float_domains`.
-        for (id, expected) in [
-            (Self::SC_SOURCE, ParamDomain::Int { min: 0, max: 2 }),
-            (Self::SC_AUDITION, ParamDomain::Bool),
-            (Self::SC_HPF_ENABLED, ParamDomain::Bool),
-            (Self::SC_LPF_ENABLED, ParamDomain::Bool),
-        ] {
-            params
-                .discrete(id)
-                .ok_or(ProcessorError::MissingParameter)?;
-            if params.domain(id) != Some(expected) {
-                return Err(ProcessorError::InvalidParameterDomain);
-            }
-        }
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        for (id, (supported_min, supported_max)) in [
-            (Self::SC_HPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LINK, (0.0, 1.0)),
-        ] {
-            params.float(id).ok_or(ProcessorError::MissingParameter)?;
-            match params.domain(id) {
-                Some(ParamDomain::Float { min, max })
-                    if min.is_finite()
-                        && max.is_finite()
-                        && min >= supported_min
-                        && max <= supported_max
-                        && min <= max => {}
-                _ => return Err(ProcessorError::InvalidParameterDomain),
-            }
-        }
-        Ok(())
+        validate_sidechain_schema(&params, Self::SIDECHAIN_IDS)
     }
 
     fn process(
@@ -519,30 +477,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Limiter {
         // The discrete schema rides the block-constant parameter state (a
         // discrete change applies at a block boundary), decoded exactly like
         // `resolve_settings` decodes it.
-        let source = match params
-            .discrete(Self::SC_SOURCE)
-            .expect("validated limiter parameter")
-        {
-            ParamValue::Int(value) => SidechainSource::from_int(value),
-            _ => unreachable!("validated int parameter"),
-        };
-        let [audition, hpf_enabled, lpf_enabled] = [
-            Self::SC_AUDITION,
-            Self::SC_HPF_ENABLED,
-            Self::SC_LPF_ENABLED,
-        ]
-        .map(
-            |id| match params.discrete(id).expect("validated limiter parameter") {
-                ParamValue::Bool(value) => value,
-                _ => unreachable!("validated bool parameter"),
-            },
-        );
-        let controls = SidechainControls {
-            source,
-            audition,
-            hpf_enabled,
-            lpf_enabled,
-        };
+        let controls = decode_sidechain_controls(&params, Self::SIDECHAIN_IDS);
         let mut signals = signals;
         DynamicsSignals::begin_point(&mut self.signal, &mut signals);
         linked_io!(

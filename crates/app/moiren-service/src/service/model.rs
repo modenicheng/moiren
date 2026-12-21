@@ -65,7 +65,7 @@ pub struct VadApplicationMoveResult {
     pub status: VadApplicationMoveStatus,
 }
 
-pub use moiren_windows_audio::session_mixer::{
+pub use moiren_windows_sessions::session_mixer::{
     MoveFailure as VadApplicationMoveFailure, MoveStatus as VadApplicationMoveStatus,
 };
 
@@ -331,7 +331,8 @@ pub struct AppSnapshot {
 /// Arc is swapped only on load, so pointer equality short-circuits a
 /// potentially large deep comparison; a same-content reload at worst costs
 /// one redundant publish. The graph Arc is rebuilt per snapshot, so it
-/// compares by value (small fixed topology).
+/// compares by value: a dedup fallback pays one O(graph) comparison, which
+/// is accepted because a token move with equal content is a rare event.
 impl PartialEq for AppSnapshot {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(windows)]

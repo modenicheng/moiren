@@ -1,13 +1,14 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
-    resolve_bool, resolve_float, resolve_int, sanitize_sample_rate, smooth, validate_float_domains,
-    validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, constant_ramp_values,
+    db_to_gain, float_specs, resolve_bool, resolve_float, sanitize_sample_rate, smooth_coefficient,
+    smooth_step, validate_float_domains, validate_sidechain_io,
 };
 use super::sidechain::{
-    FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
-    SidechainSource, linked_amplitude,
+    SidechainConditioner, SidechainControls, SidechainFrame, SidechainParamIds, SidechainSettings,
+    decode_sidechain_controls, linked_amplitude, resolve_sidechain_settings, sidechain_specs,
+    validate_sidechain_schema,
 };
 use super::{Compressor, Expander};
 use crate::{
@@ -91,6 +92,41 @@ struct GateControls {
     duck: bool,
 }
 
+/// One frame's detector constants. Built from this frame's ramp samples on
+/// the per-frame path, or once per block from completed ramp targets (audit
+/// 05-k1) — both run [`GateBlock::per_frame`], so a hoisted block is
+/// bit-identical to the per-frame values it replaces.
+#[derive(Clone, Copy)]
+struct GateBlock {
+    values: [f64; 7],
+    threshold_gain: f64,
+    range_gain: f64,
+    hold_frames: u64,
+    attack_coefficient: f64,
+    release_coefficient: f64,
+    hpf_hz: f64,
+    lpf_hz: f64,
+    link: f64,
+}
+
+impl GateBlock {
+    /// The same expressions the per-frame path always ran, now in one place.
+    fn per_frame(values: [f64; 7], side: [f64; 3], sr: f64) -> Self {
+        let sample_rate = sanitize_sample_rate(sr);
+        Self {
+            threshold_gain: db_to_gain(values[0]),
+            range_gain: db_to_gain(values[4]),
+            hold_frames: (values[3] * sample_rate / 1_000.0).ceil() as u64,
+            attack_coefficient: smooth_coefficient(values[1], sample_rate),
+            release_coefficient: smooth_coefficient(values[2], sample_rate),
+            values,
+            hpf_hz: side[0],
+            lpf_hz: side[1],
+            link: side[2],
+        }
+    }
+}
+
 /// Peak gate with a downward-expander slope and a duck (invert) mode, whose
 /// detector runs through the shared sidechain conditioner (design 27,
 /// S3a-5b/5c). Persistent state occupies fixed storage allocated at
@@ -121,6 +157,38 @@ impl std::fmt::Debug for Gate {
     }
 }
 
+// Shared detector step for the gate and expander: the envelope follower
+// plus the open/hold state machine; callers differ only in their time
+// constants and threshold source.
+#[inline]
+fn advance_detector(envelope: &mut GateEnvelope, peak: f64, block: &GateBlock) {
+    if peak >= envelope.envelope {
+        envelope.envelope = smooth_step(
+            envelope.envelope,
+            peak,
+            block.values[1],
+            block.attack_coefficient,
+        );
+    } else {
+        envelope.envelope = smooth_step(
+            envelope.envelope,
+            peak,
+            block.values[2],
+            block.release_coefficient,
+        );
+    }
+    if envelope.envelope >= block.threshold_gain {
+        envelope.open = true;
+        envelope.hold_elapsed_frames = 0;
+    } else if envelope.open {
+        if envelope.hold_elapsed_frames < block.hold_frames {
+            envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
+        } else {
+            envelope.open = false;
+        }
+    }
+}
+
 impl Gate {
     pub(crate) fn with_point(mut self, publisher: Option<PointPublisher>) -> Self {
         DynamicsSignals::attach_point(&mut self.signal, publisher);
@@ -146,6 +214,7 @@ impl Gate {
     pub const SC_LPF_ENABLED: ParameterId = ParameterId(12);
     pub const SC_LPF_FREQ: ParameterId = ParameterId(13);
     pub const SC_LINK: ParameterId = ParameterId(14);
+    const SIDECHAIN_IDS: SidechainParamIds = SidechainParamIds::consecutive(Self::SC_SOURCE);
 
     const DOMAINS: [(f64, f64); 7] = [
         (-120.0, 0.0),
@@ -227,69 +296,22 @@ impl Gate {
                 settings.knee_db,
             ],
         );
-        let spec = |parameter, domain, initial| ParamSpec {
+        let duck = ParamSpec {
             key: ParameterKey {
                 processor: id,
-                parameter,
+                parameter: Self::DUCK,
             },
-            domain,
-            initial,
+            domain: ParamDomain::Bool,
+            initial: ParamValue::Bool(settings.duck),
         };
-        let side = settings.sidechain;
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        let discrete = [
-            spec(
-                Self::DUCK,
-                ParamDomain::Bool,
-                ParamValue::Bool(settings.duck),
-            ),
-            spec(
-                Self::SC_SOURCE,
-                ParamDomain::Int { min: 0, max: 2 },
-                ParamValue::Int(side.source.to_int()),
-            ),
-            spec(
-                Self::SC_AUDITION,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.audition),
-            ),
-            spec(
-                Self::SC_HPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.hpf_enabled),
-            ),
-            spec(
-                Self::SC_HPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.hpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.lpf_enabled),
-            ),
-            spec(
-                Self::SC_LPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.lpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LINK,
-                ParamDomain::Float { min: 0.0, max: 1.0 },
-                ParamValue::Float(side.stereo_link),
-            ),
-        ];
+        let sidechain = sidechain_specs(id, Self::SC_SOURCE, &settings.sidechain);
         std::array::from_fn(|index| {
             if index < floats.len() {
                 floats[index]
+            } else if index == Self::DUCK.0 as usize {
+                duck
             } else {
-                discrete[index - floats.len()]
+                sidechain[index - floats.len() - 1]
             }
         })
     }
@@ -319,7 +341,6 @@ impl Gate {
         settings: GateSettings,
         mut intent: impl FnMut(ParameterId, ParamValue) -> ParamValue,
     ) -> GateSettings {
-        let sidechain = settings.sidechain;
         GateSettings {
             threshold_db: resolve_float(&mut intent, Self::THRESHOLD, settings.threshold_db),
             attack_ms: resolve_float(&mut intent, Self::ATTACK, settings.attack_ms),
@@ -329,19 +350,11 @@ impl Gate {
             ratio: resolve_float(&mut intent, Self::RATIO, settings.ratio),
             knee_db: resolve_float(&mut intent, Self::KNEE, settings.knee_db),
             duck: resolve_bool(&mut intent, Self::DUCK, settings.duck),
-            sidechain: SidechainSettings {
-                source: SidechainSource::from_int(resolve_int(
-                    &mut intent,
-                    Self::SC_SOURCE,
-                    sidechain.source.to_int(),
-                )),
-                audition: resolve_bool(&mut intent, Self::SC_AUDITION, sidechain.audition),
-                hpf_enabled: resolve_bool(&mut intent, Self::SC_HPF_ENABLED, sidechain.hpf_enabled),
-                hpf_freq_hz: resolve_float(&mut intent, Self::SC_HPF_FREQ, sidechain.hpf_freq_hz),
-                lpf_enabled: resolve_bool(&mut intent, Self::SC_LPF_ENABLED, sidechain.lpf_enabled),
-                lpf_freq_hz: resolve_float(&mut intent, Self::SC_LPF_FREQ, sidechain.lpf_freq_hz),
-                stereo_link: resolve_float(&mut intent, Self::SC_LINK, sidechain.stereo_link),
-            },
+            sidechain: resolve_sidechain_settings(
+                &mut intent,
+                Self::SIDECHAIN_IDS,
+                settings.sidechain,
+            ),
         }
     }
 
@@ -349,41 +362,34 @@ impl Gate {
     /// returns the frame's gain. Body moved verbatim from the pre-sidechain
     /// `process_frame`; only the state moved from `self` into the passed
     /// envelope, whose per-channel slots the unlinked path advances (R-ae).
-    fn envelope_gain(envelope: &mut GateEnvelope, peak: f64, values: [f64; 5], sr: f64) -> f64 {
-        let [threshold_db, attack_ms, release_ms, hold_ms, range_db] = values;
-        let sample_rate = sanitize_sample_rate(sr);
+    /// The frame constants arrive preformed in `block` (audit 05-k1): the
+    /// threshold/range gains, the smoothing fractions and the hold frames are
+    /// built once per frame — once per block when the ramps are at rest.
+    fn envelope_gain(envelope: &mut GateEnvelope, peak: f64, block: &GateBlock) -> f64 {
         if !envelope.initialized {
-            envelope.gain = db_to_gain(range_db);
+            envelope.gain = block.range_gain;
             envelope.initialized = true;
         }
-        if peak >= envelope.envelope {
-            envelope.envelope = smooth(envelope.envelope, peak, attack_ms, sample_rate);
+        advance_detector(envelope, peak, block);
+        let target = if envelope.open { 1.0 } else { block.range_gain };
+        // The time-constant choice and the smoothing fraction are one pair;
+        // selecting the pair is bit-identical to the per-sample
+        // `smooth(gain, target, time, rate)` this replaces (audit 05-k1).
+        envelope.gain = if target > envelope.gain {
+            smooth_step(
+                envelope.gain,
+                target,
+                block.values[1],
+                block.attack_coefficient,
+            )
         } else {
-            envelope.envelope = smooth(envelope.envelope, peak, release_ms, sample_rate);
-        }
-        let threshold = db_to_gain(threshold_db);
-        if envelope.envelope >= threshold {
-            envelope.open = true;
-            envelope.hold_elapsed_frames = 0;
-        } else if envelope.open {
-            let hold_frames = (hold_ms * sample_rate / 1_000.0).ceil() as u64;
-            if envelope.hold_elapsed_frames < hold_frames {
-                envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
-            } else {
-                envelope.open = false;
-            }
-        }
-        let target = if envelope.open {
-            1.0
-        } else {
-            db_to_gain(range_db)
+            smooth_step(
+                envelope.gain,
+                target,
+                block.values[2],
+                block.release_coefficient,
+            )
         };
-        let time = if target > envelope.gain {
-            attack_ms
-        } else {
-            release_ms
-        };
-        envelope.gain = smooth(envelope.gain, target, time, sample_rate);
         envelope.gain
     }
 
@@ -402,16 +408,15 @@ impl Gate {
     fn frame_gain(
         envelope: &mut GateEnvelope,
         peak: f64,
-        values: [f64; 7],
+        block: &GateBlock,
         duck: bool,
         downward: bool,
-        sr: f64,
     ) -> f64 {
-        let [core @ .., ratio, knee] = values;
+        let [.., ratio, knee] = block.values;
         if !downward && !duck && ratio >= 100.0 && knee == 0.0 {
-            Self::envelope_gain(envelope, peak, core, sr)
+            Self::envelope_gain(envelope, peak, block)
         } else {
-            Self::expander_gain(envelope, peak, values, duck, downward, sr)
+            Self::expander_gain(envelope, peak, block, duck, downward)
         }
     }
 
@@ -453,46 +458,28 @@ impl Gate {
     fn expander_gain(
         envelope: &mut GateEnvelope,
         peak: f64,
-        values: [f64; 7],
+        block: &GateBlock,
         duck: bool,
         downward: bool,
-        sr: f64,
     ) -> f64 {
         let [
             threshold_db,
             attack_ms,
             release_ms,
-            hold_ms,
+            _,
             range_db,
             ratio,
             knee,
-        ] = values;
-        let sample_rate = sanitize_sample_rate(sr);
+        ] = block.values;
         if !envelope.initialized {
             envelope.gain = if duck || (downward && ratio == 1.0) {
                 1.0
             } else {
-                db_to_gain(range_db)
+                block.range_gain
             };
             envelope.initialized = true;
         }
-        if peak >= envelope.envelope {
-            envelope.envelope = smooth(envelope.envelope, peak, attack_ms, sample_rate);
-        } else {
-            envelope.envelope = smooth(envelope.envelope, peak, release_ms, sample_rate);
-        }
-        let threshold = db_to_gain(threshold_db);
-        if envelope.envelope >= threshold {
-            envelope.open = true;
-            envelope.hold_elapsed_frames = 0;
-        } else if envelope.open {
-            let hold_frames = (hold_ms * sample_rate / 1_000.0).ceil() as u64;
-            if envelope.hold_elapsed_frames < hold_frames {
-                envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
-            } else {
-                envelope.open = false;
-            }
-        }
+        advance_detector(envelope, peak, block);
         let level_db = if envelope.envelope > 0.0 {
             20.0 * envelope.envelope.log10()
         } else {
@@ -505,7 +492,7 @@ impl Gate {
         // the range floor: ratio 1 would slam shut on every silent span
         // (R-cw). The compressor's own detector level never sees this cell,
         // so its curve stays untouched.
-        let held = envelope.open && envelope.envelope < threshold;
+        let held = envelope.open && envelope.envelope < block.threshold_gain;
         let att_db = if downward {
             let level = if held { threshold_db } else { level_db };
             Expander::target_reduction(level, threshold_db, ratio, knee, range_db)
@@ -525,13 +512,15 @@ impl Gate {
         let target = db_to_gain(-att_db);
         // The time constant follows the gain movement direction of each mode
         // (R-ai): gate mode is today's rising-uses-attack, duck mode mirrors
-        // it into falling-uses-attack.
-        let time = if (target > envelope.gain) == duck {
-            release_ms
+        // it into falling-uses-attack. The time-constant choice and the
+        // smoothing fraction are one pair; selecting the pair is
+        // bit-identical to the per-sample `smooth` this replaces (audit
+        // 05-k1).
+        envelope.gain = if (target > envelope.gain) == duck {
+            smooth_step(envelope.gain, target, release_ms, block.release_coefficient)
         } else {
-            attack_ms
+            smooth_step(envelope.gain, target, attack_ms, block.attack_coefficient)
         };
-        envelope.gain = smooth(envelope.gain, target, time, sample_rate);
         envelope.gain
     }
 
@@ -578,6 +567,17 @@ impl Gate {
         self.conditioner.set_sample_rate(sample_rate);
         let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
         let channels = io.channel_count();
+        // Audit 05-k1: when every core and sidechain ramp has completed, the
+        // per-frame samples are the bare ramp targets, so one block built
+        // from `constant_ramp_values` serves the whole frame loop. One active
+        // ramp keeps the per-frame construction below.
+        let hoisted = match (
+            constant_ramp_values(&ramps),
+            constant_ramp_values(&side_ramps),
+        ) {
+            (Some(values), Some(side)) => Some(GateBlock::per_frame(values, side, sample_rate)),
+            _ => None,
+        };
         for frame in 0..io.frames() {
             // Complete detection before overwriting any linked channel.
             for channel in 0..channels {
@@ -589,8 +589,14 @@ impl Gate {
                     self.side_frame[channel] = feed.channel(channel)[frame].to_f64();
                 }
             }
-            let values = ramps.map(|ramp| ramp.sample(frame));
-            let [hpf_hz, lpf_hz, link] = side_ramps.map(|ramp| ramp.sample(frame));
+            let block = match hoisted {
+                Some(block) => block,
+                None => {
+                    let values = ramps.map(|ramp| ramp.sample(frame));
+                    let side = side_ramps.map(|ramp| ramp.sample(frame));
+                    GateBlock::per_frame(values, side, sample_rate)
+                }
+            };
             // Disjoint-field borrows: `sc` keeps the conditioner and its
             // (possibly borrowed-back) detection slice alive, while the
             // envelope, gain and flag updates below go through other fields.
@@ -601,12 +607,12 @@ impl Gate {
                     source: controls.sidechain.source,
                     audition: controls.sidechain.audition,
                     hpf_enabled: controls.sidechain.hpf_enabled,
-                    hpf_freq_hz: hpf_hz,
+                    hpf_freq_hz: block.hpf_hz,
                     lpf_enabled: controls.sidechain.lpf_enabled,
-                    lpf_freq_hz: lpf_hz,
+                    lpf_freq_hz: block.lpf_hz,
                 },
             );
-            if link >= 1.0 {
+            if block.link >= 1.0 {
                 // Linked fast path (the link >= 1.0 clause of R-aj),
                 // numerically the pre-sidechain kernel: the amplitude maximum
                 // drives slot 0's envelope and its gain serves every channel.
@@ -618,10 +624,9 @@ impl Gate {
                 let gain = Self::frame_gain(
                     &mut self.envelopes[0],
                     peak,
-                    values,
+                    &block,
                     controls.duck,
                     controls.downward,
-                    sample_rate,
                 );
                 if let Some(point) = point.as_deref_mut() {
                     point.observe(self.envelopes[0].envelope, gain, 0., 0.);
@@ -643,14 +648,13 @@ impl Gate {
                 let peak_max = (0..channels)
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
                 for channel in 0..channels {
-                    let peak = linked_amplitude(sc.samples[channel].abs(), peak_max, link);
+                    let peak = linked_amplitude(sc.samples[channel].abs(), peak_max, block.link);
                     self.gains[channel] = Self::frame_gain(
                         &mut self.envelopes[channel],
                         peak,
-                        values,
+                        &block,
                         controls.duck,
                         controls.downward,
-                        sample_rate,
                     );
                     if let Some(point) = point.as_deref_mut() {
                         point.observe(
@@ -663,7 +667,7 @@ impl Gate {
                 }
             }
             for channel in 0..channels {
-                let out = io.read(channel, frame) * self.gains[channel];
+                let out = self.main_frame[channel] * self.gains[channel];
                 // Audition blends the conditioned detection signal in; the
                 // plain path must not add a single multiplication (R-af).
                 let out = if sc.audition_mix > 0.0 {
@@ -710,42 +714,15 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
                 .ok_or(ProcessorError::MissingParameter)?;
         }
         validate_float_domains(&params, &Self::DOMAINS)?;
-        // Discrete shapes must match exactly: the invert switch is a Bool, the
-        // source is an Int over the three requestable sources. The sidechain
-        // Float domains must fit the same supported ranges the parameter
-        // table publishes, mirroring `validate_float_domains`.
-        for (id, expected) in [
-            (Self::DUCK, ParamDomain::Bool),
-            (Self::SC_SOURCE, ParamDomain::Int { min: 0, max: 2 }),
-            (Self::SC_AUDITION, ParamDomain::Bool),
-            (Self::SC_HPF_ENABLED, ParamDomain::Bool),
-            (Self::SC_LPF_ENABLED, ParamDomain::Bool),
-        ] {
-            params
-                .discrete(id)
-                .ok_or(ProcessorError::MissingParameter)?;
-            if params.domain(id) != Some(expected) {
-                return Err(ProcessorError::InvalidParameterDomain);
-            }
+        // The invert switch is the gate's own Bool; the shared sidechain
+        // schema is checked after it, in the same order as the table.
+        params
+            .discrete(Self::DUCK)
+            .ok_or(ProcessorError::MissingParameter)?;
+        if params.domain(Self::DUCK) != Some(ParamDomain::Bool) {
+            return Err(ProcessorError::InvalidParameterDomain);
         }
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        for (id, (supported_min, supported_max)) in [
-            (Self::SC_HPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LINK, (0.0, 1.0)),
-        ] {
-            params.float(id).ok_or(ProcessorError::MissingParameter)?;
-            match params.domain(id) {
-                Some(ParamDomain::Float { min, max })
-                    if min.is_finite()
-                        && max.is_finite()
-                        && min >= supported_min
-                        && max <= supported_max
-                        && min <= max => {}
-                _ => return Err(ProcessorError::InvalidParameterDomain),
-            }
-        }
-        Ok(())
+        validate_sidechain_schema(&params, Self::SIDECHAIN_IDS)
     }
 
     fn process(
@@ -781,33 +758,10 @@ impl Gate {
         // discrete change applies at a block boundary), decoded exactly like
         // `resolve_settings` decodes it. The duck switch joins the gate's own
         // Bools; its per-frame weight lives in `frame_gain`'s dispatch.
-        let source = match params
-            .discrete(Self::SC_SOURCE)
-            .expect("validated gate parameter")
-        {
-            ParamValue::Int(value) => SidechainSource::from_int(value),
-            _ => unreachable!("validated int parameter"),
-        };
         let duck = !downward && params.discrete(Self::DUCK) == Some(ParamValue::Bool(true));
-        let [audition, hpf_enabled, lpf_enabled] = [
-            Self::SC_AUDITION,
-            Self::SC_HPF_ENABLED,
-            Self::SC_LPF_ENABLED,
-        ]
-        .map(
-            |id| match params.discrete(id).expect("validated gate parameter") {
-                ParamValue::Bool(value) => value,
-                _ => unreachable!("validated bool parameter"),
-            },
-        );
         let controls = GateControls {
             downward,
-            sidechain: SidechainControls {
-                source,
-                audition,
-                hpf_enabled,
-                lpf_enabled,
-            },
+            sidechain: decode_sidechain_controls(&params, Self::SIDECHAIN_IDS),
             duck,
         };
         let mut signals = signals;

@@ -1,6 +1,9 @@
 use crate::{
-    negotiation::{StageError, friendly_name},
-    win32_raii::{Process, TaskMemory, take_string},
+    negotiation::{
+        StageError, activate, device_enumerator, device_id, friendly_name, mix_format,
+        open_endpoint_device, session_enumerator, session_manager, session_process_id,
+    },
+    win32_raii::{Process, take_string},
 };
 use serde::Serialize;
 use std::{
@@ -10,7 +13,6 @@ use std::{
 };
 use windows::{
     Win32::Media::Audio::{Endpoints::IAudioEndpointVolume, *},
-    Win32::System::Com::{CLSCTX_ALL, CoCreateInstance},
     core::{Interface, Result},
 };
 
@@ -175,18 +177,20 @@ impl Drop for ListingProbe<'_> {
 }
 
 fn sessions(device: &IMMDevice) -> Result<Vec<SessionSnapshot>> {
+    // SAFETY: `endpoint` only runs inside `probe_endpoint`'s Apartment, so
+    // `device` and every interface obtained from it stay on one initialized COM
+    // thread. The manager, enumerator, session and volume locals are owned live
+    // interfaces. The raw `GetProcessId` vtable call uses the live `session`
+    // pointer and a valid `u32` slot; `take_string` hands the returned CoTaskMem
+    // identifier to TaskMemory.
     unsafe {
-        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-        let enumerator = manager.GetSessionEnumerator()?;
+        let manager: IAudioSessionManager2 = session_manager(device)?;
+        let enumerator = session_enumerator(&manager)?;
         let mut result = Vec::new();
         for index in 0..enumerator.GetCount()? {
             let session: IAudioSessionControl2 = enumerator.GetSession(index)?.cast()?;
-            let mut process_id = 0;
             // Preserve AUDCLNT_S_NO_SINGLE_PROCESS; the convenience binding loses successful HRESULTs.
-            let pid_result = (Interface::vtable(&session).GetProcessId)(
-                Interface::as_raw(&session),
-                &mut process_id,
-            );
+            let (pid_result, process_id) = session_process_id(&session);
             pid_result.ok()?;
             let identifier = take_string(session.GetSessionInstanceIdentifier()?)?;
             let mut hash = DefaultHasher::new();
@@ -225,18 +229,25 @@ fn sessions(device: &IMMDevice) -> Result<Vec<SessionSnapshot>> {
 }
 
 fn endpoint(device: &IMMDevice, flow: &'static str) -> Result<EndpointSnapshot> {
+    // SAFETY: `endpoint` runs under `probe_endpoint`'s Apartment with `device`
+    // borrowed from a live owned interface on that thread. `take_string` owns
+    // GetId's CoTaskMem string; a successful GetMixFormat allocates a non-null
+    // CoTaskMem descriptor owned by TaskMemory. The base read covers
+    // WAVEFORMATEX, and the WAVEFORMATEXTENSIBLE read happens only after the
+    // format tag and cbSize prove the appended bytes cover that extension.
+    // GetDevicePeriod and the volume calls write only to initialized locals
+    // through live interfaces.
     unsafe {
-        let id = take_string(device.GetId()?)?;
+        let id = device_id(device)?;
         let mut errors = Vec::new();
         let name = record("friendly name", &mut errors, friendly_name(device));
         let client: Option<IAudioClient> = record(
             "mix format client",
             &mut errors,
-            device.Activate(CLSCTX_ALL, None),
+            activate::<IAudioClient>(device),
         );
-        let mix_format = client.as_ref().and_then(|client| {
-            record("GetMixFormat", &mut errors, client.GetMixFormat()).map(|ptr| {
-                let memory = TaskMemory(ptr);
+        let mix = client.as_ref().and_then(|client| {
+            record("GetMixFormat", &mut errors, mix_format(client)).map(|memory| {
                 let base = memory.0.read_unaligned();
                 let mut snapshot = FormatSnapshot::from_base(base);
                 if base.wFormatTag == 0xfffe
@@ -268,7 +279,7 @@ fn endpoint(device: &IMMDevice, flow: &'static str) -> Result<EndpointSnapshot> 
         let volume: Option<IAudioEndpointVolume> = record(
             "endpoint volume interface",
             &mut errors,
-            device.Activate(CLSCTX_ALL, None),
+            activate::<IAudioEndpointVolume>(device),
         );
         let volume_scalar = volume.as_ref().and_then(|v| {
             record(
@@ -289,7 +300,7 @@ fn endpoint(device: &IMMDevice, flow: &'static str) -> Result<EndpointSnapshot> 
             id,
             name,
             flow,
-            mix_format,
+            mix_format: mix,
             default_period_100ns: periods.map(|p| p.0),
             minimum_period_100ns: periods.map(|p| p.1),
             volume_scalar,
@@ -425,13 +436,12 @@ fn probe_endpoint(
     id: &str,
     probe: impl FnOnce(&IMMDevice) -> Result<EndpointSnapshot>,
 ) -> Result<EndpointSnapshot> {
-    unsafe {
-        let _apartment = crate::win32_raii::Apartment::new()?;
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = enumerator.GetDevice(&windows::core::HSTRING::from(id))?;
-        probe(&device)
-    }
+    // The apartment is created first (so it drops last), letting the shared
+    // enumerator activation and lookup run with COM initialized on this thread;
+    // `device` stays alive for the synchronous `probe` call.
+    let _apartment = crate::win32_raii::Apartment::new()?;
+    let device = open_endpoint_device(id)?;
+    probe(&device)
 }
 
 pub fn snapshot() -> Result<CatalogSnapshot> {
@@ -441,9 +451,14 @@ pub fn snapshot() -> Result<CatalogSnapshot> {
 }
 
 fn snapshot_with(probe: EndpointProbe) -> Result<CatalogSnapshot> {
+    // SAFETY: All callers reach this block with a live Apartment on the calling
+    // thread: CatalogListing::snapshot holds its guard, and every snapshot()
+    // call (probe.rs, physical.rs, swdevice.rs) holds one. The in-process
+    // enumerator and device/count interfaces are owned locals used only here;
+    // spawned probes create their own apartments in probe_endpoint and receive
+    // only endpoint ID strings, never COM pointers.
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let enumerator: IMMDeviceEnumerator = device_enumerator()?;
         let mut result = CatalogSnapshot {
             defaults: Vec::new(),
             endpoints: Vec::new(),
@@ -465,7 +480,7 @@ fn snapshot_with(probe: EndpointProbe) -> Result<CatalogSnapshot> {
                     record(
                         "default endpoint ID",
                         &mut result.errors,
-                        device.GetId().and_then(take_string),
+                        device_id(&device),
                     )
                 });
                 result.defaults.push(DefaultEndpoint {
@@ -481,9 +496,7 @@ fn snapshot_with(probe: EndpointProbe) -> Result<CatalogSnapshot> {
                 if let Some(id) = record(
                     "endpoint enumeration",
                     &mut result.errors,
-                    devices
-                        .Item(index)
-                        .and_then(|device| device.GetId().and_then(take_string)),
+                    devices.Item(index).and_then(|device| device_id(&device)),
                 ) {
                     ids.push((id, name));
                 }

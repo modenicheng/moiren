@@ -37,6 +37,7 @@ pub mod vst3;
 mod guard;
 mod instance;
 mod module;
+mod plumbing;
 
 pub use editor::{
     EditorHostCallbacks, EditorSize, NoopEditorCallbacks, PluginController, PluginInstanceId,
@@ -47,6 +48,14 @@ pub use spec::{
     PluginDescriptor, PluginError, PluginFormat, PluginParamEvent, PluginParameterSpec,
     PluginProcessError, PluginSupportError,
 };
+
+/// Initialize the CLAP host's lazy per-thread tag on the calling thread.
+///
+/// Realtime threads call this once at boot, before their first audio block;
+/// otherwise the first block pays the thread-local storage allocation.
+pub fn prime_rt_thread_tags() {
+    clap::prime_rt_thread_tags();
+}
 
 /// Create a live, activated plugin instance from a scanned descriptor.
 ///

@@ -22,14 +22,19 @@ use std::{
 const POLL: Duration = Duration::from_millis(10);
 const RETRY: Duration = Duration::from_millis(250);
 
-type Live<T> = (T, Arc<AtomicBool>, Option<Arc<AtomicBool>>, Arc<AtomicU64>);
+struct RetiredCarrier<T> {
+    carrier: T,
+    failed: Arc<AtomicBool>,
+    native_failed: Option<Arc<AtomicBool>>,
+    reset_epoch: Arc<AtomicU64>,
+}
 
 struct Boundary<T> {
     channels: usize,
     state: Arc<BoundaryState>,
-    incoming: Consumer<Live<T>>,
-    retired: Producer<Live<T>>,
-    live: Option<Live<T>>,
+    incoming: Consumer<RetiredCarrier<T>>,
+    retired: Producer<RetiredCarrier<T>>,
+    live: Option<RetiredCarrier<T>>,
     timeline: Arc<AtomicU64>,
     observed_timeline: u64,
     stop: CancellationToken,
@@ -88,7 +93,12 @@ impl<T: Send + 'static> Boundary<T> {
                             }
                             let live = Arc::new(AtomicBool::new(false));
                             let reset = sessions.timeline_resets().pop().expect("one VAD reset epoch");
-                            let payload = (boundary, live.clone(), native_failed.clone(), reset);
+                            let payload = RetiredCarrier {
+                                carrier: boundary,
+                                failed: live.clone(),
+                                native_failed: native_failed.clone(),
+                                reset_epoch: reset,
+                            };
                             *worker_state.probe.lock().unwrap_or_else(|p| p.into_inner()) = Some((live.clone(), native_failed.clone(), probe));
                             slot.fill_from_iter(Some(payload));
                             reported = false;
@@ -138,7 +148,7 @@ impl<T: Send + 'static> Boundary<T> {
         }
     }
 
-    fn block(&mut self) -> Option<&mut Live<T>> {
+    fn block(&mut self) -> Option<&mut RetiredCarrier<T>> {
         self.state.rendered.store(true, Ordering::Release);
         // Reserve reclamation capacity before taking ownership of a carrier.
         if let Ok(slot) = self.retired.write_chunk_uninit(1)
@@ -150,14 +160,14 @@ impl<T: Send + 'static> Boundary<T> {
         let timeline = self.timeline.load(Ordering::Acquire);
         if timeline != self.observed_timeline {
             self.observed_timeline = timeline;
-            live.3.fetch_add(1, Ordering::AcqRel);
+            live.reset_epoch.fetch_add(1, Ordering::AcqRel);
         }
         (!failed(live)).then_some(live)
     }
 }
 
-fn failed<T>((_, failed, native_failed, _): &Live<T>) -> bool {
-    failed.load(Ordering::Acquire) || revoked(native_failed)
+fn failed<T>(live: &RetiredCarrier<T>) -> bool {
+    live.failed.load(Ordering::Acquire) || revoked(&live.native_failed)
 }
 
 fn revoked(flag: &Option<Arc<AtomicBool>>) -> bool {
@@ -184,7 +194,7 @@ impl<S: ProcessingSample> RtAudioSource<S> for Boundary<VirtualPlaybackSource> {
     fn read(&mut self, ctx: &ProcessContext, mut output: AudioBlockMut<'_, S>) -> BoundaryReport {
         if let Some(live) = self.block() {
             // The native worker may revoke while the SRC is producing this block.
-            let report = live.0.read_block(&mut output);
+            let report = live.carrier.read_block(&mut output);
             if !failed(live) {
                 return report;
             }
@@ -204,7 +214,7 @@ impl<S: ProcessingSample> RtAudioSink<S> for Boundary<VirtualMicrophoneSink> {
 
     fn write(&mut self, ctx: &ProcessContext, input: AudioBlock<'_, S>) -> BoundaryReport {
         if let Some(live) = self.block() {
-            return live.0.write(ctx, input);
+            return live.carrier.write(ctx, input);
         }
         DiscardSink {
             channels: self.channels,
@@ -351,34 +361,19 @@ fn virtual_observation(
     requested: DeviceOptions,
     channels: usize,
 ) -> ProfessionalStreamObservation {
-    ProfessionalStreamObservation {
+    ProfessionalStreamObservation::baseline(
         node,
-        endpoint: StreamEndpoint::Virtual(endpoint_id),
+        StreamEndpoint::Virtual(endpoint_id),
         input,
-        master: false,
+        false,
         requested,
         // Virtual boundaries bridge kernel PCM at the native rate with no
         // hardware device buffer; SRC to the engine rate stays internal.
-        actual: NativeStreamInfo {
+        NativeStreamInfo {
             sample_rate: crate::NATIVE_SAMPLE_RATE,
             format: SampleFormat::Float32,
             buffer_frames: 0,
             channels,
         },
-        dropped_frames: 0,
-        silent_frames: 0,
-        xruns: 0,
-        native_callbacks: 0,
-        native_dropped_frames: 0,
-        native_silent_frames: 0,
-        native_xruns: 0,
-        engine_blocks: 0,
-        engine_busy_100ns: 0,
-        engine_peak_block_100ns: 0,
-        engine_over_budget: 0,
-        driver_latency: None,
-        queued_boundary: None,
-        absent: false,
-        open_error: None,
-    }
+    )
 }

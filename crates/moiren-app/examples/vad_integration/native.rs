@@ -1,10 +1,10 @@
 //! Apartment-local native clients only; never creates a driver control owner.
 use super::{
-    identity,
     soak::{CapturePosition, ClockProgress, NativeDiagnostics},
     validation::{self, Candidate},
 };
 use anyhow::{Context, ensure};
+use moiren_windows_audio::probe::identity;
 use moiren_windows_audio::vad::{
     Intent, MAX_PACKET_FRAMES, StableEndpointId, discover_present_interfaces,
 };

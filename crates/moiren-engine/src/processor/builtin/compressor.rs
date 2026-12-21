@@ -1,20 +1,21 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
-    resolve_bool, resolve_float, resolve_int, smooth, validate_float_domains,
-    validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, constant_ramp_values,
+    db_to_gain, float_specs, resolve_float, smooth_coefficient, smooth_step,
+    validate_float_domains, validate_sidechain_io,
 };
 use super::sidechain::{
-    FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
-    SidechainSource, linked_level_db,
+    SidechainConditioner, SidechainControls, SidechainFrame, SidechainParamIds, SidechainSettings,
+    decode_sidechain_controls, linked_level_db, resolve_sidechain_settings, sidechain_specs,
+    validate_sidechain_schema,
 };
 use crate::{
     buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
-    control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
+    control::{FloatRamp, ParamSpec, ProcessParameters},
     sample::ProcessingSample,
 };
-use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
+use moiren_core::protocol::{ParamValue, ParameterId, ProcessorId};
 use moiren_signal::{ErasedBinding, LatestValue, PreparedPublisher};
 
 /// Initial control-side values. Gains, threshold and knee are dB; times are ms.
@@ -89,6 +90,38 @@ pub struct Compressor {
     signal: Option<DynamicsSignals>,
 }
 
+/// One frame's detector constants. Built from this frame's ramp samples on
+/// the per-frame path, or once per block from completed ramp targets (audit
+/// 05-k1) — both run [`DetectorBlock::per_frame`], so a hoisted block is
+/// bit-identical to the per-frame values it replaces.
+#[derive(Clone, Copy)]
+struct DetectorBlock {
+    values: [f64; 10],
+    hold_frames: u64,
+    attack_coefficient: f64,
+    release_coefficient: f64,
+    output_gain: f64,
+    hpf_hz: f64,
+    lpf_hz: f64,
+    link: f64,
+}
+
+impl DetectorBlock {
+    /// The same expressions the per-frame path always ran, now in one place.
+    fn per_frame(values: [f64; 10], side: [f64; 3], sr: f64) -> Self {
+        Self {
+            hold_frames: (values[5] * (sr / 1000.0)).ceil() as u64,
+            attack_coefficient: smooth_coefficient(values[3], sr),
+            release_coefficient: smooth_coefficient(values[4], sr),
+            output_gain: db_to_gain(values[8]),
+            values,
+            hpf_hz: side[0],
+            lpf_hz: side[1],
+            link: side[2],
+        }
+    }
+}
+
 impl std::fmt::Debug for Compressor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The conditioner's internals stay module-private; its detection
@@ -127,6 +160,7 @@ impl Compressor {
     pub const SC_LPF_ENABLED: ParameterId = ParameterId(14);
     pub const SC_LPF_FREQ: ParameterId = ParameterId(15);
     pub const SC_LINK: ParameterId = ParameterId(16);
+    const SIDECHAIN_IDS: SidechainParamIds = SidechainParamIds::consecutive(Self::SC_SOURCE);
 
     const DOMAINS: [(f64, f64); 10] = [
         (-60.0, 60.0),
@@ -211,59 +245,7 @@ impl Compressor {
                 settings.mix,
             ],
         );
-        let spec = |parameter, domain, initial| ParamSpec {
-            key: ParameterKey {
-                processor: id,
-                parameter,
-            },
-            domain,
-            initial,
-        };
-        let side = settings.sidechain;
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        let sidechain = [
-            spec(
-                Self::SC_SOURCE,
-                ParamDomain::Int { min: 0, max: 2 },
-                ParamValue::Int(side.source.to_int()),
-            ),
-            spec(
-                Self::SC_AUDITION,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.audition),
-            ),
-            spec(
-                Self::SC_HPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.hpf_enabled),
-            ),
-            spec(
-                Self::SC_HPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.hpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.lpf_enabled),
-            ),
-            spec(
-                Self::SC_LPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.lpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LINK,
-                ParamDomain::Float { min: 0.0, max: 1.0 },
-                ParamValue::Float(side.stereo_link),
-            ),
-        ];
+        let sidechain = sidechain_specs(id, Self::SC_SOURCE, &settings.sidechain);
         std::array::from_fn(|index| {
             if index < floats.len() {
                 floats[index]
@@ -302,7 +284,6 @@ impl Compressor {
         settings: CompressorSettings,
         mut intent: impl FnMut(ParameterId, ParamValue) -> ParamValue,
     ) -> CompressorSettings {
-        let sidechain = settings.sidechain;
         CompressorSettings {
             input_gain_db: resolve_float(&mut intent, Self::INPUT_GAIN, settings.input_gain_db),
             threshold_db: resolve_float(&mut intent, Self::THRESHOLD, settings.threshold_db),
@@ -314,19 +295,11 @@ impl Compressor {
             makeup_gain_db: resolve_float(&mut intent, Self::MAKEUP_GAIN, settings.makeup_gain_db),
             output_gain_db: resolve_float(&mut intent, Self::OUTPUT_GAIN, settings.output_gain_db),
             mix: resolve_float(&mut intent, Self::MIX, settings.mix),
-            sidechain: SidechainSettings {
-                source: SidechainSource::from_int(resolve_int(
-                    &mut intent,
-                    Self::SC_SOURCE,
-                    sidechain.source.to_int(),
-                )),
-                audition: resolve_bool(&mut intent, Self::SC_AUDITION, sidechain.audition),
-                hpf_enabled: resolve_bool(&mut intent, Self::SC_HPF_ENABLED, sidechain.hpf_enabled),
-                hpf_freq_hz: resolve_float(&mut intent, Self::SC_HPF_FREQ, sidechain.hpf_freq_hz),
-                lpf_enabled: resolve_bool(&mut intent, Self::SC_LPF_ENABLED, sidechain.lpf_enabled),
-                lpf_freq_hz: resolve_float(&mut intent, Self::SC_LPF_FREQ, sidechain.lpf_freq_hz),
-                stereo_link: resolve_float(&mut intent, Self::SC_LINK, sidechain.stereo_link),
-            },
+            sidechain: resolve_sidechain_settings(
+                &mut intent,
+                Self::SIDECHAIN_IDS,
+                settings.sidechain,
+            ),
         }
     }
 
@@ -352,12 +325,12 @@ impl Compressor {
     /// gain folded in, `−inf` at exact silence. Both detection sources take it
     /// identically; the expression is unchanged from the pre-sidechain
     /// `coefficient`.
-    fn detector_level_db(peak: f64, values: [f64; 10]) -> f64 {
+    fn detector_level_db(peak: f64, block: &DetectorBlock) -> f64 {
         // Adding input gain in dB avoids overflowing the detector's amplitude.
         if peak == 0.0 {
             f64::NEG_INFINITY
         } else {
-            20.0 * peak.log10() + values[0]
+            20.0 * peak.log10() + block.values[0]
         }
     }
 
@@ -365,23 +338,36 @@ impl Compressor {
     /// and returns the frame's gain. Body moved verbatim from the pre-sidechain
     /// `coefficient`; only the state moved from `self` into the passed
     /// envelope, whose per-channel slots the unlinked path advances (R-ae).
+    /// The frame constants arrive preformed in `block` (audit 05-k1): hold
+    /// frames, the two smoothing fractions and the output gain are built once
+    /// per frame — once per block when the ramps are at rest.
     fn envelope_gain(
         envelope: &mut CompressorEnvelope,
         level_db: f64,
-        values: [f64; 10],
-        sr: f64,
+        block: &DetectorBlock,
     ) -> f64 {
-        let target = Self::target_reduction(level_db, values[1], values[2], values[6]);
+        let target =
+            Self::target_reduction(level_db, block.values[1], block.values[2], block.values[6]);
         if target >= envelope.reduction_db {
-            envelope.reduction_db = smooth(envelope.reduction_db, target, values[3], sr);
+            envelope.reduction_db = smooth_step(
+                envelope.reduction_db,
+                target,
+                block.values[3],
+                block.attack_coefficient,
+            );
             envelope.hold_elapsed_frames = 0;
-        } else if envelope.hold_elapsed_frames < (values[5] * (sr / 1000.0)).ceil() as u64 {
+        } else if envelope.hold_elapsed_frames < block.hold_frames {
             envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
         } else {
-            envelope.reduction_db = smooth(envelope.reduction_db, target, values[4], sr);
+            envelope.reduction_db = smooth_step(
+                envelope.reduction_db,
+                target,
+                block.values[4],
+                block.release_coefficient,
+            );
         }
-        let wet_gain = db_to_gain(values[0] - envelope.reduction_db + values[7]);
-        ((1.0 - values[9]) + values[9] * wet_gain) * db_to_gain(values[8])
+        let wet_gain = db_to_gain(block.values[0] - envelope.reduction_db + block.values[7]);
+        ((1.0 - block.values[9]) + block.values[9] * wet_gain) * block.output_gain
     }
 
     /// The published detector reading (R-p). Linked frames advance only slot
@@ -425,6 +411,17 @@ impl Compressor {
         self.conditioner.set_sample_rate(sample_rate);
         let mut point = self.signal.as_mut().and_then(DynamicsSignals::block);
         let channels = io.channel_count();
+        // Audit 05-k1: when every core and sidechain ramp has completed, the
+        // per-frame samples are the bare ramp targets, so one block built
+        // from `constant_ramp_values` serves the whole frame loop. One active
+        // ramp keeps the per-frame construction below.
+        let hoisted = match (
+            constant_ramp_values(&ramps),
+            constant_ramp_values(&side_ramps),
+        ) {
+            (Some(values), Some(side)) => Some(DetectorBlock::per_frame(values, side, sample_rate)),
+            _ => None,
+        };
         for frame in 0..io.frames() {
             // Complete detection before overwriting any linked channel.
             for channel in 0..channels {
@@ -436,8 +433,14 @@ impl Compressor {
                     self.side_frame[channel] = feed.channel(channel)[frame].to_f64();
                 }
             }
-            let values = ramps.map(|ramp| ramp.sample(frame));
-            let [hpf_hz, lpf_hz, link] = side_ramps.map(|ramp| ramp.sample(frame));
+            let block = match hoisted {
+                Some(block) => block,
+                None => {
+                    let values = ramps.map(|ramp| ramp.sample(frame));
+                    let side = side_ramps.map(|ramp| ramp.sample(frame));
+                    DetectorBlock::per_frame(values, side, sample_rate)
+                }
+            };
             // Disjoint-field borrows: `sc` keeps the conditioner and its
             // (possibly borrowed-back) detection slice alive, while the
             // envelope, gain and flag updates below go through other fields.
@@ -448,26 +451,26 @@ impl Compressor {
                     source: controls.source,
                     audition: controls.audition,
                     hpf_enabled: controls.hpf_enabled,
-                    hpf_freq_hz: hpf_hz,
+                    hpf_freq_hz: block.hpf_hz,
                     lpf_enabled: controls.lpf_enabled,
-                    lpf_freq_hz: lpf_hz,
+                    lpf_freq_hz: block.lpf_hz,
                 },
             );
-            if link >= 1.0 {
+            if block.link >= 1.0 {
                 // Linked fast path (the link >= 1.0 clause of R-o),
                 // numerically the pre-sidechain kernel: one envelope serves
                 // every channel, and the amplitude maximum converts to dB
                 // once.
                 let peak = (0..channels)
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
-                let level = Self::detector_level_db(peak, values);
-                let gain = Self::envelope_gain(&mut self.envelopes[0], level, values, sample_rate);
+                let level = Self::detector_level_db(peak, &block);
+                let gain = Self::envelope_gain(&mut self.envelopes[0], level, &block);
                 if let Some(point) = point.as_deref_mut() {
                     point.observe(
                         level,
                         self.envelopes[0].reduction_db,
-                        values[0],
-                        values[7] + values[8],
+                        block.values[0],
+                        block.values[7] + block.values[8],
                     );
                 }
                 self.gains[..channels].fill(gain);
@@ -485,28 +488,24 @@ impl Compressor {
                 // maximum once; each channel blends its own level against it.
                 let peak_max = (0..channels)
                     .fold(0.0_f64, |peak, channel| peak.max(sc.samples[channel].abs()));
-                let level_max = Self::detector_level_db(peak_max, values);
+                let level_max = Self::detector_level_db(peak_max, &block);
                 for channel in 0..channels {
-                    let level = Self::detector_level_db(sc.samples[channel].abs(), values);
-                    let blended = linked_level_db(level, level_max, link);
-                    self.gains[channel] = Self::envelope_gain(
-                        &mut self.envelopes[channel],
-                        blended,
-                        values,
-                        sample_rate,
-                    );
+                    let level = Self::detector_level_db(sc.samples[channel].abs(), &block);
+                    let blended = linked_level_db(level, level_max, block.link);
+                    self.gains[channel] =
+                        Self::envelope_gain(&mut self.envelopes[channel], blended, &block);
                     if let Some(point) = point.as_deref_mut() {
                         point.observe(
                             blended,
                             self.envelopes[channel].reduction_db,
-                            values[0],
-                            values[7] + values[8],
+                            block.values[0],
+                            block.values[7] + block.values[8],
                         );
                     }
                 }
             }
             for channel in 0..channels {
-                let out = io.read(channel, frame) * self.gains[channel];
+                let out = self.main_frame[channel] * self.gains[channel];
                 // Audition blends the conditioned detection signal in; the
                 // plain path must not add a single multiplication (R-af).
                 let out = if sc.audition_mix > 0.0 {
@@ -553,41 +552,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
                 .ok_or(ProcessorError::MissingParameter)?;
         }
         validate_float_domains(&params, &Self::DOMAINS)?;
-        // Discrete shapes must match exactly: the source is an Int over the
-        // three requestable sources, the switches are Bools. The sidechain
-        // Float domains must fit the same supported ranges the parameter
-        // table publishes, mirroring `validate_float_domains`.
-        for (id, expected) in [
-            (Self::SC_SOURCE, ParamDomain::Int { min: 0, max: 2 }),
-            (Self::SC_AUDITION, ParamDomain::Bool),
-            (Self::SC_HPF_ENABLED, ParamDomain::Bool),
-            (Self::SC_LPF_ENABLED, ParamDomain::Bool),
-        ] {
-            params
-                .discrete(id)
-                .ok_or(ProcessorError::MissingParameter)?;
-            if params.domain(id) != Some(expected) {
-                return Err(ProcessorError::InvalidParameterDomain);
-            }
-        }
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        for (id, (supported_min, supported_max)) in [
-            (Self::SC_HPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LINK, (0.0, 1.0)),
-        ] {
-            params.float(id).ok_or(ProcessorError::MissingParameter)?;
-            match params.domain(id) {
-                Some(ParamDomain::Float { min, max })
-                    if min.is_finite()
-                        && max.is_finite()
-                        && min >= supported_min
-                        && max <= supported_max
-                        && min <= max => {}
-                _ => return Err(ProcessorError::InvalidParameterDomain),
-            }
-        }
-        Ok(())
+        validate_sidechain_schema(&params, Self::SIDECHAIN_IDS)
     }
 
     fn process(
@@ -607,30 +572,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
         // The discrete schema rides the block-constant parameter state (a
         // discrete change applies at a block boundary), decoded exactly like
         // `resolve_settings` decodes it.
-        let source = match params
-            .discrete(Self::SC_SOURCE)
-            .expect("validated compressor parameter")
-        {
-            ParamValue::Int(value) => SidechainSource::from_int(value),
-            _ => unreachable!("validated int parameter"),
-        };
-        let [audition, hpf_enabled, lpf_enabled] = [
-            Self::SC_AUDITION,
-            Self::SC_HPF_ENABLED,
-            Self::SC_LPF_ENABLED,
-        ]
-        .map(
-            |id| match params.discrete(id).expect("validated compressor parameter") {
-                ParamValue::Bool(value) => value,
-                _ => unreachable!("validated bool parameter"),
-            },
-        );
-        let controls = SidechainControls {
-            source,
-            audition,
-            hpf_enabled,
-            lpf_enabled,
-        };
+        let controls = decode_sidechain_controls(&params, Self::SIDECHAIN_IDS);
         let mut signals = signals;
         DynamicsSignals::begin_point(&mut self.signal, &mut signals);
         linked_io!(
@@ -659,6 +601,7 @@ impl<S: ProcessingSample> RtProcessor<S> for Compressor {
 
 #[cfg(test)]
 mod signal_tests {
+    use super::super::SidechainSource;
     use super::*;
     use crate::{
         buffer::{BufferArena, BufferSlotId, BufferSlotLayout, PortAccess, PreparedIo},

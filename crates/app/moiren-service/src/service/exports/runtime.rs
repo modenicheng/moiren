@@ -147,10 +147,7 @@ impl Runtime {
         // Every completion replaces probe evidence, including missing endpoints
         // and failed polls. Control dispatch retains its existing stamp policy.
         #[cfg(feature = "vad-integration-probe")]
-        if !service.native_stamps.is_empty() {
-            service.native_stamps.clear();
-            service.mark_changed();
-        }
+        service.clear_native_stamps();
         if std::mem::take(&mut self.shutdown_in_flight) {
             // Even a failed retirement attempt must permit closing the owning
             // file. Its cleanup revokes every endpoint, including unknown keys.
@@ -181,6 +178,8 @@ impl Runtime {
         let mut errors = batch.errors;
         for native in batch.observations {
             let id = native.intent.endpoint_id;
+            #[cfg(feature = "vad-integration-probe")]
+            let native_stamp = super::probe::admitted_native_stamp(&native);
             if let Some(issue) = native.issue {
                 issues.insert(id, issue);
             }
@@ -204,13 +203,6 @@ impl Runtime {
             {
                 windows_names.insert(id, name.clone());
             }
-            #[cfg(feature = "vad-integration-probe")]
-            let native_stamp = native.snapshot.filter(|_| {
-                native.error.is_none()
-                    && native.resource != ExportResourceState::Unavailable
-                    && native.issue.is_none()
-                    && native.snapshot.is_some_and(|stamp| stamp[1] != 0)
-            });
             if native.can_open && native.error.is_none() {
                 self.ready.insert(native.intent.endpoint_id);
             }
@@ -232,12 +224,7 @@ impl Runtime {
                 errors.push(error);
             } else {
                 #[cfg(feature = "vad-integration-probe")]
-                if let Some(stamp) = native_stamp
-                    && service.native_stamps.get(&id) != Some(&stamp)
-                {
-                    service.native_stamps.insert(id, stamp);
-                    service.mark_changed();
-                }
+                service.record_native_stamp(id, native_stamp);
             }
         }
         if windows_names != service.windows_names {

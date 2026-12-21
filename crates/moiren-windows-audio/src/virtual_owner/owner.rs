@@ -11,7 +11,6 @@ use moiren_engine::{
     sample::ProcessingSample,
 };
 use std::{
-    os::windows::io::AsRawHandle,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
@@ -20,7 +19,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 use windows::Win32::{
-    Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::Threading::WaitForSingleObject,
 };
 
@@ -388,7 +387,7 @@ fn run<S: ProcessingSample>(
 fn stop_requested(stop: &StopSignal) -> Result<bool, BackendError> {
     // SAFETY: the owned manual-reset event remains alive for this nonblocking
     // query; no handle or pointer escapes the call.
-    match unsafe { WaitForSingleObject(HANDLE(stop.event.as_raw_handle()), 0) } {
+    match unsafe { WaitForSingleObject(stop.event.0, 0) } {
         value if value == WAIT_OBJECT_0 => Ok(true),
         value if value == WAIT_TIMEOUT => Ok(false),
         _ => Err(BackendError::ResourceUnavailable {

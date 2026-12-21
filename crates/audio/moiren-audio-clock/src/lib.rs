@@ -9,7 +9,7 @@
 //!
 // Every module whose subtree contains no `unsafe` carries
 // `#[forbid(unsafe_code)]`; `latency::clock` holds the crate's only unsafe
-// block (the Windows-only QPC read).
+// calls (the Windows-only QPC reads).
 #[forbid(unsafe_code)]
 pub mod clock;
 #[forbid(unsafe_code)]

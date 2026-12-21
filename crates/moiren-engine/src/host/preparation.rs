@@ -15,9 +15,9 @@ use moiren_core::{
 };
 
 use super::{
-    BackendError, BackendOwner, CancellationToken, Diagnostic, EngineBackend, EngineProject,
-    HostConfig, NodeConfig, ParameterTarget, PrepareMode, PrepareRequest, PreparedBackend,
-    SendParameter, Shared, StripParameter,
+    BackendError, BackendOwner, CancellationToken, CompileReason, Diagnostic, EngineBackend,
+    EngineProject, FaultReason, HostConfig, NodeConfig, ParameterTarget, PrepareMode,
+    PrepareRequest, PreparedBackend, SendParameter, Shared, StripParameter,
     signals::{PreparedReaders, ReductionKind},
 };
 use crate::{
@@ -95,7 +95,7 @@ pub(crate) fn spawn<S: ProcessingSample>(
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     prepare(&config, &shared, backend.as_ref(), &job)
                 }))
-                .unwrap_or_else(|_| Err(Diagnostic::Fault("preparation worker panicked".into())));
+                .unwrap_or_else(|_| Err(Diagnostic::Fault(FaultReason::PreparationPanicked)));
                 let PrepareJob {
                     basis,
                     project,
@@ -261,9 +261,7 @@ fn bind_host_processors<S: ProcessingSample>(
             continue;
         }
         if bindings.contains_node(node) {
-            return Err(Diagnostic::Fault(
-                "backend bound a host-owned builtin processor".into(),
-            ));
+            return Err(Diagnostic::Fault(FaultReason::BackendBoundHostProcessor));
         }
         // One intent lookup per parameter id: recorded node parameters
         // override the configuration's default initial values. The kernels'
@@ -276,12 +274,39 @@ fn bind_host_processors<S: ProcessingSample>(
                 .find(|value| value.target == ParameterTarget::Node { node, parameter })
                 .map_or(fallback, |value| value.value)
         };
+        /// Binds one dynamics node: resolves recorded parameter intent
+        /// through the kernel's own settings resolver, prepares the paired
+        /// publishers and the work point from the host signal hub, then
+        /// records the settings in [`NodeBindings`]. The optional fourth
+        /// argument names the detector-level publisher that Ducker's binding
+        /// alone carries; its topic is prepared under the reduction
+        /// publisher's key, the same key the effective-source topic uses.
+        macro_rules! bind_dynamics {
+            ($kernel:ident, $settings:expr, $bind:ident $(, $detector:ident)?) => {{
+                let settings = $kernel::resolve_settings($settings, initial);
+                let publishers = prepare_dynamics_publishers(
+                    shared,
+                    bindings,
+                    node,
+                    ReductionKind::$kernel,
+                    signals,
+                )
+                .map_err(Diagnostic::Backend)?;
+                $(
+                    let $detector = shared
+                        .signals
+                        .prepare_detector_level(node, publishers.reduction.erase().key(), signals)
+                        .map_err(Diagnostic::Backend)?;
+                )?
+                bindings.$bind(node, settings, publishers $(, $detector)?)
+            }};
+        }
         let bind_analyzer = || {
             let logical = job
                 .project
                 .graph
                 .get_node(node)
-                .map_err(|e| Diagnostic::Compile(e.to_string()))?;
+                .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?;
             let output = logical.outputs().first().expect("validated IO port");
             let settings = configuration
                 .spectrum_settings()
@@ -291,7 +316,7 @@ fn bind_host_processors<S: ProcessingSample>(
                 .prepare_spectrum(node, output.channels(), settings, signals)
                 .map_err(Diagnostic::Backend)?;
             let analyzer = SignalSpectrumAnalyzer::new(output.channels(), settings, publisher)
-                .map_err(|e| Diagnostic::Compile(e.to_string()))?;
+                .map_err(|error| Diagnostic::Compile(CompileReason::Spectrum(error)))?;
             Ok::<_, Diagnostic>((output.id(), analyzer))
         };
         let result = match configuration {
@@ -303,16 +328,7 @@ fn bind_host_processors<S: ProcessingSample>(
                 bindings.bind_pan_with_stereo(node, position, mono, swap)
             }
             NodeConfig::Compressor(settings) => {
-                let settings = Compressor::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Compressor,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_compressor_with_signals(node, settings, publishers)
+                bind_dynamics!(Compressor, *settings, bind_compressor_with_signals)
             }
             NodeConfig::Eq(settings) => {
                 // Observe the EQ's own post-strip output without inserting
@@ -323,56 +339,16 @@ fn bind_host_processors<S: ProcessingSample>(
                     .and_then(|()| bindings.observe_output(output, analyzer))
             }
             NodeConfig::Ducker(settings) => {
-                let settings = Ducker::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Ducker,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                let detector_level = shared
-                    .signals
-                    .prepare_detector_level(node, publishers.reduction.erase().key(), signals)
-                    .map_err(Diagnostic::Backend)?;
-                bindings.bind_ducker_with_signals(node, settings, publishers, detector_level)
+                bind_dynamics!(Ducker, *settings, bind_ducker_with_signals, detector_level)
             }
             NodeConfig::Gate(settings) => {
-                let settings = Gate::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Gate,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_gate_with_signals(node, settings, publishers)
+                bind_dynamics!(Gate, *settings, bind_gate_with_signals)
             }
             NodeConfig::Expander(settings) => {
-                let settings = Expander::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Expander,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_expander_with_signals(node, settings, publishers)
+                bind_dynamics!(Expander, *settings, bind_expander_with_signals)
             }
             NodeConfig::Limiter(settings) => {
-                let settings = Limiter::resolve_settings(*settings, initial);
-                let publishers = prepare_dynamics_publishers(
-                    shared,
-                    bindings,
-                    node,
-                    ReductionKind::Limiter,
-                    signals,
-                )
-                .map_err(Diagnostic::Backend)?;
-                bindings.bind_limiter_with_signals(node, settings, publishers)
+                bind_dynamics!(Limiter, *settings, bind_limiter_with_signals)
             }
             NodeConfig::Delay(settings) => {
                 bindings.bind_delay(node, Delay::resolve_settings(*settings, initial))
@@ -386,7 +362,7 @@ fn bind_host_processors<S: ProcessingSample>(
                     job.project
                         .graph
                         .get_node(node)
-                        .map_err(|e| Diagnostic::Compile(e.to_string()))?
+                        .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?
                         .channels(),
                     *settings,
                 )
@@ -405,7 +381,7 @@ fn bind_host_processors<S: ProcessingSample>(
                         .project
                         .graph
                         .get_node(node)
-                        .map_err(|e| Diagnostic::Compile(e.to_string()))?
+                        .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?
                         .channels();
                     bindings
                         .bind_media_source(node, channels, *settings)
@@ -490,9 +466,9 @@ fn bind_host_processors<S: ProcessingSample>(
                                     processor.resolve_initials(initial);
                                     bindings.bind_plugin(node, processor)
                                 }
-                                Err(message) => {
+                                Err(error) => {
                                     drop(processor);
-                                    bindings.bind_silent_plugin(node, Some(message))
+                                    bindings.bind_silent_plugin(node, Some(error.to_string()))
                                 }
                             }
                         }
@@ -501,9 +477,9 @@ fn bind_host_processors<S: ProcessingSample>(
                 }
             }
             NodeConfig::SilentPlugin => bindings.bind_silent_plugin(node, None),
-            _ => unreachable!(),
+            NodeConfig::Input(_) | NodeConfig::Output(_) | NodeConfig::Bus => continue,
         };
-        result.map_err(|error| Diagnostic::Compile(error.to_string()))?;
+        result.map_err(|error| Diagnostic::Compile(CompileReason::Compile(error)))?;
     }
     shared
         .signals
@@ -558,7 +534,7 @@ fn apply_edge_parameters(job: &PrepareJob) -> Result<LogicalGraph, Diagnostic> {
         {
             let mut params = *graph
                 .get_edge(edge)
-                .map_err(|error| Diagnostic::Compile(error.to_string()))?
+                .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?
                 .params();
             match (kind, parameter.value) {
                 (SendParameter::Gain, value) => params.gain = float(value),
@@ -568,7 +544,7 @@ fn apply_edge_parameters(job: &PrepareJob) -> Result<LogicalGraph, Diagnostic> {
             }
             graph
                 .set_send_params(edge, params)
-                .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+                .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?;
         }
     }
     Ok(graph)
@@ -594,14 +570,12 @@ fn compile_update_ready<S: ProcessingSample>(
         mut readers,
     } = inputs;
     if transport.is_some() {
-        return Err(Diagnostic::Fault(
-            "compatible preparation replaced the native transport".into(),
-        ));
+        return Err(Diagnostic::Fault(FaultReason::TransportReplacedOnUpdate));
     }
     for &(node, processor) in &job.observer_reuse {
         bindings
             .bind_observer_reuse(node, processor)
-            .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+            .map_err(|error| Diagnostic::Compile(CompileReason::Compile(error)))?;
     }
     let mut update = compiler::compile_update_with_reuse(
         &graph,
@@ -614,7 +588,7 @@ fn compile_update_ready<S: ProcessingSample>(
         },
         Some(&signals),
     )
-    .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+    .map_err(|error| Diagnostic::Compile(CompileReason::from(error)))?;
     let initial: Vec<_> = job
         .initial_parameters
         .iter()
@@ -649,18 +623,17 @@ fn compile_initial_ready<S: ProcessingSample>(
         rt_host,
         readers,
     } = inputs;
-    let transport = transport
-        .ok_or_else(|| Diagnostic::Fault("initial preparation omitted transport".into()))?;
+    let transport = transport.ok_or(Diagnostic::Fault(FaultReason::MissingInitialTransport))?;
     let mut compiled = compiler::compile_with_signals(&graph, bindings, compile_config, &signals)
-        .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+        .map_err(|error| Diagnostic::Compile(CompileReason::Compile(error)))?;
     compiled
         .engine
         .attach_signal_host(rt_host.expect("initial signal owner"))
-        .map_err(|error| Diagnostic::Compile(error.error.to_string()))?;
+        .map_err(|error| Diagnostic::Compile(CompileReason::SignalAttach(error.error)))?;
     let plans = compiled
         .engine
         .enable_plan_switching(config.cleanup_capacity)
-        .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+        .map_err(|error| Diagnostic::Compile(CompileReason::Swap(error)))?;
     let snapshot = compiled.engine.plan_snapshot();
     if job.cancel.is_cancelled() {
         return Err(Diagnostic::Backend(BackendError::Cancelled));

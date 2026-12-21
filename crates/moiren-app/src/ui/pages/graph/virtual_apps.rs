@@ -8,7 +8,9 @@ use gpui_kit::InteractiveElement;
 use gpui_kit::base::ScrollbarAxis;
 use gpui_kit::{Bounds, IntoElement, ParentElement, Pixels, Point, Size, point, px, size};
 use moiren_engine::node::VirtualEndpointId;
-use moiren_windows_audio::session_mixer::{ApplicationMeter, ApplicationSession, EndpointSessions};
+use moiren_windows_sessions::session_mixer::{
+    ApplicationMeter, ApplicationSession, EndpointSessions,
+};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;

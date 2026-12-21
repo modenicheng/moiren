@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use moiren_engine::node::VirtualEndpointId;
 
 mod display_name;
+#[cfg(feature = "vad-integration-probe")]
+mod probe;
 mod reconcile;
 pub(crate) mod runtime;
 pub use display_name::display_name_matches;
@@ -35,6 +37,7 @@ pub struct ExportService {
     issues: BTreeMap<VirtualEndpointId, ExportIssue>,
     retry: BTreeSet<VirtualEndpointId>,
     /// Probe-only observations, never consulted for native action authority.
+    /// The feature-gated `exports::probe` module owns their lifecycle.
     #[cfg(feature = "vad-integration-probe")]
     pub(super) native_stamps: BTreeMap<VirtualEndpointId, [u64; 5]>,
     /// Content token for the snapshot publisher: bumped by every mutation
@@ -119,10 +122,7 @@ impl ExportService {
         }
         if !available {
             #[cfg(feature = "vad-integration-probe")]
-            if !self.native_stamps.is_empty() {
-                self.native_stamps.clear();
-                self.mark_changed();
-            }
+            self.clear_native_stamps();
             for observation in self.observations.values_mut() {
                 // Keep actual resource/gate observations until the adapter
                 // closes them, but recovery must establish fresh admission.
@@ -165,15 +165,7 @@ impl ExportService {
         }
         // A newer unstamped observation must not inherit a previous raw stamp.
         #[cfg(feature = "vad-integration-probe")]
-        {
-            if self
-                .native_stamps
-                .remove(&observation.intent.endpoint_id)
-                .is_some()
-            {
-                self.mark_changed();
-            }
-        }
+        self.forget_native_stamp(observation.intent.endpoint_id);
         self.observations
             .insert(observation.intent.endpoint_id, observation);
         // The insert always lands: stale generations are rejected above, so

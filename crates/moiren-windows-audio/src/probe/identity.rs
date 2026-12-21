@@ -1,7 +1,16 @@
 //! Read-only MMDevice -> topology adapter -> PnP parent identity checks.
-use crate::validation::Candidate;
+//!
+//! Shared public module for the VAD probe examples (`vad_native`,
+//! `vad_active_lifecycle` in this crate and `vad_integration` in moiren-app);
+//! they used to mount this file from the examples directory with `#[path]`,
+//! which made another crate's `examples/` a de-facto interface (audit 03-5).
+//! Reuse only read-only topology identity from here, never the native probe's
+//! control owner.
+use crate::{
+    negotiation::{activate, get_device},
+    vad::{DeviceInterface, Intent},
+};
 use anyhow::{Context, ensure};
-use moiren_windows_audio::vad::{DeviceInterface, Intent};
 use windows::{
     Win32::{
         Devices::{
@@ -18,12 +27,23 @@ use windows::{
             DEVICE_STATE_ACTIVE, IDeviceTopology, IMMDevice, IMMDeviceEnumerator, eCapture, eRender,
         },
         System::{
-            Com::{CLSCTX_ALL, CoTaskMemFree, STGM_READ},
+            Com::{CoTaskMemFree, STGM_READ},
             Variant::VT_LPWSTR,
         },
     },
     core::{HSTRING, PWSTR},
 };
+
+/// One enumerated endpoint's read-only identity evidence. The probe
+/// examples' `select` helpers match on this shape; matching never parses
+/// MMDevice IDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: String,
+    pub raw_instance: String,
+    pub parent_instance: String,
+    pub intent: Intent,
+}
 
 struct DeviceSet(HDEVINFO);
 impl Drop for DeviceSet {
@@ -41,7 +61,7 @@ impl Drop for TaskString {
     }
 }
 
-pub(super) fn take_string(pointer: PWSTR) -> anyhow::Result<String> {
+pub fn take_string(pointer: PWSTR) -> anyhow::Result<String> {
     let owned = TaskString(pointer);
     ensure!(!owned.0.is_null(), "COM returned a null identity");
     // SAFETY: the successful COM method returned a NUL-terminated allocation,
@@ -75,7 +95,7 @@ fn instance(node: u32) -> anyhow::Result<String> {
     Ok(String::from_utf16(&buffer[..length as usize])?)
 }
 
-pub(super) fn root_instance(interface: &DeviceInterface) -> anyhow::Result<String> {
+pub fn root_instance(interface: &DeviceInterface) -> anyhow::Result<String> {
     let path = interface.display_path();
     // The public display form is lossy for arbitrary UTF-16. This product's
     // interface is ASCII; refuse anything else rather than open a substituted path.
@@ -108,7 +128,7 @@ pub(super) fn root_instance(interface: &DeviceInterface) -> anyhow::Result<Strin
     instance(info.DevInst)
 }
 
-pub(super) fn candidate(
+pub fn candidate(
     enumerator: &IMMDeviceEnumerator,
     device: &IMMDevice,
     intent: Intent,
@@ -117,13 +137,13 @@ pub(super) fn candidate(
     // connector supplies an opaque adapter ID for GetDevice, never string parsing.
     unsafe {
         let id = take_string(device.GetId()?)?;
-        let topology: IDeviceTopology = device.Activate(CLSCTX_ALL, None)?;
+        let topology: IDeviceTopology = activate(device)?;
         ensure!(
             topology.GetConnectorCount()? == 1,
             "endpoint has no unique connector"
         );
         let adapter_id = take_string(topology.GetConnector(0)?.GetDeviceIdConnectedTo()?)?;
-        let adapter = enumerator.GetDevice(&HSTRING::from(adapter_id))?;
+        let adapter = get_device(enumerator, &adapter_id)?;
         let properties = adapter.OpenPropertyStore(STGM_READ)?;
         let property = properties.GetValue(&PKEY_Device_InstanceId)?;
         // PROPVARIANT owns its contents and clears them after this copy.
@@ -157,7 +177,7 @@ pub(super) fn candidate(
     }
 }
 
-pub(super) fn candidates(
+pub fn candidates(
     enumerator: &IMMDeviceEnumerator,
 ) -> anyhow::Result<(Vec<Candidate>, Vec<String>)> {
     let mut rows = Vec::new();

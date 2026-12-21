@@ -11,6 +11,7 @@
 | moiren-audio-clock | 可移植时钟桥、伺服、SRC、延迟遥测与采集统计（`crates/audio/`） | [moiren-audio-clock.md](moiren-audio-clock.md) |
 | moiren-vad-protocol | VAD 驱动 ABI v2 契约、PCM 槽位簿记与引擎桥（`crates/audio/`） | [moiren-vad-protocol.md](moiren-vad-protocol.md) |
 | moiren-windows-audio | WASAPI/ASIO 后端、引擎侧 IO、VAD 传输适配、探针 | [moiren-windows-audio.md](moiren-windows-audio.md) |
+| moiren-windows-sessions | 会话混音器行模型：应用会话行、图标像素、无锁应用 meter 读数（叶子） | [moiren-windows-sessions.md](moiren-windows-sessions.md) |
 | moiren-i18n | 共享 locale 目录、`UiLanguage` 与全仓 `t!` 入口 | [moiren-i18n.md](moiren-i18n.md) |
 | moiren-app-model | 服务/文档/UI 共用的纯值域 | [moiren-app-model.md](moiren-app-model.md) |
 | moiren-project | 项目/偏好文档格式与存储、启动文档、日志路径约定 | [moiren-project.md](moiren-project.md) |

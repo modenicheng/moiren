@@ -24,6 +24,53 @@ pub const CREATE_SIZE: usize = 168;
 pub const ENDPOINT_REQUEST_SIZE: usize = 32;
 pub const GATE_REQUEST_SIZE: usize = 48;
 pub const PCM_HEADER_SIZE: usize = 80;
+// Field offsets published by the header's `VAD_OFFSET(type, field, offset)`
+// records. The codecs read and write through these names; `abi_conformance`
+// pins each one back to the header.
+const HEADER_SIZE_OFFSET: usize = 0;
+const HEADER_VERSION_OFFSET: usize = 4;
+const CREATE_REQUEST_STABLE_ID_OFFSET: usize = 16;
+const CREATE_REQUEST_ALLOW_DEFAULT_OFFSET: usize = 32;
+const CREATE_REQUEST_NAME_OFFSET: usize = 40;
+const ENDPOINT_REQUEST_ENDPOINT_ID_OFFSET: usize = 8;
+const ENDPOINT_REQUEST_SESSION_EPOCH_OFFSET: usize = 16;
+const ENDPOINT_REQUEST_ENDPOINT_GENERATION_OFFSET: usize = 24;
+const GATE_REQUEST_OPEN_OFFSET: usize = 32;
+const GATE_REQUEST_GATE_EPOCH_OFFSET: usize = 40;
+const CAPABILITIES_SESSION_EPOCH_OFFSET: usize = 40;
+const CAPABILITIES_MAX_PACKET_FRAMES_OFFSET: usize = 48;
+const SNAPSHOT_SESSION_EPOCH_OFFSET: usize = 40;
+const SNAPSHOT_ENDPOINT_GENERATION_OFFSET: usize = 48;
+const SNAPSHOT_STREAM_GENERATION_OFFSET: usize = 56;
+const SNAPSHOT_GATE_EPOCH_OFFSET: usize = 64;
+const SNAPSHOT_STABLE_ID_OFFSET: usize = 72;
+const SNAPSHOT_SAMPLE_FORMAT_OFFSET: usize = 88;
+const SNAPSHOT_DROPPED_PACKETS_OFFSET: usize = 104;
+const PCM_HEADER_STREAM_GENERATION_OFFSET: usize = 32;
+const PCM_HEADER_GATE_EPOCH_OFFSET: usize = 40;
+const PCM_HEADER_SEQUENCE_OFFSET: usize = 48;
+const PCM_HEADER_QPC_OFFSET: usize = 56;
+const PCM_HEADER_SAMPLE_FORMAT_OFFSET: usize = 64;
+const PCM_HEADER_FRAMES_OFFSET: usize = 68;
+const PCM_HEADER_CHANNELS_OFFSET: usize = 72;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_ENDPOINT_ID_OFFSET: usize = 8;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_KIND_OFFSET: usize = 16;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_INTENT_OFFSET: usize = 20;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_CHANNELS_OFFSET: usize = 24;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_RESERVED0_OFFSET: usize = 28;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_SESSION_EPOCH_OFFSET: usize = 40;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_RESERVED1_OFFSET: usize = 48;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_STABLE_ID_OFFSET: usize = 72;
+#[cfg(any(windows, test))]
+const CREATE_DEFERRED_RESERVED2_OFFSET: usize = 88;
 pub const CAP_RAW_PDO: u32 = 1;
 pub const CAP_POLICY_STAGED: u32 = 2;
 pub const CAP_AUDIO: u32 = 4;
@@ -241,7 +288,7 @@ impl Capabilities {
             sample_formats: read_u32(bytes, 24),
             channel_mask: read_u32(bytes, 28),
             intent_mask: read_u32(bytes, 32),
-            session_epoch: read_u64(bytes, 40),
+            session_epoch: read_u64(bytes, CAPABILITIES_SESSION_EPOCH_OFFSET),
         };
         if value.flags & !KNOWN_FLAGS != 0 || value.flags & CAP_RAW_PDO == 0 {
             return Err(invalid("capability flags", value.flags.into()));
@@ -253,7 +300,11 @@ impl Capabilities {
             (16, MAX_STREAMS_PER_PIN, "max streams per pin"),
             (20, SAMPLE_RATE, "sample rate"),
             (36, REQUEST_SLOTS as u32, "request slots"),
-            (48, MAX_PACKET_FRAMES, "max packet frames"),
+            (
+                CAPABILITIES_MAX_PACKET_FRAMES_OFFSET,
+                MAX_PACKET_FRAMES,
+                "max packet frames",
+            ),
         ] {
             if read_u32(bytes, offset) != expected {
                 return Err(invalid(name, read_u32(bytes, offset).into()));
@@ -372,30 +423,34 @@ impl EndpointSnapshot {
     pub fn decode(bytes: &[u8], capabilities: Capabilities) -> Result<Self, ProtocolError> {
         validate_header(bytes, SNAPSHOT_SIZE)?;
         zero_reserved(bytes, &[120, 124])?;
-        let sample_format = match read_u32(bytes, 88) {
+        let sample_format = match read_u32(bytes, SNAPSHOT_SAMPLE_FORMAT_OFFSET) {
             0 => None,
             value => Some(SampleFormat::try_from(value)?),
         };
         let value = Self {
             key: EndpointKey::new(
                 RuntimePdoToken::new(read_u64(bytes, 8))?,
-                read_u64(bytes, 40),
-                read_u64(bytes, 48),
+                read_u64(bytes, SNAPSHOT_SESSION_EPOCH_OFFSET),
+                read_u64(bytes, SNAPSHOT_ENDPOINT_GENERATION_OFFSET),
             )?,
-            stable_id: StableEndpointId::from_le_bytes(bytes[72..88].try_into().unwrap()),
+            stable_id: StableEndpointId::from_le_bytes(
+                bytes[SNAPSHOT_STABLE_ID_OFFSET..SNAPSHOT_STABLE_ID_OFFSET + 16]
+                    .try_into()
+                    .unwrap(),
+            ),
             state: PdoState::try_from(read_u32(bytes, 16))?,
             intent: Intent::try_from(read_u32(bytes, 20))?,
             channels: Channels::try_from(read_u32(bytes, 24))?,
             gate_open: read_bool(bytes, 28, "gate open")?,
             policy_prepared: read_bool(bytes, 32, "policy prepared")?,
             audio_ready: read_bool(bytes, 36, "audio ready")?,
-            stream_generation: read_u64(bytes, 56),
-            gate_epoch: read_u64(bytes, 64),
+            stream_generation: read_u64(bytes, SNAPSHOT_STREAM_GENERATION_OFFSET),
+            gate_epoch: read_u64(bytes, SNAPSHOT_GATE_EPOCH_OFFSET),
             sample_format,
             packet_frames: read_u32(bytes, 92),
             last_status: read_u32(bytes, 96),
             stream_state: StreamState::try_from(read_u32(bytes, 100))?,
-            dropped_packets: read_u64(bytes, 104),
+            dropped_packets: read_u64(bytes, SNAPSHOT_DROPPED_PACKETS_OFFSET),
             silence_packets: read_u64(bytes, 112),
         };
         if value.key.session_epoch != capabilities.session_epoch {
@@ -609,13 +664,29 @@ impl PcmShape {
     pub fn header(self, sequence: u64, qpc: u64) -> [u8; PCM_HEADER_SIZE] {
         let mut bytes = request_header();
         write_key(&mut bytes, self.snapshot.key);
-        write_u64(&mut bytes, 32, self.snapshot.stream_generation);
-        write_u64(&mut bytes, 40, self.snapshot.gate_epoch);
-        write_u64(&mut bytes, 48, sequence);
-        write_u64(&mut bytes, 56, qpc);
-        write_u32(&mut bytes, 64, self.format as u32);
-        write_u32(&mut bytes, 68, self.frames());
-        write_u32(&mut bytes, 72, self.channels() as u32);
+        write_u64(
+            &mut bytes,
+            PCM_HEADER_STREAM_GENERATION_OFFSET,
+            self.snapshot.stream_generation,
+        );
+        write_u64(
+            &mut bytes,
+            PCM_HEADER_GATE_EPOCH_OFFSET,
+            self.snapshot.gate_epoch,
+        );
+        write_u64(&mut bytes, PCM_HEADER_SEQUENCE_OFFSET, sequence);
+        write_u64(&mut bytes, PCM_HEADER_QPC_OFFSET, qpc);
+        write_u32(
+            &mut bytes,
+            PCM_HEADER_SAMPLE_FORMAT_OFFSET,
+            self.format as u32,
+        );
+        write_u32(&mut bytes, PCM_HEADER_FRAMES_OFFSET, self.frames());
+        write_u32(
+            &mut bytes,
+            PCM_HEADER_CHANNELS_OFFSET,
+            self.channels() as u32,
+        );
         bytes
     }
 }
@@ -631,14 +702,17 @@ impl PcmPacketStamp {
         validate_header(bytes, PCM_HEADER_SIZE)?;
         let expected = shape.header(0, 0);
         // Only Sequence and Qpc may be stamped by the driver.
-        if bytes[..48] != expected[..48] || bytes[64..] != expected[64..] {
+        if bytes[..PCM_HEADER_SEQUENCE_OFFSET] != expected[..PCM_HEADER_SEQUENCE_OFFSET]
+            || bytes[PCM_HEADER_SAMPLE_FORMAT_OFFSET..]
+                != expected[PCM_HEADER_SAMPLE_FORMAT_OFFSET..]
+        {
             return Err(ProtocolError::Inconsistent(
                 "PCM response generations or shape changed",
             ));
         }
         let value = Self {
-            sequence: read_u64(bytes, 48),
-            qpc: read_u64(bytes, 56),
+            sequence: read_u64(bytes, PCM_HEADER_SEQUENCE_OFFSET),
+            qpc: read_u64(bytes, PCM_HEADER_QPC_OFFSET),
         };
         nonzero("PCM QPC", value.qpc)?;
         Ok(value)
@@ -659,14 +733,20 @@ pub fn create_request(
     let mut bytes = request_header();
     write_u32(&mut bytes, 8, intent as u32);
     write_u32(&mut bytes, 12, channels as u32);
-    bytes[16..32].copy_from_slice(&id.to_le_bytes());
-    write_u32(&mut bytes, 32, u32::from(allow_default));
+    bytes[CREATE_REQUEST_STABLE_ID_OFFSET..CREATE_REQUEST_STABLE_ID_OFFSET + 16]
+        .copy_from_slice(&id.to_le_bytes());
+    write_u32(
+        &mut bytes,
+        CREATE_REQUEST_ALLOW_DEFAULT_OFFSET,
+        u32::from(allow_default),
+    );
     let mut count = 0;
     for unit in name.encode_utf16() {
         if unit < 0x20 || unit == 0 || count >= MAX_NAME_UNITS - 1 {
             return Err(ProtocolError::InvalidName);
         }
-        bytes[40 + count * 2..42 + count * 2].copy_from_slice(&unit.to_le_bytes());
+        bytes[CREATE_REQUEST_NAME_OFFSET + count * 2..CREATE_REQUEST_NAME_OFFSET + 2 + count * 2]
+            .copy_from_slice(&unit.to_le_bytes());
         count += 1;
     }
     if count == 0 {
@@ -682,19 +762,31 @@ pub fn endpoint_request(key: EndpointKey) -> [u8; ENDPOINT_REQUEST_SIZE] {
 pub fn gate_request(snapshot: EndpointSnapshot, open: bool) -> [u8; GATE_REQUEST_SIZE] {
     let mut bytes = request_header();
     write_key(&mut bytes, snapshot.key);
-    write_u32(&mut bytes, 32, u32::from(open));
-    write_u64(&mut bytes, 40, snapshot.gate_epoch);
+    write_u32(&mut bytes, GATE_REQUEST_OPEN_OFFSET, u32::from(open));
+    write_u64(
+        &mut bytes,
+        GATE_REQUEST_GATE_EPOCH_OFFSET,
+        snapshot.gate_epoch,
+    );
     bytes
 }
 fn write_key(bytes: &mut [u8], key: EndpointKey) {
-    write_u64(bytes, 8, key.token.get());
-    write_u64(bytes, 16, key.session_epoch);
-    write_u64(bytes, 24, key.endpoint_generation);
+    write_u64(bytes, ENDPOINT_REQUEST_ENDPOINT_ID_OFFSET, key.token.get());
+    write_u64(
+        bytes,
+        ENDPOINT_REQUEST_SESSION_EPOCH_OFFSET,
+        key.session_epoch,
+    );
+    write_u64(
+        bytes,
+        ENDPOINT_REQUEST_ENDPOINT_GENERATION_OFFSET,
+        key.endpoint_generation,
+    );
 }
 fn request_header<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
-    write_u32(&mut bytes, 0, N as u32);
-    write_u32(&mut bytes, 4, ABI_VERSION);
+    write_u32(&mut bytes, HEADER_SIZE_OFFSET, N as u32);
+    write_u32(&mut bytes, HEADER_VERSION_OFFSET, ABI_VERSION);
     bytes
 }
 fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
@@ -710,11 +802,17 @@ fn validate_header(bytes: &[u8], expected: usize) -> Result<(), ProtocolError> {
             actual: bytes.len(),
         });
     }
-    if read_u32(bytes, 0) != expected as u32 {
-        return Err(ProtocolError::HeaderSize(read_u32(bytes, 0)));
+    if read_u32(bytes, HEADER_SIZE_OFFSET) != expected as u32 {
+        return Err(ProtocolError::HeaderSize(read_u32(
+            bytes,
+            HEADER_SIZE_OFFSET,
+        )));
     }
-    if read_u32(bytes, 4) != ABI_VERSION {
-        return Err(ProtocolError::Version(read_u32(bytes, 4)));
+    if read_u32(bytes, HEADER_VERSION_OFFSET) != ABI_VERSION {
+        return Err(ProtocolError::Version(read_u32(
+            bytes,
+            HEADER_VERSION_OFFSET,
+        )));
     }
     Ok(())
 }

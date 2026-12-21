@@ -2,6 +2,7 @@
 //! service dispatches on, defined as plain data so projects and the UI can
 //! carry the same values.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +66,25 @@ pub enum DispatchError {
     RequestIdExhausted,
 }
 
+/// Display yields the stable English sentence that doubles as a `zh-CN.yml`
+/// catalog key; the UI translates it at paint.
+impl fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DispatchError::Busy => "The audio service is busy; try again in a moment.",
+            DispatchError::Exiting => "The audio service is shutting down.",
+            DispatchError::Disconnected => "The audio service is disconnected.",
+            DispatchError::InvalidConfig => "The audio service rejected the request as invalid.",
+            DispatchError::GenerationExhausted => {
+                "Too many audio sessions have been started. Restart the application to continue."
+            }
+            DispatchError::RequestIdExhausted => {
+                "Too many pending requests. Restart the application to continue."
+            }
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginScanConfig {
     pub use_default_folders: bool,
@@ -94,4 +114,41 @@ impl Default for PluginScanConfig {
 
 pub fn valid_plugin_path(path: &Path) -> bool {
     !path.as_os_str().is_empty() && !path.as_os_str().as_encoded_bytes().contains(&0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DispatchError;
+
+    #[test]
+    fn dispatch_error_display_uses_catalog_sentences() {
+        for (error, sentence) in [
+            (
+                DispatchError::Busy,
+                "The audio service is busy; try again in a moment.",
+            ),
+            (
+                DispatchError::Exiting,
+                "The audio service is shutting down.",
+            ),
+            (
+                DispatchError::Disconnected,
+                "The audio service is disconnected.",
+            ),
+            (
+                DispatchError::InvalidConfig,
+                "The audio service rejected the request as invalid.",
+            ),
+            (
+                DispatchError::GenerationExhausted,
+                "Too many audio sessions have been started. Restart the application to continue.",
+            ),
+            (
+                DispatchError::RequestIdExhausted,
+                "Too many pending requests. Restart the application to continue.",
+            ),
+        ] {
+            assert_eq!(error.to_string(), sentence);
+        }
+    }
 }

@@ -16,15 +16,17 @@ name = "tests"
 path = "tests/tests.rs"
 
 [dependencies]
+# The session-mixer row models (application sessions, meters, icons) live in
+# that leaf crate; this transport worker imports them one-way.
+moiren-windows-sessions = { path = "../moiren-windows-sessions" }
 moiren-audio-clock = { path = "../audio/moiren-audio-clock" }
 moiren-core = { path = "../moiren-core" }
 moiren-engine = { path = "../moiren-engine" }
 moiren-vad-protocol = { path = "../audio/moiren-vad-protocol" }
 rtrb = { workspace = true }
-anyhow = { workspace = true }
+anyhow = { workspace = true, optional = true }
 log = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
@@ -34,6 +36,10 @@ moiren-signal = { path = "../moiren-signal" }
 # production owners refill and drain one frame at a time, and a dependency's
 # `cfg(test)` never reaches the crate that depends on it.
 moiren-audio-clock = { path = "../audio/moiren-audio-clock", features = ["shadow-rt"] }
+# Examples and unit tests are compiled for every feature combination; their
+# dependencies stay available here even when the library gates them off.
+anyhow = { workspace = true }
+serde_json = { workspace = true }
 
 [features]
 # Opt-in probe tooling (`probe`, `exclusive_probe`, `physical`, `swdevice`).
@@ -41,13 +47,17 @@ moiren-audio-clock = { path = "../audio/moiren-audio-clock", features = ["shadow
 # keeps their COM surface out of default library builds for engine/app
 # consumers. Build the probe examples with:
 #   cargo build -p moiren-windows-audio --examples --features probe-tools
-probe-tools = []
+probe-tools = ["dep:anyhow"]
 
 # Explicit VAD lifecycle/native probes; no driver/device exercise during tests.
 vad-probe = []
 
 # `cargo build --examples` skips examples whose required features are off, so
 # the probe examples declare the feature instead of failing the default build.
+[[example]]
+name = "asio_probe"
+required-features = ["probe-tools"]
+
 [[example]]
 name = "w00_probe"
 required-features = ["probe-tools"]
@@ -70,11 +80,11 @@ required-features = ["vad-probe"]
 
 [[example]]
 name = "vad_native"
-required-features = ["vad-probe"]
+required-features = ["vad-probe", "probe-tools"]
 
 [[example]]
 name = "vad_active_lifecycle"
-required-features = ["vad-probe"]
+required-features = ["vad-probe", "probe-tools"]
 
 [target.'cfg(windows)'.dependencies]
 usbip-audio = { git = "https://github.com/modenicheng/usbip-audio", rev = "552873610bde87bf7ef56ef661b55166c19fd29c" }

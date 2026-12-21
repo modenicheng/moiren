@@ -205,175 +205,248 @@ impl<S: ProcessingSample> ProfessionalBackend<S> {
         let mut bindings = NodeBindings::new();
         virtual_io::prepare(self, &request, rate, &mut bindings, cancel)?;
         if request.mode == PrepareMode::Update {
-            for (&node, config) in &request.project.nodes {
-                if request.reuse.iter().any(|&(reused, _)| reused == node) {
-                    continue;
-                }
-                match config {
-                    NodeConfig::Input(input) => match &input.source {
-                        InputSource::Software { name } => bindings
-                            .bind_source(node, Tone::new(name, rate)?)
-                            .map_err(|error| {
-                                unsupported(UnsupportedKind::InvalidSelector, error)
-                            })?,
-                        InputSource::VirtualPlayback { .. } => {}
-                        _ => {
-                            return Err(unsupported(
-                                UnsupportedKind::InvalidRequest,
-                                "native IO changes require a stopped professional transport",
-                            ));
-                        }
-                    },
-                    NodeConfig::Output(output)
-                        if matches!(output.target, OutputTarget::VirtualMicrophone { .. }) => {}
-                    NodeConfig::Output(_) => {
-                        return Err(unsupported(
-                            UnsupportedKind::InvalidRequest,
-                            "native IO changes require a stopped professional transport",
-                        ));
-                    }
-                    _ => {}
-                }
-            }
+            validate_update_io(&request, rate, &mut bindings)?;
             return Ok(PreparedBackend {
                 bindings,
                 transport: None,
             });
         }
-        let io_count = request
-            .project
-            .nodes
-            .values()
-            .filter(|c| matches!(c, NodeConfig::Input(_) | NodeConfig::Output(_)))
-            .count();
-        let capacity = (request.project.processing.engine.max_block_frames * 8).max(16384);
-        let prepared_bytes = io_count
-            .checked_mul(
-                capacity * NATIVE_IO_BUDGET_BYTES_PER_FRAME + NATIVE_IO_BUDGET_FIXED_MARGIN_BYTES,
-            )
-            .ok_or_else(|| {
-                unsupported(
-                    UnsupportedKind::InvalidRequest,
-                    "native queue budget overflow",
-                )
-            })?;
-        if prepared_bytes > request.project.processing.audio_byte_budget {
-            return Err(unsupported(
-                UnsupportedKind::InvalidRequest,
-                "professional native queues/SRC exceed the audio preparation budget",
-            ));
-        }
+        let capacity = io_budget(&request)?;
         let mut transport = Box::new(Transport::<S>::new(
             request.owner_generation,
             self.observations.clone(),
         ));
-        let mut physical = PhysicalDevices::default();
-        let mut processes = Vec::new();
-        for (&node, config) in &request.project.nodes {
-            if cancel.is_cancelled() {
-                return Err(BackendError::Cancelled);
-            }
-            let (selector, input, device) =
-                match config {
-                    NodeConfig::Input(input) => match &input.source {
-                        InputSource::Software { name } => {
-                            bindings.bind_source(node, Tone::new(name, rate)?).map_err(
-                                |error| unsupported(UnsupportedKind::InvalidSelector, error),
-                            )?;
-                            continue;
-                        }
-                        InputSource::Application { executable, .. } => {
-                            validation::validate_device(input.device)?;
-                            if input.device.mode != DeviceMode::Shared
-                                || input
-                                    .device
-                                    .hardware_sample_rate
-                                    .is_some_and(|r| r != 48000 && r != rate)
-                                || !matches!(
-                                    input.device.sample_format,
-                                    SampleFormat::Native | SampleFormat::Float32
-                                )
-                            {
-                                return Err(unsupported(
-                                    UnsupportedKind::InvalidRequest,
-                                    "process loopback requires a Shared 48 kHz f32 stream",
-                                ));
-                            }
-                            let identity = process_selector(executable)?;
-                            if processes.contains(&identity) {
-                                return Err(unsupported(
-                                    UnsupportedKind::InvalidRequest,
-                                    "duplicate process capture ownership",
-                                ));
-                            }
-                            processes.push(identity);
-                            prepare_process(
-                                node,
-                                input.device,
-                                identity,
-                                rate,
-                                capacity,
-                                &mut bindings,
-                                &mut transport,
-                                cancel,
-                            )?;
-                            continue;
-                        }
-                        InputSource::Physical(selector) => (selector, true, input.device),
-                        InputSource::VirtualPlayback { .. } => continue,
-                    },
-                    NodeConfig::Output(output) => match &output.target {
-                        OutputTarget::Physical(selector) => (selector, false, output.device),
-                        OutputTarget::VirtualMicrophone { .. } => continue,
-                        _ => unreachable!("validated output target"),
-                    },
-                    _ => continue,
-                };
-            physical.resolve(self, native, node, selector, input, device)?;
-        }
-        let clock = physical.prepare(
+        let physical = prepare_nodes(
             self,
             &request,
             native,
             rate,
             capacity,
             &mut bindings,
-            &mut transport,
+            transport.as_mut(),
             cancel,
         )?;
-        if matches!(clock, ProjectClock::Physical(_)) {
-            owner::fallback::prepare(&mut transport, &*self.virtual_clock)?;
+        let clock = prepare_physical_groups(
+            self,
+            &request,
+            native,
+            rate,
+            capacity,
+            &mut bindings,
+            transport.as_mut(),
+            cancel,
+            physical,
+        )?;
+        assemble_transport(self, bindings, transport, clock, cancel)
+    }
+}
+
+/// Stage 1 (Update fast path): validate that a live-transport update only
+/// rebinds software sources to the still-matching native IO configuration.
+fn validate_update_io<S: ProcessingSample>(
+    request: &PrepareRequest<'_>,
+    rate: u32,
+    bindings: &mut NodeBindings<S>,
+) -> Result<(), BackendError> {
+    for (&node, config) in &request.project.nodes {
+        if request.reuse.iter().any(|&(reused, _)| reused == node) {
+            continue;
         }
+        match config {
+            NodeConfig::Input(input) => match &input.source {
+                InputSource::Software { name } => bindings
+                    .bind_source(node, Tone::new(name, rate)?)
+                    .map_err(|error| unsupported(UnsupportedKind::InvalidSelector, error))?,
+                InputSource::VirtualPlayback { .. } => {}
+                _ => {
+                    return Err(unsupported(
+                        UnsupportedKind::InvalidRequest,
+                        "native IO changes require a stopped professional transport",
+                    ));
+                }
+            },
+            NodeConfig::Output(output)
+                if matches!(output.target, OutputTarget::VirtualMicrophone { .. }) => {}
+            NodeConfig::Output(_) => {
+                return Err(unsupported(
+                    UnsupportedKind::InvalidRequest,
+                    "native IO changes require a stopped professional transport",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Stage 2: check the native queue budget and return the per-node capacity.
+fn io_budget(request: &PrepareRequest<'_>) -> Result<usize, BackendError> {
+    let io_count = request
+        .project
+        .nodes
+        .values()
+        .filter(|c| matches!(c, NodeConfig::Input(_) | NodeConfig::Output(_)))
+        .count();
+    let capacity = (request.project.processing.engine.max_block_frames * 8).max(16384);
+    let prepared_bytes = io_count
+        .checked_mul(
+            capacity * NATIVE_IO_BUDGET_BYTES_PER_FRAME + NATIVE_IO_BUDGET_FIXED_MARGIN_BYTES,
+        )
+        .ok_or_else(|| {
+            unsupported(
+                UnsupportedKind::InvalidRequest,
+                "native queue budget overflow",
+            )
+        })?;
+    if prepared_bytes > request.project.processing.audio_byte_budget {
+        return Err(unsupported(
+            UnsupportedKind::InvalidRequest,
+            "professional native queues/SRC exceed the audio preparation budget",
+        ));
+    }
+    Ok(capacity)
+}
+
+/// Stage 3: dispatch prepared nodes to software, process-loopback or physical
+/// endpoints, binding sources and returning the physical endpoint groups.
+#[allow(clippy::too_many_arguments)]
+fn prepare_nodes<S: ProcessingSample>(
+    backend: &ProfessionalBackend<S>,
+    request: &PrepareRequest<'_>,
+    native: &dyn NativeDevices,
+    rate: u32,
+    capacity: usize,
+    bindings: &mut NodeBindings<S>,
+    transport: &mut Transport<S>,
+    cancel: &CancellationToken,
+) -> Result<PhysicalDevices, BackendError> {
+    let mut physical = PhysicalDevices::default();
+    let mut processes = Vec::new();
+    for (&node, config) in &request.project.nodes {
         if cancel.is_cancelled() {
             return Err(BackendError::Cancelled);
         }
-        if clock == ProjectClock::VirtualRealtime {
-            // QPC owns the Engine and protects every sink binding, including
-            // live physical outputs fed by native follower workers.
-            let sinks = std::mem::take(&mut transport.sinks);
-            let mut sessions = crate::virtual_owner::VirtualSessions::default();
-            sessions.push(transport.into_follower(cancel.clone())?);
-            let stop = crate::StopSignal::new()
-                .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
-            let gate = crate::ActivationGate::new(stop.clone())
-                .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
-            let clock = self.virtual_clock.prepare(stop.clone())?;
-            if cancel.is_cancelled() {
-                return Err(BackendError::Cancelled);
-            }
-            return Ok(PreparedBackend {
-                bindings,
-                transport: Some(Box::new(
-                    VirtualPreparedTransport::new(sinks, sessions, stop, gate, clock)
-                        .with_local_boundaries(self.virtual_timeline.clone()),
-                )),
-            });
-        }
-        Ok(PreparedBackend {
-            bindings,
-            transport: Some(transport),
-        })
+        let (selector, input, device) = match config {
+            NodeConfig::Input(input) => match &input.source {
+                InputSource::Software { name } => {
+                    bindings
+                        .bind_source(node, Tone::new(name, rate)?)
+                        .map_err(|error| unsupported(UnsupportedKind::InvalidSelector, error))?;
+                    continue;
+                }
+                InputSource::Application { executable, .. } => {
+                    validation::validate_device(input.device)?;
+                    if input.device.mode != DeviceMode::Shared
+                        || input
+                            .device
+                            .hardware_sample_rate
+                            .is_some_and(|r| r != 48000 && r != rate)
+                        || !matches!(
+                            input.device.sample_format,
+                            SampleFormat::Native | SampleFormat::Float32
+                        )
+                    {
+                        return Err(unsupported(
+                            UnsupportedKind::InvalidRequest,
+                            "process loopback requires a Shared 48 kHz f32 stream",
+                        ));
+                    }
+                    let identity = process_selector(executable)?;
+                    if processes.contains(&identity) {
+                        return Err(unsupported(
+                            UnsupportedKind::InvalidRequest,
+                            "duplicate process capture ownership",
+                        ));
+                    }
+                    processes.push(identity);
+                    prepare_process(
+                        node,
+                        input.device,
+                        identity,
+                        rate,
+                        capacity,
+                        bindings,
+                        transport,
+                        cancel,
+                    )?;
+                    continue;
+                }
+                InputSource::Physical(selector) => (selector, true, input.device),
+                InputSource::VirtualPlayback { .. } => continue,
+            },
+            NodeConfig::Output(output) => match &output.target {
+                OutputTarget::Physical(selector) => (selector, false, output.device),
+                OutputTarget::VirtualMicrophone { .. } => continue,
+                _ => unreachable!("validated output target"),
+            },
+            _ => continue,
+        };
+        physical.resolve(backend, native, node, selector, input, device)?;
     }
+    Ok(physical)
+}
+
+/// Stage 4: prepare physical groups and install the virtual fallback clock
+/// when the group selection yields a physical master.
+#[allow(clippy::too_many_arguments)]
+fn prepare_physical_groups<S: ProcessingSample>(
+    backend: &ProfessionalBackend<S>,
+    request: &PrepareRequest<'_>,
+    native: &dyn NativeDevices,
+    rate: u32,
+    capacity: usize,
+    bindings: &mut NodeBindings<S>,
+    transport: &mut Transport<S>,
+    cancel: &CancellationToken,
+    physical: PhysicalDevices,
+) -> Result<ProjectClock, BackendError> {
+    let clock = physical.prepare(
+        backend, request, native, rate, capacity, bindings, transport, cancel,
+    )?;
+    if matches!(clock, ProjectClock::Physical(_)) {
+        owner::fallback::prepare(transport, &*backend.virtual_clock)?;
+    }
+    Ok(clock)
+}
+
+/// Stage 5: finalize the prepared transport, building the virtual realtime
+/// session when that clock owns the Engine.
+fn assemble_transport<S: ProcessingSample>(
+    backend: &ProfessionalBackend<S>,
+    bindings: NodeBindings<S>,
+    mut transport: Box<Transport<S>>,
+    clock: ProjectClock,
+    cancel: &CancellationToken,
+) -> Result<PreparedBackend<S>, BackendError> {
+    if cancel.is_cancelled() {
+        return Err(BackendError::Cancelled);
+    }
+    if clock == ProjectClock::VirtualRealtime {
+        // QPC owns the Engine and protects every sink binding, including
+        // live physical outputs fed by native follower workers.
+        let sinks = std::mem::take(&mut transport.sinks);
+        let mut sessions = crate::virtual_owner::VirtualSessions::default();
+        sessions.push(transport.into_follower(cancel.clone())?);
+        let stop = crate::StopSignal::new()
+            .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
+        let gate = crate::ActivationGate::new(stop.clone())
+            .map_err(|error| unsupported(UnsupportedKind::PlatformLimit, error))?;
+        let clock = backend.virtual_clock.prepare(stop.clone())?;
+        if cancel.is_cancelled() {
+            return Err(BackendError::Cancelled);
+        }
+        return Ok(PreparedBackend {
+            bindings,
+            transport: Some(Box::new(
+                VirtualPreparedTransport::new(sinks, sessions, stop, gate, clock)
+                    .with_local_boundaries(backend.virtual_timeline.clone()),
+            )),
+        });
+    }
+    Ok(PreparedBackend {
+        bindings,
+        transport: Some(transport),
+    })
 }
 fn process_selector(executable: &str) -> Result<(u32, u64), BackendError> {
     let (pid, creation) = executable
@@ -599,30 +672,18 @@ fn process_observation(
     absent: bool,
 ) -> ProfessionalStreamObservation {
     ProfessionalStreamObservation {
-        node,
-        endpoint: StreamEndpoint::Application {
-            pid: identity.0,
-            creation_time_100ns: identity.1,
-        },
-        input: true,
-        master: false,
-        requested: device,
-        actual,
-        dropped_frames: 0,
-        silent_frames: 0,
-        xruns: 0,
-        native_callbacks: 0,
-        native_dropped_frames: 0,
-        native_silent_frames: 0,
-        native_xruns: 0,
-        engine_blocks: 0,
-        engine_busy_100ns: 0,
-        engine_peak_block_100ns: 0,
-        engine_over_budget: 0,
-        driver_latency: None,
-        queued_boundary: None,
         absent,
-        open_error: None,
+        ..ProfessionalStreamObservation::baseline(
+            node,
+            StreamEndpoint::Application {
+                pid: identity.0,
+                creation_time_100ns: identity.1,
+            },
+            true,
+            false,
+            device,
+            actual,
+        )
     }
 }
 

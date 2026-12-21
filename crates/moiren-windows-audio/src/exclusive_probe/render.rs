@@ -4,14 +4,13 @@ use crate::{
     StopSignal,
     catalog::{ApiFailure, FormatSnapshot},
     negotiation::{
-        endpoint_data_flow, exclusive_format_supported, exclusive_frames_duration,
+        activate, endpoint_data_flow, exclusive_format_supported, exclusive_frames_duration,
         initialize_exclusive, mix_format, open_endpoint_device,
     },
     win32_raii::{Apartment, Mmcss, OwnedHandle, Streaming},
 };
 use anyhow::Context;
 use std::{
-    os::windows::io::AsRawHandle,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -22,14 +21,12 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{
-            E_INVALIDARG, E_UNEXPECTED, ERROR_TIMEOUT, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-        },
+        Foundation::{E_INVALIDARG, E_UNEXPECTED, ERROR_TIMEOUT, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Audio::{
             AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
             AUDCLNT_E_UNSUPPORTED_FORMAT, IAudioClient, IAudioRenderClient, WAVEFORMATEX, eRender,
         },
-        System::{Com::CLSCTX_ALL, Threading::WaitForMultipleObjects},
+        System::Threading::WaitForMultipleObjects,
     },
     core::Result,
 };
@@ -133,7 +130,7 @@ fn serve(
         return Err(windows::core::Error::from_hresult(E_INVALIDARG));
     }
     let event = OwnedHandle::event()?;
-    let mut client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
+    let mut client: IAudioClient = activate(&device)?;
     report.last_stage = "GetMixFormat / IsFormatSupported(Exclusive)";
     let mix = mix_format(&client)?;
     // The CoTaskMem allocation retains the complete extensible format, if any.
@@ -184,7 +181,7 @@ fn serve(
         period = exclusive_frames_duration(frames, base.nSamplesPerSec);
         // A failed client cannot be initialized twice; release and re-Activate.
         drop(client);
-        client = unsafe { device.Activate(CLSCTX_ALL, None)? };
+        client = activate(&device)?;
         report.alignment_retried = true;
         // SAFETY: same live descriptor remains valid across the client retry.
         unsafe { initialize_exclusive(&client, format, period) }?;
@@ -210,7 +207,7 @@ fn serve(
     report.started = true;
     let start = Instant::now();
     let _ = ready.send(true);
-    let handles = [HANDLE(stop.event.as_raw_handle()), event.0];
+    let handles = [stop.event.0, event.0];
     let mut last_callback = Instant::now();
     let result = (|| {
         loop {
@@ -268,7 +265,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             // Kernel-only owner: no COM activation and no audio hardware access.
             assert_eq!(
-                unsafe { WaitForSingleObject(HANDLE(worker_stop.event.as_raw_handle()), 2_000) },
+                unsafe { WaitForSingleObject(worker_stop.event.0, 2_000) },
                 WAIT_OBJECT_0
             );
             worker_finished.store(true, Ordering::Release);

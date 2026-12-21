@@ -27,6 +27,7 @@ use crate::{
     guard::guarded,
     instance::{PluginInstance, PluginProcessAudio},
     module::{SharedModule, acquire_module},
+    plumbing,
     spec::{
         PluginBusLayout, PluginDescriptor, PluginError, PluginFormat, PluginParamEvent,
         PluginParameterSpec, PluginProcessError,
@@ -516,7 +517,7 @@ fn instantiate_parts(
     let extra_channels = total_inputs - channels;
     let mut input_ptrs = vec![std::ptr::null(); total_inputs].into_boxed_slice();
     let output_ptrs = vec![std::ptr::null_mut(); channels].into_boxed_slice();
-    let zero_plane = vec![0.0f32; extra_channels * plane_frames].into_boxed_slice();
+    let zero_plane = plumbing::zero_plane(extra_channels, plane_frames);
     {
         // SAFETY: the plane holds exactly `extra_channels` rows of
         // `plane_frames` samples and the slots index those rows in order.
@@ -702,49 +703,33 @@ impl PluginInstance for Vst2Audio {
         for (slot_number, bus) in self.descriptor.buses.aux_inputs.iter().enumerate() {
             let first = bus.index as usize;
             let channels = bus.channels as usize;
-            if let Some(aux) = aux_inputs.get(slot_number) {
-                debug_assert!(
-                    !aux.connected || aux.channels.len() == channels,
-                    "connected aux inputs arrive channel-adapted to the declared width"
-                );
-            }
+            plumbing::assert_connected_aux_width(aux_inputs, slot_number, channels);
             // Discovery derived these buses over the same open effect the
             // table was sized from, but a misreporting plugin must not
             // panic the audio thread: skip a bus whose channel range does
             // not sit inside the table beyond the main width — its slots
             // keep the zero-plane pointers stamped at instantiation.
-            let slots = if first >= main_channels {
-                first
-                    .checked_add(channels)
-                    .and_then(|last| self.input_ptrs.get_mut(first..last))
-            } else {
-                None
-            };
+            let slots =
+                plumbing::extra_bus_run(&mut self.input_ptrs, main_channels, first, channels);
             let Some(slots) = slots else {
                 continue;
             };
-            match aux_inputs
-                .get(slot_number)
-                .filter(|aux| aux.connected && aux.channels.len() == channels)
-            {
-                Some(aux) => {
-                    for (slot, source) in slots.iter_mut().zip(aux.channels) {
-                        *slot = source.as_ptr();
-                    }
-                }
-                None => {
-                    debug_assert!(
-                        frames <= plane_frames,
-                        "block length must not exceed the zero plane's per-row capacity"
-                    );
-                    for (offset, slot) in slots.iter_mut().enumerate() {
-                        let row = first + offset - main_channels;
-                        // SAFETY: the plane holds one row of `plane_frames`
-                        // samples per extra channel and is never written.
-                        *slot = unsafe { self.zero_plane.as_ptr().add(row * plane_frames) };
-                    }
-                }
-            }
+            // This bus's own rows inside the flat plane: the old global
+            // row index `first + offset - main_channels` is row `offset`
+            // of the slice starting at `first - main_channels`.
+            let row_base = first - main_channels;
+            let bus_plane =
+                &self.zero_plane[row_base * plane_frames..(row_base + channels) * plane_frames];
+            // VST2 has no silence flags — the zero rows are the only
+            // silence guarantee an unconnected sidechain gets.
+            plumbing::refresh_aux_input(
+                slots,
+                bus_plane,
+                aux_inputs,
+                slot_number,
+                channels,
+                frames,
+            );
         }
         let Some(process) = (unsafe { (*self.core.effect).process_replacing }) else {
             return Err(PluginProcessError::Vst2MissingProcess);

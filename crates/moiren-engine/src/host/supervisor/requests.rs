@@ -96,13 +96,13 @@ impl<S: ProcessingSample> Supervisor<S> {
                             } else {
                                 self.project = previous;
                                 self.fault =
-                                    Some(Diagnostic::Fault("graph revision exhausted".into()));
+                                    Some(Diagnostic::Fault(FaultReason::GraphRevisionExhausted));
                                 receipt.set(EditOutcome::Rejected(ProjectError::Capacity));
                             }
                         }
                         Ok(Err(error)) => receipt.set(EditOutcome::Rejected(error)),
                         Err(_) => {
-                            self.fault = Some(Diagnostic::Fault("project edit panicked".into()));
+                            self.fault = Some(Diagnostic::Fault(FaultReason::ProjectEditPanicked));
                             receipt.set(EditOutcome::Rejected(ProjectError::InvalidProcessing));
                         }
                     }
@@ -198,7 +198,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             {
                 self.supersede_structural_value(parameter.target);
                 match self.shared.next_parameter_id() {
-                    Ok(id) => self.router.accept(
+                    Some(id) => self.router.accept(
                         id,
                         parameter.target,
                         parameter.value,
@@ -206,7 +206,9 @@ impl<S: ProcessingSample> Supervisor<S> {
                         0,
                         None,
                     ),
-                    Err(error) => self.fault = Some(Diagnostic::Fault(error.to_string())),
+                    None => {
+                        self.fault = Some(Diagnostic::Fault(FaultReason::HostIdentityExhausted));
+                    }
                 }
             }
         }
@@ -222,9 +224,7 @@ impl<S: ProcessingSample> Supervisor<S> {
         // A newer live command owns this parameter, including its ramp. A job
         // already holding the old initial override must not activate afterward.
         let Some(next) = self.parameter_intent.checked_add(1) else {
-            self.fault = Some(Diagnostic::Fault(
-                "parameter intent identity exhausted".into(),
-            ));
+            self.fault = Some(Diagnostic::Fault(FaultReason::ParameterIntentExhausted));
             return;
         };
         self.parameter_intent = next;
@@ -246,7 +246,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             let event = match catch_unwind(AssertUnwindSafe(|| self.backend.poll_resource())) {
                 Ok(event) => event,
                 Err(_) => {
-                    self.fault = Some(Diagnostic::Fault("resource monitor panicked".into()));
+                    self.fault = Some(Diagnostic::Fault(FaultReason::ResourceMonitorPanicked));
                     break;
                 }
             };
@@ -274,7 +274,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             if let Some(generation) = self.resources.checked_add(1) {
                 self.resources = generation;
             } else {
-                self.fault = Some(Diagnostic::Fault("resource generation exhausted".into()));
+                self.fault = Some(Diagnostic::Fault(FaultReason::ResourceGenerationExhausted));
             }
             if let Some((_, cancel)) = &self.preparing {
                 cancel.cancel();

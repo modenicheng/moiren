@@ -24,6 +24,7 @@ mod golden_legacy;
 mod limiter_sidechain;
 mod pan;
 mod sidechain;
+mod sidechain_harness;
 
 const CONTEXT: ProcessContext = ProcessContext {
     timeline_epoch: 1,

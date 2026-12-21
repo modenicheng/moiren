@@ -11,8 +11,9 @@
 //! Registration is deliberately **parent-side**: [`register_thread`] runs on
 //! the spawning (control) thread, where the registry mutex and the row
 //! allocation are allowed. The spawned thread's only registry action is
-//! [`ThreadGuard::enter`] — one `GetCurrentThreadId` call plus one relaxed
-//! atomic store. Realtime threads therefore never touch a lock or an
+//! [`ThreadGuard::enter`] — one `GetCurrentThreadId` call, one relaxed atomic
+//! store and, for [`ThreadClass::Rt`] rows, one boot-time prime of CLAP's
+//! thread tag. After that prime, realtime threads never touch a lock or an
 //! allocator on the registry path, which is stricter than the documented
 //! contract requires (startup/teardown may allocate) and keeps the active
 //! phase's zero-syscall budget intact: the registry is never consulted again
@@ -170,9 +171,11 @@ pub struct ThreadGuard {
 
 impl ThreadGuard {
     /// The spawned thread's first statement: records this thread's OS id
-    /// under the row. Realtime-safe — one `GetCurrentThreadId` call and one
-    /// relaxed store, no allocation, no lock (see the module header). A row
-    /// is entered once; a later `enter` on the same guard keeps the first id.
+    /// under the row. Realtime-safe after boot — one `GetCurrentThreadId`
+    /// call and one relaxed store; realtime rows also prime CLAP's lazy
+    /// thread tag once here, so its TLS allocation lands before the first
+    /// audio block. A row is entered once; a later `enter` on the same guard
+    /// keeps the first id.
     pub fn enter(&self) {
         let Some(row) = self.row.as_ref() else {
             return;
@@ -180,6 +183,10 @@ impl ThreadGuard {
         row.tid
             .compare_exchange(0, current_thread_id(), Ordering::Relaxed, Ordering::Relaxed)
             .ok();
+        if row.class == ThreadClass::Rt {
+            // Move CLAP's one-time lazy TLS allocation from the first block to thread boot.
+            moiren_plugins::prime_rt_thread_tags();
+        }
     }
 
     /// The row's OS thread id, 0 until [`Self::enter`].

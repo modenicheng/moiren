@@ -126,7 +126,6 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> i32 {
     let _sta = match apartment::StaGuard::initialize() {
         Ok(guard) => guard,
         Err(error) => {
-            eprintln!("scanner COM initialization failed: {error}");
             return request.fail(error.to_string());
         }
     };
@@ -135,7 +134,6 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> i32 {
         &request.report,
         request.heartbeat.as_deref().map(Path::new),
     ) {
-        eprintln!("scanner failed: {error}");
         return request.fail(error.to_string());
     }
     0

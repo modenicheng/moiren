@@ -2111,6 +2111,77 @@ fn rejected_edits_are_atomic_and_do_not_consume_revision_or_node_ids() {
     );
     assert_eq!(before.graph, service.snapshot.graph);
 }
+
+#[test]
+fn core_graph_rejections_record_category_keys_not_core_display_text() {
+    let mut service = ServiceGraph::default();
+    let (_, gain, pan, _) = ids(&service);
+    let before = service.snapshot();
+    let pan_out = before.graph.get_node(pan).unwrap().outputs()[0].id();
+    let gain_in = before.graph.get_node(gain).unwrap().inputs()[0].id();
+
+    // Core `InputAlreadyConnected` used to reach the fault cause as its
+    // developer Display sentence ("the input port already has an incoming
+    // edge"); the closed rejection now projects to the catalogued category key.
+    let cause = service
+        .edit(GraphEdit::Connect {
+            source: pan_out,
+            destination: gain_in,
+        })
+        .unwrap_err();
+    assert_eq!(cause, "The route conflicts with the existing wiring");
+    let after = service.snapshot();
+    assert_eq!(after.last_error.as_deref(), Some(cause.as_str()));
+    assert!(after.faults.iter().any(|fault| {
+        fault.subject == GraphSubject::Route(pan_out, gain_in) && fault.cause == cause
+    }));
+    assert_eq!(before.graph, after.graph);
+    assert_eq!(before.nodes, after.nodes);
+    assert_eq!(before.candidate_revision, after.candidate_revision);
+
+    // The port helper's kind check yields core `FixedPortLayout`.
+    let cause = service.edit(GraphEdit::AddBusInput(gain)).unwrap_err();
+    assert_eq!(
+        cause,
+        "Only Bus inputs can be added or removed independently"
+    );
+    assert_eq!(
+        service.snapshot().last_error.as_deref(),
+        Some(cause.as_str())
+    );
+    assert!(
+        service
+            .snapshot()
+            .faults
+            .iter()
+            .any(|fault| { fault.subject == GraphSubject::Node(gain) && fault.cause == cause })
+    );
+
+    // A missing node is `NodeNotFound`, categorised as a missing reference.
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Bus,
+            channels: 2,
+        })
+        .unwrap();
+    let gone = service.snapshot().graph.nodes().last().unwrap().id();
+    service.edit(GraphEdit::RemoveNode(gone)).unwrap();
+    let cause = service.edit(GraphEdit::RemoveNode(gone)).unwrap_err();
+    assert_eq!(
+        cause,
+        "The edit names a node, port or route that is not in the graph"
+    );
+
+    // Hand-written arm sentences still print verbatim.
+    let cause = service
+        .edit(GraphEdit::SetGateDuck {
+            node: gain,
+            enabled: true,
+        })
+        .unwrap_err();
+    assert_eq!(cause, "Duck only applies to Gate nodes");
+}
+
 #[test]
 fn connect_replacing_displaces_the_occupied_input_in_one_revision() {
     let mut service = ServiceGraph::default();

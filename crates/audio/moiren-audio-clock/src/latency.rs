@@ -1,7 +1,7 @@
 //! Bounded owner-local diagnostics. Queue and callback observations are not
 //! an end-to-end latency measurement. Quantiles are histogram upper bounds.
-// The `clock` submodule holds the crate's only unsafe block (the Windows-only
-// QPC read), so the forbid lives on the two safe submodules instead of here.
+// The `clock` submodule holds the crate's only unsafe calls (the Windows-only
+// QPC reads), so the forbid lives on the two safe submodules instead of here.
 #[forbid(unsafe_code)]
 mod budget;
 #[forbid(unsafe_code)]

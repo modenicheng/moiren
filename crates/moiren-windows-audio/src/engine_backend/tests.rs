@@ -9,6 +9,8 @@ use moiren_engine::{
 #[path = "tests/fakes.rs"]
 mod fakes;
 use fakes::*;
+#[path = "tests/support.rs"]
+mod support;
 use std::sync::atomic::Ordering;
 
 #[path = "tests/mixed_native.rs"]
@@ -1790,6 +1792,10 @@ fn a_returning_absent_endpoint_publishes_a_resource_event() {
 
 use std::time::{Duration, Instant};
 
+/// The absence re-plug tests shorten the production one-second probe interval
+/// so their transitions are observed by deadline polling.
+const TEST_ABSENCE_PROBE_INTERVAL: Duration = Duration::from_millis(20);
+
 /// Poll `poll_resource` until the absence sweep settles: the event if one
 /// was harvested, or `None` once the timeout passes with no verdict. The
 /// fast test probes settle in milliseconds; the timeout only guards a
@@ -1919,9 +1925,12 @@ fn stuck_endpoints_skip_reopens_until_the_device_is_seen_missing() {
     // following prepare opens the real stream again.
     let (project, _source, sink) = wasapi_stream_project("native", "{wedged-output}");
     let (native, gate) = native_devices_hanging(Faults::default(), vec!["{wedged-output}".into()]);
-    let backend = ProfessionalBackend::<f64>::new()
+    let mut backend = ProfessionalBackend::<f64>::new()
         .unwrap()
         .with_open_timeout(Duration::from_millis(600));
+    backend
+        .absence
+        .set_probe_interval(TEST_ABSENCE_PROBE_INTERVAL);
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
     let (host, _rt) = bus.create_host(8).unwrap();
     let cancel = CancellationToken::default();
@@ -1966,17 +1975,14 @@ fn stuck_endpoints_skip_reopens_until_the_device_is_seen_missing() {
     );
 
     // Re-plug cycle: missing once clears the verdict, present again emits
-    // the recovery event for the wedged node. The watch probes at most once
-    // per second, so each transition waits out the throttle interval.
+    // the recovery event for the wedged node. The shortened test interval is
+    // observed by the deadline poll rather than waited out with a fixed sleep.
     present.store(false, Ordering::Release);
-    assert!(poll_resource_settled(&backend, Duration::from_millis(300)).is_none());
-    std::thread::sleep(Duration::from_millis(1100));
     assert!(
-        poll_resource_settled(&backend, Duration::from_millis(300)).is_none(),
+        poll_resource_settled(&backend, Duration::from_millis(500)).is_none(),
         "the missing observation clears the stuck verdict without an event"
     );
     present.store(true, Ordering::Release);
-    std::thread::sleep(Duration::from_millis(1100));
     let event = poll_resource_settled(&backend, Duration::from_secs(1))
         .expect("the re-plugged endpoint reports its return");
     assert_eq!(event.node, sink);
@@ -2223,9 +2229,12 @@ fn a_runtime_unplug_degrades_to_a_null_stream_and_upgrades_on_return() {
     });
     native.unplug.push("{yanked-input}".into());
     let present = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let backend = ProfessionalBackend::<f64>::new()
+    let mut backend = ProfessionalBackend::<f64>::new()
         .unwrap()
         .with_absence_probe(presence_probe("{yanked-input}", &present));
+    backend
+        .absence
+        .set_probe_interval(TEST_ABSENCE_PROBE_INTERVAL);
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
     let (host, _rt) = bus.create_host(8).unwrap();
     let cancel = CancellationToken::default();
@@ -2274,17 +2283,14 @@ fn a_runtime_unplug_degrades_to_a_null_stream_and_upgrades_on_return() {
         "the still-enumerating endpoint is suppressed"
     );
     // Re-plug cycle: missing once clears the verdict, the return emits the
-    // upgrade event. The watch probes at most once per second, so each
-    // transition waits out the throttle interval.
+    // upgrade event. The shortened test interval is observed by deadline
+    // polling rather than a fixed sleep.
     present.store(false, Ordering::Release);
-    assert!(poll_resource_settled(&backend, Duration::from_millis(300)).is_none());
-    std::thread::sleep(Duration::from_millis(1100));
     assert!(
-        poll_resource_settled(&backend, Duration::from_millis(300)).is_none(),
+        poll_resource_settled(&backend, Duration::from_millis(500)).is_none(),
         "the missing observation clears the verdict without an event"
     );
     present.store(true, Ordering::Release);
-    std::thread::sleep(Duration::from_millis(1100));
     let event = poll_resource_settled(&backend, Duration::from_secs(1))
         .expect("the re-plugged endpoint reports its return");
     assert_eq!(event.node, source);
@@ -2366,9 +2372,12 @@ fn master_unplug_hands_over_the_same_engine_before_native_teardown() {
         ..native_devices_unplugging(vec!["{master}".into()])
     };
     let present = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let backend = ProfessionalBackend::<f64>::new()
+    let mut backend = ProfessionalBackend::<f64>::new()
         .unwrap()
         .with_absence_probe(presence_probe("{master}", &present));
+    backend
+        .absence
+        .set_probe_interval(TEST_ABSENCE_PROBE_INTERVAL);
     let mut bus = moiren_signal::Bus::new(Default::default()).unwrap();
     let (host, _rt) = bus.create_host(8).unwrap();
     let cancel = CancellationToken::default();
@@ -2402,9 +2411,8 @@ fn master_unplug_hands_over_the_same_engine_before_native_teardown() {
     );
     gate.open();
     wait_until(|| native.probe.dropped.load(Ordering::Acquire) == 1);
-    assert!(poll_resource_settled(&backend, Duration::from_millis(350)).is_none());
+    assert!(poll_resource_settled(&backend, Duration::from_millis(500)).is_none());
     present.store(true, Ordering::Release);
-    std::thread::sleep(Duration::from_millis(1100));
     let event = poll_resource_settled(&backend, Duration::from_secs(1))
         .expect("the original master returned");
     assert_eq!(event.node, master);

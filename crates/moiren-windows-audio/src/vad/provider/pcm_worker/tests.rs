@@ -521,16 +521,17 @@ fn microphone_clock_reset_stops_old_slots_before_encoding_fresh_carrier() {
     );
     assert_eq!(io.written.len(), 1);
     io.drain(&mut tickets);
-    let mut owner: Option<PcmOwner> = None;
-    let mut bridge = Some(bridge);
-    let mut reader = None;
-    super::super::teardown_microphone(
-        &mut super::super::RetiredPcm::new(),
-        &mut owner,
-        &mut bridge,
-        &mut reader,
-        &mut tickets,
-    );
+    let mut carrier_io = super::super::MicrophoneIo {
+        owner: None,
+        bridge: Some(bridge),
+        tickets,
+        pump: None,
+        carrier: None,
+        reprime_after_reset: false,
+    };
+    super::super::DirectionIo::teardown(&mut carrier_io, &mut super::super::RetiredPcm::new());
+    let mut reader = carrier_io.carrier;
+    let mut tickets = carrier_io.tickets;
     let mut observed = 0;
     assert!(!quiesce_microphone(
         &state,
@@ -604,8 +605,6 @@ fn microphone_reset_waits_for_late_graph_write_before_discard() {
     });
     paused_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     state.reset_epoch.fetch_add(1, Ordering::AcqRel);
-    let mut owner = None;
-    let mut reader = None;
     let mut tickets = vec![];
     let mut io = FakeIo::default();
     assert_eq!(
@@ -623,14 +622,17 @@ fn microphone_reset_waits_for_late_graph_write_before_discard() {
         "even a new-epoch consumer cannot encode before graph quiescence"
     );
     assert!(io.written.is_empty());
-    super::super::teardown_microphone(
-        &mut super::super::RetiredPcm::new(),
-        &mut owner,
-        &mut bridge,
-        &mut reader,
-        &mut tickets,
-    );
-    let mut reader = reader.unwrap();
+    let mut carrier_io = super::super::MicrophoneIo {
+        owner: None,
+        bridge,
+        tickets,
+        pump: None,
+        carrier: None,
+        reprime_after_reset: false,
+    };
+    super::super::DirectionIo::teardown(&mut carrier_io, &mut super::super::RetiredPcm::new());
+    let mut reader = carrier_io.carrier.unwrap();
+    let mut tickets = carrier_io.tickets;
     let mut observed = 0;
     assert!(!quiesce_microphone(&state, &mut observed, &mut reader));
     assert_eq!(observed, 0);

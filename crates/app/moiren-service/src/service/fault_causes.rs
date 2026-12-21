@@ -326,6 +326,7 @@ pub(super) fn diagnostic_cause(diagnostic: &Diagnostic) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moiren_engine::host::{CompileReason, FaultReason};
 
     /// The zh helper falls back to the English source on a catalog miss, so
     /// equality with the key means the zh-CN catalog has no entry for it.
@@ -422,8 +423,8 @@ mod tests {
             Diagnostic::Backend(BackendError::Failed("probe detail".into())),
             Diagnostic::Backend(BackendError::Cancelled),
             Diagnostic::Backend(BackendError::WorkerPanicked),
-            Diagnostic::Compile("probe detail".into()),
-            Diagnostic::Fault("probe detail".into()),
+            Diagnostic::Compile(CompileReason::Graph(GraphError::NodeNotFound)),
+            Diagnostic::Fault(FaultReason::RetirementWithoutCandidate),
         ]);
         for diagnostic in &diagnostics {
             let key = diagnostic_cause(diagnostic);

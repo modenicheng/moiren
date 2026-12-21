@@ -3,12 +3,13 @@
 use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
-    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
-    resolve_bool, resolve_float, sanitize_sample_rate, validate_sidechain_io,
+    DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, constant_ramp_values,
+    db_to_gain, float_specs, resolve_bool, resolve_float, sanitize_sample_rate,
+    validate_sidechain_io,
 };
 use super::sidechain::{
-    FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainSettings, SidechainSource,
-    linked_amplitude,
+    FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainParamIds, SidechainSettings,
+    SidechainSource, decode_sidechain_controls, linked_amplitude,
 };
 use crate::{
     buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
@@ -57,6 +58,7 @@ struct Envelope {
     amount: f64,
 }
 
+#[derive(Clone, Copy)]
 struct Timing {
     on: f64,
     off: f64,
@@ -134,6 +136,15 @@ impl Ducker {
     pub const SC_LINK: ParameterId = ParameterId(12);
     /// Retain the shared source schema, but reject Auto and Internal.
     pub const SC_SOURCE: ParameterId = ParameterId(13);
+    const SIDECHAIN_IDS: SidechainParamIds = SidechainParamIds {
+        source: Self::SC_SOURCE,
+        audition: Self::SC_AUDITION,
+        hpf_enabled: Self::SC_HPF_ENABLED,
+        hpf_freq: Self::SC_HPF_FREQ,
+        lpf_enabled: Self::SC_LPF_ENABLED,
+        lpf_freq: Self::SC_LPF_FREQ,
+        link: Self::SC_LINK,
+    };
 
     const DOMAINS: [(f64, f64); 6] = [
         (-80.0, 0.0),
@@ -288,12 +299,13 @@ impl Ducker {
             self.envelopes.fill(Envelope::default());
             self.reduction_db = 0.0;
         }
-        for frame in 0..io.frames() {
-            if let Some(feed) = &feed {
-                for (channel, sample) in self.side_frame[..width].iter_mut().enumerate() {
-                    *sample = feed.channel(channel)[frame].to_f64();
-                }
-            }
+        // Audit 05-k1: completed ramps hoist out of the frame loop. A
+        // completed `FloatRamp::sample` returns the bare target, so the
+        // constants built here are bit-identical to the per-frame values;
+        // one active ramp keeps the per-frame path below. Dry frames never
+        // consume the envelope constants (the baseline built none), so the
+        // live path still defers `Timing` to a non-dry frame.
+        let hoisted = constant_ramp_values(&ramps).map(|values| {
             let [
                 threshold,
                 attack,
@@ -304,7 +316,48 @@ impl Ducker {
                 hpf_freq_hz,
                 lpf_freq_hz,
                 link,
-            ] = ramps.map(|r| r.sample(frame));
+            ] = values;
+            (
+                Timing::new([threshold, attack, release, hold, hysteresis], rate),
+                depth,
+                link,
+                hpf_freq_hz,
+                lpf_freq_hz,
+            )
+        });
+        for frame in 0..io.frames() {
+            if let Some(feed) = &feed {
+                for (channel, sample) in self.side_frame[..width].iter_mut().enumerate() {
+                    *sample = feed.channel(channel)[frame].to_f64();
+                }
+            }
+            let (hpf_freq_hz, lpf_freq_hz, timing, depth, link);
+            if let Some((block_timing, block_depth, block_link, block_hpf, block_lpf)) = hoisted {
+                hpf_freq_hz = block_hpf;
+                lpf_freq_hz = block_lpf;
+                timing = block_timing;
+                depth = block_depth;
+                link = block_link;
+            } else {
+                let [
+                    threshold,
+                    attack,
+                    release,
+                    hold,
+                    sampled_depth,
+                    hysteresis,
+                    sampled_hpf,
+                    sampled_lpf,
+                    sampled_link,
+                ] = ramps.map(|r| r.sample(frame));
+                hpf_freq_hz = sampled_hpf;
+                lpf_freq_hz = sampled_lpf;
+                // Dry frames never read these; they are still assigned so the
+                // binding is always initialized (the dry path returns below).
+                timing = Timing::new([threshold, attack, release, hold, hysteresis], rate);
+                depth = sampled_depth;
+                link = sampled_link;
+            }
             // External-only selection never consults the main samples.
             let sc = self.conditioner.frame(
                 &[],
@@ -327,7 +380,6 @@ impl Ducker {
                 }
                 continue;
             }
-            let timing = Timing::new([threshold, attack, release, hold, hysteresis], rate);
             if self.linked && link < 1.0 {
                 let seed = self.envelopes[0];
                 self.envelopes.fill(seed);
@@ -410,13 +462,20 @@ impl<S: ProcessingSample> RtProcessor<S> for Ducker {
             Self::SC_LINK,
         ]
         .map(|id| params.float(id).expect("validated ducker float"));
+        let controls = decode_sidechain_controls(&params, Self::SIDECHAIN_IDS);
+        let bypass = match params
+            .discrete(Self::BYPASS)
+            .expect("validated ducker bypass")
+        {
+            ParamValue::Bool(value) => value,
+            _ => unreachable!("validated bool parameter"),
+        };
         let switches = [
-            Self::BYPASS,
-            Self::SC_AUDITION,
-            Self::SC_HPF_ENABLED,
-            Self::SC_LPF_ENABLED,
-        ]
-        .map(|id| matches!(params.discrete(id), Some(ParamValue::Bool(true))));
+            bypass,
+            controls.audition,
+            controls.hpf_enabled,
+            controls.lpf_enabled,
+        ];
         DynamicsSignals::begin_point(&mut self.signal, &mut signals);
         linked_io!(
             io,
@@ -446,6 +505,9 @@ impl<S: ProcessingSample> RtProcessor<S> for Ducker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::{BufferArena, BufferSlotLayout, PortAccess};
+    use crate::control::parameter_channel;
+    use moiren_core::protocol::{ApplyAt, ParameterRequest, ReplyCode};
 
     #[test]
     fn ducker_hysteresis_hold_release_and_retrigger_are_sample_timed() {
@@ -479,6 +541,185 @@ mod tests {
                 Ducker::prepare(2, ProcessorId(0), settings),
                 Err(ProcessorError::InvalidParameterDomain)
             ));
+        }
+    }
+
+    /// Audit 05-k1 acceptance: with every parameter at rest, the hoisted
+    /// block-constant path renders bit-identically to the per-frame path.
+    /// The per-frame twin re-commits a same-value one-frame threshold
+    /// retarget at every block boundary, so `FloatRamp::constant_value` is
+    /// `None` for the whole render while every sample still equals the bare
+    /// target (`FloatRamp::sample` returns the target once `progress`
+    /// reaches the one-frame duration). The connected feed keeps the block
+    /// non-dry, so the envelope path runs on every frame.
+    #[test]
+    fn static_parameters_render_bit_identically_through_the_per_frame_path() {
+        const FRAMES: usize = 24;
+        const SR: f64 = 48_000.0;
+        let sample = |frame: usize, shift: usize| ((frame * 5 + shift) % 11) as f64 / 11.0;
+        let main = [
+            (0..FRAMES)
+                .map(|frame| sample(frame, 3))
+                .collect::<Vec<_>>(),
+            (0..FRAMES)
+                .map(|frame| sample(frame, 8))
+                .collect::<Vec<_>>(),
+        ];
+        let side = [(0..FRAMES)
+            .map(|frame| sample(frame, 5))
+            .collect::<Vec<_>>()];
+        let mut arena = BufferArena::<f64>::new(
+            &[
+                BufferSlotLayout {
+                    channels: 2,
+                    capacity_frames: FRAMES,
+                },
+                BufferSlotLayout {
+                    channels: 2,
+                    capacity_frames: FRAMES,
+                },
+                BufferSlotLayout {
+                    channels: 1,
+                    capacity_frames: FRAMES,
+                },
+            ],
+            1 << 20,
+        )
+        .unwrap();
+        let input = arena.slot(0).unwrap();
+        let feed = arena.slot(2).unwrap();
+        for (slot, signal) in [(input, &main[..]), (feed, &side[..])] {
+            let seed = arena
+                .prepare_io(&[PortAccess::Write { port: 0, slot }])
+                .unwrap();
+            arena
+                .with_io(&seed, 0..FRAMES, |io| {
+                    let ProcessIo::Separate { mut outputs, .. } = io else {
+                        panic!("expected separate IO")
+                    };
+                    for (destination, source) in
+                        outputs.get_mut(0).unwrap().channels_mut().zip(signal)
+                    {
+                        for (destination, &source) in destination.iter_mut().zip(source.iter()) {
+                            *destination = source;
+                        }
+                    }
+                })
+                .unwrap();
+        }
+        let output = arena.slot(1).unwrap();
+        let io = arena
+            .prepare_io(&[
+                PortAccess::Read {
+                    port: 0,
+                    slot: input,
+                },
+                PortAccess::Write {
+                    port: 0,
+                    slot: output,
+                },
+                PortAccess::Read {
+                    port: 1,
+                    slot: feed,
+                },
+            ])
+            .unwrap();
+        let processor_id = ProcessorId(1);
+        let specs = Ducker::parameters(processor_id, DuckerSettings::default()).to_vec();
+        let mut render = |events: &[(ParameterId, u64, ParamValue, u32)]| {
+            let (mut control, mut parameters) =
+                parameter_channel(specs.clone(), 1, 1, 16, FRAMES as u64 + 1).unwrap();
+            for (index, &(parameter, at, value, ramp_frames)) in events.iter().enumerate() {
+                assert_eq!(
+                    control
+                        .submit(
+                            ParameterRequest {
+                                request_id: index as u64 + 1,
+                                plan_revision: 1,
+                                timeline_epoch: 1,
+                                target: ParameterKey {
+                                    processor: processor_id,
+                                    parameter
+                                },
+                                at: ApplyAt::Frame(at),
+                                value,
+                                ramp_frames,
+                            },
+                            0,
+                        )
+                        .code,
+                    ReplyCode::Accepted,
+                    "event {index} rejected"
+                );
+            }
+            let bindings = parameters.bindings(processor_id);
+            let mut ducker = Ducker::new(2);
+            RtProcessor::<f64>::validate_io(&ducker, &io).unwrap();
+            RtProcessor::<f64>::validate_parameters(&ducker, parameters.view(&bindings)).unwrap();
+            let mut start = 0;
+            for count in [8, 8, 8] {
+                let mut now = start;
+                while now < start + count {
+                    let mut remaining = 16;
+                    let end = parameters.next_segment_end(
+                        now as u64,
+                        (start + count) as u64,
+                        &mut remaining,
+                    ) as usize;
+                    let ctx = ProcessContext {
+                        timeline_epoch: 1,
+                        timeline_start: now as u64,
+                        frames: end - now,
+                        processing_sr: SR,
+                    };
+                    arena
+                        .with_io(&io, now..end, |io| {
+                            ducker.process(
+                                &ctx,
+                                io,
+                                parameters.view(&bindings),
+                                crate::signal::ProcessSignals::empty(&mut ()),
+                            )
+                        })
+                        .unwrap();
+                    parameters.advance(end - now);
+                    now = end;
+                }
+                start += count;
+            }
+            let read = arena
+                .prepare_io(&[PortAccess::Read {
+                    port: 0,
+                    slot: output,
+                }])
+                .unwrap();
+            arena
+                .with_io(&read, 0..FRAMES, |io| {
+                    let ProcessIo::ReadOnly { inputs } = io else {
+                        panic!("expected read-only IO")
+                    };
+                    inputs
+                        .get(0)
+                        .unwrap()
+                        .channels()
+                        .map(|channel| {
+                            channel
+                                .iter()
+                                .map(|sample| sample.to_f64())
+                                .collect::<Vec<f64>>()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        let hoisted = render(&[]);
+        let per_frame: Vec<_> = (0..3u64)
+            .map(|block| (Ducker::THRESHOLD, block * 8, ParamValue::Float(-32.0), 1u32))
+            .collect();
+        let per_frame = render(&per_frame);
+        assert_eq!(hoisted.len(), per_frame.len());
+        for (channel, expected) in per_frame.iter().enumerate() {
+            assert_eq!(&hoisted[channel], expected, "channel {channel}");
         }
     }
 }

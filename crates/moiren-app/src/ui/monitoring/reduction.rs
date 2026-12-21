@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, time::Instant};
 use moiren_core::graph::NodeId;
 use moiren_engine::host::{
     ManagedPointSubscription, ManagedReductionSource, ManagedReductionSubscription,
+    SubscriptionError,
 };
 use moiren_engine::processor::DynamicsPoint;
 
@@ -39,7 +40,7 @@ impl NodeReductions {
     /// Pass an empty set on page exit, window hide or minimization. A node
     /// omitted after scrolling offscreen releases its demand in this call.
     /// Returns whether a displayed reading changed.
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         snapshot: &AppSnapshot,
         visible: impl IntoIterator<Item = NodeId>,
@@ -49,7 +50,7 @@ impl NodeReductions {
     }
 
     /// Never construct a work point from two independently polled meters.
-    pub fn point(&self, id: NodeId) -> Option<DynamicsPoint> {
+    pub(crate) fn point(&self, id: NodeId) -> Option<DynamicsPoint> {
         let node = self.0.nodes.get(&id)?;
         let (point, at) = node.point?;
         (at.elapsed() < STALE_AFTER && node.points.as_ref()?.publisher_present()).then_some(point)
@@ -57,13 +58,13 @@ impl NodeReductions {
 
     /// Positive attenuation in dB. `Some(0.0)` is a measured block with
     /// unity dynamics gain. `None` means no recent confirmed reading.
-    pub fn reading_db(&self, id: NodeId) -> Option<f32> {
+    pub(crate) fn reading_db(&self, id: NodeId) -> Option<f32> {
         self.0.nodes.get(&id)?.fresh(Instant::now())
     }
 }
 
 impl DetectorLevels {
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         snapshot: &AppSnapshot,
         visible: impl IntoIterator<Item = NodeId>,
@@ -76,7 +77,7 @@ impl DetectorLevels {
         )
     }
 
-    pub fn amplitude(&self, id: NodeId) -> Option<f32> {
+    pub(crate) fn amplitude(&self, id: NodeId) -> Option<f32> {
         self.0.nodes.get(&id)?.fresh(Instant::now())
     }
 }
@@ -86,7 +87,9 @@ impl Readings {
         &mut self,
         snapshot: &AppSnapshot,
         visible: impl IntoIterator<Item = NodeId>,
-        subscribe: fn(&ManagedReductionSource) -> Result<ManagedReductionSubscription, String>,
+        subscribe: fn(
+            &ManagedReductionSource,
+        ) -> Result<ManagedReductionSubscription, SubscriptionError>,
         with_point: bool,
     ) -> bool {
         let now = Instant::now();

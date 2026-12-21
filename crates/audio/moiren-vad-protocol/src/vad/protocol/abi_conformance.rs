@@ -56,6 +56,78 @@ fn struct_sizes() -> HashMap<String, u64> {
     map
 }
 
+/// Every `VAD_OFFSET(type, field, offset)` record the header publishes, keyed
+/// by `(type, field)`. The header's own `offsetof` static_asserts keep C true;
+/// this map feeds the Rust mirror check below.
+fn field_offsets() -> HashMap<(String, String), u64> {
+    let mut map = HashMap::new();
+    for line in normalized().lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("VAD_OFFSET(") else {
+            continue;
+        };
+        let body = rest
+            .strip_suffix(");")
+            .unwrap_or_else(|| panic!("malformed VAD_OFFSET record: {trimmed}"));
+        let parts: Vec<&str> = body.split(',').map(str::trim).collect();
+        let [type_name, field, offset] = parts.as_slice() else {
+            panic!("malformed VAD_OFFSET record: {trimmed}");
+        };
+        let offset = offset
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("VAD_OFFSET offset is not a literal: {trimmed}"));
+        assert!(
+            map.insert((type_name.to_string(), field.to_string()), offset)
+                .is_none(),
+            "duplicate VAD_OFFSET record: {trimmed}"
+        );
+    }
+    map
+}
+
+/// The Rust codec constant that encodes one header-published field offset.
+fn codec_field_offset(type_name: &str, field: &str) -> Option<usize> {
+    Some(match (type_name, field) {
+        ("MOIREN_VAD_CREATE_REQUEST", "StableId") => CREATE_REQUEST_STABLE_ID_OFFSET,
+        ("MOIREN_VAD_CREATE_REQUEST", "AllowDefault") => CREATE_REQUEST_ALLOW_DEFAULT_OFFSET,
+        ("MOIREN_VAD_CREATE_REQUEST", "Name") => CREATE_REQUEST_NAME_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_REQUEST", "SessionEpoch") => ENDPOINT_REQUEST_SESSION_EPOCH_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_REQUEST", "EndpointGeneration") => {
+            ENDPOINT_REQUEST_ENDPOINT_GENERATION_OFFSET
+        }
+        ("MOIREN_VAD_GATE_REQUEST", "Open") => GATE_REQUEST_OPEN_OFFSET,
+        ("MOIREN_VAD_GATE_REQUEST", "GateEpoch") => GATE_REQUEST_GATE_EPOCH_OFFSET,
+        ("MOIREN_VAD_CAPABILITIES", "SessionEpoch") => CAPABILITIES_SESSION_EPOCH_OFFSET,
+        ("MOIREN_VAD_CAPABILITIES", "MaxPacketFrames") => CAPABILITIES_MAX_PACKET_FRAMES_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_SNAPSHOT", "SessionEpoch") => SNAPSHOT_SESSION_EPOCH_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_SNAPSHOT", "EndpointGeneration") => {
+            SNAPSHOT_ENDPOINT_GENERATION_OFFSET
+        }
+        ("MOIREN_VAD_ENDPOINT_SNAPSHOT", "StreamGeneration") => SNAPSHOT_STREAM_GENERATION_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_SNAPSHOT", "GateEpoch") => SNAPSHOT_GATE_EPOCH_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_SNAPSHOT", "StableId") => SNAPSHOT_STABLE_ID_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_SNAPSHOT", "SampleFormat") => SNAPSHOT_SAMPLE_FORMAT_OFFSET,
+        ("MOIREN_VAD_ENDPOINT_SNAPSHOT", "DroppedPackets") => SNAPSHOT_DROPPED_PACKETS_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Size") => HEADER_SIZE_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Version") => HEADER_VERSION_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "EndpointId") => CREATE_DEFERRED_ENDPOINT_ID_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Kind") => CREATE_DEFERRED_KIND_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Intent") => CREATE_DEFERRED_INTENT_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Channels") => CREATE_DEFERRED_CHANNELS_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Reserved0") => CREATE_DEFERRED_RESERVED0_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "SessionEpoch") => CREATE_DEFERRED_SESSION_EPOCH_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Reserved1") => CREATE_DEFERRED_RESERVED1_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "StableId") => CREATE_DEFERRED_STABLE_ID_OFFSET,
+        ("MOIREN_VAD_CREATE_DEFERRED", "Reserved2") => CREATE_DEFERRED_RESERVED2_OFFSET,
+        ("MOIREN_VAD_PCM_HEADER", "Sequence") => PCM_HEADER_SEQUENCE_OFFSET,
+        ("MOIREN_VAD_PCM_HEADER", "Qpc") => PCM_HEADER_QPC_OFFSET,
+        ("MOIREN_VAD_PCM_HEADER", "SampleFormat") => PCM_HEADER_SAMPLE_FORMAT_OFFSET,
+        ("MOIREN_VAD_PCM_HEADER", "Frames") => PCM_HEADER_FRAMES_OFFSET,
+        ("MOIREN_VAD_PCM_HEADER", "Channels") => PCM_HEADER_CHANNELS_OFFSET,
+        _ => return None,
+    })
+}
+
 fn header_define(header: &HashMap<String, u64>, name: &str) -> u64 {
     *header
         .get(name)
@@ -138,6 +210,24 @@ fn wire_struct_sizes_match_header() {
             .unwrap_or_else(|| panic!("header static_assert for {name} missing"));
         assert_eq!(size, value as u64, "{name} disagrees with protocol.rs");
     }
+}
+
+#[test]
+fn wire_field_offsets_match_header_vad_offset_records() {
+    let header = field_offsets();
+    assert_eq!(header.len(), 32, "header VAD_OFFSET record count changed");
+    for ((type_name, field), &offset) in &header {
+        let rust = codec_field_offset(type_name, field).unwrap_or_else(|| {
+            panic!("header VAD_OFFSET({type_name}, {field}) has no Rust codec mirror")
+        });
+        assert_eq!(
+            offset, rust as u64,
+            "VAD_OFFSET({type_name}, {field}) disagrees with protocol.rs"
+        );
+    }
+    // The header publishes no VAD_OFFSET for these snapshot fields, so the
+    // struct size is their only guard and the codec keeps inline offsets:
+    // PacketFrames @92, LastStatus @96, StreamState @100, SilencePackets @112.
 }
 
 #[test]

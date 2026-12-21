@@ -7,7 +7,7 @@ use crate::service::{
 };
 use moiren_core::graph::NodeKind;
 use moiren_engine::node::VirtualEndpointId;
-use moiren_windows_audio::session_mixer::{
+use moiren_windows_sessions::session_mixer::{
     ApplicationLevel, ApplicationMeter, ApplicationSession, EndpointSessions, SessionRowKind,
     read_application_icon,
 };
@@ -133,7 +133,7 @@ pub(crate) fn snapshot(mut snapshot: AppSnapshot, with_icons: bool) -> anyhow::R
     Ok(snapshot)
 }
 
-fn capture_icon(key: &str) -> Option<Arc<moiren_windows_audio::session_mixer::ApplicationIcon>> {
+fn capture_icon(key: &str) -> Option<Arc<moiren_windows_sessions::session_mixer::ApplicationIcon>> {
     use std::path::{Path, PathBuf};
     let profile_dirs = [
         std::env::var_os("ProgramFiles"),

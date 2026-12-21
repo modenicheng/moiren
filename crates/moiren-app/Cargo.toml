@@ -29,6 +29,7 @@ moiren-plugin-host = { path = "../desktop/moiren-plugin-host" }
 moiren-ui-kit = { path = "../desktop/moiren-ui-kit" }
 moiren-plugins = { path = "../moiren-plugins" }
 moiren-signal = { path = "../moiren-signal" }
+moiren-windows-sessions = { path = "../moiren-windows-sessions" }
 moiren-windows-audio = { path = "../moiren-windows-audio" }
 raw-window-handle = "0.6"
 # The catalog itself lives in moiren-i18n; this direct dependency stays
@@ -56,7 +57,12 @@ gpui-test = ["gpui-kit/test-support", "moiren-service/test-support", "moiren-ui-
 # Native capture diagnostics; never enabled in ordinary application builds.
 ui-profiler = ["gpui-test", "gpui-kit/profiler"]
 # Explicit target service/VAD integration probe; ordinary builds never run it.
-vad-integration-probe = ["moiren-service/vad-integration-probe"]
+# The probe examples read endpoint identity through windows-audio's
+# probe-tools module instead of a cross-crate `#[path]` include (audit 03-5).
+vad-integration-probe = [
+    "moiren-service/vad-integration-probe",
+    "moiren-windows-audio/probe-tools",
+]
 # Native design-review gallery; only the component_preview example consumes it,
 # so the module stays out of ordinary application builds.
 component-gallery = ["moiren-ui-kit/component-gallery"]

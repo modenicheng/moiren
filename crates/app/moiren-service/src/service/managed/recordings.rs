@@ -79,7 +79,7 @@ impl ManagedDriver {
         let reader = match owner.observer.recorder_reader(node) {
             Ok(reader) => reader,
             Err(error) => {
-                c.recordings.fail_start(node, error);
+                c.recordings.fail_start(node, error.to_string());
                 return;
             }
         };

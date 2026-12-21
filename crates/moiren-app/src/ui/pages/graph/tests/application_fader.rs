@@ -76,7 +76,7 @@ fn volume_writes(view: &Entity<StudioShell>, cx: &mut VisualTestContext) -> usiz
 fn desktop_rows(
     view: &Entity<StudioShell>,
     cx: &mut VisualTestContext,
-) -> Vec<moiren_windows_audio::session_mixer::ApplicationSession> {
+) -> Vec<moiren_windows_sessions::session_mixer::ApplicationSession> {
     view.read_with(cx, |shell, cx| {
         shell
             .state

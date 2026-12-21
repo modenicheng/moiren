@@ -241,10 +241,10 @@ pub(super) fn virtual_input_shell(
     Entity<StudioShell>,
     &mut gpui_kit::VisualTestContext,
     crate::service::ServiceRuntime,
-    Vec<moiren_windows_audio::session_mixer::ApplicationPublisher>,
+    Vec<moiren_windows_sessions::session_mixer::ApplicationPublisher>,
 ) {
     use crate::project::{MeterFalloff, PeakHold};
-    use moiren_windows_audio::session_mixer::ApplicationMeter;
+    use moiren_windows_sessions::session_mixer::ApplicationMeter;
 
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1024.), px(720.))));

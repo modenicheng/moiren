@@ -233,6 +233,9 @@ pub(super) struct AbsenceMonitor {
     /// Per-sweep abandonment deadline; production uses
     /// [`ABSENCE_PROBE_DEADLINE`], tests shorten it.
     probe_deadline: Duration,
+    /// Minimum spacing between two probe sweeps; production uses
+    /// [`ABSENCE_PROBE_INTERVAL`], tests shorten it.
+    probe_interval: Duration,
 }
 
 impl Default for AbsenceMonitor {
@@ -240,6 +243,7 @@ impl Default for AbsenceMonitor {
         Self {
             state: Arc::default(),
             probe_deadline: ABSENCE_PROBE_DEADLINE,
+            probe_interval: ABSENCE_PROBE_INTERVAL,
         }
     }
 }
@@ -256,6 +260,12 @@ struct State {
 }
 
 impl AbsenceMonitor {
+    /// Shorten the probe throttle without changing the production interval.
+    #[cfg(test)]
+    pub(super) fn set_probe_interval(&mut self, interval: Duration) {
+        self.probe_interval = interval;
+    }
+
     /// Registers the absent set of one preparation. A newer or equal owner
     /// generation replaces the watch wholesale — including with an empty
     /// set, which retires probing for devices a later owner no longer
@@ -338,7 +348,7 @@ impl AbsenceMonitor {
         {
             return None;
         }
-        state.next_probe = Some(Instant::now() + ABSENCE_PROBE_INTERVAL);
+        state.next_probe = Some(Instant::now() + self.probe_interval);
         let owner_generation = state.owner_generation;
         let entries = state.entries.clone();
         let (sender, receiver) = channel();
@@ -565,6 +575,33 @@ mod tests {
     }
 
     #[test]
+    fn configured_probe_interval_gates_the_next_sweep() {
+        let mut monitor = AbsenceMonitor::default();
+        monitor.set_probe_interval(Duration::from_millis(20));
+        monitor.register(1, vec![entry(node_id(0), "{absent}")]);
+        let probes = Arc::new(AtomicUsize::new(0));
+        let counting: AbsenceCheck = {
+            let probes = probes.clone();
+            Arc::new(move |device| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                let _ = device;
+                false
+            })
+        };
+        assert!(poll_settled(&monitor, counting.clone(), settle_timeout()).is_none());
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        let deadline = Instant::now() + settle_timeout();
+        while probes.load(Ordering::SeqCst) < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the shortened probe interval elapses"
+            );
+            let _ = monitor.poll(counting.clone());
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
     fn the_probe_runs_off_the_calling_thread() {
         // Audit X9: the enumerator call must never run on the host control
         // thread that polls the watch.
@@ -596,6 +633,7 @@ mod tests {
         let monitor = AbsenceMonitor {
             state: Arc::default(),
             probe_deadline: Duration::from_millis(100),
+            probe_interval: ABSENCE_PROBE_INTERVAL,
         };
         monitor.register(1, vec![entry(node_id(0), "{absent}")]);
         let (release, wedged) = std::sync::mpsc::channel::<()>();

@@ -22,6 +22,7 @@ pub use capabilities::{
 };
 
 /// Pure acceptance-probe logic shared with the `asio_probe` example.
+#[cfg(all(windows, target_pointer_width = "64", feature = "probe-tools"))]
 pub mod probe;
 
 #[cfg(any(all(windows, target_pointer_width = "64"), test))]

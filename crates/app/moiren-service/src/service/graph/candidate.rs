@@ -1,7 +1,7 @@
 //! Applying a validated candidate edit: fault placement, live parameter
 //! mapping, per-node state validation, and the transaction that commits a
 //! new candidate revision.
-use super::edit::edit_candidate;
+use super::edit::{EditError, edit_candidate};
 use super::{GraphEdit, GraphNodeState, GraphSnapshot, GraphSubject, ServiceGraph};
 use crate::service::fault_causes::{EditFailureKind, MIXER_INVALID, MONO_SWAP_ONLY_BALANCE};
 use moiren_core::graph::{LogicalGraph, NodeId, PortId};
@@ -262,17 +262,18 @@ impl ServiceGraph {
     /// [`edit_affects_prepared_structure`]).
     pub fn edit(&mut self, edit: GraphEdit) -> Result<bool, String> {
         let before = self.snapshot.clone();
-        let previous = self.snapshot.graph.clone();
-        let subject = edit_subject(&edit, &previous);
+        let subject = edit_subject(&edit, &before.graph);
         let mut next = self.snapshot.clone();
         let result = edit_candidate(&mut next, edit.clone(), &self.plugin_library);
         if let Err(error) = result {
-            self.record_error_with_subject(subject, &error, node_state_failure_kind(&error));
-            return Err(error);
+            let cause = error.to_string();
+            self.record_error_with_subject(subject, &cause, node_state_failure_kind(&cause));
+            return Err(cause);
         }
-        if let Err(error) = next.graph.validate().map_err(|e| e.to_string()) {
-            self.record_error_with_subject(subject, &error, None);
-            return Err(error);
+        if let Err(error) = next.graph.validate() {
+            let cause = EditError::Core(error).to_string();
+            self.record_error_with_subject(subject, &cause, None);
+            return Err(cause);
         }
         if let Err(error) = super::validate_exports(&next.exports, &next.graph) {
             self.record_error_with_subject(subject, &error, None);
@@ -291,7 +292,7 @@ impl ServiceGraph {
             (is_plugin_preparation_cause(&fault.cause) || fault.cause == PLUGIN_INIT_FAILED)
                 && same_plugin_binding(&before, &next.nodes, &next.graph, node)
         });
-        let structural = edit_affects_prepared_structure(&edit, &previous);
+        let structural = edit_affects_prepared_structure(&edit, &before.graph);
         if structural {
             // The engine will re-prepare these nodes; keep any still
             // pending ones so cards stay in the loading state.
@@ -301,33 +302,33 @@ impl ServiceGraph {
                     pending.insert(*id);
                 }
                 GraphSubject::Route(source, destination) => {
-                    pending.extend(node_of_port(&previous, *source));
-                    pending.extend(node_of_port(&previous, *destination));
+                    pending.extend(node_of_port(&before.graph, *source));
+                    pending.extend(node_of_port(&before.graph, *destination));
                 }
                 GraphSubject::Graph => {
                     // AddNode and export changes: the topology diff.
-                    let before: BTreeSet<NodeId> =
-                        previous.nodes().iter().map(|node| node.id()).collect();
+                    let before_nodes: BTreeSet<NodeId> =
+                        before.graph.nodes().iter().map(|node| node.id()).collect();
                     pending.extend(
                         next.graph
                             .nodes()
                             .iter()
                             .map(|node| node.id())
-                            .filter(|id| !before.contains(id)),
+                            .filter(|id| !before_nodes.contains(id)),
                     );
                 }
             }
             match edit {
                 GraphEdit::ConnectBusInput { source, .. } => {
-                    pending.extend(node_of_port(&previous, source));
+                    pending.extend(node_of_port(&before.graph, source));
                 }
                 GraphEdit::Reconnect { edge, .. } | GraphEdit::ReconnectBusInput { edge, .. } => {
-                    if let Ok(moved) = previous.get_edge(edge) {
+                    if let Ok(moved) = before.graph.get_edge(edge) {
                         pending.extend([moved.src(), moved.dst()]);
                     }
                 }
                 GraphEdit::RemoveNode(node) => {
-                    pending.extend(previous.edges().iter().filter_map(|edge| {
+                    pending.extend(before.graph.edges().iter().filter_map(|edge| {
                         (edge.src() == node && next.graph.get_node(edge.dst()).is_ok())
                             .then_some(edge.dst())
                     }));
@@ -337,7 +338,7 @@ impl ServiceGraph {
                     // freshly resolved descriptor no longer carries; their
                     // upstream nodes re-prepare like the neighbors of any
                     // other disconnect.
-                    pending.extend(previous.edges().iter().filter_map(|edge| {
+                    pending.extend(before.graph.edges().iter().filter_map(|edge| {
                         (edge.dst() == node && next.graph.get_edge(edge.id()).is_err())
                             .then_some(edge.src())
                     }));
