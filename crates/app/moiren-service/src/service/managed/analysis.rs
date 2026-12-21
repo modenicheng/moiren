@@ -10,7 +10,7 @@
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
-use moiren_engine::media::analyze::{analyze_peaks_path, read_tags_path};
+use moiren_media::analyze::{analyze_peaks_path, read_tags_path};
 
 use super::*;
 

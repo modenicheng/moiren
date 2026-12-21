@@ -118,7 +118,7 @@ impl Drop for TempRoot {
 fn fixture_copy(root: &TempRoot, name: &str) -> PathBuf {
     let source = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../moiren-engine/tests/fixtures/media/tone-440-8k-2s.wav"
+        "/../../audio/moiren-media/tests/fixtures/media/tone-440-8k-2s.wav"
     ));
     let target = root.path().join(name);
     fs::copy(source, &target).expect("copy the wav fixture");

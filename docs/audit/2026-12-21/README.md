@@ -207,8 +207,8 @@
 
 **未做与待拍板**：
 
-- 批次 7（engine media/recorder 出 crate）：第 1 步 `threads.rs` 独立成 crate 可直接做；第 2–4 步依赖上面的录制 spawner 倒置设计。
-- 批次 8（虚拟设备栈出 crate）：与 sessions 全量迁出共享同一前置（`win32_raii` 基座 crate）。
+- 批次 7（engine 媒体管线出 crate）：**已完成**，以 stacked PR 落地：#301 `moiren-threads`（tier 35，仅依赖 plugins 以在 `ThreadGuard::enter` 预热 CLAP 线程 tag）→ #302 `moiren-recorder`（tier 42；engine 保留 RT 环/reader/`RecorderLease` 契约，encoders + worker + `RecordingSession` + plain 测试族经 `claim_lease` 倒置迁出——04-6 由此解决）→ #303 `moiren-media`（tier 43；symphonia 随 6.6K 行管线离开 engine）。收益口径：热缓存下改一行 media/vad 整链 `cargo check` 仅 5–6 s，编译时间不是理由；拆分的收益是边界与依赖清晰（engine 回到 RT 执行 + 编译 + 宿主的本职，`mp3`/`flac` feature 随实现者走）。
+- 批次 8（虚拟设备栈出 crate）：**不做**。画清边界需要先设 `moiren-win32` 基座 crate 再迁 vad/virtual_owner 与会话 worker（3 个新 crate、≈13K 行搬迁、COM 线程地图重写），而 windows-audio 的下游只有 service/app，编译隔离收益不成比例；06 §1.2 的"零引用"前提已被证伪，收益不足以支付代价。若未来 VAD 独立演进（如跨平台虚拟设备），再以基座 crate 为第一步重启。
 - 07-9、06-8、06-10：P3，记录不排期。
 
 ## 批次日志

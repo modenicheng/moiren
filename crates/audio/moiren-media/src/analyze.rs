@@ -23,9 +23,9 @@ use symphonia::core::meta::{
 };
 use symphonia::core::probe::{Hint, ProbeResult};
 
-use super::MediaError;
-use super::decode::{Decoded, Decoder};
-use super::probe::map_symphonia_error;
+use crate::MediaError;
+use crate::decode::{Decoded, Decoder};
+use crate::probe::map_symphonia_error;
 
 /// Packets the tag reader may consume to let a deferred metadata revision
 /// land. A tags-only read never decodes, so this stays cheap; the bound keeps
@@ -134,7 +134,7 @@ pub fn analyze_peaks_path(path: &Path, columns: usize) -> Result<Vec<u8>, MediaE
 
 /// Opens `path` for a one-shot analysis. A missing file reports
 /// [`MediaError::NotFound`]; an existing but unreadable source reports `Io`,
-/// matching [`super::probe::probe_path`].
+/// matching [`crate::probe::probe_path`].
 fn open_file(path: &Path) -> Result<Box<dyn MediaSource>, MediaError> {
     let file = std::fs::File::open(path).map_err(|err| match err.kind() {
         ErrorKind::NotFound => MediaError::NotFound,
@@ -145,7 +145,7 @@ fn open_file(path: &Path) -> Result<Box<dyn MediaSource>, MediaError> {
 
 /// Detects the container in `source` without the playback pipeline's codec
 /// gates: a tags-only read must still succeed for files whose audio track the
-/// pipeline would reject. Unlike [`super::probe::open_format`], the probe's
+/// pipeline would reject. Unlike [`crate::probe::open_format`], the probe's
 /// own metadata log is kept and returned alongside the reader.
 fn open_for_tags(source: Box<dyn MediaSource>) -> Result<ProbeResult, MediaError> {
     // Same options as the playback path, so tags and decode always agree on
@@ -347,11 +347,11 @@ mod tests {
 
     // Fixtures are embedded so the suite stays free of filesystem access;
     // paths are relative to this file.
-    const WAV: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.wav");
-    const FLAC: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.flac");
-    const MP3: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.mp3");
-    const OGG: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.ogg");
-    const M4A: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.m4a");
+    const WAV: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.wav");
+    const FLAC: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.flac");
+    const MP3: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.mp3");
+    const OGG: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.ogg");
+    const M4A: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.m4a");
 
     const CASES: [(&str, &[u8]); 5] = [
         ("wav", WAV),

@@ -1234,7 +1234,7 @@ fn hold_pauses_a_playing_line_and_leaves_everything_else_alone() {
 
 #[test]
 fn media_error_maps_each_variant_to_its_catalog_key() {
-    use moiren_engine::media::MediaError;
+    use moiren_media::MediaError;
     for error in [MediaError::NotFound, MediaError::Io, MediaError::Corrupt] {
         assert_eq!(
             crate::service::fault_causes::media_error(&error),

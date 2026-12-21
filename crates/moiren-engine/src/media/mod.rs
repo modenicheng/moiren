@@ -1,12 +1,13 @@
 //! Bounded media playback transport. Construct and reclaim both endpoints on
 //! the control side; the source only dequeues into the prepared output.
 //!
-//! This module is the ring ([`MediaFeed`]) and its RT consumer
-//! ([`MediaSource`]). The pipeline that fills the ring — probe, decode,
-//! resample, channel map, and the [`session`] worker that chains them — lives
-//! in the sibling modules and never runs on the audio thread, and neither
-//! does [`analyze`], the one-shot per-track analysis (tags, cover bytes,
-//! waveform peaks) behind the playlist UI.
+//! This module is the whole realtime surface of the media transport: the ring
+//! ([`MediaFeed`]), its RT consumer ([`MediaSource`]), and the
+//! [`media_source`] factory with the [`MediaSettings`] it validates. The
+//! control-side pipeline that fills the ring — probe, decode, resample,
+//! channel map, the playback session worker that chains them, and the
+//! per-track analysis behind the playlist UI — lives in the `moiren-media`
+//! crate and never runs on the audio thread.
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicU64, Ordering},
@@ -17,17 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::processor::{ProcessorError, builtin::MAX_CHANNELS};
 
-pub mod analyze;
-pub mod decode;
-mod error;
-pub mod mix;
-pub mod probe;
-pub mod resample;
-pub mod session;
 mod source;
 
-pub use error::MediaError;
-pub use session::{PlaybackSession, PlaybackState, PlaybackStatus, ReattachError};
 pub use source::MediaSource;
 
 #[cfg(test)]

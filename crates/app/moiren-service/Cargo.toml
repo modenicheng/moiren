@@ -28,6 +28,7 @@ log = { workspace = true }
 moiren-app-model = { path = "../moiren-app-model" }
 moiren-core = { path = "../../moiren-core" }
 moiren-engine = { path = "../../moiren-engine" }
+moiren-media = { path = "../../audio/moiren-media" }
 moiren-plugins = { path = "../../moiren-plugins" }
 moiren-recorder = { path = "../../audio/moiren-recorder" }
 moiren-project = { path = "../moiren-project" }

@@ -21,6 +21,21 @@ pub struct MediaSource {
     pub(super) control: Arc<MediaControl>,
 }
 
+impl MediaSource {
+    /// Frames currently queued in the ring. A control-side peek for
+    /// consumers that pace reads against the queue (playback tests, session
+    /// diagnostics): it consumes nothing and never blocks.
+    pub fn queued_frames(&self) -> usize {
+        self.rx.slots() / self.channels
+    }
+
+    /// The gate the audio thread observes on its next read. Control-side
+    /// polling only; the atomic load never blocks.
+    pub fn gate(&self) -> MediaGate {
+        gate_from_u8(self.control.gate.load(std::sync::atomic::Ordering::Acquire))
+    }
+}
+
 impl<S: ProcessingSample> RtAudioSource<S> for MediaSource {
     fn channel_count(&self) -> usize {
         self.channels

@@ -1,0 +1,42 @@
+[package]
+name = "moiren-media"
+version = "0.1.0"
+edition = "2024"
+description = "Control-side media playback pipeline over Moiren engine media endpoints: probe, decode, resample, channel mix, per-track analysis and the playback session worker"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The RT-side endpoints only (the `media_source()` factory, `MediaSource`/
+# `MediaFeed`, `MediaGate`, `MediaSettings`); the engine keeps no decoder,
+# no session worker and no analysis of its own.
+moiren-engine = { path = "../../moiren-engine" }
+# Process-wide thread registry for the dedicated playback worker thread.
+moiren-threads = { path = "../../foundation/moiren-threads" }
+thiserror = { workspace = true }
+# Media playlist decoding: wav, flac, mp3, ogg (vorbis) and m4a (aac). Pure
+# Rust, MPL-2.0. Default features are off because they would add the adpcm and
+# mkv readers the playlist does not accept.
+symphonia = { version = "0.5.5", default-features = false, features = [
+    "pcm",
+    "wav",
+    "flac",
+    "mp3",
+    "ogg",
+    "vorbis",
+    "aac",
+    "isomp4",
+] }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). The crate is safe control-side code
+# (forbid(unsafe_code) at the crate root) driving engine endpoints that keep
+# their portable unsafe contracts under moiren-engine's own Miri suites, so it
+# has no Miri surface and no opt-in features.
+[package.metadata.moiren.ci]
+tier = 43
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

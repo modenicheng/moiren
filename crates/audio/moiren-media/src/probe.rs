@@ -3,7 +3,7 @@
 //! Opens a [`MediaSource`], identifies the container with symphonia's probe,
 //! selects the first track that actually carries an audio codec, and
 //! validates the parameters the rest of the pipeline needs. [`probe_source`]
-//! only reports that summary; the decoder in [`super::decode`] opens the very
+//! only reports that summary; the decoder in [`crate::decode`] opens the very
 //! same way via [`open_format`], so probe and decode always report the same
 //! truth. Everything here runs on the control side and never touches the
 //! audio thread.
@@ -17,11 +17,12 @@ use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptio
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-use super::MediaError;
-use crate::processor::builtin::MAX_CHANNELS;
+use moiren_engine::processor::builtin::MAX_CHANNELS;
+
+use crate::MediaError;
 
 /// Pipeline-accepted sample-rate bounds. Identical to the resampler's gate in
-/// [`super::resample`], so anything the probe accepts can feed the pipeline.
+/// [`crate::resample`], so anything the probe accepts can feed the pipeline.
 const MIN_SAMPLE_RATE: u32 = 8_000;
 const MAX_SAMPLE_RATE: u32 = 384_000;
 
@@ -208,11 +209,11 @@ mod tests {
 
     // Fixtures are embedded so the suite stays free of filesystem access
     // (Miri-friendly per the module brief); paths are relative to this file.
-    const WAV: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.wav");
-    const FLAC: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.flac");
-    const MP3: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.mp3");
-    const OGG: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.ogg");
-    const M4A: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.m4a");
+    const WAV: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.wav");
+    const FLAC: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.flac");
+    const MP3: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.mp3");
+    const OGG: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.ogg");
+    const M4A: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.m4a");
 
     /// Expected probed length per fixture, in source-rate frames, with a
     /// tolerance. wav/flac/ogg and mp3 (under gapless trimming) carry exactly
