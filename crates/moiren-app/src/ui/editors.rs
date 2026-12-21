@@ -761,65 +761,88 @@ pub(crate) fn sync_value_inputs<K: Ord + Clone + 'static>(
     }
 }
 
+/// Guards the editing flag, clears it, and returns the parsed value.
+/// Returns `None` when another editor is active or the text is invalid.
+fn take_edit<K: PartialEq>(
+    editing: &mut Option<K>,
+    id: &K,
+    text: &str,
+    parse: impl Fn(&str) -> Option<f64>,
+) -> Option<f64> {
+    if editing.as_ref() != Some(id) {
+        return None;
+    }
+    *editing = None;
+    parse(text)
+}
+
 /// Enter/blur commit shared by the fader readout editors: the edit is built
 /// from the live snapshot like the slider path, so a vanished node skips.
 /// The input subscription that calls these notifies afterwards.
 pub(crate) fn commit_mixer_gain(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    if shell.mixer.presentation.editing_value != Some(*id) {
+    let Some(gain) = take_edit(
+        &mut shell.mixer.presentation.editing_value,
+        id,
+        text,
+        parse_gain_db,
+    ) else {
         return;
-    }
-    shell.mixer.presentation.editing_value = None;
-    if let Some(gain) = parse_gain_db(text) {
-        shell.state.update(cx, |state, _| {
-            state.edit_mixer(*id, |state| state.gain = gain)
-        });
-    }
+    };
+    shell.state.update(cx, |state, _| {
+        state.edit_mixer(*id, |state| state.gain = gain)
+    });
 }
 
 /// Enter/blur commit for the balance label editors.
 pub(crate) fn commit_mixer_balance(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    if shell.mixer.presentation.editing_balance != Some(*id) {
+    let Some(balance) = take_edit(
+        &mut shell.mixer.presentation.editing_balance,
+        id,
+        text,
+        parse_balance,
+    ) else {
         return;
-    }
-    shell.mixer.presentation.editing_balance = None;
-    if let Some(balance) = parse_balance(text) {
-        shell.state.update(cx, |state, _| {
-            state.edit_mixer(*id, |state| state.balance = balance);
-        });
-    }
+    };
+    shell.state.update(cx, |state, _| {
+        state.edit_mixer(*id, |state| state.balance = balance);
+    });
 }
 
 /// Enter/blur commit for the Gain node's "Requested" dB field.
 pub(crate) fn commit_node_gain(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    if shell.mixer.presentation.editing_node_gain != Some(*id) {
+    let Some(gain) = take_edit(
+        &mut shell.mixer.presentation.editing_node_gain,
+        id,
+        text,
+        parse_gain_db,
+    ) else {
         return;
-    }
-    shell.mixer.presentation.editing_node_gain = None;
-    if let Some(gain) = parse_gain_db(text) {
-        shell.state.update(cx, |state, _| {
-            if state.snapshot.graph.node(*id).is_some() {
-                state.dispatch(AppRequest::EditGraph(GraphEdit::SetGain {
-                    node: *id,
-                    gain,
-                }));
-            }
-        });
-    }
+    };
+    shell.state.update(cx, |state, _| {
+        if state.snapshot.graph.node(*id).is_some() {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::SetGain {
+                node: *id,
+                gain,
+            }));
+        }
+    });
 }
 
 /// Enter/blur commit for the Pan node's position field.
 pub(crate) fn commit_node_pan(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    if shell.mixer.presentation.editing_node_pan != Some(*id) {
+    let Some(pan) = take_edit(
+        &mut shell.mixer.presentation.editing_node_pan,
+        id,
+        text,
+        parse_pan,
+    ) else {
         return;
-    }
-    shell.mixer.presentation.editing_node_pan = None;
-    if let Some(pan) = parse_pan(text) {
-        shell.state.update(cx, |state, _| {
-            if state.snapshot.graph.node(*id).is_some() {
-                state.dispatch(AppRequest::EditGraph(GraphEdit::SetPan { node: *id, pan }));
-            }
-        });
-    }
+    };
+    shell.state.update(cx, |state, _| {
+        if state.snapshot.graph.node(*id).is_some() {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::SetPan { node: *id, pan }));
+        }
+    });
 }
 
 /// Enter/blur commit for the send gain editor; the input subscription and
@@ -827,23 +850,25 @@ pub(crate) fn commit_node_pan(shell: &mut StudioShell, id: &NodeId, text: &str, 
 /// like every fader readout, so the send and fader entries accept the same
 /// silence spellings and domain.
 pub(crate) fn commit_send_gain(shell: &mut StudioShell, id: &EdgeId, text: &str, cx: &mut App) {
-    if shell.mixer.presentation.editing_send != Some(*id) {
+    let Some(gain) = take_edit(
+        &mut shell.mixer.presentation.editing_send,
+        id,
+        text,
+        parse_gain_db,
+    ) else {
         return;
-    }
-    shell.mixer.presentation.editing_send = None;
-    if let Some(gain) = parse_gain_db(text) {
-        shell.state.update(cx, |state, _| {
-            if let Ok(edge) = state.snapshot.graph.graph.get_edge(*id) {
-                state.dispatch(AppRequest::EditGraph(GraphEdit::SetSend {
-                    edge: *id,
-                    params: SendParams {
-                        gain,
-                        ..*edge.params()
-                    },
-                }));
-            }
-        });
-    }
+    };
+    shell.state.update(cx, |state, _| {
+        if let Ok(edge) = state.snapshot.graph.graph.get_edge(*id) {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::SetSend {
+                edge: *id,
+                params: SendParams {
+                    gain,
+                    ..*edge.params()
+                },
+            }));
+        }
+    });
 }
 
 /// Commits whichever inline editor is open, exactly as its Enter or blur
