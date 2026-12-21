@@ -535,6 +535,10 @@ fn paint_dragged_entities(
         f32::from(frame.bounds.origin.x),
         f32::from(frame.bounds.origin.y),
     );
+    // The fader rows read the session snapshot through one owned Arc: a
+    // borrow of `cx` cannot survive the paint calls below, and one clone per
+    // frame beats one per dragged fader card (audit 02-10).
+    let snapshot = shell.state.read(cx).snapshot.clone();
     window.with_content_mask(
         Some(ContentMask {
             bounds: frame.bounds,
@@ -628,7 +632,6 @@ fn paint_dragged_entities(
                     );
                 }
                 if layout.virtual_fader {
-                    let snapshot = shell.state.read(cx).snapshot.clone();
                     paint_applications(
                         frame,
                         node,
@@ -1014,6 +1017,10 @@ fn paint_graph_meter_frame(
     // the cached panel beneath this layer: carve their rects out of every
     // card's mask so live bars never paint over them.
     let overlays = shell.graph_view.overlays.rects();
+    // The fader rows read the session snapshot through one owned Arc per
+    // frame instead of one per virtual-fader card: a borrow of `cx` cannot
+    // survive the paint calls below (audit 02-10).
+    let snapshot = shell.state.read(cx).snapshot.clone();
     window.with_content_mask(
         Some(ContentMask {
             bounds: frame.bounds,
@@ -1031,7 +1038,6 @@ fn paint_graph_meter_frame(
                     continue;
                 }
                 if layout.virtual_fader {
-                    let snapshot = shell.state.read(cx).snapshot.clone();
                     let mut occlusions = overlays.clone();
                     occlusions.extend(
                         frame.nodes[index + 1..]
