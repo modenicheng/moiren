@@ -7,8 +7,8 @@ use super::dynamics::{
     resolve_bool, resolve_float, sanitize_sample_rate, validate_sidechain_io,
 };
 use super::sidechain::{
-    FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainSettings, SidechainSource,
-    linked_amplitude,
+    FREQUENCY_RANGE, SidechainConditioner, SidechainFrame, SidechainParamIds, SidechainSettings,
+    SidechainSource, decode_sidechain_controls, linked_amplitude,
 };
 use crate::{
     buffer::{AudioBlock, FrameIo, PreparedIo, ProcessIo},
@@ -134,6 +134,15 @@ impl Ducker {
     pub const SC_LINK: ParameterId = ParameterId(12);
     /// Retain the shared source schema, but reject Auto and Internal.
     pub const SC_SOURCE: ParameterId = ParameterId(13);
+    const SIDECHAIN_IDS: SidechainParamIds = SidechainParamIds {
+        source: Self::SC_SOURCE,
+        audition: Self::SC_AUDITION,
+        hpf_enabled: Self::SC_HPF_ENABLED,
+        hpf_freq: Self::SC_HPF_FREQ,
+        lpf_enabled: Self::SC_LPF_ENABLED,
+        lpf_freq: Self::SC_LPF_FREQ,
+        link: Self::SC_LINK,
+    };
 
     const DOMAINS: [(f64, f64); 6] = [
         (-80.0, 0.0),
@@ -410,13 +419,20 @@ impl<S: ProcessingSample> RtProcessor<S> for Ducker {
             Self::SC_LINK,
         ]
         .map(|id| params.float(id).expect("validated ducker float"));
+        let controls = decode_sidechain_controls(&params, Self::SIDECHAIN_IDS);
+        let bypass = match params
+            .discrete(Self::BYPASS)
+            .expect("validated ducker bypass")
+        {
+            ParamValue::Bool(value) => value,
+            _ => unreachable!("validated bool parameter"),
+        };
         let switches = [
-            Self::BYPASS,
-            Self::SC_AUDITION,
-            Self::SC_HPF_ENABLED,
-            Self::SC_LPF_ENABLED,
-        ]
-        .map(|id| matches!(params.discrete(id), Some(ParamValue::Bool(true))));
+            bypass,
+            controls.audition,
+            controls.hpf_enabled,
+            controls.lpf_enabled,
+        ];
         DynamicsSignals::begin_point(&mut self.signal, &mut signals);
         linked_io!(
             io,

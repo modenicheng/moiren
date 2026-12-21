@@ -2,12 +2,13 @@ use super::super::{ProcessContext, ProcessorError, RtProcessor};
 use super::MAX_CHANNELS;
 use super::dynamics::{
     DynamicsPublishers, DynamicsSignals, PointDomain, PointPublisher, db_to_gain, float_specs,
-    resolve_bool, resolve_float, resolve_int, sanitize_sample_rate, smooth, validate_float_domains,
+    resolve_bool, resolve_float, sanitize_sample_rate, smooth, validate_float_domains,
     validate_sidechain_io,
 };
 use super::sidechain::{
-    FREQUENCY_RANGE, SidechainConditioner, SidechainControls, SidechainFrame, SidechainSettings,
-    SidechainSource, linked_amplitude,
+    SidechainConditioner, SidechainControls, SidechainFrame, SidechainParamIds, SidechainSettings,
+    decode_sidechain_controls, linked_amplitude, resolve_sidechain_settings, sidechain_specs,
+    validate_sidechain_schema,
 };
 use super::{Compressor, Expander};
 use crate::{
@@ -178,6 +179,7 @@ impl Gate {
     pub const SC_LPF_ENABLED: ParameterId = ParameterId(12);
     pub const SC_LPF_FREQ: ParameterId = ParameterId(13);
     pub const SC_LINK: ParameterId = ParameterId(14);
+    const SIDECHAIN_IDS: SidechainParamIds = SidechainParamIds::consecutive(Self::SC_SOURCE);
 
     const DOMAINS: [(f64, f64); 7] = [
         (-120.0, 0.0),
@@ -259,69 +261,22 @@ impl Gate {
                 settings.knee_db,
             ],
         );
-        let spec = |parameter, domain, initial| ParamSpec {
+        let duck = ParamSpec {
             key: ParameterKey {
                 processor: id,
-                parameter,
+                parameter: Self::DUCK,
             },
-            domain,
-            initial,
+            domain: ParamDomain::Bool,
+            initial: ParamValue::Bool(settings.duck),
         };
-        let side = settings.sidechain;
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        let discrete = [
-            spec(
-                Self::DUCK,
-                ParamDomain::Bool,
-                ParamValue::Bool(settings.duck),
-            ),
-            spec(
-                Self::SC_SOURCE,
-                ParamDomain::Int { min: 0, max: 2 },
-                ParamValue::Int(side.source.to_int()),
-            ),
-            spec(
-                Self::SC_AUDITION,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.audition),
-            ),
-            spec(
-                Self::SC_HPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.hpf_enabled),
-            ),
-            spec(
-                Self::SC_HPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.hpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LPF_ENABLED,
-                ParamDomain::Bool,
-                ParamValue::Bool(side.lpf_enabled),
-            ),
-            spec(
-                Self::SC_LPF_FREQ,
-                ParamDomain::Float {
-                    min: freq_min,
-                    max: freq_max,
-                },
-                ParamValue::Float(side.lpf_freq_hz),
-            ),
-            spec(
-                Self::SC_LINK,
-                ParamDomain::Float { min: 0.0, max: 1.0 },
-                ParamValue::Float(side.stereo_link),
-            ),
-        ];
+        let sidechain = sidechain_specs(id, Self::SC_SOURCE, &settings.sidechain);
         std::array::from_fn(|index| {
             if index < floats.len() {
                 floats[index]
+            } else if index == Self::DUCK.0 as usize {
+                duck
             } else {
-                discrete[index - floats.len()]
+                sidechain[index - floats.len() - 1]
             }
         })
     }
@@ -351,7 +306,6 @@ impl Gate {
         settings: GateSettings,
         mut intent: impl FnMut(ParameterId, ParamValue) -> ParamValue,
     ) -> GateSettings {
-        let sidechain = settings.sidechain;
         GateSettings {
             threshold_db: resolve_float(&mut intent, Self::THRESHOLD, settings.threshold_db),
             attack_ms: resolve_float(&mut intent, Self::ATTACK, settings.attack_ms),
@@ -361,19 +315,11 @@ impl Gate {
             ratio: resolve_float(&mut intent, Self::RATIO, settings.ratio),
             knee_db: resolve_float(&mut intent, Self::KNEE, settings.knee_db),
             duck: resolve_bool(&mut intent, Self::DUCK, settings.duck),
-            sidechain: SidechainSettings {
-                source: SidechainSource::from_int(resolve_int(
-                    &mut intent,
-                    Self::SC_SOURCE,
-                    sidechain.source.to_int(),
-                )),
-                audition: resolve_bool(&mut intent, Self::SC_AUDITION, sidechain.audition),
-                hpf_enabled: resolve_bool(&mut intent, Self::SC_HPF_ENABLED, sidechain.hpf_enabled),
-                hpf_freq_hz: resolve_float(&mut intent, Self::SC_HPF_FREQ, sidechain.hpf_freq_hz),
-                lpf_enabled: resolve_bool(&mut intent, Self::SC_LPF_ENABLED, sidechain.lpf_enabled),
-                lpf_freq_hz: resolve_float(&mut intent, Self::SC_LPF_FREQ, sidechain.lpf_freq_hz),
-                stereo_link: resolve_float(&mut intent, Self::SC_LINK, sidechain.stereo_link),
-            },
+            sidechain: resolve_sidechain_settings(
+                &mut intent,
+                Self::SIDECHAIN_IDS,
+                settings.sidechain,
+            ),
         }
     }
 
@@ -680,7 +626,7 @@ impl Gate {
                 }
             }
             for channel in 0..channels {
-                let out = io.read(channel, frame) * self.gains[channel];
+                let out = self.main_frame[channel] * self.gains[channel];
                 // Audition blends the conditioned detection signal in; the
                 // plain path must not add a single multiplication (R-af).
                 let out = if sc.audition_mix > 0.0 {
@@ -727,42 +673,15 @@ impl<S: ProcessingSample> RtProcessor<S> for Gate {
                 .ok_or(ProcessorError::MissingParameter)?;
         }
         validate_float_domains(&params, &Self::DOMAINS)?;
-        // Discrete shapes must match exactly: the invert switch is a Bool, the
-        // source is an Int over the three requestable sources. The sidechain
-        // Float domains must fit the same supported ranges the parameter
-        // table publishes, mirroring `validate_float_domains`.
-        for (id, expected) in [
-            (Self::DUCK, ParamDomain::Bool),
-            (Self::SC_SOURCE, ParamDomain::Int { min: 0, max: 2 }),
-            (Self::SC_AUDITION, ParamDomain::Bool),
-            (Self::SC_HPF_ENABLED, ParamDomain::Bool),
-            (Self::SC_LPF_ENABLED, ParamDomain::Bool),
-        ] {
-            params
-                .discrete(id)
-                .ok_or(ProcessorError::MissingParameter)?;
-            if params.domain(id) != Some(expected) {
-                return Err(ProcessorError::InvalidParameterDomain);
-            }
+        // The invert switch is the gate's own Bool; the shared sidechain
+        // schema is checked after it, in the same order as the table.
+        params
+            .discrete(Self::DUCK)
+            .ok_or(ProcessorError::MissingParameter)?;
+        if params.domain(Self::DUCK) != Some(ParamDomain::Bool) {
+            return Err(ProcessorError::InvalidParameterDomain);
         }
-        let (freq_min, freq_max) = FREQUENCY_RANGE;
-        for (id, (supported_min, supported_max)) in [
-            (Self::SC_HPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LPF_FREQ, (freq_min, freq_max)),
-            (Self::SC_LINK, (0.0, 1.0)),
-        ] {
-            params.float(id).ok_or(ProcessorError::MissingParameter)?;
-            match params.domain(id) {
-                Some(ParamDomain::Float { min, max })
-                    if min.is_finite()
-                        && max.is_finite()
-                        && min >= supported_min
-                        && max <= supported_max
-                        && min <= max => {}
-                _ => return Err(ProcessorError::InvalidParameterDomain),
-            }
-        }
-        Ok(())
+        validate_sidechain_schema(&params, Self::SIDECHAIN_IDS)
     }
 
     fn process(
@@ -798,33 +717,10 @@ impl Gate {
         // discrete change applies at a block boundary), decoded exactly like
         // `resolve_settings` decodes it. The duck switch joins the gate's own
         // Bools; its per-frame weight lives in `frame_gain`'s dispatch.
-        let source = match params
-            .discrete(Self::SC_SOURCE)
-            .expect("validated gate parameter")
-        {
-            ParamValue::Int(value) => SidechainSource::from_int(value),
-            _ => unreachable!("validated int parameter"),
-        };
         let duck = !downward && params.discrete(Self::DUCK) == Some(ParamValue::Bool(true));
-        let [audition, hpf_enabled, lpf_enabled] = [
-            Self::SC_AUDITION,
-            Self::SC_HPF_ENABLED,
-            Self::SC_LPF_ENABLED,
-        ]
-        .map(
-            |id| match params.discrete(id).expect("validated gate parameter") {
-                ParamValue::Bool(value) => value,
-                _ => unreachable!("validated bool parameter"),
-            },
-        );
         let controls = GateControls {
             downward,
-            sidechain: SidechainControls {
-                source,
-                audition,
-                hpf_enabled,
-                lpf_enabled,
-            },
+            sidechain: decode_sidechain_controls(&params, Self::SIDECHAIN_IDS),
             duck,
         };
         let mut signals = signals;
