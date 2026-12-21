@@ -10,7 +10,7 @@ use moiren_i18n::t;
 
 use super::*;
 use crate::ui::monitoring::perf::ThreadRow;
-use moiren_engine::threads::ThreadClass;
+use moiren_threads::ThreadClass;
 
 /// One second of one-minute history per point.
 const HISTORY_LEN: usize = crate::ui::monitoring::perf::HISTORY_LEN;

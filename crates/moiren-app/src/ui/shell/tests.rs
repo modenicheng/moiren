@@ -2731,9 +2731,9 @@ fn the_perf_panel_reset_clears_the_thread_baselines(cx: &mut gpui_kit::TestAppCo
     use crate::ui::shell::status::StatusItem;
     let (view, cx, runtime) = test_shell(cx);
     // One live registry row so the panel has a master row to render.
-    let master = moiren_engine::threads::register_thread(
+    let master = moiren_threads::register_thread(
         "moiren-professional-master",
-        moiren_engine::threads::ThreadClass::Rt,
+        moiren_threads::ThreadClass::Rt,
     );
     master.enter();
     let over_budget = |cx: &mut gpui_kit::VisualTestContext| {
@@ -2758,7 +2758,7 @@ fn the_perf_panel_reset_clears_the_thread_baselines(cx: &mut gpui_kit::TestAppCo
                 user_100ns: 0,
                 create_time_100ns: 7,
             }],
-            moiren_engine::threads::snapshot(),
+            moiren_threads::snapshot(),
             Default::default(),
             Some((
                 7,

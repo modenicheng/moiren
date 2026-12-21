@@ -4,9 +4,9 @@
 // Every module whose subtree contains no `unsafe` carries `#[forbid(unsafe_code)]`
 // so new unsafe code there is a compile error, not a review finding. The vetted
 // portable-unsafe set is exactly: `buffer::view` (arena slot views),
-// `processor::plugin` (host slice lifetimes), `meter::polling` (timer resolution)
-// and `threads` (thread ids). Keep those four the only modules without the
-// attribute; if one of them ever becomes safe again, forbid it too.
+// `processor::plugin` (host slice lifetimes) and `meter::polling` (timer
+// resolution). Keep those three the only modules without the attribute; if one
+// of them ever becomes safe again, forbid it too.
 #[forbid(unsafe_code)]
 pub mod audio_config;
 #[forbid(unsafe_code)]
@@ -36,4 +36,3 @@ pub mod spectrum;
 #[forbid(unsafe_code)]
 #[cfg(test)]
 pub(crate) mod test_support;
-pub mod threads;

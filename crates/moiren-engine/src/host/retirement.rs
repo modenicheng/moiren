@@ -45,9 +45,9 @@ pub(crate) fn spawn<S: ProcessingSample>(
     jobs: Receiver<Cleanup<S>>,
     completed: SyncSender<Reclaimed>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
-    let thread_guard = crate::threads::register_thread(
+    let thread_guard = moiren_threads::register_thread(
         "moiren-host-cleanup",
-        crate::threads::ThreadClass::Control,
+        moiren_threads::ThreadClass::Control,
     );
     thread::Builder::new()
         .name("moiren-host-cleanup".into())

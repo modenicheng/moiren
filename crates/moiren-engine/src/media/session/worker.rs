@@ -1,7 +1,7 @@
 //! Control-side playback worker: decodes, resamples and feeds the media ring.
 //!
 //! One [`PlaybackSession`] owns one `moiren-media` worker thread (registered
-//! as [`ThreadClass::Control`](crate::threads::ThreadClass::Control)). The worker chains
+//! as [`ThreadClass::Control`](moiren_threads::ThreadClass::Control)). The worker chains
 //! [`Decoder`](crate::media::decode::Decoder) → [`Resampler`](crate::media::resample::Resampler)
 //! → `map_channels` and pushes interleaved frames into the [`MediaFeed`],
 //! while the public methods only enqueue commands, flip the shared gate and

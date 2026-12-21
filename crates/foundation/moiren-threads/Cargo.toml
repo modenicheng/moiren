@@ -1,0 +1,26 @@
+[package]
+name = "moiren-threads"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+# `ThreadGuard::enter` primes CLAP's lazy per-thread tag through this crate's
+# only workspace dependency, so realtime threads' first audio block stays
+# allocation-free (see the lib.rs module header).
+moiren-plugins = { path = "../../moiren-plugins" }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). Portable: the only unsafe is the Windows
+# `GetCurrentThreadId` declaration, with a process-local counter elsewhere.
+# tier 35 sits above moiren-plugins (30), whose CLAP TLS prime `ThreadGuard`
+# calls, and below moiren-engine (40). `miri = false`: there is no portable
+# unsafe contract (the Windows declaration is compiled out on the Linux lane).
+[package.metadata.moiren.ci]
+tier = 35
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

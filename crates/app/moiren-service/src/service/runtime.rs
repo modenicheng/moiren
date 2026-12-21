@@ -240,10 +240,8 @@ impl ServiceRuntime {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let mut pool = JobPool::new()?;
         let (hand_tx, hand_rx) = mpsc::sync_channel(1);
-        let thread_guard = moiren_engine::threads::register_thread(
-            "app-service",
-            moiren_engine::threads::ThreadClass::Control,
-        );
+        let thread_guard =
+            moiren_threads::register_thread("app-service", moiren_threads::ThreadClass::Control);
         let thread = thread::Builder::new()
             .name("app-service".into())
             .spawn(move || {

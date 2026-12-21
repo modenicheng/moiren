@@ -8,6 +8,7 @@ members = [
     "crates/moiren-windows-audio",
     "crates/moiren-signal",
     "crates/foundation/moiren-i18n",
+    "crates/foundation/moiren-threads",
     "crates/app/moiren-app-model",
     "crates/app/moiren-project",
     "crates/app/moiren-service",

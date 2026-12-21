@@ -41,8 +41,8 @@ assert() {
   fi
 }
 
-ALL_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-ui-kit moiren-app'
-ALL_LINUX_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service'
+ALL_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-threads moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-ui-kit moiren-app'
+ALL_LINUX_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-threads moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service'
 ALL_MIRI='moiren-signal moiren-engine moiren-vad-protocol'
 
 # App-only change: Windows app surface only; Linux test/clippy, Miri, driver, rt-check all skip.
@@ -101,8 +101,8 @@ assert signal signal-tree-2 true "$(case "$signal_matrix" in *'{"package":"moire
 # Plugins change: the engine hosts plugins, so its dependents re-test; the
 # plugin suites themselves never run under Miri.
 out=$(surfaces 'crates/moiren-plugins/src/scan.rs')
-assert plugins pkgs 'moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
-assert plugins linux_pkgs 'moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert plugins pkgs 'moiren-plugins moiren-threads moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert plugins linux_pkgs 'moiren-plugins moiren-threads moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
 assert plugins lint_pkgs 'moiren-plugins' "$(value "$out" lint_pkgs)"
 assert plugins miri_pkgs 'moiren-engine moiren-vad-protocol' "$(value "$out" miri_pkgs)"
 assert plugins rtcheck true "$(value "$out" rtcheck)"
@@ -127,6 +127,17 @@ assert sessions linux_pkgs 'moiren-windows-sessions moiren-windows-audio moiren-
 assert sessions lint_pkgs 'moiren-windows-sessions' "$(value "$out" lint_pkgs)"
 assert sessions miri_pkgs '' "$(value "$out" miri_pkgs)"
 assert sessions rtcheck true "$(value "$out" rtcheck)"
+
+# moiren-threads change: the registry leaf (depends on plugins only) plus its
+# dependents — the engine closure. Portable, so Linux lanes run it; the crate
+# has no Miri surface of its own, and rt-check follows through windows-audio.
+out=$(surfaces 'crates/foundation/moiren-threads/src/lib.rs')
+assert threads pkgs 'moiren-threads moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert threads linux_pkgs 'moiren-threads moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert threads lint_pkgs 'moiren-threads' "$(value "$out" lint_pkgs)"
+assert threads linux_lint_pkgs 'moiren-threads' "$(value "$out" linux_lint_pkgs)"
+assert threads miri_pkgs 'moiren-engine moiren-vad-protocol' "$(value "$out" miri_pkgs)"
+assert threads rtcheck true "$(value "$out" rtcheck)"
 
 # The audio crates live in a nested directory (crates/audio/<name>); their
 # changes must select themselves plus their dependents. An audio-clock change

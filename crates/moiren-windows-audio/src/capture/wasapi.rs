@@ -207,10 +207,8 @@ pub(crate) fn start_owner(
     let outcome = Arc::new(std::sync::OnceLock::new());
     let worker_outcome = outcome.clone();
     let (tx, rx) = mpsc::sync_channel(1);
-    let thread_guard = moiren_engine::threads::register_thread(
-        "moiren-shared-capture",
-        moiren_engine::threads::ThreadClass::Rt,
-    );
+    let thread_guard =
+        moiren_threads::register_thread("moiren-shared-capture", moiren_threads::ThreadClass::Rt);
     let worker = thread::Builder::new()
         .name("moiren-shared-capture".into())
         .spawn(move || {

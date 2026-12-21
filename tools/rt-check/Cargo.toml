@@ -16,6 +16,8 @@ log = "0.4"
 moiren-audio-clock = { path = "../../crates/audio/moiren-audio-clock", features = ["shadow-rt"] }
 moiren-core = { path = "../../crates/moiren-core" }
 moiren-engine = { path = "../../crates/moiren-engine" }
+# The shadow-compiled engine_backend files register their threads directly.
+moiren-threads = { path = "../../crates/foundation/moiren-threads" }
 moiren-vad-protocol = { path = "../../crates/audio/moiren-vad-protocol" }
 moiren-windows-audio = { path = "../../crates/moiren-windows-audio" }
 rtrb = "=0.4.0"

@@ -25,6 +25,8 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     ("moiren-i18n", 15),
     ("moiren-signal", 20),
     ("moiren-plugins", 30),
+    // Process-wide thread registry; depends on plugins for the CLAP tag prime.
+    ("moiren-threads", 35),
     ("moiren-engine", 40),
     ("moiren-app-model", 44),
     ("moiren-audio-clock", 45),

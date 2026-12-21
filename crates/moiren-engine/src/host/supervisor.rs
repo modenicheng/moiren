@@ -142,9 +142,9 @@ pub(crate) fn spawn<S: ProcessingSample>(
         structural_values: Vec::new(),
         parameter_intent: 0,
     };
-    let thread_guard = crate::threads::register_thread(
+    let thread_guard = moiren_threads::register_thread(
         "moiren-host-control",
-        crate::threads::ThreadClass::Control,
+        moiren_threads::ThreadClass::Control,
     );
     thread::Builder::new()
         .name("moiren-host-control".into())

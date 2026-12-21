@@ -403,9 +403,8 @@ pub(super) fn start_worker<S: ProcessingSample>(
     let name = worker_name(request.master);
     // The registry row is created here on the spawning control thread; the
     // worker's only registry action is the `enter` below — one syscall and
-    // one relaxed store on the realtime thread (see `moiren_engine::threads`).
-    let thread_guard =
-        moiren_engine::threads::register_thread(name, moiren_engine::threads::ThreadClass::Rt);
+    // one relaxed store on the realtime thread (see `moiren_threads`).
+    let thread_guard = moiren_threads::register_thread(name, moiren_threads::ThreadClass::Rt);
     let handle = thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || {

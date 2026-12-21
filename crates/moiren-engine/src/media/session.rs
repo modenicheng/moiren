@@ -14,7 +14,7 @@ use std::{
 };
 
 use super::{MediaError, MediaFeed, MediaGate};
-use crate::threads::{ThreadClass, register_thread};
+use moiren_threads::{ThreadClass, register_thread};
 
 mod worker;
 

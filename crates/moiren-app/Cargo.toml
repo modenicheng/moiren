@@ -25,6 +25,7 @@ moiren-core = { path = "../moiren-core" }
 moiren-project = { path = "../app/moiren-project" }
 moiren-engine = { path = "../moiren-engine", features = ["mp3", "flac"] }
 moiren-i18n = { path = "../foundation/moiren-i18n" }
+moiren-threads = { path = "../foundation/moiren-threads" }
 moiren-plugin-host = { path = "../desktop/moiren-plugin-host" }
 moiren-ui-kit = { path = "../desktop/moiren-ui-kit" }
 moiren-plugins = { path = "../moiren-plugins" }
