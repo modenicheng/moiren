@@ -1,32 +1,11 @@
-use gpui_kit::{Axis, Bounds, Pixels, Point, Window, fill, point, px, size};
+use gpui_kit::{Axis, Bounds, Pixels, Window, fill, point, px, size};
 
+use crate::ui::pages::graph::geometry::{card_clip, card_tracks, fader_clip_bounds};
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, FaderAxis, NodeLayout};
 use crate::ui::theme;
 
 use super::super::NodeMeterReading;
 use super::shared::rounded;
-
-/// The two clip lamps share a contiguous outline at the loud end of the dial.
-/// Hit testing uses this rect so clicking a lamp never moves the fader.
-pub(in crate::ui) fn fader_clip_bounds(
-    dial: Bounds<Pixels>,
-    axis: FaderAxis,
-    scale: f32,
-) -> Bounds<Pixels> {
-    let gap = px(3. * scale);
-    let thickness = px(theme::card::APPLICATION_CLIP_W * scale);
-    let width = px(theme::card::FADER_TRACK_H * scale);
-    match axis.orientation() {
-        Axis::Horizontal => Bounds::new(
-            point(dial.right(), dial.center().y - width / 2.),
-            size(thickness, width),
-        ),
-        Axis::Vertical => Bounds::new(
-            point(dial.center().x - width / 2., dial.top() - gap - thickness),
-            size(width, thickness),
-        ),
-    }
-}
 
 pub(super) fn paint_fader_clips(
     dial: Bounds<Pixels>,
@@ -96,43 +75,6 @@ pub(in crate::ui) fn paint_meter_bars(
             window,
         );
     }
-}
-
-fn card_tracks(
-    bounds: Bounds<Pixels>,
-    channels: usize,
-    scale: f32,
-) -> impl Iterator<Item = Bounds<Pixels>> {
-    let lanes = channels.min(theme::card::METER_CHANNELS);
-    let width = px(theme::card::METER_W * scale);
-    let stride = px(theme::card::METER_STRIDE * scale);
-    let span = width + stride * lanes.saturating_sub(1) as f32;
-    let left = bounds.center().x - span / 2.;
-    (0..lanes).map(move |channel| {
-        Bounds::new(
-            point(left + stride * channel as f32, bounds.top()),
-            size(width, bounds.size.height),
-        )
-    })
-}
-
-fn card_clip(track: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
-    Bounds::new(
-        point(
-            track.left(),
-            track.top() - px(theme::card::METER_LAMP_REACH * scale),
-        ),
-        size(track.size.width, px(3. * scale)),
-    )
-}
-
-pub(in crate::ui) fn card_clip_hit(
-    bounds: Bounds<Pixels>,
-    channels: usize,
-    scale: f32,
-    point: Point<Pixels>,
-) -> bool {
-    card_tracks(bounds, channels, scale).any(|track| card_clip(track, scale).contains(&point))
 }
 
 pub(super) fn paint_card_tracks(

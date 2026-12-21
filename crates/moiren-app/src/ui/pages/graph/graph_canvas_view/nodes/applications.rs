@@ -11,7 +11,7 @@ use crate::ui::pages::graph::{
 };
 use crate::ui::shell::AppMeterView;
 use crate::ui::theme;
-use moiren_windows_audio::session_mixer::ApplicationSession;
+use moiren_windows_sessions::session_mixer::ApplicationSession;
 
 use super::super::NodeMeterReading;
 use super::dial::{FaderMeterReading, fader_track_start, paint_fader_meter_track};

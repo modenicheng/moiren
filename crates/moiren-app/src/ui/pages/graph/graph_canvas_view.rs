@@ -19,11 +19,13 @@ use crate::ui::theme;
 
 use super::virtual_apps::{self, RowPress};
 mod nodes;
+#[cfg(all(test, feature = "gpui-test"))]
+pub(in crate::ui::pages::graph) use crate::ui::pages::graph::geometry::fader_clip_bounds;
+pub(in crate::ui::pages::graph) use nodes::media_mode_icon;
 pub(in crate::ui::pages::graph) use nodes::{
     ApplicationsPaint, MediaRowContext, paint_app_drag, paint_application_status,
     paint_applications, paint_media_row_content, warning_lead,
 };
-pub(in crate::ui::pages::graph) use nodes::{card_clip_hit, fader_clip_bounds, media_mode_icon};
 
 /// The transport-look decision, re-exported for the canvas
 /// layout tests.
