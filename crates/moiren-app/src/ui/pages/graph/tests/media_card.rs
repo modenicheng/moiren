@@ -1,8 +1,12 @@
 use super::*;
-use crate::service::{AppRequest, GraphEdit, MediaEdit, PlayMode, ServiceRuntime, Track};
+use crate::service::{AppRequest, GraphEdit, MediaEdit, PlayMode, Track};
 use crate::ui::pages::graph::graph_canvas::MediaControl;
 use moiren_core::graph::NodeKind;
 use std::path::Path;
+
+use super::media_harness::{
+    drag_to, media_card_with as media_card, media_layout, place_at, press, up,
+};
 
 /// `add_node` resolves the first node of a kind, so a second media card
 /// needs its own wait: dispatch an AddNode and return the id that is new.
@@ -79,65 +83,6 @@ fn add_two_tracks(
             .and_then(|media| media.active())
             .is_some_and(|list| list.tracks.len() == 2)
     });
-}
-
-/// The default rig's fixed chain owns the fit layout's first band; a media
-/// card parked at an explicit spot stays clear of every other card, so the
-/// clicks below can never land on a covering card.
-fn place_at(
-    view: &Entity<StudioShell>,
-    cx: &mut VisualTestContext,
-    node: moiren_core::graph::NodeId,
-    x: f32,
-    y: f32,
-) {
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (x, y));
-        cx.notify();
-    });
-    wait_for_graph(view, cx, |graph| graph.node(node).is_some());
-}
-
-/// A media card alone on a clear canvas, its service state settled.
-fn media_card(
-    cx: &mut gpui_kit::TestAppContext,
-    tracks: impl FnOnce(&Entity<StudioShell>, &mut VisualTestContext, moiren_core::graph::NodeId),
-) -> (
-    Entity<StudioShell>,
-    &mut VisualTestContext,
-    ServiceRuntime,
-    moiren_core::graph::NodeId,
-) {
-    let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
-    view.update(cx, |shell, cx| {
-        shell.chrome.sidebar_open = false;
-        shell.chrome.inspector_open = false;
-        cx.notify();
-    });
-    settle_panels(cx);
-    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
-    place_at(&view, cx, node, 700., 400.);
-    tracks(&view, cx, node);
-    (view, cx, runtime, node)
-}
-
-/// The card's projected media layout in the current frame, plus its
-/// projected track count (the same number `MediaLayout::row` wants).
-fn media_layout(
-    frame: &CanvasFrame,
-    node: moiren_core::graph::NodeId,
-) -> (crate::ui::pages::graph::graph_canvas::MediaLayout, usize) {
-    let (card, layout) = frame
-        .world
-        .nodes
-        .iter()
-        .zip(&frame.nodes)
-        .find(|(card, _)| card.node_id == Some(node))
-        .expect("media card in the frame");
-    let media = layout.media.as_ref().expect("media body layout");
-    let tracks = card.media.as_ref().map_or(0, |media| media.tracks.len());
-    (media.clone(), tracks)
 }
 
 fn click(frame: &CanvasFrame, bounds: &gpui_kit::Bounds<f32>, cx: &mut VisualTestContext) {
@@ -412,19 +357,6 @@ fn track_titles(
             })
             .unwrap_or_default()
     })
-}
-
-fn press(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-}
-
-fn drag_to(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
-}
-
-fn up(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
 }
 
 /// The window position a few pixels below row `index`'s midline (the
