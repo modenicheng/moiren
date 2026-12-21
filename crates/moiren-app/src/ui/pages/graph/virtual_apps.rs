@@ -1,7 +1,9 @@
 //! Graph-side projection and gestures for applications playing to a virtual input.
 
-use super::graph_canvas::{ApplicationRowLayout, CanvasFrame, FaderAxis};
-use super::graph_canvas_view::{WindowAppCallback, fader_clip_bounds};
+pub use super::geometry::RowControl;
+pub(in crate::ui::pages::graph) use super::geometry::row_axis;
+use super::graph_canvas::{CanvasFrame, FaderAxis};
+use super::graph_canvas_view::WindowAppCallback;
 use super::*;
 use crate::service::{AppSnapshot, ExportResourceState};
 use gpui_kit::InteractiveElement;
@@ -100,60 +102,6 @@ pub(super) fn row_layouts(snapshot: &AppSnapshot) -> Vec<ApplicationLayoutKey> {
             })
         })
         .collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowControl {
-    Handle,
-    /// The application icon: a press toggles the row's Windows session mute.
-    Icon,
-    Gain,
-    Clip,
-    Label,
-}
-
-pub(in crate::ui::pages::graph) fn row_axis(
-    frame: &CanvasFrame,
-    layout: ApplicationRowLayout,
-    scale: f32,
-) -> FaderAxis {
-    let dial = frame.window_rect(layout.fader);
-    FaderAxis::new(f32::from(dial.left()), f32::from(dial.size.width), scale)
-}
-
-/// The icon's press target: the icon column for the row's full height.
-/// A taller column than the glyph keeps the toggle easy to hit without
-/// taking width from the row's text.
-fn icon_hit(layout: ApplicationRowLayout) -> Bounds<f32> {
-    Bounds::new(
-        point(layout.icon.origin.x, layout.bounds.origin.y),
-        size(layout.icon.size.width, layout.bounds.size.height),
-    )
-}
-
-pub(super) fn hit_row(
-    frame: &CanvasFrame,
-    layout: ApplicationRowLayout,
-    scale: f32,
-    local: Point<f32>,
-) -> RowControl {
-    if layout.handle.contains(&local) {
-        RowControl::Handle
-    } else if icon_hit(layout).contains(&local) {
-        RowControl::Icon
-    } else if layout.fader.contains(&local) {
-        RowControl::Gain
-    } else if fader_clip_bounds(
-        frame.window_rect(layout.fader),
-        row_axis(frame, layout, scale),
-        scale,
-    )
-    .contains(&(frame.bounds.origin + point(px(local.x), px(local.y))))
-    {
-        RowControl::Clip
-    } else {
-        RowControl::Label
-    }
 }
 
 #[derive(Clone)]

@@ -10,6 +10,7 @@ pub(in crate::ui) mod binding_menu;
 pub(in crate::ui) mod card_fader;
 mod chip_menu;
 mod context_menu;
+mod geometry;
 pub mod graph_canvas;
 pub mod graph_canvas_view;
 mod interactions;
