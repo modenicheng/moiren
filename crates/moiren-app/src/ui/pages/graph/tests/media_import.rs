@@ -14,40 +14,8 @@
 use super::*;
 
 use crate::service::MediaImport;
-use moiren_core::graph::NodeKind;
 
-/// A media card alone on a clear canvas with an empty list, its service
-/// stopped after the graph landed: the crafts below write the import list
-/// straight into the shell's snapshot, and a later service poll must not
-/// overwrite them (the `media_live` fixtures' rule).
-fn media_card(
-    cx: &mut gpui_kit::TestAppContext,
-) -> (
-    Entity<StudioShell>,
-    &mut VisualTestContext,
-    moiren_core::graph::NodeId,
-) {
-    let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
-    view.update(cx, |shell, cx| {
-        shell.chrome.sidebar_open = false;
-        shell.chrome.inspector_open = false;
-        cx.notify();
-    });
-    settle_panels(cx);
-    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (700., 400.));
-        cx.notify();
-    });
-    render(cx);
-    finish_service(runtime);
-    // Absorb the first-notification rebuild a full-window refresh can spend
-    // on the retained-frame bookkeeping, so the measured cache starts settled.
-    view.update(cx, |_, cx| cx.notify());
-    cached_frame(cx);
-    (view, cx, node)
-}
+use super::media_harness::media_card_import as media_card;
 
 /// The cached canvas world's projection of the node's `importing` flag —
 /// what the cached layer actually paints from, as opposed to the published

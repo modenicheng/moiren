@@ -8,6 +8,8 @@ use crate::service::{AppRequest, GraphEdit};
 use crate::ui::pages::graph::graph_canvas::KnobControl;
 use moiren_core::graph::NodeKind;
 
+use super::media_harness::{drag_to, place_at, press, up};
+
 /// `add_node` resolves the first node of a kind, so a media card added to a
 /// rig that may already hold one needs its own wait: dispatch an AddNode and
 /// return the id that is new.
@@ -51,22 +53,6 @@ fn add_media_node(
                 .map(|node| node.id())
         })
     })
-}
-
-/// A media card parked at an explicit spot stays clear of every other card,
-/// so the pointer work below can never land on a covering card.
-fn place_at(
-    view: &Entity<StudioShell>,
-    cx: &mut VisualTestContext,
-    node: moiren_core::graph::NodeId,
-    x: f32,
-    y: f32,
-) {
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (x, y));
-        cx.notify();
-    });
-    wait_for_graph(view, cx, |graph| graph.node(node).is_some());
 }
 
 /// A media card alone on a clear canvas, its service state settled; returns
@@ -125,19 +111,6 @@ fn strip_gain(
             .map(|entry| entry.mixer.gain)
             .unwrap_or(f64::NAN)
     })
-}
-
-fn press(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-}
-
-fn drag_to(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
-}
-
-fn up(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
 }
 
 /// Grabbing the track below the cap and dragging it to the top sweeps the

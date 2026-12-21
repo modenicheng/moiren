@@ -5,64 +5,11 @@
 use super::*;
 
 use crate::service::{
-    AnalysisCache, CoverPixels, MediaCard, MediaPhase, MediaSnapshot, Track, TrackAnalysis,
+    AnalysisCache, CoverPixels, MediaCard, MediaPhase, MediaSnapshot, TrackAnalysis,
 };
-use moiren_core::graph::NodeKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// A media card alone on a clear canvas with three tracks in its list. The
-/// service is stopped before returning, so the crafted cover state below is
-/// never overwritten by a later publish.
-fn media_card(
-    cx: &mut gpui_kit::TestAppContext,
-) -> (
-    Entity<StudioShell>,
-    &mut gpui_kit::VisualTestContext,
-    moiren_core::graph::NodeId,
-) {
-    let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
-    view.update(cx, |shell, cx| {
-        shell.chrome.sidebar_open = false;
-        shell.chrome.inspector_open = false;
-        cx.notify();
-    });
-    settle_panels(cx);
-    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (700., 400.));
-        cx.notify();
-    });
-    wait_for_graph(&view, cx, |graph| graph.node(node).is_some());
-    let track = |index: usize| Track {
-        path: Path::new("C:/media").join(format!("t{index}.wav")),
-        title: format!("Track {index}"),
-        duration_secs: Some(180),
-    };
-    view.update(cx, |shell, cx| {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(crate::service::AppRequest::EditGraph(
-                crate::service::GraphEdit::EditMedia {
-                    node,
-                    edit: crate::service::MediaEdit::AddTracks {
-                        playlist: 0,
-                        tracks: (0..3).map(track).collect(),
-                        at: None,
-                    },
-                },
-            ));
-        });
-    });
-    wait_for_graph(&view, cx, |graph| {
-        graph
-            .node(node)
-            .and_then(|entry| entry.media.as_ref())
-            .and_then(|media| media.active())
-            .is_some_and(|list| list.tracks.len() == 3)
-    });
-    finish_service(runtime);
-    (view, cx, node)
-}
+use super::media_harness::media_card_cover as media_card;
 
 /// A 2×2 cover whose four pixels differ, seeded so two calls never agree —
 /// a swapped cover must change the card's cache key on content, not identity.

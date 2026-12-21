@@ -313,9 +313,8 @@ fn pump_until_application_rest(view: &Entity<StudioShell>, cx: &mut gpui_kit::Vi
         view.update(cx, |shell, cx| {
             shell.update_application_meters(cx);
         });
-        // `MeterDisplay::poll` reads the real clock, so the decay and the
-        // staleness migration advance by sleeping between pumps.
-        std::thread::sleep(Duration::from_millis(16));
+        // `MeterDisplay::poll` reads the real clock; the deadline-bounded
+        // poll keeps pumping until the staleness migration parks the rows.
         !view.read_with(cx, |shell, cx| shell.frames_wanted(cx))
     });
 }
@@ -348,12 +347,13 @@ fn application_row_follows_the_shared_ballistics(cx: &mut gpui_kit::TestAppConte
             levels[0].marker
         );
     });
-    // One silent window, twenty real milliseconds, one more pump: the bar
+    // One silent window, the real interval before the next pump: the bar
     // has started falling at the falloff preference while the marker is
     // still inside its hold — the shared ballistics, not a static echo of
-    // the raw reading.
+    // the raw reading. The interval is a deadline-bounded poll.
     publisher.publish([(0., 0.); 2], 480);
-    std::thread::sleep(Duration::from_millis(20));
+    let read_at = Instant::now() + Duration::from_millis(20);
+    wait_until(Duration::from_secs(1), || Instant::now() >= read_at);
     view.update(cx, |shell, cx| {
         shell.update_application_meters(cx);
     });
