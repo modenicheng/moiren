@@ -1,14 +1,12 @@
-use moiren_windows_audio::vad::{Channels, Intent, PcmPacketStamp, StableEndpointId};
+use moiren_windows_audio::vad::{Channels, PcmPacketStamp};
 use serde::Serialize;
 
-#[derive(Clone, Debug)]
-pub(super) struct Candidate {
-    pub id: String,
-    pub raw_instance: String,
-    pub parent_instance: String,
-    pub intent: Intent,
-}
+#[cfg(windows)]
+pub(super) use moiren_windows_audio::probe::identity::Candidate;
+#[cfg(windows)]
+use moiren_windows_audio::vad::{Intent, StableEndpointId};
 
+#[cfg(windows)]
 pub(super) fn select<'a>(
     candidates: &'a [Candidate],
     stable_id: StableEndpointId,
@@ -234,8 +232,10 @@ pub(super) fn diagnose_failure<T>(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     const ROOT: &str = r"ROOT\MOIRENVAD\0000";
 
+    #[cfg(windows)]
     fn candidate() -> Candidate {
         Candidate {
             id: "opaque MMDevice identity".into(),
@@ -245,10 +245,12 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn id() -> StableEndpointId {
         StableEndpointId::new(0x42, 0x1234_5678_9abc_def0)
     }
 
+    #[cfg(windows)]
     #[test]
     fn exact_owned_adapter_and_direction_select_an_opaque_mmdevice_id() {
         let rows = [candidate()];
@@ -266,6 +268,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn another_root_or_similar_instance_cannot_authorize_audio() {
         for instance in [
@@ -297,6 +300,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn ambiguous_adapter_mapping_is_an_error() {
         let rows = [

@@ -2,6 +2,9 @@
 #[cfg(any(windows, test))]
 #[path = "vad_integration/material.rs"]
 mod material;
+#[cfg(windows)]
+#[path = "vad_integration/native.rs"]
+mod native;
 #[path = "vad_integration/options.rs"]
 mod options;
 #[cfg(any(windows, test))]
@@ -16,19 +19,12 @@ mod report;
 #[cfg(any(windows, test))]
 #[path = "vad_integration/soak.rs"]
 mod soak;
-#[cfg(any(windows, test))]
-#[path = "vad_integration/validation.rs"]
-mod validation;
-// Reuse only read-only topology identity, never the native probe's control owner.
-#[cfg(windows)]
-#[path = "../../moiren-windows-audio/examples/vad_native/identity.rs"]
-mod identity;
-#[cfg(windows)]
-#[path = "vad_integration/native.rs"]
-mod native;
 #[cfg(windows)]
 #[path = "vad_integration/target.rs"]
 mod target;
+#[cfg(any(windows, test))]
+#[path = "vad_integration/validation.rs"]
+mod validation;
 
 const HELP: &str = "vad_integration --exercise [--pcm] [--timeout-seconds=N] [--output-dir=NEW_DIRECTORY]\n\
     [--soak-idle-seconds=1..28800] [--soak-pcm-seconds=1..28800]\n\

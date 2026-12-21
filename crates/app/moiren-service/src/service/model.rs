@@ -65,7 +65,7 @@ pub struct VadApplicationMoveResult {
     pub status: VadApplicationMoveStatus,
 }
 
-pub use moiren_windows_audio::session_mixer::{
+pub use moiren_windows_sessions::session_mixer::{
     MoveFailure as VadApplicationMoveFailure, MoveStatus as VadApplicationMoveStatus,
 };
 

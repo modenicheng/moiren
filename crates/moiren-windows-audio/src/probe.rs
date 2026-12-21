@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activation;
 mod capture;
+pub mod identity;
 use capture::{capture, capture_format};
 
 #[derive(Serialize)]

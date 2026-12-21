@@ -16,6 +16,9 @@ name = "tests"
 path = "tests/tests.rs"
 
 [dependencies]
+# The session-mixer row models (application sessions, meters, icons) live in
+# that leaf crate; this transport worker imports them one-way.
+moiren-windows-sessions = { path = "../moiren-windows-sessions" }
 moiren-audio-clock = { path = "../audio/moiren-audio-clock" }
 moiren-core = { path = "../moiren-core" }
 moiren-engine = { path = "../moiren-engine" }
@@ -77,11 +80,11 @@ required-features = ["vad-probe"]
 
 [[example]]
 name = "vad_native"
-required-features = ["vad-probe"]
+required-features = ["vad-probe", "probe-tools"]
 
 [[example]]
 name = "vad_active_lifecycle"
-required-features = ["vad-probe"]
+required-features = ["vad-probe", "probe-tools"]
 
 [target.'cfg(windows)'.dependencies]
 usbip-audio = { git = "https://github.com/modenicheng/usbip-audio", rev = "552873610bde87bf7ef56ef661b55166c19fd29c" }

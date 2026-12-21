@@ -4583,6 +4583,7 @@ dependencies = [
  "moiren-signal",
  "moiren-ui-kit",
  "moiren-windows-audio",
+ "moiren-windows-sessions",
  "raw-window-handle",
  "rust-i18n",
  "serde",
@@ -4700,6 +4701,7 @@ dependencies = [
  "moiren-project",
  "moiren-signal",
  "moiren-windows-audio",
+ "moiren-windows-sessions",
  "rust-i18n",
  "serde",
  "serde_json",
@@ -4747,6 +4749,7 @@ dependencies = [
  "moiren-engine",
  "moiren-signal",
  "moiren-vad-protocol",
+ "moiren-windows-sessions",
  "rtrb",
  "serde",
  "serde_json",
@@ -4754,6 +4757,14 @@ dependencies = [
  "usbip-audio",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "moiren-windows-sessions"
+version = "0.1.0"
+dependencies = [
+ "moiren-audio-clock",
+ "windows 0.62.2",
 ]
 
 [[package]]

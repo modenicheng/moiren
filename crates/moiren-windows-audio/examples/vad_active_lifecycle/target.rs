@@ -1,5 +1,6 @@
 use crate::validation::{self, Candidate};
 use anyhow::{Context, ensure};
+use moiren_windows_audio::probe::identity;
 use moiren_windows_audio::vad::{
     Channels, ControlClient, EndpointSnapshot, Intent, PdoState, StableEndpointId, StreamState,
     discover_present_interfaces,
@@ -27,8 +28,6 @@ use windows::{
 
 #[path = "capture.rs"]
 mod capture;
-#[path = "../vad_native/identity.rs"]
-mod identity;
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(25);

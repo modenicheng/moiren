@@ -12,7 +12,7 @@
 
 ## Platform and safety
 
-`moiren-windows-audio` provides portable session move results; `moiren-plugin-host` provides status and a non-Windows stub. They are portable dependencies. Native startup, session discovery, Win32 calls and the `windows` dependency remain Windows-only. The two unsafe calls obtain local time and free disk space in `recording.rs` and `recording/space.rs`. Safe sibling modules forbid unsafe code. Prepare and retire plans off the audio thread.
+`moiren-windows-sessions` provides the portable session row models and move results; `moiren-windows-audio` owns the COM session worker, and `moiren-plugin-host` provides status and a non-Windows stub. They are portable dependencies. Native startup, session discovery, Win32 calls and the `windows` dependency remain Windows-only. The two unsafe calls obtain local time and free disk space in `recording.rs` and `recording/space.rs`. Safe sibling modules forbid unsafe code. Prepare and retire plans off the audio thread.
 
 ## Verification
 

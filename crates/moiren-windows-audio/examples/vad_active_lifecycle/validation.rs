@@ -3,15 +3,10 @@ use moiren_windows_audio::vad::{EndpointKey, PdoState};
 #[cfg(windows)]
 use moiren_windows_audio::vad::{Intent, StableEndpointId};
 
-// Shared identity.rs operates on this shape; matching never parses MMDevice IDs.
+// The shared probe identity module owns the Candidate shape the examples
+// match on; matching never parses MMDevice IDs.
 #[cfg(windows)]
-#[derive(Clone, Debug)]
-pub(super) struct Candidate {
-    pub id: String,
-    pub raw_instance: String,
-    pub parent_instance: String,
-    pub intent: Intent,
-}
+pub(super) use moiren_windows_audio::probe::identity::Candidate;
 
 #[cfg(windows)]
 pub(super) fn select<'a>(

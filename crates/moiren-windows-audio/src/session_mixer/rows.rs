@@ -1,30 +1,9 @@
 #[cfg(any(windows, test))]
-use super::{ApplicationSession, EndpointSessions, SessionRowKind};
+use super::{ApplicationSession, SessionRowKind};
 #[cfg(any(windows, test))]
 use std::collections::BTreeMap;
 #[cfg(any(windows, test))]
 use std::path::Path;
-
-#[cfg(any(windows, test))]
-impl EndpointSessions {
-    pub(super) fn permits(&self, generation: u64, sorted_instances: &[String]) -> bool {
-        self.error.is_none()
-            && self.generation == generation
-            && self
-                .rows
-                .iter()
-                .any(|row| row.instances == sorted_instances)
-    }
-
-    pub(super) fn same_membership(&self, rows: &[ApplicationSession]) -> bool {
-        self.rows.len() == rows.len()
-            && self
-                .rows
-                .iter()
-                .zip(rows)
-                .all(|(a, b)| a.key == b.key && a.kind == b.kind && a.instances == b.instances)
-    }
-}
 
 #[cfg(any(windows, test))]
 pub(super) struct ObservedSession<'a> {

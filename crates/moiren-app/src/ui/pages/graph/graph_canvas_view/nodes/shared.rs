@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, TextLayout};
 use crate::ui::theme;
-use moiren_windows_audio::session_mixer::ApplicationIcon;
+use moiren_windows_sessions::session_mixer::ApplicationIcon;
 
 const TEXT_STEPS_PER_PIXEL: f32 = 4.;
 

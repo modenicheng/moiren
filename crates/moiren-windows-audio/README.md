@@ -20,7 +20,11 @@ and the current-boundaries section of the [root README](../../README.md).
 render MMDevice IDs admitted by the app. The MTA worker owns the Core Audio
 subscriptions and publishes readback; it does not open a stream, change mute,
 choose an output device, or write the system defaults. The audio graph receives
-one mixed PCM stream per virtual playback device.
+one mixed PCM stream per virtual playback device. The row models it publishes
+(`ApplicationSession`, `EndpointSessions`, `ApplicationMeter`, executable
+icons) live in the leaf crate
+[`moiren-windows-sessions`](../moiren-windows-sessions/README.md); the UI and
+service consume them from there.
 
 ## Managed EngineHost backend
 

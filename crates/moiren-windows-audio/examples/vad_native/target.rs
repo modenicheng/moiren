@@ -3,6 +3,7 @@ use crate::{
     validation::{self, Candidate, Observation, PacketProgress},
 };
 use anyhow::{Context, ensure};
+use moiren_windows_audio::probe::identity;
 use moiren_windows_audio::vad::{
     Channels, ControlClient, EndpointSnapshot, Intent, PcmCompletion, PcmOwner, PcmTicket,
     SampleFormat, StableEndpointId, StreamState, decode_interleaved, discover_present_interfaces,
@@ -30,8 +31,6 @@ use windows::{
     core::HSTRING,
 };
 
-#[path = "identity.rs"]
-mod identity;
 #[path = "native.rs"]
 mod native;
 
