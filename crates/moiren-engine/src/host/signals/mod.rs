@@ -1,764 +1,43 @@
+mod dynamics;
+mod media;
+mod recorder;
+mod subscriptions;
+
 use std::{
     collections::BTreeMap,
-    io::{self, Seek, Write},
-    path::Path,
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
-#[cfg(feature = "flac")]
-use crate::recorder::FlacRecording;
-#[cfg(feature = "mp3")]
-use crate::recorder::Mp3Recording;
-use crate::{
-    media::{MediaFeed, MediaGate},
-    meter::signal::{AudioWindow, ChannelLevel, SignalLevelMeter},
-    processor::{DynamicsPoint, EffectiveSource},
-    recorder::{
-        RecorderReader, RecorderState, RecorderStats, RecordingSession, RecordingSource,
-        WavRecording, spawn_recording,
-    },
-    spectrum::{SpectrumSettings, SpectrumWindow},
-};
-use moiren_core::graph::{NodeId, NodeKind, PortId};
+#[cfg(test)]
+use moiren_core::graph::NodeKind;
+use moiren_core::graph::{NodeId, PortId};
 use moiren_signal::{
-    BlockInit, Bus, HostControl, LatestBlock, LatestValue, PreparedPublisher, PublisherStatus,
-    RtHost, Shape, Subscriber, Topic,
+    BlockInit, Bus, HostControl, LatestValue, PreparedPublisher, RtHost, Shape, Subscriber, Topic,
 };
-
-pub type ManagedLevelTopic = LatestBlock<AudioWindow, ChannelLevel>;
-pub type ManagedSpectrumTopic = LatestBlock<SpectrumWindow, f32>;
-
-/// Control-side subscription handle shared by every managed signal flavor:
-/// the owning generation plus one bus subscriber. It becomes stale when its
-/// owner generation is replaced; staleness against later owner changes is
-/// the flavor's per-read concern.
-pub struct ManagedSubscription<T: Shape> {
-    pub owner_generation: u64,
-    pub subscriber: Subscriber<T>,
-}
-
-pub type ManagedLevelSubscription = ManagedSubscription<ManagedLevelTopic>;
-pub type ManagedSignalSubscription = ManagedSubscription<LatestValue<f32>>;
-pub type ManagedSpectrumSubscription = ManagedSubscription<ManagedSpectrumTopic>;
 
 use super::{BackendError, EngineProject, NodeConfig};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ReductionKind {
-    Compressor,
-    Gate,
-    Expander,
-    Ducker,
-    Limiter,
-}
-
-impl ReductionKind {
-    fn family(self) -> &'static str {
-        match self {
-            Self::Compressor => "compressor",
-            Self::Gate => "gate",
-            Self::Expander => "expander",
-            Self::Ducker => "ducker",
-            Self::Limiter => "limiter",
-        }
-    }
-
-    fn of(config: &NodeConfig) -> Option<Self> {
-        match config {
-            NodeConfig::Compressor(_) => Some(Self::Compressor),
-            NodeConfig::Gate(_) => Some(Self::Gate),
-            NodeConfig::Expander(_) => Some(Self::Expander),
-            NodeConfig::Ducker(_) => Some(Self::Ducker),
-            NodeConfig::Limiter(_) => Some(Self::Limiter),
-            _ => None,
-        }
-    }
-}
-
-/// One confirmed node's reduction topic. Holding it does not create demand.
-#[derive(Debug, Clone)]
-pub struct ManagedReductionSource {
-    hub: Weak<SignalHub>,
-    node: NodeId,
-    kind: ReductionKind,
-    topic: Topic<LatestValue<f32>>,
-}
-
-impl PartialEq for ManagedReductionSource {
-    fn eq(&self, other: &Self) -> bool {
-        self.topic == other.topic
-    }
-}
-
-impl Eq for ManagedReductionSource {}
-
-impl ManagedReductionSource {
-    pub fn kind(&self) -> NodeKind {
-        match self.kind {
-            ReductionKind::Compressor => NodeKind::Compressor,
-            ReductionKind::Gate => NodeKind::Gate,
-            ReductionKind::Expander => NodeKind::Expander,
-            ReductionKind::Ducker => NodeKind::Ducker,
-            ReductionKind::Limiter => NodeKind::Limiter,
-        }
-    }
-
-    /// Subscribe off RT. Only publications after this demand count as readings.
-    pub fn subscribe(&self) -> Result<ManagedReductionSubscription, String> {
-        self.subscribe_reading(false)
-    }
-
-    /// Post-filter sidechain peak for the block, in linear amplitude (not dB).
-    /// Only Ducker publishes this additional reading.
-    pub fn subscribe_detector_level(&self) -> Result<ManagedReductionSubscription, String> {
-        if self.kind != ReductionKind::Ducker {
-            return Err("detector level is only available on Ducker".into());
-        }
-        self.subscribe_reading(true)
-    }
-
-    /// Demand atomic detector/attenuation pairs independently of the legacy
-    /// block-end meter. Do not replay a point from before this subscription.
-    pub fn subscribe_work_point(&self) -> Result<ManagedPointSubscription, String> {
-        let hub = self.hub.upgrade().ok_or("dynamics owner is closed")?;
-        let mut guard = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
-        let dir = &mut *guard;
-        if dir.active_reductions.get(&self.node) != Some(self) {
-            return Err("dynamics signal is not active".into());
-        }
-        let topic = dir
-            .work_points
-            .get(&(self.node, self.kind))
-            .ok_or("work point is not active")?;
-        let subscriber = dir
-            .bus
-            .subscribe(topic, Default::default())
-            .map_err(|e| e.to_string())?;
-        Ok(ManagedPointSubscription {
-            subscriber,
-            after_sequence: topic.stats().attempts,
-        })
-    }
-
-    fn subscribe_reading(&self, detector: bool) -> Result<ManagedReductionSubscription, String> {
-        let hub = self.hub.upgrade().ok_or("gain reduction owner is closed")?;
-        let mut dir = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
-        if dir.active_reductions.get(&self.node) != Some(self) {
-            return Err("gain reduction signal is not active".into());
-        }
-        let dir = &mut *dir;
-        let topic = if detector {
-            dir.detector_levels
-                .get(&self.node)
-                .ok_or("detector level is not active")?
-        } else {
-            &self.topic
-        };
-        let subscriber = dir
-            .bus
-            .subscribe(topic, Default::default())
-            .map_err(|error| error.to_string())?;
-        // Latest subscriptions can be seeded while other readers have demand.
-        // Capture the watermark after subscribing to exclude that replay.
-        let after_sequence = topic.stats().attempts;
-        Ok(ManagedReductionSubscription {
-            subscriber,
-            after_sequence,
-        })
-    }
-}
-
-type PointSignal = LatestValue<Option<DynamicsPoint>>;
-
-pub struct ManagedPointSubscription {
-    subscriber: Subscriber<PointSignal>,
-    after_sequence: u64,
-}
-
-impl ManagedPointSubscription {
-    pub fn publisher_present(&self) -> bool {
-        self.subscriber.status().publisher == PublisherStatus::Bound
-    }
-
-    /// No message leaves a still-fresh point alone. A published `None` clears
-    /// it immediately (silence, disconnected external key, or bypass).
-    pub fn read_latest(&mut self) -> Option<Option<DynamicsPoint>> {
-        let message = self.subscriber.read_latest()?;
-        (self.publisher_present() && message.meta.sequence > self.after_sequence)
-            .then_some(message.value)
-    }
-}
-
-/// Control-side reader of nonnegative dB attenuation, or linear peak when
-/// obtained from `subscribe_detector_level`.
-pub struct ManagedReductionSubscription {
-    subscriber: Subscriber<LatestValue<f32>>,
-    after_sequence: u64,
-}
-
-impl ManagedReductionSubscription {
-    pub fn publisher_present(&self) -> bool {
-        self.subscriber.status().publisher == PublisherStatus::Bound
-    }
-
-    pub fn read_latest(&mut self) -> Option<f32> {
-        let message = self.subscriber.read_latest()?;
-        (self.publisher_present()
-            && message.meta.sequence > self.after_sequence
-            && message.value.is_finite()
-            && message.value >= 0.0)
-            .then_some(message.value)
-    }
-}
-
-/// One confirmed node's effective-source topic, parallel to its reduction
-/// topic (design 27, R-da): same family segment, separate payload, so the
-/// two subscriptions of one node never share a topic. Holding it does not
-/// create demand.
-#[derive(Debug, Clone)]
-pub struct ManagedEffectiveSource {
-    hub: Weak<SignalHub>,
-    node: NodeId,
-    kind: ReductionKind,
-    topic: Topic<LatestValue<EffectiveSource>>,
-}
-
-impl PartialEq for ManagedEffectiveSource {
-    fn eq(&self, other: &Self) -> bool {
-        self.topic == other.topic
-    }
-}
-
-impl Eq for ManagedEffectiveSource {}
-
-impl ManagedEffectiveSource {
-    pub fn kind(&self) -> NodeKind {
-        match self.kind {
-            ReductionKind::Compressor => NodeKind::Compressor,
-            ReductionKind::Gate => NodeKind::Gate,
-            ReductionKind::Expander => NodeKind::Expander,
-            ReductionKind::Ducker => NodeKind::Ducker,
-            ReductionKind::Limiter => NodeKind::Limiter,
-        }
-    }
-
-    /// Subscribe off RT. Only publications after this demand count as readings.
-    pub fn subscribe(&self) -> Result<ManagedEffectiveSourceSubscription, String> {
-        let hub = self
-            .hub
-            .upgrade()
-            .ok_or("effective source owner is closed")?;
-        let mut dir = hub.directory.lock().unwrap_or_else(|p| p.into_inner());
-        if dir.active_effective_sources.get(&self.node) != Some(self) {
-            return Err("effective source signal is not active".into());
-        }
-        let subscriber = dir
-            .bus
-            .subscribe(&self.topic, Default::default())
-            .map_err(|error| error.to_string())?;
-        // Latest subscriptions can be seeded while other readers have demand.
-        // Capture the watermark after subscribing to exclude that replay.
-        let after_sequence = self.topic.stats().attempts;
-        Ok(ManagedEffectiveSourceSubscription {
-            subscriber,
-            after_sequence,
-        })
-    }
-}
-
-/// Control-side reader of the detector source a dynamics kernel actually
-/// used at the end of a DSP block.
-pub struct ManagedEffectiveSourceSubscription {
-    subscriber: Subscriber<LatestValue<EffectiveSource>>,
-    after_sequence: u64,
-}
-
-impl ManagedEffectiveSourceSubscription {
-    pub fn publisher_present(&self) -> bool {
-        self.subscriber.status().publisher == PublisherStatus::Bound
-    }
-
-    pub fn read_latest(&mut self) -> Option<EffectiveSource> {
-        let message = self.subscriber.read_latest()?;
-        (self.publisher_present() && message.meta.sequence > self.after_sequence)
-            .then_some(message.value)
-    }
-}
-
-type ReaderSlot<T> = Arc<Mutex<Option<(u64, T)>>>;
-
-/// Control-side handle to a recorder endpoint, tied to the owner generation
-/// that prepared its SPSC queue.
-pub struct ManagedRecorderReader {
-    owner_generation: u64,
-    slot: ReaderSlot<RecorderEndpoint>,
-}
-
-struct RecorderEndpoint {
-    reader: Option<RecorderReader>,
-    alive: Arc<AtomicBool>,
-}
-
-impl From<RecorderReader> for RecorderEndpoint {
-    fn from(reader: RecorderReader) -> Self {
-        Self {
-            reader: Some(reader),
-            alive: Arc::new(AtomicBool::new(true)),
-        }
-    }
-}
-
-impl Drop for RecorderEndpoint {
-    fn drop(&mut self) {
-        // A worker owns the consumer while leased. Revocation never waits for
-        // file IO; the worker stops capture, drains and finalizes independently.
-        self.alive.store(false, Ordering::Release);
-    }
-}
-
-struct RecorderLease {
-    owner_generation: u64,
-    slot: ReaderSlot<RecorderEndpoint>,
-    alive: Arc<AtomicBool>,
-    reader: Option<RecorderReader>,
-}
-
-impl RecordingSource for RecorderLease {
-    fn reader(&mut self) -> Option<&mut RecorderReader> {
-        Some(self.reader.as_mut().expect("lease owns the consumer"))
-    }
-
-    fn finished(&mut self) -> bool {
-        // A revoked endpoint (its generation was replaced) finalizes like a
-        // plain reader that stopped or disconnected.
-        !self.alive.load(Ordering::Acquire)
-            || self
-                .reader
-                .as_ref()
-                .is_some_and(|reader| reader.state() != RecorderState::Recording)
-    }
-}
-
-impl Drop for RecorderLease {
-    fn drop(&mut self) {
-        let mut reader = self.reader.take();
-        {
-            let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some((generation, endpoint)) = slot.as_mut()
-                && *generation == self.owner_generation
-                && Arc::ptr_eq(&endpoint.alive, &self.alive)
-                && endpoint.alive.load(Ordering::Acquire)
-                && endpoint.reader.is_none()
-            {
-                endpoint.reader = reader.take();
-            }
-        }
-        // A replaced endpoint must never receive the retired SPSC consumer.
-        // Reclaim it outside the slot lock; no lease owns the host or hub.
-        drop(reader);
-    }
-}
-
-/// How the shared record spine turns a claimed lease into a recording
-/// session: either the lease itself stays the worker's recording source, or
-/// its reader leaves the lease for a rebindable session that discards the
-/// queued preroll on its own.
-enum SessionSpawn {
-    Plain,
-    Rebindable,
-}
-
-impl ManagedRecorderReader {
-    pub fn owner_generation(&self) -> u64 {
-        self.owner_generation
-    }
-
-    pub fn channel_count(&self) -> Option<usize> {
-        self.with_reader(|reader| reader.channel_count())
-    }
-
-    pub fn capacity_frames(&self) -> Option<usize> {
-        self.with_reader(|reader| reader.capacity_frames())
-    }
-
-    pub fn start(&self) -> bool {
-        self.with_reader(|reader| reader.start()).is_some()
-    }
-
-    pub fn stop(&self) -> bool {
-        self.with_reader(|reader| reader.stop()).is_some()
-    }
-
-    pub fn is_recording(&self) -> Option<bool> {
-        self.with_reader(|reader| reader.is_recording())
-    }
-
-    pub fn stats(&self) -> Option<RecorderStats> {
-        self.with_reader(|reader| reader.stats())
-    }
-
-    pub fn queued_frames(&self) -> Option<usize> {
-        self.with_reader(|reader| reader.queued_frames())
-    }
-
-    pub fn read_interleaved(&mut self, samples: &mut [f32]) -> Option<usize> {
-        self.with_reader(|reader| reader.read_interleaved(samples))
-    }
-
-    /// Record on a control-side worker with exclusive ownership of the queue.
-    /// `sample_rate` is the graph's processing sample rate, not the hardware
-    /// mix rate. Buffered complete frames are included. While leased, raw
-    /// reader queries return None and start/stop return false.
-    ///
-    /// A busy/stale claim fails before opening or truncating the destination.
-    /// WAV initialization errors return the reader without changing capture;
-    /// after worker startup, completion or failure returns it stopped.
-    ///
-    /// Retained for the host recording tests and hidden from docs; production
-    /// recording goes through [`Self::record_rebindable_now`].
-    #[doc(hidden)]
-    pub fn record_wav(
-        &self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-    ) -> io::Result<RecordingSession> {
-        self.claim_and_record(
-            |channels| WavRecording::create(path, channels, sample_rate),
-            false,
-            SessionSpawn::Plain,
-        )
-    }
-
-    /// Like `record_wav`, with an empty caller-owned seekable destination.
-    /// `sample_rate` must be the graph's processing rate, not a device mix rate.
-    /// All writer IO runs without holding the hub or reader slot lock.
-    pub fn record_with_writer<W: Write + Seek + Send + 'static>(
-        &self,
-        writer: W,
-        sample_rate: u32,
-    ) -> io::Result<RecordingSession> {
-        self.claim_and_record(
-            |channels| WavRecording::from_writer(writer, channels, sample_rate),
-            false,
-            SessionSpawn::Plain,
-        )
-    }
-
-    /// Like `record_wav`, but audio queued before this call is discarded, so
-    /// the file starts with capture observed after this call. The discard
-    /// waits out any in-flight observer block, which can park this thread for
-    /// up to one audio block; call it from a control-side service, never RT.
-    ///
-    /// Retained for the host recording tests and hidden from docs; production
-    /// recording goes through [`Self::record_rebindable_now`].
-    #[doc(hidden)]
-    pub fn record_wav_now(
-        &self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-    ) -> io::Result<RecordingSession> {
-        self.claim_and_record(
-            |channels| WavRecording::create(path, channels, sample_rate),
-            true,
-            SessionSpawn::Plain,
-        )
-    }
-
-    /// Like `record_wav_now`, encoded to MP3 with the caller's settings
-    /// (mono or stereo, LAME-native sample rates only). The same lease and
-    /// ordering rules apply: encoder creation failures return the reader
-    /// unclaimed.
-    ///
-    /// Retained for the host recording tests and hidden from docs; production
-    /// recording goes through [`Self::record_rebindable_now`].
-    #[cfg(feature = "mp3")]
-    #[doc(hidden)]
-    pub fn record_mp3_now(
-        &self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-        encoding: crate::recorder::Mp3Encoding,
-    ) -> io::Result<RecordingSession> {
-        self.claim_and_record(
-            |channels| Mp3Recording::create(path, channels, sample_rate, encoding),
-            true,
-            SessionSpawn::Plain,
-        )
-    }
-
-    /// Like `record_wav_now`, encoded losslessly to FLAC with the caller's
-    /// compression level (up to eight channels, STREAMINFO-rate sample rates
-    /// only). The same lease and ordering rules apply: encoder creation
-    /// failures return the reader unclaimed.
-    ///
-    /// Retained for the host recording tests and hidden from docs; production
-    /// recording goes through [`Self::record_rebindable_now`].
-    #[cfg(feature = "flac")]
-    #[doc(hidden)]
-    pub fn record_flac_now(
-        &self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-        encoding: crate::recorder::FlacEncoding,
-    ) -> io::Result<RecordingSession> {
-        self.claim_and_record(
-            |channels| FlacRecording::create(path, channels, sample_rate, encoding),
-            true,
-            SessionSpawn::Plain,
-        )
-    }
-
-    /// Claim this generation's raw reader for a rebindable session: the
-    /// caller feeds it to `RecordingSession::reattach` on later owners.
-    /// Follows the same lease rules as the `record_*` entry points: a busy
-    /// or stale claim fails without touching capture.
-    pub fn claim_reader(&self) -> io::Result<RecorderReader> {
-        let mut lease = self.claim()?;
-        // The empty lease keeps the slot marked leased; its Drop has no
-        // reader to return, so the consumer stays owned by the session.
-        Ok(lease.reader.take().expect("claim installs a reader"))
-    }
-
-    /// Rebindable variant of the `_now` entry points: the returned session
-    /// accepts readers from later owners via
-    /// [`crate::recorder::RecordingSession::reattach`]. `sink` builds the
-    /// destination from the channel count; creation failures return the
-    /// reader to the slot, like the plain entry points.
-    pub fn record_rebindable_now<S: crate::recorder::RecordingSink>(
-        &self,
-        sink: impl FnOnce(usize) -> io::Result<S>,
-    ) -> io::Result<RecordingSession> {
-        self.claim_and_record(sink, false, SessionSpawn::Rebindable)
-    }
-
-    /// Shared spine of the whole `record_*` family, in the family's fixed
-    /// order: claim the reader, build the sink from the live channel count (a
-    /// sink failure drops the lease, returning the reader to the slot before
-    /// anything else can start), optionally discard the queued preroll, then
-    /// hand the consumer to a recording session exactly once.
-    fn claim_and_record<S: crate::recorder::RecordingSink>(
-        &self,
-        sink: impl FnOnce(usize) -> io::Result<S>,
-        skip_queued: bool,
-        spawn: SessionSpawn,
-    ) -> io::Result<RecordingSession> {
-        let mut lease = self.claim()?;
-        let sink = sink(
-            lease
-                .reader
-                .as_ref()
-                .expect("claim installs a reader")
-                .channel_count(),
-        )?;
-        if skip_queued {
-            lease
-                .reader
-                .as_mut()
-                .expect("claim installs a reader")
-                .skip_queued();
-        }
-        match spawn {
-            SessionSpawn::Plain => spawn_recording(lease, sink),
-            SessionSpawn::Rebindable => {
-                let reader = lease.reader.take().expect("claim installs a reader");
-                // The empty lease keeps the slot marked leased; the consumer
-                // now belongs to the session.
-                drop(lease);
-                reader.record_rebindable(sink)
-            }
-        }
-    }
-
-    fn claim(&self) -> io::Result<RecorderLease> {
-        let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
-        let (generation, endpoint) = slot
-            .as_mut()
-            .filter(|(generation, _)| *generation == self.owner_generation)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "recorder is not active"))?;
-        let reader = endpoint.reader.take().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "recorder consumer is already leased",
-            )
-        })?;
-        // Keep Some(generation, endpoint) installed: validated observer reuse
-        // retains that marker even while the consumer is on the WAV worker.
-        Ok(RecorderLease {
-            owner_generation: *generation,
-            slot: Arc::clone(&self.slot),
-            alive: Arc::clone(&endpoint.alive),
-            reader: Some(reader),
-        })
-    }
-
-    fn with_reader<T>(&self, f: impl FnOnce(&mut RecorderReader) -> T) -> Option<T> {
-        let mut slot = self
-            .slot
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (generation, endpoint) = slot.as_mut()?;
-        if *generation != self.owner_generation {
-            return None;
-        }
-        endpoint.reader.as_mut().map(f)
-    }
-}
-
-/// Control-side handle to a media endpoint, tied to the owner generation that
-/// prepared its SPSC ring.
-pub struct ManagedMediaFeed {
-    owner_generation: u64,
-    slot: ReaderSlot<MediaEndpoint>,
-    /// Identity of the endpoint this handle was created against. A structural
-    /// rebuild replaces the endpoint within the same owner generation, so the
-    /// flag retires handles that a generation check alone would silently
-    /// re-target at the replacement's ring; claim, query and release compare
-    /// it under the slot lock against the endpoint it finds there.
-    alive: Arc<AtomicBool>,
-}
-
-struct MediaEndpoint {
-    feed: Option<MediaFeed>,
-    alive: Arc<AtomicBool>,
-}
-
-impl From<MediaFeed> for MediaEndpoint {
-    fn from(feed: MediaFeed) -> Self {
-        Self {
-            feed: Some(feed),
-            alive: Arc::new(AtomicBool::new(true)),
-        }
-    }
-}
-
-impl Drop for MediaEndpoint {
-    fn drop(&mut self) {
-        // A playback session owns the control half while claimed. Revocation
-        // never waits for the session; the session observes the dead ring
-        // (pushes stop draining, `played_frames` stalls) and reconnects
-        // through a later owner generation on its own.
-        self.alive.store(false, Ordering::Release);
-    }
-}
-
-impl ManagedMediaFeed {
-    pub fn owner_generation(&self) -> u64 {
-        self.owner_generation
-    }
-
-    /// Read-only queries. A replaced endpoint, a later owner generation or a
-    /// claim in flight all read as `None` instead of the replacement's data.
-    pub fn channels(&self) -> Option<usize> {
-        self.with_feed(|feed| feed.channels())
-    }
-
-    pub fn capacity_frames(&self) -> Option<usize> {
-        self.with_feed(|feed| feed.capacity_frames())
-    }
-
-    pub fn gate(&self) -> Option<MediaGate> {
-        self.with_feed(|feed| feed.gate())
-    }
-
-    pub fn free_frames(&self) -> Option<usize> {
-        self.with_feed(|feed| feed.free_frames())
-    }
-
-    pub fn played_frames(&self) -> Option<u64> {
-        self.with_feed(|feed| feed.played_frames())
-    }
-
-    pub fn underruns(&self) -> Option<u64> {
-        self.with_feed(|feed| feed.underruns())
-    }
-
-    /// Lease the control half out exclusively (a playback session consumes
-    /// it, the way `claim_reader` hands the recorder consumer to a rebindable
-    /// session). A replaced endpoint or a generation mismatch fails with
-    /// `NotConnected`; an already claimed endpoint with `WouldBlock`.
-    ///
-    /// The half leaves the endpoint until [`Self::release_feed`] returns it
-    /// (a session does that when it cannot serve a replacement transport) or
-    /// the endpoint is replaced (structural rebuild, owner change, node
-    /// removal). An SPSC ring cannot take a second producer, so dropping a
-    /// claimed half cannot re-arm the claim.
-    pub fn claim_feed(&self) -> io::Result<MediaFeed> {
-        if !self.alive.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "media feed is not active",
-            ));
-        }
-        let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
-        let (_, endpoint) = slot
-            .as_mut()
-            .filter(|(generation, endpoint)| {
-                // Identity, not just the generation: a structural rebuild
-                // replaces the endpoint inside the same owner generation.
-                *generation == self.owner_generation && Arc::ptr_eq(&endpoint.alive, &self.alive)
-            })
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotConnected, "media feed is not active")
-            })?;
-        // An endpoint inspected under the slot lock is always live: its Drop
-        // only runs inside the critical section that replaces or clears it.
-        debug_assert!(endpoint.alive.load(Ordering::Acquire));
-        endpoint.feed.take().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::WouldBlock, "media feed is already claimed")
-        })
-    }
-
-    /// Returns a half taken by [`Self::claim_feed`] to its endpoint after the
-    /// caller could not put it to use (a refused reattach, or an exited
-    /// worker's reclaimed half). `true` when the endpoint this handle
-    /// identified still owns the slot; `false` when it was replaced or
-    /// cleared, so the half belongs to a retired plan and drops with it.
-    ///
-    /// The identity check runs under the slot lock, the same critical section
-    /// that replaces endpoints, so a rebuild cannot park a retired half in a
-    /// live slot.
-    pub fn release_feed(&self, feed: MediaFeed) -> bool {
-        let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
-        let Some((generation, endpoint)) = slot.as_mut() else {
-            return false;
-        };
-        if *generation != self.owner_generation
-            || !Arc::ptr_eq(&endpoint.alive, &self.alive)
-            || !endpoint.alive.load(Ordering::Acquire)
-        {
-            return false;
-        }
-        // A claimed half is the endpoint's only producer. An empty slot can
-        // therefore only be missing the half this call hands back; a full one
-        // would give the ring a second producer.
-        if endpoint.feed.is_some() {
-            return false;
-        }
-        endpoint.feed = Some(feed);
-        true
-    }
-
-    fn with_feed<T>(&self, f: impl FnOnce(&mut MediaFeed) -> T) -> Option<T> {
-        if !self.alive.load(Ordering::Acquire) {
-            return None;
-        }
-        let mut slot = self
-            .slot
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let (generation, endpoint) = slot.as_mut()?;
-        // Identity, not just the generation: the flag read above can race a
-        // structural rebuild that replaces the endpoint inside the same
-        // owner generation.
-        if *generation != self.owner_generation || !Arc::ptr_eq(&endpoint.alive, &self.alive) {
-            return None;
-        }
-        endpoint.feed.as_mut().map(f)
-    }
-}
+use crate::{
+    media::MediaFeed,
+    meter::signal::{AudioWindow, ChannelLevel, SignalLevelMeter},
+    processor::EffectiveSource,
+    recorder::RecorderReader,
+    spectrum::{SpectrumSettings, SpectrumWindow},
+};
+
+use dynamics::PointSignal;
+pub(crate) use dynamics::ReductionKind;
+pub use dynamics::{
+    ManagedEffectiveSource, ManagedEffectiveSourceSubscription, ManagedPointSubscription,
+    ManagedReductionSource, ManagedReductionSubscription,
+};
+pub use media::ManagedMediaFeed;
+use media::MediaEndpoint;
+pub use recorder::ManagedRecorderReader;
+use recorder::{ReaderSlot, RecorderEndpoint};
+pub use subscriptions::{
+    ManagedLevelSubscription, ManagedLevelTopic, ManagedSignalSubscription,
+    ManagedSpectrumSubscription, ManagedSpectrumTopic, SubscriptionError,
+};
 
 #[derive(Default)]
 pub(crate) struct PreparedReaders {
@@ -794,14 +73,16 @@ pub(crate) struct SignalHub {
     pump_topic_checks: usize,
 }
 impl SignalHub {
-    pub(crate) fn new(config: moiren_signal::BusConfig) -> Result<Self, String> {
+    pub(crate) fn new(
+        config: moiren_signal::BusConfig,
+    ) -> Result<Self, moiren_signal::RegisterError> {
         Ok(Self {
             // The bus visits directory slots, including empty ones, and needs
             // separate visits to snapshot Latest and deliver each recipient.
             // A fixed small budget makes sparse, large-capacity hosts stale.
             pump_topic_checks: config.max_topics.saturating_mul(4),
             directory: Mutex::new(Directory {
-                bus: Bus::new(config).map_err(|error| error.to_string())?,
+                bus: Bus::new(config)?,
                 generation: 0,
                 reductions: BTreeMap::new(),
                 work_points: BTreeMap::new(),
@@ -960,7 +241,7 @@ impl SignalHub {
     pub(crate) fn subscribe_spectrum(
         &self,
         node: NodeId,
-    ) -> Result<ManagedSpectrumSubscription, String> {
+    ) -> Result<ManagedSpectrumSubscription, SubscriptionError> {
         let mut guard = self
             .directory
             .lock()
@@ -970,7 +251,7 @@ impl SignalHub {
             &mut directory.bus,
             directory.generation,
             directory.active_spectra.get(&node),
-            "spectrum signal is not prepared",
+            "spectrum signal",
         )?;
         Ok(ManagedSpectrumSubscription {
             owner_generation,
@@ -1071,7 +352,10 @@ impl SignalHub {
         }
     }
 
-    pub(crate) fn recorder_reader(&self, node: NodeId) -> Result<ManagedRecorderReader, String> {
+    pub(crate) fn recorder_reader(
+        &self,
+        node: NodeId,
+    ) -> Result<ManagedRecorderReader, SubscriptionError> {
         let directory = self
             .directory
             .lock()
@@ -1079,25 +363,21 @@ impl SignalHub {
         let (owner_generation, slot) = reader_handle(
             &directory.recorders,
             node,
-            "recorder reader is not prepared",
-            "recorder reader is not active",
+            "recorder reader",
+            "recorder reader",
         )?;
         Ok(ManagedRecorderReader {
             owner_generation,
             slot,
         })
     }
-    pub(crate) fn media_feed(&self, node: NodeId) -> Result<ManagedMediaFeed, String> {
+    pub(crate) fn media_feed(&self, node: NodeId) -> Result<ManagedMediaFeed, SubscriptionError> {
         let directory = self
             .directory
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let (owner_generation, slot) = reader_handle(
-            &directory.media,
-            node,
-            "media feed is not prepared",
-            "media feed is not active",
-        )?;
+        let (owner_generation, slot) =
+            reader_handle(&directory.media, node, "media feed", "media feed")?;
         // `reader_handle` only returns slots that currently hold an endpoint,
         // so its identity flag is always present here.
         let alive = slot
@@ -1112,14 +392,17 @@ impl SignalHub {
             alive,
         })
     }
-    pub(crate) fn subscribe_level(&self, node: NodeId) -> Result<ManagedLevelSubscription, String> {
+    pub(crate) fn subscribe_level(
+        &self,
+        node: NodeId,
+    ) -> Result<ManagedLevelSubscription, SubscriptionError> {
         let mut guard = self.directory.lock().unwrap_or_else(|p| p.into_inner());
         let directory = &mut *guard;
         let (owner_generation, subscriber) = subscribe_active(
             &mut directory.bus,
             directory.generation,
             directory.active_levels.get(&node),
-            "node level signal is not prepared",
+            "node level signal",
         )?;
         Ok(ManagedLevelSubscription {
             owner_generation,
@@ -1241,7 +524,7 @@ impl SignalHub {
     pub(crate) fn subscribe_compressor(
         &self,
         node: NodeId,
-    ) -> Result<ManagedSignalSubscription, String> {
+    ) -> Result<ManagedSignalSubscription, SubscriptionError> {
         let mut guard = self
             .directory
             .lock()
@@ -1255,7 +538,7 @@ impl SignalHub {
                 .get(&node)
                 .filter(|source| source.kind == ReductionKind::Compressor)
                 .map(|source| &source.topic),
-            "compressor signal is not prepared",
+            "compressor signal",
         )?;
         Ok(ManagedSignalSubscription {
             owner_generation,
@@ -1451,13 +734,13 @@ fn subscribe_active<T: Shape>(
     bus: &mut Bus,
     generation: u64,
     topic: Option<&Topic<T>>,
-    unprepared: &str,
-) -> Result<(u64, Subscriber<T>), String> {
-    let topic = topic.ok_or_else(|| unprepared.to_string())?;
+    unprepared: &'static str,
+) -> Result<(u64, Subscriber<T>), SubscriptionError> {
+    let topic = topic.ok_or(SubscriptionError::NotPrepared { topic: unprepared })?;
     Ok((
         generation,
         bus.subscribe(topic, Default::default())
-            .map_err(|error| error.to_string())?,
+            .map_err(SubscriptionError::Bus)?,
     ))
 }
 
@@ -1467,19 +750,19 @@ fn subscribe_active<T: Shape>(
 fn reader_handle<T>(
     slots: &BTreeMap<NodeId, ReaderSlot<T>>,
     node: NodeId,
-    unprepared: &str,
-    inactive: &str,
-) -> Result<(u64, ReaderSlot<T>), String> {
+    unprepared: &'static str,
+    inactive: &'static str,
+) -> Result<(u64, ReaderSlot<T>), SubscriptionError> {
     let slot = slots
         .get(&node)
         .cloned()
-        .ok_or_else(|| unprepared.to_string())?;
+        .ok_or(SubscriptionError::NotPrepared { topic: unprepared })?;
     let owner_generation = slot
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .as_ref()
         .map(|(generation, _)| *generation)
-        .ok_or_else(|| inactive.to_string())?;
+        .ok_or(SubscriptionError::NotActive { topic: inactive })?;
     Ok((owner_generation, slot))
 }
 
@@ -1641,6 +924,7 @@ mod scheduling_tests {
 mod reader_tests {
     use super::*;
     use crate::media::{MediaSettings, media_source};
+    use std::{io, sync::atomic::Ordering};
 
     /// A fresh control half for one test endpoint. The RT half is dropped with
     /// the helper: these tests only exercise the control-side claim protocol,
