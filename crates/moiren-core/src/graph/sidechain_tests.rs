@@ -10,8 +10,7 @@ fn out(graph: &LogicalGraph, node: NodeId) -> PortId {
 
 /// A sidechain input accepts any nonzero upstream width — its `nominal` is
 /// declared reference, never a connection limit — while the main input next
-/// to it stays strictly exact-width. `incoming_channels` reports what
-/// actually feeds the port, and occupancy rules are unchanged.
+/// to it stays strictly exact-width, and occupancy rules are unchanged.
 #[test]
 fn sidechain_inputs_accept_any_upstream_width_while_main_stays_exact() {
     let mut graph = LogicalGraph::new();
@@ -19,7 +18,6 @@ fn sidechain_inputs_accept_any_upstream_width_while_main_stays_exact() {
     graph.sync_plugin_ports(plugin, 1, &[2]).unwrap();
     let node = graph.get_node(plugin).unwrap();
     assert_eq!(node.inputs().len(), 2);
-    let main_in = node.inputs()[0].id();
     let sidechain = node.inputs()[1].id();
     assert_eq!(node.inputs()[0].constraint(), ChannelConstraint::Exact(1));
     assert_eq!(
@@ -34,12 +32,10 @@ fn sidechain_inputs_accept_any_upstream_width_while_main_stays_exact() {
     let edge = graph
         .connect(out(&graph, mono), sidechain, SendParams::default())
         .unwrap();
-    assert_eq!(graph.incoming_channels(sidechain), Some(1));
     graph.disconnect(edge).unwrap();
     graph
         .connect(out(&graph, stereo), sidechain, SendParams::default())
         .unwrap();
-    assert_eq!(graph.incoming_channels(sidechain), Some(2));
 
     // A wired sidechain input is occupied like any other input port, for
     // checks and connects alike.
@@ -56,10 +52,6 @@ fn sidechain_inputs_accept_any_upstream_width_while_main_stays_exact() {
         graph.can_connect(out(&graph, mono), in0(&graph, strict)),
         Err(GraphError::ChannelMismatch)
     );
-    // The query is honest about unwired inputs, outputs, and unknowns.
-    assert_eq!(graph.incoming_channels(main_in), None);
-    assert_eq!(graph.incoming_channels(out(&graph, mono)), None);
-    assert_eq!(graph.incoming_channels(PortId(u64::MAX)), None);
     graph.validate().unwrap();
 }
 
@@ -96,7 +88,6 @@ fn sidechain_edges_participate_in_cycle_detection() {
     graph
         .connect(out(&graph, branch), sidechain, SendParams::default())
         .unwrap();
-    assert_eq!(graph.incoming_channels(sidechain), Some(1));
     graph.validate().unwrap();
 }
 

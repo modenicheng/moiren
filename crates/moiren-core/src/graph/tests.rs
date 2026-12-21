@@ -371,6 +371,46 @@ fn every_kind_matches_its_declared_default_port_layout() {
     }
 }
 
+/// `strip_channels` computes its width without building a `PortLayout`, so
+/// it is a second fact maintained next to the first output declared there.
+/// This pins the two equivalent for every kind across channel counts.
+#[test]
+fn strip_channels_matches_the_first_output_of_every_port_layout() {
+    let kinds = [
+        NodeKind::Source,
+        NodeKind::Sink,
+        NodeKind::Gain,
+        NodeKind::Compressor,
+        NodeKind::Eq,
+        NodeKind::Gate,
+        NodeKind::Ducker,
+        NodeKind::Expander,
+        NodeKind::Limiter,
+        NodeKind::Delay,
+        NodeKind::Bus,
+        NodeKind::Pan,
+        NodeKind::ChannelMapper,
+        NodeKind::ChannelSplitter,
+        NodeKind::Recorder,
+        NodeKind::MediaPlaylist,
+        NodeKind::Meter,
+        NodeKind::SpectrumAnalyzer,
+        NodeKind::Plugin,
+    ];
+    for kind in kinds {
+        for channels in [0, 1, 2, 8] {
+            assert_eq!(
+                kind.strip_channels(channels),
+                kind.port_layout(channels)
+                    .outputs
+                    .first()
+                    .map_or(channels, |spec| spec.constraint.channels()),
+                "{kind:?} strip at {channels} channels"
+            );
+        }
+    }
+}
+
 /// Bus is the only kind with dynamic inputs; every appended input carries
 /// the layout's appendable spec (a Main port pinned to the node width).
 #[test]
