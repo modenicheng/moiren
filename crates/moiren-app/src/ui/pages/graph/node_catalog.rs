@@ -122,41 +122,43 @@ pub(crate) fn kind_title(kind: NodeKind) -> &'static str {
     }
 }
 
-/// The card icon for a kind. A Source's icon follows its presentation
+/// The card icon for a kind, resolved through the template's single glyph
+/// mapping ([`NodeTemplate::icon`]). A Source's icon follows its presentation
 /// class — the stored identity, never the live binding: what a source node
 /// *is* comes from [`SourceClass`] alone, and the binding only names where
 /// it is wired (see the binding chip and `source_name`).
 pub(crate) fn kind_icon(kind: NodeKind, source_class: Option<SourceClass>) -> &'static str {
     use moiren_core::graph::NodeKind::*;
-    match kind {
+    let template = match kind {
         Source => match source_class {
-            Some(SourceClass::Virtual) => VIRTUAL_DEVICE_ICON,
-            Some(SourceClass::Tone) => "wave",
+            Some(SourceClass::Virtual) => NodeTemplate::VirtualDevice,
+            Some(SourceClass::Tone) => NodeTemplate::Tone,
             // `None` only occurs on the frame before the render sync
             // materializes a class for a node that arrived without one;
-            // the physical glyph matches what materialization will pick
+            // the physical template matches what materialization will pick
             // for an unclassable node.
-            Some(SourceClass::Physical) | None => "mic",
+            Some(SourceClass::Physical) | None => NodeTemplate::Input,
         },
-        Sink => "speaker",
-        Bus => "git-merge",
-        Recorder => "radio",
-        MediaPlaylist => "playlist",
-        Meter => "activity",
-        SpectrumAnalyzer => "chart-histogram",
-        Delay => "clock",
-        Gain => "volume",
-        Pan => "arrows-horizontal",
-        Eq => "wave-square",
-        Compressor => "arrows-minimize",
-        Gate => "door",
-        Expander => "arrows-horizontal",
-        Ducker => "chevron-down",
-        Limiter => "wall",
-        ChannelSplitter => "route",
-        ChannelMapper => "route",
-        Plugin => "sliders",
-    }
+        Sink => NodeTemplate::Output,
+        Bus => NodeTemplate::Bus,
+        Recorder => NodeTemplate::Recorder,
+        MediaPlaylist => NodeTemplate::MediaPlaylist,
+        Meter => NodeTemplate::Meter,
+        SpectrumAnalyzer => NodeTemplate::Spectrum,
+        Delay => NodeTemplate::Delay,
+        Gain => NodeTemplate::Gain,
+        Pan => NodeTemplate::Balance,
+        Eq => NodeTemplate::Eq,
+        Compressor => NodeTemplate::Compressor,
+        Gate => NodeTemplate::Gate,
+        Expander => NodeTemplate::Expander,
+        Ducker => NodeTemplate::Ducker,
+        Limiter => NodeTemplate::Limiter,
+        ChannelSplitter => NodeTemplate::ChannelSplitter,
+        ChannelMapper => NodeTemplate::ChannelMapper,
+        Plugin => NodeTemplate::Plugin,
+    };
+    template.icon()
 }
 
 /// The icon name every virtual-device surface wears (template card,
@@ -294,10 +296,12 @@ impl NodeTemplate {
         })
     }
 
+    /// The template's glyph. This is the single icon mapping; kind-based
+    /// paints reach it through [`kind_icon`].
     pub fn icon(self) -> &'static str {
         match self {
             Self::Input => "mic",
-            Self::VirtualDevice => "repeat",
+            Self::VirtualDevice => VIRTUAL_DEVICE_ICON,
             Self::Tone => "wave",
             Self::MediaPlaylist => "playlist",
             Self::Recorder => "radio",
@@ -334,14 +338,22 @@ impl NodeTemplate {
             return true;
         }
         let keys = [self.title(), self.description(), self.group()];
-        let aliases: &[&str] = match self {
-            Self::Input => &["麦克风", "microphone"],
-            Self::Bus => &["总线", "mix bus"],
-            _ => &[],
+        // Search aliases are catalog keys of their own, so a copy change moves
+        // the search hits with it; the raw key still matches English queries.
+        let alias_key: Option<&str> = match self {
+            Self::Input => Some("Microphone"),
+            Self::Bus => Some("Bus"),
+            _ => None,
+        };
+        let alias_text = match self {
+            Self::Input => Some(t!("Microphone", locale = locale)),
+            Self::Bus => Some(t!("Bus", locale = locale)),
+            _ => None,
         };
         keys.into_iter()
-            .chain(aliases.iter().copied())
+            .chain(alias_key)
             .any(|text| text.to_lowercase().contains(&query))
+            || alias_text.is_some_and(|text| text.to_lowercase().contains(&query))
             || keys
                 .into_iter()
                 .any(|key| t!(key, locale = locale).to_lowercase().contains(&query))
