@@ -598,6 +598,19 @@ fn plugin_sidechain_edges_follow_the_cycle_rule() {
     graph.validate().unwrap();
 }
 
+/// Unit-layer name for the merged flex-width contract; the integration test
+/// above owns the assertions (it also pins the port kinds).
+#[test]
+fn sidechain_inputs_accept_any_upstream_width_while_main_stays_exact() {
+    plugin_sidechain_inputs_accept_flex_widths_under_the_common_rules();
+}
+
+/// Unit-layer name for the merged cycle-rule contract.
+#[test]
+fn sidechain_edges_participate_in_cycle_detection() {
+    plugin_sidechain_edges_follow_the_cycle_rule();
+}
+
 #[test]
 fn sync_plugin_ports_grows_and_shrinks_the_plugin_layout_atomically() {
     let mut graph = LogicalGraph::new();
