@@ -24,7 +24,6 @@ pub(in crate::ui::pages::graph) use media::{
     MediaRowContext, paint_media_row_content, warning_lead,
 };
 pub(in crate::ui) use meters::paint_meter_bars;
-pub(in crate::ui) use meters::{card_clip_hit, fader_clip_bounds};
 pub(in crate::ui) use recording::paint_recording_clocks;
 pub(in crate::ui) use shared::{CanvasShapesHandle, Paint};
 pub(in crate::ui) use spectrum::paint_spectrum_body;

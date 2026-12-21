@@ -29,7 +29,7 @@ pub enum HitTarget<'a> {
         node: &'a str,
         index: usize,
         row: super::ApplicationRowLayout,
-        control: super::super::virtual_apps::RowControl,
+        control: super::super::geometry::RowControl,
     },
     MatrixCell {
         node: &'a str,
@@ -409,11 +409,11 @@ impl CanvasFrame {
             // card drag or a selection. The painted lamp sits a few pixels
             // above the column, so the hit rect reaches up to it.
             if layout.virtual_fader {
-                use super::super::virtual_apps::hit_row;
+                use super::super::geometry::hit_row;
                 let cursor = point(local.0, local.1);
                 let meter = self.window_rect(layout.meter);
                 let pointer = point(px(window.0), px(window.1));
-                if super::super::graph_canvas_view::card_clip_hit(
+                if super::super::geometry::card_clip_hit(
                     meter,
                     node.channels,
                     layout.scale,
