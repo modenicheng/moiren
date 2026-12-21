@@ -618,7 +618,7 @@ fn playback_waits_for_late_producer_before_discarding_and_adopting_epoch() {
         "late old publication is included"
     );
     assert_eq!(consumer_ack.load(Ordering::Acquire), 1);
-    assert_eq!(source.observed_reset, 1);
+    assert_eq!(source.epoch.observed_reset, 1);
     producer.write_interleaved(&[0.25; 256]).unwrap();
     requested.store(2, Ordering::Release);
     producer_ack.store(2, Ordering::Release);
@@ -743,7 +743,7 @@ fn microphone_late_write_is_fenced_until_the_consumer_discards_it() {
         consumer.discard();
         consumer_ack.store(1, Ordering::Release);
         assert!(sink.synchronize_epoch());
-        assert_eq!(sink.observed_reset, 1);
+        assert_eq!(sink.epoch.observed_reset, 1);
         assert_eq!(consumer.available_frames(), 0);
     }
 }
@@ -912,7 +912,7 @@ fn microphone_backpressure_drops_new_without_requesting_a_reset(drift: bool, fre
         assert_eq!(requested.load(Ordering::Acquire), 0);
         assert_eq!(producer_ack.load(Ordering::Acquire), 0);
     }
-    assert_eq!(sink.observed_reset, 0);
+    assert_eq!(sink.epoch.observed_reset, 0);
 }
 
 #[test]

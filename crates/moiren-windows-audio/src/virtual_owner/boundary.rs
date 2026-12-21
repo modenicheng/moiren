@@ -149,6 +149,97 @@ struct EpochHandshake {
     consumer: Arc<AtomicU64>,
 }
 
+#[derive(Default)]
+struct EpochState {
+    reset_epoch: Option<Arc<AtomicU64>>,
+    observed_reset: u64,
+    handshake: Option<EpochHandshake>,
+}
+
+impl EpochState {
+    fn with_reset_epoch(&mut self, reset_epoch: Arc<AtomicU64>) {
+        self.observed_reset = self.handshake.as_ref().map_or_else(
+            || reset_epoch.load(Ordering::Acquire),
+            |handshake| handshake.consumer.load(Ordering::Acquire),
+        );
+        self.reset_epoch = Some(reset_epoch);
+    }
+
+    fn with_reset_fence(
+        &mut self,
+        reset_epoch: Arc<AtomicU64>,
+        producer_quiesced_epoch: Arc<AtomicU64>,
+        consumer_quiesced_epoch: Arc<AtomicU64>,
+    ) {
+        self.with_reset_epoch(reset_epoch);
+        self.with_epoch_handshake(producer_quiesced_epoch, consumer_quiesced_epoch);
+    }
+
+    fn with_epoch_handshake(
+        &mut self,
+        producer_quiesced_epoch: Arc<AtomicU64>,
+        consumer_quiesced_epoch: Arc<AtomicU64>,
+    ) {
+        self.observed_reset = consumer_quiesced_epoch.load(Ordering::Acquire);
+        self.handshake = Some(EpochHandshake {
+            producer: producer_quiesced_epoch,
+            consumer: consumer_quiesced_epoch,
+        });
+    }
+
+    fn is_current(&self) -> bool {
+        self.reset_epoch
+            .as_ref()
+            .is_none_or(|epoch| epoch.load(Ordering::Acquire) == self.observed_reset)
+    }
+
+    fn synchronize_producer_first(&mut self, reset: impl FnOnce()) -> bool {
+        let Some(epoch) = &self.reset_epoch else {
+            return true;
+        };
+        let current = epoch.load(Ordering::Acquire);
+        if current == self.observed_reset {
+            return true;
+        }
+        if let Some(handshake) = &self.handshake
+            && handshake.producer.load(Ordering::Acquire) != current
+        {
+            return false;
+        }
+        reset();
+        if epoch.load(Ordering::Acquire) != current {
+            return false;
+        }
+        if let Some(handshake) = &self.handshake {
+            handshake.consumer.store(current, Ordering::Release);
+        }
+        self.observed_reset = current;
+        true
+    }
+
+    fn synchronize_consumer_first(&mut self, reset: impl FnOnce()) -> bool {
+        let Some(epoch) = &self.reset_epoch else {
+            return true;
+        };
+        let current = epoch.load(Ordering::Acquire);
+        if current == self.observed_reset {
+            return true;
+        }
+        reset();
+        if let Some(handshake) = &self.handshake {
+            handshake.producer.store(current, Ordering::Release);
+            if handshake.consumer.load(Ordering::Acquire) != current {
+                return false;
+            }
+        }
+        if epoch.load(Ordering::Acquire) != current {
+            return false;
+        }
+        self.observed_reset = current;
+        true
+    }
+}
+
 impl ClockDrift {
     fn new(capacity: usize, transfer: usize) -> Result<Self, BackendError> {
         let headroom = capacity.saturating_sub(transfer) / 2;
@@ -282,11 +373,9 @@ pub struct VirtualPlaybackSource {
     resampler: Option<StereoResampler>,
     engine_sample_rate: u32,
     max_block_frames: usize,
-    reset_epoch: Option<Arc<AtomicU64>>,
-    observed_reset: u64,
+    epoch: EpochState,
     byte_budget: usize,
     drift: Option<ClockDrift>,
-    handshake: Option<EpochHandshake>,
     probe: Option<Arc<BoundaryProbe>>,
     /// Frames of exact-zero recovery edge remaining after a prime (re)arm.
     resume_mute: usize,
@@ -330,11 +419,9 @@ impl VirtualPlaybackSource {
             resampler: src,
             engine_sample_rate,
             max_block_frames: frames,
-            reset_epoch: None,
-            observed_reset: 0,
+            epoch: EpochState::default(),
             byte_budget: budget,
             drift: None,
-            handshake: None,
             probe: None,
             resume_mute: 0,
         })
@@ -375,24 +462,24 @@ impl VirtualPlaybackSource {
     }
 
     pub fn with_reset_epoch(mut self, reset_epoch: Arc<AtomicU64>) -> Self {
-        self.observed_reset = self.handshake.as_ref().map_or_else(
-            || reset_epoch.load(Ordering::Acquire),
-            |handshake| handshake.consumer.load(Ordering::Acquire),
-        );
-        self.reset_epoch = Some(reset_epoch);
+        self.epoch.with_reset_epoch(reset_epoch);
         self
     }
 
     /// Attach the provider's requested epoch and both quiescence fences off RT.
     /// A reset requested during preparation still requires the full handshake.
     pub fn with_reset_fence(
-        self,
+        mut self,
         reset_epoch: Arc<AtomicU64>,
         producer_quiesced_epoch: Arc<AtomicU64>,
         consumer_quiesced_epoch: Arc<AtomicU64>,
     ) -> Self {
-        self.with_reset_epoch(reset_epoch)
-            .with_epoch_handshake(producer_quiesced_epoch, consumer_quiesced_epoch)
+        self.epoch.with_reset_fence(
+            reset_epoch,
+            producer_quiesced_epoch,
+            consumer_quiesced_epoch,
+        );
+        self
     }
 
     /// Pair with the provider's two-phase reset. Only a quiesced producer can
@@ -402,48 +489,28 @@ impl VirtualPlaybackSource {
         producer_quiesced_epoch: Arc<AtomicU64>,
         consumer_quiesced_epoch: Arc<AtomicU64>,
     ) -> Self {
-        self.observed_reset = consumer_quiesced_epoch.load(Ordering::Acquire);
-        self.handshake = Some(EpochHandshake {
-            producer: producer_quiesced_epoch,
-            consumer: consumer_quiesced_epoch,
-        });
+        self.epoch
+            .with_epoch_handshake(producer_quiesced_epoch, consumer_quiesced_epoch);
         self
     }
 
     fn synchronize_epoch(&mut self) -> bool {
-        let Some(epoch) = &self.reset_epoch else {
-            return true;
-        };
-        let current = epoch.load(Ordering::Acquire);
-        if current == self.observed_reset {
-            return true;
-        }
-        if let Some(handshake) = &self.handshake
-            && handshake.producer.load(Ordering::Acquire) != current
-        {
-            return false;
-        }
-        self.carrier.discard();
-        if let Some(src) = &mut self.resampler {
-            src.reset();
-        }
-        if let Some(drift) = &mut self.drift {
-            drift.reset();
-        }
-        if epoch.load(Ordering::Acquire) != current {
-            return false;
-        }
-        if let Some(handshake) = &self.handshake {
-            handshake.consumer.store(current, Ordering::Release);
-        }
-        self.observed_reset = current;
-        true
-    }
-
-    fn epoch_current(&self) -> bool {
-        self.reset_epoch
-            .as_ref()
-            .is_none_or(|epoch| epoch.load(Ordering::Acquire) == self.observed_reset)
+        let Self {
+            epoch,
+            carrier,
+            resampler,
+            drift,
+            ..
+        } = self;
+        epoch.synchronize_producer_first(|| {
+            carrier.discard();
+            if let Some(src) = resampler {
+                src.reset();
+            }
+            if let Some(drift) = drift {
+                drift.reset();
+            }
+        })
     }
 }
 
@@ -567,7 +634,7 @@ impl VirtualPlaybackSource {
             }
             #[cfg(test)]
             tests::before_transfer_return();
-            if !self.epoch_current() {
+            if !self.epoch.is_current() {
                 output.clear();
                 return short(output.frames());
             }
@@ -594,7 +661,7 @@ impl VirtualPlaybackSource {
         }
         #[cfg(test)]
         tests::before_transfer_return();
-        if !self.epoch_current() {
+        if !self.epoch.is_current() {
             output.clear();
             return short(output.frames());
         }
@@ -613,11 +680,9 @@ pub struct VirtualMicrophoneSink {
     resampler: Option<StereoResampler>,
     engine_sample_rate: u32,
     max_block_frames: usize,
-    reset_epoch: Option<Arc<AtomicU64>>,
-    observed_reset: u64,
+    epoch: EpochState,
     byte_budget: usize,
     drift: Option<ClockDrift>,
-    handshake: Option<EpochHandshake>,
     probe: Option<Arc<BoundaryProbe>>,
 }
 
@@ -657,11 +722,9 @@ impl VirtualMicrophoneSink {
             resampler: src,
             engine_sample_rate,
             max_block_frames: frames,
-            reset_epoch: None,
-            observed_reset: 0,
+            epoch: EpochState::default(),
             byte_budget: budget,
             drift: None,
-            handshake: None,
             probe: None,
         })
     }
@@ -696,24 +759,24 @@ impl VirtualMicrophoneSink {
     }
 
     pub fn with_reset_epoch(mut self, reset_epoch: Arc<AtomicU64>) -> Self {
-        self.observed_reset = self.handshake.as_ref().map_or_else(
-            || reset_epoch.load(Ordering::Acquire),
-            |handshake| handshake.consumer.load(Ordering::Acquire),
-        );
-        self.reset_epoch = Some(reset_epoch);
+        self.epoch.with_reset_epoch(reset_epoch);
         self
     }
 
     /// Attach the provider's requested epoch and both quiescence fences off RT.
     /// Graph publication pauses until the native consumer acknowledges reset.
     pub fn with_reset_fence(
-        self,
+        mut self,
         reset_epoch: Arc<AtomicU64>,
         producer_quiesced_epoch: Arc<AtomicU64>,
         consumer_quiesced_epoch: Arc<AtomicU64>,
     ) -> Self {
-        self.with_reset_epoch(reset_epoch)
-            .with_epoch_handshake(producer_quiesced_epoch, consumer_quiesced_epoch)
+        self.epoch.with_reset_fence(
+            reset_epoch,
+            producer_quiesced_epoch,
+            consumer_quiesced_epoch,
+        );
+        self
     }
 
     /// The graph producer stops before releasing its fence. Native may then
@@ -723,49 +786,32 @@ impl VirtualMicrophoneSink {
         producer_quiesced_epoch: Arc<AtomicU64>,
         consumer_quiesced_epoch: Arc<AtomicU64>,
     ) -> Self {
-        self.observed_reset = consumer_quiesced_epoch.load(Ordering::Acquire);
-        self.handshake = Some(EpochHandshake {
-            producer: producer_quiesced_epoch,
-            consumer: consumer_quiesced_epoch,
-        });
+        self.epoch
+            .with_epoch_handshake(producer_quiesced_epoch, consumer_quiesced_epoch);
         self
     }
 
     fn synchronize_epoch(&mut self) -> bool {
-        let Some(epoch) = &self.reset_epoch else {
-            return true;
-        };
-        let current = epoch.load(Ordering::Acquire);
-        if current == self.observed_reset {
-            return true;
-        }
-        if let Some(src) = &mut self.resampler {
-            src.reset();
-        }
-        if let Some(drift) = &mut self.drift {
-            drift.reset();
-        }
-        if let Some(handshake) = &self.handshake {
-            handshake.producer.store(current, Ordering::Release);
-            if handshake.consumer.load(Ordering::Acquire) != current {
-                return false;
+        let Self {
+            epoch,
+            resampler,
+            drift,
+            ..
+        } = self;
+        epoch.synchronize_consumer_first(|| {
+            if let Some(src) = resampler {
+                src.reset();
             }
-        }
-        if epoch.load(Ordering::Acquire) != current {
-            return false;
-        }
-        self.observed_reset = current;
-        true
+            if let Some(drift) = drift {
+                drift.reset();
+            }
+        })
     }
 
     fn finish_transfer(&mut self, report: BoundaryReport, frames: usize) -> BoundaryReport {
         #[cfg(test)]
         tests::before_transfer_return();
-        if self
-            .reset_epoch
-            .as_ref()
-            .is_some_and(|epoch| epoch.load(Ordering::Acquire) != self.observed_reset)
-        {
+        if !self.epoch.is_current() {
             // A publication may have crossed the request. Releasing producer
             // quiescence only after it completed makes the worker's discard
             // cover that last old write, before any fresh PCM submission.
