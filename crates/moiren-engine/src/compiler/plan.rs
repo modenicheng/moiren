@@ -159,6 +159,56 @@ impl<S: ProcessingSample> Builder<S> {
         work_point: Option<crate::processor::builtin::PointPublisher>,
         binding: Option<Binding<S>>,
     ) -> Result<ProcessorId, CompileError> {
+        /// Lowers one dynamics node through the shared protocol: take the
+        /// binding's settings and optional signal payload (defaults without
+        /// a binding), let the kernel's own `prepare` reserve the processor
+        /// id for both schema and instance, attach the signal publishers
+        /// with the call-site wiring, then let the kernel take the node's
+        /// work-point publisher. Each `NodeKind` arm stays explicit and names
+        /// its kernel, binding variant and wiring.
+        macro_rules! lower_dynamics {
+            ($kernel:ident, $binding:ident, $attach:expr) => {{
+                let (settings, signals) = match binding {
+                    Some(Binding::$binding(settings, signals)) => (settings, signals),
+                    _ => (Default::default(), None),
+                };
+                let (kernel, specs) = $kernel::prepare(channels, self.reserved_id()?, settings)
+                    .map_err(RuntimeError::from)?;
+                let kernel = ($attach)(kernel, channels, signals);
+                self.prepared(kernel.with_point(work_point), specs)?
+            }};
+        }
+        /// The signal wiring shared by the kernels that accept both the
+        /// legacy reduction-only binding and the paired topics (`Compressor`,
+        /// `Gate`, `Limiter`): a paired [`DynamicsBinding`] builds the paired
+        /// publishers, a reduction-only one keeps the frozen single-topic
+        /// shape. `Expander` always pairs and `Ducker` adds its detector-level
+        /// publisher, so those two wire their signals in their own arm.
+        macro_rules! lower_paired_dynamics {
+            ($kernel:ident, $binding:ident) => {
+                lower_dynamics!(
+                    $kernel,
+                    $binding,
+                    |kernel, channels, signals| match signals {
+                        Some(DynamicsBinding {
+                            reduction,
+                            effective_source: Some(effective_source),
+                        }) => $kernel::with_signals(
+                            channels,
+                            DynamicsPublishers {
+                                reduction,
+                                effective_source,
+                            },
+                        ),
+                        Some(DynamicsBinding {
+                            reduction,
+                            effective_source: None,
+                        }) => $kernel::with_signal(channels, reduction),
+                        None => kernel,
+                    }
+                )
+            };
+        }
         Ok(match kind {
             NodeKind::Source | NodeKind::Sink | NodeKind::MediaPlaylist => match binding {
                 Some(Binding::Io(processor)) => self.processor(BoundIo(processor))?,
@@ -193,34 +243,7 @@ impl<S: ProcessingSample> Builder<S> {
                     .extend(Pan::parameters(processor, position, mono, swap));
                 processor
             }
-            NodeKind::Compressor => {
-                let (settings, signals) =
-                    if let Some(Binding::Compressor(settings, signals)) = binding {
-                        (settings, signals)
-                    } else {
-                        (Default::default(), None)
-                    };
-                let (kernel, specs) = Compressor::prepare(channels, self.reserved_id()?, settings)
-                    .map_err(RuntimeError::from)?;
-                let kernel = match signals {
-                    Some(DynamicsBinding {
-                        reduction,
-                        effective_source: Some(source),
-                    }) => Compressor::with_signals(
-                        channels,
-                        DynamicsPublishers {
-                            reduction,
-                            effective_source: source,
-                        },
-                    ),
-                    Some(DynamicsBinding {
-                        reduction,
-                        effective_source: None,
-                    }) => Compressor::with_signal(channels, reduction),
-                    None => kernel,
-                };
-                self.prepared(kernel.with_point(work_point), specs)?
-            }
+            NodeKind::Compressor => lower_paired_dynamics!(Compressor, Compressor),
             NodeKind::Eq => {
                 let settings = match binding {
                     Some(Binding::Eq(settings)) => settings,
@@ -231,85 +254,28 @@ impl<S: ProcessingSample> Builder<S> {
                 self.prepared(kernel, specs)?
             }
             NodeKind::Ducker => {
-                let (settings, signals) = match binding {
-                    Some(Binding::Ducker(settings, signals)) => (settings, signals),
-                    _ => (Default::default(), None),
-                };
-                let (kernel, specs) = Ducker::prepare(channels, self.reserved_id()?, settings)
-                    .map_err(RuntimeError::from)?;
-                let kernel = match signals {
+                lower_dynamics!(Ducker, Ducker, |kernel: Ducker,
+                                                 _channels: usize,
+                                                 signals: Option<(
+                    DynamicsPublishers,
+                    moiren_signal::PreparedPublisher<moiren_signal::LatestValue<f32>>,
+                )>| match signals {
                     Some((publishers, detector_level)) => {
                         kernel.with_signals(publishers, detector_level)
                     }
                     None => kernel,
-                };
-                self.prepared(kernel.with_point(work_point), specs)?
+                })
             }
-            NodeKind::Expander => {
-                let (settings, signals) = match binding {
-                    Some(Binding::Expander(settings, signals)) => (settings, signals),
-                    _ => (Default::default(), None),
-                };
-                let (kernel, specs) = Expander::prepare(channels, self.reserved_id()?, settings)
-                    .map_err(RuntimeError::from)?;
-                let kernel = match signals {
+            NodeKind::Expander => lower_dynamics!(
+                Expander,
+                Expander,
+                |kernel, channels, signals| match signals {
                     Some(publishers) => Expander::with_signals(channels, publishers),
                     None => kernel,
-                };
-                self.prepared(kernel.with_point(work_point), specs)?
-            }
-            NodeKind::Gate => {
-                let (settings, signals) = match binding {
-                    Some(Binding::Gate(settings, signals)) => (settings, signals),
-                    _ => (Default::default(), None),
-                };
-                let (kernel, specs) = Gate::prepare(channels, self.reserved_id()?, settings)
-                    .map_err(RuntimeError::from)?;
-                let kernel = match signals {
-                    Some(DynamicsBinding {
-                        reduction,
-                        effective_source: Some(source),
-                    }) => Gate::with_signals(
-                        channels,
-                        DynamicsPublishers {
-                            reduction,
-                            effective_source: source,
-                        },
-                    ),
-                    Some(DynamicsBinding {
-                        reduction,
-                        effective_source: None,
-                    }) => Gate::with_signal(channels, reduction),
-                    None => kernel,
-                };
-                self.prepared(kernel.with_point(work_point), specs)?
-            }
-            NodeKind::Limiter => {
-                let (settings, signals) = match binding {
-                    Some(Binding::Limiter(settings, signals)) => (settings, signals),
-                    _ => (Default::default(), None),
-                };
-                let (kernel, specs) = Limiter::prepare(channels, self.reserved_id()?, settings)
-                    .map_err(RuntimeError::from)?;
-                let kernel = match signals {
-                    Some(DynamicsBinding {
-                        reduction,
-                        effective_source: Some(source),
-                    }) => Limiter::with_signals(
-                        channels,
-                        DynamicsPublishers {
-                            reduction,
-                            effective_source: source,
-                        },
-                    ),
-                    Some(DynamicsBinding {
-                        reduction,
-                        effective_source: None,
-                    }) => Limiter::with_signal(channels, reduction),
-                    None => kernel,
-                };
-                self.prepared(kernel.with_point(work_point), specs)?
-            }
+                }
+            ),
+            NodeKind::Gate => lower_paired_dynamics!(Gate, Gate),
+            NodeKind::Limiter => lower_paired_dynamics!(Limiter, Limiter),
             NodeKind::Delay => {
                 let settings = match binding {
                     Some(Binding::Delay(settings)) => settings,
