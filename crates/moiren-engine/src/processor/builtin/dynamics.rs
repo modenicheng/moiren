@@ -1,11 +1,15 @@
-//! Shared support for the fixed-schema float builtin kernels (compressor,
-//! gate, limiter, EQ). Every helper is a pure computation with no allocation
-//! or locking, so each is equally safe on the control and render sides.
+//! Shared support for the fixed-schema float builtin kernels. The consumer
+//! list is: compressor, gate/expander (the expander wraps the gate's
+//! detector), limiter and ducker, which use the full helper set, plus EQ,
+//! which uses only the schema/IO helpers. Every helper is a pure computation
+//! with no allocation or locking, so each is equally safe on the control and
+//! render sides. [`super::sidechain`] serves the same dynamics kernels and
+//! links here instead of keeping its own consumer list.
 use super::super::ProcessorError;
 use super::MAX_CHANNELS;
 use crate::{
     buffer::PreparedIo,
-    control::{ParamDomain, ParamSpec, ProcessParameters},
+    control::{FloatRamp, ParamDomain, ParamSpec, ProcessParameters},
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 
@@ -242,19 +246,48 @@ pub(crate) fn sanitize_sample_rate(sample_rate: f64) -> f64 {
     }
 }
 
-/// One-pole step from `current` toward `target` with time constant `ms`.
+/// One-pole step from `current` toward `target` with time constant `ms`,
+/// applying the fraction [`smooth_coefficient`] formed for that constant.
 ///
 /// The coefficient is formed with `exp_m1` because `1 - exp(-x)` suffers
 /// catastrophic cancellation for small `x`: the subtraction discards the low
 /// bits of `exp`, so slow ramps lose precision and freeze entirely once
 /// `exp(-x)` rounds to `1.0`. `-exp_m1(-x)` keeps full relative accuracy for
 /// every representable smoothing constant.
-pub(crate) fn smooth(current: f64, target: f64, ms: f64, sample_rate: f64) -> f64 {
+pub(crate) fn smooth_step(current: f64, target: f64, ms: f64, coefficient: f64) -> f64 {
     if ms == 0.0 {
         target
     } else {
-        current + (target - current) * -(-1000.0 / (ms * sample_rate)).exp_m1()
+        current + (target - current) * coefficient
     }
+}
+
+/// The per-sample fraction [`smooth_step`] advances by for `ms` at
+/// `sample_rate`. Forming it once per block for completed ramps (audit
+/// 05-k1) takes the `exp_m1` out of the sample loop; the value is identical
+/// to the fraction the kernels' per-sample paths formed before.
+pub(crate) fn smooth_coefficient(ms: f64, sample_rate: f64) -> f64 {
+    -(-1000.0 / (ms * sample_rate)).exp_m1()
+}
+
+/// Block-level hoist of completed ramps (audit 05-k1): `FloatRamp::sample`
+/// returns the bare target once a ramp completes, so when every ramp in the
+/// block has finished, the targets collected here are bit-identical to the
+/// per-frame samples the kernel would take. One still-active ramp yields
+/// `None` and the kernel keeps its per-frame path.
+pub(crate) fn constant_ramp_values<const N: usize>(ramps: &[FloatRamp; N]) -> Option<[f64; N]> {
+    let mut values = [0.0; N];
+    ramps
+        .iter()
+        .zip(values.iter_mut())
+        .all(|(ramp, slot)| match ramp.constant_value() {
+            Some(value) => {
+                *slot = value;
+                true
+            }
+            None => false,
+        })
+        .then_some(values)
 }
 
 /// One float parameter's effective value: recorded intent over the settings
@@ -424,7 +457,7 @@ mod tests {
         let steps = 240_000_u64;
         let mut current = 0.0;
         for _ in 0..steps {
-            current = smooth(current, 1.0, ms, sr);
+            current = smooth_step(current, 1.0, ms, smooth_coefficient(ms, sr));
         }
         let expected = -(-(steps as f64) / samples).exp_m1();
         assert!((current - expected).abs() <= expected * 1e-9);

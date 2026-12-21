@@ -1299,3 +1299,47 @@ fn the_paired_effective_source_signal_reports_the_observed_source() {
         EffectiveSource::External
     );
 }
+
+/// Audit 05-k1 acceptance: with every parameter at rest, the hoisted
+/// block-constant path renders bit-identically to the per-frame path. The
+/// per-frame twin re-commits a same-value one-frame threshold retarget at
+/// every block boundary, so `FloatRamp::constant_value` is `None` for the
+/// whole render while every sample still equals the bare target.
+#[test]
+fn static_parameters_render_bit_identically_through_the_per_frame_path() {
+    let settings = LimiterSettings {
+        threshold_db: -6.0,
+        release_ms: 40.0,
+        input_gain_db: 3.0,
+        ..LimiterSettings::default()
+    };
+    let frames = 24;
+    let main = vec![
+        (0..frames)
+            .map(|frame| ((frame * 5 + 3) % 11) as f64 / 11.0)
+            .collect::<Vec<_>>(),
+        (0..frames)
+            .map(|frame| ((frame * 7 + 5) % 13) as f64 / 13.0)
+            .collect::<Vec<_>>(),
+    ];
+    let render = |events: &[(ParameterId, u64, ParamValue, u32)]| {
+        render_kernel::<f64, _>(
+            Limiter::new(2),
+            Limiter::parameters(PROCESSOR, settings).to_vec(),
+            &main,
+            None,
+            &[8, 8, 8],
+            false,
+            events,
+            48_000.0,
+        )
+    };
+    let hoisted = render(&[]);
+    let per_frame = render(&[
+        (Limiter::THRESHOLD, 0, ParamValue::Float(-6.0), 1),
+        (Limiter::THRESHOLD, 8, ParamValue::Float(-6.0), 1),
+        (Limiter::THRESHOLD, 16, ParamValue::Float(-6.0), 1),
+    ]);
+    assert_equal(&hoisted[0], &per_frame[0]);
+    assert_equal(&hoisted[1], &per_frame[1]);
+}
