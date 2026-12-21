@@ -42,7 +42,7 @@ pub(super) async fn capture(
     window: AnyWindowHandle,
     shell: &Entity<StudioShell>,
     directory: &std::path::Path,
-    save: &impl Fn(&mut AsyncApp, std::path::PathBuf),
+    save: &CaptureShot<'_>,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
     let viewport = size(px(1440.), px(900.));
