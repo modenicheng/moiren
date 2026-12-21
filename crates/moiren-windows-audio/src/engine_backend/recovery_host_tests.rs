@@ -9,6 +9,9 @@
 //! so that relative mount stays short and recovery changes land in the same
 //! review. Run it with
 //! `cargo test --locked --manifest-path tools/rt-check/Cargo.toml`.
+#[path = "tests/support.rs"]
+mod support;
+use self::support::Gate;
 use super::{
     observations::{
         Counters, ProfessionalObservationSnapshot, ProfessionalObservations,
@@ -41,7 +44,7 @@ use moiren_engine::{
 use std::{
     marker::PhantomData,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -93,34 +96,6 @@ enum Event {
     AuxiliaryDrop,
     EngineDrop(thread::ThreadId),
     RenderThread(thread::ThreadId),
-}
-
-#[derive(Default)]
-struct Gate {
-    entered: AtomicBool,
-    released: Mutex<bool>,
-    wake: Condvar,
-}
-
-impl Gate {
-    fn pause(&self) {
-        let guard = self.released.lock().unwrap();
-        self.entered.store(true, Ordering::Release);
-        let (guard, timeout) = self
-            .wake
-            .wait_timeout_while(guard, TIMEOUT, |released| !*released)
-            .unwrap();
-        assert!(*guard && !timeout.timed_out(), "test gate was not released");
-    }
-
-    fn release(&self) {
-        *self.released.lock().unwrap() = true;
-        self.wake.notify_all();
-    }
-
-    fn entered(&self) {
-        wait_for(|| self.entered.load(Ordering::Acquire));
-    }
 }
 
 #[derive(Clone, Copy, Debug)]

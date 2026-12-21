@@ -6,14 +6,18 @@ use crate::virtual_owner::{
 };
 use moiren_engine::{
     boundary::{AudioReader, AudioWriter, audio_bridge},
-    host::{AbsentKind, OwnerStatus, UnavailableKind},
+    host::{OwnerStatus, UnavailableKind},
 };
 use std::{
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
+};
+
+pub(super) use super::support::{
+    Faults, Gate, absence_error, native_error, session_error, wait_until,
 };
 
 #[derive(Default)]
@@ -163,13 +167,6 @@ impl Drop for FakeSession {
         self.probe.dropped.fetch_add(1, Ordering::AcqRel);
     }
 }
-pub(super) fn session_error() -> BackendError {
-    BackendError::ResourceUnavailable {
-        kind: UnavailableKind::PlatformFailure,
-        detail: "injected VAD session failure".into(),
-    }
-}
-
 pub(super) struct FakeClockFactory(pub Arc<Probe>);
 impl VirtualClockFactory for FakeClockFactory {
     fn prepare(&self, _: crate::StopSignal) -> Result<Box<dyn VirtualRealtimeClock>, BackendError> {
@@ -197,57 +194,6 @@ impl VirtualRealtimeClock for FakeClock {
         self.now += ticks;
         std::thread::sleep(Duration::from_millis(1));
         Ok(ClockWake::Timer)
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Faults {
-    pub open: bool,
-    pub start: bool,
-    pub wait: bool,
-    pub stop: bool,
-    pub release: bool,
-    pub drop: bool,
-    pub recover: bool,
-    pub wrong_rate: bool,
-    pub wrong_format: bool,
-    pub wrong_period: bool,
-    /// `stop()` blocks on the teardown gate — a wedged driver release.
-    pub hang_stop: bool,
-    /// `wait()` blocks on the teardown gate from the first call — a worker
-    /// wedged mid-run.
-    pub hang_wait: bool,
-}
-
-/// One-shot release latch: fake factories block on [`Gate::wait`] like a
-/// wedged driver call until the test opens (or never opens) the gate. The
-/// entry count lets tests prove the wedged call was actually entered before
-/// they cancel — otherwise a worker can observe the stop before it ever
-/// blocks, and the teardown under test never happens.
-#[derive(Clone, Default)]
-pub(super) struct Gate {
-    latch: Arc<(Mutex<bool>, std::sync::Condvar)>,
-    entered: Arc<AtomicUsize>,
-}
-impl Gate {
-    pub fn wait(&self) {
-        self.entered.fetch_add(1, Ordering::AcqRel);
-        let (lock, cvar) = &*self.latch;
-        let mut opened = lock.lock().unwrap();
-        while !*opened {
-            opened = cvar.wait(opened).unwrap();
-        }
-    }
-    pub fn open(&self) {
-        let (lock, cvar) = &*self.latch;
-        let mut opened = lock.lock().unwrap();
-        *opened = true;
-        cvar.notify_all();
-    }
-    /// How many callers are inside (or have passed through) `wait` while the
-    /// gate is still closed.
-    pub fn entered(&self) -> usize {
-        self.entered.load(Ordering::Acquire)
     }
 }
 
@@ -448,23 +394,5 @@ impl Drop for FakeNative {
     fn drop(&mut self) {
         self.probe.dropped.fetch_add(1, Ordering::AcqRel);
         assert!(!self.faults.drop, "injected native drop panic");
-    }
-}
-pub(super) fn native_error(phase: &str) -> BackendError {
-    BackendError::Failed(format!("injected native {phase} failure"))
-}
-/// The runtime-unplug absence class a real WASAPI stream reports from its
-/// endpoint-invalidation latch.
-pub(super) fn absence_error() -> BackendError {
-    BackendError::ResourceAbsent {
-        kind: AbsentKind::RemovedOrInactive,
-        detail: "selected WASAPI endpoint was removed or became inactive".into(),
-    }
-}
-pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !condition() {
-        assert!(Instant::now() < deadline, "fake owner watchdog");
-        std::thread::yield_now();
     }
 }

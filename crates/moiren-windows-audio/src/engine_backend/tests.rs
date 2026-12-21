@@ -9,6 +9,8 @@ use moiren_engine::{
 #[path = "tests/fakes.rs"]
 mod fakes;
 use fakes::*;
+#[path = "tests/support.rs"]
+mod support;
 use std::sync::atomic::Ordering;
 
 #[path = "tests/mixed_native.rs"]
