@@ -495,7 +495,7 @@ impl VadSession {
             .name("moiren-vad-pcm".into())
             .spawn(move || {
                 thread_guard.enter();
-                run_worker(config, worker_state)
+                run_worker_thread(config, worker_state)
             })
             .map_err(|error| {
                 state.drained.store(true, Ordering::Release);
@@ -585,7 +585,7 @@ impl Drop for VadSession {
     }
 }
 
-fn run_worker(config: WorkerConfig, state: Arc<SessionState>) {
+fn run_worker_thread(config: WorkerConfig, state: Arc<SessionState>) {
     // Match the physical paths' scheduling class: this thread paces bounded
     // PCM IO against native deadlines. Registration failure is non-fatal.
     let _mmcss = crate::win32_raii::Mmcss::audio();
@@ -596,11 +596,11 @@ fn run_worker(config: WorkerConfig, state: Arc<SessionState>) {
             channels,
             writer,
             byte_budget,
-        } => run_playback(
+        } => run_worker(
+            PlaybackIo::new(writer),
             control,
             endpoint,
             channels,
-            Some(writer),
             byte_budget,
             &state,
         ),
@@ -610,11 +610,11 @@ fn run_worker(config: WorkerConfig, state: Arc<SessionState>) {
             channels,
             reader,
             byte_budget,
-        } => run_microphone(
+        } => run_worker(
+            MicrophoneIo::new(reader),
             control,
             endpoint,
             channels,
-            Some(reader),
             byte_budget,
             &state,
         ),
@@ -629,23 +629,281 @@ fn run_worker(config: WorkerConfig, state: Arc<SessionState>) {
             .unwrap_or_else(|poison| poison.into_inner()) = Some(error);
         state.set_phase(WorkerPhase::Failed);
     }
-    // run_* (or unwinding) has dropped/drained every overlapped PCM slot.
+    // run_worker (or unwinding) has dropped/drained every overlapped PCM slot.
     state.drained.store(true, Ordering::Release);
 }
 
-fn run_playback(
+trait DirectionIo {
+    type Carrier;
+
+    fn take_carrier(&mut self) -> Self::Carrier;
+    fn restore_carrier(&mut self, carrier: Self::Carrier);
+    fn quiesce(
+        &mut self,
+        state: &SessionState,
+        observed_reset: &mut u64,
+        retired: &mut RetiredPcm,
+    ) -> bool;
+    fn owner_missing(&self) -> bool;
+    fn prepare(
+        &mut self,
+        control: &mut ControlClient,
+        current: super::EndpointSnapshot,
+        channels: Channels,
+        byte_budget: usize,
+    ) -> Result<(), BackendError>;
+    fn pump(
+        &mut self,
+        state: &SessionState,
+        observed_reset: u64,
+    ) -> Result<pcm_worker::PumpState, BackendError>;
+    fn wait(&mut self, state: &SessionState, observed_reset: u64) -> Result<(), BackendError>;
+    fn teardown(&mut self, retired: &mut RetiredPcm);
+}
+
+struct PlaybackIo {
+    owner: Option<PcmOwner>,
+    bridge: Option<PcmPlaybackBridge>,
+    tickets: Vec<PcmTicket>,
+    order: pcm_worker::PacketOrder,
+    carrier: Option<AudioWriter<f32>>,
+}
+
+impl PlaybackIo {
+    fn new(carrier: AudioWriter<f32>) -> Self {
+        Self {
+            owner: None,
+            bridge: None,
+            tickets: Vec::with_capacity(super::REQUEST_SLOTS),
+            order: pcm_worker::PacketOrder::default(),
+            carrier: Some(carrier),
+        }
+    }
+}
+
+impl DirectionIo for PlaybackIo {
+    type Carrier = AudioWriter<f32>;
+
+    fn take_carrier(&mut self) -> AudioWriter<f32> {
+        self.carrier.take().expect("playback carrier is free")
+    }
+
+    fn restore_carrier(&mut self, carrier: AudioWriter<f32>) {
+        self.carrier = Some(carrier);
+    }
+
+    fn quiesce(
+        &mut self,
+        state: &SessionState,
+        observed_reset: &mut u64,
+        retired: &mut RetiredPcm,
+    ) -> bool {
+        pcm_worker::quiesce_playback(state, observed_reset, || self.teardown(retired))
+    }
+
+    fn owner_missing(&self) -> bool {
+        self.owner.is_none()
+    }
+
+    fn prepare(
+        &mut self,
+        control: &mut ControlClient,
+        current: super::EndpointSnapshot,
+        channels: Channels,
+        byte_budget: usize,
+    ) -> Result<(), BackendError> {
+        let shape = current
+            .pcm_shape(control.capabilities())
+            .map_err(|e| client_error(e.into()))?;
+        let carrier = self.take_carrier();
+        self.bridge = Some(PcmPlaybackBridge::new(
+            channels,
+            shape.format(),
+            shape.frames() as usize,
+            byte_budget,
+            carrier,
+        )?);
+        self.owner = Some(control.pcm_owner(current).map_err(client_error)?);
+        self.tickets.clear();
+        self.order = pcm_worker::PacketOrder::default();
+        Ok(())
+    }
+
+    fn pump(
+        &mut self,
+        state: &SessionState,
+        observed_reset: u64,
+    ) -> Result<pcm_worker::PumpState, BackendError> {
+        pcm_worker::playback(
+            self.owner.as_mut().expect("playback owner"),
+            self.bridge.as_mut().expect("playback bridge"),
+            &mut self.tickets,
+            &mut self.order,
+            state,
+            observed_reset,
+        )
+    }
+
+    fn wait(&mut self, state: &SessionState, observed_reset: u64) -> Result<(), BackendError> {
+        pcm_worker::wait_for_activity(
+            self.owner.as_mut().expect("playback owner"),
+            &self.tickets,
+            state,
+            observed_reset,
+        )
+    }
+
+    fn teardown(&mut self, retired: &mut RetiredPcm) {
+        if let Some(pcm) = self.owner.take() {
+            retired.retire(pcm, "playback");
+        }
+        self.tickets.clear();
+        if let Some(bridge) = self.bridge.take() {
+            self.restore_carrier(bridge.into_carrier());
+        }
+    }
+}
+
+struct MicrophoneIo {
+    owner: Option<PcmOwner>,
+    bridge: Option<PcmMicrophoneBridge>,
+    tickets: Vec<PcmTicket>,
+    pump: Option<pcm_worker::MicrophonePump>,
+    carrier: Option<AudioReader<f32>>,
+    reprime_after_reset: bool,
+}
+
+impl MicrophoneIo {
+    fn new(carrier: AudioReader<f32>) -> Self {
+        Self {
+            owner: None,
+            bridge: None,
+            tickets: Vec::with_capacity(super::REQUEST_SLOTS),
+            pump: None,
+            carrier: Some(carrier),
+            reprime_after_reset: false,
+        }
+    }
+}
+
+impl DirectionIo for MicrophoneIo {
+    type Carrier = AudioReader<f32>;
+
+    fn take_carrier(&mut self) -> AudioReader<f32> {
+        self.carrier.take().expect("microphone carrier is free")
+    }
+
+    fn restore_carrier(&mut self, carrier: AudioReader<f32>) {
+        self.carrier = Some(carrier);
+    }
+
+    fn quiesce(
+        &mut self,
+        state: &SessionState,
+        observed_reset: &mut u64,
+        retired: &mut RetiredPcm,
+    ) -> bool {
+        if state.reset_epoch.load(Ordering::Acquire) != *observed_reset {
+            self.teardown(retired);
+            if !pcm_worker::quiesce_microphone(
+                state,
+                observed_reset,
+                self.carrier.as_mut().expect("microphone carrier is free"),
+            ) {
+                return false;
+            }
+            // A completed fence re-primes the microphone carrier
+            // before the first fresh submission: a bounded native-
+            // side wait instead of ~20 s of partial silence (see
+            // MicrophonePump::arm_reprime).
+            self.reprime_after_reset = true;
+        }
+        true
+    }
+
+    fn owner_missing(&self) -> bool {
+        self.owner.is_none()
+    }
+
+    fn prepare(
+        &mut self,
+        control: &mut ControlClient,
+        current: super::EndpointSnapshot,
+        channels: Channels,
+        byte_budget: usize,
+    ) -> Result<(), BackendError> {
+        let shape = current
+            .pcm_shape(control.capabilities())
+            .map_err(|e| client_error(e.into()))?;
+        let carrier = self.take_carrier();
+        self.bridge = Some(PcmMicrophoneBridge::new(
+            channels,
+            shape.format(),
+            shape.frames() as usize,
+            byte_budget,
+            carrier,
+        )?);
+        self.owner = Some(control.pcm_owner(current).map_err(client_error)?);
+        self.tickets.clear();
+        let mut fresh = pcm_worker::MicrophonePump::new(shape.frames());
+        if self.reprime_after_reset {
+            fresh.arm_reprime(Instant::now());
+            self.reprime_after_reset = false;
+        }
+        self.pump = Some(fresh);
+        Ok(())
+    }
+
+    fn pump(
+        &mut self,
+        state: &SessionState,
+        observed_reset: u64,
+    ) -> Result<pcm_worker::PumpState, BackendError> {
+        pcm_worker::microphone(
+            self.owner.as_mut().expect("microphone owner"),
+            self.bridge.as_mut().expect("microphone bridge"),
+            &mut self.tickets,
+            self.pump.as_mut().expect("microphone pump"),
+            state,
+            observed_reset,
+            Instant::now,
+        )
+    }
+
+    fn wait(&mut self, state: &SessionState, observed_reset: u64) -> Result<(), BackendError> {
+        pcm_worker::wait_for_microphone(
+            self.owner.as_mut().expect("microphone owner"),
+            &self.tickets,
+            self.pump.as_mut().expect("microphone pump"),
+            state,
+            observed_reset,
+            Instant::now(),
+            thread::sleep,
+        )
+    }
+
+    fn teardown(&mut self, retired: &mut RetiredPcm) {
+        if let Some(pcm) = self.owner.take() {
+            retired.retire(pcm, "microphone");
+        }
+        self.tickets.clear();
+        if let Some(bridge) = self.bridge.take() {
+            self.restore_carrier(bridge.into_carrier());
+        }
+        // A concurrent graph write may still publish old PCM after this teardown.
+        // Only quiesce_microphone may discard, after acquiring the producer fence.
+    }
+}
+
+fn run_worker<I: DirectionIo>(
+    mut io: I,
     mut control: ControlClient,
     endpoint: TransportEndpoint,
     channels: Channels,
-    mut writer: Option<AudioWriter<f32>>,
     byte_budget: usize,
     state: &SessionState,
 ) -> Result<(), BackendError> {
     let mut current = endpoint.snapshot;
-    let mut owner: Option<PcmOwner> = None;
-    let mut bridge = None;
-    let mut tickets = Vec::with_capacity(super::REQUEST_SLOTS);
-    let mut order = pcm_worker::PacketOrder::default();
     let mut retired = RetiredPcm::new();
     // A newly prepared carrier belongs to epoch zero, even when a reset was
     // requested before this worker started. Never skip that first handshake.
@@ -656,15 +914,7 @@ fn run_playback(
                 state.set_phase(WorkerPhase::Running);
                 let (queried, _) = transport::poll(&mut control, current, state)?;
                 current = queried;
-                if !pcm_worker::quiesce_playback(state, &mut observed_reset, || {
-                    teardown_playback(
-                        &mut retired,
-                        &mut owner,
-                        &mut bridge,
-                        &mut writer,
-                        &mut tickets,
-                    )
-                }) {
+                if !io.quiesce(state, &mut observed_reset, &mut retired) {
                     thread::sleep(POLL_INTERVAL);
                     continue;
                 }
@@ -672,45 +922,15 @@ fn run_playback(
                     && current.gate_open()
                     && state.admitted()
                 {
-                    if owner.is_none() {
-                        let shape = current
-                            .pcm_shape(control.capabilities())
-                            .map_err(|e| client_error(e.into()))?;
-                        bridge = Some(PcmPlaybackBridge::new(
-                            channels,
-                            shape.format(),
-                            shape.frames() as usize,
-                            byte_budget,
-                            writer.take().expect("playback carrier is free"),
-                        )?);
-                        owner = Some(control.pcm_owner(current).map_err(client_error)?);
-                        tickets.clear();
-                        order = pcm_worker::PacketOrder::default();
+                    if io.owner_missing() {
+                        io.prepare(&mut control, current, channels, byte_budget)?;
                     }
-                    match pcm_worker::playback(
-                        owner.as_mut().expect("playback owner"),
-                        bridge.as_mut().expect("playback bridge"),
-                        &mut tickets,
-                        &mut order,
-                        state,
-                        observed_reset,
-                    ) {
+                    match io.pump(state, observed_reset) {
                         Ok(pcm_worker::PumpState::Current) => {
-                            if let Err(error) = pcm_worker::wait_for_activity(
-                                owner.as_mut().expect("playback owner"),
-                                &tickets,
-                                state,
-                                observed_reset,
-                            ) {
+                            if let Err(error) = io.wait(state, observed_reset) {
                                 current =
                                     transport::after_io_error(&mut control, current, state, error)?;
-                                teardown_playback(
-                                    &mut retired,
-                                    &mut owner,
-                                    &mut bridge,
-                                    &mut writer,
-                                    &mut tickets,
-                                );
+                                io.teardown(&mut retired);
                             }
                             continue;
                         }
@@ -719,32 +939,14 @@ fn run_playback(
                                 current =
                                     transport::after_io_error(&mut control, current, state, error)?;
                             }
-                            teardown_playback(
-                                &mut retired,
-                                &mut owner,
-                                &mut bridge,
-                                &mut writer,
-                                &mut tickets,
-                            );
+                            io.teardown(&mut retired);
                         }
                     }
                 } else {
-                    teardown_playback(
-                        &mut retired,
-                        &mut owner,
-                        &mut bridge,
-                        &mut writer,
-                        &mut tickets,
-                    );
+                    io.teardown(&mut retired);
                 }
             } else {
-                teardown_playback(
-                    &mut retired,
-                    &mut owner,
-                    &mut bridge,
-                    &mut writer,
-                    &mut tickets,
-                );
+                io.teardown(&mut retired);
             }
             retired.poll();
             thread::sleep(POLL_INTERVAL);
@@ -754,13 +956,7 @@ fn run_playback(
     state.failed.store(true, Ordering::Release);
     state.revoke();
     let close_result = close_worker_gate(&mut control, &mut current);
-    teardown_playback(
-        &mut retired,
-        &mut owner,
-        &mut bridge,
-        &mut writer,
-        &mut tickets,
-    );
+    io.teardown(&mut retired);
     retired.finish();
     result.and(close_result)
 }
@@ -874,190 +1070,6 @@ impl RetiredPcm {
             }
         }
     }
-}
-
-fn teardown_playback(
-    retired: &mut RetiredPcm,
-    owner: &mut Option<PcmOwner>,
-    bridge: &mut Option<PcmPlaybackBridge>,
-    writer: &mut Option<AudioWriter<f32>>,
-    tickets: &mut Vec<PcmTicket>,
-) {
-    if let Some(pcm) = owner.take() {
-        retired.retire(pcm, "playback");
-    }
-    tickets.clear();
-    if let Some(bridge) = bridge.take() {
-        *writer = Some(bridge.into_carrier());
-    }
-}
-
-fn run_microphone(
-    mut control: ControlClient,
-    endpoint: TransportEndpoint,
-    channels: Channels,
-    mut reader: Option<AudioReader<f32>>,
-    byte_budget: usize,
-    state: &SessionState,
-) -> Result<(), BackendError> {
-    let mut current = endpoint.snapshot;
-    let mut owner: Option<PcmOwner> = None;
-    let mut bridge = None;
-    let mut tickets = Vec::with_capacity(super::REQUEST_SLOTS);
-    let mut pump = None;
-    let mut observed_reset = 0;
-    let mut reprime_after_reset = false;
-    let mut retired = RetiredPcm::new();
-    let result = (|| {
-        while !state.cancel.load(std::sync::atomic::Ordering::Acquire) {
-            if state.active.load(std::sync::atomic::Ordering::Acquire) {
-                state.set_phase(WorkerPhase::Running);
-                let (queried, _) = transport::poll(&mut control, current, state)?;
-                current = queried;
-                if state.reset_epoch.load(Ordering::Acquire) != observed_reset {
-                    teardown_microphone(
-                        &mut retired,
-                        &mut owner,
-                        &mut bridge,
-                        &mut reader,
-                        &mut tickets,
-                    );
-                    if !pcm_worker::quiesce_microphone(
-                        state,
-                        &mut observed_reset,
-                        reader.as_mut().expect("microphone carrier is free"),
-                    ) {
-                        thread::sleep(POLL_INTERVAL);
-                        continue;
-                    }
-                    // A completed fence re-primes the microphone carrier
-                    // before the first fresh submission: a bounded native-
-                    // side wait instead of ~20 s of partial silence (see
-                    // MicrophonePump::arm_reprime).
-                    reprime_after_reset = true;
-                }
-                if current.stream_state() == StreamState::Running
-                    && current.gate_open()
-                    && state.admitted()
-                {
-                    if owner.is_none() {
-                        let shape = current
-                            .pcm_shape(control.capabilities())
-                            .map_err(|e| client_error(e.into()))?;
-                        bridge = Some(PcmMicrophoneBridge::new(
-                            channels,
-                            shape.format(),
-                            shape.frames() as usize,
-                            byte_budget,
-                            reader.take().expect("microphone carrier is free"),
-                        )?);
-                        owner = Some(control.pcm_owner(current).map_err(client_error)?);
-                        tickets.clear();
-                        let mut fresh = pcm_worker::MicrophonePump::new(shape.frames());
-                        if reprime_after_reset {
-                            fresh.arm_reprime(Instant::now());
-                            reprime_after_reset = false;
-                        }
-                        pump = Some(fresh);
-                    }
-                    match pcm_worker::microphone(
-                        owner.as_mut().expect("microphone owner"),
-                        bridge.as_mut().expect("microphone bridge"),
-                        &mut tickets,
-                        pump.as_mut().expect("microphone pump"),
-                        state,
-                        observed_reset,
-                        Instant::now,
-                    ) {
-                        Ok(pcm_worker::PumpState::Current) => {
-                            if let Err(error) = pcm_worker::wait_for_microphone(
-                                owner.as_mut().expect("microphone owner"),
-                                &tickets,
-                                pump.as_mut().expect("microphone pump"),
-                                state,
-                                observed_reset,
-                                Instant::now(),
-                                thread::sleep,
-                            ) {
-                                current =
-                                    transport::after_io_error(&mut control, current, state, error)?;
-                                teardown_microphone(
-                                    &mut retired,
-                                    &mut owner,
-                                    &mut bridge,
-                                    &mut reader,
-                                    &mut tickets,
-                                );
-                            }
-                            continue;
-                        }
-                        result => {
-                            if let Err(error) = result {
-                                current =
-                                    transport::after_io_error(&mut control, current, state, error)?;
-                            }
-                            teardown_microphone(
-                                &mut retired,
-                                &mut owner,
-                                &mut bridge,
-                                &mut reader,
-                                &mut tickets,
-                            );
-                        }
-                    }
-                } else {
-                    teardown_microphone(
-                        &mut retired,
-                        &mut owner,
-                        &mut bridge,
-                        &mut reader,
-                        &mut tickets,
-                    );
-                }
-            } else {
-                teardown_microphone(
-                    &mut retired,
-                    &mut owner,
-                    &mut bridge,
-                    &mut reader,
-                    &mut tickets,
-                );
-            }
-            retired.poll();
-            thread::sleep(POLL_INTERVAL);
-        }
-        Ok(())
-    })();
-    state.failed.store(true, Ordering::Release);
-    state.revoke();
-    let close_result = close_worker_gate(&mut control, &mut current);
-    teardown_microphone(
-        &mut retired,
-        &mut owner,
-        &mut bridge,
-        &mut reader,
-        &mut tickets,
-    );
-    retired.finish();
-    result.and(close_result)
-}
-
-fn teardown_microphone(
-    retired: &mut RetiredPcm,
-    owner: &mut Option<PcmOwner>,
-    bridge: &mut Option<PcmMicrophoneBridge>,
-    reader: &mut Option<AudioReader<f32>>,
-    tickets: &mut Vec<PcmTicket>,
-) {
-    if let Some(pcm) = owner.take() {
-        retired.retire(pcm, "microphone");
-    }
-    tickets.clear();
-    if let Some(bridge) = bridge.take() {
-        *reader = Some(bridge.into_carrier());
-    }
-    // A concurrent graph write may still publish old PCM after this teardown.
-    // Only quiesce_microphone may discard, after acquiring the producer fence.
 }
 
 fn close_worker_gate(
