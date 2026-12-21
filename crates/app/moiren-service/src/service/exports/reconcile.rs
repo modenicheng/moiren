@@ -84,6 +84,8 @@ pub struct ExportStatus {
     pub active_revision: Option<u64>,
     /// Last validated native [pdo, session, endpoint, stream, gate] observation.
     /// Read-only probe evidence; it grants no readiness or gate authority.
+    /// Defined on the published status because the UI reads it; the
+    /// feature-gated `exports::probe` module owns its production.
     #[cfg(feature = "vad-integration-probe")]
     pub native_stamp: Option<[u64; 5]>,
 }
@@ -277,7 +279,7 @@ impl ExportService {
                         .and_then(|value| value.active_revision),
                     windows_name: self.windows_names.get(&intent.endpoint_id).cloned(),
                     #[cfg(feature = "vad-integration-probe")]
-                    native_stamp: self.native_stamps.get(&intent.endpoint_id).copied(),
+                    native_stamp: self.status_native_stamp(intent.endpoint_id),
                     intent,
                 }
             })

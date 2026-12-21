@@ -357,14 +357,8 @@ impl ManagedDriver {
         Self::windows_with_playback(true)
     }
 
-    /// Exercise the native driver ABI on both directions, not USB/IP.
-    #[cfg(all(windows, feature = "vad-integration-probe"))]
-    pub fn windows_for_native_vad_probe() -> Self {
-        Self::windows_with_playback(false)
-    }
-
     #[cfg(windows)]
-    fn windows_with_playback(usbip: bool) -> Self {
+    pub(super) fn windows_with_playback(usbip: bool) -> Self {
         use crate::service::exports::runtime::{UsbipAdapter, WindowsAdapter};
         use moiren_windows_audio::{
             usbip_playback::PlaybackProvider, virtual_owner::VirtualBoundaryProvider,
