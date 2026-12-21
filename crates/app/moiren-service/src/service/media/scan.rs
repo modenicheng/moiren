@@ -543,7 +543,10 @@ mod tests {
         if !created {
             // Windows needs developer mode or admin rights for symlinks; the
             // environment may legitimately refuse, so skip without failing.
-            eprintln!("skipping directory symlink case: symbolic link creation not permitted");
+            log::warn!(
+                target: "moiren::audio::service",
+                "skipping directory symlink case: symbolic link creation not permitted"
+            );
             return;
         }
         let outcome = scan_paths(
@@ -570,7 +573,10 @@ mod tests {
         #[cfg(not(any(windows, unix)))]
         let created = false;
         if !created {
-            eprintln!("skipping file symlink case: symbolic link creation not permitted");
+            log::warn!(
+                target: "moiren::audio::service",
+                "skipping file symlink case: symbolic link creation not permitted"
+            );
             return;
         }
         let outcome = scan_paths(
