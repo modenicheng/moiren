@@ -35,8 +35,10 @@ pub use worker::SessionMixer;
 // types.
 #[cfg(windows)]
 pub(crate) use moiren_windows_sessions::session_mixer::{
-    ApplicationIcon, ApplicationMeter, EndpointSessions, MoveApplication, MoveFailure, MoveStatus,
-    SessionWrite, read_application_icon,
+    ApplicationIcon, ApplicationMeter, MoveApplication, MoveFailure, MoveStatus, SessionWrite,
+    read_application_icon,
 };
 #[cfg(any(windows, test))]
-pub(crate) use moiren_windows_sessions::session_mixer::{ApplicationSession, SessionRowKind};
+pub(crate) use moiren_windows_sessions::session_mixer::{
+    ApplicationSession, EndpointSessions, SessionRowKind,
+};
