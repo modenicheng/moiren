@@ -687,53 +687,87 @@ fn aux_port(bus: usize) -> Option<u16> {
 /// — bus count and order included. Names, roles, `default_active`, aux
 /// outputs, and the parameter table only shape labels and diagnostics, never
 /// routing or ports, so they stay out of the comparison. The first mismatch
-/// is named in the returned message; the caller surfaces it through the
-/// existing silent-plugin presentation (`bind_silent_plugin`) instead of
-/// binding a processor whose staging would disagree with the graph's ports.
+/// is reported as a typed [`PluginBusMismatch`]; the caller surfaces it
+/// through the existing silent-plugin presentation (`bind_silent_plugin`)
+/// instead of binding a processor whose staging would disagree with the
+/// graph's ports.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PluginBusMismatch {
+    #[error(
+        "plugin bus layout differs from the scanned descriptor: the descriptor declares a {declared}-channel main input, the instance reports {reported}; rescan the plugin"
+    )]
+    MainInput { declared: u32, reported: u32 },
+    #[error(
+        "plugin bus layout differs from the scanned descriptor: the descriptor declares a {declared}-channel main output, the instance reports {reported}; rescan the plugin"
+    )]
+    MainOutput { declared: u32, reported: u32 },
+    #[error(
+        "plugin bus layout differs from the scanned descriptor: the descriptor declares {declared} aux input {}, the instance reports {reported}; rescan the plugin",
+        aux_input_count_label(*declared)
+    )]
+    AuxBusCount { declared: usize, reported: usize },
+    #[error(
+        "plugin bus layout differs from the scanned descriptor: sidechain input {bus} declares bus index {declared}, the instance reports {reported}; rescan the plugin"
+    )]
+    AuxBusIndex {
+        bus: usize,
+        declared: u32,
+        reported: u32,
+    },
+    #[error(
+        "plugin bus layout differs from the scanned descriptor: sidechain input {bus} declares {declared} channels, the instance reports {reported}; rescan the plugin"
+    )]
+    AuxBusChannels {
+        bus: usize,
+        declared: u32,
+        reported: u32,
+    },
+}
+
+fn aux_input_count_label(count: usize) -> &'static str {
+    if count == 1 { "bus" } else { "buses" }
+}
+
 pub fn reconcile_plugin_buses(
     scanned: &moiren_plugins::spec::PluginDescriptor,
     instance: &moiren_plugins::spec::PluginDescriptor,
-) -> Result<(), String> {
-    let mismatch = |what: String| -> String {
-        format!("plugin bus layout differs from the scanned descriptor: {what}; rescan the plugin")
-    };
+) -> Result<(), PluginBusMismatch> {
     if scanned.input_channels != instance.input_channels {
-        return Err(mismatch(format!(
-            "the descriptor declares a {}-channel main input, the instance reports {}",
-            scanned.input_channels, instance.input_channels
-        )));
+        return Err(PluginBusMismatch::MainInput {
+            declared: scanned.input_channels,
+            reported: instance.input_channels,
+        });
     }
     if scanned.output_channels != instance.output_channels {
-        return Err(mismatch(format!(
-            "the descriptor declares a {}-channel main output, the instance reports {}",
-            scanned.output_channels, instance.output_channels
-        )));
+        return Err(PluginBusMismatch::MainOutput {
+            declared: scanned.output_channels,
+            reported: instance.output_channels,
+        });
     }
     let scanned_buses = &scanned.buses.aux_inputs;
     let instance_buses = &instance.buses.aux_inputs;
     if scanned_buses.len() != instance_buses.len() {
-        let bus = |count| if count == 1 { "bus" } else { "buses" };
-        return Err(mismatch(format!(
-            "the descriptor declares {} aux input {}, the instance reports {}",
-            scanned_buses.len(),
-            bus(scanned_buses.len()),
-            instance_buses.len()
-        )));
+        return Err(PluginBusMismatch::AuxBusCount {
+            declared: scanned_buses.len(),
+            reported: instance_buses.len(),
+        });
     }
     for (bus, (scanned_bus, instance_bus)) in
         scanned_buses.iter().zip(instance_buses.iter()).enumerate()
     {
         if scanned_bus.index != instance_bus.index {
-            return Err(mismatch(format!(
-                "sidechain input {bus} declares bus index {}, the instance reports {}",
-                scanned_bus.index, instance_bus.index
-            )));
+            return Err(PluginBusMismatch::AuxBusIndex {
+                bus,
+                declared: scanned_bus.index,
+                reported: instance_bus.index,
+            });
         }
         if scanned_bus.channels != instance_bus.channels {
-            return Err(mismatch(format!(
-                "sidechain input {bus} declares {} channels, the instance reports {}",
-                scanned_bus.channels, instance_bus.channels
-            )));
+            return Err(PluginBusMismatch::AuxBusChannels {
+                bus,
+                declared: scanned_bus.channels,
+                reported: instance_bus.channels,
+            });
         }
     }
     Ok(())
@@ -860,14 +894,23 @@ mod tests {
     fn reconcile_names_the_first_route_relevant_mismatch() {
         let (mut scanned, instance) = aux_pair();
         scanned.input_channels = 4;
-        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
-        assert!(message.contains("main input"), "{message}");
-        assert!(message.contains("rescan"), "{message}");
+        assert_eq!(
+            reconcile_plugin_buses(&scanned, &instance),
+            Err(PluginBusMismatch::MainInput {
+                declared: 4,
+                reported: 2,
+            })
+        );
 
         let (mut scanned, instance) = aux_pair();
         scanned.output_channels = 1;
-        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
-        assert!(message.contains("main output"), "{message}");
+        assert_eq!(
+            reconcile_plugin_buses(&scanned, &instance),
+            Err(PluginBusMismatch::MainOutput {
+                declared: 1,
+                reported: 2,
+            })
+        );
 
         let (mut scanned, instance) = aux_pair();
         scanned.buses.aux_inputs.push(PluginAudioBus {
@@ -877,22 +920,36 @@ mod tests {
             role: PluginBusRole::Sidechain,
             default_active: true,
         });
-        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
-        assert!(message.contains("declares 2 aux input buses"), "{message}");
-        assert!(message.contains("reports 1"), "{message}");
+        assert_eq!(
+            reconcile_plugin_buses(&scanned, &instance),
+            Err(PluginBusMismatch::AuxBusCount {
+                declared: 2,
+                reported: 1,
+            })
+        );
 
         let (mut scanned, instance) = aux_pair();
         scanned.buses.aux_inputs[0].index = 5;
-        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
-        assert!(message.contains("sidechain input 0"), "{message}");
-        assert!(message.contains("bus index 5"), "{message}");
+        assert_eq!(
+            reconcile_plugin_buses(&scanned, &instance),
+            Err(PluginBusMismatch::AuxBusIndex {
+                bus: 0,
+                declared: 5,
+                reported: 1,
+            })
+        );
 
         let (mut scanned, mut instance) = aux_pair();
         scanned.buses.aux_inputs[0].channels = 2;
         instance.buses.aux_inputs[0].channels = 1;
-        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
-        assert!(message.contains("declares 2 channels"), "{message}");
-        assert!(message.contains("reports 1"), "{message}");
+        assert_eq!(
+            reconcile_plugin_buses(&scanned, &instance),
+            Err(PluginBusMismatch::AuxBusChannels {
+                bus: 0,
+                declared: 2,
+                reported: 1,
+            })
+        );
 
         // Bus order is part of the sequence: same shapes, swapped positions.
         let (mut scanned, mut instance) = aux_pair();
@@ -905,8 +962,14 @@ mod tests {
         };
         scanned.buses.aux_inputs.push(second.clone());
         instance.buses.aux_inputs = vec![second, scanned.buses.aux_inputs[0].clone()];
-        let message = reconcile_plugin_buses(&scanned, &instance).unwrap_err();
-        assert!(message.contains("sidechain input 0"), "{message}");
+        assert_eq!(
+            reconcile_plugin_buses(&scanned, &instance),
+            Err(PluginBusMismatch::AuxBusIndex {
+                bus: 0,
+                declared: 1,
+                reported: 2,
+            })
+        );
     }
 
     /// The aux port mapping must stay panic-free across the whole declared
