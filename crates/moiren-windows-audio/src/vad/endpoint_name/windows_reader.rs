@@ -1,7 +1,10 @@
 //! Bounded read-only MMDevice/topology/PnP identity resolution.
 
 use super::{Candidate, EndpointNameReader, ObserverClock, select};
-use crate::{vad::DeviceInterface, win32_raii::Apartment};
+use crate::{
+    vad::DeviceInterface,
+    win32_raii::{Apartment, TaskMemory},
+};
 use std::mem::size_of;
 use windows::{
     Win32::{
@@ -20,10 +23,7 @@ use windows::{
             MMDeviceEnumerator, eCapture, eRender,
         },
         System::{
-            Com::{
-                CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ,
-                StructuredStorage::PROPVARIANT,
-            },
+            Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ, StructuredStorage::PROPVARIANT},
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
             Variant::VT_LPWSTR,
         },
@@ -42,15 +42,6 @@ impl Drop for DeviceInfoSet {
     fn drop(&mut self) {
         // SAFETY: this wrapper exclusively owns the successful SetupAPI set.
         let _ = unsafe { SetupDiDestroyDeviceInfoList(self.0) };
-    }
-}
-
-struct TaskString(PWSTR);
-
-impl Drop for TaskString {
-    fn drop(&mut self) {
-        // SAFETY: every constructor wraps exactly one COM task allocation.
-        unsafe { CoTaskMemFree(Some(self.0.0.cast())) };
     }
 }
 
@@ -348,15 +339,16 @@ fn property_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Result<String, 
 }
 
 fn take_string(pointer: PWSTR, stage: &str) -> Result<String, String> {
-    let owned = TaskString(pointer);
+    let owned = TaskMemory(pointer.0);
     if owned.0.is_null() {
         return Err(format!("{stage}: COM returned null"));
     }
-    // SAFETY: COM returned a task-allocated UTF-16 string. The explicit scan
-    // bound prevents malformed native strings from causing an unbounded read.
+    // SAFETY: COM returned a task-allocated UTF-16 string kept alive by
+    // TaskMemory. The explicit scan bound prevents malformed native strings
+    // from causing an unbounded read.
     let mut length = 0;
     while length <= MAX_PROPERTY_STRING_UNITS {
-        if unsafe { *owned.0.0.add(length) } == 0 {
+        if unsafe { *owned.0.add(length) } == 0 {
             break;
         }
         length += 1;
@@ -364,7 +356,9 @@ fn take_string(pointer: PWSTR, stage: &str) -> Result<String, String> {
     if length > MAX_PROPERTY_STRING_UNITS {
         return Err(format!("{stage}: string length exceeds bound"));
     }
-    String::from_utf16(unsafe { std::slice::from_raw_parts(owned.0.0, length) })
+    // SAFETY: the scan above proved `length` units precede the terminator
+    // inside the TaskMemory allocation.
+    String::from_utf16(unsafe { std::slice::from_raw_parts(owned.0, length) })
         .map_err(|error| format!("{stage}: invalid UTF-16: {error}"))
 }
 

@@ -1,17 +1,14 @@
 //! One manual-reset event releases all prepared owners; stop wins every race.
 use super::StopSignal;
-use crate::win32_raii::{WaitOutcome, wait_for_handles};
-use std::{
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering},
-    },
+use crate::win32_raii::{OwnedHandle, WaitOutcome, wait_for_handles};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
 };
 use thiserror::Error;
 use windows::Win32::{
     Foundation::HANDLE,
-    System::Threading::{CreateEventW, INFINITE, SetEvent},
+    System::Threading::{INFINITE, SetEvent},
 };
 
 const PREPARED: u8 = 0;
@@ -58,12 +55,12 @@ impl ActivationGate {
         }
     }
     pub fn new(stop: StopSignal) -> Result<Self, GateError> {
-        let raw = api("CreateEvent(activation gate)", unsafe {
-            CreateEventW(None, true, false, None)
-        })?;
+        let event = api(
+            "CreateEvent(activation gate)",
+            OwnedHandle::manual_reset_event(),
+        )?;
         Ok(Self {
-            // SAFETY: CreateEvent returned a unique valid kernel handle.
-            event: Arc::new(unsafe { OwnedHandle::from_raw_handle(raw.0) }),
+            event: Arc::new(event),
             state: Arc::new(AtomicU8::new(PREPARED)),
             stop,
         })
@@ -73,7 +70,7 @@ impl ActivationGate {
             .compare_exchange(PREPARED, target, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| GateError::AlreadyResolved)?;
         let result = api("SetEvent(activation gate)", unsafe {
-            SetEvent(HANDLE(self.event.as_raw_handle()))
+            SetEvent(self.event.0)
         });
         if result.is_err() {
             let _ = self.stop.request_stop();
@@ -96,9 +93,9 @@ impl ActivationGate {
     /// A selected process may exit while a prepared capture waits for its peer.
     pub(crate) fn wait_with_target(&self, target: Option<HANDLE>) -> Result<Activation, GateError> {
         let handles = [
-            HANDLE(self.stop.event.as_raw_handle()),
-            target.unwrap_or(HANDLE(self.event.as_raw_handle())),
-            HANDLE(self.event.as_raw_handle()),
+            self.stop.event.0,
+            target.unwrap_or(self.event.0),
+            self.event.0,
         ];
         let handles = if target.is_some() {
             &handles[..]

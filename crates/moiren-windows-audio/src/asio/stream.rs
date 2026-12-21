@@ -1,8 +1,8 @@
 use std::{ptr, sync::atomic::Ordering, time::Duration};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        System::Threading::{CreateEventW, ResetEvent},
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::ResetEvent,
         UI::WindowsAndMessaging::{
             DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
             PeekMessageW, QS_ALLINPUT, TranslateMessage,
@@ -15,30 +15,15 @@ use super::{
     AsioOptions, BackendError, abi,
     buffer::validate_options,
     callback::{self, Channel, Context, Data, Exclusive},
-    driver::{Apartment, Driver},
+    driver::{Driver, StaApartment},
     registry,
     sample::{Encoding, Frame},
 };
 use crate::native::{
     NativeLatency, NativeRecoveryRequest, NativeStream, NativeStreamInfo, NativeStreamStats,
 };
+use crate::win32_raii::OwnedHandle;
 use moiren_engine::host::{UnavailableKind, UnsupportedKind};
-
-struct Event(HANDLE);
-
-impl Event {
-    fn new() -> Result<Self, BackendError> {
-        unsafe { CreateEventW(None, false, false, None) }
-            .map(Self)
-            .map_err(|error| BackendError::Failed(format!("ASIO wake event: {error}")))
-    }
-}
-
-impl Drop for Event {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 fn dispatch_owner_messages(remaining: &mut usize) {
     let mut message = MSG::default();
@@ -57,9 +42,9 @@ fn dispatch_owner_messages(remaining: &mut usize) {
 pub struct AsioStream {
     driver: Option<Driver>,
     // Kept until final driver Release; neither the driver nor this stream is Send.
-    _apartment: Option<Apartment>,
+    _apartment: Option<StaApartment>,
     lease: Exclusive,
-    event: Event,
+    event: OwnedHandle,
     context: Option<Box<Context>>,
     capture: Option<rtrb::Consumer<Frame>>,
     render: Option<rtrb::Producer<Frame>>,
@@ -110,7 +95,7 @@ impl AsioStream {
                 ),
             });
         }
-        let apartment = Apartment::new()?;
+        let apartment = StaApartment::new()?;
         log::debug!(target: "moiren::audio::asio", "stream stage=CoCreateInstance enter");
         let driver = Driver::open(&clsid)?;
         log::debug!(target: "moiren::audio::asio", "stream stage=CoCreateInstance exit; init enter");
@@ -123,10 +108,11 @@ impl AsioStream {
         options: AsioOptions,
         clsid: GUID,
         lease: Exclusive,
-        apartment: Option<Apartment>,
+        apartment: Option<StaApartment>,
         driver: Driver,
     ) -> Result<Self, BackendError> {
-        let event = Event::new()?;
+        let event = OwnedHandle::event()
+            .map_err(|error| BackendError::Failed(format!("ASIO wake event: {error}")))?;
         let mut stream = Self {
             driver: Some(driver),
             _apartment: apartment,

@@ -2,9 +2,8 @@
 use super::{CaptureError, CaptureReport};
 use crate::StopSignal;
 use crate::clock_bridge::{BridgeObserver, ClockSource};
-use crate::win32_raii::{WaitOutcome, wait_for_handles};
+use crate::win32_raii::{OwnedHandle, WaitOutcome, wait_for_handles};
 use std::{
-    os::windows::io::{AsRawHandle, OwnedHandle as StdHandle},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -34,8 +33,8 @@ impl From<crate::negotiation::StageError> for CaptureError {
     }
 }
 
-pub(crate) fn handle(value: &StdHandle) -> HANDLE {
-    HANDLE(value.as_raw_handle())
+pub(crate) fn handle(value: &OwnedHandle) -> HANDLE {
+    value.0
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wake {
@@ -72,7 +71,7 @@ pub struct CaptureSession {
     started: Arc<AtomicBool>,
     unavailable: Arc<AtomicBool>,
     outcome: Arc<std::sync::OnceLock<CaptureOutcome>>,
-    stop: Arc<StdHandle>,
+    stop: Arc<OwnedHandle>,
     worker: Option<JoinHandle<CaptureReport>>,
 }
 pub(crate) type CaptureOutcome = Result<super::CaptureStatus, CaptureError>;
@@ -192,7 +191,7 @@ const STARTUP_HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::fro
 pub(crate) fn start_owner(
     signal: StopSignal,
     owner: impl FnOnce(
-        Arc<StdHandle>,
+        Arc<OwnedHandle>,
         mpsc::SyncSender<Result<Startup, CaptureError>>,
         Arc<AtomicBool>,
     ) -> (CaptureReport, CaptureOutcome)
