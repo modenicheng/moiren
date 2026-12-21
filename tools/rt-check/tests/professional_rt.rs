@@ -84,7 +84,7 @@ mod engine_backend {
 mod owner {
     pub(crate) use super::professional_owner::*;
     #[cfg(windows)]
-    pub(crate) use super::win32_raii_owner::{Mmcss, TaskMemory};
+    pub(crate) use super::win32_raii_owner::{Mmcss, TaskMemory, take_string};
 }
 #[cfg(windows)]
 mod win32_raii {
