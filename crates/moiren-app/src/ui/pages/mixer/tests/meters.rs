@@ -1192,10 +1192,25 @@ fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
     cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
     for frame in 0..3 {
         pump_frame(cx);
-        assert_eq!(
-            clips(cx),
-            [false, false],
-            "the lamp must stay out on frame {frame} of a still-overloading signal"
+        // The reset hold is wall clock (`CLIP_RESET_HOLD`): under a loaded
+        // parallel suite a pumped frame can land past it, and past the hold
+        // a continuing overload is designed to latch again — that is what
+        // keeps the lamp truthful about a signal that never stops
+        // clipping. The per-frame verdict therefore holds only while the
+        // hold does, so read the hold and the latch together (one closure,
+        // no pump between the two reads) and assert the deterministic
+        // half: a lit latch under an active hold is the bug; a lit latch
+        // after the hold expired is the design.
+        let held = view.read_with(cx, |shell, cx| {
+            let state = shell.state.read(cx);
+            state
+                .node_meters
+                .clip_reset_held(node, std::time::Instant::now())
+                && state.node_meters.clips(node) == [false, false]
+        });
+        assert!(
+            held,
+            "the lamp must stay out on frame {frame} while the reset hold lasts"
         );
     }
     finish_service(runtime);
