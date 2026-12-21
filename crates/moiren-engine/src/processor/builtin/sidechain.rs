@@ -4,10 +4,13 @@
 //! interpolation. The Compressor, Gate, Ducker and Limiter drive one conditioner
 //! each; production routing truth stays in the processor kernels.
 
-use super::dynamics::sanitize_sample_rate;
+use super::dynamics::{resolve_bool, resolve_float, resolve_int, sanitize_sample_rate};
 use super::eq::filter::{Coefficients, State};
 use super::{EqBand, EqShape};
+use crate::control::{ParamDomain, ParamSpec, ProcessParameters};
+use crate::processor::ProcessorError;
 use crate::processor::sidechain_map::adapt_frame;
+use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 
 /// Detection source requested by the user (design 27, R-n: the realtime
 /// parameter channel carries `ParamDomain::Int { min: 0, max: 2 }`, mapped by
@@ -173,6 +176,190 @@ pub(super) struct SidechainControls {
     pub(super) audition: bool,
     pub(super) hpf_enabled: bool,
     pub(super) lpf_enabled: bool,
+}
+
+/// The seven sidechain parameter ids of one dynamics kernel. The compressor,
+/// gate and limiter lay them out consecutively; the ducker keeps its own
+/// order (source last) and fills every field by name.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SidechainParamIds {
+    pub(super) source: ParameterId,
+    pub(super) audition: ParameterId,
+    pub(super) hpf_enabled: ParameterId,
+    pub(super) hpf_freq: ParameterId,
+    pub(super) lpf_enabled: ParameterId,
+    pub(super) lpf_freq: ParameterId,
+    pub(super) link: ParameterId,
+}
+
+impl SidechainParamIds {
+    /// The consecutive layout: source, audition, HPF switch/frequency, LPF
+    /// switch/frequency, link.
+    pub(super) const fn consecutive(first: ParameterId) -> Self {
+        Self {
+            source: first,
+            audition: ParameterId(first.0 + 1),
+            hpf_enabled: ParameterId(first.0 + 2),
+            hpf_freq: ParameterId(first.0 + 3),
+            lpf_enabled: ParameterId(first.0 + 4),
+            lpf_freq: ParameterId(first.0 + 5),
+            link: ParameterId(first.0 + 6),
+        }
+    }
+}
+
+/// The published schema of the seven shared sidechain parameters, starting at
+/// `first_id` and laid out consecutively. Kernels keep their own core schema
+/// and insert kernel-local switches (the gate's `DUCK`) around this block.
+pub(super) fn sidechain_specs(
+    id: ProcessorId,
+    first_id: ParameterId,
+    side: &SidechainSettings,
+) -> [ParamSpec; 7] {
+    let spec = |parameter, domain, initial| ParamSpec {
+        key: ParameterKey {
+            processor: id,
+            parameter,
+        },
+        domain,
+        initial,
+    };
+    let (freq_min, freq_max) = FREQUENCY_RANGE;
+    let ids = SidechainParamIds::consecutive(first_id);
+    [
+        spec(
+            ids.source,
+            ParamDomain::Int { min: 0, max: 2 },
+            ParamValue::Int(side.source.to_int()),
+        ),
+        spec(
+            ids.audition,
+            ParamDomain::Bool,
+            ParamValue::Bool(side.audition),
+        ),
+        spec(
+            ids.hpf_enabled,
+            ParamDomain::Bool,
+            ParamValue::Bool(side.hpf_enabled),
+        ),
+        spec(
+            ids.hpf_freq,
+            ParamDomain::Float {
+                min: freq_min,
+                max: freq_max,
+            },
+            ParamValue::Float(side.hpf_freq_hz),
+        ),
+        spec(
+            ids.lpf_enabled,
+            ParamDomain::Bool,
+            ParamValue::Bool(side.lpf_enabled),
+        ),
+        spec(
+            ids.lpf_freq,
+            ParamDomain::Float {
+                min: freq_min,
+                max: freq_max,
+            },
+            ParamValue::Float(side.lpf_freq_hz),
+        ),
+        spec(
+            ids.link,
+            ParamDomain::Float { min: 0.0, max: 1.0 },
+            ParamValue::Float(side.stereo_link),
+        ),
+    ]
+}
+
+/// Validate the discrete and Float domains of the shared sidechain schema.
+/// Discrete shapes must match exactly; the Float domains must fit the same
+/// supported ranges the parameter table publishes.
+pub(super) fn validate_sidechain_schema(
+    params: &ProcessParameters<'_>,
+    ids: SidechainParamIds,
+) -> Result<(), ProcessorError> {
+    for (id, expected) in [
+        (ids.source, ParamDomain::Int { min: 0, max: 2 }),
+        (ids.audition, ParamDomain::Bool),
+        (ids.hpf_enabled, ParamDomain::Bool),
+        (ids.lpf_enabled, ParamDomain::Bool),
+    ] {
+        params
+            .discrete(id)
+            .ok_or(ProcessorError::MissingParameter)?;
+        if params.domain(id) != Some(expected) {
+            return Err(ProcessorError::InvalidParameterDomain);
+        }
+    }
+    let (freq_min, freq_max) = FREQUENCY_RANGE;
+    for (id, (supported_min, supported_max)) in [
+        (ids.hpf_freq, (freq_min, freq_max)),
+        (ids.lpf_freq, (freq_min, freq_max)),
+        (ids.link, (0.0, 1.0)),
+    ] {
+        params.float(id).ok_or(ProcessorError::MissingParameter)?;
+        match params.domain(id) {
+            Some(ParamDomain::Float { min, max })
+                if min.is_finite()
+                    && max.is_finite()
+                    && min >= supported_min
+                    && max <= supported_max
+                    && min <= max => {}
+            _ => return Err(ProcessorError::InvalidParameterDomain),
+        }
+    }
+    Ok(())
+}
+
+/// Decode the block-constant sidechain controls after validation has
+/// established their types. Missing or mistyped entries are caller bugs and
+/// panic instead of silently falling back.
+pub(super) fn decode_sidechain_controls(
+    params: &ProcessParameters<'_>,
+    ids: SidechainParamIds,
+) -> SidechainControls {
+    let source = match params
+        .discrete(ids.source)
+        .expect("validated sidechain source")
+    {
+        ParamValue::Int(value) => SidechainSource::from_int(value),
+        _ => unreachable!("validated int parameter"),
+    };
+    let [audition, hpf_enabled, lpf_enabled] = [ids.audition, ids.hpf_enabled, ids.lpf_enabled]
+        .map(
+            |id| match params.discrete(id).expect("validated sidechain switch") {
+                ParamValue::Bool(value) => value,
+                _ => unreachable!("validated bool parameter"),
+            },
+        );
+    SidechainControls {
+        source,
+        audition,
+        hpf_enabled,
+        lpf_enabled,
+    }
+}
+
+/// Resolve the shared sidechain settings against recorded parameter intent.
+/// Each field is keyed by its named id, never by declaration order.
+pub(super) fn resolve_sidechain_settings(
+    mut intent: impl FnMut(ParameterId, ParamValue) -> ParamValue,
+    ids: SidechainParamIds,
+    settings: SidechainSettings,
+) -> SidechainSettings {
+    SidechainSettings {
+        source: SidechainSource::from_int(resolve_int(
+            &mut intent,
+            ids.source,
+            settings.source.to_int(),
+        )),
+        audition: resolve_bool(&mut intent, ids.audition, settings.audition),
+        hpf_enabled: resolve_bool(&mut intent, ids.hpf_enabled, settings.hpf_enabled),
+        hpf_freq_hz: resolve_float(&mut intent, ids.hpf_freq, settings.hpf_freq_hz),
+        lpf_enabled: resolve_bool(&mut intent, ids.lpf_enabled, settings.lpf_enabled),
+        lpf_freq_hz: resolve_float(&mut intent, ids.lpf_freq, settings.lpf_freq_hz),
+        stereo_link: resolve_float(&mut intent, ids.link, settings.stereo_link),
+    }
 }
 
 /// Conditioning parameters for one frame. Frequencies are per-frame ramp

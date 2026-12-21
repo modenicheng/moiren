@@ -23,6 +23,31 @@ use crate::{
 };
 use moiren_core::protocol::{ParamValue, ParameterId, ParameterKey, ProcessorId};
 
+/// The engine-side automation schema of one plugin parameter table. The two
+/// public `specs` entries differ only in where each parameter's initial value
+/// comes from: the scanned defaults or the live instance's table.
+fn parameter_specs(
+    parameters: &[moiren_plugins::spec::PluginParameterSpec],
+    initial: impl Fn(&moiren_plugins::spec::PluginParameterSpec, usize) -> f64,
+    id: ProcessorId,
+) -> Vec<ParamSpec> {
+    parameters
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| ParamSpec {
+            key: ParameterKey {
+                processor: id,
+                parameter: ParameterId(parameter.id),
+            },
+            domain: ParamDomain::Float {
+                min: parameter.min,
+                max: parameter.max,
+            },
+            initial: ParamValue::Float(initial(parameter, index)),
+        })
+        .collect()
+}
+
 /// Persisted configuration of one plugin node: what to load, the parameter
 /// table the scan collected by probing an instance, and an optional preset
 /// to restore before the first block — either a captured state chunk or a
@@ -70,20 +95,7 @@ impl PluginSettings {
     /// values, VST2/VST3: normalized 0..1), mapped one-to-one onto
     /// `ParamDomain::Float`.
     pub fn specs(&self, id: ProcessorId) -> Vec<ParamSpec> {
-        self.parameters
-            .iter()
-            .map(|parameter| ParamSpec {
-                key: ParameterKey {
-                    processor: id,
-                    parameter: ParameterId(parameter.id),
-                },
-                domain: ParamDomain::Float {
-                    min: parameter.min,
-                    max: parameter.max,
-                },
-                initial: ParamValue::Float(parameter.default),
-            })
-            .collect()
+        parameter_specs(&self.parameters, |parameter, _| parameter.default, id)
     }
 
     /// Whether this plugin can serve a node of `channels`: equal main-bus
@@ -359,21 +371,7 @@ impl<S: ProcessingSample> PluginProcessor<S> {
 
     /// The automation schema this live instance serves.
     pub fn specs(&self, id: ProcessorId) -> Vec<ParamSpec> {
-        self.parameters
-            .iter()
-            .zip(&self.initial_values)
-            .map(|(parameter, &initial)| ParamSpec {
-                key: ParameterKey {
-                    processor: id,
-                    parameter: ParameterId(parameter.id),
-                },
-                domain: ParamDomain::Float {
-                    min: parameter.min,
-                    max: parameter.max,
-                },
-                initial: ParamValue::Float(initial),
-            })
-            .collect()
+        parameter_specs(&self.parameters, |_, index| self.initial_values[index], id)
     }
 
     pub(crate) fn fault_counter(&self) -> Arc<AtomicU64> {
