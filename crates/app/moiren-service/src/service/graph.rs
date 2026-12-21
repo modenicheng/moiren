@@ -751,7 +751,7 @@ impl ServiceGraph {
     }
 
     pub fn configure_session(&mut self, spec: &SessionSpec) -> Result<(), String> {
-        spec.validate().map_err(|e| format!("{e:?}"))?;
+        spec.validate().map_err(|e| e.to_string())?;
         let preparation = self.preparation();
         let (source, output) = preparation.primary_io_nodes()?;
         // The legacy session summary binds both endpoints; a one-sided graph
@@ -841,7 +841,7 @@ impl ServiceGraph {
             spec.gain = self.snapshot.node(gain).expect("gain state").gain.min(1.0);
             spec.pan = self.snapshot.node(pan).expect("pan state").pan;
         }
-        spec.validate().map_err(|e| format!("{e:?}"))?;
+        spec.validate().map_err(|e| e.to_string())?;
         Ok(spec)
     }
 }
