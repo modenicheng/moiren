@@ -10,10 +10,10 @@ mod branding;
 #[cfg(feature = "component-gallery")]
 mod component_gallery;
 mod editors;
-pub mod monitoring;
+pub(crate) mod monitoring;
 mod pages;
 mod ports;
-pub mod presentation;
+pub(crate) mod presentation;
 mod shell;
 mod state;
 pub(crate) mod theme;

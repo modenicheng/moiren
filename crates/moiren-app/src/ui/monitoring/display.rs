@@ -19,7 +19,7 @@ use crate::project::MeterDisplayPreferences;
 /// go out. The hold covers the click's visual acknowledgement; after it a
 /// genuinely continuing overload latches again, so the lamp still warns
 /// about a signal that keeps clipping instead of hiding it.
-pub const CLIP_RESET_HOLD: Duration = Duration::from_millis(300);
+pub(crate) const CLIP_RESET_HOLD: Duration = Duration::from_millis(300);
 
 /// One source's display state. `raw` carries the newest accepted window's
 /// readings; `display` carries their ballistics-smoothed presentation and
