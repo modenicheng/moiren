@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use moiren_engine::media::MediaError;
-use moiren_engine::media::probe::{MediaInfo, probe_path};
+use moiren_media::MediaError;
+use moiren_media::probe::{MediaInfo, probe_path};
 
 use super::{
     MAX_TRACKS, ProbeResult, ScanLimits, ScanOutcome, Track, is_supported_extension,

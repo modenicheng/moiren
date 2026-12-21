@@ -3,8 +3,9 @@
 Tiny synthetic audio files for the media playlist's probe and decode tests.
 Every file is a pure sine tone rendered by FFmpeg's `sine` lavfi source, so
 the set carries no third-party content: only the container/encoder output of a
-mathematical signal. They exist so the default `cargo test -p moiren-engine`
-covers all five playlist formats offline and without building an encoder.
+mathematical signal. They exist so the default `cargo test -p moiren-media`
+covers all five playlist formats offline and without building an encoder; the
+service and app tests read the same files through relative paths.
 
 | File | Signal | Container / codec | Bytes | SHA-256 |
 |---|---|---|---|---|
@@ -30,7 +31,7 @@ Built with FFmpeg 8.0.1 (`ffmpeg -version`). Run from the repository root:
 
 ```sh
 FF=ffmpeg
-OUT=crates/moiren-engine/tests/fixtures/media
+OUT=crates/audio/moiren-media/tests/fixtures/media
 tone() { "$FF" -hide_banner -loglevel error -y -f lavfi \
   -i "sine=frequency=440:sample_rate=8000:duration=2" -af volume=0.5 \
   -ac 1 -ar 8000 "$@"; }

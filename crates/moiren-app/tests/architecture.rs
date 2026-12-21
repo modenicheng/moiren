@@ -31,6 +31,9 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     // Recording pipeline over the engine recorder endpoints; depends on
     // engine (queue endpoints) and threads (worker registration).
     ("moiren-recorder", 42),
+    // Playback pipeline over the engine media endpoints; depends on engine
+    // (ring endpoints) and threads (worker registration).
+    ("moiren-media", 43),
     ("moiren-app-model", 44),
     ("moiren-audio-clock", 45),
     ("moiren-project", 46),

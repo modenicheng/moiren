@@ -16,27 +16,16 @@ moiren-threads = { path = "../foundation/moiren-threads" }
 rtrb = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
-# Media playlist decoding: wav, flac, mp3, ogg (vorbis) and m4a (aac). Pure
-# Rust, MPL-2.0. Default features are off because they would add the adpcm and
-# mkv readers the playlist does not accept.
-symphonia = { version = "0.5.5", default-features = false, features = [
-    "pcm",
-    "wav",
-    "flac",
-    "mp3",
-    "ogg",
-    "vorbis",
-    "aac",
-    "isomp4",
-] }
 
 [dev-dependencies]
 anyhow = { workspace = true }
 
 # CI surface facts consumed by .github/scripts/detect-changes.sh (see
 # moiren-core for the schema). The recording codec features and dependencies
-# moved to moiren-recorder (audit 2026-12-21 04-2 step 2), so this crate has
-# no opt-in features anymore. The Miri suite keeps only the portable-unsafe
+# moved to moiren-recorder (audit 2026-12-21 04-2 step 2), and the media
+# pipeline (probe/decode/resample/session/analysis, symphonia included) moved
+# to moiren-media (04-2 step 4), so this crate has no opt-in features and no
+# codec dependencies anymore. The Miri suite keeps only the portable-unsafe
 # contracts of the merged tests binary (buffer arena views, RT allocation,
 # synchronous plan-swap/plugin staging); the pure-safe state-machine suites
 # and host plugin tests stay out of scope.

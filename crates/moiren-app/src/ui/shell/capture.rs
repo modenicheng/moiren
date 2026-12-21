@@ -661,7 +661,7 @@ fn media_fixture_path(index: usize) -> std::path::PathBuf {
     ];
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("moiren-engine/tests/fixtures/media")
+        .join("audio/moiren-media/tests/fixtures/media")
         .join(FIXTURES[index])
 }
 

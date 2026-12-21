@@ -17,6 +17,7 @@ members = [
     "crates/audio/moiren-audio-clock",
     "crates/audio/moiren-vad-protocol",
     "crates/audio/moiren-recorder",
+    "crates/audio/moiren-media",
     "crates/moiren-windows-sessions",
 ]
 exclude = ["vendor/gpui-pre"]
@@ -63,6 +64,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.mp3lame-sys]
+opt-level = 2
+
+[profile.dev.package.moiren-media]
 opt-level = 2
 
 [profile.dev.package.moiren-audio-clock]

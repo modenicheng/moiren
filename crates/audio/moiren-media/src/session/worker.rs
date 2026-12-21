@@ -2,7 +2,7 @@
 //!
 //! One [`PlaybackSession`] owns one `moiren-media` worker thread (registered
 //! as [`ThreadClass::Control`](moiren_threads::ThreadClass::Control)). The worker chains
-//! [`Decoder`](crate::media::decode::Decoder) → [`Resampler`](crate::media::resample::Resampler)
+//! [`Decoder`](crate::decode::Decoder) → [`Resampler`](crate::resample::Resampler)
 //! → `map_channels` and pushes interleaved frames into the [`MediaFeed`],
 //! while the public methods only enqueue commands, flip the shared gate and
 //! snapshot status: they never block on the worker and never touch the
@@ -52,13 +52,13 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+
+use moiren_engine::processor::builtin::MAX_CHANNELS;
+
 use crate::{
-    media::{
-        decode::{Decoded, Decoder},
-        mix::map_channels,
-        resample::Resampler,
-    },
-    processor::builtin::MAX_CHANNELS,
+    decode::{Decoded, Decoder},
+    mix::map_channels,
+    resample::Resampler,
 };
 
 /// One opened track plus the per-track pipeline state.

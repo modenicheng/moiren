@@ -4637,7 +4637,6 @@ dependencies = [
  "moiren-threads",
  "rtrb",
  "serde",
- "symphonia",
  "thiserror 2.0.21",
 ]
 
@@ -4647,6 +4646,16 @@ version = "0.1.0"
 dependencies = [
  "rust-i18n",
  "serde",
+]
+
+[[package]]
+name = "moiren-media"
+version = "0.1.0"
+dependencies = [
+ "moiren-engine",
+ "moiren-threads",
+ "symphonia",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4711,6 +4720,7 @@ dependencies = [
  "moiren-core",
  "moiren-engine",
  "moiren-i18n",
+ "moiren-media",
  "moiren-plugin-host",
  "moiren-plugins",
  "moiren-project",

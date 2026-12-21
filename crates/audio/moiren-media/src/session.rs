@@ -13,8 +13,11 @@ use std::{
     time::Duration,
 };
 
-use super::{MediaError, MediaFeed, MediaGate};
 use moiren_threads::{ThreadClass, register_thread};
+
+use moiren_engine::media::{MediaFeed, MediaGate};
+
+use crate::MediaError;
 
 mod worker;
 
@@ -22,7 +25,7 @@ use worker::Worker;
 
 /// Frames the worker asks the decoder for per fill step. The decoder may
 /// return more (one packet overshoot); the resampler input is chunked at its
-/// own [`Resampler::MAX_INPUT_FRAMES`](crate::media::resample::Resampler::MAX_INPUT_FRAMES)
+/// own [`Resampler::MAX_INPUT_FRAMES`](crate::resample::Resampler::MAX_INPUT_FRAMES)
 /// regardless.
 const DECODE_FRAMES: usize = 4096;
 

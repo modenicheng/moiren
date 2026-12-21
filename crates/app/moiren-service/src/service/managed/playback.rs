@@ -18,7 +18,8 @@ use crate::service::{
     MediaAction, MediaPhase, PlayMode, PlayerCommand, missing_indexes, quantized_ms,
 };
 
-use moiren_engine::media::{MediaFeed, PlaybackSession, PlaybackState, ReattachError};
+use moiren_engine::media::MediaFeed;
+use moiren_media::{PlaybackSession, PlaybackState, ReattachError};
 
 /// One live playback session: the worker plus the cleanup slot reserved for
 /// its eventual drop, mirroring how the recording lifecycle reserves before

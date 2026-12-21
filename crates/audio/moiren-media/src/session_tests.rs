@@ -13,16 +13,19 @@ use std::{
 use symphonia::core::io::MediaSource;
 
 use super::*;
-use crate::{
+
+use moiren_engine::{
     boundary::RtAudioSource,
     buffer::{BufferArena, BufferSlotLayout, PortAccess, PreparedIo, ProcessIo},
-    media::{MediaError, MediaGate, MediaSettings, decode::Decoder, gate_from_u8, media_source},
+    media::{MediaSettings, media_source},
     processor::ProcessContext,
     sample::ProcessingSample,
 };
 
-const WAV: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.wav");
-const TRUNCATED_MP3: &[u8] = include_bytes!("../../tests/fixtures/media/truncated-440-8k.mp3");
+use crate::{MediaError, decode::Decoder};
+
+const WAV: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.wav");
+const TRUNCATED_MP3: &[u8] = include_bytes!("../tests/fixtures/media/truncated-440-8k.mp3");
 
 /// The fixture's native rate. Most tests run the pipeline at this rate so
 /// the resampler is a passthrough and every frame count is exact.
@@ -135,7 +138,7 @@ const VERDICT_WINDOW: Duration = Duration::from_millis(300);
 /// so a consumer this fast can never cause an underrun.
 struct Rig {
     session: PlaybackSession,
-    source: crate::media::MediaSource,
+    source: moiren_engine::media::MediaSource,
     arena: BufferArena<f32>,
     io: PreparedIo,
     ctx: ProcessContext,
@@ -199,10 +202,9 @@ impl Rig {
     /// ring can serve whole right now. The output is zeroed first, mirroring
     /// an adapter that prepares silence before the source runs.
     fn pump(&mut self, block: usize) -> Vec<f64> {
-        // `rx` is `pub(super)`, visible to `media`'s subtree; peeking at the
-        // queued sample count sizes the read without consuming anything.
-        // Every transport here is single-channel, so slots == frames.
-        let available = self.source.rx.slots();
+        // `queued_frames` peeks at the queue without consuming anything, so
+        // the read is sized to exactly what the ring can serve whole.
+        let available = self.source.queued_frames();
         let frames = available.min(block);
         if frames == 0 {
             return Vec::new();
@@ -300,12 +302,7 @@ impl Rig {
 
     /// The gate the RT side is reading right now.
     fn gate(&self) -> MediaGate {
-        gate_from_u8(
-            self.source
-                .control
-                .gate
-                .load(std::sync::atomic::Ordering::Acquire),
-        )
+        self.source.gate()
     }
 
     /// Pumps until the gate reads `gate`: a ring that has to be discarded
@@ -487,11 +484,11 @@ fn loading_another_track_mid_play_replaces_the_old_frequency_after_one_transitio
     // can drain the ring between two of our reads). A queued high watermark
     // makes the drain — and with it the silent gap — a certainty.
     let parked_at = RING_FRAMES * 7 / 10;
-    while rig.source.rx.slots() < parked_at {
+    while rig.source.queued_frames() < parked_at {
         assert!(
             Instant::now() < deadline,
             "the worker never filled the ring: {} frames queued",
-            rig.source.rx.slots()
+            rig.source.queued_frames()
         );
         std::thread::sleep(tiny_pause());
     }
@@ -575,7 +572,7 @@ fn reattach_continues_from_the_heard_position_on_the_new_feed() {
 
     // Stop consuming and snapshot the listener state right before the swap.
     let heard = rig.session.status().position_frames;
-    let backlog = rig.source.rx.slots() as u64;
+    let backlog = rig.source.queued_frames() as u64;
     assert!(heard >= 8_000);
 
     let (source2, feed2) = media_source(
@@ -598,15 +595,9 @@ fn reattach_continues_from_the_heard_position_on_the_new_feed() {
     // gate, which happens after the seek and the prefill. Reading earlier
     // would see idle-gate silence (reported as full frames, nothing
     // consumed) and pollute the served count below, so wait for the gate
-    // itself. `control.gate` is visible inside the `media` subtree, the same
-    // as `rx`.
+    // itself. The gate is read through the engine's control-side accessor.
     loop {
-        let gate = rig
-            .source
-            .control
-            .gate
-            .load(std::sync::atomic::Ordering::Acquire);
-        if gate == MediaGate::Playing as u8 {
+        if rig.source.gate() == MediaGate::Playing {
             break;
         }
         assert!(
@@ -673,12 +664,7 @@ fn swap_ring(rig: &mut Rig, rate: u32, deadline: Instant) -> u64 {
     loop {
         let status = rig.session.status();
         lowest = lowest.min(status.position_frames);
-        let gate = rig
-            .source
-            .control
-            .gate
-            .load(std::sync::atomic::Ordering::Acquire);
-        if gate == MediaGate::Playing as u8 {
+        if rig.source.gate() == MediaGate::Playing {
             return lowest;
         }
         assert!(
@@ -904,7 +890,7 @@ fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
     let before = rig.session.status();
     assert_eq!(before.load_id, first);
     assert!(before.position_frames > 0);
-    assert!(rig.source.rx.slots() > 0, "audio is still queued");
+    assert!(rig.source.queued_frames() > 0, "audio is still queued");
 
     // Nobody consumes, so the queued audio keeps the new load in flight.
     let second = rig.session.load_source(box_cursor(WAV), true);
@@ -930,7 +916,7 @@ fn a_status_naming_the_new_load_reads_zero_while_the_old_audio_drains() {
     // cleared, and the position read 256 here.)
     rig.pump(BLOCK);
     assert_eq!(
-        rig.source.rx.slots(),
+        rig.source.queued_frames(),
         0,
         "the draining gate discarded the queued audio"
     );
@@ -1227,7 +1213,7 @@ fn a_stop_landing_while_the_file_opens_voids_the_open() {
     assert_eq!(settled.total_frames, None);
     assert_eq!(settled.position_frames, 0);
     assert_eq!(settled.error, None);
-    assert_eq!(rig.source.rx.slots(), 0, "the prefill left the ring");
+    assert_eq!(rig.source.queued_frames(), 0, "the prefill left the ring");
     // Play on a stopped session has nothing to resume.
     rig.session.play();
     std::thread::sleep(VERDICT_WINDOW);
@@ -1588,11 +1574,11 @@ fn a_seek_placed_while_a_switch_owns_the_worker_is_dropped() {
     // and leave the ring empty, which would open the new track immediately
     // and let the seek land on it legitimately).
     let parked_at = RING_FRAMES * 7 / 10;
-    while rig.source.rx.slots() < parked_at {
+    while rig.source.queued_frames() < parked_at {
         assert!(
             Instant::now() < deadline,
             "the worker never filled the ring: {} frames queued",
-            rig.source.rx.slots()
+            rig.source.queued_frames()
         );
         std::thread::sleep(tiny_pause());
     }
@@ -1668,7 +1654,11 @@ fn a_stop_after_a_seek_settles_idle_at_zero() {
     assert_eq!(stopped.total_frames, None);
     assert_eq!(stopped.error, None);
     assert!(!stopped.switching);
-    assert_eq!(rig.source.rx.slots(), 0, "the seeked audio left the ring");
+    assert_eq!(
+        rig.source.queued_frames(),
+        0,
+        "the seeked audio left the ring"
+    );
     // The session still plays afterwards.
     rig.session.load_source(box_cursor(WAV), true);
     rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);

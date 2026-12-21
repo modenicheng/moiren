@@ -1,7 +1,7 @@
 //! Decoding of media files into source-rate interleaved f32 (control side).
 //!
 //! Wraps a symphonia format reader and codec decoder around the same probed
-//! container that [`super::probe`] validates, and exposes a pull API: every
+//! container that [`crate::probe`] validates, and exposes a pull API: every
 //! [`Decoder::next_chunk`] call appends a bounded number of interleaved frames
 //! at the source sample rate into a caller-owned buffer. All allocation
 //! happens here, on the control side; nothing in this module runs on the
@@ -16,8 +16,8 @@ use symphonia::core::formats::{FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSource;
 use symphonia::core::units::{Time, TimeBase};
 
-use super::MediaError;
-use super::probe::{self, MediaInfo, map_symphonia_error};
+use crate::MediaError;
+use crate::probe::{self, MediaInfo, map_symphonia_error};
 
 /// Decode attempts allowed on a stream that has never decoded a single
 /// packet. Bounded so a stream that is corrupt from the start surfaces
@@ -439,12 +439,12 @@ mod tests {
 
     // Fixtures are embedded so the suite stays free of filesystem access;
     // paths are relative to this file.
-    const WAV: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.wav");
-    const FLAC: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.flac");
-    const MP3: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.mp3");
-    const OGG: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.ogg");
-    const M4A: &[u8] = include_bytes!("../../tests/fixtures/media/tone-440-8k-2s.m4a");
-    const TRUNCATED_MP3: &[u8] = include_bytes!("../../tests/fixtures/media/truncated-440-8k.mp3");
+    const WAV: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.wav");
+    const FLAC: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.flac");
+    const MP3: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.mp3");
+    const OGG: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.ogg");
+    const M4A: &[u8] = include_bytes!("../tests/fixtures/media/tone-440-8k-2s.m4a");
+    const TRUNCATED_MP3: &[u8] = include_bytes!("../tests/fixtures/media/truncated-440-8k.mp3");
 
     const RATE: u32 = 8_000;
     const TONE_HZ: f64 = 440.0;

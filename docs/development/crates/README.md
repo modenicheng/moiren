@@ -10,6 +10,7 @@
 | moiren-threads | 进程级线程登记表：`register_thread`、`ThreadGuard`、`ThreadClass`、`snapshot`（`crates/foundation/`，依赖 `moiren-plugins`） | [moiren-threads.md](moiren-threads.md) |
 | moiren-engine | DSP、图编译、`EngineHost` 托管运行时 | [moiren-engine.md](moiren-engine.md) |
 | moiren-recorder | 录制管线：格式 sink、worker session、managed/plain reader 录制入口（`crates/audio/`，依赖 `moiren-engine`） | [moiren-recorder.md](moiren-recorder.md) |
+| moiren-media | 媒体播放管线：probe、decode、resample、channel mix、标签/波形分析与 playback session worker（`crates/audio/`，依赖 `moiren-engine`） | [moiren-media.md](moiren-media.md) |
 | moiren-audio-clock | 可移植时钟桥、伺服、SRC、延迟遥测与采集统计（`crates/audio/`） | [moiren-audio-clock.md](moiren-audio-clock.md) |
 | moiren-vad-protocol | VAD 驱动 ABI v2 契约、PCM 槽位簿记与引擎桥（`crates/audio/`） | [moiren-vad-protocol.md](moiren-vad-protocol.md) |
 | moiren-windows-audio | WASAPI/ASIO 后端、引擎侧 IO、VAD 传输适配、探针 | [moiren-windows-audio.md](moiren-windows-audio.md) |

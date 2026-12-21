@@ -251,14 +251,14 @@ pub(crate) const MEDIA_FILE_UNREADABLE: &str = "The media file could not be open
 pub(crate) const MEDIA_FORMAT_UNSUPPORTED: &str = "The media format is not supported";
 pub(crate) const MEDIA_AUDIO_NOT_RUNNING: &str = "Start audio before playback";
 
-/// One complete cause key per [`moiren_engine::media::MediaError`] variant:
-/// the media playback wiring maps every engine media failure onto the
+/// One complete cause key per [`moiren_media::MediaError`] variant:
+/// the media playback wiring maps every media failure onto the
 /// catalog exhaustively, so a new variant without a key is a compile error.
 /// `NotFound`/`Io`/`Corrupt` all mean the file cannot be played as it exists
 /// on disk; `Unsupported`/`Rate` mean the content is readable but the format
 /// is not playable in this pipeline.
-pub(crate) fn media_error(error: &moiren_engine::media::MediaError) -> &'static str {
-    use moiren_engine::media::MediaError;
+pub(crate) fn media_error(error: &moiren_media::MediaError) -> &'static str {
+    use moiren_media::MediaError;
     match error {
         MediaError::NotFound | MediaError::Io | MediaError::Corrupt => MEDIA_FILE_UNREADABLE,
         MediaError::Unsupported | MediaError::Rate => MEDIA_FORMAT_UNSUPPORTED,
@@ -483,11 +483,11 @@ mod tests {
     #[test]
     fn media_error_variants_and_media_cause_keys_hit_the_catalog() {
         let errors = [
-            moiren_engine::media::MediaError::NotFound,
-            moiren_engine::media::MediaError::Unsupported,
-            moiren_engine::media::MediaError::Corrupt,
-            moiren_engine::media::MediaError::Io,
-            moiren_engine::media::MediaError::Rate,
+            moiren_media::MediaError::NotFound,
+            moiren_media::MediaError::Unsupported,
+            moiren_media::MediaError::Corrupt,
+            moiren_media::MediaError::Io,
+            moiren_media::MediaError::Rate,
         ];
         for error in errors {
             hits_catalog(media_error(&error));
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn media_error_maps_the_two_failure_classes_to_distinct_keys() {
-        use moiren_engine::media::MediaError;
+        use moiren_media::MediaError;
         for error in [MediaError::NotFound, MediaError::Io, MediaError::Corrupt] {
             assert_eq!(media_error(&error), MEDIA_FILE_UNREADABLE);
         }
