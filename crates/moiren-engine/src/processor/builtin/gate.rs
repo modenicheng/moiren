@@ -121,6 +121,38 @@ impl std::fmt::Debug for Gate {
     }
 }
 
+// Shared detector step for the gate and expander: the envelope follower
+// plus the open/hold state machine; callers differ only in their time
+// constants and threshold source.
+#[inline]
+fn advance_detector(
+    envelope: &mut GateEnvelope,
+    peak: f64,
+    threshold_db: f64,
+    attack_ms: f64,
+    release_ms: f64,
+    hold_ms: f64,
+    sample_rate: f64,
+) {
+    if peak >= envelope.envelope {
+        envelope.envelope = smooth(envelope.envelope, peak, attack_ms, sample_rate);
+    } else {
+        envelope.envelope = smooth(envelope.envelope, peak, release_ms, sample_rate);
+    }
+    let threshold = db_to_gain(threshold_db);
+    if envelope.envelope >= threshold {
+        envelope.open = true;
+        envelope.hold_elapsed_frames = 0;
+    } else if envelope.open {
+        let hold_frames = (hold_ms * sample_rate / 1_000.0).ceil() as u64;
+        if envelope.hold_elapsed_frames < hold_frames {
+            envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
+        } else {
+            envelope.open = false;
+        }
+    }
+}
+
 impl Gate {
     pub(crate) fn with_point(mut self, publisher: Option<PointPublisher>) -> Self {
         DynamicsSignals::attach_point(&mut self.signal, publisher);
@@ -356,23 +388,15 @@ impl Gate {
             envelope.gain = db_to_gain(range_db);
             envelope.initialized = true;
         }
-        if peak >= envelope.envelope {
-            envelope.envelope = smooth(envelope.envelope, peak, attack_ms, sample_rate);
-        } else {
-            envelope.envelope = smooth(envelope.envelope, peak, release_ms, sample_rate);
-        }
-        let threshold = db_to_gain(threshold_db);
-        if envelope.envelope >= threshold {
-            envelope.open = true;
-            envelope.hold_elapsed_frames = 0;
-        } else if envelope.open {
-            let hold_frames = (hold_ms * sample_rate / 1_000.0).ceil() as u64;
-            if envelope.hold_elapsed_frames < hold_frames {
-                envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
-            } else {
-                envelope.open = false;
-            }
-        }
+        advance_detector(
+            envelope,
+            peak,
+            threshold_db,
+            attack_ms,
+            release_ms,
+            hold_ms,
+            sample_rate,
+        );
         let target = if envelope.open {
             1.0
         } else {
@@ -476,23 +500,15 @@ impl Gate {
             };
             envelope.initialized = true;
         }
-        if peak >= envelope.envelope {
-            envelope.envelope = smooth(envelope.envelope, peak, attack_ms, sample_rate);
-        } else {
-            envelope.envelope = smooth(envelope.envelope, peak, release_ms, sample_rate);
-        }
-        let threshold = db_to_gain(threshold_db);
-        if envelope.envelope >= threshold {
-            envelope.open = true;
-            envelope.hold_elapsed_frames = 0;
-        } else if envelope.open {
-            let hold_frames = (hold_ms * sample_rate / 1_000.0).ceil() as u64;
-            if envelope.hold_elapsed_frames < hold_frames {
-                envelope.hold_elapsed_frames = envelope.hold_elapsed_frames.saturating_add(1);
-            } else {
-                envelope.open = false;
-            }
-        }
+        advance_detector(
+            envelope,
+            peak,
+            threshold_db,
+            attack_ms,
+            release_ms,
+            hold_ms,
+            sample_rate,
+        );
         let level_db = if envelope.envelope > 0.0 {
             20.0 * envelope.envelope.log10()
         } else {
@@ -505,6 +521,7 @@ impl Gate {
         // the range floor: ratio 1 would slam shut on every silent span
         // (R-cw). The compressor's own detector level never sees this cell,
         // so its curve stays untouched.
+        let threshold = db_to_gain(threshold_db);
         let held = envelope.open && envelope.envelope < threshold;
         let att_db = if downward {
             let level = if held { threshold_db } else { level_db };
