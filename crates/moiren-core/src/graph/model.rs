@@ -93,18 +93,44 @@ impl NodeKind {
     }
     /// Width of each stream controlled by a node's shared channel strip:
     /// the layout's first output, or the channel count itself when the kind
-    /// declares no output (Sink).
+    /// declares no output (Sink). Computed without building a layout, so the
+    /// match below and `port_layout` are two parallel facts; the equivalence
+    /// unit test pins them together.
     pub fn strip_channels(self, channels: usize) -> usize {
-        self.port_layout(channels)
-            .outputs
-            .first()
-            .map_or(channels, |spec| spec.constraint.channels())
+        match self {
+            Self::Source
+            | Self::Sink
+            | Self::Bus
+            | Self::Gain
+            | Self::Compressor
+            | Self::Eq
+            | Self::Gate
+            | Self::Ducker
+            | Self::Expander
+            | Self::Limiter
+            | Self::Delay
+            | Self::Pan
+            | Self::ChannelMapper
+            | Self::Recorder
+            | Self::MediaPlaylist
+            | Self::Meter
+            | Self::SpectrumAnalyzer
+            | Self::Plugin => channels,
+            // `port_layout` declares one mono output per channel, so the
+            // first output is `Exact(1)` whenever one exists. Zero channels
+            // is never a valid node width; its empty output list makes
+            // `map_or` fall back to `channels`, which this guard mirrors.
+            Self::ChannelSplitter if channels == 0 => channels,
+            Self::ChannelSplitter => 1,
+        }
     }
 
     /// Declarative port layout: the single source of truth for which ports
     /// a kind carries at `channels`, how wide they are, and which input a
-    /// Bus may append. Port creation, `validate`, and strip width all read
-    /// from it.
+    /// Bus may append. Port creation and `validate` read from it. Strip
+    /// width is maintained in parallel by `strip_channels`, which must stay
+    /// allocation-free on the UI render path; the equivalence unit test pins
+    /// the two facts together.
     pub(super) fn port_layout(self, channels: usize) -> PortLayout {
         match self {
             Self::Source | Self::MediaPlaylist => PortLayout {
@@ -227,9 +253,10 @@ impl PortSpec {
 }
 
 /// The declared port set of a [`NodeKind`] at a given channel count, shared
-/// by port creation, `validate`, and strip width. Bus inputs are uncounted:
-/// the layout declares the spec appended inputs must carry instead of a
-/// fixed list.
+/// by port creation and `validate`. Strip width is derived separately by
+/// `strip_channels` without allocating this layout; the equivalence test
+/// keeps both in sync. Bus inputs are uncounted: the layout declares the
+/// spec appended inputs must carry instead of a fixed list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PortLayout {
     pub(super) inputs: Vec<PortSpec>,

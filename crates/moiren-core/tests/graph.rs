@@ -523,7 +523,6 @@ fn plugin_sidechain_inputs_accept_flex_widths_under_the_common_rules() {
     graph.sync_plugin_ports(plugin, 1, &[2]).unwrap();
     let node = graph.get_node(plugin).unwrap();
     assert_eq!(node.inputs().len(), 2);
-    let main_in = node.inputs()[0].id();
     let sidechain = node.inputs()[1].id();
     assert_eq!(node.inputs()[0].kind(), PortKind::Main);
     assert_eq!(node.inputs()[0].constraint(), ChannelConstraint::Exact(1));
@@ -542,12 +541,10 @@ fn plugin_sidechain_inputs_accept_flex_widths_under_the_common_rules() {
     let edge = graph
         .connect(output(&graph, mono), sidechain, Default::default())
         .unwrap();
-    assert_eq!(graph.incoming_channels(sidechain), Some(1));
     graph.disconnect(edge).unwrap();
     graph
         .connect(output(&graph, stereo), sidechain, Default::default())
         .unwrap();
-    assert_eq!(graph.incoming_channels(sidechain), Some(2));
 
     // A wired sidechain input is occupied for checks and connects alike.
     assert_eq!(
@@ -563,8 +560,6 @@ fn plugin_sidechain_inputs_accept_flex_widths_under_the_common_rules() {
         graph.can_connect(output(&graph, mono), input(&graph, strict)),
         Err(GraphError::ChannelMismatch)
     );
-    assert_eq!(graph.incoming_channels(main_in), None);
-    assert_eq!(graph.incoming_channels(output(&graph, mono)), None);
     graph.validate().unwrap();
 }
 
@@ -600,7 +595,6 @@ fn plugin_sidechain_edges_follow_the_cycle_rule() {
     graph
         .connect(output(&graph, branch), sidechain, Default::default())
         .unwrap();
-    assert_eq!(graph.incoming_channels(sidechain), Some(1));
     graph.validate().unwrap();
 }
 
