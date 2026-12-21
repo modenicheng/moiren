@@ -490,9 +490,9 @@ fn bind_host_processors<S: ProcessingSample>(
                                     processor.resolve_initials(initial);
                                     bindings.bind_plugin(node, processor)
                                 }
-                                Err(message) => {
+                                Err(error) => {
                                     drop(processor);
-                                    bindings.bind_silent_plugin(node, Some(message))
+                                    bindings.bind_silent_plugin(node, Some(error.to_string()))
                                 }
                             }
                         }
