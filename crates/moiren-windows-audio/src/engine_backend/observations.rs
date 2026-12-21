@@ -86,6 +86,41 @@ pub struct ProfessionalStreamObservation {
     pub open_error: Option<moiren_engine::host::BackendError>,
 }
 
+impl ProfessionalStreamObservation {
+    pub(crate) fn baseline(
+        node: NodeId,
+        endpoint: StreamEndpoint,
+        input: bool,
+        master: bool,
+        requested: DeviceOptions,
+        actual: NativeStreamInfo,
+    ) -> Self {
+        Self {
+            node,
+            endpoint,
+            input,
+            master,
+            requested,
+            actual,
+            dropped_frames: 0,
+            silent_frames: 0,
+            xruns: 0,
+            native_callbacks: 0,
+            native_dropped_frames: 0,
+            native_silent_frames: 0,
+            native_xruns: 0,
+            engine_blocks: 0,
+            engine_busy_100ns: 0,
+            engine_peak_block_100ns: 0,
+            engine_over_budget: 0,
+            driver_latency: None,
+            queued_boundary: None,
+            absent: false,
+            open_error: None,
+        }
+    }
+}
+
 #[cfg(windows)]
 impl ProfessionalStreamObservation {
     pub fn actual_buffer_frames(&self) -> Option<std::num::NonZeroU32> {

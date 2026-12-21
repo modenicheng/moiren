@@ -351,34 +351,19 @@ fn virtual_observation(
     requested: DeviceOptions,
     channels: usize,
 ) -> ProfessionalStreamObservation {
-    ProfessionalStreamObservation {
+    ProfessionalStreamObservation::baseline(
         node,
-        endpoint: StreamEndpoint::Virtual(endpoint_id),
+        StreamEndpoint::Virtual(endpoint_id),
         input,
-        master: false,
+        false,
         requested,
         // Virtual boundaries bridge kernel PCM at the native rate with no
         // hardware device buffer; SRC to the engine rate stays internal.
-        actual: NativeStreamInfo {
+        NativeStreamInfo {
             sample_rate: crate::NATIVE_SAMPLE_RATE,
             format: SampleFormat::Float32,
             buffer_frames: 0,
             channels,
         },
-        dropped_frames: 0,
-        silent_frames: 0,
-        xruns: 0,
-        native_callbacks: 0,
-        native_dropped_frames: 0,
-        native_silent_frames: 0,
-        native_xruns: 0,
-        engine_blocks: 0,
-        engine_busy_100ns: 0,
-        engine_peak_block_100ns: 0,
-        engine_over_budget: 0,
-        driver_latency: None,
-        queued_boundary: None,
-        absent: false,
-        open_error: None,
-    }
+    )
 }

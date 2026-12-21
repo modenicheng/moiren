@@ -268,29 +268,14 @@ fn observation(
     master: bool,
     actual: NativeStreamInfo,
 ) -> ProfessionalStreamObservation {
-    ProfessionalStreamObservation {
-        node: direction.node,
-        endpoint: StreamEndpoint::Physical(direction.endpoint.clone()),
+    ProfessionalStreamObservation::baseline(
+        direction.node,
+        StreamEndpoint::Physical(direction.endpoint.clone()),
         input,
         master,
-        requested: direction.device,
+        direction.device,
         actual,
-        dropped_frames: 0,
-        silent_frames: 0,
-        xruns: 0,
-        native_callbacks: 0,
-        native_dropped_frames: 0,
-        native_silent_frames: 0,
-        native_xruns: 0,
-        engine_blocks: 0,
-        engine_busy_100ns: 0,
-        engine_peak_block_100ns: 0,
-        engine_over_budget: 0,
-        driver_latency: None,
-        queued_boundary: None,
-        absent: false,
-        open_error: None,
-    }
+    )
 }
 
 #[derive(Default)]
