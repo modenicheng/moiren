@@ -6,10 +6,18 @@ use std::{
     time::Duration,
 };
 
-use moiren_core::protocol::{ControlReply, ReplyCode};
+use moiren_core::{
+    graph::GraphError,
+    protocol::{ControlReply, ReplyCode},
+};
 use thiserror::Error;
 
 use super::{BackendError, EditBasis, OwnerTimeline, ProjectError};
+use crate::{
+    compiler::{CompileError, UpdateCompileError},
+    runtime::{PlanSwapError, SignalAttachError},
+    spectrum::SpectrumError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostState {
@@ -28,8 +36,69 @@ pub enum ExecutionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Diagnostic {
     Backend(BackendError),
-    Compile(String),
-    Fault(String),
+    Compile(CompileReason),
+    Fault(FaultReason),
+}
+
+/// Typed reason a prepared graph was rejected: the compile, spectrum, signal
+/// or swap step that refused it. Every variant's `Display` is the exact
+/// sentence the wrapped error rendered before, so service-side fault causes
+/// and logs keep their wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum CompileReason {
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Compile(#[from] CompileError),
+    #[error(transparent)]
+    Spectrum(#[from] SpectrumError),
+    #[error(transparent)]
+    SignalAttach(#[from] SignalAttachError),
+    #[error(transparent)]
+    Swap(#[from] PlanSwapError),
+}
+
+impl From<UpdateCompileError> for CompileReason {
+    fn from(error: UpdateCompileError) -> Self {
+        match error {
+            UpdateCompileError::Compile(error) => Self::Compile(error),
+            UpdateCompileError::Swap(error) => Self::Swap(error),
+        }
+    }
+}
+
+/// Typed reason the host stopped on an internal invariant. The variants keep
+/// the previous English sentences verbatim for logs and fault-cause lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum FaultReason {
+    #[error("preparation worker panicked")]
+    PreparationPanicked,
+    #[error("backend bound a host-owned builtin processor")]
+    BackendBoundHostProcessor,
+    #[error("compatible preparation replaced the native transport")]
+    TransportReplacedOnUpdate,
+    #[error("initial preparation omitted transport")]
+    MissingInitialTransport,
+    #[error("graph revision exhausted")]
+    GraphRevisionExhausted,
+    #[error("project edit panicked")]
+    ProjectEditPanicked,
+    #[error("resource monitor panicked")]
+    ResourceMonitorPanicked,
+    #[error("resource generation exhausted")]
+    ResourceGenerationExhausted,
+    #[error("retirement has no matching candidate")]
+    RetirementWithoutCandidate,
+    #[error("retirement revision mismatch")]
+    RetirementRevisionMismatch,
+    #[error("plan revision exhausted")]
+    PlanRevisionExhausted,
+    #[error("owner identity exhausted")]
+    OwnerIdentityExhausted,
+    #[error("parameter intent identity exhausted")]
+    ParameterIntentExhausted,
+    #[error("host identity capacity exhausted")]
+    HostIdentityExhausted,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateState {
@@ -117,7 +186,7 @@ pub enum ParameterTiming {
     Frame { epoch: u64, frame: u64 },
 }
 
-#[derive(Debug, Clone, PartialEq, Error)]
+#[derive(Debug, Error)]
 pub enum HostError {
     #[error("host is closed")]
     Closed,
@@ -129,8 +198,29 @@ pub enum HostError {
     InvalidConfig,
     #[error(transparent)]
     Project(#[from] ProjectError),
+    /// The host signal bus could not be created.
     #[error("could not start host worker: {0}")]
-    Worker(String),
+    Signal(#[from] moiren_signal::RegisterError),
+    /// A host control, preparation or cleanup worker could not be spawned.
+    #[error("could not start host worker: {0}")]
+    Worker(#[from] std::io::Error),
+}
+
+impl PartialEq for HostError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Closed, Self::Closed)
+            | (Self::Capacity, Self::Capacity)
+            | (Self::IdentityExhausted, Self::IdentityExhausted)
+            | (Self::InvalidConfig, Self::InvalidConfig) => true,
+            (Self::Project(left), Self::Project(right)) => left == right,
+            (Self::Signal(left), Self::Signal(right)) => left == right,
+            (Self::Worker(left), Self::Worker(right)) => {
+                left.kind() == right.kind() && left.to_string() == right.to_string()
+            }
+            _ => false,
+        }
+    }
 }
 
 pub(crate) struct ReceiptCell<Outcome> {

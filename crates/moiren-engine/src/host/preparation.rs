@@ -15,9 +15,9 @@ use moiren_core::{
 };
 
 use super::{
-    BackendError, BackendOwner, CancellationToken, Diagnostic, EngineBackend, EngineProject,
-    HostConfig, NodeConfig, ParameterTarget, PrepareMode, PrepareRequest, PreparedBackend,
-    SendParameter, Shared, StripParameter,
+    BackendError, BackendOwner, CancellationToken, CompileReason, Diagnostic, EngineBackend,
+    EngineProject, FaultReason, HostConfig, NodeConfig, ParameterTarget, PrepareMode,
+    PrepareRequest, PreparedBackend, SendParameter, Shared, StripParameter,
     signals::{PreparedReaders, ReductionKind},
 };
 use crate::{
@@ -95,7 +95,7 @@ pub(crate) fn spawn<S: ProcessingSample>(
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     prepare(&config, &shared, backend.as_ref(), &job)
                 }))
-                .unwrap_or_else(|_| Err(Diagnostic::Fault("preparation worker panicked".into())));
+                .unwrap_or_else(|_| Err(Diagnostic::Fault(FaultReason::PreparationPanicked)));
                 let PrepareJob {
                     basis,
                     project,
@@ -261,9 +261,7 @@ fn bind_host_processors<S: ProcessingSample>(
             continue;
         }
         if bindings.contains_node(node) {
-            return Err(Diagnostic::Fault(
-                "backend bound a host-owned builtin processor".into(),
-            ));
+            return Err(Diagnostic::Fault(FaultReason::BackendBoundHostProcessor));
         }
         // One intent lookup per parameter id: recorded node parameters
         // override the configuration's default initial values. The kernels'
@@ -281,7 +279,7 @@ fn bind_host_processors<S: ProcessingSample>(
                 .project
                 .graph
                 .get_node(node)
-                .map_err(|e| Diagnostic::Compile(e.to_string()))?;
+                .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?;
             let output = logical.outputs().first().expect("validated IO port");
             let settings = configuration
                 .spectrum_settings()
@@ -291,7 +289,7 @@ fn bind_host_processors<S: ProcessingSample>(
                 .prepare_spectrum(node, output.channels(), settings, signals)
                 .map_err(Diagnostic::Backend)?;
             let analyzer = SignalSpectrumAnalyzer::new(output.channels(), settings, publisher)
-                .map_err(|e| Diagnostic::Compile(e.to_string()))?;
+                .map_err(|error| Diagnostic::Compile(CompileReason::Spectrum(error)))?;
             Ok::<_, Diagnostic>((output.id(), analyzer))
         };
         let result = match configuration {
@@ -386,7 +384,7 @@ fn bind_host_processors<S: ProcessingSample>(
                     job.project
                         .graph
                         .get_node(node)
-                        .map_err(|e| Diagnostic::Compile(e.to_string()))?
+                        .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?
                         .channels(),
                     *settings,
                 )
@@ -405,7 +403,7 @@ fn bind_host_processors<S: ProcessingSample>(
                         .project
                         .graph
                         .get_node(node)
-                        .map_err(|e| Diagnostic::Compile(e.to_string()))?
+                        .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?
                         .channels();
                     bindings
                         .bind_media_source(node, channels, *settings)
@@ -503,7 +501,7 @@ fn bind_host_processors<S: ProcessingSample>(
             NodeConfig::SilentPlugin => bindings.bind_silent_plugin(node, None),
             NodeConfig::Input(_) | NodeConfig::Output(_) | NodeConfig::Bus => continue,
         };
-        result.map_err(|error| Diagnostic::Compile(error.to_string()))?;
+        result.map_err(|error| Diagnostic::Compile(CompileReason::Compile(error)))?;
     }
     shared
         .signals
@@ -558,7 +556,7 @@ fn apply_edge_parameters(job: &PrepareJob) -> Result<LogicalGraph, Diagnostic> {
         {
             let mut params = *graph
                 .get_edge(edge)
-                .map_err(|error| Diagnostic::Compile(error.to_string()))?
+                .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?
                 .params();
             match (kind, parameter.value) {
                 (SendParameter::Gain, value) => params.gain = float(value),
@@ -568,7 +566,7 @@ fn apply_edge_parameters(job: &PrepareJob) -> Result<LogicalGraph, Diagnostic> {
             }
             graph
                 .set_send_params(edge, params)
-                .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+                .map_err(|error| Diagnostic::Compile(CompileReason::Graph(error)))?;
         }
     }
     Ok(graph)
@@ -594,14 +592,12 @@ fn compile_update_ready<S: ProcessingSample>(
         mut readers,
     } = inputs;
     if transport.is_some() {
-        return Err(Diagnostic::Fault(
-            "compatible preparation replaced the native transport".into(),
-        ));
+        return Err(Diagnostic::Fault(FaultReason::TransportReplacedOnUpdate));
     }
     for &(node, processor) in &job.observer_reuse {
         bindings
             .bind_observer_reuse(node, processor)
-            .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+            .map_err(|error| Diagnostic::Compile(CompileReason::Compile(error)))?;
     }
     let mut update = compiler::compile_update_with_reuse(
         &graph,
@@ -614,7 +610,7 @@ fn compile_update_ready<S: ProcessingSample>(
         },
         Some(&signals),
     )
-    .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+    .map_err(|error| Diagnostic::Compile(CompileReason::from(error)))?;
     let initial: Vec<_> = job
         .initial_parameters
         .iter()
@@ -649,18 +645,17 @@ fn compile_initial_ready<S: ProcessingSample>(
         rt_host,
         readers,
     } = inputs;
-    let transport = transport
-        .ok_or_else(|| Diagnostic::Fault("initial preparation omitted transport".into()))?;
+    let transport = transport.ok_or(Diagnostic::Fault(FaultReason::MissingInitialTransport))?;
     let mut compiled = compiler::compile_with_signals(&graph, bindings, compile_config, &signals)
-        .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+        .map_err(|error| Diagnostic::Compile(CompileReason::Compile(error)))?;
     compiled
         .engine
         .attach_signal_host(rt_host.expect("initial signal owner"))
-        .map_err(|error| Diagnostic::Compile(error.error.to_string()))?;
+        .map_err(|error| Diagnostic::Compile(CompileReason::SignalAttach(error.error)))?;
     let plans = compiled
         .engine
         .enable_plan_switching(config.cleanup_capacity)
-        .map_err(|error| Diagnostic::Compile(error.to_string()))?;
+        .map_err(|error| Diagnostic::Compile(CompileReason::Swap(error)))?;
     let snapshot = compiled.engine.plan_snapshot();
     if job.cancel.is_cancelled() {
         return Err(Diagnostic::Backend(BackendError::Cancelled));
