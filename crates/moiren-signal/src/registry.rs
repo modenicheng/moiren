@@ -14,13 +14,13 @@ use crate::{
     budget::Charge,
     budget::{self, Budget},
     dispatcher::Dispatch,
-    lifecycle::DirectoryId,
+    lifecycle::{DirectoryId, StateHandle},
     storage::Payload,
     storage::{
-        LatestSender, LatestStorage, StreamSender, StreamStorage, ValueSlot, block_template,
-        detach_sender, pool,
+        LatestSender, LatestStorage, PoolReader, PoolWriter, StreamSender, StreamStorage,
+        ValueSlot, block_template, detach_sender, pool,
     },
-    subscriber::{LatestReceiver, StreamReceiver, Subscriber, SubscriptionLease},
+    subscriber::{LatestReceiver, Receiver, StreamReceiver, Subscriber, SubscriptionLease},
     types::{Mode, PayloadType},
 };
 
@@ -270,6 +270,69 @@ impl Bus {
             .map_err(|_| SubscribeError::BudgetExceeded)
     }
 
+    /// Runs the shared subscription sequence. `stage` allocates and boxes the
+    /// transport before `Demand::add`; `after_demand` and `after_counted`
+    /// bracket the lease's counted flip exactly as each transport requires.
+    /// Every fallible step — validation done by the caller, demand capacity,
+    /// template check, slot selection, byte reservation, staging and
+    /// `Demand::add` — completes before `reclaim`; only sender installation
+    /// and the occupied-bit update follow reclamation.
+    #[allow(clippy::too_many_arguments)]
+    fn subscribe_common<P, S, St, R, T, D>(
+        &mut self,
+        topic: &Topic<P>,
+        plan: D,
+        check_template: impl FnOnce(&St, D) -> Result<(), SubscribeError>,
+        budget_bytes: impl FnOnce(&St, D) -> Result<usize, SubscribeError>,
+        stage: impl FnOnce(&mut St, D, usize) -> Result<(Box<R>, T), SubscribeError>,
+        after_demand: impl FnOnce(&mut St, &mut R, &mut T, D, u64),
+        after_counted: impl FnOnce(&mut St, &mut R, &mut T, D, u64),
+        install: impl FnOnce(&mut St, usize, &R, T, &Charge),
+    ) -> Result<Subscriber<P>, SubscribeError>
+    where
+        P: Shape,
+        S: Payload,
+        St: SubscriptionStorage,
+        R: Receiver + 'static,
+        D: Copy,
+    {
+        let limit = self.config.max_subscribers_per_topic;
+        let storage = St::storage_mut(self, topic)?;
+        storage.state().demand.check_add(limit)?;
+        check_template(&*storage, plan)?;
+        let completed = storage.state().retired_receivers.load(Ordering::Acquire);
+        let retired_slots = retired_slot_snapshot(storage.senders(), completed);
+        // Demand can decrease before a concurrent receiver's deallocation
+        // completes. Its sender still occupies one of the fixed physical slots.
+        let sender_slot = next_sender_slot(storage.senders(), &retired_slots)?;
+        let bytes = budget_bytes(&*storage, plan)?;
+        let charge = self.reserve_subscription_bytes(bytes)?;
+        let storage = St::storage_mut(self, topic)?;
+        let (mut receiver, mut pending) = stage(&mut *storage, plan, sender_slot)?;
+        let demand = storage.state().demand.add(limit)?;
+        after_demand(
+            &mut *storage,
+            &mut *receiver,
+            &mut pending,
+            plan,
+            demand.generation,
+        );
+        Arc::get_mut(receiver.lease_mut())
+            .expect("staged sole lease owner")
+            .counted = true;
+        after_counted(
+            &mut *storage,
+            &mut *receiver,
+            &mut pending,
+            plan,
+            demand.generation,
+        );
+        storage.reclaim(retired_slots, sender_slot);
+        install(&mut *storage, sender_slot, &*receiver, pending, &charge);
+        storage.mark_occupied(sender_slot);
+        Ok(Subscriber::new(receiver, charge))
+    }
+
     pub(crate) fn subscribe_latest<P: Shape, S: Payload>(
         &mut self,
         topic: &Topic<P>,
@@ -278,51 +341,48 @@ impl Bus {
         if options.stream_depth.is_some() {
             return Err(SubscribeError::InvalidOptions);
         }
-        let limit = self.config.max_subscribers_per_topic;
-        let storage = self.latest_storage_mut::<P, S>(topic)?;
-        storage.state.demand.check_add(limit)?;
-        let completed = storage.state.retired_receivers.load(Ordering::Acquire);
-        let retired_slots = retired_slot_snapshot(&storage.senders, completed);
-        // Demand can decrease before a concurrent receiver's deallocation
-        // completes. Its sender still occupies one of the fixed physical slots.
-        let sender_slot = next_sender_slot(&storage.senders, &retired_slots)?;
-        let bytes = budget::latest_subscriber::<S>(storage.template.element_bytes())
-            .map_err(|_| SubscribeError::BudgetExceeded)?;
-        let charge = self.reserve_subscription_bytes(bytes)?;
-        let storage = self.latest_storage_mut::<P, S>(topic)?;
-        let (mut input, output) = triple_buffer::TripleBuffer::new(&storage.template).split();
-        let lease = SubscriptionLease::staged(&storage.state, sender_slot);
-        let mut receiver = Box::new(LatestReceiver::new(output, lease));
-        let demand = storage.state.demand.add(limit)?;
-        Arc::get_mut(&mut receiver.lease)
-            .expect("staged sole lease owner")
-            .counted = true;
-        storage.output.update();
-        let current = storage.output.output_buffer();
-        let mut seeded_sequence = 0;
-        if current.meta().sequence != 0 && current.meta().activation_generation == demand.generation
-        {
-            input.input_buffer_mut().copy_from(current);
-            input.publish();
-            seeded_sequence = current.meta().sequence;
-            crate::lifecycle::increment(&receiver.lease.delivered);
-        }
-        reclaim_retired_and_clear_adopted(
-            &mut storage.senders,
-            &mut storage.occupied,
-            &mut storage.fanout.recipients,
-            &storage.state.retired_receivers,
-            retired_slots,
-            sender_slot,
-        );
-        storage.senders[sender_slot] = Some(LatestSender {
-            input,
-            lease: Arc::downgrade(&receiver.lease),
-            last_sequence: seeded_sequence,
-            _charge: charge.clone(),
-        });
-        storage.occupied |= 1 << sender_slot;
-        Ok(Subscriber::new(receiver, charge))
+        self.subscribe_common::<P, S, LatestStorage<S>, _, _, _>(
+            topic,
+            (),
+            |_storage, _plan: ()| Ok(()),
+            |storage, _plan: ()| {
+                budget::latest_subscriber::<S>(storage.template.element_bytes())
+                    .map_err(|_| SubscribeError::BudgetExceeded)
+            },
+            |storage, _plan: (), sender_slot: usize| {
+                let (input, output) = triple_buffer::TripleBuffer::new(&storage.template).split();
+                let lease = SubscriptionLease::staged(&storage.state, sender_slot);
+                let receiver = Box::new(LatestReceiver::new(output, lease));
+                Ok((
+                    receiver,
+                    LatestPending {
+                        input,
+                        seeded_sequence: 0,
+                    },
+                ))
+            },
+            |_storage, _receiver, _pending, _plan: (), _generation: u64| {},
+            |storage, receiver, pending, _plan: (), generation: u64| {
+                storage.output.update();
+                let current = storage.output.output_buffer();
+                if current.meta().sequence != 0
+                    && current.meta().activation_generation == generation
+                {
+                    pending.input.input_buffer_mut().copy_from(current);
+                    pending.input.publish();
+                    pending.seeded_sequence = current.meta().sequence;
+                    crate::lifecycle::increment(&receiver.lease.delivered);
+                }
+            },
+            |storage, sender_slot: usize, receiver, pending, charge| {
+                storage.senders[sender_slot] = Some(LatestSender {
+                    input: pending.input,
+                    lease: Arc::downgrade(&receiver.lease),
+                    last_sequence: pending.seeded_sequence,
+                    _charge: charge.clone(),
+                });
+            },
+        )
     }
 
     pub(crate) fn stream_storage_mut<P: Shape, S: Payload>(
@@ -346,58 +406,55 @@ impl Bus {
         if depth == 0 || budget::ring_index_bound(depth).is_err() {
             return Err(SubscribeError::InvalidCapacity);
         }
-        let limit = self.config.max_subscribers_per_topic;
-        let storage = self.stream_storage_mut::<P, S>(topic)?;
-        storage.state.demand.check_add(limit)?;
-        storage
-            .template
-            .element_count()
-            .checked_mul(depth + 1)
-            .ok_or(SubscribeError::InvalidCapacity)?;
-        let completed = storage.state.retired_receivers.load(Ordering::Acquire);
-        let retired_slots = retired_slot_snapshot(&storage.senders, completed);
-        let sender_slot = next_sender_slot(&storage.senders, &retired_slots)?;
-        let bytes = budget::stream_subscriber::<S>(depth, storage.template.element_bytes())
-            .map_err(|_| SubscribeError::BudgetExceeded)?;
-        let charge = self.reserve_subscription_bytes(bytes)?;
-        let storage = self.stream_storage_mut::<P, S>(topic)?;
-        let (writer, reader) = pool(&storage.template, depth);
-        let retirement = Arc::new(std::sync::Mutex::new(None));
-        let lease = SubscriptionLease::staged(&storage.state, sender_slot);
-        let mut receiver = Box::new(StreamReceiver {
-            reader: Some(reader),
-            loan: storage.template.clone(),
-            lease,
-            fence: 0,
-            generation: 0,
-            retirement: Arc::clone(&retirement),
-        });
-        // The commit boundary is sequence allocation, not pump dequeue time.
-        receiver.fence = crate::sequence::subscription_fence(&storage.state.attempt_sequence);
-        let demand = storage.state.demand.add(limit)?;
-        receiver.generation = demand.generation;
-        Arc::get_mut(&mut receiver.lease)
-            .expect("staged sole lease owner")
-            .counted = true;
-        reclaim_retired_and_clear_adopted(
-            &mut storage.senders,
-            &mut storage.occupied,
-            &mut storage.fanout.recipients,
-            &storage.state.retired_receivers,
-            retired_slots,
-            sender_slot,
-        );
-        storage.senders[sender_slot] = Some(StreamSender {
-            writer,
-            lease: Arc::downgrade(&receiver.lease),
-            fence: receiver.fence,
-            generation: receiver.generation,
-            drops: 0,
-            retirement,
-            _charge: charge.clone(),
-        });
-        storage.occupied |= 1 << sender_slot;
-        Ok(Subscriber::new(receiver, charge))
+        self.subscribe_common::<P, S, StreamStorage<S>, _, _, _>(
+            topic,
+            depth,
+            |storage, depth: usize| {
+                storage
+                    .template
+                    .element_count()
+                    .checked_mul(depth + 1)
+                    .ok_or(SubscribeError::InvalidCapacity)?;
+                Ok(())
+            },
+            |storage, depth: usize| {
+                budget::stream_subscriber::<S>(depth, storage.template.element_bytes())
+                    .map_err(|_| SubscribeError::BudgetExceeded)
+            },
+            |storage, depth: usize, sender_slot: usize| {
+                let (writer, reader) = pool(&storage.template, depth);
+                let retirement: Arc<std::sync::Mutex<Option<PoolReader<S>>>> =
+                    Arc::new(std::sync::Mutex::new(None));
+                let lease = SubscriptionLease::staged(&storage.state, sender_slot);
+                let mut receiver = Box::new(StreamReceiver {
+                    reader: Some(reader),
+                    loan: storage.template.clone(),
+                    lease,
+                    fence: 0,
+                    generation: 0,
+                    retirement: Arc::clone(&retirement),
+                });
+                // The commit boundary is sequence allocation, not pump dequeue time.
+                receiver.fence =
+                    crate::sequence::subscription_fence(&storage.state.attempt_sequence);
+                Ok((receiver, StreamPending { writer, retirement }))
+            },
+            |_storage, receiver, _pending, _depth: usize, generation: u64| {
+                receiver.generation = generation;
+            },
+            |_storage, _receiver, _pending, _depth: usize, _generation: u64| {},
+            |storage, sender_slot: usize, receiver, pending, charge| {
+                storage.senders[sender_slot] = Some(StreamSender {
+                    writer: pending.writer,
+                    lease: Arc::downgrade(&receiver.lease),
+                    fence: receiver.fence,
+                    generation: receiver.generation,
+                    drops: 0,
+                    retirement: pending.retirement,
+                    _charge: charge.clone(),
+                });
+            },
+        )
     }
 
     pub fn resolve<P: Shape>(&self, name: &str) -> Result<Topic<P>, LookupError> {
@@ -627,6 +684,99 @@ impl Bus {
             marker: PhantomData,
         })
     }
+}
+
+/// The physical sender directory shared by both storage forms, borrowed by
+/// `Bus::subscribe_common` without knowing the concrete transport.
+trait SubscriptionStorage {
+    type Sender;
+
+    fn storage_mut<'a, P: Shape>(
+        bus: &'a mut Bus,
+        topic: &Topic<P>,
+    ) -> Result<&'a mut Self, SubscribeError>;
+    fn state(&self) -> &StateHandle;
+    fn senders(&self) -> &[Option<Self::Sender>; 64];
+    fn reclaim(&mut self, retired_slots: [bool; 64], sender_slot: usize);
+    fn mark_occupied(&mut self, sender_slot: usize);
+}
+
+impl<S: Payload> SubscriptionStorage for LatestStorage<S> {
+    type Sender = LatestSender<S>;
+
+    fn storage_mut<'a, P: Shape>(
+        bus: &'a mut Bus,
+        topic: &Topic<P>,
+    ) -> Result<&'a mut Self, SubscribeError> {
+        bus.latest_storage_mut::<P, S>(topic)
+    }
+
+    fn state(&self) -> &StateHandle {
+        &self.state
+    }
+
+    fn senders(&self) -> &[Option<Self::Sender>; 64] {
+        &self.senders
+    }
+
+    fn reclaim(&mut self, retired_slots: [bool; 64], sender_slot: usize) {
+        reclaim_retired_and_clear_adopted(
+            &mut self.senders,
+            &mut self.occupied,
+            &mut self.fanout.recipients,
+            &self.state.retired_receivers,
+            retired_slots,
+            sender_slot,
+        );
+    }
+
+    fn mark_occupied(&mut self, sender_slot: usize) {
+        self.occupied |= 1 << sender_slot;
+    }
+}
+
+impl<S: Payload> SubscriptionStorage for StreamStorage<S> {
+    type Sender = StreamSender<S>;
+
+    fn storage_mut<'a, P: Shape>(
+        bus: &'a mut Bus,
+        topic: &Topic<P>,
+    ) -> Result<&'a mut Self, SubscribeError> {
+        bus.stream_storage_mut::<P, S>(topic)
+    }
+
+    fn state(&self) -> &StateHandle {
+        &self.state
+    }
+
+    fn senders(&self) -> &[Option<Self::Sender>; 64] {
+        &self.senders
+    }
+
+    fn reclaim(&mut self, retired_slots: [bool; 64], sender_slot: usize) {
+        reclaim_retired_and_clear_adopted(
+            &mut self.senders,
+            &mut self.occupied,
+            &mut self.fanout.recipients,
+            &self.state.retired_receivers,
+            retired_slots,
+            sender_slot,
+        );
+    }
+
+    fn mark_occupied(&mut self, sender_slot: usize) {
+        self.occupied |= 1 << sender_slot;
+    }
+}
+
+struct LatestPending<S: Clone + Send> {
+    input: triple_buffer::Input<S>,
+    seeded_sequence: u64,
+}
+
+struct StreamPending<S: Clone + Send> {
+    writer: PoolWriter<S>,
+    retirement: Arc<std::sync::Mutex<Option<PoolReader<S>>>>,
 }
 
 struct Staged {
