@@ -5,6 +5,7 @@ use crate::ui::editors::{
     commit_node_gain, commit_node_pan, commit_send_gain, fader_rows, gain_db_text, sync_faders,
     sync_sliders, sync_value_inputs,
 };
+use crate::ui::pages::inspector_dials::{clear_editing, retain_families};
 use crate::ui::widgets::fader::{send_gain, send_value};
 use moiren_i18n::t;
 use std::collections::BTreeMap;
@@ -188,26 +189,18 @@ impl StudioShell {
             .presentation
             .order
             .retain(|id| graph.node(*id).is_some());
-        self.mixer
-            .presentation
-            .faders
-            .retain(|id, _| graph.node(*id).is_some());
-        self.mixer
-            .presentation
-            .sends
-            .retain(|id, _| graph.graph.get_edge(*id).is_ok());
-        self.mixer
-            .presentation
-            .send_inputs
-            .retain(|id, _| graph.graph.get_edge(*id).is_ok());
-        if self
-            .mixer
-            .presentation
-            .editing_send
-            .is_some_and(|id| graph.graph.get_edge(id).is_err())
-        {
-            self.mixer.presentation.editing_send = None;
-        }
+        retain_families(&mut self.mixer.presentation.faders, |id, _| {
+            graph.node(*id).is_some()
+        });
+        retain_families(&mut self.mixer.presentation.sends, |id, _| {
+            graph.graph.get_edge(*id).is_ok()
+        });
+        retain_families(&mut self.mixer.presentation.send_inputs, |id, _| {
+            graph.graph.get_edge(*id).is_ok()
+        });
+        clear_editing(&mut self.mixer.presentation.editing_send, |id| {
+            graph.graph.get_edge(*id).is_ok()
+        });
         // The input dropdown never outlives its strip (deleted or undone
         // away), and a hover whose edge vanished clears like the editors
         // above — the next pointer move re-arms it.
@@ -239,54 +232,30 @@ impl StudioShell {
                 .map(|node| node.strip_channels())
         };
         let kind_of = |id: NodeId| graph.kind_of(id);
-        self.mixer
-            .presentation
-            .value_inputs
-            .retain(|id, _| graph.node(*id).is_some());
-        self.mixer
-            .presentation
-            .balance_inputs
-            .retain(|id, _| graph.node(*id).is_some() && channels_of(*id) == Some(2));
-        self.mixer
-            .presentation
-            .node_gain_inputs
-            .retain(|id, _| graph.node(*id).is_some() && kind_of(*id) == Some(NodeKind::Gain));
-        self.mixer
-            .presentation
-            .node_pan_inputs
-            .retain(|id, _| graph.node(*id).is_some() && kind_of(*id) == Some(NodeKind::Pan));
-        if self
-            .mixer
-            .presentation
-            .editing_value
-            .is_some_and(|id| graph.node(id).is_none())
-        {
-            self.mixer.presentation.editing_value = None;
-        }
-        if self
-            .mixer
-            .presentation
-            .editing_balance
-            .is_some_and(|id| graph.node(id).is_none() || channels_of(id) != Some(2))
-        {
-            self.mixer.presentation.editing_balance = None;
-        }
-        if self
-            .mixer
-            .presentation
-            .editing_node_gain
-            .is_some_and(|id| kind_of(id) != Some(NodeKind::Gain))
-        {
-            self.mixer.presentation.editing_node_gain = None;
-        }
-        if self
-            .mixer
-            .presentation
-            .editing_node_pan
-            .is_some_and(|id| kind_of(id) != Some(NodeKind::Pan))
-        {
-            self.mixer.presentation.editing_node_pan = None;
-        }
+        retain_families(&mut self.mixer.presentation.value_inputs, |id, _| {
+            graph.node(*id).is_some()
+        });
+        retain_families(&mut self.mixer.presentation.balance_inputs, |id, _| {
+            graph.node(*id).is_some() && channels_of(*id) == Some(2)
+        });
+        retain_families(&mut self.mixer.presentation.node_gain_inputs, |id, _| {
+            graph.node(*id).is_some() && kind_of(*id) == Some(NodeKind::Gain)
+        });
+        retain_families(&mut self.mixer.presentation.node_pan_inputs, |id, _| {
+            graph.node(*id).is_some() && kind_of(*id) == Some(NodeKind::Pan)
+        });
+        clear_editing(&mut self.mixer.presentation.editing_value, |id| {
+            graph.node(*id).is_some()
+        });
+        clear_editing(&mut self.mixer.presentation.editing_balance, |id| {
+            graph.node(*id).is_some() && channels_of(*id) == Some(2)
+        });
+        clear_editing(&mut self.mixer.presentation.editing_node_gain, |id| {
+            kind_of(*id) == Some(NodeKind::Gain)
+        });
+        clear_editing(&mut self.mixer.presentation.editing_node_pan, |id| {
+            kind_of(*id) == Some(NodeKind::Pan)
+        });
         for node in &graph.nodes {
             if !self.mixer.presentation.order.contains(&node.id) {
                 self.mixer.presentation.order.push(node.id);

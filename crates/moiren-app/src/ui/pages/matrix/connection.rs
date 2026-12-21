@@ -18,98 +18,15 @@
 
 use crate::service::GraphEdit;
 use crate::ui::pages::inspector_dials::{Dial, dial_bank};
+#[cfg(test)]
+pub(crate) use crate::ui::ports::RouteVerdict;
+pub(crate) use crate::ui::ports::classify as route_verdict;
 use crate::ui::ports::{InputMark, input_mark};
 use crate::ui::shell::controls::*;
 use crate::ui::shell::sidebar::DangerTarget;
-use moiren_core::graph::{GraphError, LogicalGraph, NodeId, PortId, SendParams};
+use moiren_core::graph::{LogicalGraph, NodeId, PortId, SendParams};
 
 use super::*;
-
-/// Why a prospective connection cannot be made, in the grid's and the
-/// panel's terms: what [`LogicalGraph::can_connect`] refused, classified so
-/// the reason can name the actual obstacle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RouteVerdict {
-    Allowed,
-    /// The output and the input belong to the same node.
-    SelfRoute,
-    /// The destination already listens to the source, directly or further
-    /// down; wiring it would close a loop.
-    Loop,
-    /// The two ends carry different channel counts.
-    Width {
-        from: usize,
-        to: usize,
-    },
-    /// Anything else the graph refuses.
-    Refused,
-}
-
-impl RouteVerdict {
-    pub(crate) fn blocked(self) -> bool {
-        !matches!(self, Self::Allowed)
-    }
-
-    /// The user-facing reason, `None` for an allowed pair.
-    pub(crate) fn reason(self) -> Option<SharedString> {
-        match self {
-            Self::Allowed => None,
-            Self::SelfRoute => Some(t!("A node cannot feed itself").into()),
-            Self::Loop => Some(t!("This connection would create a feedback loop").into()),
-            Self::Width { from, to } => Some(
-                t!(
-                    "Channel counts differ (%{from} → %{to})",
-                    from = from,
-                    to = to
-                )
-                .into(),
-            ),
-            Self::Refused => Some(t!("This connection is not possible").into()),
-        }
-    }
-}
-
-/// The verdict for `source` → `destination` against the complete graph,
-/// without making the connection.
-pub(crate) fn route_verdict(
-    graph: &LogicalGraph,
-    source: PortId,
-    destination: PortId,
-) -> RouteVerdict {
-    let Some(src) = port_node(graph, source) else {
-        return RouteVerdict::Refused;
-    };
-    let Some(dst) = port_node(graph, destination) else {
-        return RouteVerdict::Refused;
-    };
-    if src == dst {
-        return RouteVerdict::SelfRoute;
-    }
-    match graph.can_connect(source, destination) {
-        Ok(()) => RouteVerdict::Allowed,
-        Err(GraphError::CycleDetected) => RouteVerdict::Loop,
-        Err(GraphError::ChannelMismatch) => RouteVerdict::Width {
-            from: graph.get_port(source).map_or(0, |port| port.channels()),
-            to: graph
-                .get_port(destination)
-                .map_or(0, |port| port.channels()),
-        },
-        Err(_) => RouteVerdict::Refused,
-    }
-}
-
-fn port_node(graph: &LogicalGraph, port: PortId) -> Option<NodeId> {
-    graph
-        .nodes()
-        .iter()
-        .find(|node| {
-            node.inputs()
-                .iter()
-                .chain(node.outputs().iter())
-                .any(|wired| wired.id() == port)
-        })
-        .map(|node| node.id())
-}
 
 /// The selected route's edge id, read from the live graph rather than a
 /// render snapshot: the panel may have been painted before the service
@@ -497,5 +414,62 @@ mod tests {
             RouteVerdict::Loop,
             "the downstream gain's output would close a loop back into the gain"
         );
+    }
+
+    /// The connection panel's table: every verdict it can reach keeps its
+    /// classification and its exact copy after the verdict moved to
+    /// `ui::ports`. Width and Refused are the two reasons the mixer dropdown
+    /// also shows; all four refusal sentences stay on their existing keys.
+    #[test]
+    fn verdict_table_pins_classification_and_reason_copy() {
+        use moiren_i18n::t;
+        let mut graph = LogicalGraph::new();
+        let source = graph.create_node(NodeKind::Source, 2).unwrap();
+        let gain = graph.create_node(NodeKind::Gain, 2).unwrap();
+        let mono = graph.create_node(NodeKind::Gain, 1).unwrap();
+        let downstream = graph.create_node(NodeKind::Gain, 2).unwrap();
+        let out = graph.get_node(source).unwrap().outputs()[0].id();
+        let gain_in = graph.get_node(gain).unwrap().inputs()[0].id();
+        let gain_out = graph.get_node(gain).unwrap().outputs()[0].id();
+        let mono_in = graph.get_node(mono).unwrap().inputs()[0].id();
+        let downstream_in = graph.get_node(downstream).unwrap().inputs()[0].id();
+        graph
+            .connect(gain_out, downstream_in, SendParams::default())
+            .unwrap();
+        let downstream_out = graph.get_node(downstream).unwrap().outputs()[0].id();
+
+        let cases = [
+            (out, gain_in, RouteVerdict::Allowed),
+            (gain_out, gain_in, RouteVerdict::SelfRoute),
+            (out, mono_in, RouteVerdict::Width { from: 2, to: 1 }),
+            (out, downstream_in, RouteVerdict::Refused),
+            (downstream_out, gain_in, RouteVerdict::Loop),
+        ];
+        for (from, to, expected) in cases {
+            let verdict = route_verdict(&graph, from, to);
+            assert_eq!(verdict, expected, "{expected:?}");
+            let expected_reason: Option<String> = match expected {
+                RouteVerdict::Allowed => None,
+                RouteVerdict::SelfRoute => Some(t!("A node cannot feed itself").into_owned()),
+                RouteVerdict::Loop => {
+                    Some(t!("This connection would create a feedback loop").into_owned())
+                }
+                RouteVerdict::Width { from, to } => Some(
+                    t!(
+                        "Channel counts differ (%{from} → %{to})",
+                        from = from,
+                        to = to
+                    )
+                    .into_owned(),
+                ),
+                RouteVerdict::Refused => Some(t!("This connection is not possible").into_owned()),
+                RouteVerdict::Full => unreachable!("the matrix never classifies fullness"),
+            };
+            assert_eq!(
+                verdict.reason().map(|reason| reason.to_string()),
+                expected_reason,
+                "{expected:?} reason"
+            );
+        }
     }
 }

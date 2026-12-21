@@ -1,8 +1,8 @@
 //! Inspector dials: one selected target, shared drag slots and one inline editor.
 use super::*;
 use crate::service::{
-    AppRequest, BuiltinParameter, BuiltinValue, CompressorParameter, CompressorState,
-    DynamicsProcessor, GraphEdit, GraphSnapshot, InputSelection, SidechainParameter,
+    AppRequest, BuiltinParameter, BuiltinValue, CompressorParameter, DynamicsProcessor, GraphEdit,
+    GraphSnapshot, InputSelection, SidechainParameter,
 };
 use crate::ui::editors::{
     EditSurface, EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text,
@@ -16,15 +16,12 @@ use moiren_core::graph::{EdgeId, NodeId, NodeKind, SendParams};
 use moiren_core::protocol::ProcessorId;
 use moiren_engine::{
     control::ParamDomain,
-    processor::{
-        Delay, DelaySettings, Ducker, DuckerSettings, Eq, EqBand, EqSettings, Expander,
-        ExpanderSettings, Gate, GateSettings, Limiter, LimiterSettings,
-    },
+    processor::{Delay, DelaySettings, EqBand, EqSettings},
 };
 use moiren_i18n::t;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Dial {
     Balance(NodeId),
     Gain(NodeId),
@@ -38,7 +35,7 @@ pub(crate) enum Dial {
 }
 
 /// Only the three continuous sidechain parameters can be edited as dials.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DuckerSidechainDial {
     HighPass,
     LowPass,
@@ -72,6 +69,64 @@ pub(crate) const DUCKER_DIALS: [BuiltinParameter; 5] = [
     BuiltinParameter::DuckerHold,
     BuiltinParameter::DuckerRelease,
 ];
+
+pub(crate) const GATE_DIALS: [BuiltinParameter; 7] = [
+    BuiltinParameter::GateThreshold,
+    BuiltinParameter::GateAttack,
+    BuiltinParameter::GateRelease,
+    BuiltinParameter::GateHold,
+    BuiltinParameter::GateRange,
+    BuiltinParameter::GateRatio,
+    BuiltinParameter::GateKnee,
+];
+
+pub(crate) const LIMITER_DIALS: [BuiltinParameter; 3] = [
+    BuiltinParameter::LimiterThreshold,
+    BuiltinParameter::LimiterRelease,
+    BuiltinParameter::LimiterInputGain,
+];
+
+pub(crate) const DELAY_DIALS: [BuiltinParameter; 3] = [
+    BuiltinParameter::DelayTime,
+    BuiltinParameter::DelayFeedback,
+    BuiltinParameter::DelayMix,
+];
+
+/// The parameter dials the inspector reserves slots for, keyed by node kind:
+/// the Compressor's parameter list plus the shared dynamics and delay lists.
+/// EQ dials follow the selected band's shape and are enumerated by the sync's
+/// `Eq` arm together with `eq_editor`; every other kind has no builtin rows.
+/// `ducker_advanced` mirrors the sidebar section that opens the Ducker's
+/// extra hysteresis and sidechain dials.
+///
+/// This is the sync side of the visibility contract. The render side consumes
+/// the same lists and is pinned to this enumeration by the
+/// `builtin_controls` guard test.
+pub(crate) fn builtin_dial_rows(id: NodeId, kind: NodeKind, ducker_advanced: bool) -> Vec<Dial> {
+    use BuiltinParameter::*;
+    let builtin: &[BuiltinParameter] = match kind {
+        NodeKind::Delay => &DELAY_DIALS,
+        NodeKind::Ducker => &DUCKER_DIALS,
+        NodeKind::Expander => &EXPANDER_DIALS,
+        NodeKind::Gate => &GATE_DIALS,
+        NodeKind::Limiter => &LIMITER_DIALS,
+        NodeKind::Compressor => {
+            return CompressorParameter::ALL
+                .map(|parameter| Dial::Compressor(id, parameter))
+                .to_vec();
+        }
+        _ => return Vec::new(),
+    };
+    let mut dials: Vec<Dial> = builtin
+        .iter()
+        .map(|parameter| Dial::Builtin(id, *parameter))
+        .collect();
+    if kind == NodeKind::Ducker && ducker_advanced {
+        dials.push(Dial::Builtin(id, DuckerHysteresis));
+        dials.extend(DuckerSidechainDial::ALL.map(|dial| Dial::DuckerSidechain(id, dial)));
+    }
+    dials
+}
 
 #[derive(Clone, Copy)]
 enum Units {
@@ -239,6 +294,96 @@ fn gain_to_db(gain: f64) -> f64 {
     20. * gain.log10()
 }
 
+/// The static dial domain of a builtin parameter: its range, default, units,
+/// curve and the card knob whose physical step it shares. Every builtin
+/// parameter has a fixed schema except `DelayTime`, whose upper bound is the
+/// node's own `max_delay_ms` storage setting; `Dial::read` keeps reading that
+/// one from the delay schema instead. `None` is returned only for `DelayTime`.
+fn builtin_domain(parameter: BuiltinParameter) -> Option<Domain> {
+    use BuiltinParameter::*;
+    use Units::*;
+    let step = 0.01;
+    let domain = match parameter {
+        GateThreshold => {
+            Domain::new(-120., 0., -40., false, Db, step).card(KnobControl::GateThreshold)
+        }
+        GateAttack => Domain::new(0., 5_000., 1., true, Ms, step),
+        GateRelease => Domain::new(0., 5_000., 100., true, Ms, step),
+        GateHold => Domain::new(0., 5_000., 10., true, Ms, step),
+        GateRange => Domain::new(-120., 0., -80., false, Db, step),
+        GateRatio => Domain::new(1., 100., 100., true, Ratio, step),
+        GateKnee => Domain::new(0., 60., 0., false, Db, step),
+        ExpanderThreshold => {
+            Domain::new(-120., 0., -40., false, Db, step).card(KnobControl::ExpanderThreshold)
+        }
+        ExpanderAttack => Domain::new(0., 5_000., 5., true, Ms, step),
+        ExpanderRelease => Domain::new(0., 5_000., 150., true, Ms, step),
+        ExpanderHold => Domain::new(0., 5_000., 50., true, Ms, step),
+        ExpanderRange => Domain::new(-120., 0., -24., false, Db, step),
+        ExpanderRatio => {
+            Domain::new(1., 20., 2., true, Ratio, step).card(KnobControl::ExpanderRatio)
+        }
+        ExpanderKnee => Domain::new(0., 60., 6., false, Db, step),
+        DuckerThreshold => {
+            Domain::new(-80., 0., -32., false, Db, step).card(KnobControl::DuckerThreshold)
+        }
+        DuckerDepth => Domain::new(0., 60., 12., false, Db, step).card(KnobControl::DuckerDepth),
+        DuckerAttack => Domain::new(0., 500., 20., true, Ms, step),
+        DuckerHold => Domain::new(0., 3_000., 250., true, Ms, step),
+        DuckerRelease => Domain::new(10., 5_000., 500., true, Ms, step),
+        DuckerHysteresis => Domain::new(0., 24., 3., false, Db, step),
+        LimiterThreshold => {
+            Domain::new(-60., 0., -1., false, Db, step).card(KnobControl::LimiterThreshold)
+        }
+        LimiterRelease => Domain::new(0., 5_000., 50., true, Ms, step),
+        LimiterInputGain => Domain::new(-60., 60., 0., false, Db, step),
+        DelayTime => return None,
+        DelayFeedback => Domain::new(-0.999, 0.999, 0., false, Percent, step),
+        DelayMix => Domain::new(0., 1., 1., false, Percent, step).card(KnobControl::DelayMix),
+        EqFrequency(_) => Domain::new(20., 20_000., 1_000., true, Hz, step),
+        EqGain(_) => Domain::new(-24., 24., 0., false, Db, step),
+        EqQ(_) => Domain::new(0.1, 20., 1., true, Plain, step),
+    };
+    Some(domain)
+}
+
+/// The Compressor dial domain for `parameter`, from the engine's fixed
+/// compressor schema. The threshold and ratio dials carry the card knob's
+/// physical wheel step; the other parameters keep the generic sweep step.
+fn compressor_domain(parameter: CompressorParameter) -> Domain {
+    use CompressorParameter::*;
+    let (min, max, default, curved, units) = match parameter {
+        InputGain => (-60., 60., 0., false, Units::Db),
+        Threshold => (-120., 24., -18., false, Units::Db),
+        Ratio => (1., 100., 4., true, Units::Ratio),
+        Attack => (0., 60_000., 10., true, Units::Ms),
+        Release => (0., 60_000., 100., true, Units::Ms),
+        Hold => (0., 60_000., 0., true, Units::Ms),
+        Knee => (0., 60., 6., false, Units::Db),
+        MakeupGain => (-60., 60., 0., false, Units::Db),
+        OutputGain => (-60., 60., 0., false, Units::Db),
+        Mix => (0., 1., 1., false, Units::Percent),
+    };
+    let domain = Domain::new(min, max, default, curved, units, 0.01);
+    match parameter {
+        Threshold => domain.card(KnobControl::CompressorThreshold),
+        Ratio => domain.card(KnobControl::CompressorRatio),
+        _ => domain,
+    }
+}
+
+/// The Ducker sidechain dials' fixed domains: the conditioner's frequency
+/// range for the two filters and the stereo link's 0..1 amount, with the
+/// defaults from `DuckerSettings::default().sidechain`.
+fn ducker_sidechain_domain(dial: DuckerSidechainDial) -> Domain {
+    let step = 0.01;
+    match dial {
+        DuckerSidechainDial::HighPass => Domain::new(20., 20_000., 80., true, Units::Hz, step),
+        DuckerSidechainDial::LowPass => Domain::new(20., 20_000., 12_000., true, Units::Hz, step),
+        DuckerSidechainDial::Link => Domain::new(0., 1., 1., false, Units::Percent, step),
+    }
+}
+
 impl Dial {
     fn key(self) -> String {
         use BuiltinParameter::*;
@@ -339,217 +484,131 @@ impl Dial {
 
     fn read(self, graph: &GraphSnapshot) -> Option<(Domain, f64)> {
         use BuiltinParameter::*;
-        use Units::*;
-        // The step declaration: a parameter the graph card also paints reads
-        // the card knob's physical step ([`Domain::card`]); a stereo position
-        // declares the shared [`PAN_STEP`] on its sweep; every other dial the
-        // generic hundredth. Nothing is derived from `units`.
-        let step = 0.01;
-        let pan = Domain::stereo();
-        let gain = Domain::new(-72., 24., 0., false, Gain, step);
         let (domain, value) = match self {
-            Self::Balance(id) => (pan, graph.node(id)?.mixer.balance),
+            Self::Balance(id) => (Domain::stereo(), graph.node(id)?.mixer.balance),
             Self::Gain(id) => (
-                gain.card(KnobControl::GainLevel),
+                Domain::new(-72., 24., 0., false, Units::Gain, 0.01).card(KnobControl::GainLevel),
                 gain_to_db(graph.node(id)?.gain),
             ),
-            Self::Pan(id) => (pan, graph.node(id)?.pan),
+            Self::Pan(id) => (Domain::stereo(), graph.node(id)?.pan),
             Self::Tone(id) => {
                 let Some(InputSelection::Tone { frequency_hz }) = graph.node(id)?.source else {
                     return None;
                 };
                 (
-                    Domain::new(1., 23_999., 440., true, Hz, step).card(KnobControl::ToneFrequency),
+                    Domain::new(1., 23_999., 440., true, Units::Hz, 0.01)
+                        .card(KnobControl::ToneFrequency),
                     frequency_hz,
                 )
             }
-            Self::Compressor(id, parameter) => {
-                use CompressorParameter::*;
-                let (min, max) = parameter.range();
-                let (units, curved) = match parameter {
-                    Attack | Release | Hold => (Ms, true),
-                    Ratio => (Units::Ratio, true),
-                    Mix => (Percent, false),
-                    _ => (Db, false),
-                };
-                let domain = Domain::new(
-                    min,
-                    max,
-                    CompressorState::default().value(parameter),
-                    curved,
-                    units,
-                    step,
-                );
-                // The card paints a threshold and a ratio knob; those two
-                // dials share the card's physical step. The time constants
-                // and mix have no card counterpart and keep the sweep step.
-                let domain = match parameter {
-                    CompressorParameter::Threshold => domain.card(KnobControl::CompressorThreshold),
-                    CompressorParameter::Ratio => domain.card(KnobControl::CompressorRatio),
-                    _ => domain,
-                };
-                (domain, graph.node(id)?.compressor.value(parameter))
-            }
+            Self::Compressor(id, parameter) => (
+                compressor_domain(parameter),
+                graph.node(id)?.compressor.value(parameter),
+            ),
             Self::DuckerSidechain(id, dial) => {
                 let settings = graph.node(id)?.builtin.ducker()?;
-                let default = DuckerSettings::default();
-                let param = dial.parameter();
-                let spec = Ducker::parameters(ProcessorId(0), default)
-                    .into_iter()
-                    .find(|spec| spec.key.parameter == param.id(DynamicsProcessor::Ducker))?;
-                let ParamDomain::Float { min, max } = spec.domain else {
+                let BuiltinValue::Float(value) = dial.parameter().get(&settings.sidechain) else {
                     return None;
                 };
-                let BuiltinValue::Float(value) = param.get(&settings.sidechain) else {
-                    return None;
-                };
-                let BuiltinValue::Float(initial) = param.get(&default.sidechain) else {
-                    return None;
-                };
-                let frequency = dial != DuckerSidechainDial::Link;
-                (
-                    Domain::new(
-                        min,
-                        max,
-                        initial,
-                        frequency,
-                        if frequency { Hz } else { Percent },
-                        step,
-                    ),
-                    value,
-                )
+                (ducker_sidechain_domain(dial), value)
             }
             Self::Builtin(id, parameter) => {
                 let state = &graph.node(id)?.builtin;
-                let processor = ProcessorId(0);
-                let (spec, default, value, units, curved) = match parameter {
+                let (domain, value) = match parameter {
                     EqFrequency(band_id) | EqGain(band_id) | EqQ(band_id) => {
                         let settings = state.eq()?;
                         let band = settings.bands.iter().find(|band| band.id == band_id)?;
-                        let default = EqBand::default();
-                        let spec = Eq::parameters(processor, settings)
-                            .into_iter()
-                            .find(|spec| spec.key.parameter == parameter.id())?;
-                        match parameter {
-                            EqFrequency(_) => {
-                                (spec, default.frequency_hz, band.frequency_hz, Hz, true)
-                            }
-                            EqGain(_) => (spec, default.gain_db, band.gain_db, Db, false),
-                            _ => (spec, default.q, band.q, Plain, true),
-                        }
+                        let value = match parameter {
+                            EqFrequency(_) => band.frequency_hz,
+                            EqGain(_) => band.gain_db,
+                            _ => band.q,
+                        };
+                        (builtin_domain(parameter)?, value)
                     }
-                    DelayTime | DelayFeedback | DelayMix => {
-                        let s = state.delay()?;
-                        let d = DelaySettings::default();
-                        let params = Delay::parameters(processor, *s);
-                        match parameter {
-                            DelayTime => (params[0], d.delay_ms, s.delay_ms, Ms, true),
-                            DelayFeedback => (params[1], d.feedback, s.feedback, Percent, false),
-                            _ => (params[2], d.mix, s.mix, Percent, false),
-                        }
+                    DelayTime => {
+                        let settings = state.delay()?;
+                        // The upper bound is this node's storage setting, not a
+                        // schema constant: keep reading this one parameter's
+                        // domain from the delay schema.
+                        let ParamDomain::Float { min, max } =
+                            Delay::parameters(ProcessorId(0), *settings)[0].domain
+                        else {
+                            return None;
+                        };
+                        let domain = Domain::new(
+                            min,
+                            max,
+                            DelaySettings::default().delay_ms,
+                            true,
+                            Units::Ms,
+                            0.01,
+                        )
+                        .card(KnobControl::DelayTime);
+                        (domain, settings.delay_ms)
                     }
+                    DelayFeedback => (builtin_domain(parameter)?, state.delay()?.feedback),
+                    DelayMix => (builtin_domain(parameter)?, state.delay()?.mix),
                     DuckerThreshold | DuckerDepth | DuckerAttack | DuckerHold | DuckerRelease
                     | DuckerHysteresis => {
-                        let s = state.ducker()?;
-                        let d = DuckerSettings::default();
-                        let spec = Ducker::parameters(processor, d)
-                            .into_iter()
-                            .find(|spec| spec.key.parameter == parameter.id())?;
-                        match parameter {
-                            DuckerThreshold => (spec, d.threshold_db, s.threshold_db, Db, false),
-                            DuckerDepth => (spec, d.depth_db, s.depth_db, Db, false),
-                            DuckerAttack => (spec, d.attack_ms, s.attack_ms, Ms, true),
-                            DuckerHold => (spec, d.hold_ms, s.hold_ms, Ms, true),
-                            DuckerRelease => (spec, d.release_ms, s.release_ms, Ms, true),
-                            _ => (spec, d.hysteresis_db, s.hysteresis_db, Db, false),
-                        }
+                        let settings = state.ducker()?;
+                        let value = match parameter {
+                            DuckerThreshold => settings.threshold_db,
+                            DuckerDepth => settings.depth_db,
+                            DuckerAttack => settings.attack_ms,
+                            DuckerHold => settings.hold_ms,
+                            DuckerRelease => settings.release_ms,
+                            _ => settings.hysteresis_db,
+                        };
+                        (builtin_domain(parameter)?, value)
                     }
                     ExpanderThreshold | ExpanderAttack | ExpanderRelease | ExpanderHold
                     | ExpanderRange | ExpanderRatio | ExpanderKnee => {
-                        let s = state.expander()?;
-                        let d = ExpanderSettings::default();
-                        let spec = Expander::parameters(processor, d)
-                            .into_iter()
-                            .find(|spec| spec.key.parameter == parameter.id())?;
-                        match parameter {
-                            ExpanderThreshold => (spec, d.threshold_db, s.threshold_db, Db, false),
-                            ExpanderAttack => (spec, d.attack_ms, s.attack_ms, Ms, true),
-                            ExpanderRelease => (spec, d.release_ms, s.release_ms, Ms, true),
-                            ExpanderHold => (spec, d.hold_ms, s.hold_ms, Ms, true),
-                            ExpanderRange => (spec, d.range_db, s.range_db, Db, false),
-                            ExpanderRatio => (spec, d.ratio, s.ratio, Ratio, true),
-                            _ => (spec, d.knee_db, s.knee_db, Db, false),
-                        }
+                        let settings = state.expander()?;
+                        let value = match parameter {
+                            ExpanderThreshold => settings.threshold_db,
+                            ExpanderAttack => settings.attack_ms,
+                            ExpanderRelease => settings.release_ms,
+                            ExpanderHold => settings.hold_ms,
+                            ExpanderRange => settings.range_db,
+                            ExpanderRatio => settings.ratio,
+                            _ => settings.knee_db,
+                        };
+                        (builtin_domain(parameter)?, value)
                     }
-                    GateThreshold | GateAttack | GateRelease | GateHold | GateRange => {
-                        let s = state.gate()?;
-                        let d = GateSettings::default();
-                        let params = Gate::parameters(processor, *s);
-                        match parameter {
-                            GateThreshold => (params[0], d.threshold_db, s.threshold_db, Db, false),
-                            GateAttack => (params[1], d.attack_ms, s.attack_ms, Ms, true),
-                            GateRelease => (params[2], d.release_ms, s.release_ms, Ms, true),
-                            GateHold => (params[3], d.hold_ms, s.hold_ms, Ms, true),
-                            _ => (params[4], d.range_db, s.range_db, Db, false),
-                        }
-                    }
-                    GateRatio | GateKnee => {
-                        let s = state.gate()?;
-                        let d = GateSettings::default();
-                        // The expander parameters joined the table after the
-                        // five originals, so the spec is found by id rather
-                        // than by position; only the spec's initial tracks
-                        // the settings, the domain is fixed.
-                        let spec = Gate::parameters(processor, GateSettings::default())
-                            .into_iter()
-                            .find(|spec| spec.key.parameter == parameter.id())?;
-                        match parameter {
-                            GateRatio => (spec, d.ratio, s.ratio, Ratio, true),
-                            _ => (spec, d.knee_db, s.knee_db, Db, false),
-                        }
+                    GateThreshold | GateAttack | GateRelease | GateHold | GateRange | GateRatio
+                    | GateKnee => {
+                        let settings = state.gate()?;
+                        let value = match parameter {
+                            GateThreshold => settings.threshold_db,
+                            GateAttack => settings.attack_ms,
+                            GateRelease => settings.release_ms,
+                            GateHold => settings.hold_ms,
+                            GateRange => settings.range_db,
+                            GateRatio => settings.ratio,
+                            _ => settings.knee_db,
+                        };
+                        (builtin_domain(parameter)?, value)
                     }
                     LimiterThreshold | LimiterRelease | LimiterInputGain => {
-                        let s = state.limiter()?;
-                        let d = LimiterSettings::default();
-                        let params = Limiter::parameters(processor, *s);
-                        match parameter {
-                            LimiterThreshold => {
-                                (params[0], d.threshold_db, s.threshold_db, Db, false)
-                            }
-                            LimiterRelease => (params[1], d.release_ms, s.release_ms, Ms, true),
-                            _ => (params[2], d.input_gain_db, s.input_gain_db, Db, false),
-                        }
+                        let settings = state.limiter()?;
+                        let value = match parameter {
+                            LimiterThreshold => settings.threshold_db,
+                            LimiterRelease => settings.release_ms,
+                            _ => settings.input_gain_db,
+                        };
+                        (builtin_domain(parameter)?, value)
                     }
-                };
-                let ParamDomain::Float { min, max } = spec.domain else {
-                    return None;
-                };
-                let domain = Domain::new(min, max, default, curved, units, step);
-                // The card's knobs for these parameters own their physical
-                // step; the inspector dial reads it instead of declaring a
-                // second, sweep-relative amount.
-                let domain = match parameter {
-                    BuiltinParameter::DelayTime => domain.card(KnobControl::DelayTime),
-                    BuiltinParameter::DelayMix => domain.card(KnobControl::DelayMix),
-                    BuiltinParameter::DuckerThreshold => domain.card(KnobControl::DuckerThreshold),
-                    BuiltinParameter::DuckerDepth => domain.card(KnobControl::DuckerDepth),
-                    BuiltinParameter::ExpanderThreshold => {
-                        domain.card(KnobControl::ExpanderThreshold)
-                    }
-                    BuiltinParameter::ExpanderRatio => domain.card(KnobControl::ExpanderRatio),
-                    BuiltinParameter::GateThreshold => domain.card(KnobControl::GateThreshold),
-                    BuiltinParameter::LimiterThreshold => {
-                        domain.card(KnobControl::LimiterThreshold)
-                    }
-                    _ => domain,
                 };
                 (domain, value)
             }
             Self::SendGain(id) => (
-                gain,
+                Domain::new(-72., 24., 0., false, Units::Gain, 0.01),
                 gain_to_db(graph.graph.get_edge(id).ok()?.params().gain),
             ),
-            Self::SendPan(id) => (pan, graph.graph.get_edge(id).ok()?.params().pan),
+            Self::SendPan(id) => (
+                Domain::stereo(),
+                graph.graph.get_edge(id).ok()?.params().pan,
+            ),
         };
         Some((domain, value))
     }
@@ -598,6 +657,25 @@ impl Dial {
             }
         };
         Some(AppRequest::EditGraph(edit))
+    }
+}
+
+/// Retain only the entries of an editor family whose key is still alive.
+/// Shared by the mixer's editor families and the inspector's dial slots so a
+/// family's map and its editing flag are cleaned with the same predicate.
+/// `alive` receives the value too, because the inspector cancels a removed
+/// dial's drag before dropping its slot.
+pub(crate) fn retain_families<K: Ord, V>(
+    map: &mut BTreeMap<K, V>,
+    alive: impl FnMut(&K, &mut V) -> bool,
+) {
+    map.retain(alive);
+}
+
+/// Drop an editing flag whose target is no longer alive.
+pub(crate) fn clear_editing<K>(editing: &mut Option<K>, alive: impl Fn(&K) -> bool) {
+    if editing.as_ref().is_some_and(|key| !alive(key)) {
+        *editing = None;
     }
 }
 
@@ -680,22 +758,15 @@ impl StudioShell {
                     dials.push(Dial::Balance(id));
                 }
                 use BuiltinParameter::*;
-                let builtin: &[_] = match node.kind() {
+                match node.kind() {
                     NodeKind::Source => {
                         dials.push(Dial::Tone(id));
-                        &[]
                     }
                     NodeKind::Gain => {
                         dials.push(Dial::Gain(id));
-                        &[]
                     }
                     NodeKind::Pan => {
                         dials.push(Dial::Pan(id));
-                        &[]
-                    }
-                    NodeKind::Compressor => {
-                        dials.extend(CompressorParameter::ALL.map(|p| Dial::Compressor(id, p)));
-                        &[]
                     }
                     NodeKind::Eq => {
                         if let Some(band) = graph
@@ -708,35 +779,15 @@ impl StudioShell {
                                     .map(|parameter| Dial::Builtin(id, parameter)),
                             );
                         }
-                        &[]
                     }
-                    NodeKind::Delay => &[DelayTime, DelayFeedback, DelayMix],
-                    NodeKind::Ducker => {
-                        if self.inspector.section_open(
+                    kind => dials.extend(builtin_dial_rows(
+                        id,
+                        kind,
+                        self.inspector.section_open(
                             crate::ui::shell::sidebar::InspectorSection::DuckerAdvanced,
-                        ) {
-                            dials.push(Dial::Builtin(id, DuckerHysteresis));
-                            dials.extend(
-                                DuckerSidechainDial::ALL
-                                    .map(|dial| Dial::DuckerSidechain(id, dial)),
-                            );
-                        }
-                        &DUCKER_DIALS
-                    }
-                    NodeKind::Expander => &EXPANDER_DIALS,
-                    NodeKind::Gate => &[
-                        GateThreshold,
-                        GateAttack,
-                        GateRelease,
-                        GateHold,
-                        GateRange,
-                        GateRatio,
-                        GateKnee,
-                    ],
-                    NodeKind::Limiter => &[LimiterThreshold, LimiterRelease, LimiterInputGain],
-                    _ => &[],
-                };
-                dials.extend(builtin.iter().map(|p| Dial::Builtin(id, *p)));
+                        ),
+                    )),
+                }
             } else if matches!(page, Page::Graph | Page::Mixer | Page::Matrix)
                 && let Some((src, dst)) = self.selection.route
                 && let Some(edge) = graph
@@ -763,21 +814,15 @@ impl StudioShell {
                 Some((dial, domain.position(current), edit))
             })
             .collect();
-        self.inspector.dials.slots.retain(|dial, slot| {
-            let keep = rows.iter().any(|(key, _, _)| key == dial);
+        let alive = |dial: &Dial| rows.iter().any(|(key, _, _)| key == dial);
+        retain_families(&mut self.inspector.dials.slots, |dial, slot| {
+            let keep = alive(dial);
             if !keep {
                 slot.cancel_drag();
             }
             keep
         });
-        if self
-            .inspector
-            .dials
-            .editing
-            .is_some_and(|key| !rows.iter().any(|(dial, _, _)| *dial == key))
-        {
-            self.inspector.dials.editing = None;
-        }
+        clear_editing(&mut self.inspector.dials.editing, alive);
         sync_slider_range(
             window,
             cx,
@@ -937,7 +982,10 @@ pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioS
 
 #[cfg(test)]
 mod tests {
-    use super::{Dial, Domain, Units, WheelStep};
+    use super::{
+        Dial, Domain, DuckerSidechainDial, Units, WheelStep, builtin_domain, compressor_domain,
+        ducker_sidechain_domain,
+    };
     use crate::service::{
         BuiltinParameter, BuiltinState, CompressorParameter, CompressorState, GraphNodeState,
         GraphSnapshot, InputSelection, MixerState,
@@ -1280,5 +1328,152 @@ mod tests {
             "the gain dial reads the card knob's physical step"
         );
         crate::ui::shell::test_harness::finish_service(runtime);
+    }
+
+    /// The static dial domains restate the engine schemas so `Dial::read`
+    /// no longer rebuilds a parameter table per row. Pin them to the engine
+    /// tables: a range or default change on either side fails here.
+    #[test]
+    fn builtin_dial_constants_match_the_engine_schemas() {
+        use crate::service::{BuiltinParameter::*, DynamicsProcessor};
+        use moiren_core::protocol::{ParamValue, ProcessorId};
+        use moiren_engine::control::{ParamDomain, ParamSpec};
+        use moiren_engine::processor::{
+            Compressor, CompressorSettings, Delay, Ducker, DuckerSettings, Eq, EqSettings,
+            Expander, ExpanderSettings, Gate, GateSettings, Limiter, LimiterSettings,
+        };
+
+        fn assert_float(domain: Domain, spec: &ParamSpec, label: &str) {
+            let ParamDomain::Float { min, max } = spec.domain else {
+                panic!("{label}: engine schema is not a float domain");
+            };
+            let ParamValue::Float(initial) = spec.initial else {
+                panic!("{label}: engine schema does not start from a float");
+            };
+            assert_eq!((domain.min, domain.max), (min, max), "{label}: range");
+            assert_eq!(domain.default, initial, "{label}: default");
+        }
+
+        let processor = ProcessorId(32_000);
+        let gate = Gate::parameters(processor, GateSettings::default());
+        let expander = Expander::parameters(processor, ExpanderSettings::default());
+        let ducker = Ducker::parameters(processor, DuckerSettings::default());
+        let limiter = Limiter::parameters(processor, LimiterSettings::default());
+        let delay = Delay::parameters(processor, DelaySettings::default());
+        let eq = Eq::parameters(processor, &EqSettings::default());
+        let compressor = Compressor::parameters(processor, CompressorSettings::default());
+        let check = |parameter: BuiltinParameter, specs: &[ParamSpec]| {
+            let spec = specs
+                .iter()
+                .find(|spec| spec.key.parameter == parameter.id())
+                .unwrap_or_else(|| panic!("{parameter:?}: the engine schema has no spec"));
+            let domain = builtin_domain(parameter)
+                .unwrap_or_else(|| panic!("{parameter:?}: no static dial domain"));
+            assert_float(domain, spec, &format!("{parameter:?}"));
+        };
+        for parameter in [
+            GateThreshold,
+            GateAttack,
+            GateRelease,
+            GateHold,
+            GateRange,
+            GateRatio,
+            GateKnee,
+        ] {
+            check(parameter, &gate[..]);
+        }
+        for parameter in [
+            ExpanderThreshold,
+            ExpanderAttack,
+            ExpanderRelease,
+            ExpanderHold,
+            ExpanderRange,
+            ExpanderRatio,
+            ExpanderKnee,
+        ] {
+            check(parameter, &expander[..]);
+        }
+        for parameter in [
+            DuckerThreshold,
+            DuckerDepth,
+            DuckerAttack,
+            DuckerHold,
+            DuckerRelease,
+            DuckerHysteresis,
+        ] {
+            check(parameter, &ducker[..]);
+        }
+        for parameter in [LimiterThreshold, LimiterRelease, LimiterInputGain] {
+            check(parameter, &limiter[..]);
+        }
+        for parameter in [DelayFeedback, DelayMix] {
+            check(parameter, &delay[..]);
+        }
+        assert!(
+            builtin_domain(DelayTime).is_none(),
+            "the delay time's upper bound is the node's storage setting"
+        );
+        for parameter in [EqFrequency(0), EqGain(0), EqQ(0)] {
+            check(parameter, &eq[..]);
+        }
+        for dial in DuckerSidechainDial::ALL {
+            let parameter = dial.parameter();
+            let spec = ducker
+                .iter()
+                .find(|spec| spec.key.parameter == parameter.id(DynamicsProcessor::Ducker))
+                .expect("the ducker schema carries each sidechain dial");
+            assert_float(ducker_sidechain_domain(dial), spec, &format!("{dial:?}"));
+        }
+        for parameter in CompressorParameter::ALL {
+            let spec = compressor
+                .iter()
+                .find(|spec| spec.key.parameter == parameter.id())
+                .expect("the compressor schema carries every parameter");
+            assert_float(
+                compressor_domain(parameter),
+                spec,
+                &format!("{parameter:?}"),
+            );
+        }
+    }
+
+    /// DelayTime is the one builtin parameter whose schema is not static: the
+    /// delay schema's upper bound is the node's own storage setting, so that
+    /// row keeps reading the schema instead of a constant.
+    #[test]
+    fn delay_time_domain_follows_the_nodes_storage_bound() {
+        let (mut snapshot, ids) = shared_parameter_snapshot();
+        for node in &mut snapshot.nodes {
+            if node.id == ids.delay
+                && let BuiltinState::Delay(settings) = &mut node.builtin
+            {
+                settings.max_delay_ms = 5_000.;
+            }
+        }
+        let (domain, value) = Dial::Builtin(ids.delay, BuiltinParameter::DelayTime)
+            .read(&snapshot)
+            .expect("the delay time dial row");
+        assert_eq!((domain.min, domain.max), (0., 5_000.));
+        assert_eq!(domain.default, DelaySettings::default().delay_ms);
+        assert_eq!(value, DelaySettings::default().delay_ms);
+    }
+
+    /// The shared editor-family helpers keep a family's map and its editing
+    /// flag in step: the flag clears only when its target is gone, and an
+    /// editing target that is still alive stays open.
+    #[test]
+    fn retain_families_and_clear_editing_share_the_alive_predicate() {
+        use super::{clear_editing, retain_families};
+        let mut family = std::collections::BTreeMap::from([(1u32, "one"), (2u32, "two")]);
+        let mut editing = Some(2u32);
+        retain_families(&mut family, |id, _| *id != 2);
+        clear_editing(&mut editing, |id| family.contains_key(id));
+        assert_eq!(family.len(), 1);
+        assert!(family.contains_key(&1));
+        assert_eq!(editing, None);
+
+        editing = Some(1);
+        clear_editing(&mut editing, |id| family.contains_key(id));
+        assert_eq!(editing, Some(1));
     }
 }

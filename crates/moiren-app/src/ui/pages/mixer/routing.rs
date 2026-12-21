@@ -13,7 +13,8 @@ use super::*;
 use crate::service::{GraphEdit, GraphSnapshot, PluginLibrary};
 use crate::ui::editors::send_readout_gain;
 use crate::ui::ports::{
-    InputMark, input_mark, main_in_edges, main_input_count, main_input_index, main_inputs,
+    InputMark, RouteVerdict, classify, input_mark, main_in_edges, main_input_count,
+    main_input_index, main_inputs,
 };
 use crate::ui::widgets::anchored_popover;
 use crate::ui::widgets::fader::{SEND_BAR_H, send_bar};
@@ -1067,21 +1068,6 @@ pub(crate) fn input_popover_overlay(
     )
 }
 
-/// Why checking a candidate cannot connect it: the dropdown shows these rows
-/// dead instead of dispatching a connection the service would only reject
-/// with a fault on both strips.
-enum Blocked {
-    /// Every input port of the node is wired.
-    Full,
-    /// The candidate already listens to this strip, directly or further
-    /// down: feeding it back in would close a loop.
-    Loop,
-    /// The candidate's output and the free input differ in width.
-    Width { from: usize, to: usize },
-    /// Anything else the graph refuses.
-    Refused,
-}
-
 /// The node's lowest unwired ordinary input port: where the dropdown's next
 /// check connects. Each input port takes one connection; a sidechain input
 /// is never offered as the free port (design 27).
@@ -1112,32 +1098,30 @@ struct InputChoice<'a> {
 }
 
 /// Whether checking `candidate` could connect its first output to `free`,
-/// the node's next free input: `None` when it can.
+/// the node's next free input: `None` when it can, else the shared verdict
+/// naming the obstacle. The dropdown shows a blocked row dead instead of
+/// dispatching a connection the service would only reject with a fault on
+/// both strips. `Full` is the one mixer-only verdict — the graph has no
+/// error for "no free input left", so the dropdown overlays it here when
+/// `free` is `None`; every other verdict comes from `ui::ports::classify`.
 fn connect_blocker(
     graph: &moiren_core::graph::LogicalGraph,
     candidate: NodeId,
     free: Option<moiren_core::graph::PortId>,
-) -> Option<Blocked> {
-    use moiren_core::graph::GraphError;
+) -> Option<RouteVerdict> {
     let Some(free) = free else {
-        return Some(Blocked::Full);
+        return Some(RouteVerdict::Full);
     };
     let Some(source) = graph
         .get_node(candidate)
         .ok()
         .and_then(|node| node.outputs().first())
+        .map(|port| port.id())
     else {
-        return Some(Blocked::Refused);
+        return Some(RouteVerdict::Refused);
     };
-    match graph.can_connect(source.id(), free) {
-        Ok(()) => None,
-        Err(GraphError::CycleDetected) => Some(Blocked::Loop),
-        Err(GraphError::ChannelMismatch) => Some(Blocked::Width {
-            from: source.channels(),
-            to: graph.get_port(free).map_or(0, |port| port.channels()),
-        }),
-        Err(_) => Some(Blocked::Refused),
-    }
+    let verdict = classify(graph, source, free);
+    verdict.blocked().then_some(verdict)
 }
 
 /// One dropdown row: checkbox + candidate name + the connected input port.
@@ -1176,30 +1160,17 @@ fn pop_row(
             .and_then(|target| main_input_index(target, edge.dst_port()))
             .map(|at| at + 1)
     });
-    let tip = if connected {
-        t!("Connected — uncheck to disconnect")
+    let tip: String = if connected {
+        t!("Connected — uncheck to disconnect").into_owned()
     } else {
         match blocked {
-            Some(Blocked::Full) => t!(
-                "Input limit reached (%{max}) — release one first",
-                max = target.cap
-            ),
-            Some(Blocked::Loop) => {
-                t!("Would close a feedback loop — this source already listens to the strip")
-            }
-            Some(Blocked::Width { from, to }) => {
-                t!(
-                    "Channel counts differ (%{from} → %{to})",
-                    from = from,
-                    to = to
-                )
-            }
-            Some(Blocked::Refused) => t!("This connection is not possible"),
-            None if target.dynamic => t!("Check to connect to a new input"),
-            None => t!("Check to connect to the next free input"),
+            Some(verdict) => verdict
+                .mixer_reason(target.cap)
+                .map_or_else(String::new, |reason| reason.to_string()),
+            None if target.dynamic => t!("Check to connect to a new input").into_owned(),
+            None => t!("Check to connect to the next free input").into_owned(),
         }
     };
-    let tip = tip.into_owned();
     let row = div()
         .id(SharedString::from(format!("input-pop-row-{candidate:?}")))
         .flex()
@@ -1338,7 +1309,7 @@ fn toggle_connect(this: &Entity<StudioShell>, node: NodeId, candidate: NodeId, c
 mod tests {
     // No `use super::*` here: it would bring gpui's `test` attribute macro
     // into scope, and the plain `#[test]` below would expand into itself.
-    use super::lowest_free_input;
+    use super::{RouteVerdict, connect_blocker, lowest_free_input};
     use moiren_core::graph::{LogicalGraph, NodeId, NodeKind, PortId, SendParams};
 
     /// A Source upstream of a plugin whose layout carries one sidechain
@@ -1395,5 +1366,70 @@ mod tests {
     fn an_unwired_node_connects_at_its_main_input() {
         let f = fixture();
         assert_eq!(lowest_free_input(&f.graph, f.plugin), Some(f.main_in));
+    }
+
+    /// What the dropdown checks against the candidate's first output and the
+    /// target's next free input: the verdict table pins the classification
+    /// the page showed before `RouteVerdict` moved to `ui::ports`, and the
+    /// shared reason copy is still the catalog key for width mismatches and
+    /// for an input the graph otherwise refuses.
+    #[test]
+    fn connect_blocker_table_pins_the_verdicts_and_shared_reason_copy() {
+        use moiren_i18n::t;
+        let mut graph = LogicalGraph::new();
+        let source = graph.create_node(NodeKind::Source, 2).unwrap();
+        let target = graph.create_node(NodeKind::Gain, 2).unwrap();
+        let downstream = graph.create_node(NodeKind::Gain, 2).unwrap();
+        let mono = graph.create_node(NodeKind::Gain, 1).unwrap();
+        let target_in = graph.get_node(target).unwrap().inputs()[0].id();
+        let target_out = graph.get_node(target).unwrap().outputs()[0].id();
+        let downstream_in = graph.get_node(downstream).unwrap().inputs()[0].id();
+        graph
+            .connect(target_out, downstream_in, SendParams::default())
+            .unwrap();
+
+        let cases = [
+            (source, Some(target_in), None),
+            (source, None, Some(RouteVerdict::Full)),
+            (source, Some(downstream_in), Some(RouteVerdict::Refused)),
+            (
+                mono,
+                Some(target_in),
+                Some(RouteVerdict::Width { from: 1, to: 2 }),
+            ),
+            (downstream, Some(target_in), Some(RouteVerdict::Loop)),
+        ];
+        for (candidate, free, expected) in cases {
+            assert_eq!(
+                connect_blocker(&graph, candidate, free),
+                expected,
+                "candidate {candidate:?}, free {free:?}"
+            );
+        }
+        assert_eq!(
+            RouteVerdict::Width { from: 1, to: 917 }.reason(),
+            Some(
+                t!(
+                    "Channel counts differ (%{from} → %{to})",
+                    from = 1,
+                    to = 917
+                )
+                .into()
+            )
+        );
+        assert_eq!(
+            RouteVerdict::Refused.reason(),
+            Some(t!("This connection is not possible").into())
+        );
+        assert_eq!(
+            RouteVerdict::Loop.mixer_reason(0),
+            Some(
+                t!("Would close a feedback loop — this source already listens to the strip").into()
+            )
+        );
+        assert_eq!(
+            RouteVerdict::Full.mixer_reason(8),
+            Some(t!("Input limit reached (%{max}) — release one first", max = 8).into())
+        );
     }
 }

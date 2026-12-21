@@ -123,17 +123,13 @@ pub(super) fn compressor_section(
     id: moiren_core::graph::NodeId,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
-    use crate::service::CompressorParameter::*;
     view.child(inspector_caption(t!("Compressor")))
-        .child(dial_bank(
-            shell,
-            &[
-                Threshold, Ratio, Knee, Attack, Release, Hold, InputGain, MakeupGain, OutputGain,
-                Mix,
-            ]
-            .map(|p| Dial::Compressor(id, p)),
-            cx,
-        ))
+        .child(dial_bank(shell, &compressor_dials(id), cx))
+}
+
+/// The Compressor's ten dials, from the app-model's single parameter list.
+pub(super) fn compressor_dials(id: moiren_core::graph::NodeId) -> [Dial; 10] {
+    crate::service::CompressorParameter::ALL.map(|parameter| Dial::Compressor(id, parameter))
 }
 
 /// One shared-list choice rendered as the inspector's pick button
