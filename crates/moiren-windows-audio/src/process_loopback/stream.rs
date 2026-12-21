@@ -9,7 +9,6 @@ use crate::{
     win32_raii::{Apartment, OwnedHandle, Process},
 };
 use std::{
-    os::windows::io::OwnedHandle as StdHandle,
     sync::{atomic::AtomicBool, mpsc::SyncSender},
     time::Instant,
 };
@@ -77,7 +76,7 @@ pub fn prepare_process_capture_with_gate(
     })
 }
 
-fn cancelled(stop: &StdHandle) -> Result<(), CaptureError> {
+fn cancelled(stop: &OwnedHandle) -> Result<(), CaptureError> {
     match unsafe { WaitForSingleObject(handle(stop), 0) } {
         WAIT_OBJECT_0 => Err(CaptureError::Cancelled),
         WAIT_TIMEOUT => Ok(()),
@@ -98,7 +97,7 @@ pub(crate) fn process_loopback_stream_flags() -> u32 {
 
 fn owner(
     options: &ProcessLoopbackOptions,
-    stop: &StdHandle,
+    stop: &OwnedHandle,
     sender: &SyncSender<Result<Startup, CaptureError>>,
     report: &mut CaptureReport,
     gate: &ActivationGate,
@@ -139,7 +138,7 @@ fn owner(
 /// Runs on the caller's COM owner, with no playback transport or MMCSS policy.
 pub(super) fn open_client(
     process: &Process,
-    stop: &StdHandle,
+    stop: &OwnedHandle,
     buffer_duration_frames: Option<u32>,
     activation_timed: impl FnOnce(std::time::Duration),
 ) -> Result<(IAudioClient, OwnedHandle), CaptureError> {

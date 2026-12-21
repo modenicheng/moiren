@@ -1,8 +1,8 @@
 use crate::StopSignal;
+use crate::win32_raii::OwnedHandle;
 use moiren_engine::host::{BackendError, UnavailableKind};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::Win32::{
-    Foundation::{HANDLE, WAIT_OBJECT_0},
+    Foundation::WAIT_OBJECT_0,
     System::{
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         Threading::{
@@ -57,8 +57,7 @@ impl VirtualClockFactory for QpcClockFactory {
             detail: format!("virtual owner clock CreateWaitableTimerExW(high resolution): {error}"),
         })?;
         Ok(Box::new(QpcClock {
-            // SAFETY: ownership is transferred exactly once after a successful open.
-            timer: unsafe { OwnedHandle::from_raw_handle(timer.0) },
+            timer: OwnedHandle(timer),
             stop,
             frequency: frequency as u64,
         }))
@@ -98,21 +97,8 @@ impl VirtualRealtimeClock for QpcClock {
             .map_err(|_| BackendError::Failed("virtual clock wait overflow".into()))?;
         // SAFETY: negative relative 100ns due time, one shot, no callback/APC.
         // The timer and stop handle stay owned across the wait.
-        unsafe {
-            SetWaitableTimer(
-                HANDLE(self.timer.as_raw_handle()),
-                &due,
-                0,
-                None,
-                None,
-                false,
-            )
-        }
-        .map_err(api)?;
-        let handles = [
-            HANDLE(self.stop.event.as_raw_handle()),
-            HANDLE(self.timer.as_raw_handle()),
-        ];
+        unsafe { SetWaitableTimer(self.timer.0, &due, 0, None, None, false) }.map_err(api)?;
+        let handles = [self.stop.event.0, self.timer.0];
         // Stop has the lower index, so it wins if both objects are signalled.
         match unsafe { WaitForMultipleObjects(&handles, false, INFINITE) } {
             value if value == WAIT_OBJECT_0 => Ok(ClockWake::Stopped),

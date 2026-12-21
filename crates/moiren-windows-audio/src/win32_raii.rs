@@ -169,9 +169,22 @@ impl Drop for Apartment {
 }
 
 pub struct OwnedHandle(pub HANDLE);
+// SAFETY: a Win32 kernel handle is process-wide and may be closed from any
+// thread; ownership does not bind it to the creating thread. Concurrent use of
+// the raw handle value follows each API's own thread-safety contract, as for
+// std::os::windows::io::OwnedHandle.
+unsafe impl Send for OwnedHandle {}
+unsafe impl Sync for OwnedHandle {}
 impl OwnedHandle {
     pub fn event() -> Result<Self> {
         unsafe { CreateEventW(None, false, false, None).map(Self) }
+    }
+    /// A manual-reset event stays signaled until reset, so every owner
+    /// sharing it observes one cancellation request.
+    pub fn manual_reset_event() -> Result<Self> {
+        // SAFETY: CreateEvent returns one uniquely owned kernel handle on
+        // success; OwnedHandle closes it on drop.
+        unsafe { CreateEventW(None, true, false, None).map(Self) }
     }
 }
 impl Drop for OwnedHandle {

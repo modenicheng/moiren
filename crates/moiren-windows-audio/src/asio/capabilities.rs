@@ -141,7 +141,7 @@ pub fn query_capabilities(driver_id: &str) -> Result<AsioCapabilities, BackendEr
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
-use super::driver::{Apartment, Driver};
+use super::driver::{Driver, StaApartment};
 #[cfg(all(windows, target_pointer_width = "64"))]
 use crate::buffer_support::BufferSupport;
 #[cfg(all(windows, target_pointer_width = "64"))]
@@ -244,7 +244,7 @@ struct QueryDriver {
     // Fields drop in declaration order: Release before CoUninitialize. The
     // surrounding query scope keeps the lease alive through both, even on Err.
     driver: Driver,
-    _apartment: Option<Apartment>,
+    _apartment: Option<StaApartment>,
     identity: AsioDriver,
 }
 
@@ -306,7 +306,7 @@ impl QueryDriver {
                     "ASIO driver {id} is not registered in the 64-bit SOFTWARE\\ASIO registry"
                 ),
             })?;
-        let apartment = Apartment::new()?;
+        let apartment = StaApartment::new()?;
         let driver = Driver::open(clsid)?;
         Ok(Self {
             driver,

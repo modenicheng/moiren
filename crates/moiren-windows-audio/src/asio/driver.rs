@@ -1,4 +1,4 @@
-//! Apartment and IASIO reference ownership stay on the native owner thread.
+//! The STA apartment and IASIO reference ownership stay on the native owner thread.
 
 use std::{ffi::c_void, marker::PhantomData, ptr, ptr::NonNull, rc::Rc};
 use windows::{
@@ -23,9 +23,9 @@ unsafe extern "system" {
     ) -> HRESULT;
 }
 
-pub(super) struct Apartment(PhantomData<Rc<()>>);
+pub(super) struct StaApartment(PhantomData<Rc<()>>);
 
-impl Apartment {
+impl StaApartment {
     pub fn new() -> Result<Self, BackendError> {
         // SAFETY: exactly one matching CoUninitialize follows S_OK or S_FALSE;
         // a failed initialization (including changed apartment mode) owns none.
@@ -38,7 +38,7 @@ impl Apartment {
     }
 }
 
-impl Drop for Apartment {
+impl Drop for StaApartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() };
     }

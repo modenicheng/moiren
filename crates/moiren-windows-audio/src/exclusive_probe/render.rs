@@ -11,7 +11,6 @@ use crate::{
 };
 use anyhow::Context;
 use std::{
-    os::windows::io::AsRawHandle,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -22,9 +21,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{
-            E_INVALIDARG, E_UNEXPECTED, ERROR_TIMEOUT, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-        },
+        Foundation::{E_INVALIDARG, E_UNEXPECTED, ERROR_TIMEOUT, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Media::Audio::{
             AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
             AUDCLNT_E_UNSUPPORTED_FORMAT, IAudioClient, IAudioRenderClient, WAVEFORMATEX, eRender,
@@ -210,7 +207,7 @@ fn serve(
     report.started = true;
     let start = Instant::now();
     let _ = ready.send(true);
-    let handles = [HANDLE(stop.event.as_raw_handle()), event.0];
+    let handles = [stop.event.0, event.0];
     let mut last_callback = Instant::now();
     let result = (|| {
         loop {
@@ -268,7 +265,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             // Kernel-only owner: no COM activation and no audio hardware access.
             assert_eq!(
-                unsafe { WaitForSingleObject(HANDLE(worker_stop.event.as_raw_handle()), 2_000) },
+                unsafe { WaitForSingleObject(worker_stop.event.0, 2_000) },
                 WAIT_OBJECT_0
             );
             worker_finished.store(true, Ordering::Release);

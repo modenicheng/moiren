@@ -7,10 +7,9 @@ use crate::{
     Activation, ActivationGate, SessionDuration,
     capture::{CaptureError, CaptureReport, CaptureSource, CaptureStatus},
     latency::{CallbackObservation, LatencyRecorder, QpcClock, TelemetryMode},
-    win32_raii::{Mmcss, Streaming},
+    win32_raii::{Mmcss, OwnedHandle, Streaming},
 };
 use std::{
-    os::windows::io::OwnedHandle,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::SyncSender,
