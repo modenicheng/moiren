@@ -30,7 +30,13 @@ pub use error::SessionMixerError;
 #[cfg(windows)]
 pub use worker::SessionMixer;
 
+// Row models the platform-neutral grouping (and its tests) need; the
+// Windows-only worker and harnesses add the meter, icon and move-protocol
+// types.
+#[cfg(windows)]
 pub(crate) use moiren_windows_sessions::session_mixer::{
-    ApplicationIcon, ApplicationMeter, ApplicationSession, EndpointSessions, MoveApplication,
-    MoveFailure, MoveStatus, SessionRowKind, SessionWrite, read_application_icon,
+    ApplicationIcon, ApplicationMeter, EndpointSessions, MoveApplication, MoveFailure, MoveStatus,
+    SessionWrite, read_application_icon,
 };
+#[cfg(any(windows, test))]
+pub(crate) use moiren_windows_sessions::session_mixer::{ApplicationSession, SessionRowKind};
