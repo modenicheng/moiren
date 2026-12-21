@@ -10,7 +10,7 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::*;
+use super::super::*;
 use crate::ui::pages::graph::graph_canvas::CanvasFrame;
 use crate::ui::pages::graph::graph_canvas_view::WindowAppCallback;
 
@@ -59,7 +59,7 @@ pub(in crate::ui::pages::graph) fn due(now: Instant, last_dispatch: Option<Insta
 
 /// A press on the waveform strip (`MediaControl::Seek`), the canvas node
 /// the canvas hit resolved.
-pub(super) struct SeekPress {
+pub(in crate::ui::pages::graph) struct SeekPress {
     pub node: moiren_core::graph::NodeId,
 }
 
@@ -67,7 +67,9 @@ pub(super) struct SeekPress {
 /// then the scrub arms — or not, when the snapshot has no track length to
 /// seek against. No seek goes out here: the release decides click versus
 /// drag and dispatches there.
-pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<SeekPress>> {
+pub(in crate::ui::pages::graph) fn press(
+    this: &Entity<StudioShell>,
+) -> Rc<WindowAppCallback<SeekPress>> {
     let this = this.clone();
     Rc::new(move |press, window, cx| {
         this.update(cx, |shell, cx| {
@@ -120,7 +122,7 @@ pub(super) fn press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<SeekPres
 /// A pointer move while the scrub is armed: retarget against the strip,
 /// track the drag threshold, and pace the seeks. Consumes the move (no
 /// rubber band, no card drag, no pan) like the other card gestures.
-pub(super) fn pointer_move(
+pub(in crate::ui::pages::graph) fn pointer_move(
     shell: &mut StudioShell,
     position: Point<Pixels>,
     cx: &mut Context<StudioShell>,
@@ -167,7 +169,9 @@ pub(super) fn pointer_move(
 /// plain cancel; `Some` dispatches exactly one seek for the final pointer
 /// position — a press that never crossed the threshold seeks here too,
 /// which is the click-to-seek dispatch.
-pub(super) fn release(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
+pub(in crate::ui::pages::graph) fn release(
+    this: &Entity<StudioShell>,
+) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
     let this = this.clone();
     Rc::new(move |position, _, cx| {
         this.update(cx, |shell, cx| {

@@ -1,13 +1,13 @@
 //! The playlist chip's dropdown: the media node's playlists as rows plus a
 //! fixed "new playlist" row, anchored under the chip that opened it — the
-//! binding chip menu ([`super::binding_menu`]) mirrored for the media
+//! binding chip menu ([`super::super::binding_menu`]) mirrored for the media
 //! card. Mounted at the shell root outside the cached canvas subtree; the
 //! chip itself is canvas paint, so the menu hangs from the rect the press
 //! resolved off the published frame. The menu box itself is shared with the
-//! binding menu ([`super::chip_menu`]).
+//! binding menu ([`super::super::chip_menu`]).
 
-use super::chip_menu::{self, Ids, ROW_H};
-use super::*;
+use super::super::chip_menu::{self, Ids, ROW_H};
+use super::super::*;
 use crate::service::{AppRequest, GraphEdit, MediaEdit};
 use crate::ui::widgets::action_assets::ActionIcon;
 use crate::ui::widgets::actions::ActionButton;

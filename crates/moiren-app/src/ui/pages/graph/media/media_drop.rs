@@ -16,7 +16,7 @@ use crate::service::AppRequest;
 use crate::ui::shell::StudioShell;
 use crate::ui::theme;
 
-use super::graph_canvas::{CanvasFrame, HitTarget, carve};
+use super::super::graph_canvas::{CanvasFrame, HitTarget, carve};
 
 /// Where an external file drag currently hovers: the media card under the
 /// pointer, while it is one. `None` = no external drag or not over a media

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use moiren_core::graph::NodeId;
 
-use super::*;
+use super::super::*;
 
 /// How long after arming a press is swallowed whole: no dispatch, and the
 /// arming time stands, so patience keeps running from the first click.

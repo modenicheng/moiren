@@ -11,25 +11,29 @@ pub(in crate::ui) mod card_fader;
 mod chip_menu;
 mod context_menu;
 mod eq_editor;
+mod geometry;
 pub mod graph_canvas;
 pub mod graph_canvas_view;
 mod headline;
 mod inspector_plots;
 mod interactions;
 mod library;
-mod media_card;
-mod media_clear;
-mod media_drag;
-mod media_drop;
-mod media_hover;
-mod media_live;
-mod media_scrollbar;
-mod media_seek;
+mod media;
+// The media playlist card's surfaces live under `media/`; these re-exports
+// keep their module paths stable for the page, the tests and the shell.
+pub use media::media_card;
+pub use media::media_clear;
+pub use media::media_drag;
+pub use media::media_drop;
+pub use media::media_hover;
+pub use media::media_live;
+pub use media::media_scrollbar;
+pub use media::media_seek;
 // Visible past the graph module: the shell constructor builds the page's
 // tooltip overlay (`graph::media_tooltip::overlay`).
-pub(in crate::ui) mod media_tooltip;
+pub(in crate::ui) use media::media_tooltip;
+pub use media::playlist_menu;
 pub mod node_catalog;
-mod playlist_menu;
 mod scroll;
 mod spectrum_controls;
 pub(in crate::ui) mod virtual_apps;

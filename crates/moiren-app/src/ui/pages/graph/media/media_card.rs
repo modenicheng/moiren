@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::*;
+use super::super::*;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasWorld, MediaControl};
 use crate::ui::pages::graph::graph_canvas_view::WindowAppCallback;
 use crate::ui::shell::project::dialog_outcome;
@@ -141,7 +141,7 @@ pub(in crate::ui::pages::graph) fn update_insert_at(
 
 /// A press on a track row's drag handle: the canvas hit has already
 /// resolved the card's id to its `NodeId`.
-pub(super) struct HandlePress {
+pub(in crate::ui::pages::graph) struct HandlePress {
     pub node: moiren_core::graph::NodeId,
     pub index: usize,
 }
@@ -149,7 +149,9 @@ pub(super) struct HandlePress {
 /// A row-handle press starts the reorder gesture (see [`Gesture`]). Like
 /// any card control press it selects its card first, but it arms no
 /// `node_drag`: the handle drags rows, not the card.
-pub(super) fn handle_press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<HandlePress>> {
+pub(in crate::ui::pages::graph) fn handle_press(
+    this: &Entity<StudioShell>,
+) -> Rc<WindowAppCallback<HandlePress>> {
     let this = this.clone();
     Rc::new(move |press, window, cx| {
         this.update(cx, |shell, cx| {
@@ -179,7 +181,7 @@ pub(super) fn handle_press(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<H
 /// (no node drag, no rubber band) and, once the drag threshold is behind
 /// the press anchor, keep the drop position current. Returns whether the
 /// gesture consumed the event.
-pub(super) fn pointer_move(
+pub(in crate::ui::pages::graph) fn pointer_move(
     shell: &mut StudioShell,
     position: Point<Pixels>,
     cx: &mut Context<StudioShell>,
@@ -211,7 +213,9 @@ pub(super) fn pointer_move(
 /// plain cancel; a press that never crossed the drag threshold is a no-op;
 /// anything else dispatches exactly one `MoveTrack` against the active
 /// playlist.
-pub(super) fn release(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
+pub(in crate::ui::pages::graph) fn release(
+    this: &Entity<StudioShell>,
+) -> Rc<WindowAppCallback<Option<Point<Pixels>>>> {
     let this = this.clone();
     Rc::new(move |position, _, cx| {
         this.update(cx, |shell, cx| {
@@ -418,7 +422,7 @@ pub(in crate::ui::pages::graph) fn press(
                         .map(|media| frame.window_rect(media.playlist_chip))
                 });
                 if let Some(anchor) = anchor {
-                    shell.graph_view.playlist_menu = Some(super::PlaylistMenu {
+                    shell.graph_view.playlist_menu = Some(super::super::PlaylistMenu {
                         node: node_id,
                         anchor,
                     });
@@ -512,7 +516,7 @@ pub(in crate::ui::pages::graph) fn press(
     })
 }
 
-pub(super) fn scroll(
+pub(in crate::ui::pages::graph) fn scroll(
     shell: &mut StudioShell,
     node: moiren_core::graph::NodeId,
     delta: f32,

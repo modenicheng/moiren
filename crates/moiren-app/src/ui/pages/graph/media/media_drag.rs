@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::*;
+use super::super::*;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, MediaLayout, carve};
 use crate::ui::pages::graph::media_card;
 // Imported by name: the `super::*` glob also carries gpui_kit's own

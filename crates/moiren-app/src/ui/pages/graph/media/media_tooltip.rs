@@ -15,7 +15,7 @@ use gpui_kit::{
     AnyElement, AnyView, App, Bounds, Context, ElementId, FontWeight, Pixels, Window, div, px,
 };
 
-use super::*;
+use super::super::*;
 use crate::service::MediaPhase;
 use crate::ui::pages::graph::graph_canvas::{
     CanvasFrame, CardMedia, HitTarget, KnobControl, MediaControl, MediaLayout, TextLayout,
@@ -151,7 +151,7 @@ pub(in crate::ui::pages::graph) fn leave(window: &mut Window, cx: &mut App) {
         return;
     };
     shell.update(cx, |shell, cx| {
-        super::interactions::pointer_left_canvas(shell, cx);
+        super::super::interactions::pointer_left_canvas(shell, cx);
         dismiss(shell, cx);
     });
 }

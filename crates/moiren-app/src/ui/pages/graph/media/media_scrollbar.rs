@@ -47,7 +47,7 @@ pub(in crate::ui::pages::graph) fn scrollbars(
     shell: &StudioShell,
     this: &Entity<StudioShell>,
 ) -> impl gpui_kit::IntoElement {
-    use super::graph_canvas_view::PreparedFrame;
+    use super::super::graph_canvas_view::PreparedFrame;
     use crate::ui::observe::TestObserve;
     use crate::ui::widgets::overlay_scrollbar::{styled_scrollbar, vertical_scrollbar_track};
     use gpui_kit::InteractiveElement;
@@ -58,7 +58,7 @@ pub(in crate::ui::pages::graph) fn scrollbars(
     let offsets = shell.graph_view.media_scroll.clone();
     let overlays = shell.graph_view.overlays.clone();
     let enabled = !shell.graph_gestures.hand_tool && !shell.drag_active();
-    let background_down = super::interactions::background_down(this);
+    let background_down = super::super::interactions::background_down(this);
     let focus = shell.graph_view.focus.clone();
     canvas(
         move |_, window, cx| {
