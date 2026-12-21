@@ -13,6 +13,8 @@ impl QpcClock {
     #[cfg(windows)]
     pub fn new() -> Option<Self> {
         let mut frequency = 0;
+        // SAFETY: `frequency` is a writable local for the whole call; `.ok()?`
+        // rejects a failed status.
         unsafe { QueryPerformanceFrequency(&mut frequency) }.ok()?;
         let frequency = u64::try_from(frequency).ok().filter(|value| *value > 0)?;
         Some(Self { frequency })
@@ -33,6 +35,8 @@ impl QpcClock {
         #[cfg(windows)]
         {
             let mut ticks = 0;
+            // SAFETY: `ticks` is a writable local for the whole call; `.ok()?`
+            // rejects a failed status.
             unsafe { QueryPerformanceCounter(&mut ticks) }.ok()?;
             qpc_ticks_to_100ns(u64::try_from(ticks).ok()?, self.frequency)
         }
