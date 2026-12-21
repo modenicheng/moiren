@@ -22,10 +22,15 @@ is unsupported.
   `PluginLifecycleHost` impl), `PluginLiveStatus`, the `UiCommand`
   vocabulary, and `HostedPluginAudio`, whose `Drop` hands the audio half
   back to the host thread.
-- `src/win.rs`: the Win32 backend. All `unsafe` FFI in the crate lives
-  here: the STA thread, the message-only command window, the unowned dark
-  wrapper and container `HWND`s, the icon-only pin toggle strip, the modal
-  message guard, and the debounced dirty-state checkpoints.
+- `src/win/`: the Win32 backend directory module. All `unsafe` FFI in the
+  crate lives here, split by responsibility: `mod.rs` (STA thread, the
+  message-only command window, the unowned dark wrapper and container
+  `HWND`s, the modal message guard, the debounced dirty-state checkpoints),
+  `editor_window.rs` (hosting a plugin editor's native view) and
+  `caption_strip.rs` (the icon-only pin toggle strip and its GDI colors).
+  Every `unsafe` block carries a `SAFETY:` proof of the invariant it relies
+  on; the `GWLP_USERDATA` ownership protocol is written at the window-state
+  definitions and the three wndprocs.
 - `src/icons.rs`: the strip's rasterized Tabler icons
   (`assets/generated/plugin-host/`, produced by `tools/gen-icons`) and
   their premultiplied-BGRA tinting for a Win32 `AlphaBlend` blit.
@@ -35,7 +40,7 @@ is unsupported.
 
 ## Invariants
 
-- Unsafe Win32 FFI stays inside `win.rs`. The crate root denies unsafe,
+- Unsafe Win32 FFI stays inside `win/`. The crate root denies unsafe,
   `win` opts in locally, and `icons` and `stub` forbid it.
 - The strip renders through GDI and cannot consume `moiren-ui-kit`'s
   `Hsla` tokens, so three of them (`SURFACE`, `BORDER`, `TEXT`) are
