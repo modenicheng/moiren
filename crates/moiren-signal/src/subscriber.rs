@@ -116,6 +116,7 @@ pub(crate) trait Receiver: Any + Send {
     fn retirement(&self) -> (StateHandle, usize);
     fn state(&self) -> &TopicState;
     fn stats(&self) -> SubscriberStats;
+    fn lease_mut(&mut self) -> &mut Arc<SubscriptionLease>;
     fn relinquish(&mut self) {}
 }
 
@@ -161,6 +162,9 @@ impl<S: Clone + Send + 'static> Receiver for LatestReceiver<S> {
     fn stats(&self) -> SubscriberStats {
         self.lease.stats()
     }
+    fn lease_mut(&mut self) -> &mut Arc<SubscriptionLease> {
+        &mut self.lease
+    }
 }
 
 pub(crate) struct StreamReceiver<S> {
@@ -182,6 +186,9 @@ impl<S: Send + 'static> Receiver for StreamReceiver<S> {
     }
     fn stats(&self) -> SubscriberStats {
         self.lease.stats()
+    }
+    fn lease_mut(&mut self) -> &mut Arc<SubscriptionLease> {
+        &mut self.lease
     }
     fn relinquish(&mut self) {
         *self.retirement.lock().expect("retirement handoff poisoned") = self.reader.take();
