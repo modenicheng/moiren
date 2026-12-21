@@ -16,13 +16,13 @@ use moiren_core::graph::NodeId;
 /// snapshot ingest site so this model stays synthetic-sample tested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StreamCounters {
-    pub node: NodeId,
+    pub(crate) node: NodeId,
     /// Bridge shortfall events (capture overflow, follower silence fill).
-    pub xruns: u64,
+    pub(crate) xruns: u64,
     /// Native-callback shortfall events (ASIO driver level).
-    pub native_xruns: u64,
+    pub(crate) native_xruns: u64,
     /// Engine blocks the master output's pump rendered; zero elsewhere.
-    pub engine_blocks: u64,
+    pub(crate) engine_blocks: u64,
 }
 
 /// The master output's accounting from one observation: the engine render
@@ -32,26 +32,26 @@ pub(crate) struct StreamCounters {
 /// over-budget window. All cumulative per session generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RenderCounters {
-    pub blocks: u64,
-    pub busy_100ns: u64,
+    pub(crate) blocks: u64,
+    pub(crate) busy_100ns: u64,
     /// Worst single block of the last completed one-second window.
-    pub peak_block_100ns: u64,
+    pub(crate) peak_block_100ns: u64,
     /// One-second windows whose worst block exceeded one block's audio time.
-    pub over_budget: u64,
+    pub(crate) over_budget: u64,
     /// The driver's native callback count (the ASIO callback's heartbeat).
-    pub native_callbacks: u64,
+    pub(crate) native_callbacks: u64,
 }
 
 /// One observation snapshot, reduced to what the runtime statistics consume.
 /// The streams are owned because the extractor collects them per snapshot;
 /// the ingest runs at the observations' 1 Hz tick, so the cost is nil.
 pub(crate) struct ObservationView {
-    pub generation: u64,
-    pub streams: Vec<StreamCounters>,
-    pub render: Option<RenderCounters>,
+    pub(crate) generation: u64,
+    pub(crate) streams: Vec<StreamCounters>,
+    pub(crate) render: Option<RenderCounters>,
     /// The engine's block geometry, the denominator of every load figure.
-    pub block_frames: u32,
-    pub sample_rate: u32,
+    pub(crate) block_frames: u32,
+    pub(crate) sample_rate: u32,
 }
 
 /// The DSP-load readout: how much of the rendered audio time the engine
@@ -61,8 +61,8 @@ pub(crate) struct ObservationView {
 /// a single-block shortfall.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct DspLoad {
-    pub average: f32,
-    pub peak: f32,
+    pub(crate) average: f32,
+    pub(crate) peak: f32,
 }
 
 /// Bounded history: the strip draws one minute, the summary needs the last

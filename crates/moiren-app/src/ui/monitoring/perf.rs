@@ -107,29 +107,29 @@ impl PerfModel {
 /// statics/fields — none of this rides `AppSnapshot`.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ProbeRead {
-    pub service_wakes: u64,
-    pub service_round_us: u64,
-    pub shell_renders: usize,
-    pub graph_frames: usize,
+    pub(crate) service_wakes: u64,
+    pub(crate) service_round_us: u64,
+    pub(crate) shell_renders: usize,
+    pub(crate) graph_frames: usize,
 }
 
 /// One per-thread row as the panel draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ThreadRow {
-    pub tid: u32,
-    pub name: String,
-    pub class: ThreadClass,
+    pub(crate) tid: u32,
+    pub(crate) name: String,
+    pub(crate) class: ThreadClass,
     /// CPU share of one core (0..=100) over the last sampling interval;
     /// `None` until the row has a completed baseline pair.
-    pub cpu_percent: Option<f32>,
+    pub(crate) cpu_percent: Option<f32>,
     /// The row's rate figure: master RT rows carry blocks/s, the service row
     /// wake/s, the UI row fps. `None` = no figure for this row.
-    pub rate: Option<f32>,
+    pub(crate) rate: Option<f32>,
     /// The rate's caption: the service round's work duration, the graph
     /// page's meter-frame fps.
-    pub detail: Option<String>,
+    pub(crate) detail: Option<String>,
     /// RT over-budget events in the 60 s window (master rows only).
-    pub over_budget: u64,
+    pub(crate) over_budget: u64,
 }
 
 /// The per-thread panel model: OS CPU baselines joined against the thread

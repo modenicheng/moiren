@@ -7,93 +7,19 @@
 //! panicking.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use super::*;
 use crate::service::{
-    AnalysisCache, AppRequest, MediaAction, MediaCard, MediaPhase, MediaSnapshot, ServiceRuntime,
-    Track, WAVE_COLUMNS,
+    AnalysisCache, AppRequest, MediaAction, MediaCard, MediaPhase, MediaSnapshot, WAVE_COLUMNS,
 };
 use crate::ui::pages::graph::graph_canvas::{MediaControl, MediaLayout};
 use crate::ui::pages::graph::media::live;
 use crate::ui::pages::graph::media::seek;
 use moiren_core::graph::NodeKind;
 
-/// Two fake tracks land in the node's active list, so the card projects
-/// its console with real rows around the waveform strip.
-fn add_two_tracks(
-    view: &Entity<StudioShell>,
-    cx: &mut VisualTestContext,
-    node: moiren_core::graph::NodeId,
-) {
-    let track = |name: &str| Track {
-        path: Path::new("C:/media").join(format!("{name}.wav")),
-        title: name.to_string(),
-        duration_secs: None,
-    };
-    view.update(cx, |shell, cx| {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::EditGraph(
-                crate::service::GraphEdit::EditMedia {
-                    node,
-                    edit: crate::service::MediaEdit::AddTracks {
-                        playlist: 0,
-                        tracks: vec![track("alpha"), track("beta")],
-                        at: None,
-                    },
-                },
-            ));
-        });
-    });
-    wait_for_graph(view, cx, |graph| {
-        graph
-            .node(node)
-            .and_then(|entry| entry.media.as_ref())
-            .and_then(|media| media.active())
-            .is_some_and(|list| list.tracks.len() == 2)
-    });
-}
-
-/// A media card parked at an explicit spot, clear of every other card, so
-/// the pointer events below always land on its own waveform strip.
-fn place_at(
-    view: &Entity<StudioShell>,
-    cx: &mut VisualTestContext,
-    node: moiren_core::graph::NodeId,
-    x: f32,
-    y: f32,
-) {
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (x, y));
-        cx.notify();
-    });
-    wait_for_graph(view, cx, |graph| graph.node(node).is_some());
-}
-
-/// A media card alone on a clear canvas with two tracks, its service left
-/// running so the presses below land in the test dispatch ledger.
-fn media_card(
-    cx: &mut gpui_kit::TestAppContext,
-) -> (
-    Entity<StudioShell>,
-    &mut VisualTestContext,
-    ServiceRuntime,
-    moiren_core::graph::NodeId,
-) {
-    let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
-    view.update(cx, |shell, cx| {
-        shell.chrome.sidebar_open = false;
-        shell.chrome.inspector_open = false;
-        cx.notify();
-    });
-    settle_panels(cx);
-    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
-    place_at(&view, cx, node, 700., 400.);
-    add_two_tracks(&view, cx, node);
-    (view, cx, runtime, node)
-}
+use super::media_harness::{drag_to, media_card_two_tracks as media_card, place_at, press, up};
 
 /// Publishes a playing reading for the node straight into the shell's
 /// snapshot, the length the scrub reads once at press. Written without a
@@ -259,19 +185,6 @@ fn console_at(
         .as_ref()
         .expect("the media card has a console layout");
     frame.window_rect(*pick(media)).center()
-}
-
-fn press(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-}
-
-fn drag_to(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
-}
-
-fn up(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
 }
 
 /// A press on the waveform's midpoint released where it pressed is one

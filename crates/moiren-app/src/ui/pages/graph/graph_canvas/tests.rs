@@ -79,7 +79,7 @@ fn the_card_meter_column_and_its_clip_lamp_hit_the_meter() {
 #[test]
 fn virtual_input_reserves_separate_binding_gain_and_clip_hits() {
     use crate::service::{ExportDirection, ExportIntent};
-    use crate::ui::pages::graph::virtual_apps::{RowControl, hit_row};
+    use crate::ui::pages::graph::geometry::{RowControl, hit_row};
     use moiren_core::graph::NodeKind;
     use moiren_engine::node::VirtualEndpointId;
 

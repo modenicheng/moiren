@@ -21,9 +21,18 @@
 //! The scans approximate Rust with a comment/string-aware lexer over
 //! whitespace-normalized sources, so rustfmt reflowing never changes the
 //! verdict; they err toward missing exotic shapes, not toward false alarms.
+//! The lexer itself is shared with the ledger guard in `i18n_scan`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+#[path = "i18n_scan.rs"]
+mod i18n_scan;
+use i18n_scan::{
+    Macro, MacroCall, first_arg_literal, normalize, placeholders, scan_macro_calls,
+    strip_cfg_test_items,
+};
 
 #[path = "../tests/i18n_roots.rs"]
 mod i18n_roots;
@@ -70,324 +79,6 @@ fn is_test_module_file(path: &Path) -> bool {
     name == "tests.rs" || name.ends_with("_tests.rs")
 }
 
-/// Removes `#[cfg(test)]`-attributed items so tests never enter the ledger.
-/// Handles brace-delimited items (`mod tests { .. }`, test fns) and
-/// declaration-only items (`mod tests;`). Attribute-shaped text inside
-/// comments (test_harness.rs docs) or braces inside strings never derail
-/// the removal: one forward lex marks every non-lexical index first.
-fn strip_cfg_test_items(src: &str) -> String {
-    const ATTR: [char; 12] = ['#', '[', 'c', 'f', 'g', '(', 't', 'e', 's', 't', ')', ']'];
-    let chars: Vec<char> = src.chars().collect();
-    let lexical = lexical_indices(&chars);
-    let mut out = String::with_capacity(src.len());
-    let mut pos = 0;
-    while let Some(at) =
-        (pos..chars.len()).find(|&i| lexical[i] && chars[i] == '#' && chars[i..].starts_with(&ATTR))
-    {
-        out.extend(&chars[pos..at]);
-        // Lex forward to the item's first `{` or `;`.
-        let mut i = skip_trivia(&chars, at + ATTR.len());
-        while i < chars.len() {
-            if !lexical[i] {
-                i += 1;
-            } else if chars[i] == '{' || chars[i] == ';' {
-                break;
-            } else {
-                i += 1;
-            }
-        }
-        if i < chars.len() && chars[i] == '{' {
-            i = matching_delimiter(&chars, i, '{', '}') + 1;
-        } else {
-            i += 1; // consume the `;`
-        }
-        pos = i;
-    }
-    out.extend(&chars[pos.min(chars.len())..]);
-    out
-}
-
-/// Whether a `//` or `/*` comment starts at `i`; the index just past it.
-/// The guard on `chars[i]` matters: a `\n` before a `//` line must not be
-/// mistaken for a comment start (its newline search would return `i`).
-fn skip_comment(chars: &[char], i: usize) -> Option<usize> {
-    if chars.get(i) != Some(&'/') {
-        return None;
-    }
-    match chars.get(i + 1) {
-        Some('/') => Some(
-            (i..chars.len())
-                .find(|&j| chars[j] == '\n')
-                .unwrap_or(chars.len()),
-        ),
-        Some('*') => Some(
-            (i + 2..chars.len())
-                .find(|&j| chars[j] == '*' && chars.get(j + 1) == Some(&'/'))
-                .map_or(chars.len(), |j| j + 2),
-        ),
-        _ => None,
-    }
-}
-
-/// One forward lex: `true` at every index that is ordinary code, `false`
-/// inside comments, string literals and char literals.
-fn lexical_indices(chars: &[char]) -> Vec<bool> {
-    let mut lexical = vec![true; chars.len()];
-    let mut i = 0;
-    while i < chars.len() {
-        if let Some(end) = skip_comment(chars, i) {
-            for mark in &mut lexical[i..end.min(chars.len())] {
-                *mark = false;
-            }
-            i = end;
-        } else if chars[i] == '"' {
-            let end = skip_string(chars, i);
-            for mark in &mut lexical[i..end.min(chars.len())] {
-                *mark = false;
-            }
-            i = end;
-        } else if chars[i] == '\'' && is_char_literal(chars, i) {
-            let end = skip_char(chars, i);
-            for mark in &mut lexical[i..end.min(chars.len())] {
-                *mark = false;
-            }
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    lexical
-}
-
-/// Skips whitespace and `//`/`/* */` comments from `at`.
-fn skip_trivia(chars: &[char], at: usize) -> usize {
-    let mut i = at;
-    while i < chars.len() {
-        if chars[i].is_whitespace() {
-            i += 1;
-        } else if chars[i] == '/' && chars.get(i + 1) == Some(&'/') {
-            i = (i..chars.len())
-                .find(|&j| chars[j] == '\n')
-                .unwrap_or(chars.len());
-        } else if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-            i = (i + 2..chars.len())
-                .find(|&j| chars[j] == '*' && chars.get(j + 1) == Some(&'/'))
-                .map_or(chars.len(), |j| j + 2);
-        } else {
-            break;
-        }
-    }
-    i
-}
-
-/// Index of the delimiter matching the one at `open` (string-literal aware).
-fn matching_delimiter(chars: &[char], open: usize, open_ch: char, close_ch: char) -> usize {
-    let mut depth = 0usize;
-    let mut i = open;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '"' {
-            i = skip_string(chars, i);
-            continue;
-        }
-        if c == '\'' && is_char_literal(chars, i) {
-            i = skip_char(chars, i);
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            i = (i..chars.len())
-                .find(|&j| chars[j] == '\n')
-                .unwrap_or(chars.len());
-            continue;
-        }
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
-            i = (i + 2..chars.len())
-                .find(|&j| chars[j] == '*' && chars.get(j + 1) == Some(&'/'))
-                .map_or(chars.len(), |j| j + 2);
-            continue;
-        }
-        if c == open_ch {
-            depth += 1;
-        } else if c == close_ch {
-            depth -= 1;
-            if depth == 0 {
-                return i;
-            }
-        }
-        i += 1;
-    }
-    chars.len().saturating_sub(1)
-}
-
-/// Index just past the double-quoted string opening at `open`.
-fn skip_string(chars: &[char], open: usize) -> usize {
-    let mut i = open + 1;
-    while i < chars.len() {
-        if chars[i] == '\\' {
-            i += 2;
-        } else if chars[i] == '"' {
-            return i + 1;
-        } else {
-            i += 1;
-        }
-    }
-    chars.len()
-}
-
-/// Index just past the char literal opening at `open`.
-fn skip_char(chars: &[char], open: usize) -> usize {
-    let mut i = open + 1;
-    while i < chars.len() {
-        if chars[i] == '\\' {
-            i += 2;
-        } else if chars[i] == '\'' {
-            return i + 1;
-        } else {
-            i += 1;
-        }
-    }
-    chars.len()
-}
-
-fn is_char_literal(chars: &[char], open: usize) -> bool {
-    chars.get(open + 1) == Some(&'\\')
-        || (chars.get(open + 2) == Some(&'\'') && chars.get(open + 1).is_some())
-}
-
-/// Collapses whitespace runs within a line to one space but keeps line
-/// breaks, so rustfmt reflow never changes what the scanners see while
-/// `//` comments still end where they end.
-fn normalize(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut in_run = false;
-    for c in src.chars() {
-        if c == '\n' {
-            out.push('\n');
-            in_run = false;
-        } else if c.is_whitespace() {
-            if !in_run {
-                out.push(' ');
-                in_run = true;
-            }
-        } else {
-            out.push(c);
-            in_run = false;
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// comment/string-aware macro scanner
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Macro {
-    Format,
-    T,
-}
-
-struct MacroCall {
-    kind: Macro,
-    /// Index of the macro name's first char (for prefix-shape checks).
-    tok_start: usize,
-    open: usize,
-    close: usize,
-    /// Enclosing groups, innermost first: (head ident, open index). The
-    /// macro's own paren is not among them.
-    heads: Vec<(String, usize)>,
-}
-
-/// Finds every `format!(..)` / `t!(..)` call, skipping string literals,
-/// char literals and comments so parens inside them never confuse the
-/// paren stack.
-fn scan_macro_calls(text: &str) -> Vec<MacroCall> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut calls = Vec::new();
-    let mut heads: Vec<(String, usize)> = Vec::new();
-    // Macros awaiting their close paren: (kind, tok_start, depth at token).
-    let mut pending: Vec<(Macro, usize, usize)> = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            i = (i..chars.len())
-                .find(|&j| chars[j] == '\n')
-                .unwrap_or(chars.len());
-        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
-            i = (i + 2..chars.len())
-                .find(|&j| chars[j] == '*' && chars.get(j + 1) == Some(&'/'))
-                .map_or(chars.len(), |j| j + 2);
-        } else if c == '"' {
-            i = skip_string(&chars, i);
-        } else if c == '\'' && is_char_literal(&chars, i) {
-            i = skip_char(&chars, i);
-        } else if c == '(' {
-            heads.push((head_before(&chars, i), i));
-            i += 1;
-        } else if c == ')' {
-            let own_open = heads.pop().map(|(_, open)| open);
-            if let Some(&(kind, tok_start, depth)) = pending.last()
-                && depth == heads.len()
-            {
-                pending.pop();
-                calls.push(MacroCall {
-                    kind,
-                    tok_start,
-                    open: own_open.unwrap_or(tok_start),
-                    close: i,
-                    heads: heads.clone(),
-                });
-            }
-            i += 1;
-        } else if c.is_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            let ident: String = chars[start..i].iter().collect();
-            let kind = if ident == "format" && chars.get(i) == Some(&'!') {
-                Some(Macro::Format)
-            } else if ident == "t" && chars.get(i) == Some(&'!') {
-                Some(Macro::T)
-            } else {
-                None
-            };
-            if let Some(kind) = kind
-                && chars.get(i + 1) == Some(&'(')
-            {
-                pending.push((kind, start, heads.len()));
-            }
-        } else {
-            i += 1;
-        }
-    }
-    calls
-}
-
-/// The identifier immediately before the `(` at `open`, including a `!`
-/// (e.g. `t!`); empty when the paren is not a call (tuple, closure).
-fn head_before(chars: &[char], open: usize) -> String {
-    let mut i = open;
-    while i > 0 && chars[i - 1].is_whitespace() {
-        i -= 1;
-    }
-    let mut end = i;
-    if i > 0 && chars[i - 1] == '!' {
-        i -= 1;
-        end = i + 1; // keep the `!` in the head so `t!` stays distinct from `t`
-    }
-    let mut start = i;
-    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
-        start -= 1;
-    }
-    if start == end {
-        String::new()
-    } else {
-        chars[start..end].iter().collect()
-    }
-}
-
 // ---------------------------------------------------------------------------
 // guard 1: Debug-format flows into UI text
 // ---------------------------------------------------------------------------
@@ -408,41 +99,6 @@ fn has_debug_spec(text: &str, call: &MacroCall) -> bool {
         return false;
     };
     literal.contains(":?}") || literal.contains("#?}")
-}
-
-/// The first plain string literal of a macro call, if its first argument is
-/// one. Escaped quotes are unescaped.
-fn first_arg_literal(text: &str, call: &MacroCall) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = call.open + 1;
-    while i < chars.len() && chars[i].is_whitespace() {
-        i += 1;
-    }
-    if chars.get(i) != Some(&'"') {
-        return None;
-    }
-    i += 1;
-    let mut literal = String::new();
-    while i < chars.len() {
-        if chars[i] == '\\'
-            && let Some(next) = chars.get(i + 1)
-        {
-            if *next == '"' {
-                literal.push('"');
-            } else {
-                literal.push('\\');
-                literal.push(*next);
-            }
-            i += 2;
-            continue;
-        }
-        if chars[i] == '"' {
-            return Some(literal);
-        }
-        literal.push(chars[i]);
-        i += 1;
-    }
-    None
 }
 
 /// The guard's judgement call: does this `format!` call's result flow into
@@ -498,33 +154,88 @@ fn rel_path(src_root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// One production source after the shared read, `#[cfg(test)]` strip,
+/// normalize and macro-lex pass.
+struct LexedSource {
+    path: PathBuf,
+    rel: String,
+    text: String,
+    calls: Vec<MacroCall>,
+}
+
+/// Every production source under [`SOURCE_ROOTS`], read and lexed once for
+/// the whole test binary. All guards below consume this shared tree instead
+/// of walking the roots again. The scan sanity checks live here so a missing
+/// root or service file fails loudly whichever guard asks first.
+fn lexed_sources() -> &'static [LexedSource] {
+    static SOURCES: OnceLock<Vec<LexedSource>> = OnceLock::new();
+    SOURCES.get_or_init(|| {
+        let crates = manifest_path("..");
+        let mut files = BTreeSet::new();
+        for root in SOURCE_ROOTS {
+            for path in collect_rs_files(&crates.join(root)) {
+                assert!(files.insert(path), "overlapping i18n source root: {root}");
+            }
+        }
+        // The service can produce only dynamic keys, so a literal count alone
+        // cannot detect a missing service tree or a walk starting one level too low.
+        for file in ["service/fault_causes.rs", "scanner.rs"] {
+            let path = crates.join("app/moiren-service/src").join(file);
+            assert!(files.contains(&path), "not scanned: {}", path.display());
+        }
+        files
+            .into_iter()
+            .map(|path| {
+                let source = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                let (text, calls) = i18n_scan::scan_source(&source);
+                LexedSource {
+                    rel: rel_path(&crates, &path),
+                    path,
+                    text,
+                    calls,
+                }
+            })
+            .collect()
+    })
+}
+
 #[test]
 fn debug_format_does_not_reach_ui_text() {
     let src_root = manifest_path("..");
-    let mut files = collect_rs_files(&src_root.join("moiren-app/src/ui"));
-    assert!(files.len() > 30, "ui source tree went missing");
+    let sources = lexed_sources();
+    let ui_root = src_root.join("moiren-app/src/ui");
+    let ui_sources: Vec<&LexedSource> = sources
+        .iter()
+        .filter(|source| source.path.starts_with(&ui_root))
+        .collect();
+    assert!(ui_sources.len() > 30, "ui source tree went missing");
     let kit = src_root.join(i18n_roots::KIT_ROOT);
-    let controls = collect_rs_files(&kit);
+    let controls: Vec<PathBuf> = sources
+        .iter()
+        .filter(|source| source.path.starts_with(&kit))
+        .map(|source| source.path.clone())
+        .collect();
     assert!(controls.contains(&kit.join("widgets/fader.rs")));
-    files.extend(controls);
 
     let mut leaks = Vec::new();
     let mut debug_calls = 0;
-    for path in &files {
-        let source = std::fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let stripped = strip_cfg_test_items(&source);
-        let text = normalize(&stripped);
+    for source in ui_sources.into_iter().chain(
+        sources
+            .iter()
+            .filter(|source| source.path.starts_with(&kit)),
+    ) {
+        let text = &source.text;
         let chars: Vec<char> = text.chars().collect();
-        for call in scan_macro_calls(&text) {
-            if call.kind != Macro::Format || !has_debug_spec(&text, &call) {
+        for call in &source.calls {
+            if call.kind != Macro::Format || !has_debug_spec(text, call) {
                 continue;
             }
             debug_calls += 1;
-            if is_ui_text_flow(&chars, &call) {
+            if is_ui_text_flow(&chars, call) {
                 leaks.push(format!(
                     "  {} -> {}",
-                    rel_path(&src_root, path),
+                    source.rel,
                     chars[call.open..=call.close].iter().collect::<String>()
                 ));
             }
@@ -564,40 +275,28 @@ struct TCite {
 /// Every literal-key `t!` call across the source roots, conservatively
 /// approximated by "first argument is a plain string literal". Dynamically
 /// keyed calls (`t!(cause.as_str())`) are covered by `DYNAMIC_KEY_EXCEPTIONS`
-/// in the reverse direction.
-fn collect_literal_t_calls() -> BTreeMap<String, Vec<TCite>> {
-    let crates = manifest_path("..");
-    let mut files = BTreeSet::new();
-    for root in SOURCE_ROOTS {
-        for path in collect_rs_files(&crates.join(root)) {
-            assert!(files.insert(path), "overlapping i18n source root: {root}");
-        }
-    }
-    // The service can produce only dynamic keys, so a literal count alone
-    // cannot detect a missing service tree or a walk starting one level too low.
-    for file in ["service/fault_causes.rs", "scanner.rs"] {
-        let path = crates.join("app/moiren-service/src").join(file);
-        assert!(files.contains(&path), "not scanned: {}", path.display());
-    }
-    let mut calls: BTreeMap<String, Vec<TCite>> = BTreeMap::new();
-    for path in files {
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let text = normalize(&strip_cfg_test_items(&source));
-        for call in scan_macro_calls(&text) {
-            if call.kind != Macro::T {
-                continue;
+/// in the reverse direction. The map is built once from the shared
+/// [`lexed_sources`] tree and reused by every ledger guard.
+fn collect_literal_t_calls() -> &'static BTreeMap<String, Vec<TCite>> {
+    static CALLS: OnceLock<BTreeMap<String, Vec<TCite>>> = OnceLock::new();
+    CALLS.get_or_init(|| {
+        let mut calls: BTreeMap<String, Vec<TCite>> = BTreeMap::new();
+        for source in lexed_sources() {
+            for call in &source.calls {
+                if call.kind != Macro::T {
+                    continue;
+                }
+                let Some(key) = first_arg_literal(&source.text, call) else {
+                    continue;
+                };
+                calls.entry(key).or_default().push(TCite {
+                    rel: source.rel.clone(),
+                    args: named_args(&source.text, call),
+                });
             }
-            let Some(key) = first_arg_literal(&text, &call) else {
-                continue;
-            };
-            calls.entry(key).or_default().push(TCite {
-                rel: rel_path(&crates, &path),
-                args: named_args(&text, &call),
-            });
         }
-    }
-    calls
+        calls
+    })
 }
 
 /// Named interpolation arguments after the key literal (`name = value`),
@@ -608,8 +307,8 @@ fn named_args(text: &str, call: &MacroCall) -> BTreeSet<String> {
     let literal_end = call.open + 1; // scan from just inside the call
     let mut i = literal_end;
     while i + 1 < call.close {
-        if chars[i] == '"' {
-            i = skip_string(&chars, i);
+        if let Some(end) = i18n_scan::skip_string_literal(&chars, i) {
+            i = end;
             continue;
         }
         if (chars[i].is_ascii_lowercase() || chars[i] == '_')
@@ -637,51 +336,36 @@ fn named_args(text: &str, call: &MacroCall) -> BTreeSet<String> {
     names
 }
 
-/// `%{name}` placeholder names in a key or catalog value.
-fn placeholders(text: &str) -> BTreeSet<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut names = BTreeSet::new();
-    let mut i = 0;
-    while i + 1 < chars.len() {
-        if chars[i] == '%'
-            && chars[i + 1] == '{'
-            && let Some(close) = (i + 2..chars.len()).find(|&j| chars[j] == '}')
-        {
-            let name: String = chars[i + 2..close].iter().collect();
-            if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                names.insert(name);
-            }
-            i = close + 1;
-            continue;
-        }
-        i += 1;
-    }
-    names
-}
-
 /// The zh-CN catalog: top-level key -> zh-CN value. Tolerant parse of the
 /// rust_i18n version-2 shape (`"Key":` then indented `en:` / `zh-CN:` lines);
-/// block scalars and anchors are not used in this catalog.
-fn parse_zh_cn_catalog() -> BTreeMap<String, String> {
-    let path = manifest_path(CATALOG_YML);
-    let source = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    let mut catalog = BTreeMap::new();
-    let mut current: Option<String> = None;
-    for line in source.lines() {
-        let trimmed_end = line.trim_end();
-        if !line.starts_with(' ') && trimmed_end.starts_with('"') && trimmed_end.ends_with("\":") {
-            current = Some(trimmed_end[1..trimmed_end.len() - 2].to_string());
-            catalog
-                .entry(current.clone().expect("just set"))
-                .or_default();
-        } else if let Some(value) = trimmed_end.trim_start().strip_prefix("zh-CN: ")
-            && let Some(key) = &current
-        {
-            catalog.insert(key.clone(), value.trim().to_string());
+/// block scalars and anchors are not used in this catalog. Parsed once and
+/// shared by all three ledger guards.
+fn parse_zh_cn_catalog() -> &'static BTreeMap<String, String> {
+    static CATALOG: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let path = manifest_path(CATALOG_YML);
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let mut catalog = BTreeMap::new();
+        let mut current: Option<String> = None;
+        for line in source.lines() {
+            let trimmed_end = line.trim_end();
+            if !line.starts_with(' ')
+                && trimmed_end.starts_with('"')
+                && trimmed_end.ends_with("\":")
+            {
+                current = Some(trimmed_end[1..trimmed_end.len() - 2].to_string());
+                catalog
+                    .entry(current.clone().expect("just set"))
+                    .or_default();
+            } else if let Some(value) = trimmed_end.trim_start().strip_prefix("zh-CN: ")
+                && let Some(key) = &current
+            {
+                catalog.insert(key.clone(), value.trim().to_string());
+            }
         }
-    }
-    catalog
+        catalog
+    })
 }
 
 #[test]
@@ -996,7 +680,7 @@ fn placeholders_agree_between_call_sites_and_the_catalog() {
     let catalog = parse_zh_cn_catalog();
     let calls = collect_literal_t_calls();
     let mut problems = Vec::new();
-    for (key, cites) in &calls {
+    for (key, cites) in calls {
         let literal = placeholders(key);
         if let Some(value) = catalog.get(key) {
             let in_catalog = placeholders(value);

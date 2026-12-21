@@ -7,8 +7,9 @@ use crate::ui::monitoring::DisplayLevel;
 use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CardKnob, FaderAxis, KnobLayout};
 use crate::ui::theme;
 
-use super::meters::{fader_clip_bounds, paint_fader_clips};
+use super::meters::paint_fader_clips;
 use super::shared::{Label, Paint, paint_label, rounded};
+use crate::ui::pages::graph::geometry::fader_clip_bounds;
 
 const TRACK_END_OVERHANG: f32 = 2.;
 

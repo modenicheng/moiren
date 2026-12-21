@@ -6,42 +6,14 @@
 
 use super::*;
 
-use crate::service::{AppRequest, GraphEdit, MediaEdit, ServiceRuntime, Track};
+use crate::service::{AppRequest, GraphEdit, ServiceRuntime, Track};
 use crate::ui::pages::graph::graph_canvas::HitTarget;
 use crate::ui::pages::graph::media::drop as media_drop;
 use crate::ui::pages::graph::media::drop::MediaDrop;
 use moiren_core::graph::NodeKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// A media card alone on a clear canvas, its service state settled,
-/// carrying `tracks` fake entries (zero keeps the list empty).
-fn media_card(
-    cx: &mut gpui_kit::TestAppContext,
-    tracks: usize,
-) -> (
-    Entity<StudioShell>,
-    &mut VisualTestContext,
-    ServiceRuntime,
-    moiren_core::graph::NodeId,
-) {
-    let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
-    view.update(cx, |shell, cx| {
-        shell.chrome.sidebar_open = false;
-        shell.chrome.inspector_open = false;
-        cx.notify();
-    });
-    settle_panels(cx);
-    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
-    // The default rig's fixed chain owns the fit layout's first band; a
-    // media card parked at an explicit spot stays clear of every other
-    // card and wire, so the pointer work below always answers the card.
-    place_at(&view, cx, node, 700., 400.);
-    if tracks > 0 {
-        add_tracks(&view, cx, node, tracks);
-    }
-    (view, cx, runtime, node)
-}
+use super::media_harness::{add_tracks, media_card, media_layout, place_at};
 
 /// The fixed chain's Gain card, parked at an explicit spot for the drops
 /// that must dispatch nothing.
@@ -78,75 +50,6 @@ fn gain_card(
     });
     place_at(&view, cx, node, 700., 400.);
     (view, cx, runtime, node)
-}
-
-fn place_at(
-    view: &Entity<StudioShell>,
-    cx: &mut VisualTestContext,
-    node: moiren_core::graph::NodeId,
-    x: f32,
-    y: f32,
-) {
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (x, y));
-        cx.notify();
-    });
-    wait_for_graph(view, cx, |graph| graph.node(node).is_some());
-}
-
-/// Fills the card's active playlist with `count` fake tracks — the same
-/// request the service dedupes and caps, minus the file scan.
-fn add_tracks(
-    view: &Entity<StudioShell>,
-    cx: &mut VisualTestContext,
-    node: moiren_core::graph::NodeId,
-    count: usize,
-) {
-    view.update(cx, |shell, cx| {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::EditGraph(GraphEdit::EditMedia {
-                node,
-                edit: MediaEdit::AddTracks {
-                    playlist: 0,
-                    tracks: (0..count)
-                        .map(|index| Track {
-                            path: Path::new("C:/media").join(format!("t{index}.wav")),
-                            title: format!("t{index}"),
-                            duration_secs: None,
-                        })
-                        .collect(),
-                    at: None,
-                },
-            }));
-        });
-    });
-    wait_for_graph(view, cx, |graph| {
-        graph
-            .node(node)
-            .and_then(|entry| entry.media.as_ref())
-            .is_some_and(|media| {
-                media
-                    .active()
-                    .is_some_and(|list| list.tracks.len() == count)
-            })
-    });
-}
-
-/// The card's projected media layout plus its projected track count.
-fn media_layout(
-    frame: &CanvasFrame,
-    node: moiren_core::graph::NodeId,
-) -> (crate::ui::pages::graph::graph_canvas::MediaLayout, usize) {
-    let (card, layout) = frame
-        .world
-        .nodes
-        .iter()
-        .zip(&frame.nodes)
-        .find(|(card, _)| card.node_id == Some(node))
-        .expect("media card in the frame");
-    let media = layout.media.as_ref().expect("media body layout");
-    let tracks = card.media.as_ref().map_or(0, |media| media.tracks.len());
-    (media.clone(), tracks)
 }
 
 /// A card's projected body rect in frame-local coordinates.
@@ -468,7 +371,11 @@ fn the_drop_highlight_paints_frames_without_panicking(cx: &mut gpui_kit::TestApp
         Some(MediaDrop { node }),
     );
     render(cx);
-    add_tracks(&view, cx, node, 2);
+    add_tracks(&view, cx, node, 2, |index| Track {
+        path: PathBuf::from(format!("C:/media/drop{index}.wav")),
+        title: format!("drop{index}"),
+        duration_secs: None,
+    });
     render(cx);
     view.update(cx, media_drop::clear);
     render(cx);

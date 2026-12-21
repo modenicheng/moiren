@@ -50,11 +50,11 @@ pub(super) struct ChannelBallistics {
     window_since_advance: bool,
     held_at: Option<Instant>,
     ticked_at: Option<Instant>,
-    pub settings: MeterDisplayPreferences,
+    pub(crate) settings: MeterDisplayPreferences,
 }
 
 impl ChannelBallistics {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             bar_db: f32::NEG_INFINITY,
             marker_db: f32::NEG_INFINITY,
@@ -69,7 +69,7 @@ impl ChannelBallistics {
     }
 
     /// Consume one measurement window, weighted by its true duration.
-    pub fn ingest(&mut self, raw: ChannelLevel, window: Duration, now: Instant) {
+    pub(crate) fn ingest(&mut self, raw: ChannelLevel, window: Duration, now: Instant) {
         self.window_since_advance = true;
         self.peak_since_read = self.peak_since_read.max(raw.peak);
         let fraction = 1. - (-window.as_secs_f64() / RMS_INTEGRATION.as_secs_f64()).exp();
@@ -82,7 +82,7 @@ impl ChannelBallistics {
         }
     }
 
-    pub fn advance(&mut self, now: Instant) {
+    pub(crate) fn advance(&mut self, now: Instant) {
         if !self.window_since_advance {
             // A frame with no window is a delivery gap, not silence —
             // silence keeps publishing — so every layer holds and the gap
@@ -128,7 +128,7 @@ impl ChannelBallistics {
         self.ticked_at = Some(now);
     }
 
-    pub fn level(&self) -> DisplayLevel {
+    pub(crate) fn level(&self) -> DisplayLevel {
         DisplayLevel {
             bar: db_to_amplitude(self.bar_db),
             marker: db_to_amplitude(self.marker_db),

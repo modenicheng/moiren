@@ -21,7 +21,8 @@
 //! The reachability scanner is deliberately conservative: it skips `#[cfg(test)]`
 //! items, dedicated test files, and the `gpui-test` capture harness, because
 //! test-only usage is not production reachability (that distinction pruned
-//! the `Name` and `Virtual microphone` keys).
+//! the `Name` and `Virtual microphone` keys). Rust lexing is shared with the
+//! unit-test guards through `i18n_scan`.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -417,6 +418,9 @@ fn unquote(value: &str) -> String {
 mod i18n_roots;
 use i18n_roots::SOURCE_ROOTS;
 
+#[path = "../src/i18n_scan.rs"]
+mod i18n_scan;
+
 fn scanned_sources() -> BTreeSet<PathBuf> {
     let crates = manifest_dir().join("..");
     let mut files = BTreeSet::new();
@@ -475,7 +479,7 @@ fn literal_usages() -> Vec<Usage> {
         let source = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
         let file = path.strip_prefix(&crates).expect("scanned under crates/");
-        for key in literal_keys(&strip_test_modules(&source)) {
+        for key in i18n_scan::literal_keys(&source) {
             usages.push(Usage {
                 key,
                 file: file.to_string_lossy().replace('\\', "/"),
@@ -483,264 +487,6 @@ fn literal_usages() -> Vec<Usage> {
         }
     }
     usages
-}
-
-/// Strip `#[cfg(test)]` items, replacing each body with blank lines so the
-/// line structure of the remaining text still matches the file. Covers
-/// `mod name;` declarations and brace-delimited bodies (`mod`, `fn`, `impl`,
-/// braced `use` trees), skipping strings, chars, lifetimes, and comments
-/// while scanning for the opener and balancing braces.
-fn strip_test_modules(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut out = String::with_capacity(source.len());
-    let mut cursor = 0;
-    while let Some(found) = source[cursor..].find("#[cfg(test)]") {
-        let attribute = cursor + found;
-        out.push_str(&source[cursor..attribute]);
-        let after_attribute = attribute + "#[cfg(test)]".len();
-        let Some(opener) = item_opener(source, after_attribute) else {
-            // Malformed tail (cannot happen in valid Rust): keep it verbatim.
-            out.push_str(&source[attribute..]);
-            return out;
-        };
-        let end = if bytes[opener] == b';' {
-            opener
-        } else {
-            match matching_brace(source, opener) {
-                Some(close) => close,
-                None => {
-                    out.push_str(&source[attribute..]);
-                    return out;
-                }
-            }
-        };
-        out.push_str(&"\n".repeat(source[attribute..=end].matches('\n').count()));
-        cursor = end + 1;
-    }
-    out.push_str(&source[cursor..]);
-    out
-}
-
-/// Index of the first item-level `{` or `;` after `from` — the body opener of
-/// a braced item or the terminator of a declaration.
-fn item_opener(source: &str, from: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut index = from;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => index = end_of_string(source, index)? - 1,
-            b'\'' => index = end_of_char(source, index) - 1,
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = skip_block_comment(source, index) - 1;
-            }
-            b'{' | b';' => return Some(index),
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-/// Index of the first byte that is neither whitespace nor part of a comment.
-fn skip_ws_and_comments(source: &str, mut index: usize) -> usize {
-    let bytes = source.as_bytes();
-    while index < bytes.len() {
-        match bytes[index] {
-            b' ' | b'\t' | b'\r' | b'\n' => index += 1,
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = skip_block_comment(source, index);
-            }
-            _ => break,
-        }
-    }
-    index
-}
-
-/// Index just past the block comment starting at `start`.
-fn skip_block_comment(source: &str, start: usize) -> usize {
-    let bytes = source.as_bytes();
-    let mut index = start + 2;
-    while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
-        index += 1;
-    }
-    (index + 2).min(bytes.len())
-}
-
-/// Index of the `}` closing the `{` at `open`, skipping Rust strings, char
-/// literals, lifetimes, and comments; `None` when unbalanced.
-fn matching_brace(source: &str, open: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut depth = 0usize;
-    let mut index = open;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => index = end_of_string(source, index)? - 1,
-            b'\'' => index = end_of_char(source, index) - 1,
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index = skip_block_comment(source, index) - 1;
-            }
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-/// Index just past the string literal starting at `start` (its opening quote).
-fn end_of_string(source: &str, start: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut index = start + 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => index += 1,
-            b'"' => return Some(index + 1),
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-/// Index just past the char literal or lifetime starting at `start`.
-fn end_of_char(source: &str, start: usize) -> usize {
-    let bytes = source.as_bytes();
-    // Lifetimes and loop labels (`'a`, `'_`, `'outer) have no closing quote.
-    let is_lifetime = matches!(
-        bytes.get(start + 1),
-        Some(b'_') | Some(b'a'..=b'z') | Some(b'A'..=b'Z')
-    ) && bytes.get(start + 2) != Some(&b'\'');
-    if is_lifetime {
-        return start + 2;
-    }
-    let mut index = start + 1;
-    while index + 1 < bytes.len() {
-        if bytes[index] == b'\\' {
-            index += 1;
-        } else if bytes[index] == b'\'' {
-            return index + 1;
-        }
-        index += 1;
-    }
-    bytes.len()
-}
-
-/// Keys of every `t!(` call whose first argument is a string literal,
-/// tolerating whitespace, comments, newlines, and adjacent-literal string
-/// continuation inside the call. Non-literal arguments (runtime table
-/// lookups) are skipped here and covered by [`ALLOWED_RUNTIME_KEYS`].
-fn literal_keys(source: &str) -> Vec<String> {
-    let bytes = source.as_bytes();
-    let mut keys = Vec::new();
-    let mut cursor = 0;
-    while let Some(found) = source[cursor..].find("t!(") {
-        let start = cursor + found;
-        cursor = start + "t!(".len();
-        // Reject longer macro names ending in `t!` (`assert!`-style matches
-        // would otherwise poison the ledger with false keys).
-        let previous = start.checked_sub(1).map(|index| bytes[index]);
-        if previous.is_some_and(|byte| {
-            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'"' || byte == b'\''
-        }) {
-            continue;
-        }
-        let mut index = skip_ws_and_comments(source, cursor);
-        let mut key = String::new();
-        while let Some(literal) = string_literal_at(source, index) {
-            key.push_str(&literal.value);
-            index = skip_ws_and_comments(source, literal.end);
-        }
-        if !key.is_empty() {
-            keys.push(key);
-        }
-    }
-    keys
-}
-
-struct Literal {
-    value: String,
-    end: usize,
-}
-
-/// The string literal starting at `index`, if any (normal or raw, with any
-/// number of `#`s). `end` points just past the closing quote. Only `index`
-/// values on UTF-8 char boundaries reach here (after whitespace or a quote).
-fn string_literal_at(source: &str, index: usize) -> Option<Literal> {
-    let rest = &source[index..];
-    let mut chars = rest.char_indices();
-    match chars.next()?.1 {
-        '"' => {
-            let mut value = String::new();
-            while let Some((offset, ch)) = chars.next() {
-                match ch {
-                    '\\' => {
-                        let (_, escaped) = chars.next()?;
-                        value.push(match escaped {
-                            'n' => '\n',
-                            't' => '\t',
-                            'r' => '\r',
-                            other => other,
-                        });
-                    }
-                    '"' => {
-                        return Some(Literal {
-                            value,
-                            end: index + offset + '"'.len_utf8(),
-                        });
-                    }
-                    other => value.push(other),
-                }
-            }
-            None
-        }
-        // Raw strings: r"..." or r##"..."##.
-        'r' => {
-            let after_r = rest.get(1..)?;
-            if after_r.starts_with('#') || after_r.starts_with('"') {
-                let hashes = after_r.bytes().take_while(|byte| *byte == b'#').count();
-                let opening = 2 + hashes; // 'r', '#'s, '"'
-                let body = rest.get(opening..)?;
-                let closing = format!("\"{}", "#".repeat(hashes));
-                let end = body.find(&closing)? + closing.len();
-                Some(Literal {
-                    value: body[..end - closing.len()].to_string(),
-                    end: index + opening + end,
-                })
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The `%{placeholder}` names a string interpolates, as a set.
-fn placeholders(text: &str) -> BTreeSet<String> {
-    text.split("%{")
-        .skip(1)
-        .filter_map(|rest| rest.split('}').next().map(str::to_string))
-        .collect()
 }
 
 #[test]
@@ -768,24 +514,10 @@ fn every_literal_translation_key_has_a_chinese_entry() {
 /// while the others must still be documented in both runtime tables.
 #[test]
 fn service_fault_keys_have_chinese_entries() {
-    let source = strip_test_modules(include_str!(
+    let source = i18n_scan::strip_cfg_test_items(include_str!(
         "../../app/moiren-service/src/service/fault_causes.rs"
     ));
-    let mut keys = BTreeSet::new();
-    let mut cursor = 0;
-    while let Some(ch) = source[cursor..].chars().next() {
-        let next = skip_ws_and_comments(&source, cursor);
-        if next != cursor {
-            cursor = next;
-        } else if let Some(literal) = string_literal_at(&source, cursor) {
-            keys.insert(literal.value);
-            cursor = literal.end;
-        } else if ch == '\'' {
-            cursor = end_of_char(&source, cursor);
-        } else {
-            cursor += ch.len_utf8();
-        }
-    }
+    let keys: BTreeSet<String> = i18n_scan::string_literals(&source).into_iter().collect();
     assert!(
         keys.len() >= 50,
         "fault key scan found only {} keys",
@@ -907,12 +639,14 @@ fn chinese_values_keep_the_keys_placeholders() {
     let mismatched: Vec<String> = ledger
         .entries
         .iter()
-        .filter(|(key, entry)| placeholders(key) != placeholders(&entry.zh_cn))
+        .filter(|(key, entry)| {
+            i18n_scan::placeholders(key) != i18n_scan::placeholders(&entry.zh_cn)
+        })
         .map(|(key, entry)| {
             format!(
                 "{key:?} interpolates {:?} but zh-CN interpolates {:?}",
-                placeholders(key),
-                placeholders(&entry.zh_cn)
+                i18n_scan::placeholders(key),
+                i18n_scan::placeholders(&entry.zh_cn)
             )
         })
         .collect();

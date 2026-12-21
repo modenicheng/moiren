@@ -1,81 +1,6 @@
 use super::*;
-use crate::service::{AppRequest, GraphEdit, MediaEdit, ServiceRuntime, Track};
-use moiren_core::graph::NodeKind;
-use std::path::Path;
 
-/// A media card alone on a clear canvas, its service state settled, carrying
-/// `tracks` fake entries so the fixed row window either overflows or not.
-fn media_card(
-    cx: &mut gpui_kit::TestAppContext,
-    tracks: usize,
-) -> (
-    Entity<StudioShell>,
-    &mut VisualTestContext,
-    ServiceRuntime,
-    moiren_core::graph::NodeId,
-) {
-    let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
-    view.update(cx, |shell, cx| {
-        shell.chrome.sidebar_open = false;
-        shell.chrome.inspector_open = false;
-        cx.notify();
-    });
-    settle_panels(cx);
-    let node = add_node(&view, cx, NodeKind::MediaPlaylist);
-    // The default rig's fixed chain owns the fit layout's first band; a
-    // media card parked at an explicit spot stays clear of every other
-    // card, so the track strip is never clipped by a covering card.
-    view.update(cx, |shell, cx| {
-        shell.graph_view.node_positions.insert(node, (700., 400.));
-        cx.notify();
-    });
-    wait_for_graph(&view, cx, |graph| graph.node(node).is_some());
-    let track = |index: usize| Track {
-        path: Path::new("C:/media").join(format!("t{index}.wav")),
-        title: format!("t{index}"),
-        duration_secs: None,
-    };
-    view.update(cx, |shell, cx| {
-        shell.state.update(cx, |state, _| {
-            state.dispatch(AppRequest::EditGraph(GraphEdit::EditMedia {
-                node,
-                edit: MediaEdit::AddTracks {
-                    playlist: 0,
-                    tracks: (0..tracks).map(track).collect(),
-                    at: None,
-                },
-            }));
-        });
-    });
-    wait_for_graph(&view, cx, |graph| {
-        graph
-            .node(node)
-            .and_then(|entry| entry.media.as_ref())
-            .and_then(|media| media.active())
-            .is_some_and(|list| list.tracks.len() == tracks)
-    });
-    (view, cx, runtime, node)
-}
-
-/// The card's projected media layout in the current frame, plus its
-/// projected track count (the same number `MediaLayout::scroll_limit`
-/// wants).
-fn media_layout(
-    frame: &CanvasFrame,
-    node: moiren_core::graph::NodeId,
-) -> (crate::ui::pages::graph::graph_canvas::MediaLayout, usize) {
-    let (card, layout) = frame
-        .world
-        .nodes
-        .iter()
-        .zip(&frame.nodes)
-        .find(|(card, _)| card.node_id == Some(node))
-        .expect("media card in the frame");
-    let media = layout.media.as_ref().expect("media body layout");
-    let tracks = card.media.as_ref().map_or(0, |media| media.tracks.len());
-    (media.clone(), tracks)
-}
+use super::media_harness::{drag_to, media_card, media_layout, press, up};
 
 /// The scrollbar element id for `node`'s media list (the canvas id, not the
 /// `NodeId` — the same convention as the application rows' bar).
@@ -89,19 +14,6 @@ fn bar_id(frame: &CanvasFrame, node: moiren_core::graph::NodeId) -> gpui_kit::Sh
         .id
         .clone();
     gpui_kit::SharedString::from(format!("scrollbar-media-list-{}", canvas_id))
-}
-
-fn press(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-}
-
-fn drag_to(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
-}
-
-fn up(cx: &mut VisualTestContext, position: Point<Pixels>) {
-    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
 }
 
 /// Eight tracks overflow the five-row window, so the bar mounts. A wheel
