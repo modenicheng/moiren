@@ -13,7 +13,7 @@
 use std::path::Path;
 
 pub mod abi;
-mod host_objects;
+pub(crate) mod host_objects;
 mod instance;
 pub mod ports;
 
@@ -24,6 +24,10 @@ use instance::{OwnedDescriptor, cstr, extension, extension_bytes, load_module};
 
 pub use instance::{ClapTestInstance, constant_mask, input_port_entry};
 pub(crate) use instance::{instantiate, instantiate_split};
+
+pub(crate) fn prime_rt_thread_tags() {
+    let _ = current_thread_tag();
+}
 
 /// Scan every plugin descriptor exposed by a CLAP module.
 pub(crate) fn scan_descriptors(path: &Path) -> Result<Vec<PluginDescriptor>, PluginError> {
