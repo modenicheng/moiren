@@ -4,7 +4,10 @@
 //! Compiled directly with rustc into a cdylib by the integration tests; it
 //! is deliberately an independent ABI transcription (no moiren-plugins
 //! dependency) so the tests cross-check the host-side mirrors against a
-//! second implementation of the same published interfaces.
+//! second implementation of the same published interfaces. The byte-level
+//! skeleton the two fixtures share (struct transcriptions, factory/entry
+//! boilerplate) is pasted from `common/` via `include!` (audit 09-k6);
+//! this file keeps only its own parameters, DSP, and per-format behavior.
 //!
 //! Not part of any cargo target; never compiled by the workspace itself.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
@@ -29,103 +32,7 @@ const DEFAULT_NORMALIZED: f64 = DEFAULT_GAIN / GAIN_MAX;
 // CLAP
 // ---------------------------------------------------------------------------
 
-#[repr(C)]
-pub struct ClapVersion {
-    major: u32,
-    minor: u32,
-    revision: u32,
-}
-const CLAP_VERSION_1_2: ClapVersion = ClapVersion {
-    major: 1,
-    minor: 2,
-    revision: 10,
-};
-
-#[repr(C)]
-pub struct ClapEntry {
-    clap_version: ClapVersion,
-    init: unsafe extern "C" fn(*const c_char) -> bool,
-    deinit: unsafe extern "C" fn(),
-    get_factory: unsafe extern "C" fn(*const c_char) -> *const c_void,
-}
-
-#[repr(C)]
-pub struct ClapPluginDescriptor {
-    clap_version: ClapVersion,
-    id: *const c_char,
-    name: *const c_char,
-    vendor: *const c_char,
-    url: *const c_char,
-    manual_url: *const c_char,
-    support_url: *const c_char,
-    version: *const c_char,
-    description: *const c_char,
-    features: *const *const c_char,
-}
-
-#[repr(C)]
-pub struct ClapPluginFactory {
-    get_plugin_count: unsafe extern "C" fn(*const ClapPluginFactory) -> u32,
-    get_plugin_descriptor:
-        unsafe extern "C" fn(*const ClapPluginFactory, u32) -> *const ClapPluginDescriptor,
-    create_plugin: unsafe extern "C" fn(
-        *const ClapPluginFactory,
-        *const ClapHost,
-        *const c_char,
-    ) -> *const ClapPlugin,
-}
-
-#[repr(C)]
-pub struct ClapHost {
-    clap_version: ClapVersion,
-    host_data: *mut c_void,
-    name: *const c_char,
-    vendor: *const c_char,
-    url: *const c_char,
-    version: *const c_char,
-    get_extension: unsafe extern "C" fn(*const ClapHost, *const c_char) -> *const c_void,
-    request_restart: unsafe extern "C" fn(*const ClapHost),
-    request_process: unsafe extern "C" fn(*const ClapHost),
-    request_callback: unsafe extern "C" fn(*const ClapHost),
-}
-
-#[repr(C)]
-pub struct ClapPlugin {
-    desc: *const ClapPluginDescriptor,
-    plugin_data: *mut c_void,
-    init: unsafe extern "C" fn(*const ClapPlugin) -> bool,
-    destroy: unsafe extern "C" fn(*const ClapPlugin),
-    activate: unsafe extern "C" fn(*const ClapPlugin, f64, u32, u32) -> bool,
-    deactivate: unsafe extern "C" fn(*const ClapPlugin),
-    start_processing: unsafe extern "C" fn(*const ClapPlugin) -> bool,
-    stop_processing: unsafe extern "C" fn(*const ClapPlugin),
-    reset: unsafe extern "C" fn(*const ClapPlugin),
-    process: unsafe extern "C" fn(*const ClapPlugin, *const ClapProcess) -> i32,
-    get_extension: unsafe extern "C" fn(*const ClapPlugin, *const c_char) -> *const c_void,
-    on_main_thread: unsafe extern "C" fn(*const ClapPlugin),
-}
-
-#[repr(C)]
-pub struct ClapAudioBuffer {
-    data32: *mut *mut f32,
-    data64: *mut *mut f64,
-    channel_count: u32,
-    latency: u32,
-    constant_mask: u64,
-}
-
-#[repr(C)]
-pub struct ClapProcess {
-    steady_time: i64,
-    frames_count: u32,
-    transport: *const c_void,
-    audio_inputs: *const ClapAudioBuffer,
-    audio_outputs: *mut ClapAudioBuffer,
-    audio_inputs_count: u32,
-    audio_outputs_count: u32,
-    in_events: *const c_void,
-    out_events: *const c_void,
-}
+include!("common/abi_clap.rs");
 
 #[repr(C)]
 pub struct ClapEventHeader {
@@ -153,22 +60,6 @@ pub struct ClapInputEvents {
     ctx: *mut c_void,
     size: unsafe extern "C" fn(*const ClapInputEvents) -> u32,
     get: unsafe extern "C" fn(*const ClapInputEvents, u32) -> *const ClapEventHeader,
-}
-
-#[repr(C)]
-pub struct ClapAudioPortInfo {
-    id: u32,
-    name: [c_char; 256],
-    flags: u32,
-    channel_count: u32,
-    port_type: *const c_char,
-    in_place_pair: u32,
-}
-
-#[repr(C)]
-pub struct ClapAudioPorts {
-    count: unsafe extern "C" fn(*const ClapPlugin, bool) -> u32,
-    get: unsafe extern "C" fn(*const ClapPlugin, u32, bool, *mut ClapAudioPortInfo) -> bool,
 }
 
 #[repr(C)]
@@ -281,28 +172,6 @@ unsafe extern "C" fn clap_entry_init(_path: *const c_char) -> bool {
 unsafe extern "C" fn clap_entry_deinit() {
     CLAP_INITS.fetch_sub(1, Ordering::SeqCst);
 }
-unsafe extern "C" fn clap_entry_get_factory(factory_id: *const c_char) -> *const c_void {
-    if factory_id.is_null() {
-        return std::ptr::null();
-    }
-    let id = unsafe { std::ffi::CStr::from_ptr(factory_id) };
-    if id.to_bytes() == b"clap.plugin-factory" {
-        &CLAP_FACTORY as *const ClapPluginFactory as *const c_void
-    } else {
-        std::ptr::null()
-    }
-}
-
-#[unsafe(no_mangle)]
-pub static clap_entry: ClapEntry = ClapEntry {
-    clap_version: CLAP_VERSION_1_2,
-    init: clap_entry_init,
-    deinit: clap_entry_deinit,
-    get_factory: clap_entry_get_factory,
-};
-
-// Descriptor strings and feature lists are immutable 'static data.
-unsafe impl Sync for ClapPluginDescriptor {}
 
 static CLAP_DESCRIPTOR: ClapPluginDescriptor = ClapPluginDescriptor {
     clap_version: CLAP_VERSION_1_2,
@@ -750,51 +619,11 @@ static CLAP_GUI: ClapGui = ClapGui {
     hide: gui_hide,
 };
 
-static CLAP_FACTORY: ClapPluginFactory = ClapPluginFactory {
-    get_plugin_count: factory_count,
-    get_plugin_descriptor: factory_descriptor,
-    create_plugin: factory_create,
-};
-
 // ---------------------------------------------------------------------------
 // VST2
 // ---------------------------------------------------------------------------
 
-#[repr(C)]
-pub struct AEffect {
-    magic: i32,
-    dispatcher: unsafe extern "C" fn(
-        effect: *mut AEffect,
-        opcode: i32,
-        index: i32,
-        value: isize,
-        ptr: *mut c_void,
-        opt: f32,
-    ) -> isize,
-    process: unsafe extern "C" fn(*mut AEffect, *const *const f32, *mut *mut f32, i32),
-    set_parameter: unsafe extern "C" fn(*mut AEffect, i32, f32),
-    get_parameter: unsafe extern "C" fn(*mut AEffect, i32) -> f32,
-    num_programs: i32,
-    num_params: i32,
-    num_inputs: i32,
-    num_outputs: i32,
-    flags: i32,
-    reserved1: isize,
-    reserved2: isize,
-    initial_delay: i32,
-    real_qualities: i32,
-    off_qualities: i32,
-    io_ratio: f32,
-    object: *mut c_void,
-    user: *mut c_void,
-    unique_id: i32,
-    version: i32,
-    process_replacing: Option<
-        unsafe extern "C" fn(*mut AEffect, *const *const f32, *mut *mut f32, i32),
-    >,
-    process_replacing_f64: *const c_void,
-    future: [u8; 56],
-}
+include!("common/abi_vst2.rs");
 
 #[allow(dead_code)]
 unsafe extern "C" fn vst2_audio_master(
@@ -812,14 +641,6 @@ unsafe extern "C" fn vst2_audio_master(
     }
 }
 
-unsafe extern "C" fn vst2_process_accum(
-    _effect: *mut AEffect,
-    _inputs: *const *const f32,
-    _outputs: *mut *mut f32,
-    _frames: i32,
-) {
-}
-
 #[repr(C)]
 pub struct Vst2Rect {
     top: i16,
@@ -827,15 +648,6 @@ pub struct Vst2Rect {
     bottom: i16,
     right: i16,
 }
-
-pub type Vst2HostCallback = unsafe extern "C" fn(
-    effect: *mut AEffect,
-    opcode: i32,
-    index: i32,
-    value: isize,
-    ptr: *mut c_void,
-    opt: f32,
-) -> isize;
 
 /// Per-effect state: the current gain plus the selected factory program.
 /// Programs exist so the host's preset surfaces have something real to
@@ -1128,112 +940,15 @@ unsafe extern "C" fn vst2_process_replacing(
 // VST3
 // ---------------------------------------------------------------------------
 
-pub type TChar = u16;
-pub type String128 = [TChar; 128];
-pub type TUID = [u8; 16];
+include!("common/abi_vst3.rs");
 
-const fn uid(l1: u32, l2: u32, l3: u32, l4: u32) -> TUID {
-    [
-        (l1 & 0xff) as u8,
-        ((l1 >> 8) & 0xff) as u8,
-        ((l1 >> 16) & 0xff) as u8,
-        ((l1 >> 24) & 0xff) as u8,
-        ((l2 >> 16) & 0xff) as u8,
-        ((l2 >> 24) & 0xff) as u8,
-        (l2 & 0xff) as u8,
-        ((l2 >> 8) & 0xff) as u8,
-        ((l3 >> 24) & 0xff) as u8,
-        ((l3 >> 16) & 0xff) as u8,
-        ((l3 >> 8) & 0xff) as u8,
-        (l3 & 0xff) as u8,
-        ((l4 >> 24) & 0xff) as u8,
-        ((l4 >> 16) & 0xff) as u8,
-        ((l4 >> 8) & 0xff) as u8,
-        (l4 & 0xff) as u8,
-    ]
-}
-
-const I_COMPONENT_IID: TUID = uid(0xE831_FF31, 0xF2D5_4301, 0x928E_BBEE, 0x2569_7802);
-const I_AUDIO_PROCESSOR_IID: TUID = uid(0x4204_3F99, 0xB7DA_453C, 0xA569_E79D, 0x9AAE_C33D);
-const I_EDIT_CONTROLLER_IID: TUID = uid(0xDCD7_BBE3, 0x7742_448D, 0xA874_AACC, 0x979C_759E);
-const I_PLUGIN_FACTORY_IID: TUID = uid(0x7A4D_811C, 0x5211_4A1F, 0xAED9_D2EE, 0x0B43_BF9F);
-const I_PLUGIN_FACTORY2_IID: TUID = uid(0x0007_B650, 0xF24B_4C0B, 0xA464_EDB9, 0xF00B_2ABB);
-const TEST_CID: TUID = uid(0x6B1C_A3D4, 0x51F0_4E2B, 0x8A45_C7D9, 0xE3B2_60F1);
-
-pub type QueryInterfaceFn = unsafe extern "system" fn(*mut c_void, *const u8, *mut *mut c_void) -> i32;
-pub type AddRefFn = unsafe extern "system" fn(*mut c_void) -> u32;
-pub type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
-
-#[repr(C)]
-pub struct PClassInfo {
-    cid: TUID,
-    cardinality: i32,
-    category: [c_char; 32],
-    name: [c_char; 64],
-}
-
-#[repr(C)]
-pub struct PClassInfo2 {
-    cid: TUID,
-    cardinality: i32,
-    category: [c_char; 32],
-    name: [c_char; 64],
-    class_flags: u32,
-    sub_categories: [c_char; 128],
-    vendor: [c_char; 64],
-    version: [c_char; 64],
-    sdk_version: [c_char; 64],
-}
-
-#[repr(C)]
-pub struct AudioBusBuffers {
-    num_channels: i32,
-    silence_flags: u64,
-    channel_buffers32: *mut *mut f32,
-}
-
-#[repr(C)]
-pub struct ProcessData {
-    process_mode: i32,
-    symbolic_sample_size: i32,
-    num_samples: i32,
-    num_inputs: i32,
-    num_outputs: i32,
-    inputs: *mut AudioBusBuffers,
-    outputs: *mut AudioBusBuffers,
-    input_parameter_changes: *mut c_void,
-    output_parameter_changes: *mut c_void,
-    input_events: *mut c_void,
-    output_events: *mut c_void,
-    process_context: *mut c_void,
-}
-
-#[repr(C)]
-pub struct BusInfo {
-    media_type: i32,
-    direction: i32,
-    channel_count: i32,
-    name: String128,
-    bus_type: i32,
-    flags: u32,
-}
-
-#[repr(C)]
-pub struct ParameterInfo {
-    id: u32,
-    title: String128,
-    short_title: String128,
-    units: String128,
-    step_count: i32,
-    default_normalized_value: f64,
-    unit_id: i32,
-    flags: i32,
-}
+const FACTORY_CID: TUID = uid(0x6B1C_A3D4, 0x51F0_4E2B, 0x8A45_C7D9, 0xE3B2_60F1);
+const FACTORY_NAME: &[u8] = b"Moiren Test Gain\0";
 
 /// Single-object plugin implementing IComponent, IAudioProcessor and
 /// IEditController; interface pointers are fixed offsets into the object.
 #[repr(C)]
-pub struct TestPlugin {
+pub struct FixturePlugin {
     component_vtable: *const ComponentVtable,
     audio_vtable: *const AudioVtable,
     edit_vtable: *const EditVtable,
@@ -1242,6 +957,18 @@ pub struct TestPlugin {
     normalized: f64,
     handler: *mut c_void,
     last_view: *mut TestPlugView,
+}
+
+fn new_plugin() -> Box<FixturePlugin> {
+    Box::new(FixturePlugin {
+        component_vtable: &COMPONENT_VTABLE,
+        audio_vtable: &AUDIO_VTABLE,
+        edit_vtable: &EDIT_VTABLE,
+        refs: AtomicU32::new(1),
+        normalized: DEFAULT_NORMALIZED,
+        handler: std::ptr::null_mut(),
+        last_view: std::ptr::null_mut(),
+    })
 }
 
 const F_UNKNOWN_IID: TUID = uid(0, 0, 0xC000_0000, 0x0000_0046);
@@ -1260,7 +987,7 @@ pub extern "C" fn moiren_test_vst3_handler_f_unknown_ok() -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn moiren_test_vst3_simulate_gui_edit(normalized: f64) -> i32 {
-    let plugin = LAST_VST3_PLUGIN.load(Ordering::SeqCst) as *mut TestPlugin;
+    let plugin = LAST_VST3_PLUGIN.load(Ordering::SeqCst) as *mut FixturePlugin;
     if plugin.is_null() {
         return 0;
     }
@@ -1286,7 +1013,7 @@ pub extern "C" fn moiren_test_vst3_simulate_gui_edit(normalized: f64) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn moiren_test_vst3_simulate_resize(width: i32, height: i32) -> i32 {
-    let plugin = LAST_VST3_PLUGIN.load(Ordering::SeqCst) as *mut TestPlugin;
+    let plugin = LAST_VST3_PLUGIN.load(Ordering::SeqCst) as *mut FixturePlugin;
     if plugin.is_null() {
         return 0;
     }
@@ -1314,83 +1041,9 @@ pub extern "C" fn moiren_test_vst3_simulate_resize(width: i32, height: i32) -> i
     }
 }
 
-const COMPONENT_OFFSET: usize = 0;
-const AUDIO_OFFSET: usize = 8;
-const EDIT_OFFSET: usize = 16;
-
-/// Recover the outer object from any of its three interface pointers by
-/// matching the first word (vtable pointer) against the known statics.
-fn plugin_from_interface(ptr: *mut c_void) -> *mut TestPlugin {
-    if ptr.is_null() {
-        return std::ptr::null_mut();
-    }
-    let vtable = unsafe { *(ptr as *const *const c_void) };
-    let component = &COMPONENT_VTABLE as *const ComponentVtable as *const c_void;
-    let audio = &AUDIO_VTABLE as *const AudioVtable as *const c_void;
-    let edit = &EDIT_VTABLE as *const EditVtable as *const c_void;
-    let offset = if vtable == component {
-        COMPONENT_OFFSET
-    } else if vtable == audio {
-        AUDIO_OFFSET
-    } else if vtable == edit {
-        EDIT_OFFSET
-    } else {
-        return std::ptr::null_mut();
-    };
-    (ptr as *mut u8).wrapping_byte_sub(offset) as *mut TestPlugin
-}
-
-unsafe extern "system" fn plugin_query_interface(
-    this: *mut c_void,
-    iid: *const u8,
-    obj: *mut *mut c_void,
-) -> i32 {
-    let plugin = plugin_from_interface(this);
-    if plugin.is_null() {
-        unsafe { *obj = std::ptr::null_mut() };
-        return 0x8000_4002u32 as i32;
-    }
-    let iid = unsafe { &*(iid as *const TUID) };
-    let base = plugin as usize;
-    let target: *mut c_void = if iid == &I_COMPONENT_IID {
-        base as *mut c_void
-    } else if iid == &I_AUDIO_PROCESSOR_IID {
-        (base + AUDIO_OFFSET) as *mut c_void
-    } else if iid == &I_EDIT_CONTROLLER_IID {
-        (base + EDIT_OFFSET) as *mut c_void
-    } else {
-        std::ptr::null_mut()
-    };
-    if target.is_null() {
-        unsafe { *obj = std::ptr::null_mut() };
-        return 0x8000_4002u32 as i32;
-    }
-    unsafe {
-        (*plugin).refs.fetch_add(1, Ordering::SeqCst);
-        *obj = target;
-    }
-    0
-}
-
-unsafe extern "system" fn plugin_add_ref(this: *mut c_void) -> u32 {
-    let plugin = plugin_from_interface(this);
-    (unsafe { (*plugin).refs.fetch_add(1, Ordering::SeqCst) }) + 1
-}
-
-unsafe extern "system" fn plugin_release(this: *mut c_void) -> u32 {
-    let plugin = plugin_from_interface(this);
-    let remaining = unsafe { (*plugin).refs.fetch_sub(1, Ordering::SeqCst) } - 1;
-    if remaining == 0 {
-        drop(unsafe { Box::from_raw(plugin) });
-        0
-    } else {
-        remaining as u32
-    }
-}
-
 // --- IComponent ---
 
-unsafe extern "system" fn comp_initialize(_this: *mut TestPlugin, context: *mut c_void) -> i32 {
+unsafe extern "system" fn comp_initialize(_this: *mut FixturePlugin, context: *mut c_void) -> i32 {
     // Separate VST3 components can ask the host for a message during setup.
     // Require createInstance to return a real reference-counted IMessage.
     const HOST: TUID = uid(0x58E5_95CC, 0xDB2D_4969, 0x8B6A_AF8C, 0x36A6_64E5);
@@ -1435,27 +1088,27 @@ unsafe extern "system" fn comp_initialize(_this: *mut TestPlugin, context: *mut 
         i32::from(!ok)
     }
 }
-unsafe extern "system" fn comp_terminate(_this: *mut TestPlugin) -> i32 {
+unsafe extern "system" fn comp_terminate(_this: *mut FixturePlugin) -> i32 {
     0
 }
 unsafe extern "system" fn comp_get_controller_class_id(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _class_id: *mut u8,
 ) -> i32 {
     1 // kResultFalse: single-object plugin
 }
-unsafe extern "system" fn comp_set_io_mode(_this: *mut TestPlugin, _mode: i32) -> i32 {
+unsafe extern "system" fn comp_set_io_mode(_this: *mut FixturePlugin, _mode: i32) -> i32 {
     0
 }
 unsafe extern "system" fn comp_get_bus_count(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _media: i32,
     _direction: i32,
 ) -> i32 {
     1
 }
 unsafe extern "system" fn comp_get_bus_info(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _media: i32,
     direction: i32,
     _index: i32,
@@ -1471,14 +1124,14 @@ unsafe extern "system" fn comp_get_bus_info(
     0
 }
 unsafe extern "system" fn comp_get_routing_info(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _in_info: *mut c_void,
     _out_info: *mut c_void,
 ) -> i32 {
     0x8000_4001u32 as i32
 }
 unsafe extern "system" fn comp_activate_bus(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _media: i32,
     _direction: i32,
     _index: i32,
@@ -1486,7 +1139,7 @@ unsafe extern "system" fn comp_activate_bus(
 ) -> i32 {
     0
 }
-unsafe extern "system" fn comp_set_active(_this: *mut TestPlugin, _state: u8) -> i32 {
+unsafe extern "system" fn comp_set_active(_this: *mut FixturePlugin, _state: u8) -> i32 {
     0
 }
 
@@ -1498,7 +1151,7 @@ fn read_normalized(stream: *mut BStream) -> Option<f64> {
     (read == 0).then(|| f64::from_le_bytes(bytes))
 }
 
-fn write_normalized(plugin: *mut TestPlugin, stream: *mut BStream) -> i32 {
+fn write_normalized(plugin: *mut FixturePlugin, stream: *mut BStream) -> i32 {
     let bytes = unsafe { (*plugin).normalized }.to_le_bytes();
     unsafe {
         ((*(*stream).vtable).write)(
@@ -1511,7 +1164,7 @@ fn write_normalized(plugin: *mut TestPlugin, stream: *mut BStream) -> i32 {
     0
 }
 
-unsafe extern "system" fn comp_set_state(this: *mut TestPlugin, stream: *mut BStream) -> i32 {
+unsafe extern "system" fn comp_set_state(this: *mut FixturePlugin, stream: *mut BStream) -> i32 {
     match read_normalized(stream) {
         Some(value) => {
             unsafe { (*this).normalized = value };
@@ -1520,27 +1173,8 @@ unsafe extern "system" fn comp_set_state(this: *mut TestPlugin, stream: *mut BSt
         None => 0x8000_4005u32 as i32,
     }
 }
-unsafe extern "system" fn comp_get_state(this: *mut TestPlugin, stream: *mut BStream) -> i32 {
+unsafe extern "system" fn comp_get_state(this: *mut FixturePlugin, stream: *mut BStream) -> i32 {
     write_normalized(this, stream)
-}
-
-#[repr(C)]
-pub struct ComponentVtable {
-    query_interface: QueryInterfaceFn,
-    add_ref: AddRefFn,
-    release: ReleaseFn,
-    initialize: unsafe extern "system" fn(*mut TestPlugin, *mut c_void) -> i32,
-    terminate: unsafe extern "system" fn(*mut TestPlugin) -> i32,
-    get_controller_class_id: unsafe extern "system" fn(*mut TestPlugin, *mut u8) -> i32,
-    set_io_mode: unsafe extern "system" fn(*mut TestPlugin, i32) -> i32,
-    get_bus_count: unsafe extern "system" fn(*mut TestPlugin, i32, i32) -> i32,
-    get_bus_info: unsafe extern "system" fn(*mut TestPlugin, i32, i32, i32, *mut BusInfo) -> i32,
-    get_routing_info:
-        unsafe extern "system" fn(*mut TestPlugin, *mut c_void, *mut c_void) -> i32,
-    activate_bus: unsafe extern "system" fn(*mut TestPlugin, i32, i32, i32, u8) -> i32,
-    set_active: unsafe extern "system" fn(*mut TestPlugin, u8) -> i32,
-    set_state: unsafe extern "system" fn(*mut TestPlugin, *mut BStream) -> i32,
-    get_state: unsafe extern "system" fn(*mut TestPlugin, *mut BStream) -> i32,
 }
 
 static COMPONENT_VTABLE: ComponentVtable = ComponentVtable {
@@ -1563,7 +1197,7 @@ static COMPONENT_VTABLE: ComponentVtable = ComponentVtable {
 // --- IAudioProcessor ---
 
 unsafe extern "system" fn audio_set_bus_arrangements(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _inputs: *mut u64,
     _num_ins: i32,
     _outputs: *mut u64,
@@ -1572,7 +1206,7 @@ unsafe extern "system" fn audio_set_bus_arrangements(
     0
 }
 unsafe extern "system" fn audio_get_bus_arrangement(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _direction: i32,
     _index: i32,
     arrangement: *mut u64,
@@ -1580,23 +1214,23 @@ unsafe extern "system" fn audio_get_bus_arrangement(
     unsafe { *arrangement = 3 }; // stereo
     0
 }
-unsafe extern "system" fn audio_can_process_sample_size(_this: *mut TestPlugin, size: i32) -> i32 {
+unsafe extern "system" fn audio_can_process_sample_size(_this: *mut FixturePlugin, size: i32) -> i32 {
     if size == 0 {
         0
     } else {
         1
     }
 }
-unsafe extern "system" fn audio_get_latency_samples(_this: *mut TestPlugin) -> u32 {
+unsafe extern "system" fn audio_get_latency_samples(_this: *mut FixturePlugin) -> u32 {
     TEST_LATENCY
 }
 unsafe extern "system" fn audio_setup_processing(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _setup: *mut c_void,
 ) -> i32 {
     0
 }
-unsafe extern "system" fn audio_set_processing(_this: *mut TestPlugin, _state: u8) -> i32 {
+unsafe extern "system" fn audio_set_processing(_this: *mut FixturePlugin, _state: u8) -> i32 {
     0
 }
 
@@ -1631,24 +1265,9 @@ pub struct ChangesVtable {
     add_parameter_data:
         unsafe extern "system" fn(*mut ParameterChanges, *const u32, *mut i32) -> *mut ParamValueQueue,
 }
-#[repr(C)]
-pub struct BStream {
-    vtable: *const BStreamVtable,
-}
-#[repr(C)]
-pub struct BStreamVtable {
-    query_interface: QueryInterfaceFn,
-    add_ref: AddRefFn,
-    release: ReleaseFn,
-    read: unsafe extern "system" fn(*mut BStream, *mut c_void, i32, *mut i32) -> i32,
-    write: unsafe extern "system" fn(*mut BStream, *mut c_void, i32, *mut i32) -> i32,
-    seek: unsafe extern "system" fn(*mut BStream, i64, i32, *mut i64) -> i32,
-    tell: unsafe extern "system" fn(*mut BStream, *mut i64) -> i32,
-}
-
-unsafe extern "system" fn audio_process(interface: *mut TestPlugin, data: *mut ProcessData) -> i32 {
+unsafe extern "system" fn audio_process(interface: *mut FixturePlugin, data: *mut ProcessData) -> i32 {
     // The audio interface pointer is base+8; recover the object first.
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let this = plugin_from_interface(interface.cast::<c_void>());
     let data = unsafe { &mut *data };
     let mut normalized = unsafe { (*this).normalized };
     // Parameter changes: the last point of each queue for param 0 wins.
@@ -1697,24 +1316,8 @@ unsafe extern "system" fn audio_process(interface: *mut TestPlugin, data: *mut P
     }
     0
 }
-unsafe extern "system" fn audio_get_tail_samples(_this: *mut TestPlugin) -> u32 {
+unsafe extern "system" fn audio_get_tail_samples(_this: *mut FixturePlugin) -> u32 {
     0
-}
-
-#[repr(C)]
-pub struct AudioVtable {
-    query_interface: QueryInterfaceFn,
-    add_ref: AddRefFn,
-    release: ReleaseFn,
-    set_bus_arrangements:
-        unsafe extern "system" fn(*mut TestPlugin, *mut u64, i32, *mut u64, i32) -> i32,
-    get_bus_arrangement: unsafe extern "system" fn(*mut TestPlugin, i32, i32, *mut u64) -> i32,
-    can_process_sample_size: unsafe extern "system" fn(*mut TestPlugin, i32) -> i32,
-    get_latency_samples: unsafe extern "system" fn(*mut TestPlugin) -> u32,
-    setup_processing: unsafe extern "system" fn(*mut TestPlugin, *mut c_void) -> i32,
-    set_processing: unsafe extern "system" fn(*mut TestPlugin, u8) -> i32,
-    process: unsafe extern "system" fn(*mut TestPlugin, *mut ProcessData) -> i32,
-    get_tail_samples: unsafe extern "system" fn(*mut TestPlugin) -> u32,
 }
 
 static AUDIO_VTABLE: AudioVtable = AudioVtable {
@@ -1733,18 +1336,18 @@ static AUDIO_VTABLE: AudioVtable = AudioVtable {
 
 // --- IEditController ---
 
-unsafe extern "system" fn edit_initialize(_this: *mut TestPlugin, _context: *mut c_void) -> i32 {
+unsafe extern "system" fn edit_initialize(_this: *mut FixturePlugin, _context: *mut c_void) -> i32 {
     0
 }
-unsafe extern "system" fn edit_terminate(_this: *mut TestPlugin) -> i32 {
+unsafe extern "system" fn edit_terminate(_this: *mut FixturePlugin) -> i32 {
     0
 }
 unsafe extern "system" fn edit_set_component_state(
-    interface: *mut TestPlugin,
+    interface: *mut FixturePlugin,
     stream: *mut BStream,
 ) -> i32 {
     // The edit interface pointer is base+16; recover the object first.
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let this = plugin_from_interface(interface.cast::<c_void>());
     match read_normalized(stream) {
         Some(value) => {
             unsafe { (*this).normalized = value };
@@ -1753,22 +1356,22 @@ unsafe extern "system" fn edit_set_component_state(
         None => 0x8000_4005u32 as i32,
     }
 }
-unsafe extern "system" fn edit_set_state(interface: *mut TestPlugin, stream: *mut BStream) -> i32 {
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+unsafe extern "system" fn edit_set_state(interface: *mut FixturePlugin, stream: *mut BStream) -> i32 {
+    let this = plugin_from_interface(interface.cast::<c_void>());
     edit_set_component_state(this.cast(), stream)
 }
-unsafe extern "system" fn edit_get_state(interface: *mut TestPlugin, stream: *mut BStream) -> i32 {
+unsafe extern "system" fn edit_get_state(interface: *mut FixturePlugin, stream: *mut BStream) -> i32 {
     // The edit interface pointer is base+16; recover the object first.
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let this = plugin_from_interface(interface.cast::<c_void>());
     write_normalized(this, stream)
 }
 const VST3_PARAMETER_COUNT: i32 = 130;
 
-unsafe extern "system" fn edit_get_parameter_count(_this: *mut TestPlugin) -> i32 {
+unsafe extern "system" fn edit_get_parameter_count(_this: *mut FixturePlugin) -> i32 {
     VST3_PARAMETER_COUNT
 }
 unsafe extern "system" fn edit_get_parameter_info(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     index: i32,
     info: *mut ParameterInfo,
 ) -> i32 {
@@ -1792,7 +1395,7 @@ unsafe extern "system" fn edit_get_parameter_info(
     0
 }
 unsafe extern "system" fn edit_get_param_string_by_value(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _id: u32,
     _value: f64,
     _string: *mut String128,
@@ -1800,7 +1403,7 @@ unsafe extern "system" fn edit_get_param_string_by_value(
     1
 }
 unsafe extern "system" fn edit_get_param_value_by_string(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _id: u32,
     _string: *const TChar,
     _value: *mut f64,
@@ -1808,40 +1411,40 @@ unsafe extern "system" fn edit_get_param_value_by_string(
     1
 }
 unsafe extern "system" fn edit_normalized_param_to_plain(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _id: u32,
     value: f64,
 ) -> f64 {
     value * GAIN_MAX
 }
 unsafe extern "system" fn edit_plain_param_to_normalized(
-    _this: *mut TestPlugin,
+    _this: *mut FixturePlugin,
     _id: u32,
     value: f64,
 ) -> f64 {
     value / GAIN_MAX
 }
 unsafe extern "system" fn edit_get_param_normalized(
-    interface: *mut TestPlugin,
+    interface: *mut FixturePlugin,
     _id: u32,
 ) -> f64 {
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let this = plugin_from_interface(interface.cast::<c_void>());
     unsafe { (*this).normalized }
 }
 unsafe extern "system" fn edit_set_param_normalized(
-    interface: *mut TestPlugin,
+    interface: *mut FixturePlugin,
     _id: u32,
     value: f64,
 ) -> i32 {
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let this = plugin_from_interface(interface.cast::<c_void>());
     unsafe { (*this).normalized = value };
     0
 }
 unsafe extern "system" fn edit_set_component_handler(
-    interface: *mut TestPlugin,
+    interface: *mut FixturePlugin,
     handler: *mut c_void,
 ) -> i32 {
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let this = plugin_from_interface(interface.cast::<c_void>());
     unsafe { (*this).handler = handler };
     if !handler.is_null() {
         unsafe {
@@ -1905,7 +1508,7 @@ pub struct TestPlugView {
     view_vtable: *const PlugViewVtable,
     scale_vtable: *const ScaleSupportVtable,
     refs: AtomicU32,
-    owner: *mut TestPlugin,
+    owner: *mut FixturePlugin,
     frame: *mut c_void,
     parent: *mut c_void,
     rect: ViewRect,
@@ -2083,7 +1686,7 @@ static SCALE_SUPPORT_VTABLE: ScaleSupportVtable = ScaleSupportVtable {
 };
 
 unsafe extern "system" fn edit_create_view(
-    interface: *mut TestPlugin,
+    interface: *mut FixturePlugin,
     name: *const c_char,
 ) -> *mut c_void {
     if name.is_null() {
@@ -2092,7 +1695,7 @@ unsafe extern "system" fn edit_create_view(
     if unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() != b"editor" {
         return std::ptr::null_mut();
     }
-    let this = plugin_from_interface(interface.cast::<c_void>()) as *mut TestPlugin;
+    let this = plugin_from_interface(interface.cast::<c_void>());
     let view = Box::into_raw(Box::new(TestPlugView {
         view_vtable: &PLUG_VIEW_VTABLE,
         scale_vtable: &SCALE_SUPPORT_VTABLE,
@@ -2111,31 +1714,6 @@ unsafe extern "system" fn edit_create_view(
     unsafe { (*this).last_view = view };
     LAST_VST3_PLUGIN.store(this as usize, Ordering::SeqCst);
     view.cast()
-}
-
-#[repr(C)]
-pub struct EditVtable {
-    query_interface: QueryInterfaceFn,
-    add_ref: AddRefFn,
-    release: ReleaseFn,
-    initialize: unsafe extern "system" fn(*mut TestPlugin, *mut c_void) -> i32,
-    terminate: unsafe extern "system" fn(*mut TestPlugin) -> i32,
-    set_component_state: unsafe extern "system" fn(*mut TestPlugin, *mut BStream) -> i32,
-    set_state: unsafe extern "system" fn(*mut TestPlugin, *mut BStream) -> i32,
-    get_state: unsafe extern "system" fn(*mut TestPlugin, *mut BStream) -> i32,
-    get_parameter_count: unsafe extern "system" fn(*mut TestPlugin) -> i32,
-    get_parameter_info:
-        unsafe extern "system" fn(*mut TestPlugin, i32, *mut ParameterInfo) -> i32,
-    get_param_string_by_value:
-        unsafe extern "system" fn(*mut TestPlugin, u32, f64, *mut String128) -> i32,
-    get_param_value_by_string:
-        unsafe extern "system" fn(*mut TestPlugin, u32, *const TChar, *mut f64) -> i32,
-    normalized_param_to_plain: unsafe extern "system" fn(*mut TestPlugin, u32, f64) -> f64,
-    plain_param_to_normalized: unsafe extern "system" fn(*mut TestPlugin, u32, f64) -> f64,
-    get_param_normalized: unsafe extern "system" fn(*mut TestPlugin, u32) -> f64,
-    set_param_normalized: unsafe extern "system" fn(*mut TestPlugin, u32, f64) -> i32,
-    set_component_handler: unsafe extern "system" fn(*mut TestPlugin, *mut c_void) -> i32,
-    create_view: unsafe extern "system" fn(*mut TestPlugin, *const c_char) -> *mut c_void,
 }
 
 static EDIT_VTABLE: EditVtable = EditVtable {
@@ -2158,185 +1736,6 @@ static EDIT_VTABLE: EditVtable = EditVtable {
     set_component_handler: edit_set_component_handler,
     create_view: edit_create_view,
 };
-
-// --- Factory ---
-
-unsafe extern "system" fn factory_query_interface(
-    this: *mut c_void,
-    iid: *const u8,
-    obj: *mut *mut c_void,
-) -> i32 {
-    let iid = unsafe { &*(iid as *const TUID) };
-    // IPluginFactory2 is served by the same single object, like the SDK's
-    // CPluginFactory.
-    if iid == &I_PLUGIN_FACTORY_IID || iid == &I_PLUGIN_FACTORY2_IID {
-        unsafe { *obj = this };
-        0
-    } else {
-        unsafe { *obj = std::ptr::null_mut() };
-        0x8000_4002u32 as i32
-    }
-}
-unsafe extern "system" fn factory_add_ref(_this: *mut c_void) -> u32 {
-    1
-}
-unsafe extern "system" fn factory_release(_this: *mut c_void) -> u32 {
-    1
-}
-unsafe extern "system" fn factory_get_factory_info(
-    _this: *mut IPluginFactory,
-    _info: *mut c_void,
-) -> i32 {
-    0
-}
-unsafe extern "system" fn factory_count_classes(_this: *mut IPluginFactory) -> i32 {
-    1
-}
-unsafe extern "system" fn factory_get_class_info(
-    _this: *mut IPluginFactory,
-    index: i32,
-    info: *mut PClassInfo,
-) -> i32 {
-    if index != 0 {
-        return 1;
-    }
-    let info = unsafe { &mut *info };
-    *info = PClassInfo {
-        cid: TEST_CID,
-        cardinality: 1,
-        category: [0; 32],
-        name: [0; 64],
-    };
-    for (slot, byte) in b"Audio Module Class\0".iter().enumerate() {
-        info.category[slot] = *byte as c_char;
-    }
-    for (slot, byte) in b"Moiren Test Gain\0".iter().enumerate() {
-        info.name[slot] = *byte as c_char;
-    }
-    0
-}
-unsafe extern "system" fn factory_get_class_info2(
-    _this: *mut IPluginFactory,
-    index: i32,
-    info: *mut PClassInfo2,
-) -> i32 {
-    if index != 0 {
-        return 1;
-    }
-    let info = unsafe { &mut *info };
-    *info = PClassInfo2 {
-        cid: TEST_CID,
-        cardinality: 1,
-        category: [0; 32],
-        name: [0; 64],
-        class_flags: 0,
-        sub_categories: [0; 128],
-        vendor: [0; 64],
-        version: [0; 64],
-        sdk_version: [0; 64],
-    };
-    for (slot, byte) in b"Audio Module Class\0".iter().enumerate() {
-        info.category[slot] = *byte as c_char;
-    }
-    for (slot, byte) in b"Moiren Test Gain\0".iter().enumerate() {
-        info.name[slot] = *byte as c_char;
-    }
-    for (slot, byte) in b"Fx\0".iter().enumerate() {
-        info.sub_categories[slot] = *byte as c_char;
-    }
-    for (slot, byte) in b"Moiren\0".iter().enumerate() {
-        info.vendor[slot] = *byte as c_char;
-    }
-    for (slot, byte) in b"1.0.0\0".iter().enumerate() {
-        info.version[slot] = *byte as c_char;
-    }
-    for (slot, byte) in b"VST 3.8.1\0".iter().enumerate() {
-        info.sdk_version[slot] = *byte as c_char;
-    }
-    0
-}
-unsafe extern "system" fn factory_create_instance(
-    _this: *mut IPluginFactory,
-    cid: *const c_char,
-    iid: *const c_char,
-    obj: *mut *mut c_void,
-) -> i32 {
-    let cid = unsafe { &*(cid as *const TUID) };
-    let iid = unsafe { &*(iid as *const TUID) };
-    if cid != &TEST_CID {
-        unsafe { *obj = std::ptr::null_mut() };
-        return 0x8000_4005u32 as i32;
-    }
-    let plugin = Box::new(TestPlugin {
-        component_vtable: &COMPONENT_VTABLE,
-        audio_vtable: &AUDIO_VTABLE,
-        edit_vtable: &EDIT_VTABLE,
-        refs: AtomicU32::new(1),
-        normalized: DEFAULT_NORMALIZED,
-        handler: std::ptr::null_mut(),
-        last_view: std::ptr::null_mut(),
-    });
-    let base = Box::into_raw(plugin) as usize;
-    let target = if iid == &I_COMPONENT_IID {
-        base
-    } else if iid == &I_AUDIO_PROCESSOR_IID {
-        base + AUDIO_OFFSET
-    } else if iid == &I_EDIT_CONTROLLER_IID {
-        base + EDIT_OFFSET
-    } else {
-        drop(unsafe { Box::from_raw(base as *mut TestPlugin) });
-        unsafe { *obj = std::ptr::null_mut() };
-        return 0x8000_4002u32 as i32;
-    };
-    unsafe { *obj = target as *mut c_void };
-    0
-}
-
-#[repr(C)]
-pub struct IPluginFactory {
-    vtable: *const FactoryVtable,
-}
-#[repr(C)]
-pub struct FactoryVtable {
-    query_interface: QueryInterfaceFn,
-    add_ref: AddRefFn,
-    release: ReleaseFn,
-    get_factory_info: unsafe extern "system" fn(*mut IPluginFactory, *mut c_void) -> i32,
-    count_classes: unsafe extern "system" fn(*mut IPluginFactory) -> i32,
-    get_class_info: unsafe extern "system" fn(*mut IPluginFactory, i32, *mut PClassInfo) -> i32,
-    create_instance: unsafe extern "system" fn(
-        *mut IPluginFactory,
-        cid: *const c_char,
-        iid: *const c_char,
-        obj: *mut *mut c_void,
-    ) -> i32,
-    // IPluginFactory2's own slot sits after the full IPluginFactory prefix,
-    // exactly as in a C++ object inheriting IPluginFactory2.
-    get_class_info2: unsafe extern "system" fn(*mut IPluginFactory, i32, *mut PClassInfo2) -> i32,
-}
-
-// The factory and its vtable are immutable static state.
-unsafe impl Sync for IPluginFactory {}
-
-static FACTORY_VTABLE: FactoryVtable = FactoryVtable {
-    query_interface: factory_query_interface,
-    add_ref: factory_add_ref,
-    release: factory_release,
-    get_factory_info: factory_get_factory_info,
-    count_classes: factory_count_classes,
-    get_class_info: factory_get_class_info,
-    create_instance: factory_create_instance,
-    get_class_info2: factory_get_class_info2,
-};
-
-static FACTORY: IPluginFactory = IPluginFactory {
-    vtable: &FACTORY_VTABLE,
-};
-
-#[unsafe(no_mangle)]
-pub extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
-    &FACTORY as *const IPluginFactory as *mut IPluginFactory
-}
 
 // VST3 module-level init pair plus exported counters, so a test can verify
 // the host runs `InitDll` once per actual load and defers `ExitDll` to the
