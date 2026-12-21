@@ -409,6 +409,14 @@ enum WorkerConfig {
     },
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerPhase {
+    Starting = 0,
+    Running = 1,
+    Failed = 2,
+}
+
 struct SessionState {
     active: std::sync::atomic::AtomicBool,
     status: std::sync::atomic::AtomicU8,
@@ -428,7 +436,7 @@ impl SessionState {
     fn new(admission: Arc<Admission>) -> Self {
         Self {
             active: std::sync::atomic::AtomicBool::new(false),
-            status: std::sync::atomic::AtomicU8::new(0),
+            status: std::sync::atomic::AtomicU8::new(WorkerPhase::Starting as u8),
             cancel: std::sync::atomic::AtomicBool::new(false),
             failure: Mutex::new(None),
             reset_epoch: Arc::new(AtomicU64::new(0)),
@@ -456,6 +464,18 @@ impl SessionState {
     }
     fn revoke(&self) {
         self.admitted_revision.store(0, Ordering::Release);
+    }
+    fn phase(&self) -> WorkerPhase {
+        match self.status.load(std::sync::atomic::Ordering::Acquire) {
+            0 => WorkerPhase::Starting,
+            1 => WorkerPhase::Running,
+            2 => WorkerPhase::Failed,
+            _ => WorkerPhase::Starting,
+        }
+    }
+    fn set_phase(&self, phase: WorkerPhase) {
+        self.status
+            .store(phase as u8, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -494,7 +514,7 @@ impl VadSession {
 
 impl VirtualResourceSession for VadSession {
     fn activate(&self) -> Result<(), BackendError> {
-        if self.state.status.load(std::sync::atomic::Ordering::Acquire) == 2 {
+        if self.state.phase() == WorkerPhase::Failed {
             return Err(self
                 .state
                 .failure
@@ -521,10 +541,10 @@ impl VirtualResourceSession for VadSession {
     }
 
     fn status(&self) -> OwnerStatus {
-        match self.state.status.load(std::sync::atomic::Ordering::Acquire) {
-            0 => OwnerStatus::Starting,
-            1 => OwnerStatus::Running,
-            2 => OwnerStatus::Failed(
+        match self.state.phase() {
+            WorkerPhase::Starting => OwnerStatus::Starting,
+            WorkerPhase::Running => OwnerStatus::Running,
+            WorkerPhase::Failed => OwnerStatus::Failed(
                 self.state
                     .failure
                     .lock()
@@ -535,7 +555,6 @@ impl VirtualResourceSession for VadSession {
                         detail: "VAD worker failed".into(),
                     }),
             ),
-            _ => OwnerStatus::Starting,
         }
     }
 
@@ -608,7 +627,7 @@ fn run_worker(config: WorkerConfig, state: Arc<SessionState>) {
             .failure
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(error);
-        state.status.store(2, std::sync::atomic::Ordering::Release);
+        state.set_phase(WorkerPhase::Failed);
     }
     // run_* (or unwinding) has dropped/drained every overlapped PCM slot.
     state.drained.store(true, Ordering::Release);
@@ -634,7 +653,7 @@ fn run_playback(
     let result = (|| {
         while !state.cancel.load(std::sync::atomic::Ordering::Acquire) {
             if state.active.load(std::sync::atomic::Ordering::Acquire) {
-                state.status.store(1, std::sync::atomic::Ordering::Release);
+                state.set_phase(WorkerPhase::Running);
                 let (queried, _) = transport::poll(&mut control, current, state)?;
                 current = queried;
                 if !pcm_worker::quiesce_playback(state, &mut observed_reset, || {
@@ -892,7 +911,7 @@ fn run_microphone(
     let result = (|| {
         while !state.cancel.load(std::sync::atomic::Ordering::Acquire) {
             if state.active.load(std::sync::atomic::Ordering::Acquire) {
-                state.status.store(1, std::sync::atomic::Ordering::Release);
+                state.set_phase(WorkerPhase::Running);
                 let (queried, _) = transport::poll(&mut control, current, state)?;
                 current = queried;
                 if state.reset_epoch.load(Ordering::Acquire) != observed_reset {
