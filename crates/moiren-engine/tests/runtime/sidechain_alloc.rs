@@ -2,7 +2,8 @@
 //! (design 27, S3a-8): Compressor, Ducker, Gate and Limiter must render whole blocks
 //! without a single heap allocation, deallocation or reallocation on the
 //! engine path, with parameter automation running, both with and without a
-//! wired sidechain feed.
+//! wired sidechain feed. The Delay and Eq kernels get the same per-block
+//! evidence for their parameter automation (and Eq's band enable switch).
 //!
 //! The heap counter alone would pass a dead kernel, so every case also pins
 //! the behaviour of the exact path it must reach, with inequality/tolerance
@@ -39,10 +40,14 @@ use moiren_engine::{
     buffer::{AudioBlockMut, BufferArena, BufferSlotLayout, PortAccess},
     control::{ControlPort, ParamSpec, parameter_channel},
     processor::{
-        Compressor, CompressorSettings, Ducker, DuckerSettings, Expander, ExpanderSettings, Gate,
-        GateSettings, Limiter, LimiterSettings, ProcessContext, RtProcessor, SidechainSettings,
+        Compressor, CompressorSettings, Delay, DelaySettings, Ducker, DuckerSettings, Eq, EqBand,
+        EqSettings, Expander, ExpanderSettings, Gate, GateSettings, Limiter, LimiterSettings,
+        ProcessContext, RtProcessor, SidechainSettings,
     },
-    runtime::{Engine, EngineConfig, ExecutionPlan, OpSpec, ProcessorInstance, RtResources},
+    runtime::{
+        Engine, EngineConfig, ExecutionPlan, OpSpec, PreparedPlan, ProcessorInstance,
+        RetireOutcome, RtResources,
+    },
     sample::ProcessingSample,
 };
 
@@ -102,6 +107,19 @@ fn rig<S: ProcessingSample, P: RtProcessor<S> + 'static>(
     main: &[Vec<f64>],
     side: Option<&[f64]>,
     events: &[(ParameterId, u64, ParamValue, u32)],
+) -> (Engine<S>, ControlPort, AudioReader<S>) {
+    rig_at_revision::<S, P>(processor, specs, main, side, events, REV)
+}
+
+/// [`rig`] at an explicit plan revision, for the candidate plan a test
+/// publishes through `enable_plan_switching`.
+fn rig_at_revision<S: ProcessingSample, P: RtProcessor<S> + 'static>(
+    processor: P,
+    specs: Vec<ParamSpec>,
+    main: &[Vec<f64>],
+    side: Option<&[f64]>,
+    events: &[(ParameterId, u64, ParamValue, u32)],
+    revision: u64,
 ) -> (Engine<S>, ControlPort, AudioReader<S>) {
     let channels = main.len();
     assert_eq!(channels, 2, "the cases drive the stereo main width");
@@ -210,14 +228,14 @@ fn rig<S: ProcessingSample, P: RtProcessor<S> + 'static>(
     });
     let resources = RtResources::new(instances).unwrap();
 
-    let (mut control, parameters) = parameter_channel(specs, REV, EPOCH, 16, HORIZON).unwrap();
+    let (mut control, parameters) = parameter_channel(specs, revision, EPOCH, 16, HORIZON).unwrap();
     for (index, &(parameter, at, value, ramp_frames)) in events.iter().enumerate() {
         assert_eq!(
             control
                 .submit(
                     ParameterRequest {
                         request_id: index as u64 + 1,
-                        plan_revision: REV,
+                        plan_revision: revision,
                         timeline_epoch: EPOCH,
                         target: ParameterKey {
                             processor: DYN,
@@ -1049,6 +1067,202 @@ fn expander_ratio_and_external_key_render_allocation_free() {
         for (samples, original) in out.iter().zip(&input) {
             for (i, attenuation) in [(40, -10.0), (100, -20.0), (150, -24.0), (220, 0.0)] {
                 assert!((samples[i] - original[i] * db(attenuation)).abs() < 1e-6);
+            }
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+#[test]
+fn delay_parameter_automation_renders_allocation_free_in_both_precisions() {
+    fn check<S: ProcessingSample>() {
+        let settings = DelaySettings {
+            delay_ms: 4.0,
+            feedback: 0.0,
+            mix: 1.0,
+            max_delay_ms: 100.0,
+        };
+        // Alternating impulses make the delay length visible in the parity of
+        // the output; channel 1 is half of channel 0 to pin per-channel state.
+        let mut input = vec![vec![0.0; 328], vec![0.0; 328]];
+        for frame in (0..328).step_by(2) {
+            input[0][frame] = 1.0;
+            input[1][frame] = 0.5;
+        }
+        let events = [
+            (Delay::DELAY, 64, ParamValue::Float(5.0), 16),
+            (Delay::FEEDBACK, 128, ParamValue::Float(0.5), 32),
+            (Delay::MIX, 240, ParamValue::Float(0.25), 32),
+        ];
+        let (mut engine, _control, mut output) = rig::<S, _>(
+            Delay::new(2, settings, SR).unwrap(),
+            Delay::parameters(DYN, settings).to_vec(),
+            &input,
+            None,
+            &events,
+        );
+        let out = render_and_drain(&mut engine, &mut output, &CHUNKS);
+        let close = |actual: f64, expected: f64| (actual - expected).abs() < 1e-4;
+        // Initial 4 ms delay passes every other frame (channel 1 at half).
+        assert!(
+            close(out[0][50], 1.0),
+            "initial delay missed: {}",
+            out[0][50]
+        );
+        assert!(
+            close(out[0][51], 0.0),
+            "initial delay leaked: {}",
+            out[0][51]
+        );
+        // The delay ramp crosses 4 -> 5 ms mid-block: frame 70 still reads 4
+        // frames back while 71 already reads 5, so two impulses pass in a row
+        // where a static 4 ms delay would leave frame 71 silent.
+        assert!(close(out[0][70], 1.0), "delay ramp start: {}", out[0][70]);
+        assert!(
+            close(out[0][71], 1.0),
+            "delay ramp did not take effect: {}",
+            out[0][71]
+        );
+        assert!(
+            close(out[0][72], 0.0),
+            "delay ramp did not advance: {}",
+            out[0][72]
+        );
+        // Feedback 0 -> 0.5 builds echoes: after the ramp the steady state is
+        // 1/(1 - f^2) = 4/3 on odd frames and f/(1 - f^2) = 2/3 on even frames.
+        assert!(close(out[0][120], 0.0) && close(out[0][121], 1.0));
+        assert!(
+            close(out[0][230], 2.0 / 3.0),
+            "feedback steady state: {}",
+            out[0][230]
+        );
+        assert!(
+            close(out[0][231], 4.0 / 3.0),
+            "feedback steady state: {}",
+            out[0][231]
+        );
+        // Mix 1 -> 0.25 folds the dry input back in: even frames 0.75 + 0.25 *
+        // 2/3 = 11/12, odd frames 0.25 * 4/3 = 1/3.
+        assert!(
+            close(out[0][239], 4.0 / 3.0),
+            "mix changed too early: {}",
+            out[0][239]
+        );
+        assert!(
+            close(out[0][300], 11.0 / 12.0),
+            "mix steady state: {}",
+            out[0][300]
+        );
+        assert!(
+            close(out[0][301], 1.0 / 3.0),
+            "mix steady state: {}",
+            out[0][301]
+        );
+        for frame in [50, 71, 121, 231, 300, 301] {
+            assert!(
+                close(out[1][frame], 0.5 * out[0][frame]),
+                "channel 1 diverged at {frame}: {}",
+                out[1][frame]
+            );
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+#[test]
+fn eq_band_ramps_and_enable_switch_render_allocation_free_in_both_precisions() {
+    fn check<S: ProcessingSample>() {
+        let settings = EqSettings {
+            bands: vec![EqBand {
+                frequency_hz: 125.0,
+                gain_db: 12.0,
+                q: 1.0,
+                ..EqBand::default()
+            }],
+        };
+        let amplitude = 0.25;
+        let main: Vec<Vec<f64>> = (0..2)
+            .map(|channel| {
+                let scale = if channel == 0 { 1.0 } else { 0.5 };
+                (0..328)
+                    .map(|frame| {
+                        scale
+                            * amplitude
+                            * (std::f64::consts::TAU * 125.0 * frame as f64 / SR).sin()
+                    })
+                    .collect()
+            })
+            .collect();
+        let events = [
+            (Eq::gain(0), 64, ParamValue::Float(-12.0), 64),
+            (Eq::q(0), 128, ParamValue::Float(2.0), 32),
+        ];
+        let (eq, specs) = Eq::prepare(2, DYN, &settings).unwrap();
+        let (mut engine, _control, mut output) = rig::<S, _>(eq, specs, &main, None, &events);
+        let mut plans = engine.enable_plan_switching(1).unwrap();
+        let out = render_and_drain(&mut engine, &mut output, &[1, 7, 64, 152]);
+        let rms = |samples: &[f64], start: usize, end: usize| -> f64 {
+            (samples[start..end]
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>()
+                / (end - start) as f64)
+                .sqrt()
+        };
+        let input_rms = amplitude / 2.0_f64.sqrt();
+        // +12 dB Bell at the 125 Hz input: steady-state gain 10^(12/20) before
+        // the gain ramp starts.
+        let boosted = rms(&out[0], 32, 64);
+        let expected_boosted = input_rms * db(12.0);
+        assert!(
+            (boosted - expected_boosted).abs() < 0.01,
+            "band boost missed: {boosted} vs {expected_boosted}"
+        );
+        // Gain ramp 64..128 and Q ramp 128..160: the band settles at -12 dB
+        // (a Bell's center gain is independent of Q).
+        let cut = rms(&out[0], 192, 224);
+        let expected_cut = input_rms * db(-12.0);
+        assert!(
+            (cut - expected_cut).abs() < 0.01,
+            "band cut missed: {cut} vs {expected_cut}"
+        );
+        assert!(
+            (rms(&out[1], 192, 224) - 0.5 * cut).abs() < 0.01,
+            "channel 1 diverged"
+        );
+
+        // Switch the band off through a fresh plan: `enabled` is part of the
+        // layout/state fingerprint, so this is a plain publish (no reuse).
+        let disabled = EqSettings {
+            bands: vec![EqBand {
+                enabled: false,
+                ..settings.bands[0]
+            }],
+        };
+        let (eq, specs) = Eq::prepare(2, DYN, &disabled).unwrap();
+        let (candidate, _candidate_control, mut candidate_output) =
+            rig_at_revision::<S, _>(eq, specs, &main, None, &[], REV + 1);
+        plans
+            .publish(PreparedPlan::new(candidate).unwrap())
+            .unwrap();
+        let after = render_and_drain(&mut engine, &mut candidate_output, &[8, 32, 64]);
+        assert_eq!(plans.active_revision(), REV + 1);
+        assert!(matches!(
+            plans.poll_retired().unwrap().outcome(),
+            RetireOutcome::Replaced { active_revision, .. } if active_revision == REV + 1
+        ));
+        // Disabled band: the fresh plan passes its input straight through.
+        for (channel, (actual_channel, expected_channel)) in after.iter().zip(&main).enumerate() {
+            for (frame, (&actual, &expected)) in
+                actual_channel.iter().zip(expected_channel).enumerate()
+            {
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "disabled band filtered channel {channel} frame {frame}: \
+                     {actual} vs {expected}"
+                );
             }
         }
     }
