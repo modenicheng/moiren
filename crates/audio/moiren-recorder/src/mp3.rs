@@ -11,7 +11,7 @@ use std::{
 use mp3lame_encoder::{Bitrate, Builder, FlushGap, InterleavedPcm, MonoPcm, Quality};
 use serde::{Deserialize, Serialize};
 
-use super::{session::DRAIN_CHUNK_FRAMES, sink::RecordingSink};
+use crate::{session::DRAIN_CHUNK_FRAMES, sink::RecordingSink};
 
 /// LAME's interleaved entry points assume stereo; mono sessions must go
 /// through the single-channel buffer API.

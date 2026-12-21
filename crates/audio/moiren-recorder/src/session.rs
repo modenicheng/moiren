@@ -1,11 +1,10 @@
 //! Format-agnostic session worker. File IO and finalization run on a
 //! dedicated control-side thread; the source owns the only queue consumer and
 //! no host directory lock is held while writing. Sinks are chosen by the
-//! caller ([`crate::recorder::WavRecording`], `Mp3Recording`, …).
+//! caller ([`crate::WavRecording`], `Mp3Recording`, …).
 use std::{
     io,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,8 +14,9 @@ use std::{
     time::Duration,
 };
 
-use super::sink::RecordingSink;
-use crate::recorder::{RecorderPause, RecorderReader, RecorderState, RecorderStats};
+use moiren_engine::recorder::{RecorderPause, RecorderReader, RecorderState, RecorderStats};
+
+use crate::sink::RecordingSink;
 
 /// Frames pulled from the queue per worker iteration, bounding the scratch
 /// buffer and the time a custom destination can hold the loop.
@@ -91,6 +91,35 @@ pub enum ReattachError {
 }
 
 impl RecordingSession {
+    /// Consume the sole queue reader and start a rebindable recording
+    /// worker. Queued frames are discarded like the `_now` entry points, and
+    /// the returned session accepts replacement readers via
+    /// [`RecordingSession::reattach`] instead of finalizing when its reader
+    /// disconnects.
+    pub fn start<S: RecordingSink>(mut reader: RecorderReader, sink: S) -> io::Result<Self> {
+        reader.skip_queued();
+        // Restart acceptance immediately so capture observed right after this
+        // call is recorded even before the worker's own start handshake.
+        reader.start();
+        let channels = reader.channel_count();
+        let stats = reader.stats();
+        let (sender, incoming) = mpsc::channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        let handle = RebindHandle {
+            incoming: sender,
+            closed: Arc::clone(&closed),
+        };
+        build_session(sink, channels, stats, None, move |shared| {
+            Box::new(RebindSource {
+                current: Some(reader),
+                incoming,
+                closed,
+                shared,
+            })
+        })
+        .map(|session| session.with_rebind(handle))
+    }
+
     /// Wire a replacement channel into a freshly spawned session;
     /// `RecordingSession` implements `Drop`, so the struct-update syntax is
     /// unavailable.
@@ -212,16 +241,6 @@ pub(crate) trait RecordingSource: Send + 'static {
     fn finished(&mut self) -> bool;
 }
 
-impl RecordingSource for RecorderReader {
-    fn reader(&mut self) -> Option<&mut RecorderReader> {
-        Some(self)
-    }
-
-    fn finished(&mut self) -> bool {
-        self.state() != RecorderState::Recording
-    }
-}
-
 /// A source that survives engine owner swaps: the worker drains the current
 /// reader's tail after a disconnect, then parks until the control side hands
 /// over the replacement. Paused spans and dropped-reader tails stay out of
@@ -268,105 +287,6 @@ impl RecordingSource for RebindSource {
 
     fn finished(&mut self) -> bool {
         self.closed.load(Ordering::SeqCst) && self.reader().is_none()
-    }
-}
-
-impl RecorderReader {
-    /// Consume the sole queue reader and start an automatic WAV worker.
-    /// Existing queued frames are included. `sample_rate` is the graph's
-    /// processing rate, which can differ from the physical device's mix rate.
-    pub fn record_wav(
-        self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-    ) -> io::Result<RecordingSession> {
-        let wav = super::WavRecording::create(path, self.channel_count(), sample_rate)?;
-        spawn_recording(self, wav)
-    }
-
-    /// Like `record_wav`, but audio queued before this call is discarded, so
-    /// the file starts with capture observed after this call. The discard
-    /// stops acceptance and waits out any in-flight observer block first.
-    pub fn record_wav_now(
-        mut self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-    ) -> io::Result<RecordingSession> {
-        let wav = super::WavRecording::create(path, self.channel_count(), sample_rate)?;
-        self.skip_queued();
-        spawn_recording(self, wav)
-    }
-
-    /// Like `record_wav_now`, encoded to MP3 with the caller's settings.
-    /// Mono or stereo sessions only; the sample rate must be one LAME
-    /// supports natively.
-    #[cfg(feature = "mp3")]
-    pub fn record_mp3_now(
-        mut self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-        encoding: super::mp3::Mp3Encoding,
-    ) -> io::Result<RecordingSession> {
-        let mp3 =
-            super::mp3::Mp3Recording::create(path, self.channel_count(), sample_rate, encoding)?;
-        self.skip_queued();
-        spawn_recording(self, mp3)
-    }
-
-    /// Like `record_wav_now`, encoded losslessly to FLAC with the caller's
-    /// compression level. Up to eight channels; the sample rate must fit
-    /// STREAMINFO's 20 bits.
-    #[cfg(feature = "flac")]
-    pub fn record_flac_now(
-        mut self,
-        path: impl AsRef<Path>,
-        sample_rate: u32,
-        encoding: super::flac::FlacEncoding,
-    ) -> io::Result<RecordingSession> {
-        let flac =
-            super::flac::FlacRecording::create(path, self.channel_count(), sample_rate, encoding)?;
-        self.skip_queued();
-        spawn_recording(self, flac)
-    }
-
-    /// Managed variant for recordings that must survive engine owner swaps:
-    /// the queued preroll is discarded like the `_now` entry points, and the
-    /// returned session accepts replacement readers via
-    /// [`RecordingSession::reattach`] instead of finalizing when its reader
-    /// disconnects.
-    pub fn record_rebindable<S: RecordingSink>(mut self, sink: S) -> io::Result<RecordingSession> {
-        self.skip_queued();
-        // Restart acceptance immediately so capture observed right after this
-        // call is recorded even before the worker's own start handshake.
-        self.start();
-        let channels = self.channel_count();
-        let stats = self.stats();
-        let (sender, incoming) = mpsc::channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let handle = RebindHandle {
-            incoming: sender,
-            closed: Arc::clone(&closed),
-        };
-        build_session(sink, channels, stats, None, move |shared| {
-            Box::new(RebindSource {
-                current: Some(self),
-                incoming,
-                closed,
-                shared,
-            })
-        })
-        .map(|session| session.with_rebind(handle))
-    }
-
-    /// Control-side variant for custom destinations. All subsequent writes,
-    /// seeks and flushes belong exclusively to the recording worker.
-    pub fn record_with_writer<W: io::Write + io::Seek + Send + 'static>(
-        self,
-        writer: W,
-        sample_rate: u32,
-    ) -> io::Result<RecordingSession> {
-        let wav = super::WavRecording::from_writer(writer, self.channel_count(), sample_rate)?;
-        spawn_recording(self, wav)
     }
 }
 

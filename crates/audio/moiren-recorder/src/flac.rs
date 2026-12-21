@@ -19,7 +19,7 @@ use flacenc::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::sink::RecordingSink;
+use crate::sink::RecordingSink;
 
 /// FLAC packs the sample rate into 20 STREAMINFO bits.
 const MAX_SAMPLE_RATE: u32 = 655_350;

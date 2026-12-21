@@ -249,7 +249,7 @@ fn recorder_library_spawn_paints_strip_and_inspector_without_panicking(
     view.update(cx, |shell, _| {
         assert_eq!(
             shell.recording_mp3().mode,
-            moiren_engine::recorder::Mp3Mode::Vbr { quality: 3 }
+            moiren_recorder::Mp3Mode::Vbr { quality: 3 }
         );
     });
     // FLAC mounts its own knob group: the level stepper walks 0..=8 and

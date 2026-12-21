@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moiren_engine::recorder::{Mp3Encoding, Mp3Mode};
+use moiren_recorder::{Mp3Encoding, Mp3Mode};
 
 use crate::service::RecordingFormat;
 

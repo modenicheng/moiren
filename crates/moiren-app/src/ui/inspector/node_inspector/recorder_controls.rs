@@ -7,6 +7,7 @@ use crate::ui::ButtonVariant;
 use crate::ui::pages::graph::graph_canvas::RecordAction;
 use crate::ui::presentation::{recording_clock_text, recording_phase_colors, recording_phase_text};
 use moiren_engine::recorder::RecorderSettings;
+use moiren_recorder::{FLAC_MAX_LEVEL, FlacEncoding, MP3_BITRATE_KBPS, Mp3Encoding, Mp3Mode};
 
 fn recorder_step_row(
     key: &'static str,
@@ -37,8 +38,6 @@ fn recorder_step_row(
 /// through 8 (best) presets. Preference-level setting applied to the next
 /// start, never to a running session.
 fn recorder_flac_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Stateful<Div> {
-    use moiren_engine::recorder::{FLAC_MAX_LEVEL, FlacEncoding};
-
     let flac = shell.recording_flac();
     let persist = |next: FlacEncoding| {
         let this = this.clone();
@@ -88,8 +87,6 @@ fn recorder_flac_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> St
 /// the matching bitrate ladder or VBR quality stepper. Preference-level
 /// settings applied to the next start, never to a running session.
 fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Stateful<Div> {
-    use moiren_engine::recorder::{MP3_BITRATE_KBPS, Mp3Encoding, Mp3Mode};
-
     let mp3 = shell.recording_mp3();
     let persist = |next: Mp3Encoding| {
         let this = this.clone();

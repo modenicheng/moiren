@@ -1,5 +1,7 @@
 use super::*;
-use crate::recorder::{RecordingState, sink::RecordingSink};
+use crate::tests::{observe, settings};
+use crate::{Mp3Encoding, Mp3Mode, PlainRecording, RecordingState};
+use moiren_engine::recorder::recorder;
 use std::{
     fs,
     path::PathBuf,
@@ -83,9 +85,9 @@ fn mp3_sink_encodes_stereo_and_mono_and_counts_frames() {
 #[test]
 fn mp3_sink_encodes_vbr_and_rejects_off_ladder_settings() {
     let file = TemporaryFile::new();
-    let encoding = crate::recorder::Mp3Encoding {
+    let encoding = Mp3Encoding {
         bitrate_kbps: 192,
-        mode: crate::recorder::Mp3Mode::Vbr { quality: 4 },
+        mode: Mp3Mode::Vbr { quality: 4 },
     };
     let mut mp3 = Mp3Recording::create(&file.0, 2, 48_000, encoding).unwrap();
     let block: Vec<f32> = (0..12_000 * 2).map(|i| i as f32 % 64. / 64.).collect();
@@ -97,12 +99,12 @@ fn mp3_sink_encodes_vbr_and_rejects_off_ladder_settings() {
     // Off-ladder bitrates and out-of-range VBR quality reject before the
     // destination is touched, not at the first encoded block.
     for bad in [
-        crate::recorder::Mp3Encoding {
+        Mp3Encoding {
             bitrate_kbps: 100,
             ..Default::default()
         },
-        crate::recorder::Mp3Encoding {
-            mode: crate::recorder::Mp3Mode::Vbr { quality: 10 },
+        Mp3Encoding {
+            mode: Mp3Mode::Vbr { quality: 10 },
             ..Default::default()
         },
     ] {
@@ -123,9 +125,8 @@ fn mp3_sink_rejects_channel_mismatch_mid_session() {
 #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
 fn record_mp3_now_discards_preroll_and_finishes_a_playable_file() {
     let file = TemporaryFile::new();
-    let (mut recorder, reader) =
-        crate::recorder::recorder(2, crate::recorder::tests::settings(64)).unwrap();
-    crate::recorder::tests::observe::<f32>(&mut recorder, &[&[9.0, 9.0, 9.0], &[9.0, 9.0, 9.0]]);
+    let (mut recorder, reader) = recorder(2, settings(64)).unwrap();
+    observe::<f32>(&mut recorder, &[&[9.0, 9.0, 9.0], &[9.0, 9.0, 9.0]]);
     let session = reader
         .record_mp3_now(&file.0, 48_000, Default::default())
         .unwrap();

@@ -19,10 +19,11 @@ moiren-app-model = { path = "../moiren-app-model" }
 # The shared localization crate: preferences persist the chosen language.
 moiren-i18n = { path = "../../foundation/moiren-i18n" }
 moiren-core = { path = "../../moiren-core" }
-# Document validation lowers builtin settings through engine types, and
-# preferences carry the recording encodings; the codec features mirror the
+# Document validation lowers builtin settings through engine types.
+moiren-engine = { path = "../../moiren-engine" }
+# Preferences carry the recording encodings; the codec features mirror the
 # application so the persisted enum variants always exist.
-moiren-engine = { path = "../../moiren-engine", features = ["mp3", "flac"] }
+moiren-recorder = { path = "../../audio/moiren-recorder", features = ["mp3", "flac"] }
 flexi_logger = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }

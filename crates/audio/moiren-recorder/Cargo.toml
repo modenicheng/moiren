@@ -1,0 +1,55 @@
+[package]
+name = "moiren-recorder"
+version = "0.1.0"
+edition = "2024"
+description = "Control-side recording pipeline over Moiren engine recorder endpoints: format sinks, the dedicated file worker, and managed-reader entry points"
+# The host recording suite builds as a single binary (tests/host_recording.rs);
+# auto-discovery stays off so tests/support.rs is not a separate test target.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "host_recording"
+path = "tests/host_recording.rs"
+
+[dependencies]
+# The RT-side endpoints only (`recorder()` factory, `Recorder`/`RecorderReader`,
+# `RecorderSettings`, the meter of queue stats); the engine keeps no recording
+# worker or codec of its own.
+moiren-engine = { path = "../../moiren-engine" }
+# Process-wide thread registry for the dedicated "moiren-recording" worker.
+moiren-threads = { path = "../../foundation/moiren-threads" }
+serde = { workspace = true }
+mp3lame-encoder = { version = "0.3.0", optional = true }
+flacenc = { version = "0.5.1", optional = true, default-features = false }
+# Independent FLAC decoder used only by the feature-gated round-trip tests;
+# optional because dev-dependencies cannot be, and the feature keeps it out of
+# default builds.
+claxon = { version = "0.4.3", optional = true }
+
+# The host recording suite builds its projects through moiren-core graph
+# types; the library itself never touches them.
+[dev-dependencies]
+moiren-core = { path = "../../moiren-core" }
+
+[features]
+# Lossy recording sink; bundles the LAME C sources and builds them with cc.
+mp3 = ["dep:mp3lame-encoder"]
+# Lossless recording sink; pure Rust. claxon rides along for the round-trip
+# tests inside the feature.
+flac = ["dep:flacenc", "dep:claxon"]
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). features-test/features-lint mirror the flags
+# the CI jobs pass for this crate. `miri = false`: the crate is safe code on a
+# control thread (forbid(unsafe_code) at the crate root) and the engine
+# endpoints it drives keep their portable unsafe contracts under moiren-engine's
+# own Miri suites.
+[package.metadata.moiren.ci]
+tier = 42
+platform = "portable"
+features-test = "mp3,flac"
+features-lint = "mp3,flac"
+miri = false

@@ -1,8 +1,6 @@
 use super::*;
-use crate::recorder::{
-    recorder,
-    tests::{observe, settings},
-};
+use crate::tests::{observe, settings};
+use moiren_engine::recorder::recorder;
 use std::io::{self, Cursor, Seek, SeekFrom, Write};
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {

@@ -1,8 +1,11 @@
-use super::*;
-use crate::{
+use moiren_engine::{
     buffer::{BufferArena, BufferSlotLayout, PortAccess, ProcessIo},
+    processor::{ProcessContext, ProcessorError, RtObserver},
+    recorder::{Recorder, RecorderSettings, RecorderState, RecorderStats, recorder},
+    sample::ProcessingSample,
     signal::ProcessSignals,
 };
+use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer};
 use std::{cell::RefCell, mem::size_of, sync::mpsc, time::Duration};
 
@@ -130,11 +133,11 @@ fn quiescence_is_restored_when_sample_conversion_unwinds() {
     assert!(reader.is_quiescent());
 }
 
-pub(super) fn settings(capacity_frames: usize) -> RecorderSettings {
+pub(crate) fn settings(capacity_frames: usize) -> RecorderSettings {
     RecorderSettings { capacity_frames }
 }
 
-pub(super) fn observe<S: ProcessingSample>(recorder: &mut Recorder, channels: &[&[f64]]) {
+pub(crate) fn observe<S: ProcessingSample>(recorder: &mut Recorder, channels: &[&[f64]]) {
     let frames = channels[0].len();
     let mut arena = BufferArena::<S>::new(
         &[BufferSlotLayout {

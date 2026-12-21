@@ -28,6 +28,9 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     // Process-wide thread registry; depends on plugins for the CLAP tag prime.
     ("moiren-threads", 35),
     ("moiren-engine", 40),
+    // Recording pipeline over the engine recorder endpoints; depends on
+    // engine (queue endpoints) and threads (worker registration).
+    ("moiren-recorder", 42),
     ("moiren-app-model", 44),
     ("moiren-audio-clock", 45),
     ("moiren-project", 46),

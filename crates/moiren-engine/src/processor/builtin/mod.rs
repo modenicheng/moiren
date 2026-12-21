@@ -109,6 +109,6 @@ pub use sum::Sum as Bus;
 
 /// Built-in state is fixed-size so `process` never allocates for a new graph
 /// channel count. Larger layouts need a processor-specific prepared contract.
-pub(crate) const MAX_CHANNELS: usize = 256;
+pub const MAX_CHANNELS: usize = 256;
 pub use channel_mapper::{ChannelMapper, ChannelMapperSettings};
 pub(crate) use channel_splitter::ChannelSplitter;

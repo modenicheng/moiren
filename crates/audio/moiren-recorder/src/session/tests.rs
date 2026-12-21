@@ -1,8 +1,7 @@
 use super::*;
-use crate::recorder::{
-    WavRecording, recorder,
-    tests::{observe, settings},
-};
+use crate::tests::{observe, settings};
+use crate::{PlainRecording, wav::WavRecording};
+use moiren_engine::{recorder::recorder, sample::ProcessingSample};
 use std::io::{Cursor, Seek, Write};
 use std::sync::{
     Arc, Mutex,
@@ -98,9 +97,9 @@ fn rebindable_session_continues_one_file_across_reader_swaps() {
     let (mut first, reader) = recorder(1, settings(16)).unwrap();
     let destination = Destination::default();
     let wav = WavRecording::from_writer(destination.clone(), 1, 48_000).unwrap();
-    // `record_rebindable` is a `_now` entry point: capture observed after
-    // the call is what lands in the file.
-    let session = reader.record_rebindable(wav).unwrap();
+    // `RecordingSession::start` is a `_now` entry point: capture observed
+    // after the call is what lands in the file.
+    let session = RecordingSession::start(reader, wav).unwrap();
     observe::<f32>(&mut first, &[&[1.0, 2.0]]);
     wait_for(&session, |status| status.written_frames == 2);
     // The orchestrator pauses across the swap: paused spans must stay out
@@ -145,7 +144,7 @@ fn closed_rebind_slot_finalizes_without_a_replacement() {
     let (mut first, reader) = recorder(1, settings(8)).unwrap();
     let destination = Destination::default();
     let wav = WavRecording::from_writer(destination.clone(), 1, 48_000).unwrap();
-    let session = reader.record_rebindable(wav).unwrap();
+    let session = RecordingSession::start(reader, wav).unwrap();
     observe::<f32>(&mut first, &[&[0.5]]);
     wait_for(&session, |status| status.written_frames == 1);
     drop(first);
@@ -209,7 +208,7 @@ fn worker_latches_data_failure_stops_capture_and_reports_finish_error() {
     wait_for(&session, |status| status.state == RecordingState::Failed);
     let status = session.status();
     assert_eq!(status.written_frames, 0);
-    assert_eq!(status.stats.state, crate::recorder::RecorderState::Stopped);
+    assert_eq!(status.stats.state, RecorderState::Stopped);
     assert!(
         status
             .error
@@ -237,7 +236,10 @@ fn worker_reports_finalization_failure_and_drop_joins_finalization() {
     );
     drop(recorder);
 
-    let (mut recorder, reader) = crate::recorder::recorder(1, settings(8)).unwrap();
+    // The imported `recorder` factory is shadowed by the dropped local
+    // binding, so this second spawn spells out the full path like the
+    // engine original did.
+    let (mut recorder, reader) = moiren_engine::recorder::recorder(1, settings(8)).unwrap();
     observe::<f32>(&mut recorder, &[&[0.75]]);
     let destination = Destination::default();
     drop(
@@ -329,10 +331,7 @@ fn destination_panic_is_observable_and_returns_stopped_source() {
     observe::<f32>(&mut recorder, &[&[1.0]]);
     wait_for(&session, |status| status.state == RecordingState::Failed);
     assert!(returned.load(Ordering::Acquire));
-    assert_eq!(
-        session.status().stats.state,
-        crate::recorder::RecorderState::Stopped
-    );
+    assert_eq!(session.status().stats.state, RecorderState::Stopped);
     assert!(
         session
             .finish()
@@ -355,7 +354,7 @@ thread_local! {
 #[derive(Clone, Copy)]
 struct GatedSample(f64);
 
-impl crate::sample::ProcessingSample for GatedSample {
+impl ProcessingSample for GatedSample {
     const ZERO: Self = Self(0.0);
 
     fn from_f64(value: f64) -> Self {

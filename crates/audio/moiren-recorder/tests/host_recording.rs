@@ -1,9 +1,20 @@
-use super::support::*;
+//! Managed-recording contract tests over a real `EngineHost` + fake backend.
+//! Migrated from `moiren-engine`'s `tests/host/recording.rs` with the
+//! assertions verbatim: the plain `record_*` entry points are host-hidden
+//! test surface, and the worker that provides their semantics now lives in
+//! this crate, so the suite travels with it.
+// The support module mirrors the engine suite's verbatim; fixtures this file
+// does not exercise stay so the two files remain textually comparable.
+#[allow(dead_code)]
+mod support;
+
+use self::support::*;
 use moiren_core::graph::{NodeId, NodeKind, SendParams};
 use moiren_engine::{
     host::*,
-    recorder::{RecorderSettings, RecorderState, RecordingSession, RecordingState},
+    recorder::{RecorderSettings, RecorderState},
 };
+use moiren_recorder::{ManagedRecording, RecordingSession, RecordingState};
 use std::{
     io::{self, Cursor, Seek, SeekFrom, Write},
     path::PathBuf,

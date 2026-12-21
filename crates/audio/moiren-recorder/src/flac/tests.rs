@@ -1,5 +1,7 @@
 use super::*;
-use crate::recorder::{RecordingState, sink::RecordingSink};
+use crate::tests::{observe, settings};
+use crate::{FlacEncoding, PlainRecording, RecordingState};
+use moiren_engine::recorder::recorder;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -151,9 +153,8 @@ fn flac_sink_rejects_channel_mismatch_mid_session() {
 #[cfg_attr(miri, ignore = "requires filesystem access outside Miri isolation")]
 fn record_flac_now_discards_preroll_and_finishes_a_playable_file() {
     let file = TemporaryFile::new();
-    let (mut recorder, reader) =
-        crate::recorder::recorder(2, crate::recorder::tests::settings(64)).unwrap();
-    crate::recorder::tests::observe::<f32>(&mut recorder, &[&[9.0, 9.0, 9.0], &[9.0, 9.0, 9.0]]);
+    let (mut recorder, reader) = recorder(2, settings(64)).unwrap();
+    observe::<f32>(&mut recorder, &[&[9.0, 9.0, 9.0], &[9.0, 9.0, 9.0]]);
     let session = reader
         .record_flac_now(&file.0, 48_000, Default::default())
         .unwrap();

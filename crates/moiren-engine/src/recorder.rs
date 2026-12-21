@@ -1,5 +1,7 @@
 //! Bounded recording transport. Construct and reclaim both endpoints on the
-//! control side; the observer only converts and publishes complete audio blocks.
+//! control side; the observer only converts and publishes complete audio
+//! blocks. The control-side file pipeline (format sinks, the recording
+//! worker, and the managed-reader entry points) lives in `moiren-recorder`.
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -14,28 +16,6 @@ use crate::{
     processor::{ProcessContext, ProcessorError, RtObserver, builtin::MAX_CHANNELS},
     sample::ProcessingSample,
 };
-
-#[cfg(feature = "flac")]
-mod flac;
-#[cfg(feature = "mp3")]
-mod mp3;
-mod session;
-mod sink;
-mod wav;
-#[cfg(feature = "flac")]
-pub use flac::{FLAC_MAX_LEVEL, FlacEncoding, FlacRecording};
-#[cfg(feature = "mp3")]
-pub use mp3::{MP3_BITRATE_KBPS, Mp3Encoding, Mp3Mode, Mp3Recording};
-pub use session::{
-    ReattachError, RecordingError, RecordingSession, RecordingState, RecordingStatus,
-    RecordingSummary,
-};
-pub(crate) use session::{RecordingSource, spawn_recording};
-pub use sink::RecordingSink;
-pub use wav::WavRecording;
-
-#[cfg(test)]
-mod tests;
 
 /// Same built-in channel budget as the processing kernels; see
 /// `builtin::MAX_CHANNELS` for why builtin state is width-bounded.

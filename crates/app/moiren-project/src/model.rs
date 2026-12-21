@@ -428,8 +428,8 @@ pub struct AppPreferences {
     /// Music folder at start time.
     pub recording_directory: Option<std::path::PathBuf>,
     pub recording_format: RecordingFormat,
-    pub recording_mp3: moiren_engine::recorder::Mp3Encoding,
-    pub recording_flac: moiren_engine::recorder::FlacEncoding,
+    pub recording_mp3: moiren_recorder::Mp3Encoding,
+    pub recording_flac: moiren_recorder::FlacEncoding,
     /// Recently opened project files, most recent first, for the session
     /// menu's quick switch.
     pub recent_projects: Vec<std::path::PathBuf>,
