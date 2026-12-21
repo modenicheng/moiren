@@ -96,13 +96,13 @@ pub(crate) fn spawn<S: ProcessingSample>(
         jobs,
         completed,
     )
-    .map_err(|error| HostError::Worker(error.to_string()))?;
+    .map_err(HostError::Worker)?;
     let cleanup_worker = match retirement::spawn(shared.clone(), retirements, returned) {
         Ok(worker) => worker,
         Err(error) => {
             drop(preparations);
             let _ = prepare_worker.join();
-            return Err(HostError::Worker(error.to_string()));
+            return Err(HostError::Worker(error));
         }
     };
     let project = shared
@@ -152,7 +152,7 @@ pub(crate) fn spawn<S: ProcessingSample>(
             thread_guard.enter();
             supervisor.run()
         })
-        .map_err(|error| HostError::Worker(error.to_string()))
+        .map_err(HostError::Worker)
 }
 
 impl<S: ProcessingSample> Supervisor<S> {

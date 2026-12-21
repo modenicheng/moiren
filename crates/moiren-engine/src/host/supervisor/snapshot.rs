@@ -272,13 +272,13 @@ mod tests {
         assert_eq!(state, settled, "unchanged sources must not move content");
 
         // A fault appears: the fault field moves, its siblings stay.
-        let fault = Some(Diagnostic::Fault("prepare panicked".into()));
+        let fault = Some(Diagnostic::Fault(FaultReason::PreparationPanicked));
         let mut faulted = idle_inputs();
         faulted.fault = &fault;
         assert!(faulted.apply_to(&mut state));
         assert_eq!(
             state.fault,
-            Some(Diagnostic::Fault("prepare panicked".into()))
+            Some(Diagnostic::Fault(FaultReason::PreparationPanicked))
         );
         assert_eq!(state.execution, settled.execution);
         assert_eq!(state.active_revision, settled.active_revision);

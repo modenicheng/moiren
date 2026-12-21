@@ -12,9 +12,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             return;
         };
         let Some(candidate) = self.pending.take() else {
-            self.fault = Some(Diagnostic::Fault(
-                "retirement has no matching candidate".into(),
-            ));
+            self.fault = Some(Diagnostic::Fault(FaultReason::RetirementWithoutCandidate));
             return;
         };
         let control = match retired.outcome() {
@@ -22,7 +20,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                 active_revision, ..
             } => {
                 if active_revision != candidate.control.identity().0 {
-                    self.fault = Some(Diagnostic::Fault("retirement revision mismatch".into()));
+                    self.fault = Some(Diagnostic::Fault(FaultReason::RetirementRevisionMismatch));
                 }
                 self.shared
                     .signals
@@ -48,7 +46,10 @@ impl<S: ProcessingSample> Supervisor<S> {
                     && candidate.parameter_intent == self.parameter_intent
                     && !self.closing()
                 {
-                    self.blocked = Some((self.basis(), Diagnostic::Compile(error.to_string())));
+                    self.blocked = Some((
+                        self.basis(),
+                        Diagnostic::Compile(CompileReason::Swap(error)),
+                    ));
                 }
                 drop(candidate.readers);
                 self.cleanup(Cleanup::Retired(retired, candidate.control));
@@ -151,7 +152,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                     Err(failure) => {
                         self.blocked = Some((
                             completion.basis,
-                            Diagnostic::Compile(failure.reason.to_string()),
+                            Diagnostic::Compile(CompileReason::Swap(failure.reason)),
                         ));
                         self.cleanup(Cleanup::Discard {
                             ready: Ready::Update {
@@ -250,7 +251,7 @@ impl<S: ProcessingSample> Supervisor<S> {
             return;
         }
         let Some(plan_revision) = self.plan_revision.checked_add(1) else {
-            self.fault = Some(Diagnostic::Fault("plan revision exhausted".into()));
+            self.fault = Some(Diagnostic::Fault(FaultReason::PlanRevisionExhausted));
             return;
         };
         self.plan_revision = plan_revision;
@@ -259,7 +260,7 @@ impl<S: ProcessingSample> Supervisor<S> {
                 self.owner_generation.checked_add(1),
                 self.epoch.checked_add(1),
             ) else {
-                self.fault = Some(Diagnostic::Fault("owner identity exhausted".into()));
+                self.fault = Some(Diagnostic::Fault(FaultReason::OwnerIdentityExhausted));
                 return;
             };
             self.owner_generation = owner;

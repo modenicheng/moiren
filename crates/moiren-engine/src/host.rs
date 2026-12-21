@@ -17,7 +17,7 @@ pub use signals::{
     ManagedEffectiveSource, ManagedEffectiveSourceSubscription, ManagedLevelSubscription,
     ManagedLevelTopic, ManagedMediaFeed, ManagedPointSubscription, ManagedRecorderReader,
     ManagedReductionSource, ManagedReductionSubscription, ManagedSignalSubscription,
-    ManagedSpectrumSubscription, ManagedSpectrumTopic,
+    ManagedSpectrumSubscription, ManagedSpectrumTopic, SubscriptionError,
 };
 pub use snapshot::*;
 
@@ -146,12 +146,12 @@ impl Shared {
     pub(crate) fn notify(&self) {
         self.wake.notify_all();
     }
-    pub(crate) fn next_parameter_id(&self) -> Result<u64, HostError> {
+    pub(crate) fn next_parameter_id(&self) -> Option<u64> {
         self.parameter_ids
             .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 value.checked_add(1)
             })
-            .map_err(|_| HostError::IdentityExhausted)
+            .ok()
     }
 }
 
@@ -185,7 +185,7 @@ impl<S: ProcessingSample> EngineHost<S> {
             return Err(HostError::InvalidConfig);
         }
         config.validate_project(&project)?;
-        let signals = Arc::new(signals::SignalHub::new(config.signals).map_err(HostError::Worker)?);
+        let signals = Arc::new(signals::SignalHub::new(config.signals)?);
         let host_id = HostId::allocate()?;
         let shared = Arc::new(Shared {
             host_id,
@@ -246,7 +246,10 @@ impl<S: ProcessingSample> EngineHost<S> {
     }
     /// Managed media endpoint of a playlist node; see
     /// [`EngineObserver::media_feed`].
-    pub fn media_feed(&self, node: moiren_core::graph::NodeId) -> Result<ManagedMediaFeed, String> {
+    pub fn media_feed(
+        &self,
+        node: moiren_core::graph::NodeId,
+    ) -> Result<ManagedMediaFeed, SubscriptionError> {
         self.observer().media_feed(node)
     }
 }
@@ -293,7 +296,10 @@ impl EngineControl {
                 self.receipt_capacity,
             )?,
         };
-        let id = self.shared.next_parameter_id()?;
+        let id = self
+            .shared
+            .next_parameter_id()
+            .ok_or(HostError::IdentityExhausted)?;
         self.send(Command::Parameter {
             id,
             target,
@@ -360,7 +366,7 @@ impl EngineObserver {
     pub fn subscribe_compressor(
         &self,
         node: moiren_core::graph::NodeId,
-    ) -> Result<ManagedSignalSubscription, String> {
+    ) -> Result<ManagedSignalSubscription, SubscriptionError> {
         self.shared.signals.subscribe_compressor(node)
     }
     /// Topic identities for confirmed dynamics nodes. Unsubscribed sources are idle.
@@ -380,22 +386,25 @@ impl EngineObserver {
     pub fn subscribe_level(
         &self,
         node: moiren_core::graph::NodeId,
-    ) -> Result<ManagedLevelSubscription, String> {
+    ) -> Result<ManagedLevelSubscription, SubscriptionError> {
         self.shared.signals.subscribe_level(node)
     }
     pub fn subscribe_spectrum(
         &self,
         node: moiren_core::graph::NodeId,
-    ) -> Result<ManagedSpectrumSubscription, String> {
+    ) -> Result<ManagedSpectrumSubscription, SubscriptionError> {
         self.shared.signals.subscribe_spectrum(node)
     }
     pub fn recorder_reader(
         &self,
         node: moiren_core::graph::NodeId,
-    ) -> Result<ManagedRecorderReader, String> {
+    ) -> Result<ManagedRecorderReader, SubscriptionError> {
         self.shared.signals.recorder_reader(node)
     }
-    pub fn media_feed(&self, node: moiren_core::graph::NodeId) -> Result<ManagedMediaFeed, String> {
+    pub fn media_feed(
+        &self,
+        node: moiren_core::graph::NodeId,
+    ) -> Result<ManagedMediaFeed, SubscriptionError> {
         self.shared.signals.media_feed(node)
     }
 }
