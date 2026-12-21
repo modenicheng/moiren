@@ -45,17 +45,17 @@ pub(crate) fn professional_observations(
 /// platform-free values so the projections below compile everywhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct OutputStream {
-    pub node: moiren_core::graph::NodeId,
+    pub(crate) node: moiren_core::graph::NodeId,
     /// Whether this output owns the native device clock.
-    pub master: bool,
-    pub sample_rate: u32,
-    pub format: moiren_engine::audio_config::SampleFormat,
-    pub buffer_frames: u32,
-    pub backend: moiren_engine::audio_config::AudioBackend,
-    pub mode: moiren_engine::node::DeviceMode,
+    pub(crate) master: bool,
+    pub(crate) sample_rate: u32,
+    pub(crate) format: moiren_engine::audio_config::SampleFormat,
+    pub(crate) buffer_frames: u32,
+    pub(crate) backend: moiren_engine::audio_config::AudioBackend,
+    pub(crate) mode: moiren_engine::node::DeviceMode,
     /// ASIO's driver-reported `(input, output)` frames, when the driver
     /// published them.
-    pub driver_latency: Option<(u32, u32)>,
+    pub(crate) driver_latency: Option<(u32, u32)>,
 }
 
 /// The fresh output streams behind the display-level stale guard, master
@@ -183,7 +183,7 @@ pub(crate) fn recording_clock_text(secs: Option<u64>) -> String {
 /// A media playlist node's playback phase as the card, inspector, and hot
 /// layer all spell it — one vocabulary for every media surface, the way
 /// [`recording_phase_text`] is the one vocabulary for recorders.
-pub fn media_phase_text(phase: crate::service::MediaPhase) -> String {
+pub(crate) fn media_phase_text(phase: crate::service::MediaPhase) -> String {
     use crate::service::MediaPhase;
     match phase {
         MediaPhase::Stopped => t!("Stopped"),
@@ -196,7 +196,7 @@ pub fn media_phase_text(phase: crate::service::MediaPhase) -> String {
 
 /// A play mode as the card's mode button and the inspector's mode control
 /// spell it — the two surfaces must never disagree about one mode's name.
-pub fn media_mode_label(mode: crate::service::PlayMode) -> String {
+pub(crate) fn media_mode_label(mode: crate::service::PlayMode) -> String {
     use crate::service::PlayMode;
     match mode {
         PlayMode::Sequential => t!("Sequential"),
@@ -211,7 +211,7 @@ pub fn media_mode_label(mode: crate::service::PlayMode) -> String {
 /// ("0:00" … "59:59"), "h:mm:ss" from one hour on. `None` (the duration is
 /// unknown until probed) is the standard unknown marker, like
 /// [`recording_clock_text`].
-pub fn media_duration_text(secs: Option<u64>) -> String {
+pub(crate) fn media_duration_text(secs: Option<u64>) -> String {
     let Some(secs) = secs else {
         return "\u{2014}".into();
     };
@@ -250,7 +250,7 @@ pub(crate) fn format_short_text(rate: u32, depth: Option<Cow<'static, str>>) -> 
     }
 }
 
-pub fn phase_text(snapshot: &AppSnapshot) -> Cow<'static, str> {
+pub(crate) fn phase_text(snapshot: &AppSnapshot) -> Cow<'static, str> {
     match snapshot.phase {
         SessionPhase::Idle => t!("Idle"),
         SessionPhase::Starting => starting_phase_text(snapshot),
@@ -314,7 +314,8 @@ fn device_label(snapshot: &AppSnapshot, endpoint: &str) -> String {
 /// (`control_feedback`) owns the production wording now, so this stays only as
 /// the observation helper for the latency-projection state tests.
 #[cfg(test)]
-pub fn latency_apply_text(snapshot: &AppSnapshot) -> Cow<'static, str> {
+#[cfg(test)]
+pub(crate) fn latency_apply_text(snapshot: &AppSnapshot) -> Cow<'static, str> {
     match snapshot.active_latency_profile {
         Some(active) if active == snapshot.latency_profile => {
             t!("Active profile matches selection")
@@ -326,16 +327,16 @@ pub fn latency_apply_text(snapshot: &AppSnapshot) -> Cow<'static, str> {
 /// One live stream as the clock overview and the device monitor render it:
 /// identity in the title fields, detail rows in the format the clock tab has
 /// always shown (design 23 §3.3/§3.5).
-pub struct StreamTimingView {
-    pub node: moiren_core::graph::NodeId,
-    pub input: bool,
-    pub master: bool,
+pub(crate) struct StreamTimingView {
+    pub(crate) node: moiren_core::graph::NodeId,
+    pub(crate) input: bool,
+    pub(crate) master: bool,
     /// The actual-stream line on its own — the row summary and the monitor
     /// section reuse it without re-parsing the detail rows.
-    pub summary: String,
-    pub device_title: String,
-    pub node_label: String,
-    pub rows: Vec<(String, String)>,
+    pub(crate) summary: String,
+    pub(crate) device_title: String,
+    pub(crate) node_label: String,
+    pub(crate) rows: Vec<(String, String)>,
 }
 
 /// The clock tab's projection: the processing parameters once, then one
@@ -343,12 +344,12 @@ pub struct StreamTimingView {
 /// timing — a stopped or replaced owner leaves nothing here rather than
 /// plausible-looking stale values.
 #[derive(Default)]
-pub struct NativeTimingViews {
-    pub processing: Option<(String, String)>,
-    pub streams: Vec<StreamTimingView>,
+pub(crate) struct NativeTimingViews {
+    pub(crate) processing: Option<(String, String)>,
+    pub(crate) streams: Vec<StreamTimingView>,
 }
 
-pub fn native_timing_views(snapshot: &AppSnapshot) -> NativeTimingViews {
+pub(crate) fn native_timing_views(snapshot: &AppSnapshot) -> NativeTimingViews {
     #[cfg(not(windows))]
     {
         let _ = snapshot;
@@ -547,7 +548,7 @@ fn transport_timing_text(
 impl StreamTimingView {
     /// The stream's clock role, localized: input, master output, or
     /// follower output — the third title segment of a stream group.
-    pub fn role(&self) -> Cow<'static, str> {
+    pub(crate) fn role(&self) -> Cow<'static, str> {
         if self.input {
             t!("Input")
         } else if self.master {
@@ -561,7 +562,7 @@ impl StreamTimingView {
 /// A linear gain as a signed dB readout; exact digital silence is −∞ dB.
 /// Shared by every fader/route/inspector readout so one spelling of silence
 /// and one decimal shape appear everywhere.
-pub fn db_text(gain: f64) -> String {
+pub(crate) fn db_text(gain: f64) -> String {
     if gain == 0. {
         "−∞ dB".into()
     } else {
@@ -572,7 +573,7 @@ pub fn db_text(gain: f64) -> String {
 /// The unit-less form of [`db_text`] for tight inline slots that carry their
 /// unit elsewhere (the mixer's send rows): −∞ or a signed one-decimal dB
 /// value with no trailing unit.
-pub fn db_text_bare(gain: f64) -> String {
+pub(crate) fn db_text_bare(gain: f64) -> String {
     if gain == 0. {
         "−∞".into()
     } else {
@@ -582,7 +583,7 @@ pub fn db_text_bare(gain: f64) -> String {
 
 /// Peak and RMS readouts reach −∞ when the meter can stop repainting.
 /// This is a display floor, never a cutoff for editable gains or audio.
-pub fn dbfs_text(amplitude: f32) -> String {
+pub(crate) fn dbfs_text(amplitude: f32) -> String {
     if amplitude <= 10f32.powf(crate::ui::monitoring::METER_FLOOR_DB / 20.) {
         "−∞ dBFS".into()
     } else {
@@ -594,14 +595,15 @@ pub fn dbfs_text(amplitude: f32) -> String {
 /// `min..=max`. Exact digital silence has no dB domain: multiplying zero
 /// keeps it exactly silent, so a surface that wants silence to become
 /// audible seeds a nonzero value itself (the Gain inspector does).
-pub fn step_db(gain: f64, delta_db: f64, min: f64, max: f64) -> f64 {
+#[cfg(test)]
+pub(crate) fn step_db(gain: f64, delta_db: f64, min: f64, max: f64) -> f64 {
     if gain <= 0. {
         return gain;
     }
     (gain * 10f64.powf(delta_db / 20.)).clamp(min, max)
 }
 
-pub fn control_feedback(snapshot: &AppSnapshot, pending_request: bool) -> String {
+pub(crate) fn control_feedback(snapshot: &AppSnapshot, pending_request: bool) -> String {
     let control = &snapshot.control;
     if pending_request {
         return t!("Applying changes...").into();
@@ -733,7 +735,7 @@ fn output_name(snapshot: &AppSnapshot, id: &str) -> String {
 /// default-label substitution (an export's name, the bound device name) is
 /// gone — the node card surfaces its binding as a chip, so repeating the
 /// binding as the name read as a duplicate. What the node is, it shows.
-pub fn display_label(entry: &crate::service::GraphNodeState) -> String {
+pub(crate) fn display_label(entry: &crate::service::GraphNodeState) -> String {
     entry.label.clone()
 }
 
@@ -751,7 +753,7 @@ pub(crate) fn node_label(
         .unwrap_or_else(|| "\u{2014}".into())
 }
 
-pub fn source_name(snapshot: &AppSnapshot, source: &InputSelection) -> String {
+pub(crate) fn source_name(snapshot: &AppSnapshot, source: &InputSelection) -> String {
     match source {
         InputSelection::Tone { frequency_hz } => t!(
             "Test tone · %{frequency} Hz",

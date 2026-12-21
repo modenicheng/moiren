@@ -26,26 +26,26 @@ use crate::service::{AppHandle, AppSnapshot, SpectrumTopic};
 /// extent, the window's effective-noise bandwidth, and the display's dBFS
 /// bounds. Defaults are the shipping analyzer.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SpectrumParams {
+pub(crate) struct SpectrumParams {
     /// Band width in octaves — 1/12, the ISO 266 fractional-octave grid.
     /// This is the measurement bandwidth: it never narrows.
-    pub band_octaves: f64,
+    pub(crate) band_octaves: f64,
     /// Display sampling step in octaves. The live curve evaluates the same
     /// 1/12-octave analysis filter four times per band, so a narrow peak
     /// moves across the axis in quarter-band steps instead of jumping
     /// between two band centers, while every point still measures a full
     /// 1/12-octave band. Neighboring points' windows overlap by three
     /// quarters.
-    pub step_octaves: f64,
+    pub(crate) step_octaves: f64,
     /// The base-2 grid's anchor and extent.
-    pub reference_hz: f64,
-    pub low_hz: f64,
-    pub high_hz: f64,
+    pub(crate) reference_hz: f64,
+    pub(crate) low_hz: f64,
+    pub(crate) high_hz: f64,
     /// Hann effective-noise bandwidth in bins (N·Σw²/Σw² = 1.5).
-    pub enbw_bins: f64,
+    pub(crate) enbw_bins: f64,
     /// Display floor and ceiling in dBFS.
-    pub floor_db: f32,
-    pub ceiling_db: f32,
+    pub(crate) floor_db: f32,
+    pub(crate) ceiling_db: f32,
 }
 
 impl Default for SpectrumParams {
@@ -66,7 +66,7 @@ impl Default for SpectrumParams {
 /// The nominal axis span before any window lands: the default grid's own
 /// bounds at a rate whose Nyquist clears 20 kHz (a test pins the two
 /// together).
-pub const SPECTRUM_NOMINAL_SPAN_HZ: (f64, f64) = (19.686_266_405, 20_158.736_798);
+pub(crate) const SPECTRUM_NOMINAL_SPAN_HZ: (f64, f64) = (19.686_266_405, 20_158.736_798);
 
 /// Band level release in dB per second; the display falls at this rate
 /// between windows and parks at the floor, where frames stop.
@@ -91,7 +91,7 @@ const PEAK_HOLD: Duration = Duration::from_millis(500);
 /// the session shares one choice; it is display ballistics only and never
 /// touches the FFT projection or a band's measured level.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SpectrumSmoothing {
+pub(crate) enum SpectrumSmoothing {
     /// No averaging: rise instantly to every window and fall at 30 dB/s
     /// between windows. The shipping default.
     #[default]
@@ -104,10 +104,10 @@ pub enum SpectrumSmoothing {
 
 impl SpectrumSmoothing {
     /// Every choice, in presentation order.
-    pub const ALL: [Self; 3] = [Self::Instant, Self::Light, Self::Steady];
+    pub(crate) const ALL: [Self; 3] = [Self::Instant, Self::Light, Self::Steady];
 
     /// The averaging constant, or `None` for the unsmoothed trace.
-    pub fn time_constant(self) -> Option<Duration> {
+    pub(crate) fn time_constant(self) -> Option<Duration> {
         match self {
             Self::Instant => None,
             Self::Light => Some(LIGHT_SMOOTHING),
@@ -118,7 +118,7 @@ impl SpectrumSmoothing {
 
 /// Whether the analyzer paints its independent max-hold line.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SpectrumPeakHold {
+pub(crate) enum SpectrumPeakHold {
     /// No peak line. The shipping default.
     #[default]
     Off,
@@ -132,9 +132,9 @@ pub enum SpectrumPeakHold {
 /// and applies it to every node's subscription on the next pump; these are
 /// display treatment, not measurement parameters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SpectrumViewOptions {
-    pub smoothing: SpectrumSmoothing,
-    pub peak_hold: SpectrumPeakHold,
+pub(crate) struct SpectrumViewOptions {
+    pub(crate) smoothing: SpectrumSmoothing,
+    pub(crate) peak_hold: SpectrumPeakHold,
 }
 
 /// The analyzer's frequency axis: ISO 266 base-2 centers at 1/12-octave
@@ -148,19 +148,19 @@ pub struct SpectrumViewOptions {
 /// and reference paths use. Band width is always the 1/12-octave analysis
 /// filter, independent of the sampling step.
 #[derive(Debug, Clone, PartialEq)]
-pub struct OctaveGrid {
+pub(crate) struct OctaveGrid {
     /// Center frequencies, ascending, 1 kHz-anchored.
-    pub centers: Box<[f64]>,
+    pub(crate) centers: Box<[f64]>,
     band_octaves: f64,
 }
 
 impl OctaveGrid {
-    pub fn twelfth(sample_rate: f64) -> Self {
+    pub(crate) fn twelfth(sample_rate: f64) -> Self {
         let params = SpectrumParams::default();
         Self::with_step(params, params.band_octaves, sample_rate)
     }
 
-    pub fn new(params: SpectrumParams, sample_rate: f64) -> Self {
+    pub(crate) fn new(params: SpectrumParams, sample_rate: f64) -> Self {
         Self::with_step(params, params.step_octaves, sample_rate)
     }
 
@@ -194,11 +194,11 @@ impl OctaveGrid {
         (self.centers[index] / factor, self.centers[index] * factor)
     }
 
-    pub fn lo_hz(&self) -> f64 {
+    pub(crate) fn lo_hz(&self) -> f64 {
         self.centers.first().copied().unwrap_or(1000.)
     }
 
-    pub fn hi_hz(&self) -> f64 {
+    pub(crate) fn hi_hz(&self) -> f64 {
         self.centers.last().copied().unwrap_or(1000.)
     }
 }
@@ -206,12 +206,12 @@ impl OctaveGrid {
 /// One curve ready for presentation: the decayed dB points plus the
 /// logarithmic axis span they are spread over.
 #[derive(Debug, Clone, Copy)]
-pub struct SpectrumCurve<'a> {
-    pub points: &'a [f32],
+pub(crate) struct SpectrumCurve<'a> {
+    pub(crate) points: &'a [f32],
     /// Optional max-hold trace, sampled on exactly the same axis.
-    pub peaks: Option<&'a [f32]>,
-    pub lo_hz: f64,
-    pub hi_hz: f64,
+    pub(crate) peaks: Option<&'a [f32]>,
+    pub(crate) lo_hz: f64,
+    pub(crate) hi_hz: f64,
 }
 
 /// Project one window's one-sided magnitudes onto the grid, as a
@@ -252,7 +252,7 @@ pub struct SpectrumCurve<'a> {
 /// over the bins plus one lookup per point, even at 1/48-octave sampling.
 /// `prefix` is reused across frames by the caller so a steady-state window
 /// never allocates.
-pub fn project_spectrum(
+pub(crate) fn project_spectrum(
     bins: &[f32],
     header: &SpectrumWindow,
     grid: &OctaveGrid,
@@ -456,7 +456,7 @@ struct SpectrumSubscription {
 }
 
 impl NodeSpectra {
-    pub fn new(handle: AppHandle) -> Self {
+    pub(crate) fn new(handle: AppHandle) -> Self {
         Self {
             context: SpectrumContext {
                 params: SpectrumParams::default(),
@@ -471,16 +471,16 @@ impl NodeSpectra {
     /// Choose the session's smoothing and peak-line treatment. Every node's
     /// subscription picks it up on the next pump; changing it wakes the
     /// interface once.
-    pub fn set_options(&mut self, options: SpectrumViewOptions) {
+    pub(crate) fn set_options(&mut self, options: SpectrumViewOptions) {
         self.context.options = options;
     }
 
     /// The session's current view options, for the analyzer controls.
-    pub fn options(&self) -> SpectrumViewOptions {
+    pub(crate) fn options(&self) -> SpectrumViewOptions {
         self.context.options
     }
 
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         snapshot: &AppSnapshot,
         visible: impl IntoIterator<Item = NodeId>,
@@ -488,7 +488,7 @@ impl NodeSpectra {
         self.update_at(snapshot, visible, Instant::now())
     }
 
-    pub fn update_at(
+    pub(crate) fn update_at(
         &mut self,
         snapshot: &AppSnapshot,
         visible: impl IntoIterator<Item = NodeId>,
@@ -507,11 +507,11 @@ impl NodeSpectra {
     /// Whether every observed curve has decayed to the floor, so the
     /// animation loop can stand down until fresh data lifts a band. A peak
     /// line still releasing holds frames; one parked at the floor does not.
-    pub fn at_rest(&self) -> bool {
+    pub(crate) fn at_rest(&self) -> bool {
         self.table.values().all(SpectrumSubscription::at_rest)
     }
 
-    pub fn curve(&self, id: NodeId) -> Option<SpectrumCurve<'_>> {
+    pub(crate) fn curve(&self, id: NodeId) -> Option<SpectrumCurve<'_>> {
         #[cfg(any(test, feature = "gpui-test"))]
         if let Some(points) = self.injected.get(&id) {
             let grid = OctaveGrid::twelfth(48_000.);
@@ -536,7 +536,7 @@ impl NodeSpectra {
         })
     }
 
-    pub fn status(&self, id: NodeId) -> MeterStatus {
+    pub(crate) fn status(&self, id: NodeId) -> MeterStatus {
         self.table
             .get(id)
             .map(|subscription| subscription.status.clone())
@@ -546,7 +546,7 @@ impl NodeSpectra {
     /// Place a curve without a running session, for captures and tests;
     /// it shadows whatever a subscription would paint.
     #[cfg(any(test, feature = "gpui-test"))]
-    pub fn inject_curve(&mut self, id: NodeId, points: &[f32]) {
+    pub(crate) fn inject_curve(&mut self, id: NodeId, points: &[f32]) {
         self.injected.insert(id, points.to_vec().into_boxed_slice());
     }
 }
