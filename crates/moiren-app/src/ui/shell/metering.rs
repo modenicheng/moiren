@@ -70,6 +70,9 @@ pub(crate) struct MeteringInfra {
     /// place so membership is a binary search. Kept across pumps and only
     /// cleared (capacity retained), so the pump allocates nothing (HC-14).
     pub(super) application_seen: Vec<usize>,
+    /// Why this window currently needs display-rate frames (design 17 Tier
+    /// H): sources register while active, and the control-side poll is the
+    /// complement.
     pub(super) frame_demand: hot::FrameDemand,
     pub(crate) observation_nodes: Option<(
         crate::service::SessionGeneration,
