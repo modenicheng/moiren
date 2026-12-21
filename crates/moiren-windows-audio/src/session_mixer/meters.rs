@@ -4,7 +4,7 @@ use crate::{
     StopSignal,
     process_loopback::{ProcessIdentity, meter::run},
 };
-use moiren_engine::threads::{ThreadClass, register_thread};
+use moiren_threads::{ThreadClass, register_thread};
 use std::{
     collections::BTreeMap,
     thread::{self, JoinHandle},

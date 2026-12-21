@@ -117,6 +117,7 @@ dependencies = [
  "moiren-core",
  "moiren-plugins",
  "moiren-signal",
+ "moiren-threads",
  "rtrb",
  "serde",
  "symphonia",
@@ -143,6 +144,7 @@ dependencies = [
  "moiren-audio-clock",
  "moiren-core",
  "moiren-engine",
+ "moiren-threads",
  "moiren-vad-protocol",
  "moiren-windows-audio",
  "rtrb",
@@ -158,6 +160,13 @@ dependencies = [
  "rtrb",
  "thiserror",
  "triple_buffer",
+]
+
+[[package]]
+name = "moiren-threads"
+version = "0.1.0"
+dependencies = [
+ "moiren-plugins",
 ]
 
 [[package]]
@@ -177,6 +186,7 @@ dependencies = [
  "moiren-audio-clock",
  "moiren-core",
  "moiren-engine",
+ "moiren-threads",
  "moiren-vad-protocol",
  "moiren-windows-sessions",
  "rtrb",

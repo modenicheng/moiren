@@ -19,6 +19,7 @@ path = "tests/tests.rs"
 moiren-core = { path = "../../moiren-core" }
 moiren-engine = { path = "../../moiren-engine" }
 moiren-plugins = { path = "../../moiren-plugins" }
+moiren-threads = { path = "../../foundation/moiren-threads" }
 
 # The Win32 editor backend is Windows-only; other targets build the stub
 # backend in `stub.rs`, so nothing here is required for portable use.

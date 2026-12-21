@@ -24,9 +24,9 @@ impl CatalogNotifications {
         let changed = Arc::new(AtomicBool::new(false));
         let (stop, stopped) = mpsc::channel();
         let flag = changed.clone();
-        let thread_guard = moiren_engine::threads::register_thread(
+        let thread_guard = moiren_threads::register_thread(
             "moiren-device-notify",
-            moiren_engine::threads::ThreadClass::Control,
+            moiren_threads::ThreadClass::Control,
         );
         std::thread::Builder::new()
             .name("moiren-device-notify".into())

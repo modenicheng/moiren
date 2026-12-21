@@ -7,8 +7,8 @@ use moiren_engine::{
     host::{BackendError, UnsupportedKind},
     runtime::Engine,
     sample::ProcessingSample,
-    threads::{ThreadClass, register_thread},
 };
+use moiren_threads::{ThreadClass, register_thread};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{

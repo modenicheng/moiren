@@ -10,7 +10,7 @@ use crate::{
     process_loopback::{ProcessIdentity, ancestor_ids, process_parent_ids},
     win32_raii::{Apartment, Process, take_string},
 };
-use moiren_engine::threads::{ThreadClass, register_thread};
+use moiren_threads::{ThreadClass, register_thread};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,

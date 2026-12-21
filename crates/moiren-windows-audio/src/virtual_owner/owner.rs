@@ -212,10 +212,10 @@ impl<S: ProcessingSample> PreparedTransport<S> for VirtualPreparedTransport {
         let mut clock = self.clock.take().expect("prepared virtual clock");
         let mut clock_trace = ClockTrace::default();
         // Registry row created on this control thread; the worker's only
-        // registry action is the `enter` below (see `moiren_engine::threads`).
-        let thread_guard = moiren_engine::threads::register_thread(
+        // registry action is the `enter` below (see `moiren_threads`).
+        let thread_guard = moiren_threads::register_thread(
             "moiren-virtual-owner",
-            moiren_engine::threads::ThreadClass::Rt,
+            moiren_threads::ThreadClass::Rt,
         );
         let worker = thread::Builder::new()
             .name("moiren-virtual-owner".into())

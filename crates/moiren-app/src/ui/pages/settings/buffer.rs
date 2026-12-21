@@ -686,9 +686,9 @@ fn query_on_worker(key: ProbeKey) -> impl Future<Output = ProbeStatus> {
         let spawn = std::thread::Builder::new()
             .name(THREAD_NAME.into())
             .spawn(move || {
-                let worker = moiren_engine::threads::register_thread(
+                let worker = moiren_threads::register_thread(
                     THREAD_NAME,
-                    moiren_engine::threads::ThreadClass::Control,
+                    moiren_threads::ThreadClass::Control,
                 );
                 worker.enter();
                 let status =

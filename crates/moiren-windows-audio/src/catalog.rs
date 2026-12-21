@@ -373,9 +373,9 @@ fn collect_endpoints(
         let id = id.clone();
         let flow = *flow;
         let probe = probe.clone();
-        let thread_guard = moiren_engine::threads::register_thread(
+        let thread_guard = moiren_threads::register_thread(
             "moiren-catalog-probe",
-            moiren_engine::threads::ThreadClass::Control,
+            moiren_threads::ThreadClass::Control,
         );
         if std::thread::Builder::new()
             .name("moiren-catalog-probe".to_owned())

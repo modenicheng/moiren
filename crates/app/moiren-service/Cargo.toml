@@ -24,6 +24,7 @@ moiren-engine = { path = "../../moiren-engine", features = ["mp3", "flac"] }
 moiren-plugins = { path = "../../moiren-plugins" }
 moiren-project = { path = "../moiren-project" }
 moiren-signal = { path = "../../moiren-signal" }
+moiren-threads = { path = "../../foundation/moiren-threads" }
 # Portable contracts: PluginLiveStatus + the stub host, and session move results.
 # The native implementations are gated inside the two portable crates.
 moiren-plugin-host = { path = "../../desktop/moiren-plugin-host" }

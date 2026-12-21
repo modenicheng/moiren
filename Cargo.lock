@@ -4581,6 +4581,7 @@ dependencies = [
  "moiren-project",
  "moiren-service",
  "moiren-signal",
+ "moiren-threads",
  "moiren-ui-kit",
  "moiren-windows-audio",
  "moiren-windows-sessions",
@@ -4634,6 +4635,7 @@ dependencies = [
  "moiren-core",
  "moiren-plugins",
  "moiren-signal",
+ "moiren-threads",
  "mp3lame-encoder",
  "rtrb",
  "serde",
@@ -4656,6 +4658,7 @@ dependencies = [
  "moiren-core",
  "moiren-engine",
  "moiren-plugins",
+ "moiren-threads",
  "windows 0.62.2",
 ]
 
@@ -4700,6 +4703,7 @@ dependencies = [
  "moiren-plugins",
  "moiren-project",
  "moiren-signal",
+ "moiren-threads",
  "moiren-windows-audio",
  "moiren-windows-sessions",
  "rust-i18n",
@@ -4717,6 +4721,13 @@ dependencies = [
  "rtrb",
  "thiserror 2.0.21",
  "triple_buffer",
+]
+
+[[package]]
+name = "moiren-threads"
+version = "0.1.0"
+dependencies = [
+ "moiren-plugins",
 ]
 
 [[package]]
@@ -4748,6 +4759,7 @@ dependencies = [
  "moiren-core",
  "moiren-engine",
  "moiren-signal",
+ "moiren-threads",
  "moiren-vad-protocol",
  "moiren-windows-sessions",
  "rtrb",

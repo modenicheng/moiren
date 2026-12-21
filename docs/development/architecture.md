@@ -16,7 +16,7 @@
 - 图、buffer、信号绑定、处理器状态、查询表都在控制侧准备；RT 只做有界拷贝与计算。
 - **所有权交接**：候选/预备对象在控制侧构造；RT 接受预分配 owner；`RetiredPlan`、`RetiredHostUpdate`、stopped host 等必须回到控制侧再销毁。
 - **信号发布**只通过当前操作授权的 `scope(&op)` + `RtHost`；scope 与 block guard 借用独占 host 访问，不能跨线程发送。
-- **线程登记**用 `moiren_engine::threads`：父线程 `register_thread`，子线程只调 `ThreadGuard::enter`；新增 spawn 点必须登记。
+- **线程登记**用 `moiren_threads`：父线程 `register_thread`，子线程只调 `ThreadGuard::enter`；新增 spawn 点必须登记。
 - **平台边界**：COM 对象留在其 owner 线程；native teardown 必须有界，弃置路径不能无限 join。线程地图见 `docs/platform/windows-audio-threads.md`。
 - **验证手段**：`tools/rt-check` 影子测试、`moiren-signal` 的 TLS 分配器测试、Linux CI 的 Miri（Windows 本地 Miri 有 std 分配器误报，见 [verification.md](verification.md)）。
 

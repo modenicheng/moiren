@@ -58,9 +58,9 @@ impl<T: Send + 'static> Boundary<T> {
         let stop = CancellationToken::default();
         let worker_stop = stop.clone();
         let worker_state = state.clone();
-        let guard = moiren_engine::threads::register_thread(
+        let guard = moiren_threads::register_thread(
             "moiren-vad-boundary",
-            moiren_engine::threads::ThreadClass::Control,
+            moiren_threads::ThreadClass::Control,
         );
         let worker = thread::Builder::new()
             .name("moiren-vad-boundary".into())

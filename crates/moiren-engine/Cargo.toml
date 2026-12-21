@@ -10,6 +10,9 @@ workspace = true
 moiren-core = { path = "../moiren-core" }
 moiren-plugins = { path = "../moiren-plugins" }
 moiren-signal = { path = "../moiren-signal" }
+# Process-wide thread registry. Engine spawn sites and every other consumer
+# import `moiren_threads` directly; engine keeps no `threads` re-export.
+moiren-threads = { path = "../foundation/moiren-threads" }
 rtrb = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

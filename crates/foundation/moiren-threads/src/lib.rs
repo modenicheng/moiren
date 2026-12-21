@@ -25,6 +25,14 @@
 //! the thread itself returns. Rows are keyed by OS thread id, not by name —
 //! names are presentation, and duplicated names get instance ordinals at
 //! snapshot time.
+//!
+//! ## Crate boundary
+//!
+//! [`ThreadGuard::enter`] is the single entry point where a realtime thread
+//! enters the engine, so it primes CLAP's lazy per-thread tag here: that
+//! one-time thread-local allocation lands at thread boot and the first audio
+//! block stays allocation-free. This is the crate's only, deliberate
+//! dependency on `moiren-plugins`; no other `moiren-*` crate is a dependency.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{
