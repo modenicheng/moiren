@@ -83,9 +83,9 @@ pub(crate) fn spawn<S: ProcessingSample>(
     jobs: Receiver<PrepareJob>,
     completed: SyncSender<Completion<S>>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
-    let thread_guard = crate::threads::register_thread(
+    let thread_guard = moiren_threads::register_thread(
         "moiren-host-prepare",
-        crate::threads::ThreadClass::Control,
+        moiren_threads::ThreadClass::Control,
     );
     thread::Builder::new()
         .name("moiren-host-prepare".into())

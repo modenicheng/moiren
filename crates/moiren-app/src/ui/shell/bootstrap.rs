@@ -29,10 +29,8 @@ impl Drop for OwnedService {
 pub fn run() -> anyhow::Result<()> {
     // The gpui event loop runs on this thread for the whole process lifetime:
     // its registry row stays for the duration via the held guard.
-    let ui_main = moiren_engine::threads::register_thread(
-        "moiren-ui-main",
-        moiren_engine::threads::ThreadClass::Ui,
-    );
+    let ui_main =
+        moiren_threads::register_thread("moiren-ui-main", moiren_threads::ThreadClass::Ui);
     ui_main.enter();
     let (service, startup) = crate::service::start_desktop_service()
         .map_err(|e| anyhow::anyhow!("starting application service: {e:?}"))?;

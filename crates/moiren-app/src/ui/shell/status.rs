@@ -313,7 +313,7 @@ impl StudioShell {
                         };
                         shell.chrome.perf.ingest_threads(
                             threads,
-                            moiren_engine::threads::snapshot(),
+                            moiren_threads::snapshot(),
                             probes,
                             rt,
                             now,

@@ -353,9 +353,9 @@ impl AbsenceMonitor {
         let entries = state.entries.clone();
         let (sender, receiver) = channel();
         let deadline = Instant::now() + self.probe_deadline;
-        let thread_guard = moiren_engine::threads::register_thread(
+        let thread_guard = moiren_threads::register_thread(
             "moiren-absence-probe",
-            moiren_engine::threads::ThreadClass::Control,
+            moiren_threads::ThreadClass::Control,
         );
         let spawned = std::thread::Builder::new()
             .name("moiren-absence-probe".to_owned())

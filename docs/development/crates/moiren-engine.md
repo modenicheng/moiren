@@ -4,7 +4,7 @@ Crate guide. Repository top rules: [AGENTS.md](../../../AGENTS.md); development 
 
 ## Role
 
-Realtime execution, non-RT compilation, and managed hosts. Transports live in `moiren-windows-audio`; this crate supports both f32 and f64 processing. `EngineHost` owns lifecycle and update coordination, `compiler` prepares immutable plans, and processors run them.
+Realtime execution, non-RT compilation, and managed hosts. Transports live in `moiren-windows-audio`; this crate supports both f32 and f64 processing. `EngineHost` owns lifecycle and update coordination, `compiler` prepares immutable plans, and processors run them. The process-wide thread registry lives in [moiren-threads](moiren-threads.md); engine has no `threads` module and no compatibility re-export, and its own spawn sites import `moiren_threads` directly.
 
 ## Layout
 
@@ -14,7 +14,6 @@ Realtime execution, non-RT compilation, and managed hosts. Transports live in `m
 - `src/runtime.rs`, `src/buffer.rs`, `src/node.rs`, `src/boundary.rs`, `src/control.rs`, `src/sample.rs`: render loop, prepared buffers/IO, node configs, clock boundary, parameter routing, and sample traits.
 - `src/recorder.rs`, `src/meter.rs`, `src/spectrum.rs`: recorder sinks/queue and observation taps.
 - `src/media/` (`source.rs`, `probe.rs`, `decode.rs`, `resample.rs`, `mix.rs`, `session.rs`): media playlist playback — the control-allocated SPSC ring with its audio-thread source, the control-side probe/decode/resample/channel-mix pipeline, and the per-session playback worker.
-- `src/threads.rs`: process-wide thread registry (`register_thread` parent-side, `ThreadGuard::enter` on the spawned thread); register every new spawn site.
 - `tests/` is one merged entry point (`tests/tests.rs`) whose modules are `compiler/`, `host/`, `runtime/`, `common/`, plus `audio_config.rs`, `buffer.rs`, `io.rs`; `examples/` has the offline, logical-graph, managed-graph, plan-swap, compiler-optimization, and signal-state demos.
 
 ## Contracts

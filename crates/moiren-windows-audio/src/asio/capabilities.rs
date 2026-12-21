@@ -177,9 +177,9 @@ pub(crate) fn query_buffer_support(
 fn run_query_owner<T: Send + 'static>(
     query: impl FnOnce() -> Result<T, BackendError> + Send + 'static,
 ) -> Result<T, BackendError> {
-    let thread_guard = moiren_engine::threads::register_thread(
+    let thread_guard = moiren_threads::register_thread(
         "moiren-asio-capabilities",
-        moiren_engine::threads::ThreadClass::Control,
+        moiren_threads::ThreadClass::Control,
     );
     std::thread::Builder::new()
         .name("moiren-asio-capabilities".into())

@@ -495,9 +495,9 @@ mod tests {
         let _serial = TEST_SERIAL.lock().unwrap();
         let query = Exclusive::acquire_query().unwrap();
         std::thread::scope(|scope| {
-            let thread = moiren_engine::threads::register_thread(
+            let thread = moiren_threads::register_thread(
                 "asio-test-lease-waiter",
-                moiren_engine::threads::ThreadClass::Control,
+                moiren_threads::ThreadClass::Control,
             );
             let stream = scope.spawn(move || {
                 thread.enter();

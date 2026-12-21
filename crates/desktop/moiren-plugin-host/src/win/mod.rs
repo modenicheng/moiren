@@ -14,11 +14,11 @@ use std::{
 };
 
 use moiren_core::graph::NodeId;
-use moiren_engine::threads::{ThreadClass, register_thread};
 use moiren_plugins::{
     EditorHostCallbacks, EditorSize, PluginController, PluginError, PluginInstanceId,
     RawWindowHandle, instantiate_split,
 };
+use moiren_threads::{ThreadClass, register_thread};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},

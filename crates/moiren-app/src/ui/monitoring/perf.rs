@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::system::{CpuTotals, ThreadSample};
 use crate::ui::monitoring::runtime::RenderCounters;
-use moiren_engine::threads::{ThreadClass, ThreadInfo};
+use moiren_threads::{ThreadClass, ThreadInfo};
 
 /// One point per second for one minute.
 pub(crate) const HISTORY_LEN: usize = 60;

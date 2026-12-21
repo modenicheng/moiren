@@ -45,9 +45,9 @@ impl DiskWorker {
         let (tx, rx) = mpsc::sync_channel(1);
         let directory = directory.to_owned();
         let control = thread::current();
-        let guard = moiren_engine::threads::register_thread(
+        let guard = moiren_threads::register_thread(
             "moiren-recording-space",
-            moiren_engine::threads::ThreadClass::Control,
+            moiren_threads::ThreadClass::Control,
         );
         thread::Builder::new()
             .name("moiren-recording-space".into())

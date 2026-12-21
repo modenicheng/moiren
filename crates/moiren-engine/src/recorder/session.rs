@@ -423,7 +423,7 @@ fn build_session<S: RecordingSink>(
     let worker_shared = Arc::clone(&shared);
     let source = SourceGuard(source);
     let thread_guard =
-        crate::threads::register_thread("moiren-recording", crate::threads::ThreadClass::Control);
+        moiren_threads::register_thread("moiren-recording", moiren_threads::ThreadClass::Control);
     let worker = thread::Builder::new()
         .name("moiren-recording".into())
         .spawn(move || {
