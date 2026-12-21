@@ -386,12 +386,98 @@ pub(crate) fn instantiate_split(
     Ok((Box::new(audio), Box::new(controller)))
 }
 
-fn instantiate_split_typed(
+struct ComponentObjects {
+    component: *mut IComponent,
+    audio: *mut IAudioProcessor,
+    host: *mut HostAppObject,
+    handler: *mut ComponentHandlerObject,
+    ui_to_rt: Consumer<PluginParamEvent>,
+}
+
+struct RtPlumbing {
+    input_ptrs: Box<[*mut f32]>,
+    output_ptrs: Box<[*mut f32]>,
+    input_buses: Box<[AudioBusBuffers]>,
+    output_buses: Box<[AudioBusBuffers]>,
+    aux_zero_planes: Box<[Box<[f32]>]>,
+    queues_storage: Box<[QueueObject]>,
+    out_queues_storage: Box<[QueueObject]>,
+    changes: *mut ParamChangesObject,
+    out_changes: *mut ParamChangesObject,
+}
+
+/// Rollback guard for the instantiation stages: releases every acquired
+/// plugin pointer, connection point, and host box in the original unwind
+/// order. Success consumes it through [`Self::disarm`].
+struct UnwindGuard<'a> {
+    _module: &'a SharedModule,
+    audio: *mut IAudioProcessor,
+    component: *mut IComponent,
+    controller: *mut IEditController,
+    component_connection: *mut IConnectionPoint,
+    controller_connection: *mut IConnectionPoint,
+    host: *mut HostAppObject,
+    handler: *mut ComponentHandlerObject,
+    armed: bool,
+}
+
+impl<'a> UnwindGuard<'a> {
+    fn new(
+        module: &'a SharedModule,
+        audio: *mut IAudioProcessor,
+        component: *mut IComponent,
+        host: *mut HostAppObject,
+        handler: *mut ComponentHandlerObject,
+    ) -> Self {
+        Self {
+            _module: module,
+            audio,
+            component,
+            controller: std::ptr::null_mut(),
+            component_connection: std::ptr::null_mut(),
+            controller_connection: std::ptr::null_mut(),
+            host,
+            handler,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for UnwindGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        // SAFETY: every non-null pointer was acquired during the guarded
+        // setup and is live; the RT plumbing (changes boxes) is allocated
+        // only after these checks.
+        unsafe {
+            release_plugin_objects(self.controller, self.audio, self.component);
+            if !self.component_connection.is_null() {
+                IConnectionPoint::release(self.component_connection);
+            }
+            if !self.controller_connection.is_null() {
+                IConnectionPoint::release(self.controller_connection);
+            }
+            free_host_objects(
+                self.host,
+                self.handler,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+    }
+}
+
+fn create_component(
     source: &PluginDescriptor,
-    sample_rate: f64,
-    max_block_frames: u32,
-) -> Result<(Vst3Audio, Vst3Controller), PluginError> {
-    let (module, factory) = load_factory(&source.path)?;
+    factory: *mut IPluginFactory,
+) -> Result<ComponentObjects, PluginError> {
     let Some(cid) = hex_to_cid(&source.id) else {
         return Err(PluginError::Entry(format!(
             "descriptor id {:?} is not a 32-digit class CID",
@@ -437,43 +523,27 @@ fn instantiate_split_typed(
         callbacks: Mutex::new(None),
         dirty: AtomicBool::new(false),
     }));
+    Ok(ComponentObjects {
+        component,
+        audio,
+        host,
+        handler,
+        ui_to_rt: ui_param_rx,
+    })
+}
 
-    // Every failure below releases the plugin pointers and host boxes.
-    let unwind = |audio: *mut IAudioProcessor,
-                  component: *mut IComponent,
-                  controller: *mut IEditController,
-                  component_connection: *mut IConnectionPoint,
-                  controller_connection: *mut IConnectionPoint,
-                  error: PluginError|
-     -> PluginError {
-        // SAFETY: all pointers were acquired above and are live; the RT
-        // plumbing (changes boxes) is allocated only after these checks.
-        unsafe {
-            release_plugin_objects(controller, audio, component);
-            if !component_connection.is_null() {
-                IConnectionPoint::release(component_connection);
-            }
-            if !controller_connection.is_null() {
-                IConnectionPoint::release(controller_connection);
-            }
-            free_host_objects(host, handler, std::ptr::null_mut(), std::ptr::null_mut());
-        }
-        error
-    };
-
+fn initialize_component(
+    component: *mut IComponent,
+    host: *mut HostAppObject,
+) -> Result<(i32, i32), PluginError> {
     // SAFETY: live component; the host context object is our application.
     // The SDK lifecycle initializes the component before the controller is
     // discovered.
     let result = unsafe { IComponent::initialize(component, host.cast()) };
     if result != K_RESULT_OK {
-        return Err(unwind(
-            audio,
-            component,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            PluginError::Init(format!("IComponent::initialize returned 0x{result:08X}")),
-        ));
+        return Err(PluginError::Init(format!(
+            "IComponent::initialize returned 0x{result:08X}"
+        )));
     }
 
     // The component owns the bus layout. Check it before creating or
@@ -487,19 +557,19 @@ fn instantiate_split_typed(
     if input_channels <= 0 || input_channels != output_channels {
         // SAFETY: initialize succeeded and no controller or connection exists yet.
         unsafe { IComponent::terminate(component) };
-        return Err(unwind(
-            audio,
-            component,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            PluginError::NoAudioPorts {
-                input: input_channels.max(0) as u32,
-                output: output_channels.max(0) as u32,
-            },
-        ));
+        return Err(PluginError::NoAudioPorts {
+            input: input_channels.max(0) as u32,
+            output: output_channels.max(0) as u32,
+        });
     }
+    Ok((input_channels, output_channels))
+}
 
+fn discover_bus_layout(
+    source: &PluginDescriptor,
+    component: *mut IComponent,
+    audio: *mut IAudioProcessor,
+) -> PluginBusLayout {
     // Design 27 §4.2.3: describe the buses beyond the main pair while the
     // component is initialized — after `initialize`, before
     // `setupProcessing`, the lifecycle window where bus arrangements are
@@ -511,7 +581,7 @@ fn instantiate_split_typed(
     // SAFETY: live initialized component/processor pair; `initialize`
     // succeeded above and nothing terminated it since.
     let discovered = unsafe { buses::discover_buses(&source.path, component, audio) };
-    let bus_layout = match discovered {
+    match discovered {
         Ok(discovered) => discovered.layout,
         Err(error) => {
             log::warn!(
@@ -521,8 +591,16 @@ fn instantiate_split_typed(
             );
             PluginBusLayout::default()
         }
-    };
+    }
+}
 
+fn pair_controller(
+    factory: *mut IPluginFactory,
+    host: *mut HostAppObject,
+    handler: *mut ComponentHandlerObject,
+    guard: &mut UnwindGuard<'_>,
+) -> Result<bool, PluginError> {
+    let component = guard.component;
     // Controller: a separate class when the component names one, otherwise
     // the component's own IEditController interface.
     let mut controller: *mut IEditController = std::ptr::null_mut();
@@ -553,16 +631,12 @@ fn instantiate_split_typed(
             IComponent::query_interface_as::<IEditController>(component, &I_EDIT_CONTROLLER_IID)
         };
     }
+    guard.controller = controller;
     if controller_is_separate {
         // SAFETY: live separate controller; same host context.
         if unsafe { IEditController::initialize(controller, host as *mut c_void) } != K_RESULT_OK {
-            return Err(unwind(
-                audio,
-                component,
-                controller,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                PluginError::Init("IEditController::initialize failed".into()),
+            return Err(PluginError::Init(
+                "IEditController::initialize failed".into(),
             ));
         }
     }
@@ -611,24 +685,28 @@ fn instantiate_split_typed(
             }
         }
     }
+    guard.component_connection = component_connection;
+    guard.controller_connection = controller_connection;
 
     if !controller.is_null() {
         // SAFETY: live controller; the handler object is host-owned.
         unsafe { IEditController::set_component_handler(controller, handler as *mut c_void) };
     }
+    Ok(controller_is_separate)
+}
 
+fn activate_processing(
+    audio: *mut IAudioProcessor,
+    component: *mut IComponent,
+    bus_layout: &PluginBusLayout,
+    sample_rate: f64,
+    max_block_frames: u32,
+) -> Result<(), PluginError> {
     // SAFETY: live processor; 32-bit floats are this host's only precision.
     if unsafe { IAudioProcessor::can_process_sample_size(audio, SYMBOLIC_SAMPLE_SIZE_32) }
         != K_RESULT_OK
     {
-        return Err(unwind(
-            audio,
-            component,
-            controller,
-            component_connection,
-            controller_connection,
-            PluginError::Init("plugin refuses 32-bit processing".into()),
-        ));
+        return Err(PluginError::Init("plugin refuses 32-bit processing".into()));
     }
 
     // Bus activation (design 27 §4.2.3): the main pair plus every exposed
@@ -669,18 +747,11 @@ fn instantiate_split_typed(
             if declined_lifecycle(result)
                 && let Some(bus) = exposed_aux
             {
-                return Err(unwind(
-                    audio,
-                    component,
-                    controller,
-                    component_connection,
-                    controller_connection,
-                    PluginError::Init(format!(
-                        "plugin refused to activate auxiliary input bus {index} ({}): \
-                         tresult 0x{result:08X}",
-                        bus.name
-                    )),
-                ));
+                return Err(PluginError::Init(format!(
+                    "plugin refused to activate auxiliary input bus {index} ({}): \
+                     tresult 0x{result:08X}",
+                    bus.name
+                )));
             }
         }
     }
@@ -693,39 +764,24 @@ fn instantiate_split_typed(
     };
     // SAFETY: live processor; the setup matches the host's engine config.
     if declined_lifecycle(unsafe { IAudioProcessor::setup_processing(audio, &mut setup) }) {
-        return Err(unwind(
-            audio,
-            component,
-            controller,
-            component_connection,
-            controller_connection,
-            PluginError::Init("setupProcessing failed".into()),
-        ));
+        return Err(PluginError::Init("setupProcessing failed".into()));
     }
     // SAFETY: live component/processor.
     unsafe {
         if declined_lifecycle(IComponent::set_active(component, 1)) {
-            return Err(unwind(
-                audio,
-                component,
-                controller,
-                component_connection,
-                controller_connection,
-                PluginError::Init("setActive(true) failed".into()),
-            ));
+            return Err(PluginError::Init("setActive(true) failed".into()));
         }
         if declined_lifecycle(IAudioProcessor::set_processing(audio, 1)) {
-            return Err(unwind(
-                audio,
-                component,
-                controller,
-                component_connection,
-                controller_connection,
-                PluginError::Init("setProcessing(true) failed".into()),
-            ));
+            return Err(PluginError::Init("setProcessing(true) failed".into()));
         }
     }
+    Ok(())
+}
 
+fn collect_parameters_and_latency(
+    controller: *mut IEditController,
+    audio: *mut IAudioProcessor,
+) -> (Vec<PluginParameterSpec>, u32) {
     // SAFETY: live controller (or none); writable info buffer per call.
     let parameters = if controller.is_null() {
         Vec::new()
@@ -756,7 +812,16 @@ fn instantiate_split_typed(
     };
     // SAFETY: live processor.
     let latency = unsafe { IAudioProcessor::get_latency_samples(audio) };
+    (parameters, latency)
+}
 
+fn build_rt_plumbing(
+    component: *mut IComponent,
+    bus_layout: &PluginBusLayout,
+    output_channels: i32,
+    max_block_frames: u32,
+    parameter_count: usize,
+) -> Result<RtPlumbing, PluginError> {
     // Activated-bus plumbing, all allocated here and never on the RT path.
     // The channel-pointer table is flat and never moves (Box storage), so
     // each bus entry can point at its own run inside it for the instance's
@@ -785,13 +850,8 @@ fn instantiate_split_typed(
         unsafe { first_main_bus_index(component, BUS_DIRECTION_INPUT) },
         unsafe { first_main_bus_index(component, BUS_DIRECTION_OUTPUT) },
     ) else {
-        return Err(unwind(
-            audio,
-            component,
-            controller,
-            component_connection,
-            controller_connection,
-            PluginError::Init("no main audio bus pair to place in the process tables".into()),
+        return Err(PluginError::Init(
+            "no main audio bus pair to place in the process tables".into(),
         ));
     };
     let mut input_buses = Vec::with_capacity(input_bus_count);
@@ -843,7 +903,7 @@ fn instantiate_split_typed(
     let aux_zero_planes = plumbing::zero_planes(&bus_layout.aux_inputs, plane_frames);
     // Engine automation + queued GUI edits can arrive in one block.
     // Keep headroom above the exposed parameter count for concurrent gestures.
-    let queue_capacity = (parameters.len() + 256).max(MIN_PARAM_QUEUES);
+    let queue_capacity = (parameter_count + 256).max(MIN_PARAM_QUEUES);
     let mut queues_storage: Box<[QueueObject]> = (0..queue_capacity)
         .map(|_| QueueObject::new())
         .collect::<Vec<_>>()
@@ -872,7 +932,61 @@ fn instantiate_split_typed(
         capacity: queue_capacity,
         active: 0,
     }));
+    Ok(RtPlumbing {
+        input_ptrs,
+        output_ptrs,
+        input_buses,
+        output_buses,
+        aux_zero_planes,
+        queues_storage,
+        out_queues_storage,
+        changes,
+        out_changes,
+    })
+}
 
+fn instantiate_split_typed(
+    source: &PluginDescriptor,
+    sample_rate: f64,
+    max_block_frames: u32,
+) -> Result<(Vst3Audio, Vst3Controller), PluginError> {
+    // 1. Module loading.
+    let (module, factory) = load_factory(&source.path)?;
+
+    // 2. COM lifecycle.
+    let ComponentObjects {
+        component,
+        audio,
+        host,
+        handler,
+        ui_to_rt: ui_param_rx,
+    } = create_component(source, factory)?;
+    let mut guard = UnwindGuard::new(&module, audio, component, host, handler);
+    let (input_channels, output_channels) = initialize_component(component, host)?;
+
+    // 3. Bus discovery.
+    let bus_layout = discover_bus_layout(source, component, audio);
+
+    // 4. Controller pairing.
+    let controller_is_separate = pair_controller(factory, host, handler, &mut guard)?;
+
+    // 5. Activation.
+    activate_processing(audio, component, &bus_layout, sample_rate, max_block_frames)?;
+
+    // 6. Parameter scan.
+    let (parameters, latency) = collect_parameters_and_latency(guard.controller, audio);
+
+    // 7. RT plumbing.
+    let plumbing = build_rt_plumbing(
+        component,
+        &bus_layout,
+        output_channels,
+        max_block_frames,
+        parameters.len(),
+    )?;
+    let controller = guard.controller;
+    let component_connection = guard.component_connection;
+    let controller_connection = guard.controller_connection;
     let descriptor = PluginDescriptor {
         format: PluginFormat::Vst3,
         path: source.path.clone(),
@@ -887,6 +1001,7 @@ fn instantiate_split_typed(
         categories: source.categories.clone(),
         buses: bus_layout,
     };
+    guard.disarm();
 
     let core = Arc::new(Vst3Core {
         descriptor,
@@ -904,15 +1019,15 @@ fn instantiate_split_typed(
     });
     let audio_half = Vst3Audio {
         core: Arc::clone(&core),
-        changes,
-        out_changes,
-        _queues_storage: queues_storage,
-        _out_queues_storage: out_queues_storage,
-        input_ptrs,
-        output_ptrs,
-        input_buses,
-        output_buses,
-        aux_zero_planes,
+        changes: plumbing.changes,
+        out_changes: plumbing.out_changes,
+        _queues_storage: plumbing.queues_storage,
+        _out_queues_storage: plumbing.out_queues_storage,
+        input_ptrs: plumbing.input_ptrs,
+        output_ptrs: plumbing.output_ptrs,
+        input_buses: plumbing.input_buses,
+        output_buses: plumbing.output_buses,
+        aux_zero_planes: plumbing.aux_zero_planes,
         ui_to_rt: ui_param_rx,
     };
     let controller_half = Vst3Controller {
