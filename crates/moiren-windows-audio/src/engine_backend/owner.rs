@@ -379,6 +379,14 @@ pub(super) fn spawn<S: ProcessingSample>(
     }
 }
 
+fn worker_name(master: bool) -> &'static str {
+    if master {
+        "moiren-professional-master"
+    } else {
+        "moiren-professional-device"
+    }
+}
+
 /// Spawn one worker thread and return its unsettled handshake immediately;
 /// callers collect concurrently so total startup latency is the maximum of
 /// the group deadlines instead of their sum (issue #105).
@@ -392,27 +400,14 @@ pub(super) fn start_worker<S: ProcessingSample>(
     let state = request.state.clone();
     let panic_state = state.clone();
     let worker_fence = fence.clone();
-    let (name, class) = if request.master {
-        (
-            "moiren-professional-master",
-            moiren_engine::threads::ThreadClass::Rt,
-        )
-    } else {
-        (
-            "moiren-professional-device",
-            moiren_engine::threads::ThreadClass::Rt,
-        )
-    };
+    let name = worker_name(request.master);
     // The registry row is created here on the spawning control thread; the
     // worker's only registry action is the `enter` below — one syscall and
     // one relaxed store on the realtime thread (see `moiren_engine::threads`).
-    let thread_guard = moiren_engine::threads::register_thread(name, class);
+    let thread_guard =
+        moiren_engine::threads::register_thread(name, moiren_engine::threads::ThreadClass::Rt);
     let handle = thread::Builder::new()
-        .name(if request.master {
-            "moiren-professional-master".into()
-        } else {
-            "moiren-professional-device".into()
-        })
+        .name(name.to_owned())
         .spawn(move || {
             thread_guard.enter();
             log::debug!(
@@ -1027,9 +1022,9 @@ impl<S: ProcessingSample> Transport<S> {
             .map(|failure| failure.error.clone())
     }
     fn status(&self) -> OwnerStatus {
-        if self.failure().is_some() {
+        if let Some(error) = self.failure() {
             self.cancel();
-            return OwnerStatus::Failed(self.failure().expect("failure retained until join"));
+            return OwnerStatus::Failed(error);
         }
         let mut starting = false;
         for auxiliary in &self.auxiliaries {
