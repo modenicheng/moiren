@@ -501,7 +501,7 @@ fn bind_host_processors<S: ProcessingSample>(
                 }
             }
             NodeConfig::SilentPlugin => bindings.bind_silent_plugin(node, None),
-            _ => unreachable!(),
+            NodeConfig::Input(_) | NodeConfig::Output(_) | NodeConfig::Bus => continue,
         };
         result.map_err(|error| Diagnostic::Compile(error.to_string()))?;
     }
