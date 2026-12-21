@@ -32,6 +32,8 @@ const EXPECTED_TIERS: &[(&str, u64)] = &[
     // The VAD contract suite uses audio-clock as a dev-dependency.
     ("moiren-vad-protocol", 47),
     ("moiren-plugin-host", 48),
+    // Session row models consumed by windows-audio, service and the UI.
+    ("moiren-windows-sessions", 49),
     ("moiren-windows-audio", 50),
     ("moiren-service", 52),
     ("moiren-ui-kit", 55),

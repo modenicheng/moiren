@@ -15,6 +15,7 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/audio/moiren-audio-clock` | 可移植时钟桥、伺服、SRC、延迟遥测与采集统计 | [moiren-audio-clock](crates/moiren-audio-clock.md) |
 | `crates/audio/moiren-vad-protocol` | VAD 驱动 ABI v2 契约、PCM 槽位簿记、引擎桥与 cfg(windows) 直连 owner | [moiren-vad-protocol](crates/moiren-vad-protocol.md) |
 | `crates/moiren-windows-audio` | 专业音频后端：WASAPI Shared/Exclusive、ASIO、引擎侧 capture/render、VAD 传输适配、探针 | [moiren-windows-audio](crates/moiren-windows-audio.md) |
+| `crates/moiren-windows-sessions` | 会话混音器行模型：应用会话行、可执行图标像素、无锁应用 meter 读数（叶子 crate） | [moiren-windows-sessions](crates/moiren-windows-sessions.md) |
 | `crates/foundation/moiren-i18n` | 共享 zh-CN/en 目录、`UiLanguage` 与全仓 `t!` 入口 | [moiren-i18n](crates/moiren-i18n.md) |
 | `crates/app/moiren-app-model` | 服务/文档/UI 共用的纯值域（会话、导出、节点状态、播放列表、卡片投影） | [moiren-app-model](crates/moiren-app-model.md) |
 | `crates/app/moiren-project` | 项目/偏好文档格式、版本迁移、磁盘存储、启动文档与日志路径约定 | [moiren-project](crates/moiren-project.md) |
@@ -37,17 +38,19 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 
 ```
 core, signal, plugins → engine → audio-clock / vad-protocol → windows-audio → service → app
+audio-clock → windows-sessions → windows-audio
 core, engine → app-model → project → service
 i18n → project
 core, engine, plugins → plugin-host → service
 i18n → ui-kit → app
 ```
 
-`audio-clock` 与 `vad-protocol` 依赖 engine；`vad-protocol` 的契约测试套件 dev 依赖 `audio-clock`；两者都被 `windows-audio` 依赖。
+`audio-clock` 与 `vad-protocol` 依赖 engine；`vad-protocol` 的契约测试套件 dev 依赖 `audio-clock`；两者都被 `windows-audio` 依赖。`windows-sessions` 只依赖 `audio-clock`（`NATIVE_SAMPLE_RATE` 常量），被 `windows-audio`、`service` 与 `app` 依赖。
 
 - `moiren-core` 是叶子，仅依赖 `thiserror`；不得引入 engine、平台或 UI 依赖。
 - `moiren-signal`、`moiren-plugins` 也是叶子；`plugins` 不得依赖任何 `moiren-*` crate，由 engine 适配。
 - `moiren-audio-clock`、`moiren-vad-protocol` 不得依赖任何平台 transport crate；平台耦合只留在 `moiren-windows-audio`（它经再导出保持原有路径与公开面）。
+- `moiren-windows-sessions` 是叶子：只依赖 `moiren-audio-clock` 与 `windows`（图标提取），不得依赖 `moiren-windows-audio`；边保持 transport → sessions 单向。
 - `moiren-windows-audio` 不依赖 app；`moiren-app` 是栈顶，可依赖所有库 crate。
 - `moiren-i18n`（`crates/foundation/`）与 `crates/app/` 下的 `moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`i18n` 是不依赖任何 `moiren-*` crate 的叶子，`app-model` 只依赖 `core` 与 `engine`，`project` 可以引用 `core`、`engine`、`app-model` 与 `i18n`，不能反向依赖服务。
 - `moiren-service` 依赖文档、模型、引擎和宿主的可移植接口，不依赖桌面应用或 GPUI；桌面负责投影与交互。

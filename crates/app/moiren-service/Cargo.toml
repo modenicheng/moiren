@@ -27,6 +27,7 @@ moiren-signal = { path = "../../moiren-signal" }
 # Portable contracts: PluginLiveStatus + the stub host, and session move results.
 # The native implementations are gated inside the two portable crates.
 moiren-plugin-host = { path = "../../desktop/moiren-plugin-host" }
+moiren-windows-sessions = { path = "../../moiren-windows-sessions" }
 moiren-windows-audio = { path = "../../moiren-windows-audio" }
 serde = { workspace = true }
 serde_json = { workspace = true }

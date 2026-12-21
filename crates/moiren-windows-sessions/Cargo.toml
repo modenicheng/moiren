@@ -1,0 +1,33 @@
+[package]
+name = "moiren-windows-sessions"
+version = "0.1.0"
+edition = "2024"
+description = "Windows audio session view models: application session rows, endpoint snapshots, executable icon pixels and lock-free application meters"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The application meter window duration is `frames / NATIVE_SAMPLE_RATE`; the
+# constant's single owner stays moiren-audio-clock, so this crate takes the
+# ordinary edge instead of duplicating the value.
+moiren-audio-clock = { path = "../audio/moiren-audio-clock" }
+
+[target.'cfg(windows)'.dependencies]
+# Icon extraction only (GDI DIB rendering, Shell icon resources, window
+# messaging icon handles); no COM surface lives in this crate.
+windows = { workspace = true, features = [
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# CI surface facts consumed by .github/scripts/detect-changes.sh (see
+# moiren-core for the schema). No features, so both CSVs stay empty; the
+# crate carries no unsafe, so Miri is off.
+[package.metadata.moiren.ci]
+tier = 49
+platform = "portable"
+features-test = ""
+features-lint = ""
+miri = false

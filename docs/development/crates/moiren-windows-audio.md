@@ -14,6 +14,7 @@ Formal native scope today: WASAPI Shared, stereo IO, 48 kHz output. Mono/stereo 
 - `src/asio.rs`, `src/asio_rt_tests.rs`: ASIO capability probing and callback ownership. The `asio_rt_tests.rs` and `engine_backend/recovery_host_tests.rs` files are compiled only by `tools/rt-check`, not by this crate's test target.
 - `src/bridge.rs`: the native follower-bridge workers that pair the portable clock machinery (re-exported from [moiren-audio-clock](moiren-audio-clock.md): `clock_bridge`, `latency`, `stats`, `resample`, `servo`, `SessionDuration`) with native streams; the clock/latency/duration suites live in that crate.
 - `src/vad.rs` re-exports the ABI v2 contract from [moiren-vad-protocol](moiren-vad-protocol.md) and hosts the Windows transport adapter: `src/vad/provider/` (lifecycle, transport, pcm workers), `src/vad/endpoint_name/` (MMDevice name evidence), plus `src/virtual_owner/`, `src/process_loopback.rs`, `src/session.rs` for virtual-device ownership, app loopback, and the activation gate.
+- `src/session_mixer.rs` and `src/session_mixer/` host the COM session worker: subscriptions, per-session volume writes, move orchestration, and the per-application process-loopback meter workers. The row models it produces — `ApplicationSession`, `EndpointSessions`, `ApplicationMeter`, executable icons and the move/write protocol types — live in [moiren-windows-sessions](moiren-windows-sessions.md); import session row models from there, never re-declare them here.
 - `src/usbip_playback.rs`, `src/usbip_playback/`: USB/IP UAC2 virtual devices, attach/detach, and the PCM bridge; the transport threads' MMCSS registration lives in the patched `usbip-audio` ([design 26](../../designs/26-usbip-transport-scheduling.md)).
 - `src/probe.rs`, `src/exclusive_probe.rs`, `src/physical.rs`, `src/swdevice.rs`: example-only COM/WASAPI/SWDevice probe tooling, gated by `probe-tools` and never part of default library builds.
 - `src/capture_packet.rs`, `src/codec.rs`: packet metadata and bounded format conversion; the remaining `tests/` suites cover ASIO acceptance, process loopback and the virtual boundary.
@@ -30,7 +31,7 @@ Formal native scope today: WASAPI Shared, stereo IO, 48 kHz output. Mono/stereo 
 
 ```sh
 cargo test --locked -p moiren-windows-audio
-cargo test --locked -p moiren-windows-audio --features vad-probe --example vad_lifecycle --example vad_native --example vad_active_lifecycle
+cargo test --locked -p moiren-windows-audio --features vad-probe,probe-tools --example vad_lifecycle --example vad_native --example vad_active_lifecycle
 cargo build --locked -p moiren-windows-audio --examples --features probe-tools
 ```
 

@@ -21,7 +21,7 @@ pub(in crate::ui::pages::graph) fn volume_text(gain: f32) -> String {
 /// an argument so a caller can pin it: the row label is UI text, and parallel
 /// tests (or a preferences switch) must not decide what this function says.
 pub(in crate::ui::pages::graph) fn application_volume_text_in(
-    session: &moiren_windows_audio::session_mixer::ApplicationSession,
+    session: &moiren_windows_sessions::session_mixer::ApplicationSession,
     locale: &str,
 ) -> std::borrow::Cow<'static, str> {
     if session.muted {
@@ -37,7 +37,7 @@ pub(in crate::ui::pages::graph) fn application_volume_text_in(
 
 /// The row's readout in the process locale: the production entry point.
 pub(in crate::ui::pages::graph) fn application_volume_text(
-    session: &moiren_windows_audio::session_mixer::ApplicationSession,
+    session: &moiren_windows_sessions::session_mixer::ApplicationSession,
 ) -> std::borrow::Cow<'static, str> {
     application_volume_text_in(session, &rust_i18n::locale())
 }
@@ -174,9 +174,9 @@ pub(in crate::ui::pages) fn device_panel(
 }
 
 pub(in crate::ui::pages::graph) fn application_name(
-    row: &moiren_windows_audio::session_mixer::ApplicationSession,
+    row: &moiren_windows_sessions::session_mixer::ApplicationSession,
 ) -> std::borrow::Cow<'_, str> {
-    use moiren_windows_audio::session_mixer::SessionRowKind;
+    use moiren_windows_sessions::session_mixer::SessionRowKind;
     match row.kind {
         SessionRowKind::Application => row.name.as_deref().map_or_else(
             || t!("Unidentified audio session"),

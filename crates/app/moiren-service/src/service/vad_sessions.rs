@@ -1,7 +1,7 @@
 use super::*;
 use moiren_core::graph::NodeId;
 use moiren_engine::node::VirtualEndpointId;
-use moiren_windows_audio::session_mixer::{EndpointSessions, MoveApplication, SessionWrite};
+use moiren_windows_sessions::session_mixer::{EndpointSessions, MoveApplication, SessionWrite};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::AtomicBool,

@@ -202,13 +202,9 @@ impl GateProgress {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Candidate {
-    pub id: String,
-    pub raw_instance: String,
-    pub parent_instance: String,
-    pub intent: Intent,
-}
+// Shared read-only identity shape owned by moiren-windows-audio's probe
+// module; matching never parses MMDevice IDs.
+pub(super) use moiren_windows_audio::probe::identity::Candidate;
 
 pub(super) fn select<'a>(
     candidates: &'a [Candidate],

@@ -1,4 +1,11 @@
 //! Coherent latest readings shared by the process meter and its UI readers.
+//!
+//! The reading handle is public surface; its writer side (`new`, `publish`,
+//! `latch`, `reset_clip`, `retire`) is produced inside this crate and, for
+//! live meters, exercised only by the capture owner thread in
+//! moiren-windows-audio's process-loopback meter worker. The single-publisher
+//! contract below is what keeps the sequence bookkeeping meaningful — one
+//! publisher per meter, whoever holds the writing side.
 
 use super::ApplicationLevel;
 use std::{
@@ -64,15 +71,18 @@ impl ApplicationMeter {
         !self.0.fixture
     }
 
+    /// Creates a live meter. Production meters are built by the capture owner
+    /// in moiren-windows-audio, which keeps the publishing side for its
+    /// worker thread; outside tests nothing else should hold it.
     #[cfg(any(windows, test))]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self(Arc::new(Readings::default()))
     }
 
     /// Test construction: a live meter together with the publisher that
     /// drives it. Production meters are built by their capture owner, which
     /// keeps the publishing side ([`ApplicationPublisher`]) private —
-    /// publishing is a single-owner contract — so the app crate cannot
+    /// publishing is a single-owner contract — so a consumer crate cannot
     /// otherwise exercise a live (`is_live`) row in tests.
     #[cfg(any(windows, test))]
     pub fn from_publisher() -> (Self, ApplicationPublisher) {
@@ -80,24 +90,41 @@ impl ApplicationMeter {
         (Self(readings.clone()), ApplicationPublisher(readings))
     }
 
+    /// Publishes one complete stereo window. Writer side: only the single
+    /// capture owner thread publishes; see the module header.
     #[cfg(any(windows, test))]
-    pub(crate) fn publish(&self, levels: [(f32, f32); 2], frames: usize) {
+    pub fn publish(&self, levels: [(f32, f32); 2], frames: usize) {
         self.0.publish_at(levels, frames);
     }
 
+    /// Sticks the source-side clip lamps. Writer side: the capture owner only.
     #[cfg(any(windows, test))]
-    pub(crate) fn latch(&self, clips: [bool; 2]) {
+    pub fn latch(&self, clips: [bool; 2]) {
         self.0.latch(clips);
     }
 
+    /// Clears the sticky clip lamps for a new observation round. Writer side:
+    /// the session mixer worker, on the UI's reset request.
     #[cfg(any(windows, test))]
-    pub(crate) fn reset_clip(&self) {
+    pub fn reset_clip(&self) {
         self.0.clips.store(0, SeqCst);
     }
 
+    /// Retires the meter: every later `read` returns `None`. Writer side: the
+    /// capture owner on exit and the session mixer worker on row teardown.
     #[cfg(any(windows, test))]
-    pub(crate) fn retire(&self) {
+    pub fn retire(&self) {
         self.0.retired.store(true, SeqCst);
+    }
+}
+
+/// A live handle with nobody publishing: same construction as
+/// [`ApplicationMeter::new`], so a test fixture can hold it before its
+/// publisher exists. Reading it yields `None` until a window is published.
+#[cfg(any(windows, test))]
+impl Default for ApplicationMeter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -41,8 +41,8 @@ assert() {
   fi
 }
 
-ALL_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-ui-kit moiren-app'
-ALL_LINUX_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service'
+ALL_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-ui-kit moiren-app'
+ALL_LINUX_PKGS='moiren-core moiren-i18n moiren-signal moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service'
 ALL_MIRI='moiren-signal moiren-engine moiren-vad-protocol'
 
 # App-only change: Windows app surface only; Linux test/clippy, Miri, driver, rt-check all skip.
@@ -63,8 +63,8 @@ assert app-only linux_any false "$(value "$out" linux_any)"
 # Engine change: dependents re-test (the audio crates depend on engine
 # directly); Linux skips moiren-app; Miri covers engine and the vad contract.
 out=$(surfaces 'crates/moiren-engine/src/lib.rs')
-assert engine pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
-assert engine linux_pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert engine pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert engine linux_pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
 assert engine lint_pkgs 'moiren-engine' "$(value "$out" lint_pkgs)"
 assert engine linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 assert engine miri_pkgs 'moiren-engine moiren-vad-protocol' "$(value "$out" miri_pkgs)"
@@ -83,13 +83,13 @@ assert engine linux_any true "$(value "$out" linux_any)"
 # on moiren-core, so a core change never pulls the signal crate in.
 # moiren-core itself forbids unsafe_code, so Miri covers only its unsafe dependents.
 out=$(surfaces 'crates/moiren-core/src/graph.rs')
-assert core pkgs 'moiren-core moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
-assert core linux_pkgs 'moiren-core moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert core pkgs 'moiren-core moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert core linux_pkgs 'moiren-core moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
 assert core lint_pkgs 'moiren-core' "$(value "$out" lint_pkgs)"
 assert core miri_pkgs 'moiren-engine moiren-vad-protocol' "$(value "$out" miri_pkgs)"
 out=$(surfaces 'crates/moiren-signal/src/transport/stream.rs')
-assert signal pkgs 'moiren-signal moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
-assert signal linux_pkgs 'moiren-signal moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert signal pkgs 'moiren-signal moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert signal linux_pkgs 'moiren-signal moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
 assert signal lint_pkgs 'moiren-signal' "$(value "$out" lint_pkgs)"
 assert signal miri_pkgs 'moiren-signal moiren-engine moiren-vad-protocol' "$(value "$out" miri_pkgs)"
 signal_matrix=$(value "$out" miri_matrix)
@@ -101,8 +101,8 @@ assert signal signal-tree-2 true "$(case "$signal_matrix" in *'{"package":"moire
 # Plugins change: the engine hosts plugins, so its dependents re-test; the
 # plugin suites themselves never run under Miri.
 out=$(surfaces 'crates/moiren-plugins/src/scan.rs')
-assert plugins pkgs 'moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
-assert plugins linux_pkgs 'moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert plugins pkgs 'moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert plugins linux_pkgs 'moiren-plugins moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
 assert plugins lint_pkgs 'moiren-plugins' "$(value "$out" lint_pkgs)"
 assert plugins miri_pkgs 'moiren-engine moiren-vad-protocol' "$(value "$out" miri_pkgs)"
 assert plugins rtcheck true "$(value "$out" rtcheck)"
@@ -117,13 +117,24 @@ assert audio miri_pkgs '' "$(value "$out" miri_pkgs)"
 assert audio miri_matrix '[]' "$(value "$out" miri_matrix)"
 assert audio rtcheck true "$(value "$out" rtcheck)"
 
+# moiren-windows-sessions change: the row-model leaf plus its dependents (the
+# transport worker crate, service, app). Portable, so Linux lanes run it; the
+# leaf carries no unsafe, so no Miri surface. rt-check follows because the
+# transport crate is in the closure, as for any dependency-side edit.
+out=$(surfaces 'crates/moiren-windows-sessions/src/session_mixer.rs')
+assert sessions pkgs 'moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert sessions linux_pkgs 'moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert sessions lint_pkgs 'moiren-windows-sessions' "$(value "$out" lint_pkgs)"
+assert sessions miri_pkgs '' "$(value "$out" miri_pkgs)"
+assert sessions rtcheck true "$(value "$out" rtcheck)"
+
 # The audio crates live in a nested directory (crates/audio/<name>); their
 # changes must select themselves plus their dependents. An audio-clock change
 # fans out through the vad-protocol dev edge and windows-audio, and the Miri
 # matrix now carries the vad-protocol vad-pcm suites instead of windows-audio's.
 out=$(surfaces 'crates/audio/moiren-audio-clock/src/resample.rs')
-assert audio-clock pkgs 'moiren-audio-clock moiren-vad-protocol moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
-assert audio-clock linux_pkgs 'moiren-audio-clock moiren-vad-protocol moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert audio-clock pkgs 'moiren-audio-clock moiren-vad-protocol moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert audio-clock linux_pkgs 'moiren-audio-clock moiren-vad-protocol moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
 assert audio-clock lint_pkgs 'moiren-audio-clock' "$(value "$out" lint_pkgs)"
 assert audio-clock linux_lint_pkgs 'moiren-audio-clock' "$(value "$out" linux_lint_pkgs)"
 assert audio-clock miri_pkgs 'moiren-vad-protocol' "$(value "$out" miri_pkgs)"
@@ -306,8 +317,8 @@ assert unknown any true "$(value "$out" any)"
 out=$(surfaces 'crates/moiren-app/src/ui/shell.rs
 crates/moiren-engine/src/buffer.rs
 docs/notes.md')
-assert mixed pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
-assert mixed linux_pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
+assert mixed pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert mixed linux_pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service' "$(value "$out" linux_pkgs)"
 assert mixed lint_pkgs 'moiren-engine moiren-app' "$(value "$out" lint_pkgs)"
 assert mixed linux_lint_pkgs 'moiren-engine' "$(value "$out" linux_lint_pkgs)"
 
@@ -343,7 +354,7 @@ assert engine-tests-only linux_test_features 'moiren-engine/mp3,moiren-engine/fl
 # Test fixture data is consumed across crates (the app reads engine media
 # fixtures), so a fixture edit keeps the full downstream closure.
 out=$(surfaces 'crates/moiren-engine/tests/fixtures/media/sine.wav')
-assert engine-fixture pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert engine-fixture pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
 assert engine-fixture rtcheck true "$(value "$out" rtcheck)"
 
 # An examples-only change prunes exactly like a tests-only change.
@@ -365,7 +376,7 @@ assert features-app linux_test_features '' "$(value "$out" linux_test_features)"
 # A mixed src+tests change still fans out.
 out=$(surfaces 'crates/moiren-engine/src/buffer.rs
 crates/moiren-engine/tests/host/recording.rs')
-assert mixed-src-tests pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
+assert mixed-src-tests pkgs 'moiren-engine moiren-app-model moiren-audio-clock moiren-project moiren-vad-protocol moiren-plugin-host moiren-windows-sessions moiren-windows-audio moiren-service moiren-app' "$(value "$out" pkgs)"
 
 printf 'detect-changes self-test: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

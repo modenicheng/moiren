@@ -26,7 +26,7 @@ Moiren is a Rust 2024 workspace for Windows real-time audio. This file holds onl
 
 ## Repository at a glance
 
-`core` + `signal` + `plugins` are leaves → `engine` → `audio-clock` / `vad-protocol` (`crates/audio/`) → `windows-audio` → `service` → `app` (gpui-kit UI). Between them sit the leaf crate `moiren-i18n` under `crates/foundation/`, the app-layer crates under `crates/app/` (`app-model` on `core` + `engine`; `project` on `app-model` + `i18n`; `service` owns lifecycle and candidate edits) and the desktop crates under `crates/desktop/` (`plugin-host` on `core` + `engine` + `plugins`; `ui-kit` for shared GPUI controls and tokens). The C++ VAD driver lives in `driver/`, the rt-check harness and audio-hack-lab in `tools/`, support scripts in `scripts/`, shared logos in `assets/`. Detailed layout: [repository.md](docs/development/repository.md).
+`core` + `signal` + `plugins` are leaves → `engine` → `audio-clock` / `vad-protocol` (`crates/audio/`) → `windows-audio` → `service` → `app` (gpui-kit UI), with the `moiren-windows-sessions` leaf (session row models) beside `windows-audio`. Between them sit the leaf crate `moiren-i18n` under `crates/foundation/`, the app-layer crates under `crates/app/` (`app-model` on `core` + `engine`; `project` on `app-model` + `i18n`; `service` owns lifecycle and candidate edits) and the desktop crates under `crates/desktop/` (`plugin-host` on `core` + `engine` + `plugins`; `ui-kit` for shared GPUI controls and tokens). The C++ VAD driver lives in `driver/`, the rt-check harness and audio-hack-lab in `tools/`, support scripts in `scripts/`, shared logos in `assets/`. Detailed layout: [repository.md](docs/development/repository.md).
 
 ## Change flow
 
