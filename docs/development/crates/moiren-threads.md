@@ -23,15 +23,19 @@ registration contract.
   next to `thread::Builder::spawn`, move the guard into the closure and make
   `ThreadGuard::enter` the closure's first statement. Every new spawn site
   registers. Dropping the guard unregisters the row.
-- After `enter`, a realtime thread never touches the registry again: one
-  `GetCurrentThreadId` call and one relaxed atomic store, plus the CLAP tag
-  prime at boot. Rows are keyed by OS thread id; duplicated names get
-  instance ordinals at snapshot time.
-- `ThreadGuard::enter` is the single entry point where a realtime thread
-  enters the engine; it primes CLAP's lazy per-thread tag here so the first
-  audio block stays allocation-free. That is this crate's only, deliberate
-  dependency on [moiren-plugins](moiren-plugins.md); no other `moiren-*` crate
-  is a dependency, and engine state never enters here.
+- `ThreadGuard::enter` takes no registry lock: it records the thread id with
+  one relaxed compare-exchange (a later `enter` keeps the first id; `thread_id`
+  reads it with a relaxed load) and, for `ThreadClass::Rt` rows only, runs the
+  one-time CLAP tag prime at boot so the first audio block stays allocation-free.
+  Rows are keyed by OS thread id; duplicated names get instance ordinals at
+  snapshot time.
+- `ThreadGuard::enter` is the single entry point where a spawned thread
+  reports itself, and only `Rt` rows prime CLAP. That is this crate's only,
+  deliberate dependency on [moiren-plugins](moiren-plugins.md); no other
+  `moiren-*` crate is a dependency, and engine state never enters here.
+- `Drop` still takes the registry lock to unregister the row. Keep the guard
+  alive for the thread's active phase and drop it outside RT (for example as
+  the thread exits); `enter` does not detach the guard from the registry.
 - The public API is unchanged from the former `moiren_engine::threads`;
   consumers import `moiren_threads` directly. Engine keeps no `threads`
   module and no compatibility re-export, so the compiler rejects old paths.

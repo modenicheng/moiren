@@ -61,10 +61,11 @@ compatibility re-export.
   claim_lease()` / `RecorderLease` (reader access, revocation-aware
   `finished`, `Drop` returns the reader to the slot). This crate only drives
   them; it never reaches into slot internals.
-- The `mp3`/`flac` features gate encoder creation, not the encoding types:
-  `Mp3Encoding`/`FlacEncoding` compile without the features so preferences
-  and documents can carry them. Consumers pass their own `mp3`/`flac`
-  features through (`moiren-recorder/mp3`, `moiren-recorder/flac`).
+- The `mp3`/`flac` features gate the sink module and all of its public
+  exports together: with the feature off, `Mp3Encoding`/`FlacEncoding` and
+  the associated types and entry points do not exist. Consumers pass their
+  own `mp3`/`flac` features through (`moiren-recorder/mp3`,
+  `moiren-recorder/flac`).
 
 ## Verification
 

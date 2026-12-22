@@ -18,7 +18,7 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/audio/moiren-vad-protocol` | VAD 驱动 ABI v2 契约、PCM 槽位簿记、引擎桥与 cfg(windows) 直连 owner | [moiren-vad-protocol](crates/moiren-vad-protocol.md) |
 | `crates/moiren-windows-audio` | 专业音频后端：WASAPI Shared/Exclusive、ASIO、引擎侧 capture/render、VAD 传输适配、探针 | [moiren-windows-audio](crates/moiren-windows-audio.md) |
 | `crates/moiren-windows-sessions` | 会话混音器行模型：应用会话行、可执行图标像素、无锁应用 meter 读数（叶子 crate） | [moiren-windows-sessions](crates/moiren-windows-sessions.md) |
-| `crates/foundation/moiren-i18n` | 共享 zh-CN/en 目录、`UiLanguage` 与全仓 `t!` 入口 | [moiren-i18n](crates/moiren-i18n.md) |
+| `crates/foundation/moiren-i18n` | 共享 `locales/zh-CN.yml` 单文件 en/zh-CN 目录、`UiLanguage` 与全仓 `t!` 入口 | [moiren-i18n](crates/moiren-i18n.md) |
 | `crates/foundation/moiren-threads` | 进程级线程登记表：`register_thread`、`ThreadGuard`、`ThreadClass`、`snapshot`（依赖 `moiren-plugins` 的叶子 crate） | [moiren-threads](crates/moiren-threads.md) |
 | `crates/app/moiren-app-model` | 服务/文档/UI 共用的纯值域（会话、导出、节点状态、播放列表、卡片投影） | [moiren-app-model](crates/moiren-app-model.md) |
 | `crates/app/moiren-project` | 项目/偏好文档格式、版本迁移、磁盘存储、启动文档与日志路径约定 | [moiren-project](crates/moiren-project.md) |
@@ -26,7 +26,7 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 | `crates/app/moiren-service` | 候选图、操作请求、托管生命周期、后台任务与快照 | [moiren-service](crates/moiren-service.md) |
 | `crates/desktop/moiren-ui-kit` | GPUI 共享主题、控件与交互辅助 | [moiren-ui-kit](crates/moiren-ui-kit.md) |
 | `crates/moiren-app` | CLI、桌面壳、页面、服务投影与资源加载 | [moiren-app](crates/moiren-app.md) |
-| `driver/vad` | 独立的 C++ ACX/KMDF 虚拟音频驱动（x64，VS + WDK） | `driver/README.md`、`driver/vad/STATUS.md` |
+| `driver/vad` | 独立的 C++ ACX/KMDF 虚拟音频驱动实验源码（x64，VS + WDK；不随正式版发行） | `driver/README.md`、`driver/vad/STATUS.md` |
 | `tools/rt-check` | 独立 Cargo workspace，用 `#[path]` 影子编译原生 RT 契约测试 | `tools/rt-check` |
 | `tools/gen-icons` | 独立 Cargo workspace，把品牌 SVG 预渲染为 `assets/generated/`（自带 lock） | [moiren-app](crates/moiren-app.md) |
 | `tools/audio-hack-lab` | 实验脚本与结论报告；日志不上库 | `tools/audio-hack-lab` |
@@ -41,11 +41,11 @@ Moiren 是 Rust 2024 workspace，面向 Windows 实时音频：可编辑 `Logica
 
 ```
 core, signal, plugins → engine → audio-clock / vad-protocol → windows-audio → service → app
-plugins → threads → engine
+plugins → threads → engine / plugin-host
 audio-clock → windows-sessions → windows-audio
 core, engine → app-model → project → service
 i18n → project
-core, engine, plugins → plugin-host → service
+core, engine, plugins, threads → plugin-host → service
 i18n → ui-kit → app
 engine → recorder → project / service → app
 engine → media → service → app
@@ -61,9 +61,9 @@ engine → media → service → app
 - `moiren-media`（`crates/audio/`）只做控制侧媒体播放管线：只依赖 `moiren-engine` 与 `moiren-threads`，不得依赖平台 transport 或 UI crate；decode 与文件 IO 只在 session worker 线程上运行。
 - `moiren-windows-sessions` 是叶子：只依赖 `moiren-audio-clock` 与 `windows`（图标提取），不得依赖 `moiren-windows-audio`；边保持 transport → sessions 单向。
 - `moiren-windows-audio` 不依赖 app；`moiren-app` 是栈顶，可依赖所有库 crate。
-- `moiren-i18n`（`crates/foundation/`）与 `crates/app/` 下的 `moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`i18n` 是不依赖任何 `moiren-*` crate 的叶子，`app-model` 只依赖 `core` 与 `engine`，`project` 可以引用 `core`、`engine`、`app-model` 与 `i18n`，不能反向依赖服务。
+- `moiren-i18n`（`crates/foundation/`）与 `crates/app/` 下的 `moiren-app-model`、`moiren-project` 只做纯值与文档持久化：不依赖平台 transport，不依赖 UI crate；`i18n` 是不依赖任何 `moiren-*` crate 的叶子，`app-model` 只依赖 `core` 与 `engine`，`project` 可以引用 `core`、`engine`、`app-model`、`i18n` 与 `recorder`，不能反向依赖服务。
 - `moiren-service` 依赖文档、模型、引擎和宿主的可移植接口，不依赖桌面应用或 GPUI；桌面负责投影与交互。
-- `crates/desktop/` 下的 `moiren-plugin-host` 只依赖 `core`、`engine`、`plugins`（Windows 下再加 `windows` crate）；不得依赖 service、project 文档层或任何 UI crate。
+- `crates/desktop/` 下的 `moiren-plugin-host` 只依赖 `core`、`engine`、`plugins`、`threads`（Windows 下再加 `windows` crate）；不得依赖 service、project 文档层或任何 UI crate。
 - `moiren-ui-kit` 只依赖 `gpui-kit`、`moiren-i18n` 与 `rust-i18n`，不依赖 app、服务或音频模型。
 - 新增跨 crate 依赖前，先确认方向没有反向、没有把平台细节带进 core/engine。
 
@@ -76,7 +76,7 @@ engine → media → service → app
 
 ## 新增 crate / 目录 / feature gate
 
-`crates/` 的子目录按层分组：`foundation/` 放引擎之下的叶子 crate，`audio/` 放音频时钟与 VAD 协议，`app/` 放应用层的可移植 crate，`desktop/` 放桌面宿主与共享 UI 库。分组目录只表达层位，层级仍以各 crate `Cargo.toml` 的 `tier` 为准。
+`crates/` 的子目录按层分组：`foundation/` 放引擎之下的叶子 crate，`audio/` 放音频时钟、VAD 协议、录音与媒体播放管线，`app/` 放应用层的可移植 crate，`desktop/` 放桌面宿主与共享 UI 库。分组目录只表达层位，层级仍以各 crate `Cargo.toml` 的 `tier` 为准。
 
 必须同 PR 完成：
 

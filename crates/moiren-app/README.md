@@ -5,16 +5,16 @@
 - Graph、Mixer、Matrix、Devices 共用服务端的 LogicalGraph。Settings 从齿轮进入，返回时保留工作区与选择。
 - Devices 配置各设备的流参数并查看状态。Graph 的物理输入和输出可分别选择 ASIO 或 WASAPI，同一张图支持一个 ASIO 驱动与多个 WASAPI 端点。设置里的 Windows 默认设备选项只控制无恢复项目时的自动启动，不改变已绑定的节点。
 - Graph 添加、删除节点，Inspector 调参数与 Bus 输入；在 Matrix 选择端口交点并连接、断开或编辑路由增益。图编辑自动应用：兼容更新经 EngineHost 在块边界生效并保留原音频 owner，界面区分候选与引擎确认的活动 revision。设备或 IO 集合变化可以重建会话。
-- Node library 现在可创建 EQ、Gate、Limiter、Delay、Channel Mapper、Channel Splitter、Recorder、Meter 和 Spectrum Analyzer；Inspector 通过服务端候选图编辑真实配置。观察节点的 recording、metering 和 spectrum 资源由托管 host 自动准备，编辑期间保持 candidate 状态。
+- Node library 覆盖全部 21 个模板：Physical input、Virtual device、Tone generator、Media playlist；Gain、Balance、Compressor、Parametric EQ、Gate、Expander、Ducker、Limiter、Delay、VST3/CLAP plug-in；Recorder、Level meter、Spectrum analyzer；Mix bus、Channel mapper、Channel Splitter；Device output。Inspector 通过服务端候选图编辑真实配置。观察节点的 recording、metering 和 spectrum 资源由托管 host 自动准备，编辑期间保持 candidate 状态。
 - Routing 分组中的 Channel Splitter 默认接收立体声，并将各输入声道按顺序映射到独立的单声道端口。项目保存各边所连接的具体端口。旧项目中的 Rack 节点不再受支持，不提供自动迁移。
 - EQ 侧栏可增删、旁通和精调最多 24 段，双击曲线空白可新增，拖动频段点可改频率和增益。
 - Recorder 卡片与 Inspector 显示录音状态、已录时长和预计剩余时间，均隐藏文件名与路径。已录时长来自文件接收的音频帧，暂停间隔不计入。录音前和结束后按设定的目录与格式预估可录时长，录音期间按实际输出磁盘与当前文件编码估算。目录尚不存在或空间无法读取时显示 `—`。
 - 虚拟播放设备的输入卡片列出该端点上的 Windows 应用会话：点击应用图标切换该应用的会话静音（静音时图标变灰，状态以 Windows 回读为准），拖动左侧手柄可把应用移到另一个虚拟输入；越过拖动阈值后整行跟随指针显示，松手才提交。
-- `ui::monitoring::NodeReductions` 为 Graph 提供按 `NodeId` 查询的 Compressor / Limiter 实时增益衰减。调用方在监控 tick 传入完整可见节点集，隐藏、最小化或离开页面时传入空集。`Some(0.0)` 表示实际测得无衰减，`None` 表示当前没有新鲜读数。
+- `ui::monitoring::NodeReductions` 为 Graph 提供按 `NodeId` 查询的 Compressor / Gate / Expander / Ducker / Limiter 实时增益衰减；同模块的 `DetectorLevels` 单独提供 Ducker 的检测器峰值幅度。调用方在监控 tick 传入完整可见节点集，隐藏、最小化或离开页面时传入空集。`Some(0.0)` 表示实际测得无衰减，`None` 表示当前没有新鲜读数。
 - Mixer 的推子、Balance、Mute、Dim、Mono、Swap 提交真实音频请求，反馈区分 Requested、Accepted、Applied。Peak、RMS 仅显示对应节点的真实观测。
 - 项目菜单可打开、保存完整候选图和布局；加载不启动音频。密度和延迟档位偏好保存在用户配置目录，项目缺失设备仍保留稳定身份。
 
-Windows 桌面驱动支持多输入、多输出的双声道图，以及 Gain、Pan、Bus、Compressor。每个 IO 节点独立绑定资源；首个输出为 master，其余输出使用独立时钟桥。Settings 可选择 Compatible / Balanced / Low 延迟档位，保存后下次启动生效（见[托管路由与低延迟](../../docs/designs/14-managed-routing-low-latency.md)），并查看各原生流的实际周期与时钟统计；CPU、端到端延迟和 XRUN 没有对应观测时显示 `—`。
+Windows 桌面驱动支持多输入、多输出的双声道图，以及现行节点：Input / Output、Gain、Balance（含 Mono / Swap）、Bus、Compressor、EQ、Gate、Expander、Ducker、Limiter、Delay、Channel mapper、Channel Splitter、Recorder、Media playlist、Level meter、Spectrum analyzer 与 Plugin。每个 IO 节点独立绑定资源；首个输出为 master，其余输出使用独立时钟桥。Settings 可选择 Compatible / Balanced / Low 延迟档位，保存后下次启动生效（见[托管路由与低延迟](../../docs/designs/14-managed-routing-low-latency.md)），并查看各原生流的实际周期与时钟统计；CPU、端到端延迟和 XRUN 没有对应观测时显示 `—`。
 
 音频设置和设备覆盖配置均可单独保存。「应用音频」使用已保存的设置。设备缓冲可直接输入帧数；留空沿用原有延迟策略或驱动默认。打开设备详情后会在后台查询当前模式、采样率和格式的缓冲能力。编辑过程不拦截输入；保存或应用时才检查帧数与已知硬件约束。查不到的能力会标为未知，由实际开流确认，不当作已支持。
 
@@ -35,9 +35,9 @@ cargo test --locked -p moiren-app --features gpui-test
 cargo run --locked -p moiren-app --features gpui-test --example ui_capture
 ```
 
-`ui_capture` 使用真正的 shell 和 GPUI 原生渲染器，在 1440×900、1024×720 逻辑尺寸分别导出各页面与状态，然后退出；页面截图逐张等到窗口静止后再拍，设备目录取自固定夹具，所以同一份代码连拍的页面截图逐字节一致——前提是采集期间指针不停在采集窗口上。等待判据、例外（状态栏面板截图、meter 追踪）与夹具内容见 [crate 指南的 Verification 一节](../../docs/development/crates/moiren-app.md#verification)。图像默认保存在 `docs/designs/screenshots/application/`，第一个参数可改输出目录；物理像素随显示缩放比例变化。
+`ui_capture` 的截图场景、默认输出目录与稳定性判据见 [crate 指南的 Verification 一节](../../docs/development/crates/moiren-app.md#verification)。
 
-headless 应用负责 engine 的装配、控制和生命周期，默认运行软件 IO 全链路：
+`--gain` 不打开 GUI，而是运行 headless 的 `OfflineApp`，默认装配软件 IO 全链路：
 
 ```text
 interleaved input → AudioWriter → InputNode → Gain → OutputNode → AudioReader → interleaved output
@@ -46,12 +46,12 @@ interleaved input → AudioWriter → InputNode → Gain → OutputNode → Audi
 在仓库根目录运行：
 
 ```sh
-cargo run --locked -p moiren-app
-cargo run --locked -p moiren-app -- --gain 0.25
+cargo run --locked -p moiren-app                # 打开桌面 GUI
+cargo run --locked -p moiren-app -- --gain 0.25 # 离线演示，初始增益 0.25
 cargo test --locked -p moiren-app
 ```
 
-默认演示 stereo f32、48 kHz Processing SR、可变 block 和一个 planar slab；输入和输出由独立预分配 sample ring 隔离。程序打印输入、处理后样本和边界诊断，不打开音频设备。
+离线演示默认 stereo f32、48 kHz Processing SR、最大 block 256 帧和一个 planar slab；输入和输出由独立预分配 sample ring 隔离。它不打开音频设备，打印 `ProcessReport` 和输出样本。
 
 library 的 `OfflineApp::process_interleaved` 接受等长、完整 frame 的输入/输出 slices，超过最大 block 自动拆分；空请求不推进时间。`set_gain` 经控制队列下发，`poll_applied` 返回运行确认；持续更新参数时需消费确认队列。`input_status` / `output_status` 返回有界队列中最新可用快照，队列满时的新快照可能已丢弃。
 
@@ -71,4 +71,4 @@ Windows 标题栏的 X 和 Alt+F4 会销毁桌面窗口、视图及 UI 仪表订
 
 标题栏 Logo 和工作区标签两侧的空白区域可以原生拖动窗口、双击最大化或还原；项目菜单、工作区标签和操作按钮不参与拖动。最大化按钮依据 Windows 当前状态在最大化与还原之间切换，保留正常窗口的恢复位置。
 
-托盘使用已有透明 Logo：Windows 系统浅色主题为紫色，深色主题为米白，主题切换后最多约一秒更新，与应用 UI 的主题偏好无关。应用和 EXE 图标固定使用紫色 Logo 与米白圆角背景；构建时从 `assets/logos/` 的 SVG 生成 16–256 像素多尺寸 ICO，无需运行时 SVG 解码。原始品牌 SVG 保持不变。
+托盘使用已有透明 Logo：Windows 系统浅色主题为紫色，深色主题为米白，主题切换后最多约一秒更新，与应用 UI 的主题偏好无关。应用和 EXE 图标固定使用紫色 Logo 与米白圆角背景；品牌与插件条图标由 `tools/gen-icons` 从 `assets/logos/` 与 `crates/moiren-app/assets/icons/` 的 SVG 预渲染到仓库根 `assets/generated/`（含多尺寸 `app/moiren.ico`、32 px 托盘/应用 RGBA 与 plugin-host 条图标），`build.rs` 只嵌入已生成的 ICO，不做运行时栅格化。原始品牌 SVG 保持不变。

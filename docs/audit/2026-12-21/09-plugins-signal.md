@@ -104,7 +104,7 @@ unsafe 合计：`unsafe` 关键字 771（块 441 / fn 213 / impl 13 / 其余为�
 - **建议**：二选一：① engine 在 RT 线程 boot（加载 plan 前）调用一个 `moiren_plugins` 导出的 `prime_rt_thread_tags()`（内部就是一次 `current_thread_tag()`），把分配挪出块路径；② 把 `THREAD_TAG` 改成可 const 初始化的方案（例如 per-thread tag 由宿主显式传递）。明确不做：不给 CLAP 之外的格式引入线程注册机制（VST2/VST3 无 thread-check 需求）。
 - **工作量**：S(<0.5 天)；**风险**：低（不触 FFI 语义；②涉及 std TLS 语义需确认）。unverified 部分：TLS 惰性存储经全局分配器分配是 std 的既定行为，本审计未做实验复现。
 
-### 09-k4 — VST3 宿主回调在插件可触路径上用阻塞锁，CLAP/VST2 同位回调却是原子/try_lock — [P2] · [RT] · [proven]
+### 09-k4 — VST3 宿主回调在插件可触路径上用阻塞锁，CLAP/VST2 同位回调却是原子/try_lock — [P1] · [RT] · [proven]
 - **证据**：`crates/moiren-plugins/src/vst3/host_objects.rs:148-169`（`performEdit`，可被插件在任意线程调用）：
   ```rust
   if let Ok(mut tx) = handler.ui_to_rt.lock() {   // :158 阻塞锁
@@ -171,4 +171,3 @@ unsafe 合计：`unsafe` 关键字 771（块 441 / fn 213 / impl 13 / 其余为�
 - `signal/tests/registry.rs`（1473 行）只做了 helper 函数名重复统计与抽样，未逐行读；`plugins/tests/sandbox.rs`（546 行）只确认了 `probe_candidates_sandboxed` 的消费面。
 - 09-k3 的"TLS 惰性存储经全局分配器分配"是 std 既定行为的引用而非本机实验复现，故标 high-confidence；其修复方案①（RT 线程预热入口）需要 engine 配合，未评估 engine 侧改动面。
 - `examples/probe.rs`（497 行）与 `examples/custom_block.rs`（95 行）仅粗读结构，未审输出契约。
-

@@ -156,10 +156,3 @@ commit 3218cb8，见 `<local-shots-dir>\BASELINE-MANIFEST.txt`，本机路径、
   且方案从"公开字段"变为"域分组 + 组内方法"）。
 - 采纳同审计 06-consolidation-plan 的 ST-3/ST-4/ST-6 相关项为 PR11+。
 - design 17 的全部不变式原样有效；本文不修改两级组件模型的任何规则。
-
-## 9. 截图（2026-12-11 补挂）
-
-节点库卡片改版截图（2026-10-30，随 `ee14a6f5` 一并提交）：
-
-- [screenshots/2026-10-30-library-cards/library-panel.png](screenshots/2026-10-30-library-cards/library-panel.png)（节点库面板卡片对齐）
-- [screenshots/2026-10-30-library-cards/graph-page.png](screenshots/2026-10-30-library-cards/graph-page.png)（图谱页整页）

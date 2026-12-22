@@ -1,6 +1,6 @@
 # 28 媒体播放列表节点：把本地音频文件当信号源
 
-状态：已实施（含 2026-12-12 迭代二的卡片改版与曲内定位，以及同日两轮实机反馈的修复），便携门禁以 CI 为准（PR #253）；**用户实机验收待做**（见 §7）。实施期间分支随主线 rebase，合并基线以 PR 为准。
+状态：已实施（含 2026-12-12 迭代二的卡片改版与曲内定位，以及同日两轮实机反馈的修复；2026-12-22 复核：#303=2a05e35e 已将控制侧播放管线抽为 `crates/audio/moiren-media`），便携门禁以 CI 为准（PR #253）；**用户实机验收待做**（见 §7）。实施期间分支随主线 rebase，合并基线以 PR 为准。
 本文是记录：先写用户看到的行为，再写拍板的决策与架构落点。实现与本文冲突时，先确认本文是否已被后续裁决取代。
 
 ## 1. 概述
@@ -109,9 +109,15 @@
 
 `NodeKind::MediaPlaylist`，`initial_ports` 为 0 输入、1 输出。其余按[新增 NodeKind 清单](../development/architecture.md)的编译强制触点补齐。
 
-### 4.2 engine
+### 4.2 media（`crates/audio/moiren-media`）
 
-`moiren-engine::media`：
+> 2026-12-22 复核（#303=2a05e35e）：控制侧播放管线已抽为 `crates/audio/moiren-media`；
+> `moiren-engine::media` 只保留实时端点（`media_source` 工厂、`MediaFeed` / `MediaGate`、
+> `MediaSettings`、`MediaSource` 的 `queued_frames()` / `gate()` 等）。解码、重采样、
+> 曲目分析、`PlaybackSession` 与 symphonia 依赖随管线迁到 `moiren-media`，下文所述
+> 控制侧行为属该 crate；环的 RT 端点仍属 engine。
+
+`moiren-media`（控制侧播放管线，依赖 `moiren-engine` 的实时端点）：
 
 - **环的两端**：`media_source(channels, settings)` 在控制侧分配一条交错 f32 的 SPSC 环，返回音频线程一侧的 `MediaSource` 与控制侧的 `MediaFeed`。两个端点的创建与释放都不在音频线程上。
 - **闸门**：`MediaGate`（Idle / Playing / Paused / Draining）是两侧共享的播放门。除 Playing 外，每个值的音频线程语义都是「输出静音、报告满帧、不算间断」；Draining 让旧音频在重新填充前排空。
@@ -125,7 +131,7 @@
 换环时续播的位置：听到的位置 = 锚点原点 +（已播帧 − 基线）；换到不同采样率的 owner 时在两个栅格之间换算；锚点随换环保存，所以换环期间发布的位置不归零、连续两次换环不回跳。
 
 - **曲内定位**（迭代二，R-4）：`PlaybackSession::seek(position_ms)` 在已加载的曲目内跳转。工作线程先把环里排队的音频排空（闸门 `Draining`），同时把锚点改写到目标位置——发布的位置从调用那一刻起就读目标值；环排空后把解码器移到目标帧、重置重采样器、以暂停闸门预填，最后持邮箱锁判决：等待中的停止作废这次定位，等待中的播放 / 暂停（以及折进 seek 的自动播放意图）决定续播还是停住。排空等不到消费者（音频没在跑）就停驻，等同一次加载：换环时按「听到的位置」续播，等价于完成定位；停止与重新加载都会作废它。定位不改 `load_id`、不置 `switching`、不改相位。
-- **曲目分析**（迭代二，R-6）：`media::analyze` 是控制侧的一次性离线分析。`read_tags` 读标题、艺术家（专辑艺术家回退）与内嵌封面字节——标签同时取自 probe 结果与格式读取器两份元数据日志，因为 symphonia 0.5.5 里 MP3 的 ID3v2（含封面）只挂在 probe 结果上；标签字符串按字符边界截到 256 字节，超过 8 MiB 的封面丢弃；容器损坏时保留已读到的标签。`analyze_peaks` 把整首曲子解码一次，经流式的 `PeakAccumulator`（1024 帧一桶）归一化成固定柱数的峰值（0..=255，最响的一柱读 255，静音全零）。两者都不碰音频线程。
+- **曲目分析**（迭代二，R-6）：`moiren_media::analyze` 是控制侧的一次性离线分析。`read_tags` 读标题、艺术家（专辑艺术家回退）与内嵌封面字节——标签同时取自 probe 结果与格式读取器两份元数据日志，因为 symphonia 0.5.5 里 MP3 的 ID3v2（含封面）只挂在 probe 结果上；标签字符串按字符边界截到 256 字节，超过 8 MiB 的封面丢弃；容器损坏时保留已读到的标签。`analyze_peaks` 把整首曲子解码一次，经流式的 `PeakAccumulator`（1024 帧一桶）归一化成固定柱数的峰值（0..=255，最响的一柱读 255，静音全零）。两者都不碰音频线程。
 
 ### 4.3 app 服务层
 

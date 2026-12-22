@@ -1,5 +1,11 @@
 # Mixer meter render isolation
 
+Status: historical measurement record (2026-10-27, with the steady-state
+follow-up and removed-experiment sections dated 2026-10-28). It is not current
+verification. The measured revision's type names are kept below; the current
+implementation keeps the same split under different types (see
+[Render boundary](#render-boundary)).
+
 Measured on Windows on 2026-10-27 using the production GPUI renderer in
 Release with `ui-profiler`. Baseline is commit `88d2774`; both sides use
 the same eight-node fake-backend graph, display, viewport, and capture path.
@@ -7,6 +13,13 @@ No physical audio devices are opened and no preferences are written.
 The percentile summary and event counts are retained in `timings.json`.
 
 ## Render boundary
+
+The type names in this section belong to the measured revision. The current
+implementation keeps the split but has reorganized it: each strip is a cached
+`StripPanel` behind a `PanelHost`, and the sibling hot meter layer is
+`MixerMeters`, mounted as `MixerMeterLayer`, in
+`crates/moiren-app/src/ui/pages/mixer/page.rs`. `MixerControls` and
+`MixerMeterFrame` no longer exist.
 
 - `MixerControls` caches the existing strip tree at its allocated page size.
 - A sibling `MixerMeterFrame` pumps observations during prepaint, after

@@ -8,7 +8,7 @@
 2. **预备执行计划**（`moiren-engine::compiler` + `host`）：绑定、plan、prepared storage 在控制侧构建，在块边界原子切换；退役 plan 回控制侧回收。
 3. **平台传输**（`moiren-windows-audio`）：WASAPI/ASIO/虚拟设备与原生 owner。平台类型不得泄漏进 core/engine 的公共契约。
 
-设计背景见 `docs/designs/02-engine-design.md`、`04-logical-graph.md`、`05-graph-compiler.md`、`14-managed-routing-low-latency.md`、`16-render-architecture.md`。
+设计背景见 `docs/designs/04-logical-graph.md`、`05-graph-compiler.md`、`14-managed-routing-low-latency.md`、`16-render-architecture.md`。
 
 ## 实时规则
 
@@ -29,7 +29,7 @@
 
 ## 新增 NodeKind（checklist）
 
-`NodeKind` 是闭合枚举，穷尽 match 是编译期安全网；**不要**改成运行时注册表（2026-11-09 审计 E-1 裁决）。新增变体必须更新以下编译强制触点（2026-11-11 核对；树变动后复核）：
+`NodeKind` 是闭合枚举，穷尽 match 是编译期安全网；**不要**改成运行时注册表。新增变体必须更新以下编译强制触点（树变动后复核）：
 
 1. `moiren-core`：`NodeKind` 与 `port_layout(channels)`，在 `crates/moiren-core/src/graph/model.rs`。`Plugin` 的端口集合只能经 `LogicalGraph::sync_plugin_ports` 改变。
 2. `moiren-engine`：`Binding<S>`、`NodeBindings::bind_*` 与穷尽 `validate` match，在 `crates/moiren-engine/src/compiler/bindings.rs`。

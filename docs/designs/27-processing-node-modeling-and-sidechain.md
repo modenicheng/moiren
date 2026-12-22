@@ -1,6 +1,6 @@
 # 处理节点重新建模与侧链（Sidechain）架构计划
 
-> 状态：已实施（部分）（2026-12-12，基线 `main @ 3ee39f14`）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已并入 main；S3c-3 只落地公共分段控件与有效检测源观测（#272），Inspector 侧链面板、试听徽标与有效来源显示未做，其验收未达成；S5 收口与真机验收未完成\
+> 状态：已实施（部分）（2026-12-12，基线 `main @ 3ee39f14`；2026-12-22 复核）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已并入 main；S3c-3 落到底层有效检测源观测（#272）、公共分段控件与 Ducker Inspector 的 Audition / HPF / LPF / Stereo Link 控件，有效来源已用于工作点 / GR 着色；Compressor / Gate / Limiter / Expander 仍无 Inspector 侧链面板、文字来源显示与试听徽标，退出条件未满足；S5 收口与真机验收未完成\
 > 范围：`moiren-core`、`moiren-plugins`、`moiren-engine`、`moiren-app`（含内置动力学处理器、第三方 VST3 / CLAP / VST2 插件与全视图 UI）
 
 **v2 修订记录（2026-12-10，依审计反馈）**
@@ -20,6 +20,12 @@
 - S3c-3（#272）只合并了公共分段控件（任务 41）与有效检测源观测的应用层接入（任务 44a）；Inspector 侧链面板（任务 42）、试听徽标（任务 43）与有效来源只读显示（任务 44b）未做，退出条件未满足。
 - 未做项的登记与证据见 [docs/TODO.md](../TODO.md) 的 2026-12-12 侧链条目；S5 的 §6.2 真机验收矩阵与验收结果仍待补。
 
+**2026-12-22 更新注记**
+
+- **Ducker Inspector** 已有 Audition、HPF / LPF 开关与频率、Stereo Link 等侧链控件（`ui/inspector/node_inspector/ducker.rs`）；这缩小了 2026-12-12“Inspector 侧链面板未做”的范围，且只覆盖 Ducker。Ducker 没有检测源三态选择。
+- **有效来源** 已随 `DynamicsPoint.source` 用于工作点与 Inspector GR 条的着色（外部来源用侧链色）；服务层的 `SignalTopics::node_effective_sources` 仍没有 UI 消费者，文字来源显示未做。
+- **Compressor / Gate / Limiter / Expander** 仍无 Inspector 侧链面板、文字来源显示与试听徽标；S3c-3 验收未达成。S5 收口与真机验收未完成；登记见 [docs/TODO.md](../TODO.md) 的 2026-12-12 侧链条目。
+
 ---
 
 ## 1. 背景与现状诊断
@@ -37,20 +43,20 @@
 
 3. **编译器对全部输入端口一视同仁（`moiren-engine::compiler`）**  
    [plan.rs](../../crates/moiren-engine/src/compiler/plan.rs)（`:321-377`）对每个输入端口（含未连接）都分配槽位并加入 `reads`，未连接端口得到持久全零静音槽。对侧链端口，未连线必须明确区分于“连接了静音信号”。  
-   存储优化器只对 `transport_interchangeable()` 为真的内核做原位折叠（[plan.rs:434](../../crates/moiren-engine/src/compiler/plan.rs#L434)），目前只有 Eq / Gain / Pan 满足；Compressor / Gate / Limiter 用默认 `false`，`PluginProcessor` 显式返回 `false`。因此 [storage.rs](../../crates/moiren-engine/src/compiler/storage.rs) 的折叠逻辑不在本期改动范围。底层 [buffer.rs](../../crates/moiren-engine/src/buffer.rs) 已支持 `InPlace` 主对与额外只读输入共存（[tests/buffer.rs:198](../../crates/moiren-engine/tests/buffer.rs#L198)）。
+   存储优化器只对 `transport_interchangeable()` 为真的内核做原位折叠（[plan.rs:434](../../crates/moiren-engine/src/compiler/plan.rs#L434)），目前只有 Eq / Gain / Pan 满足；Compressor / Gate / Limiter 用默认 `false`，`PluginProcessor` 显式返回 `false`。因此 [storage.rs](../../crates/moiren-engine/src/compiler/storage.rs) 的折叠逻辑不在本期改动范围。底层 [buffer.rs](../../crates/moiren-engine/src/buffer.rs) 已支持 `InPlace` 主对与额外只读输入共存（[tests/buffer/mod.rs:198](../../crates/moiren-engine/tests/buffer/mod.rs#L198)）。
 
 4. **运行时热切换阻断侧链热插拔（`moiren-engine::runtime`）**  
    复用判定有三处相关：宿主在 [updates.rs](../../crates/moiren-engine/src/host/supervisor/updates.rs)（`:268-300`）按“节点未变且 `NodeConfig::same_structure` 成立”决定是否预约复用；[swap.rs:725-732](../../crates/moiren-engine/src/runtime/swap.rs#L725) 要求 `a.io == b.io`；[reservation.rs:21-27](../../crates/moiren-engine/src/runtime/swap/reservation.rs#L21) 的 `ReservedProcessor::validate_io` 做全量 IO 结构相等比较。侧链插拔会改变 `PreparedIo` 的输入数，后两处都会拒绝复用，处理器被迫重建。  
-   重建的代价需准确表述：音频实例重建时，[win.rs:713-728](../../crates/moiren-app/src/plugin_host/win.rs#L713) 已会把新 controller 挂回原窗口；丢失的是插件原生视图状态与 DSP 内部状态（包络、滤波器、尾音），窗口本身不关。
+   重建的代价需准确表述：音频实例重建时，[win/mod.rs:537-549](../../crates/desktop/moiren-plugin-host/src/win/mod.rs#L537) 已会把新 controller 挂回原窗口；丢失的是插件原生视图状态与 DSP 内部状态（包络、滤波器、尾音），窗口本身不关。
 
 5. **内置动力学处理器检测源单一且控制单薄（`moiren-engine`）**  
    三个处理器分别位于 `compressor.rs` / `gate.rs` / `limiter.rs`，[dynamics.rs](../../crates/moiren-engine/src/processor/builtin/dynamics.rs) 只放共享辅助，其中 `validate_linked_io`（`:139`）要求恰好 1 个输入。检测器是全声道取最大值的单联动峰值检测，没有侧链源切换、试听、侧链滤波或链接比例。
 
 6. **内置状态的两套建模中，债在 `BuiltinState` 一侧（`moiren-app`）**  
-   `Compressor` 独立挂在 `GraphNodeState.compressor`（[service/graph.rs:35](../../crates/moiren-app/src/service/graph.rs#L35)）是**有意为之**：[preparation.rs:244-247](../../crates/moiren-app/src/service/graph/preparation.rs#L244) 的注释写明其目的是让参数编辑不改变 `NodeConfig`。Gate / Limiter / Eq 走 `BuiltinState`，把完整设置烤进 `NodeConfig`，参数一改 `same_structure` 就不成立，下一次结构重建会丢失处理器状态。
+   `Compressor` 独立挂在 `GraphNodeState.compressor`（[app-model/graph.rs:24](../../crates/app/moiren-app-model/src/graph.rs#L24)）是**有意为之**：[preparation.rs:372-376](../../crates/app/moiren-service/src/service/graph/preparation.rs#L372) 的注释写明其目的是让参数编辑不改变 `NodeConfig`。Gate / Limiter / Eq 走 `BuiltinState`，把完整设置烤进 `NodeConfig`，参数一改 `same_structure` 就不成立，下一次结构重建会丢失处理器状态。
 
 7. **应用层普遍按 `node.inputs()` 泛型枚举，持久化严格校验端口数（`moiren-app`）**  
-   卡片高度与端口锚点（[graph_canvas.rs:205-209, 420](../../crates/moiren-app/src/ui/pages/graph/graph_canvas.rs#L205)、[layout.rs:231-243](../../crates/moiren-app/src/ui/pages/graph/graph_canvas/layout.rs#L231)）、Matrix 列（[matrix.rs:44](../../crates/moiren-app/src/ui/pages/matrix.rs#L44)）、Inspector 端口行（[node_inspector.rs:263-268](../../crates/moiren-app/src/ui/pages/graph/node_inspector.rs#L263)）、Mixer 输入上限与 `lowest_free_input`（[routing.rs:256, 931-945](../../crates/moiren-app/src/ui/pages/mixer/routing.rs#L931)）都会把新增端口当作普通输入；body drop 取离光标最近的输入端口（[frame.rs](../../crates/moiren-app/src/ui/pages/graph/graph_canvas/frame.rs) 的 `connection_candidate`）。[project/graph.rs:305-310](../../crates/moiren-app/src/project/graph.rs#L305) 校验 `input_count`，被拒的 autosave 只打印一行即被丢弃（[storage.rs:117-122](../../crates/moiren-app/src/project/storage.rs#L117)）。
+   卡片高度与端口锚点（[graph_canvas.rs:205-209, 420](../../crates/moiren-app/src/ui/pages/graph/graph_canvas.rs#L205)、[layout.rs:231-243](../../crates/moiren-app/src/ui/pages/graph/graph_canvas/layout.rs#L231)）、Matrix 列（[matrix.rs:44](../../crates/moiren-app/src/ui/pages/matrix.rs#L44)）、Inspector 端口行（[node_inspector.rs:315-340](../../crates/moiren-app/src/ui/inspector/node_inspector.rs#L315)）、Mixer 输入上限与 `lowest_free_input`（[routing.rs:256, 931-945](../../crates/moiren-app/src/ui/pages/mixer/routing.rs#L931)）都会把新增端口当作普通输入；body drop 取离光标最近的输入端口（[frame.rs](../../crates/moiren-app/src/ui/pages/graph/graph_canvas/frame.rs) 的 `connection_candidate`）。[project/graph.rs:404-413](../../crates/app/moiren-project/src/graph.rs#L404) 校验 `input_count`，被拒的 autosave 只打印一行即被丢弃（[storage.rs:112-122](../../crates/app/moiren-project/src/storage.rs#L112)）。
 
 **与在途工作线的关系**
 
@@ -349,7 +355,7 @@ pub struct PluginProcessAudio<'a> {
 - [sandbox.rs](../../crates/moiren-plugins/src/sandbox.rs)：`merge_probe` 完整透传 `live.buses`（含所有 `aux_inputs`），并同步更新钉住“哪些字段取自实例”的 `probe_merges_only_live_capability_fields`。
 - [tests/fixtures/gain_plugin.rs](../../crates/moiren-plugins/tests/fixtures/gain_plugin.rs)：新增一个三格式同源的 **Sidechain Modulator / Ducker 测试插件**（VST3: Main 2ch + Aux 2ch；CLAP: Main 2ch + Sidechain 2ch；VST2: 4in / 2out），测试输出幅度受侧链信号实时调制、未连线时仅按主信号直通。
 - **零分配证据**：`moiren-plugins` 目前没有任何分配计数设施。在 `tests/plugin_ffi.rs` 的测试二进制内新增线程局部分配计数器（镜像 `moiren-engine/tests/runtime/allocation.rs`），只统计宿主侧分配；测试插件自身链接独立的 std，其内部分配不在宿主责任范围内。
-- **缓存版本**：`PluginDescriptor` 的序列化形状一变，[plugin_cache.rs](../../crates/moiren-app/src/service/plugin_cache.rs) 的 `CACHE_VERSION` 就在**同一个 PR** 内从 `4` 升到 `5`（旧缓存自动失效重扫），并更新 `missing_corrupt_and_obsolete_versions_are_empty` 覆盖版本 4。
+- **缓存版本**：`PluginDescriptor` 的序列化形状一变，[plugin_cache.rs](../../crates/app/moiren-service/src/service/plugin_cache.rs) 的 `CACHE_VERSION` 就在**同一个 PR** 内从 `4` 升到 `5`（旧缓存自动失效重扫），并更新 `missing_corrupt_and_obsolete_versions_are_empty` 覆盖版本 4。
 
 ---
 
@@ -480,14 +486,14 @@ pub struct SidechainSettings {
 
 #### 4.5.1 内置节点状态与参数
 
-- **方向修正（R-7）**：Compressor 的独立建模是正确范式，统一的方向是让 Gate / Limiter 学习它。Gate / Limiter 在 [preparation.rs](../../crates/moiren-app/src/service/graph/preparation.rs) 中改为“静态默认 `NodeConfig` + `DesiredParameter` 下发初值”，参数编辑不再改变 `NodeConfig`，`same_structure` 始终成立。
+- **方向修正（R-7）**：Compressor 的独立建模是正确范式，统一的方向是让 Gate / Limiter 学习它。Gate / Limiter 在 [preparation.rs](../../crates/app/moiren-service/src/service/graph/preparation.rs) 中改为“静态默认 `NodeConfig` + `DesiredParameter` 下发初值”，参数编辑不再改变 `NodeConfig`，`same_structure` 始终成立。
 - Compressor 保持 `GraphNodeState.compressor` 与 `GraphEdit::SetCompressor` 不变；收编进 `BuiltinState` 不在本期（需要迁移文档字段，收益仅为存储形态统一）。
 - 三个处理器的新增参数全部经 `DesiredParameter` 下发（含全部侧链参数），调节任何实时参数**均不触发结构重编译**。
 
 #### 4.5.2 插件扫描缓存与节点绑定同步
 
-- **扫描缓存**：[plugin_cache.rs](../../crates/moiren-app/src/service/plugin_cache.rs) 的 `CACHE_VERSION` 随 `PluginDescriptor` 序列化形状的变化在同一个 PR 内从 `4` 升到 `5`（§4.2.6）。
-- **`GraphEdit::BindPlugin` 原子端口同步**（[edit.rs](../../crates/moiren-app/src/service/graph/edit.rs)）：
+- **扫描缓存**：[plugin_cache.rs](../../crates/app/moiren-service/src/service/plugin_cache.rs) 的 `CACHE_VERSION` 随 `PluginDescriptor` 序列化形状的变化在同一个 PR 内从 `4` 升到 `5`（§4.2.6）。
+- **`GraphEdit::BindPlugin` 原子端口同步**（[edit.rs](../../crates/app/moiren-service/src/service/graph/edit.rs)）：
   - 绑定或替换插件时，根据 `entry.descriptor.buses` 调用 `LogicalGraph::sync_plugin_ports(node, main_ch, &sc_nominals)`，在同一次事务与单个 Undo 步骤中完成主声道宽度适配与侧链端口同步。
   - 若目标插件支持侧链且旧节点已有侧链连线，**保留该连线不断开**；若目标插件无侧链但旧节点侧链已连线，显式断开该侧链边（纳入同一步 Undo，撤销后连线完整恢复）或按用户确认策略提示。
 - **描述符与实例对账（R-10）**：
@@ -495,14 +501,14 @@ pub struct SidechainSettings {
   - 加载工程时，`Plugin` 节点先按文档记录的 `sidechain_inputs` 恢复端口，插件暂时缺失也能保住连线；插件可用后按描述符 `sync_plugin_ports` 对账，对不上的连线按类型化故障报告。
 - **连线交互与 `Auto` 语义联动**：默认 `SidechainSource::Auto` 具备“连上线即走外部侧链，断线即回内部侧链”的语义，用户拖线到三角端口后无需额外点任何开关即可听到效果；需要对比或锁定时在 Inspector 切到 `Int` 或 `Ext`。
 
-#### 4.5.3 项目文件向后兼容（`crates/moiren-app/src/project/graph.rs`）
+#### 4.5.3 项目文件向后兼容（`crates/app/moiren-project/src/graph.rs`）
 
 - 旧项目文件中 `Compressor` / `Gate` / `Limiter` 记录的 `input_count` 为 `1`（仅 Main 输入）。
 - 反序列化 `to_graph()` 时：
   - `create_node` 按新布局创建 `Main`（index 0）+ `Sidechain`（index 1）；
   - 允许旧文档的 `input_count == 1` 通过校验（仅要求 `edge.destination_input` 落在新节点合法端口范围内），旧连线 `destination_input: 0` 自动精准落到 `Main` 端口，侧链端口自然保持未连接；
   - 对 `Plugin` 节点，按文档中的 `sidechain_inputs`（新字段，默认空）恢复侧链端口。
-- **兼容代码必须先于布局翻转落地（S3b），并在翻转 PR（S3c-1）中生效**：`GraphNodeDocument` 是 `deny_unknown_fields`，新增字段需带 `#[serde(default)]`；被拒的 autosave 会被丢弃（[storage.rs:117-122](../../crates/moiren-app/src/project/storage.rs#L117)），所以不能用“先翻转、后修兼容”的顺序。
+- **兼容代码必须先于布局翻转落地（S3b），并在翻转 PR（S3c-1）中生效**：`GraphNodeDocument` 是 `deny_unknown_fields`，新增字段需带 `#[serde(default)]`；被拒的 autosave 会被丢弃（[storage.rs:112-122](../../crates/app/moiren-project/src/storage.rs#L112)），所以不能用“先翻转、后修兼容”的顺序。
 - 回归测试：以改造前格式的真实 JSON 作为夹具加载；覆盖 autosave 加载路径。
 
 #### 4.5.4 UI 设计与实现触点（严格遵守 [FRONTEND.md](../../FRONTEND.md)）
@@ -511,18 +517,18 @@ pub struct SidechainSettings {
   - 画布：`CanvasPort`（[graph_canvas.rs](../../crates/moiren-app/src/ui/pages/graph/graph_canvas.rs)）增加 `pub kind: PortKind` 与 `pub connected_channels: Option<usize>`；卡片高度、端口锚点、`port_at` 命中、`connection_candidate`、拖拽幽灵模板。
   - Mixer（[mixer/routing.rs](../../crates/moiren-app/src/ui/pages/mixer/routing.rs)）：Inputs 上限、输入弹层、`lowest_free_input`；侧链入边渲染 `SC` 标签。
   - Matrix（[matrix.rs](../../crates/moiren-app/src/ui/pages/matrix.rs)）：列仍按输入端口生成，侧链列标注为 `<节点名> · SC`。
-  - Inspector 端口段（[node_inspector.rs](../../crates/moiren-app/src/ui/pages/graph/node_inspector.rs)）：标注端口角色与连入声道数。
+  - Inspector 端口段（[node_inspector.rs](../../crates/moiren-app/src/ui/inspector/node_inspector.rs)）：标注端口角色与连入声道数。
 - **三角端口绘制**（[card.rs](../../crates/moiren-app/src/ui/pages/graph/graph_canvas_view/nodes/card.rs) `paint_port`）：
   - `PortKind::Main`：保持现有灰色圆环 + 连接圆点。
   - `PortKind::Sidechain`：以 `anchor` 为中心，使用 `gpui_kit::PathBuilder` 绘制向右（指向卡片内侧）的等腰三角形（尺寸与 `PORT_SOCKET` 视觉体量匹配，约 `diameter * 1.15`；底色 `WINDOW_BG`、描边 `TEXT_FAINT`；已连接时内部实心填充，颜色响应选中/拖线高亮态）；端口内侧标签显示 `SC`（悬停提示显示完整声道信息）。
   - FRONTEND.md 现行规则是“所有端口统一用细描边的灰色圆环”，需同步修订。
-- **Node Inspector 侧链区**（[node_inspector/builtin_controls.rs](../../crates/moiren-app/src/ui/pages/graph/node_inspector/builtin_controls.rs) 与 [sections.rs](../../crates/moiren-app/src/ui/pages/graph/node_inspector/sections.rs)）：
+- **Node Inspector 侧链区**（[node_inspector/builtin_controls.rs](../../crates/moiren-app/src/ui/inspector/node_inspector/builtin_controls.rs) 与 [sections.rs](../../crates/moiren-app/src/ui/inspector/node_inspector/sections.rs)）：
   - 侧链源三态、耳机图标试听 `Audition`、HPF / LPF 开关与频率、Stereo Link 旋钮，以及 Gate 的 Ratio / Knee / Duck。
   - **Segmented Control**：仓库没有公共组件，只有设置页私有的 `segmented_group`（[settings/fields.rs:11](../../crates/moiren-app/src/ui/pages/settings/fields.rs#L11)）。先把它提升为 `widgets/` 组件，再用于 Inspector。
   - 耳机图标走 Tabler：加入 `assets/icons/` 并登记 `ActionAssets` 白名单，附回归测试，不手绘图标。
   - 有效来源作为只读观测显示（来自引擎发布，不从候选图推导）；选择了 `External` 但侧链端口未连接时，显示弱提示文案“未连接外部侧链，当前检测静音”。
 - **配色（D-6）**：侧链语义色采用新的专用颜色，不复用现有的琥珀（候选与等待、衰减条）、青色（信号）、红色（错误与 Clip）。现有调色板（FRONTEND.md §5.2）的色相分布是红 0°、琥珀 43°、绿（Source 分类）160°、青 187°、蓝 214°、紫（品牌与 DSP 分类）262°，唯一较宽的空档在琥珀与绿之间，建议取黄绿（色相约 85°–95°，起点色值 `#a3e635`）。试听徽标与侧链端口的已连接态共用该色；形状（三角）与文字（`SC`）同时承载含义，不单靠颜色。S3c-2 的截图中确认它与琥珀在端口尺寸下可区分后，新增 theme token 并登记 FRONTEND.md。
-- **国际化**：所有新增用户可见文案通过 `t!` 写入 [locales/zh-CN.yml](../../crates/moiren-app/locales/zh-CN.yml) 并通过 ledger/guard 测试；`M / S / ST / MONO / SWAP / L / R / n CH` 类术语保持英文。
+- **国际化**：所有新增用户可见文案通过 `t!` 写入 [locales/zh-CN.yml](../../crates/foundation/moiren-i18n/locales/zh-CN.yml) 并通过 ledger/guard 测试；`M / S / ST / MONO / SWAP / L / R / n CH` 类术语保持英文。
 
 ---
 

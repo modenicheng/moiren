@@ -1,11 +1,27 @@
 # Control and PCM ABI v2
 
+Research/probe line only: the shipped virtual audio path is USB/IP; see
+[driver/README.md](../README.md) and
+[design 26](../../docs/designs/26-usbip-transport-scheduling.md).
+
 `include/moiren_vad.h` is authoritative; every field is fixed-width little-endian.
 The control interface is `{4C7EF487-61A1-4A21-8D63-9D45115A7A5B}`. Discover its
 present interface using SetupAPI, open GENERIC_READ|GENERIC_WRITE, sharing zero,
 OVERLAPPED, with no inheritable security attributes. Keep one owning file object
 for the session. A duplicated handle shares that object; its last handle cleanup
 revokes gates, cancels PCM and requests asynchronous endpoint removal.
+
+The root control device ([MoirenVad.inf](MoirenVad.inf) `[Root.Security]`) and
+child raw-audio PDOs ([src/Children.cpp](src/Children.cpp)) use SDDL
+`D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)`: SYSTEM and Administrators get
+generic-all, and Authenticated Users get generic read/write so standard-user
+shared audio clients can open the ACX endpoint. Management remains confined to
+the single owning file object; only that file object can submit PCM. This is
+not an application identity check and does not isolate mutually untrusted local
+users: another permitted local process can acquire an idle bus first, and a
+refused second open does not revoke the current owner. Changing this boundary
+needs an explicit product decision, such as a separately provisioned
+permitted-user group.
 
 | IOCTL | Method | Input bytes | Second buffer / returned bytes |
 | --- | --- | ---: | --- |

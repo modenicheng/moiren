@@ -4,7 +4,7 @@ Crate guide. Repository top rules: [AGENTS.md](../../../AGENTS.md); development 
 
 ## Role
 
-The control-side ABI v2 contract with the [C++ VAD driver](../../../driver/vad): the little-endian wire protocol, capability/snapshot codecs, fixed-slot PCM bookkeeping, the f32 engine bridges, and — under `cfg(windows)` — the discovery, control client and direct PCM IO owner. The kernel header `driver/vad/include/moiren_vad.h` is the wire contract's canonical owner; `src/vad/protocol/abi_conformance.rs` parses it and fails on drift. `moiren-windows-audio` re-exports the public items through its `vad` module, so `moiren_windows_audio::vad::…` paths for app/examples stay stable, while the provider/lifecycle adapter and endpoint-name evidence reader remain in the owner crate.
+The control-side ABI v2 contract with the [C++ VAD driver](../../../driver/vad): the little-endian wire protocol, capability/snapshot codecs, fixed-slot PCM bookkeeping, the f32 engine bridges, and — under `cfg(windows)` — the discovery, control client and direct PCM IO owner. The kernel header `driver/vad/include/moiren_vad.h` is the wire contract's canonical owner; `src/vad/protocol/abi_conformance.rs` parses it and fails on drift. `moiren-windows-audio::vad` re-exports only a narrow facade of protocol items for the adapter and its service/app/examples consumers; protocol-only types, constants and helpers import directly from `moiren_vad_protocol::vad`. The provider/lifecycle adapter and endpoint-name evidence reader remain in the owner crate.
 
 ## Layout
 

@@ -34,9 +34,12 @@ opens a device, or touches the service runtime.
   `initialize`).
 - `tests/fixtures/legacy-dynamics-single-input.json`: byte-exact
   pre-sidechain document shared with the service's runtime persistence tests.
-- Behavior tests live inline in `src/tests.rs` (pure-document cases) and
-  `src/v2_tests.rs` (version migration); the cases that need the live
-  service runtime live in `moiren-service`'s `service::persist_tests`.
+- Behavior tests live in `src/tests.rs` (pure-document cases) and
+  `src/v2_tests.rs` (version migration); `tests/tests.rs` holds public
+  preference migration contracts (for example, a partial
+  `MeterDisplayPreferences` document defaults only the missing field); the
+  cases that need the live service runtime live in `moiren-service`'s
+  `service::persist_tests`.
 
 ## Invariants
 

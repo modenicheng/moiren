@@ -13,4 +13,8 @@
 生成方式：`ui_capture` 的侧链场景 `MOIREN_CAPTURE_GRAPH_SIDECHAIN=<free|wired>`（紧凑图另设
 `MOIREN_CAPTURE_GRAPH_ZOOM=0.68`），在 CI 的 Windows 运行器上采集；运行器的屏幕把窗口钳在
 1024 × 720，所以两档图只差缩放。场景的造图见
-[`capture.rs`](../../../../crates/moiren-app/src/ui/shell/capture.rs)。
+[`capture/scenes_pages.rs`](../../../../crates/moiren-app/src/ui/shell/capture/scenes_pages.rs)。
+
+说明：上面五个文件名是 #271 提交时的采集产物；当前同一场景按
+`graph-sidechain-{mode}.png`、`matrix-sidechain-{mode}.png`、
+`mixer-sidechain-{mode}.png` 命名输出（紧凑图仍设 `MOIREN_CAPTURE_GRAPH_ZOOM=0.68`）。

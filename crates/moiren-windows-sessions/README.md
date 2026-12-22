@@ -10,13 +10,15 @@ This crate holds only the models. The COM session worker that observes
 Windows audio sessions, writes per-session volume, moves applications between
 render endpoints and runs the per-application process-loopback meters lives in
 [`moiren-windows-audio`](../moiren-windows-audio/README.md) (`src/session_mixer/`),
-which depends on this crate one-way. moiren-service re-exports the row models
-and the UI consumes them from here, so row-model evolution never touches the
+which depends on this crate one-way. The UI imports the row models directly
+from here; of these types, `moiren-service` re-exports only the move-result
+aliases (`MoveStatus` / `MoveFailure` as `VadApplicationMoveStatus` /
+`VadApplicationMoveFailure`), so row-model evolution never touches the
 transport crate.
 
 `ApplicationMeter` windows are `frames / NATIVE_SAMPLE_RATE` durations over
 the shared 48 kHz native rate from
-[`moiren-audio-clock`](../../audio/moiren-audio-clock/README.md). Publishing
+[`moiren-audio-clock`](../audio/moiren-audio-clock/README.md). Publishing
 is single-writer per meter (the capture owner thread); readers never block.
 
 All tests are portable and never open an audio device. Crate guide for

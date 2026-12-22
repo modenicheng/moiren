@@ -26,7 +26,8 @@ re-export of the moved paths.
   cold-start failure defense.
 - `src/resample.rs`: `Resampler` — fixed-ratio multi-channel resampler
   (32-tap windowed-sinc, 256 phase tables, exact rational output positions);
-  `process`/`flush` never allocate, lock or fail.
+  `process`/`flush` do not allocate internal storage, lock or fail, but they
+  append to the caller-owned `out: Vec<f32>`, which may grow.
 - `src/mix.rs`: `map_channels` — the channel-count policy (mono average,
   mono duplicate, first-N copy) every media node converts through.
 - `src/analyze.rs`: `read_tags_path`/`analyze_peaks_path` and `TrackTags`/

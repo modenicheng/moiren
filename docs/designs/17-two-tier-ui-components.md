@@ -2,6 +2,11 @@
 
 状态：已实施（2026-10-31；#53=dc9b38af 并入 main，证据提交 6c38f30..dc9b38a，详见下方 Status 段）
 
+> 2026-12-22 路径注：`ui/window/` 已改名 `ui/shell/`（页面移到 `ui/pages/`）；本文的
+> `MixerMeterFrame` / `GraphMeterFrame` 现分别为 `MixerMeters`（`ui/pages/mixer/page.rs`）
+> 与 `GraphMeters`（`ui/pages/graph/page.rs`）；`hot.rs` / `panel.rs` 在 `ui/shell/`，
+> `shared_frame.rs` 在 `crates/desktop/moiren-ui-kit/src/`。
+
 Status: implemented (2026-10-31, commits 6c38f30..dc9b38a). User decisions
 D1–D3 confirmed 2026-10-31. Validation: the full gpui-test suite, the
 workspace gates, and an `ui_capture` run — meter motion on the Mixer page
@@ -29,10 +34,10 @@ per-frame costs.
 
 | Path | Mechanism | Geometry source | Continuation predicate | Painted |
 | --- | --- | --- | --- | --- |
-| `MixerMeterFrame` (`ui/window/mixer/meter_frame.rs`) | sibling overlay canvas | private `Geometry` register written by `track()`/`readout()` prepaints | `meters_frame_active && meters_in_motion`, inlined | three-zone spans + RMS tail + marker + clip lamp + dB readout |
-| `GraphMeterFrame` (`ui/window/graph/meter_frame.rs`) | sibling overlay canvas | `PreparedFrame` slot (`graph_canvas_frame`) written by canvas prepaint | same predicate, inlined again | `bar` only, node tint, no marker/RMS/clip |
-| `TrayMixer` (`ui/window/tray_mixer.rs`) | DOM strips rebuilt in `render`, self-continuing | none | `!node_meters.at_rest()` only | `compact_stereo_meter` divs |
-| Inspector meter (`ui/window/graph/node_inspector.rs`) | DOM, rides shell re-renders | none | none of its own | `compact_horizontal_meter` divs |
+| `MixerMeters` (`ui/pages/mixer/page.rs`) | sibling overlay canvas | private `Geometry` register written by `track()`/`readout()` prepaints | `meters_frame_active && meters_in_motion`, inlined | three-zone spans + RMS tail + marker + clip lamp + dB readout |
+| `GraphMeters` (`ui/pages/graph/page.rs`) | sibling overlay canvas | `PreparedFrame` slot (`graph_canvas_frame`) written by canvas prepaint | same predicate, inlined again | `bar` only, node tint, no marker/RMS/clip |
+| `TrayMixer` (`ui/shell/tray_mixer.rs`) | DOM strips rebuilt in `render`, self-continuing | none | `!node_meters.at_rest()` only | `compact_stereo_meter` divs |
+| Inspector meter (`ui/inspector/node_inspector.rs`) | DOM, rides shell re-renders | none | none of its own | `compact_horizontal_meter` divs |
 
 The cached Graph canvas paints a fifth variant (`paint_meter_bars`: live at
 rebuild frames, frozen between them — the reason the overlay exists). The
@@ -105,8 +110,8 @@ prevents the next occurrence except discipline.
 
 ## Tier H — `HotSurface`: per-frame painting
 
-The signatures below are the landed shapes (`ui/window/hot.rs`,
-`ui/shared_frame.rs`); where later machine-acceptance rounds revised the
+The signatures below are the landed shapes (`ui/shell/hot.rs`,
+`crates/desktop/moiren-ui-kit/src/shared_frame.rs`); where later machine-acceptance rounds revised the
 mechanics, the follow-up sections at the end of this document win.
 
 ```rust
@@ -141,7 +146,8 @@ painted frame and requests the next animation frame iff the surface reports
 motion — window-level eligibility stays with the mount site, which simply
 does not mount the layer when its window predicate (visible, not minimized,
 settings closed, session running) fails; its paint calls the surface with the
-shared frame. The two `MeterFrame` structs become short `HotSurface` impls —
+shared frame. The two `MeterFrame` structs (now `MixerMeters` / `GraphMeters`)
+become short `HotSurface` impls —
 the pump/gate/continue skeleton, the no-hitbox placement, and the trace
 hooks exist exactly once.
 
@@ -166,7 +172,7 @@ occlusion skip (#50) and the drag yield, listed in the checklist below.
 
 ### One meter painter (D1)
 
-`paint_meter_bars` (`pages/graph_canvas_view/nodes.rs`) is replaced by the
+`paint_meter_bars` (`ui/pages/graph/graph_canvas_view/nodes/meters.rs`) is replaced by the
 shared canvas painter over `meter_spans` — the same one the mixer overlay
 uses — extended with the dark RMS tail, the held marker, the clip lamp, and
 an orientation parameter (vertical for tracks and cards, horizontal for the
@@ -197,7 +203,7 @@ flyout's under-bar dot and the inspector's corner dot are gone.
 
 ## Tier C — `CachedPanel`: semantic-key caching
 
-The sketch below is the landed shape (`ui/window/panel.rs`); the second
+The sketch below is the landed shape (`ui/shell/panel.rs`); the second
 acceptance round added per-instance panels and keyed render — see "The
 cache splits per item" below.
 
@@ -459,6 +465,6 @@ Each step lands separately, workspace suite green, with
   `05-cross-crate-workspace.md` — X-1 (RT→UI level topic directory
   duplication): the UI consumption side converged with the shared
   `NodeMeters`, but the engine vs app directories themselves remain open.
-- Counters: `ui/window/mixer/performance.rs`; capture harness:
+- Counters: `ui/shell/performance.rs`; capture harness:
   `examples/ui_capture.rs` with `MOIREN_CAPTURE_METERS=1` and the
   `ui-profiler` feature.
