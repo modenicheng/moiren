@@ -3,7 +3,8 @@
 The root [`Cargo.toml`](../../Cargo.toml) patches two separate crates at
 version 0.3.9. `gpui-pre` is [vendored in Moiren](#canvas-glyphs) for the
 Graph canvas; `gpui-pre-windows` uses the public Windows fork for frame
-pacing and precision touchpad input.
+pacing, text locale fallback, same-monitor move wake suppression and
+precision touchpad input.
 A clean checkout uses both with ordinary `cargo build --locked --workspace`:
 no local Cargo override, patch script or separate core fork is needed.
 
@@ -13,7 +14,8 @@ The `gpui-pre-windows` fork starts from the pristine 0.3.9 sources as
 published on crates.io and carries one commit per patch, so each can be
 reviewed and upstreamed on its own. The mechanism behind the first patch is
 tracked upstream as zed#66221. The fork's `main` is the patch line;
-`Cargo.lock` pins the exact revision, so `--locked` builds do not float.
+`Cargo.lock` pins the exact revision
+`89bd32d5c78c05f6a7ccd80d4e93435faae951f9`, so `--locked` builds do not float.
 
 1. `fix(vsync): skip invalidation of hidden and minimized windows` — the
    vsync thread called `RedrawWindow` on iconic windows every tick
@@ -33,7 +35,24 @@ tracked upstream as zed#66221. The fork's `main` is the patch line;
    every 500 ms as a safety net), respawning waiters as rates appear or
    disappear. `PlatformDisplay::refresh_interval` already re-queries the
    current mode, so per-window frame budgets follow without more work.
-4. Inactive-window ~30 fps throttle: no platform patch needed —
+4. `fix(text): fall back to the first locale when no localized name matches` —
+   in `direct_write.rs`, a font family that ships localized names in neither
+   the user locale nor en-US no longer errors out of enumeration and loses its
+   name; `get_name` falls back to the first available entry, following
+   DirectWrite guidance.
+5. `fix(window): stop waking the app on every same-monitor WM_MOVE` —
+   `events.rs` fires the `moved` callback (which refreshes the window through
+   `bounds_changed`) only when the move changes the monitor, scale or bounds.
+   Same-monitor title-bar drags no longer invalidate and repaint the whole
+   tree at mouse-event rate. Size changes keep their own `WM_SIZE` path, and
+   the resting position still reaches persistence through the size-change and
+   close paths.
+6. Precision touchpad pans — see
+   [Precision touchpad input](#precision-touchpad-input): in
+   `direct_manipulation.rs` the viewport keeps both translation axes, inertia
+   and scaling but activates neither Direct Manipulation rail, so a pan can
+   turn mid-gesture.
+7. Inactive-window ~30 fps throttle: no platform patch needed —
    `WindowOptions::inactive_frame_interval` is public and passed through
    by gpui-kit; the app sets it to `None` for the main window and the
    tray flyout (a mixer's meters must run while unfocused).
@@ -41,8 +60,10 @@ tracked upstream as zed#66221. The fork's `main` is the patch line;
 ### Upgrading the Windows fork
 
 Branch from the new pristine import, rebase the frame-pacing commits
-(`platform.rs`, `vsync.rs`, and `display.rs`) and the [touchpad patch](#precision-touchpad-input),
-then push the fork and
+(`platform.rs`, `vsync.rs`, and `display.rs`), the locale fallback
+(`direct_write.rs`), the same-monitor move fix (`events.rs`) and the
+[touchpad patch](#precision-touchpad-input) (`direct_manipulation.rs`), then
+push the fork and
 run `cargo update -p gpui-pre-windows` here to pin the new revision.
 If upstream already contains all the fork's fixes, remove just the
 `gpui-pre-windows` patch entry and update that package's lockfile entry.
@@ -54,8 +75,8 @@ If upstream already contains all the fork's fixes, remove just the
   a packaging quirk of the published crate, pre-existing), and
   `platform::tests::test_clipboard` requires an interactive session.
 - Frame pacing itself is only observable on hardware with real displays;
-  see `docs/designs/16-render-architecture.md` (P1 acceptance) and the
-  handoff `docs/render-handoff-2026-10-31.md` for the measurement plan.
+  see [design 16 — render architecture](../designs/16-render-architecture.md)
+  (P1 acceptance) for the measurement plan.
 
 ## Precision touchpad input
 
@@ -65,6 +86,8 @@ rail](https://learn.microsoft.com/en-us/windows/win32/api/directmanipulation/ne-
 Rails can discard the second leg of an L-shaped pan before GPUI receives
 any delta on that axis. Single-axis scrolling remains a control policy,
 not a window-wide constraint. This does not change mouse wheel messages.
+This is fork commit `89bd32d5` (`fix(input): allow precision touchpad pans to
+turn mid-gesture`), the revision pinned by `Cargo.lock`.
 
 Headless Graph tests start at GPUI pixel events, after native recognition.
 On a precision touchpad, pan over blank canvas, turn slowly without lifting

@@ -43,7 +43,7 @@
 - 默认测试不开音频设备；`--features gpui-test` 的 headless UI 验收只在 Windows CI 跑。
 - 测试构造 shell 必须清空 `autosave.path` / `preferences.path`（共享 harness 已做），否则可能写入开发者真实 `%APPDATA%\Moiren`。
 - 不要断言与渲染次数强耦合的脆弱指标；时序断言用 deadline/轮询，不用裸 sleep。
-- 已知的测试坑与修复记录见审计报告与本地记忆，不在本文件重复。
+- 已知的测试坑与修复记录见本地未跟踪记录，不在本文件重复。
 
 ## feature 与示例
 

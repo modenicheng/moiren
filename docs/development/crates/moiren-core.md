@@ -31,9 +31,9 @@ cargo test --locked -p moiren-core
 cargo clippy --locked -p moiren-core --all-targets -- -D warnings
 ```
 
-CI runs Miri on this crate in stacked and Tree Borrows modes; keep the model free of unsafe and platform assumptions.
+The crate is `#![forbid(unsafe_code)]`, and `[package.metadata.moiren.ci]` sets `miri = false`, so CI does not run Miri on it; keep the model free of unsafe and platform assumptions.
 
 ## Docs
 
-- [design 04 logical graph](../../designs/04-logical-graph.md) and [design 03 IO nodes](../../designs/03-io-nodes.md) for intent; the source is the current contract.
+- [design 04 logical graph](../../designs/04-logical-graph.md) for intent; the source is the current contract.
 - [Architecture rules](../architecture.md) for the cross-crate node-kind checklist.

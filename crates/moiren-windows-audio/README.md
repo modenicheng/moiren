@@ -18,8 +18,9 @@ and the current-boundaries section of the [root README](../../README.md).
 
 `session_mixer` reads and adjusts Windows shared-mode sessions for the exact
 render MMDevice IDs admitted by the app. The MTA worker owns the Core Audio
-subscriptions and publishes readback; it does not open a stream, change mute,
-choose an output device, or write the system defaults. The audio graph receives
+subscriptions and publishes readback; it can set a session's volume or mute
+through the same write request, but it does not open a stream, choose an output
+device, touch endpoint volume, or write the system defaults. The audio graph receives
 one mixed PCM stream per virtual playback device. The row models it publishes
 (`ApplicationSession`, `EndpointSessions`, `ApplicationMeter`, executable
 icons) live in the leaf crate
@@ -378,10 +379,8 @@ running starvation from a teardown race; diagnostics never clear xrun counters.
 Stop/rebind must prepare a fresh bridge; Process Loopback, multiple devices,
 quality SRC and automatic recovery remain separate slices.
 
-The 2026-10-09 audio-backend implementation plan (the superpowers plans
-directory was removed from the repository on 2026-10-31; see
-`git log -- docs/superpowers/plans`) and the
-[validation record](../../docs/experiments/windows/2026-10-09-capture-clock-bridge.md)
+The 2026-10-09 audio-backend implementation plan and its validation notes are
+historical records (removed from the repository; see git history). They
 distinguish simulation from hardware testing. Repeat the two-hour synthetic
 drift test for both native rates and both ±1000 ppm signs:
 

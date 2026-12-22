@@ -1,8 +1,11 @@
 # 第三方插件宿主:CLAP / VST2 / VST3
 
-> 状态:Implemented (engine + crate) / 2026-11-02
-> 范围:`crates/moiren-plugins`(格式后端)+ `moiren-engine` 集成(节点、绑定、参数)。
-> 应用层(扫描服务、插件浏览器 UI、inspector 面板、i18n)为后续项,见文末。
+> 状态:Implemented (engine + crate) / 2026-11-02;应用层(扫描服务、插件浏览器 UI、
+> inspector 面板、i18n)已随 #248(85663db9)并入 main(2026-12-10)。
+> 范围:`crates/moiren-plugins`(格式后端)+ `moiren-engine` 集成(节点、绑定、参数)+
+> 桌面插件宿主与浏览器 UI。
+> 2026-12-22 复核:`NodeKind::Plugin` 不再是固定 1 入 1 出;按插件描述符的主总线
+> 加侧链输入端口;应用侧侧链端口以[设计 27 §4.2](27-processing-node-modeling-and-sidechain.md)为准。
 
 > 修订注记(2026-12-11,侧链战役):本文两处表述已不再成立,现行事实以
 > [设计 27 §4.2](27-processing-node-modeling-and-sidechain.md)为准。§2.2 的
@@ -22,7 +25,9 @@ crates/moiren-plugins        ← 叶子 crate:格式 ABI + 扫描 + 实例(无�
     ▲
 crates/moiren-engine         ← PluginProcessor: RtProcessor 适配器 + 节点装配
     ▲
-crates/moiren-app            ← (后续)扫描服务 / 浏览器 UI / 持久化
+crates/moiren-app            ← 扫描服务 / 浏览器 UI / 持久化 / 插件宿主(现分布于
+                                moiren-service / moiren-app-model / moiren-project /
+                                moiren-plugin-host 等 crate)
 ```
 
 依赖方向单向(engine → plugins),避免循环:`PluginInstance` trait 是插件
@@ -71,7 +76,9 @@ fixture 侧的接口指针偏移错误(VST3 多接口对象的 this 调整),证�
 
 ## 3. 引擎集成
 
-- `NodeKind::Plugin`(moiren-core):1 入 1 出,通道数 = 插件主总线宽度。
+- `NodeKind::Plugin`(moiren-core):1 个主输入 + 1 个主输出,通道数 = 插件主总线宽度;
+  声明侧链输入的插件经 `sync_plugin_ports` 增加侧链输入端口,不再是固定 1 入 1 出
+  (设计 27 §4.1.2)。
 - `NodeConfig::Plugin(PluginSettings)`:描述符 + 扫描探针采集的参数表
   (格式自身单位:CLAP 明文值、VST2/3 归一化 0..1),一一映射到
   `ParamDomain::Float`。
@@ -124,12 +131,13 @@ fixture 侧的接口指针偏移错误(VST3 多接口对象的 this 调整),证�
 
 ## 7. 演进记录(GUI 宿主与浏览器)
 
-- **Split 生命周期与桌面宿主(`crates/moiren-plugins` + `crates/moiren-app/src/plugin_host/`)**:
+- **Split 生命周期与桌面宿主(`crates/moiren-plugins` + `crates/desktop/moiren-plugin-host/`)**:
   支持 `instantiate_split` 拆分为 `Send` 的音频实例与 `!Send` 的控制/GUI 端,通过无锁
   `rtrb` 队列双向同步参数并维持非结构化状态 checkpoint (`state_revision` 区分实例重建);
   桌面端由独立的 Win32 STA 线程 `moiren-plugin-ui` (`OleInitialize`, 模态循环延迟队列,
   非阻塞 `ReleaseAudio` 回收, 无属主深色包裹窗口 + 仅图标置顶条) 实现
   `PluginLifecycleHost`, 并在托盘隐藏/加载工程时关闭编辑窗, 显式保存前刷新插件状态。
+  宿主现位于 `crates/desktop/moiren-plugin-host/`(应用侧经 `moiren_app::plugin_host` 重导出)。
 - **插件分类与高密度浏览器(`moiren-app`)**:
   扫描管线采集归一化分类标签与 `has_editor` (缓存升级至 `CACHE_VERSION = 4`), Graph
   左侧栏支持可拖拽调整宽度并持久化, 提供 Studio One 风格的高密度折叠分类树浏览、

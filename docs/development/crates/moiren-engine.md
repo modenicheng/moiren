@@ -10,11 +10,11 @@ Realtime execution, non-RT compilation, and managed hosts. Transports live in `m
 
 - `src/host.rs` plus `src/host/`: `EngineHost`, `EngineProject`, control/observer handles, edits, parameters, preparation, retirement, supervisor, snapshot, and signals. The host validates and commits transactions, activates at block boundaries, and keeps control-side reclamation separate.
 - `src/compiler/` (`bindings.rs`, `plan.rs`, `storage.rs`, `update.rs`, `observers.rs`, `send.rs`): binding resolution, lowering, prepared storage, compatible updates, and send routing.
-- `src/processor/`: `builtin` DSP (Gain/Balance/Mono/Swap, Compressor, Eq, Gate, Ducker, Limiter, Delay, Bus, ChannelMapper, ChannelSplitter), the `plugin` adapter, and the `RtProcessor`/`ProcessorError` contracts.
+- `src/processor/`: `builtin` DSP (Gain/Balance/Mono/Swap, Pan, Compressor, Eq, Gate, Expander, Ducker, Limiter, Delay, Bus, ChannelMapper, ChannelSplitter), the `plugin` adapter, and the `RtProcessor`/`ProcessorError` contracts.
 - `src/runtime.rs`, `src/buffer.rs`, `src/node.rs`, `src/boundary.rs`, `src/control.rs`, `src/sample.rs`: render loop, prepared buffers/IO, node configs, clock boundary, parameter routing, and sample traits.
 - `src/recorder.rs`, `src/meter.rs`, `src/spectrum.rs`: the recorder queue endpoints (`recorder()` factory, `Recorder`/`RecorderReader`, `RecorderSettings`, stats) and observation taps.
 - `src/media/` (`mod.rs`, `source.rs`): the media transport's realtime surface — the control-allocated SPSC ring (`MediaFeed`), its audio-thread source (`MediaSource`), and the `media_source()` factory with `MediaSettings`/`MediaGate`.
-- `tests/` is one merged entry point (`tests/tests.rs`) whose modules are `compiler/`, `host/`, `runtime/`, `common/`, plus `audio_config.rs`, `buffer.rs`, `io.rs`; `examples/` has the offline, logical-graph, managed-graph, plan-swap, compiler-optimization, and signal-state demos.
+- `tests/` is one merged entry point (`tests/tests.rs`) whose modules are `audio_config/`, `buffer/`, `common/`, `compiler/`, `host/`, `io/`, and `runtime/`; `examples/` has the offline, logical-graph, managed-graph, plan-swap, compiler-optimization, and signal-state demos.
 
 ## Contracts
 
@@ -36,10 +36,10 @@ cargo test --locked -p moiren-engine
 cargo test --locked -p moiren-engine --lib media
 ```
 
-CI's Miri matrix covers `--lib --test audio_config --test buffer --test io --test runtime`, `--test compiler`, and `--test host`, in stacked and Tree Borrows modes. Native RT contracts for the Windows owner live in `tools/rt-check` (`cargo test --locked --manifest-path tools/rt-check/Cargo.toml`); run it when touching the native boundary.
+CI's Miri matrix runs only the `unsafe-contracts` suite on the merged `tests` binary, filtered to `buffer::`, `runtime::allocation::`, `runtime::plugin_reuse::`, `runtime::plugin_sidechain::`, and `runtime::sidechain_alloc::`, in stacked and Tree Borrows modes. Native RT contracts for the Windows owner live in `tools/rt-check` (`cargo test --locked --manifest-path tools/rt-check/Cargo.toml`); run it when touching the native boundary.
 
 ## Docs
 
 - [crate README](../../../crates/moiren-engine/README.md): ownership/update/backend contracts and builtin-node behavior.
-- Design records: [engine design](../../designs/02-engine-design.md), [graph compiler](../../designs/05-graph-compiler.md), [compressor plan swap](../../designs/06-compressor-plan-swap.md), [Windows audio threads](../../platform/windows-audio-threads.md).
+- Design records: [graph compiler](../../designs/05-graph-compiler.md), [compressor plan swap](../../designs/06-compressor-plan-swap.md), [Windows audio threads](../../platform/windows-audio-threads.md).
 - Node-kind checklist and add-node wiring: [architecture.md](../architecture.md).

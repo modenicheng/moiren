@@ -5,6 +5,12 @@
 `load_project` 块大小迁移与 `session.limit` 不兑现）。只读审计基于 `main` @
 `de926079`，文中行号均以该提交为准。
 
+> **后续修订（2026-12-22）**：2026-12-06 的用户决议下架了应用回环捕获与 USB/IP
+> 静音路由（见 [docs/TODO.md](../TODO.md) 的 2026-12-06 条目）。本文 §3.1 中
+> “应用不是设备，在 Source 节点下拉里选”的入口及基于应用进程输入的叙述只代表
+> 2026-11-10 时点；现行应用音频经虚拟播放设备以 Windows 应用会话进入图，虚拟
+> 音频设备统一走 USB/IP（见[设计 26](26-usbip-transport-scheduling.md)）。
+
 用户裁决（2026-11-10）：
 
 1. 做 A（设备页）与 B（删除 UI 影子账本）。C（service 退役 `SessionSpec`）涉及核心
@@ -429,8 +435,6 @@ legacy 监听表，以及 Graph 控件缓存键里的一个字段。F4 的陈旧
   设备与流的状态；输入、输出与应用音源在节点上绑定"。
 - `FRONTEND.md` 第 55 行与第 337 行：去掉 Applications 页签与 "Next start" 状态，
   按 §2 的职责重写。
-- `docs/designs/13-application-frontend-integration.md` 已归档，不改；其"输入、输出
-  选择是下次启动候选"一条由本设计取代。
 
 ## 9. 另案记录
 
@@ -487,11 +491,3 @@ B 之后 UI 不再产出 `SessionSpec`，service 里它只剩内部用途。范�
 并去掉"候选""意图"措辞；`session.limit` 丢弃（B 不兑现、C 删类型）；**Start 按钮不再
 因图无效而置灰**（§4.2，按推荐方案：可点、service 校验、错误落在节点上就近显示）。
 设计定稿。
-
-## 11. 截图（2026-12-11 补挂）
-
-重建设备页截图（2026-11-10，随 `0084e0ae` "docs: capture the rebuilt devices page" 提交）：
-
-- [screenshots/2026-11-10-devices-role/comfortable-devices.png](screenshots/2026-11-10-devices-role/comfortable-devices.png)（comfortable 密度）
-- [screenshots/2026-11-10-devices-role/compact-devices.png](screenshots/2026-11-10-devices-role/compact-devices.png)（compact 密度）
-- [screenshots/2026-11-10-devices-role/comfortable-device-override.png](screenshots/2026-11-10-devices-role/comfortable-device-override.png)（设备覆写 inspector）

@@ -52,8 +52,9 @@ service, driver, or engine host.
   `PluginAssignment`'s optional preset fields) are document-format
   contracts — changing them is a migration, not a refactor.
 - Behavior tests live inline beside their types (`#[cfg(test)] mod tests`);
-  the merged `tests/tests.rs` entry exists for future cross-module contract
-  tests.
+  the merged `tests/tests.rs` entry holds cross-module snapshot contracts,
+  such as a replaced `TrackAnalysis` invalidating snapshot equality even when
+  the replacement has byte-identical peaks (equality is by analysis id).
 
 ## Verification
 

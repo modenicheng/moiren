@@ -15,7 +15,7 @@ Do not turn this crate into a general pub/sub broker: its contract is fixed-capa
 - `src/dispatcher.rs`, `src/demand.rs`: block fanout, demand caching, and pump budgeting (`PumpBudget`).
 - `src/registry.rs`, `src/lifecycle.rs`, `src/subscriber.rs`, `src/types.rs`, `src/budget.rs`, `src/storage.rs`, `src/sequence.rs`, `src/error.rs`: `Bus`, topic lifecycle, subscriber guards, config/limits, budget accounting, and storage/sequence primitives.
 - `src/test_alloc.rs`: TLS allocation counting used by the tests.
-- `tests/` is one merged entry point (`tests/tests.rs`) with the `allocation.rs`, `concurrency.rs`, `demand.rs`, `host.rs`, `latest.rs`, `lifecycle.rs`, `registry.rs`, `stream.rs` modules; `examples/custom_block.rs` is the end-to-end example.
+- `tests/` uses one merged entry point (`tests/tests.rs`) with the `concurrency.rs`, `demand.rs`, `host.rs`, `latest.rs`, `lifecycle.rs`, `registry.rs`, `stream.rs` modules. `tests/allocation.rs` is a separate `[[test]]` binary: it installs the process-wide counting allocator, which cannot coexist with the gate allocator embedded in `registry.rs`. `examples/custom_block.rs` is the end-to-end example.
 
 ## Invariants
 
@@ -38,5 +38,4 @@ CI runs Miri in stacked and Tree Borrows modes. The allocator tests enable the T
 ## Docs
 
 - This guide is the single canonical contract for ownership, activation, budgeting, and verification boundaries; the [crate README](../../../crates/moiren-signal/README.md) is a short pointer to it. Keep contract details here instead of duplicating them in the README.
-- [RT/UI signal bus design](../../superpowers/specs/2026-10-10-rt-ui-signal-bus-design.md) is the design record.
 - [Architecture rules](../architecture.md) for the repo-wide RT rules.

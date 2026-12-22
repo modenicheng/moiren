@@ -2,7 +2,8 @@
 
 状态：已实施（2026-10-16–10-27：b0dc0183 托管多输出路由与延迟资质、1b1a8170 档位映射
 设备 buffer 请求；#20=88d2774b 单栈化并入 main；现行实现见
-`crates/moiren-app/src/service/latency.rs`）
+`crates/app/moiren-app-model/src/latency.rs`，档位映射由
+`crates/app/moiren-service/src/service/graph/preparation.rs` 注入）
 
 > **2026-10-27 更新**：本文原描述的 legacy 队列/库存档位模型与 `routing_probe`
 > 验证工具已随单栈化（PR #20）废弃。档位语义已按下文重写为设备 buffer 请求；
@@ -10,7 +11,9 @@
 > 从仓库移除，见 git 历史：`git log -- docs/superpowers/plans`）。
 > 本文是延迟档位语义的 canonical 文档；README 中的档位描述以本文为准。
 > 现行行为是通过显式 buffer-frame 请求表达延迟意图，实现见
-> `crates/moiren-app/src/service/latency.rs`。
+> `crates/app/moiren-app-model/src/latency.rs`；档位映射在
+> `crates/app/moiren-service/src/service/graph/preparation.rs` 中注入
+> `DeviceOptions.period_frames`。
 
 ## 生命周期与路由
 
@@ -25,9 +28,11 @@ Engine，其余输出通过预分配的时钟桥读取各自 Sink 的音频，�
 Follower 的库存、漂移修正、欠载、丢帧与重置单独观察。兼容换图必须保留所有
 活动输出的唯一 writer，不能只保护 master 的 sink。
 
-多个输入分别进行设备或进程捕获并在 Graph 中混合。进程输入使用可持久化的
-executable 选择器（`InputSource::Application`，`PassiveTap` 不抑制原应用声音）；
-激活时解析为带创建时间校验的活跃进程身份，不静默换绑同名新进程。所有输入、
+多个输入分别进行设备捕获并在 Graph 中混合。**2026-12-06 起应用回环捕获与
+USB/IP 静音路由已下架**（见 [docs/TODO.md](../TODO.md) 的 2026-12-06 决议）；
+旧版按进程 executable 选择源（`InputSelection::Application`）的叙述只属于历史。
+现行应用音频经虚拟播放设备（Windows 应用会话）进入图，虚拟音频设备统一走
+USB/IP（见[设计 26](26-usbip-transport-scheduling.md)与 TODO）。所有输入、
 输出共享取消信号，必须全部确认 Start 才进入 Running；停止和任何准备失败都要
 回收全部 owner。
 

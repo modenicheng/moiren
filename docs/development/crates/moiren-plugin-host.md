@@ -27,14 +27,18 @@ is unsupported.
   message-only command window, the unowned dark wrapper and container
   `HWND`s, the modal message guard, the debounced dirty-state checkpoints),
   `editor_window.rs` (hosting a plugin editor's native view) and
-  `caption_strip.rs` (the icon-only pin toggle strip and its GDI colors).
+  `caption_strip.rs` (the three-button icon caption strip for pin,
+  maximize/restore and close, and its GDI colors).
   Every `unsafe` block carries a `SAFETY:` proof of the invariant it relies
   on; the `GWLP_USERDATA` ownership protocol is written at the window-state
   definitions and the three wndprocs.
-- `src/icons.rs`: the strip's rasterized Tabler icons
-  (`assets/generated/plugin-host/`, produced by `tools/gen-icons`) and
+- `src/icons.rs`: the strip's pre-rendered Tabler icons
+  (`assets/generated/plugin-host/` at the repository root, produced by
+  `tools/gen-icons`; 16/24/32 px RGBA embedded with `include_bytes!`) and
   their premultiplied-BGRA tinting for a Win32 `AlphaBlend` blit.
 - `src/stub.rs`: the non-Windows backend.
+- `tests/tests.rs`: portable shutdown contract shared by the real host and
+  the non-Windows stub.
 - `STRIP_THEME_MIRRORS`: the strip's GDI colors that mirror desktop theme
   tokens, published for the drift guard described below.
 
@@ -48,9 +52,10 @@ is unsupported.
   app (`moiren_app::ui::theme`), the only place that sees the tokens and
   their copies: a theme change turns that test red, and the fix is to
   re-sync `BG_COLOR`, `DIVIDER_COLOR` and `ICON_HOVER_COLOR` here.
-- The crate depends only on `moiren-core`, `moiren-engine` and
-  `moiren-plugins` (plus the `windows` crate on Windows). It must not
-  depend on the service, the project document layer or any UI crate.
+- The crate depends only on `moiren-core`, `moiren-engine`,
+  `moiren-plugins` and `moiren-threads` (plus the `windows` crate on
+  Windows). It must not depend on the service, the project document layer or
+  any UI crate.
 
 ## Verification
 
@@ -63,8 +68,9 @@ CI maps the crate through its `[package.metadata.moiren.ci]` (tier 48,
 portable, no Miri suite: the only unsafe is Windows-only and compiles out
 of the Linux builds Miri runs on). The Linux lane therefore exercises the
 stub backend and the host's channel protocol; the Windows backend is
-covered on the Windows lanes. Opening, pinning and closing a real plugin
-editor window remains a hardware check for the user.
+covered on the Windows lanes. Opening a real plugin editor window and
+exercising its pin, maximize/restore and close buttons remains a manual
+hardware check for the user.
 
 ## Docs
 

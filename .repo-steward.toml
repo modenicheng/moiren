@@ -3,7 +3,7 @@
 # the directory itself and everything below it; a trailing `dir/` form never
 # matches, so always end directory ignores with `/**`.
 #
-# Docs under docs/designs/, docs/audit/ and crates/*/AGENTS.md are
+# Docs under docs/designs/, docs/audit/ and crates/**/AGENTS.md are
 # intentionally unmapped: designs/audits are dated records (not current
 # truth) and per-crate AGENTS.md files are thin forwards to
 # docs/development/crates/.
@@ -43,8 +43,8 @@ sources = ["crates/moiren-windows-audio/src/engine_backend/**", "crates/moiren-w
 concerns = ["线程模型", "MMCSS/优先级"]
 
 [docs."crates/moiren-app/README.md"]
-sources = ["crates/foundation/moiren-i18n/locales/zh-CN.yml", "crates/app/moiren-service/src/**"]
-concerns = ["服务结构", "i18n 账本规模"]
+sources = ["crates/moiren-app/src/**", "crates/moiren-app/Cargo.toml", "crates/app/moiren-service/src/**"]
+concerns = ["用户可见行为与入口", "服务投影", "运行与验证命令"]
 
 [docs."docs/development/crates/moiren-plugins.md"]
 sources = ["crates/moiren-plugins/src/**"]

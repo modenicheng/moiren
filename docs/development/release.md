@@ -5,7 +5,7 @@
 - GitHub Releases 存放正式的 `Moiren-<版本>-windows-x64-setup.exe` 和同名 `.sha256` 文件。
 - 合并到 `main`、Release Please 版本 PR 更新及留空 `release_tag` 的手动触发会构建安装包，并在 Actions 运行详情中提供 `Moiren-Windows-x64`，保留 14 天；普通 PR 不构建安装包。
 - 安装包面向 Windows 11 x64，以当前用户权限安装到 `%LOCALAPPDATA%\Programs\Moiren`，并创建开始菜单入口。设置中的「已安装的应用」可卸载程序，用户数据保留。
-- 当前安装包未配置 Authenticode 签名。Windows 可能显示发布者未知。VAD 驱动由独立的签名和驱动安装流程提供。
+- 当前安装包未配置 Authenticode 签名。Windows 可能显示发布者未知。安装包不含内核音频驱动；虚拟设备由用户安装 `usbip-win2`，自研 ACX 驱动仅为实验源码，不随正式版发行。
 
 用 `Get-FileHash -Algorithm SHA256 .\Moiren-<版本>-windows-x64-setup.exe` 计算哈希，与 `.sha256` 文件首列比对。
 

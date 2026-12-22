@@ -1,7 +1,7 @@
 # 26 USB/IP 传输线程调度与 XRUN
 
-状态：已实施（2026-12-08，基线 main @ `39dd6407`；S3.1–S3.3 在 fork 的 `5528736`；
-真机高负载验收待用户执行）
+状态：S3.1–S3.3 已实施（2026-12-08，基线 main @ `39dd6407`；S3.1–S3.3 在 fork 的 `5528736`）；
+96 kHz 参数化未开始；真机高负载验收待用户执行。
 
 范围：只覆盖 **USB/IP 虚拟设备**这条路径（`crates/moiren-windows-audio/src/usbip_playback/`
 与 `usbip-audio` 依赖）的线程调度与 XRUN 问题。UAC2 描述符、`usbip-win2` 内核驱动、
@@ -15,8 +15,8 @@ ASIO/ACX VAD 不在本文范围。
 
 ## 链路与线程
 
-每个 USB/IP 虚拟设备启动一个 `Server`（[usbip_playback.rs:541](../../crates/moiren-windows-audio/src/usbip_playback.rs#L541)），
-每个 `Server` 有四个线程：
+每个 USB/IP 虚拟设备启动一个 `Server`（[usbip_playback.rs:601](../../crates/moiren-windows-audio/src/usbip_playback.rs#L601)），
+初始有四个线程；S3.3 之后增加 `usbip-writer`，共五个：
 
 | 线程 | 创建点 | 职责 |
 |---|---|---|
@@ -24,12 +24,13 @@ ASIO/ACX VAD 不在本文范围。
 | `usbip-client` | 连接建立后 | 读 URB submit、解析、入队 |
 | `usbip-iso` | 导入后 | 按 125 µs/1 ms 节拍完成等时传输，**写 PCM 到 carrier** |
 | `usbip-interrupt` | 导入后 | connector 中断 |
+| `usbip-writer` | S3.3 后（fork `5528736`） | 按序写出有界 outbox 的回复 |
 
 `usbip-iso` 是关键线程：它调用 `Streams::playback`/`capture`
-（[pcm.rs:272](../../crates/moiren-windows-audio/src/usbip_playback/pcm.rs#L272)），把 PCM 写入 Moiren 的
+（[pcm.rs:314](../../crates/moiren-windows-audio/src/usbip_playback/pcm.rs#L314)），把 PCM 写入 Moiren 的
 有界 carrier；carrier 的另一端由 Engine render 线程无锁读取。
 
-## 已确认的代码事实
+## 改动前已确认的代码事实（2026-12-07）
 
 1. **USB/IP 线程原本是普通优先级，没有 MMCSS。** `usbip-audio` 的线程创建后没有
    `SetThreadPriority`、`AvSetMmThreadCharacteristics` 或 `SetPriorityClass`。相比之下
@@ -114,33 +115,75 @@ USB/IP 计数器通过 carrier probe 上屏，不新增音频线程读取：
 
 ## 验收
 
-- fork：`cargo test`（18 个库测试 + 5 个协议测试）、`cargo clippy --all-targets -- -D warnings`。
+- fork：`cargo test`、`cargo clippy --all-targets -- -D warnings`。
 - Moiren：`cargo fmt --all -- --check`、`cargo check`、`cargo test -p moiren-windows-audio`、
   `cargo clippy -p moiren-windows-audio --all-targets -- -D warnings`。
 - 真机（用户执行）：高负载 30 分钟，对照改动前后的 XRUN 计数与听感；确认
   `usbip-iso` 在线程列表中的优先级/MMCSS 状态；记录 CPU、电源计划、设备格式与 buffer。
-- **明确未做**：去掉每 URB 分配、写线程解耦、独立进程、MMCSS 不可用时的实测量化。
+- **明确未做**：S4 独立进程、MMCSS 不可用时的实测量化；真机高负载对照（用户执行）尚未执行。
 
 ## 风险
 
 - MMCSS 不可用时只剩优先级回退，调度类别与时间片不如 MMCSS；需要在目标机上确认
   注册成功（现有代码失败即回退，不会阻断）。
-- `pending`/`state` 锁上的反转仍在（事实 7），本轮没有改变分配与锁结构。
-- 只解决调度延迟，不解决定时器粒度、分配抖动和 `usbaudio2` 自身缓冲。
-- 不是 XRUN-free 承诺；没有真机前后对照前，不把本改动写成"已修复"。
+- `pending`/`state` 锁上的反转仍在（事实 7）：S3 已去掉每 URB 分配并把 socket 写移出完成线程，
+  但 `Streams::prepare` 仍在持有 `state` 锁时分配 carrier。
+- S3 之后仍存在 1 ms 定时器粒度与 `usbaudio2` 自身缓冲的风险；不是 XRUN-free 承诺，
+  没有真机前后对照前，不把本改动写成“已修复”。
 
 ## 后续
 
 | 阶段 | 内容 | 前置 |
 |---|---|---|
-| S3 | fork 内去掉每 URB 分配、把 socket 写移出完成线程 | H1 真机结果 |
+| S3（已完成） | fork 内去掉每 URB 分配、把 socket 写移出完成线程（S3.1–S3.3，`5528736`） | — |
 | S4 | USB/IP server 独立进程，优先级类独立 | S3 |
 | S5 | 自研 UAC2 server，替换线程/缓冲模型 | 产品决策 |
-| 96 kHz 参数化 | **未开始**：USB/IP 端点采样率参数化（`Uac2Config.sample_rate` 改每端点值、`prepare_streams` transfer 计算、SRC 方向），2026-12-07 交接文档 §7 独立线迁入此处跟踪 | 独立线；需真机验证 `usbaudio2.sys` 对 96 kHz UAC2 描述符的枚举 |
+| 96 kHz 参数化 | **未开始**：USB/IP 端点采样率参数化；现状与验收细目见下节 | 独立线；需真机验证 `usbaudio2.sys` 对 96 kHz UAC2 描述符的枚举 |
+
+S4/S5 仍是未启动的原计划，不代表现行排期。
 
 S3 的现状：S3.1（迟到/写耗时计数）、S3.2（零分配流式）与 S3.3（写线程解耦）都已在 fork
 实现并随 `5528736` 进入本仓库；完成线程不再写 socket（事实 5 已消解）。S3.1 的计数器现在
 显示在设备时序面板，H2/H3 的判据因此有了直接读数。
+
+### 96 kHz 参数化（未开始）
+
+现状（2026-12-22 对照 main @ `4639b831` 的源码）：
+
+- USB/IP 端点固定 48 kHz：`device_config` 里 `Uac2Config.sample_rate` 直接取
+  `NATIVE_SAMPLE_RATE`（48,000，见
+  [usbip_playback.rs:559-575](../../crates/moiren-windows-audio/src/usbip_playback.rs#L559-L575)；
+  [usbip_playback/tests.rs:148](../../crates/moiren-windows-audio/src/usbip_playback/tests.rs#L148)
+  仍断言 48,000）。fork `usbip-audio@5528736` 的 `Uac2Config::validate()` 已允许
+  8,000–768,000 Hz；96 kHz 立体声按 24-in-32 计每微帧 96 B，低于每微帧 3072 B 的上限。
+- `PlaybackProvider::prepare_streams` 的 transfer 计算仍以 `NATIVE_SAMPLE_RATE` 为原生速率，
+  再按 `request.engine_sample_rate` 缩放（[usbip_playback.rs:523-535](../../crates/moiren-windows-audio/src/usbip_playback.rs#L523-L535)）。
+- 虚拟边界仍以 `NATIVE_SAMPLE_RATE` 为原生侧速率：`drift_transfer` 用 48 kHz 与 engine rate
+  计算余量；playback 的 SRC 方向是 native 48 kHz → engine rate，microphone 是 engine rate →
+  native 48 kHz（[boundary.rs:264](../../crates/moiren-windows-audio/src/virtual_owner/boundary.rs#L264)、
+  [boundary.rs:399-414](../../crates/moiren-windows-audio/src/virtual_owner/boundary.rs#L399-L414)、
+  [boundary.rs:704-717](../../crates/moiren-windows-audio/src/virtual_owner/boundary.rs#L704-L717)）。
+- `engine_backend/virtual_io.rs` 的 `prepare` 只把 engine `rate` 放进
+  `VirtualBoundaryRequest.engine_sample_rate`；`virtual_observation` 仍固定报告
+  `NATIVE_SAMPLE_RATE`（[virtual_io.rs:256-263](../../crates/moiren-windows-audio/src/engine_backend/virtual_io.rs#L256-L263)、
+  [virtual_io.rs:357-378](../../crates/moiren-windows-audio/src/engine_backend/virtual_io.rs#L357-L378)）。
+  `virtual_io` 本身当前没有端点采样率入参。
+- 引擎侧 `SAMPLE_RATES` 为 44.1/48/88.2/96 kHz（[audio_config.rs:12](../../crates/moiren-engine/src/audio_config.rs#L12)），
+  虚拟边界接受 8,000–384,000 Hz 的 engine rate 并走现有 SRC；端点 96 kHz + 引擎 48 kHz 可复用
+  现有 SRC，端点与引擎都 96 kHz 则无 SRC 但 CPU 翻倍。
+
+要改的点与验收（原 2026-12-07 交接 §7 迁入）：
+
+1. `Uac2Config.sample_rate` 从固定 `NATIVE_SAMPLE_RATE` 改为每端点值；`prepare_streams`
+   的 transfer 计算改为跟随端点采样率。
+2. `NATIVE_SAMPLE_RATE` 参数化：`prepare_streams`、`drift_transfer` 与 SRC 方向、`virtual_io`
+   的虚拟观测与边界请求。
+3. 验收（真机，用户执行）：Windows 设备属性显示 96 kHz/24-bit；共享与独占都能打开；30 分钟
+   无 XRUN；48 kHz 应用经 Windows 重采样可用；记录 CPU/温度。
+4. 未核实：`usbaudio2.sys` 在本机 96 kHz UAC2 描述符下的枚举，必须真机验证。
+
+ACX 路径的 96 kHz/24-bit 另算（需动 `Formats.cpp`、`MOIREN_VAD_SAMPLE_RATE`、ABI、页对齐包
+形状与重新签名），不在本轮范围。
 
 ## 验证记录
 

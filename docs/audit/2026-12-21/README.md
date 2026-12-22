@@ -4,7 +4,7 @@
 - **基线**：`main` @ `625365bd`（2026-12-21）。
 - **性质**：只读审计，零代码改动；本目录为唯一产出。未经用户要求不入库、不提交。
 - **触发**：用户要求完整审查代码库，找出值得重构的地方（更好的架构、性能、可维护性、更简洁的实现）。用户明确动机：**部分 crate 过大**（`moiren-app` ≈103K 行、`moiren-engine` ≈58K、`moiren-windows-audio` ≈43K、`moiren-service` ≈42K），想知道该不该拆、怎么拆。
-- **方法**：按行数切 10 个分片（813 文件 / ≈320K 行），每片 1 名 `glm-5.3-flash` 初审代理，并发 ≤5（用户要求控制代理数量）。初审直接把报告写入本目录；主代理对**每片的 P1 与前两条 P2 逐条重开文件亲证**（共 20 条，零误报）。与 [2026-12-10](../2026-12-10/README.md) 的 a/b/verify 三代理协议相比，本轮按用户要求改为「单初审 + 主代理亲证」，未派独立复核代理——单源结论在 §亲证覆盖 中逐条标明。
+- **方法**：按行数切 10 个分片（813 文件 / ≈320K 行），每片 1 名 `glm-5.3-flash` 初审代理，并发 ≤5（用户要求控制代理数量）。初审直接把报告写入本目录；主代理对**每片的 P1 与前两条 P2 逐条重开文件亲证**（共 20 条，零误报）。与 2026-12-10 审计（本地未跟踪记录）的 a/b/verify 三代理协议相比，本轮按用户要求改为「单初审 + 主代理亲证」，未派独立复核代理——单源结论在 §亲证覆盖 中逐条标明。
 - **过程注记**：4 次代理因 API 限流（429）在收尾时中断（02 首派、04、05、07），均靠「先写骨架、逐条追加」的指令保住了完整报告；02 重派后完成。
 - **不重复**：12-10 审计已定性的卫生/文档/输出方向不重做；已知结构项（见下）只记现状变化。
 
@@ -41,13 +41,13 @@
 | 03 | app-pages | [03-app-pages.md](03-app-pages.md) | P2×5 P3×5 | 03-1、03-5 |
 | 04 | engine-host | [04-engine-host.md](04-engine-host.md) | **P1×1** P2×4 P3×3 | 04-1 |
 | 05 | engine-processor | [05-engine-processor.md](05-engine-processor.md) | P2×5 P3×6 | 05-k1、05-k5 |
-| 06 | windows-audio-core | [06-windows-audio-core.md](06-windows-audio-core.md) | P2×5 P3×6 | 06-4、06-5 |
+| 06 | windows-audio-core | [06-windows-audio-core.md](06-windows-audio-core.md) | P2×6 P3×5 | 06-4、06-5 |
 | 07 | windows-audio-backend | [07-windows-audio-backend.md](07-windows-audio-backend.md) | P2×4 P3×7 | 07-2 |
 | 08 | service | [08-service.md](08-service.md) | P2×3 P3×4 | 08-6 |
-| 09 | plugins-signal | [09-plugins-signal.md](09-plugins-signal.md) | P2×4 P3×3 | 09-k3、09-k4 |
+| 09 | plugins-signal | [09-plugins-signal.md](09-plugins-signal.md) | **P1×1** P2×3 P3×3 | 09-k3、09-k4 |
 | 10 | foundation | [10-foundation.md](10-foundation.md) | P2×4 P3×3 | 10-1、10-2、10-4 |
 
-合计 **80 条**：P1×1（+1 主代理改判）、P2×41、P3×38。
+合计 **90 条**：P1×2、P2×41、P3×47。
 
 ## 主代理跨层度量（基线证据）
 
@@ -168,7 +168,7 @@
 ### 亲证覆盖与未核实
 
 - **主代理重开文件亲证 20 条**（每片 P1 + 前两条 P2）：01-1、02-3、02-6（部分）、03-1、03-5、04-1、05-k1、05-k5、06-4、06-5、07-2、08-6、09-k3、09-k4、10-1、10-2、10-4，以及跨层的 `presentation.rs:33`、`edit.rs:22`、`zh-CN.yml` 无 "no such node" 条目。**零误报**；两处需修正措辞（01 的"无平台类型泄漏"、i18n eprintln 计数）。
-- **单源未亲证**：其余 60 条 P2/P3 只有初审证据（每条都带 `路径:行号` 与代码引用，但未由第二人重开）。按 ID 在各分片报告 §2 可查；整改前按整改批次逐条重开核对即可。
+- **单源未亲证**：除上述亲证条目外，其余 P2/P3 只有初审证据（每条都带 `路径:行号` 与代码引用，但未由第二人重开）。按 ID 在各分片报告 §2 可查；整改前按整改批次逐条重开核对即可。
 - **全部为静态阅读**：未运行 `cargo build/test/clippy`（按只读约束与本机负载偏好）；所有性能结论无基准数据，"每次 `powf` 约多少纳秒"级别的量化未做。
 - **09-k3 的 TLS 惰性分配**依赖 std 既定行为，未实验复现（初审已标 unverified 部分）。
 - 各分片 §5 列出了未逐行精读的文件清单（主要是测试文件与算法主体）。
@@ -190,7 +190,7 @@
 | 01 | 01-1、01-2、01-3、01-5、01-6、01-7（UiState 暴露的 4 个类型保持 `pub`，`raw_levels` 改 `cfg(test)`）、01-8（测试迁出；`MeterSubscriptions` 有 shell/mixer 消费者，保留） | ⏸ 01-4（随 F-1） |
 | 02 | 02-1、02-2、02-3（经 sessions 叶子 crate，无镜像结构体）、02-6、02-7、02-8、02-9、02-10 | ⏸ 02-4、02-5（F-1 证据） |
 | 03 | 03-1、03-2、03-3（差分 427 文件零差异后合并 lexer）、03-4、03-5、03-7、03-9、03-10 | ⏸ 03-6（存档）、03-8（已文档化权衡） |
-| 04 | 04-1、04-3、04-4、04-5、04-7、04-8 | ❌ 04-6（`record_rebindable_now` 不保留 plain 语义，见下）；⏳ 04-2（批次 7，待拍板） |
+| 04 | 04-1、04-2（#306/#302/#303）、04-3、04-4、04-5、04-6（#302 `claim_lease` 倒置）、04-7、04-8 | — |
 | 05 | k1（四核块级常量，golden 位等价 + 新测试）、k2、k3、k4、k5、k6、k7、k8、k9、k10、k11 | — |
 | 06 | 06-1（行模型迁入 `moiren-windows-sessions`，COM worker 留 audio，见下）、06-2、06-3、06-4、06-5、06-6、06-7、06-9、06-11 | 🔵 06-8（ASIO detach 忙等 2 s）、06-10（示例平行客户端） |
 | 07 | 07-1、07-2、07-3、07-4、07-5、07-6、07-7（+ 回归修复）、07-8、07-10、07-11 | 🔵 07-9（10 ms QUERY 轮询，事件化需重新设计） |
@@ -201,13 +201,13 @@
 **实施中对审计前提的修正**（主代理裁决）：
 
 - **06 §1.2 "session_mixer 传输路径 0 引用"不成立**：worker/meters/move/catalog/session gate 反向依赖 `win32_raii`、`process_loopback`、`negotiation` 共 5 条边。实际拆出的 `moiren-windows-sessions`（tier 49，portable）只含行模型 + meter readings + icons（≈736 行）；UI 的全部 session 类型消费已脱离传输 crate（主目标达成）。全量迁出需先设 `win32_raii` 基座 crate + meter spawn 注入——未排期。
-- **04-6 "迁出 `record_*` 家族可行"不成立**：`RecorderReader::record_rebindable` 无条件 `skip_queued()` 且会话结束后不归还 hub slot，`tests/host/recording.rs` 的多条断言会失效。`record_*` 与 `SessionSpawn::Plain` 原样保留。这也意味着 04-2 第 2 步需要改为依赖倒举（engine 定义录制 spawner 钩子，service 注册）——**待拍板**。
+- **04-6 原方案"迁出 `record_*` 家族可行"不成立，改由 #302 `claim_lease` 依赖倒置解决**：`RecorderReader::record_rebindable` 无条件 `skip_queued()` 且会话结束后不归还 hub slot，`tests/host/recording.rs` 的多条断言会失效。实际未按原方案原样保留；#302 将编码器、worker、`RecordingSession` 与 plain 测试族迁入 `moiren-recorder`，engine 保留 RT 环/reader/`RecorderLease` 契约，录制入口经 `claim_lease` 倒置实现。04-6 由此解决，04-2 也随 #306 → #302 → #303 完成。
 - **07-7 引入回归，rt-check 抓到**：`Transport::status` 两次读 `failure()` 是有意的（`cancel()` 可能在辅助 cancel 钩子里 panic，panic 要成为上报的失败）。已恢复并加注释说明。
 - **06-5 审计证据偏差**：`examples/asio_probe.rs` 原本缺 `required-features`；`vad_*` 示例用 anyhow，需进 dev-deps。均已修正。
 
 **未做与待拍板**：
 
-- 批次 7（engine 媒体管线出 crate）：**已完成**，以 stacked PR 落地：#301 `moiren-threads`（tier 35，仅依赖 plugins 以在 `ThreadGuard::enter` 预热 CLAP 线程 tag）→ #302 `moiren-recorder`（tier 42；engine 保留 RT 环/reader/`RecorderLease` 契约，encoders + worker + `RecordingSession` + plain 测试族经 `claim_lease` 倒置迁出——04-6 由此解决）→ #303 `moiren-media`（tier 43；symphonia 随 6.6K 行管线离开 engine）。收益口径：热缓存下改一行 media/vad 整链 `cargo check` 仅 5–6 s，编译时间不是理由；拆分的收益是边界与依赖清晰（engine 回到 RT 执行 + 编译 + 宿主的本职，`mp3`/`flac` feature 随实现者走）。
+- 批次 7（engine 媒体管线出 crate）：**已完成**，以 stacked PR 落地：#306 `moiren-threads`（tier 35，仅依赖 plugins 以在 `ThreadGuard::enter` 预热 CLAP 线程 tag）→ #302 `moiren-recorder`（tier 42；engine 保留 RT 环/reader/`RecorderLease` 契约，encoders + worker + `RecordingSession` + plain 测试族经 `claim_lease` 倒置迁出——04-6 由此解决）→ #303 `moiren-media`（tier 43；symphonia 随 6.6K 行管线离开 engine）。收益口径：热缓存下改一行 media/vad 整链 `cargo check` 仅 5–6 s，编译时间不是理由；拆分的收益是边界与依赖清晰（engine 回到 RT 执行 + 编译 + 宿主的本职，`mp3`/`flac` feature 随实现者走）。
 - 批次 8（虚拟设备栈出 crate）：**不做**。画清边界需要先设 `moiren-win32` 基座 crate 再迁 vad/virtual_owner 与会话 worker（3 个新 crate、≈13K 行搬迁、COM 线程地图重写），而 windows-audio 的下游只有 service/app，编译隔离收益不成比例；06 §1.2 的"零引用"前提已被证伪，收益不足以支付代价。若未来 VAD 独立演进（如跨平台虚拟设备），再以基座 crate 为第一步重启。
 - 07-9、06-8、06-10：P3，记录不排期。
 

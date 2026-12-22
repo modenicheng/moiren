@@ -59,9 +59,11 @@ automatic signal-host attachment.
 `PreparedTransport::attach` gives Engine to a waiting owner. It must not start
 audio. The coordinator calls `BackendOwner::activate` after validating current
 project/resource/owner identity and shutdown eligibility. Status/timeline queries
-must be bounded and nonblocking. Cancellation wakes native work;
-`stop_and_join` returns Engine even on failure, after all callbacks have stopped.
-COM objects stay on their native owner threads.
+must be bounded and nonblocking. Cancellation wakes native work.
+`stop_and_join` is bounded and non-RT: it returns the `Engine` on native errors
+once teardown finishes, but after its teardown deadline a wedged owner may
+return `OwnerReturn::engine = None`; that abandoned owner drops the runtime when
+its driver call finally returns. COM objects stay on their native owner threads.
 
 The Windows implementation is
 `moiren-windows-audio::engine_backend::WindowsBackend`, with no app dependency.
@@ -84,8 +86,8 @@ windows-audio tests with zero output gain.
 
 ## Builtin nodes
 
-The host prepares Input/Output, Gain, stereo Balance/Mono/Swap, Bus, Compressor,
-EQ, Gate, Ducker, Limiter, Delay, ChannelMapper, ChannelSplitter, Recorder, MediaPlaylist,
+The host prepares Input/Output, Gain, Pan (stereo Balance/Mono/Swap), Bus, Compressor,
+EQ, Gate, Expander, Ducker, Limiter, Delay, ChannelMapper, ChannelSplitter, Recorder, MediaPlaylist,
 Meter and SpectrumAnalyzer. DSP and graph compilation support both f32 and f64;
 native Windows IO has its own narrower format contract.
 
@@ -106,11 +108,11 @@ copies planar samples without mixing, resampling or allocating on the audio
 thread. `ChannelMapper` instead maps or mixes channels within one output stream.
 
 The Compressor, Gate and Limiter processors share one sidechain detector front
-end (design 27 §4.4). The detector source is a three-state parameter: Auto
+end (design 27 §4.4); Expander reuses Gate's detector. The detector source is a three-state parameter: Auto
 follows a connected detection feed, Internal forces the main input, and
 External forces the feed, reading silence while it is absent. The feed enters
 through the processor's optional sidechain input, and any non-zero width is
-adapted to the detection width. The builtin Compressor, Gate and Limiter nodes
+adapted to the detection width. The builtin Compressor, Gate, Expander and Limiter nodes
 declare that feed as a second input port of kind `Sidechain` in the graph
 layout; its width follows the connected source, and an unwired port is an
 absent feed (`tests/compiler/dynamics_sidechain.rs`). Sidechain HPF and LPF
@@ -119,7 +121,7 @@ ride the EQ kernel's 12 dB/oct Butterworth cut shapes over the 20 Hz to
 pass-through. Audition crossfades the output toward the conditioned detection
 signal over 5 ms.
 Stereo link blends between fully linked detection (1, the default) and
-per-channel detection (0). With default parameters all three kernels render
+per-channel detection (0). With default parameters Compressor, Gate and Limiter render
 bit-identical to their frozen pre-sidechain references
 (`compressor_golden_matches_the_frozen_pre_sidechain_kernel` and its Gate and
 Limiter twins), and the documented render surface — default automation, wired

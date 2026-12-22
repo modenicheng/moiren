@@ -35,9 +35,10 @@
 ### 2026-12-12：侧链（设计 27）部分落地，收口遗留
 
 - 设计 27 的 S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已随 #250/#251/#252/#254/#256/#257/#261/#264/#265/#267/#271 并入 main；S3c-3（#272）只落了公共分段控件与「有效检测源」观测的应用层接入。切片与合并记录见[设计 27](designs/27-processing-node-modeling-and-sidechain.md)。
-- **Inspector 侧链控制面板未做**：检测源三态（Auto / Int / Ext）、Audition 试听、HPF / LPF、Stereo Link 与 Gate 的 Duck 都没有界面入口；`GraphEdit::SetSidechainParameter` 与 `GraphEdit::SetGateDuck` 当前只有服务层处理与测试调用方，`crates/moiren-app/src/ui/` 内没有发起方。这些参数只随工程文件保存与加载，用户暂时无法在界面里调节；Gate 的 Ratio / Knee 两个拨盘已随 #265 落地。
-- **S3c-3 验收未达成**：退出条件是「全部新增参数可在 Inspector 调节并经实时通道生效；有效来源只读显示」。有效检测源观测已到服务层的 `SignalTopics::node_effective_sources`，但 UI 没有消费者；试听徽标也没有。
-- **S5 文档收口未完成**：本轮补了设计 27 的实施状态、设计索引的 27 行与本节；仍欠 §6.2 真机验收矩阵移入 `docs/validation/`、验收结果记录，以及 `docs/validation/backend-nodes.md` 里 Compressor / Gate 仍写「No external sidechain bus」的过期行与 design 25 的侧链修订。
+- **Ducker 已有 Inspector 侧链区**：检测电平读数、Audition、HPF / LPF、Stereo Link 可在检查器调节，卡片也有试听标记；Gate 的 Ratio / Knee 已随 #265 落地。
+- **Compressor / Gate / Limiter / Expander 侧链控件仍有缺口**：检测源三态（Auto / Internal / External）、Audition、HPF / LPF 与 Stereo Link 没有界面入口，Gate 的 Duck 开关也没有；这些参数目前只随工程文件保存与加载。
+- **S3c-3 验收未达成**：退出条件是「全部新增参数可在 Inspector 调节并经实时通道生效；有效来源只读显示」。有效检测源观测已到服务层，但 Inspector 没有文字形式的只读「有效来源」显示。
+- **S5 文档收口未完成**：仍欠 §6.2 真机验收矩阵移入 `docs/validation/` 与验收结果记录。`docs/validation/backend-nodes.md` 已改为历史验收快照并指向现行能力清单；设计 25 的侧链端口修订已补。
 - 真机验收待做：设计 27 §6.2 的内置动力学与 FabFilter 插件矩阵需用户实机执行。
 
 ### 2026-12-08：ASIO 与 WASAPI 按节点混合接入（真机待验）
@@ -68,34 +69,24 @@
 
 ## 开放决策（待拍板）
 
-- design 24 遗留分支 `feat/devices-page-redesign` @ `3ea6fc39`（audit minors）
-  待并入或明弃（worktree `.worktrees/devices-redesign` 仍挂）。
-- StudioShell 上帝状态（12-10 审计 F-1，16 文件 impl 未收敛）：2026-12-11 拍板
-  本轮只做立即步骤（`new_with_startup` 提命名局部函数）；方向 B（分批把 impl
-  收回页面模块）与方向 C（shell 状态 facet 重组）登记缓做，随未来页面功能工作
-  再收敛。
+- StudioShell 上帝状态（审计 F-1）：2026-12-11 拍板本轮只做立即步骤
+  （`new_with_startup` 提命名局部函数）；方向 B（分批把 impl 收回页面模块）
+  与方向 C（shell 状态 facet 重组）登记缓做，随未来页面功能工作再收敛。
 
 ## 从节点工作台方案蒸馏的待办（设计条目，暂不排期）
 
 > 只记方向，不记实现。逐条实施前需各自补设计对齐与验收口径。
 
-1. **卡上主控延长线**：为参数面小的节点评估把主控放上卡片的收益（维持每卡
-   ≤1 个主控约束），候选如 EQ 的频率/增益；逐节点单独评估，不做批量方案。
+1. **卡上主控的剩余评估**：多数小参数面节点的主控已上卡；EQ 等仍只有静态
+   曲线缩略，是否补卡上主控逐节点评估，不做批量方案。
 2. **精确数值输入语义**：inspector 数值字段统一「Enter / 失焦提交、非法输入
-   保留并提示、未改动不回写」的编辑语义（当前仅部分字段具备）。
-3. **会话内 WAV 录制 UI**：Recorder 节点的录制启停、编码选择与剩余容量提示
-   （PRD §5.6 已规划 Recorder 节点，此条补 UI 侧需求；service 持有录制生命
-   周期，与图启停独立）。
-4. **观测真实性围栏**：频谱/电平类观测区分「候选配置 / 运行配置」；停止、
-   过期或无发布者时清空展示，不以冻结的最后画面冒充当前读数。
-5. **静态曲线调参**：节点卡片缩略的 EQ 拖点已具备（详情浮层已退役，见上
-   方决议）；是否为压缩器等增加同类静态曲线交互，按需评估。
+   保留并提示、未改动不回写」的编辑语义；目前多数读数已做到 Enter / 失焦
+   提交与未改动不回写，非法输入仍直接关闭、不保留提示。
 
-## 下一轮工作（设计已对齐，2026-11-08 已完成）
+## 未核旧账
 
-1. ✅ **画布右键菜单体系**：节点/背景右键菜单（调色、删除、详情进 inspector、
-   重命名、整理），三点按钮弹同一菜单；详情浮层退役，headline 留在 inspector。
-2. ✅ **整理与吸附**：DAG 分层整理 + 拖动对齐吸附（参考线、Alt 抑制、多选
-   包围盒）；整理写呈现层位置表，不做撤销步。
-3. ✅ 附带重构：graph 绘制中的交互回调拆分为独立 interactions 层。
-   以上已全部合并（PR #108，2026-11-08）。
+- **12-13 审计 D10 后续（未做，见[12-13 审计](audit/2026-12-13/README.md)）**：
+  启动策略从后端配置中迁出；自动保存是否常驻「已保存」指示；快捷键页。
+- **2026-11-03 审计遗留线索（未逐项复核）**：损坏的 autosave 仅 warn 后丢；
+  保存失败提示只在工程菜单 / Settings；tmp 孤儿无启动清理；多实例共享
+  autosave；undo 只取消滑杆，不取消 `connection_drag`。

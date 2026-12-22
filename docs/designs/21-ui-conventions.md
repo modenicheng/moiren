@@ -2,11 +2,15 @@
 
 状态：已实施/持续收口（2026-11-09 起战役 #144–#157；后续 #211=7fdf306b、1f66a6ec、
 62281748 收尾；原草案 2026-11-09 基于三份全量审计：硬编码清单、布局弹性、i18n/逻辑）。
-未落项：布局弹性全覆盖（§2 截断/弹性的逐项补齐）尚未见整批收尾登记，仍在持续收口。
+2026-12-22 复核：§2 的布局弹性未尽项（标签截断与页签弹性等）已由 f6899ce5
+（fix(ui): truncate user-facing labels and elasticize the workspace tabs）落地，
+不再列为未落项。token、共用控件与 theme 已抽到 `crates/desktop/moiren-ui-kit/`
+（`src/theme.rs`、`src/theme/controls.rs`、`src/widgets/`）；`moiren-app/src/ui/theme.rs`
+只重导出 kit 的 token。下文 `theme.rs`、`controls.rs` 等路径是 2026-11-09 时点记录。
 受众：之后**手工编辑本 UI 的人**。目标是"看得懂、改得动、改不坏"：
 魔法数字归 token、布局弹性可预期、文本全部走 i18n、重复模式组件化。
 
-## 1. Token 体系（theme.rs 为唯一来源）
+## 1. Token 体系（`crates/desktop/moiren-ui-kit/src/theme.rs` 为唯一来源）
 
 现状：343 处字面 `px()` vs 64 处 token（84% 字面）。颜色已 100% token 化 ✓。
 

@@ -4,7 +4,7 @@ Crate guide. Repository top rules: [AGENTS.md](../../../AGENTS.md); development 
 
 ## Role
 
-The portable clock adaptation layer shared by the platform transports: bounded capture clock bridges, follower servos, windowed-sinc SRC, latency telemetry, capture statistics, and the offline clock-fit analysis the probes report. Nothing here touches Win32 except the cfg-isolated QPC read in `latency::clock`; Linux builds compile the stub, so the crate stays portable. `moiren-windows-audio` re-exports the modules at their original paths (`crate::clock_bridge`, `crate::latency`, `crate::stats`, `crate::resample`, `crate::servo`), and `tools/rt-check` shadow-mounts the bridge/owner files that consume them through a real dependency with the `shadow-rt` feature.
+The portable clock adaptation layer shared by the platform transports: bounded capture clock bridges, follower servos, windowed-sinc SRC, latency telemetry, capture statistics, and the offline clock-fit analysis the probes report. Nothing here touches Win32 except the cfg-isolated QPC read in `latency::clock`; Linux builds compile the stub, so the crate stays portable. `moiren-windows-audio` publicly re-exports `clock_bridge`, `latency`, `stats`, and `SessionDuration`/`DurationError`; `resample` and `servo` remain `pub(crate)` there, and `clock` is public only under `cfg(all(windows, feature = "probe-tools"))`. `tools/rt-check` shadow-mounts the bridge/owner files that consume them through a real dependency with the `shadow-rt` feature.
 
 ## Layout
 
@@ -18,7 +18,7 @@ The portable clock adaptation layer shared by the platform transports: bounded c
 
 - Preparation is non-RT and allocation happens only there; `next_frame`, `push_frame`, `produce`, ingress `push_packet`, and servo `observe` run on RT threads without allocation, locking, or blocking. The `clock_bridge`/`latency` suites pin these allocation-free contracts through the counting allocator.
 - The engine-facing surface (`RtAudioSink` on `CaptureIngress`, engine sample-rate validation) reads `moiren-engine` types; the crate must not depend on any platform transport crate.
-- `NATIVE_SAMPLE_RATE` (48 kHz) is the bridge's fixed output rate and every owner's target; the engine may still run at another rate. Resampler drift correction is clamped to the shared `CORRECTION_PPM_LIMIT`.
+- `NATIVE_SAMPLE_RATE` (48 kHz) is the native/default bridge output rate and every owner's target; `ClockBridgeConfig::with_engine_input` lets a caller configure another engine output rate. Resampler drift correction is clamped to the shared `CORRECTION_PPM_LIMIT`.
 - The `shadow-rt` feature exists for `tools/rt-check` only: it exposes the resampler's bulk `produce`/`push` and occupancy counters; production owners refill and drain one frame at a time.
 
 ## Verification

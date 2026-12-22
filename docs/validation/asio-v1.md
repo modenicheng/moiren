@@ -1,7 +1,11 @@
-# ASIO v1 acceptance
+# ASIO v1 acceptance (historical, 2026-10-18)
 
-As of 2026-10-18, the production application uses ProfessionalBackend for
-all settings, including ASIO; it is now the only audio backend. This is not a
+Historical acceptance record for the 2026-10-18 ASIO v1 delivery. It is not
+current qualification or a current contract; the maintained rules are in the
+[ASIO backend README](../../crates/moiren-windows-audio/src/asio/README.md).
+
+At the time of this record, the production application used ProfessionalBackend
+for all settings, including ASIO; it was the only audio backend. This was not a
 new alternative host or a replacement of the existing engine graph/control
 architecture.
 
@@ -26,13 +30,16 @@ architecture.
 ## Buffer admission
 
 Driver-preferred (`buffer_frames=0`, or no explicit service period) uses the
-reported preferred count, including native non-power-of-two periods within
-64..4096. Explicit periods use the existing power-of-two menu and remain exact.
-Negative-one granularity doubles from minimum; positive granularity steps from
-minimum. With zero granularity only the in-range reported preferred size is
-admitted. This conservatively supports the observed FL metadata
-`min=256, max=4096, preferred=512, granularity=0` without inventing a stepping
-rule or substituting a different explicit request.
+reported preferred count, subject to the host's 4..=4096-frame storage bounds
+and the driver's own rules; a preferred value is not additionally required to
+be 4-frame aligned. Explicit periods must be 4..=4096 frames and a multiple of
+4, and must also satisfy the driver-reported minimum, maximum and stepping
+rules; the former power-of-two menu no longer applies. Requests stay exact and
+are never substituted with a fallback. Negative-one granularity doubles from
+minimum; positive granularity steps from minimum. With zero granularity only
+the in-range reported preferred size is admitted. This conservatively supports
+the observed FL metadata `min=256, max=4096, preferred=512, granularity=0`
+without inventing a stepping rule or substituting a different explicit request.
 
 ## Recovery and diagnostics
 
@@ -64,7 +71,7 @@ Ordinary tests never activate drivers:
 
 ```powershell
 cargo test --locked -p moiren-windows-audio --lib asio
-cargo test --locked -p moiren-windows-audio --example asio_probe
+cargo test --locked -p moiren-windows-audio --features probe-tools --example asio_probe
 cargo test --locked --manifest-path tools/rt-check/Cargo.toml
 ```
 
@@ -73,10 +80,10 @@ default. It never records capture or sends captured data to render; optional IO
 writes only silence. No OS default-device/volume or driver settings are changed.
 
 ```powershell
-cargo run --locked -p moiren-windows-audio --example asio_probe -- --driver '{188135E1-7171-3434-854F-01A3C71F3DF9}' --json --trace
-cargo run --locked -p moiren-windows-audio --example asio_probe -- --driver '{188135E1-7171-3434-854F-01A3C71F3DF9}' --run-seconds 2 --json --trace
+cargo run --locked -p moiren-windows-audio --features probe-tools --example asio_probe -- --driver '{188135E1-7171-3434-854F-01A3C71F3DF9}' --json --trace
+cargo run --locked -p moiren-windows-audio --features probe-tools --example asio_probe -- --driver '{188135E1-7171-3434-854F-01A3C71F3DF9}' --run-seconds 2 --json --trace
 $env:MOIREN_ASIO_HARDWARE_TEST_DRIVER = '{188135E1-7171-3434-854F-01A3C71F3DF9}'
-cargo test --locked -p moiren-windows-audio --test asio_acceptance -- --ignored --nocapture --test-threads=1
+cargo test --locked -p moiren-windows-audio --test tests fl_asio_preferred_duplex_silent_engine_host_both_precisions -- --ignored --nocapture --test-threads=1
 Remove-Item Env:MOIREN_ASIO_HARDWARE_TEST_DRIVER
 ```
 

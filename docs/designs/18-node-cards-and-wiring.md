@@ -1,6 +1,10 @@
 # Design 18: Node cards and wiring interaction
 
-状态：提案/分批落地中（评估基线 df7d488；节点卡片部分已由后续 PR 落地）
+状态：已实施（评估基线 df7d488；A 连线交互与 B 节点卡片已并入 main）
+
+> 2026-12-22 复核：A/B 已落地；原 B4 详情浮层已退役，节点参数回到右侧 Inspector
+> 编辑，`Rack` 节点已移除。现行卡片规则以 [FRONTEND.md](../../FRONTEND.md) 与
+> [设计 25](25-graph-node-controls.md) 为准；下文是 2026-10-31 时点的设计记录。
 
 Full rewrite of the graph-canvas node card plus the connection interaction
 model, on top of the design-17 two-tier cache (cached panel + hot layer).
@@ -285,7 +289,7 @@ than a polyline — as a tinted fill under a stroke, masked to the plot,
 repainted whole by the hot layer (and by the cached canvas as a snapshot,
 so a connection drag never blanks it).
 
-### B4. Detail window
+### B4. Detail window（已退役）
 
 A settings-style in-window overlay (scrim + occlusion + Escape and
 outside-click close), mounted at the shell root next to the settings
