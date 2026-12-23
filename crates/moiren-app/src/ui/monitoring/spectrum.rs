@@ -155,6 +155,9 @@ pub(crate) struct OctaveGrid {
 }
 
 impl OctaveGrid {
+    /// The one-point-per-band ISO grid; only the injected-curve path and
+    /// the tests consume it, so ordinary builds leave it out.
+    #[cfg(any(test, feature = "gpui-test"))]
     pub(crate) fn twelfth(sample_rate: f64) -> Self {
         let params = SpectrumParams::default();
         Self::with_step(params, params.band_octaves, sample_rate)
