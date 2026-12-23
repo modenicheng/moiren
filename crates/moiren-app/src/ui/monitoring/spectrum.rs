@@ -8,7 +8,7 @@
 //! for a wall-clock power average and add an independent max-hold line; both
 //! are display treatment, never a change to the measured projection.
 
-#[cfg(any(test, feature = "gpui-test"))]
+#[cfg(feature = "gpui-test")]
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -155,6 +155,9 @@ pub(crate) struct OctaveGrid {
 }
 
 impl OctaveGrid {
+    /// The one-point-per-band ISO grid; only the injected-curve path and
+    /// the tests consume it, so ordinary builds leave it out.
+    #[cfg(any(test, feature = "gpui-test"))]
     pub(crate) fn twelfth(sample_rate: f64) -> Self {
         let params = SpectrumParams::default();
         Self::with_step(params, params.band_octaves, sample_rate)
@@ -420,7 +423,7 @@ pub struct NodeSpectra {
     context: SpectrumContext,
     table: SubscriptionTable<SpectrumSubscription>,
     /// Curves placed without a session, for captures and tests.
-    #[cfg(any(test, feature = "gpui-test"))]
+    #[cfg(feature = "gpui-test")]
     injected: BTreeMap<NodeId, Box<[f32]>>,
 }
 
@@ -463,7 +466,7 @@ impl NodeSpectra {
                 options: SpectrumViewOptions::default(),
             },
             table: SubscriptionTable::new(handle),
-            #[cfg(any(test, feature = "gpui-test"))]
+            #[cfg(feature = "gpui-test")]
             injected: Default::default(),
         }
     }
@@ -512,7 +515,7 @@ impl NodeSpectra {
     }
 
     pub(crate) fn curve(&self, id: NodeId) -> Option<SpectrumCurve<'_>> {
-        #[cfg(any(test, feature = "gpui-test"))]
+        #[cfg(feature = "gpui-test")]
         if let Some(points) = self.injected.get(&id) {
             let grid = OctaveGrid::twelfth(48_000.);
             return Some(SpectrumCurve {
@@ -545,7 +548,7 @@ impl NodeSpectra {
 
     /// Place a curve without a running session, for captures and tests;
     /// it shadows whatever a subscription would paint.
-    #[cfg(any(test, feature = "gpui-test"))]
+    #[cfg(feature = "gpui-test")]
     pub(crate) fn inject_curve(&mut self, id: NodeId, points: &[f32]) {
         self.injected.insert(id, points.to_vec().into_boxed_slice());
     }

@@ -375,6 +375,18 @@ jobs:
             feature_flags+=(--features "$FEATURES")
           fi
           cargo +stable clippy --locked --all-targets "${feature_flags[@]}" "${pkgs[@]}" -- -D warnings
+      - name: Lint the shipping configuration
+        run: |
+          pkgs=()
+          for pkg in $LINT_PKGS; do
+            pkgs+=(-p "$pkg")
+          done
+          # Default features, no test cfg, lib and bin targets only: what the
+          # installer builds. The pass above compiles the cfg(test)/feature-
+          # gated callers into every crate, which hides dead code only those
+          # callers reach — PR CI stayed green on `OctaveGrid::twelfth` while
+          # the main-only installer failed on it.
+          cargo +stable clippy --locked "${pkgs[@]}" -- -D warnings
 
   vad_driver_host:
     needs: changes

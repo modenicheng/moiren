@@ -1190,28 +1190,36 @@ fn mixer_meter_clicks_clear_the_clip_latch_while_the_signal_keeps_clipping(
         "a repeated click must not be eaten by a double-click reset"
     );
     cx.simulate_mouse_up(press, MouseButton::Left, Modifiers::default());
-    for frame in 0..3 {
-        pump_frame(cx);
-        // The reset hold is wall clock (`CLIP_RESET_HOLD`): under a loaded
-        // parallel suite a pumped frame can land past it, and past the hold
-        // a continuing overload is designed to latch again — that is what
-        // keeps the lamp truthful about a signal that never stops
-        // clipping. The per-frame verdict therefore holds only while the
-        // hold does, so read the hold and the latch together (one closure,
-        // no pump between the two reads) and assert the deterministic
-        // half: a lit latch under an active hold is the bug; a lit latch
-        // after the hold expired is the design.
+    // The reset hold is wall clock (`CLIP_RESET_HOLD`): pump frames for as
+    // long as it lasts and require the lamp out on every frame that lands
+    // inside it. Past the hold a continuing overload is designed to latch
+    // again — that is what keeps the lamp truthful about a signal that never
+    // stops clipping — so a frame that lands past it under a loaded runner
+    // carries no verdict; both halves (held under overload, re-latch after
+    // the hold) are covered deterministically with an injected clock in
+    // `monitoring::tests`. The hold and the latch are read in one closure,
+    // no pump between the two reads. The bound only guards against a hold
+    // that never expires; each iteration pumps for at least 20 ms.
+    for _ in 0..64 {
         let held = view.read_with(cx, |shell, cx| {
+            shell
+                .state
+                .read(cx)
+                .node_meters
+                .clip_reset_held(node, std::time::Instant::now())
+        });
+        if !held {
+            break;
+        }
+        pump_frame(cx);
+        let relit = view.read_with(cx, |shell, cx| {
             let state = shell.state.read(cx);
             state
                 .node_meters
                 .clip_reset_held(node, std::time::Instant::now())
-                && state.node_meters.clips(node) == [false, false]
+                && state.node_meters.clips(node) != [false, false]
         });
-        assert!(
-            held,
-            "the lamp must stay out on frame {frame} while the reset hold lasts"
-        );
+        assert!(!relit, "the lamp must stay out while the reset hold lasts");
     }
     finish_service(runtime);
 }

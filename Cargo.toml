@@ -48,6 +48,14 @@ correctness = { level = "deny", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
 perf = { level = "warn", priority = -1 }
 
+# Cargo's manifest lint cannot see feature-gated test-only dependencies:
+# `moiren-recorder` carries `claxon` as an optional normal dependency because
+# dev-dependencies cannot ride a feature, and once another selected package
+# enables `moiren-recorder/flac` a non-test build has it in the graph without
+# a `claxon::` reference. Unused *code* stays denied by `unused` above.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
 # Canvas glyph caching and Windows frame pacing are separate patches;
 # see docs/platform/gpui-fork.md for their provenance and upgrade procedure.
 [patch.crates-io]
