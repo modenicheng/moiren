@@ -118,9 +118,10 @@ impl StudioShell {
             })
             .map(|node| node.id);
         // The sidebar can scroll independently. Do not keep a transform
-        // running for a selected EQ whose entire plot is clipped away.
-        let eq = parameters
-            .filter(|node| node.builtin.eq().is_some())
+        // running for a selected EQ or spectrum analyzer whose entire plot is
+        // clipped away.
+        let spectrum_inspector = parameters
+            .filter(|node| node.builtin.eq().is_some() || node.builtin.spectrum().is_some())
             .map(|node| node.id)
             .filter(|id| {
                 self.inspector.read(cx).plots.read().is_some_and(|tracks| {
@@ -163,7 +164,7 @@ impl StudioShell {
                         .iter()
                         .copied()
                         .filter(|_| graph_visible)
-                        .chain(eq),
+                        .chain(spectrum_inspector),
                 );
                 let reduction = state
                     .node_reductions

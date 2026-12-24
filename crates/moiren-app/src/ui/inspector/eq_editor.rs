@@ -8,6 +8,7 @@ use crate::ui::state::UiState;
 use crate::ui::theme::controls::Density;
 use crate::ui::widgets::fader::LabelShapes;
 use crate::ui::widgets::plot::{self, Domain, Plot, XAxis};
+use crate::ui::widgets::segmented::SegmentedControl;
 use crate::ui::{ButtonVariant, theme};
 use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, MouseButton, Pixels, Point, TextAlign, Window, canvas,
@@ -17,8 +18,8 @@ use moiren_core::graph::NodeId;
 use moiren_engine::processor::{Eq, EqBand, EqSettings, EqShape, EqSlope};
 
 use super::graph_canvas::curves::{EQ_SPAN_DB as DB_SPAN, FREQUENCY_AXIS_HZ, eq_response};
-const MIN_HZ: f64 = FREQUENCY_AXIS_HZ.0;
-const MAX_HZ: f64 = FREQUENCY_AXIS_HZ.1;
+pub(super) const MIN_HZ: f64 = FREQUENCY_AXIS_HZ.0;
+pub(super) const MAX_HZ: f64 = FREQUENCY_AXIS_HZ.1;
 const DOT_RADIUS: f32 = 6.;
 const HIT_RADIUS: f32 = 14.;
 const AXIS_INSET: f32 = 10.;
@@ -29,6 +30,53 @@ const PLOT_HEIGHT: f32 = 168.;
 /// column gets wider, the graph gets taller, and every coordinate rule,
 /// interaction and paint path stays the same.
 const EXPANDED_PLOT_HEIGHT: f32 = 280.;
+
+/// Display-only vertical gain zoom for the EQ response plot. Band parameters
+/// still span the full ±24 dB engine domain; narrower ranges give finer visual
+/// resolution and drag precision for everyday ±3..±6 dB mixing moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EqDbRange {
+    Db6,
+    #[default]
+    Db12,
+    Db24,
+}
+
+impl EqDbRange {
+    pub(crate) const ALL: [Self; 3] = [Self::Db6, Self::Db12, Self::Db24];
+
+    pub(crate) const fn span_db(self) -> f64 {
+        match self {
+            Self::Db6 => 6.,
+            Self::Db12 => 12.,
+            Self::Db24 => DB_SPAN,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Db6 => "±6",
+            Self::Db12 => "±12",
+            Self::Db24 => "±24",
+        }
+    }
+
+    pub(crate) const fn grid_lines(self) -> &'static [f64] {
+        match self {
+            Self::Db6 => &[-4.5, -3., -1.5, 0., 1.5, 3., 4.5],
+            Self::Db12 => &[-9., -6., -3., 0., 3., 6., 9.],
+            Self::Db24 => &[-18., -12., -6., 0., 6., 12., 18.],
+        }
+    }
+
+    pub(crate) const fn major_ticks(self) -> [(f64, &'static str); 3] {
+        match self {
+            Self::Db6 => [(3., "+3"), (0., "0"), (-3., "-3")],
+            Self::Db12 => [(6., "+6"), (0., "0"), (-6., "-6")],
+            Self::Db24 => [(12., "+12"), (0., "0"), (-12., "-12")],
+        }
+    }
+}
 const SHAPES: [EqShape; 8] = [
     EqShape::Bell,
     EqShape::LowShelf,
@@ -139,7 +187,7 @@ fn compact(
 
 /// The plate height for one editor state. The resting height is the one this
 /// editor has always had; only an explicit enlarge moves it.
-fn plot_height(expanded: bool) -> f32 {
+pub(super) fn plot_height(expanded: bool) -> f32 {
     if expanded {
         EXPANDED_PLOT_HEIGHT
     } else {
@@ -182,12 +230,13 @@ pub(super) fn eq_section(
         return div().into_any_element();
     };
     let this = cx.entity();
-    let (selected, menu_open, expanded, plots) = {
+    let (selected, menu_open, expanded, db_range, plots) = {
         let inspector = shell.inspector.read(cx);
         (
             inspector.dials.eq_band(node, settings).copied(),
             inspector.dials.eq_shape_menu == Some(node),
             inspector.dials.eq_expanded == Some(node),
+            inspector.dials.eq_db_range,
             inspector.plots.clone(),
         )
     };
@@ -228,7 +277,30 @@ pub(super) fn eq_section(
                 move |_, _, cx| this.update(cx, |shell, cx| add_band(shell, node, None, cx))
             }),
     );
-    selector = selector.child(expand_toggle(&this, node, expanded));
+    let mut range_control = SegmentedControl::new("eq-db-range", Density::Compact);
+    for choice in EqDbRange::ALL {
+        let this = this.clone();
+        range_control =
+            range_control.segment(choice.label(), db_range == choice, move |_, _, cx| {
+                this.update(cx, |shell, cx| {
+                    shell.inspector.update(cx, |inspector, _| {
+                        inspector.dials.eq_db_range = choice;
+                    });
+                    cx.notify();
+                });
+            });
+    }
+    selector = selector
+        .child(
+            div()
+                .id("eq-db-range-help")
+                .child(range_control)
+                .tooltip(|window, cx| {
+                    component::tooltip::Tooltip::new(t!("EQ vertical gain range").into_owned())
+                        .build(window, cx)
+                }),
+        )
+        .child(expand_toggle(&this, node, expanded));
 
     let mut view = div()
         .flex()
@@ -239,6 +311,7 @@ pub(super) fn eq_section(
             node,
             settings.clone(),
             selected.map(|band| band.id),
+            db_range,
             plots,
             plot_height(expanded),
         ))
@@ -364,14 +437,14 @@ pub(super) fn eq_section(
     view.into_any_element()
 }
 
-fn log_x(hz: f64) -> f64 {
+pub(super) fn log_x(hz: f64) -> f64 {
     (hz / MIN_HZ).ln() / (MAX_HZ / MIN_HZ).ln()
 }
-fn frequency(x: f64) -> f64 {
+pub(super) fn frequency(x: f64) -> f64 {
     MIN_HZ * (MAX_HZ / MIN_HZ).powf(x.clamp(0., 1.))
 }
 
-fn plot_area(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+pub(super) fn plot_area(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     let inset = px(AXIS_INSET);
     Bounds {
         origin: bounds.origin + point(inset, inset),
@@ -382,9 +455,9 @@ fn plot_area(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     }
 }
 
-fn position(area: Bounds<Pixels>, hz: f64, db: f64) -> Point<Pixels> {
+fn position(area: Bounds<Pixels>, hz: f64, db: f64, span_db: f64) -> Point<Pixels> {
     let x = log_x(hz).clamp(0., 1.) as f32;
-    let y = (0.5 - db.clamp(-DB_SPAN, DB_SPAN) / (2. * DB_SPAN)) as f32;
+    let y = (0.5 - db.clamp(-span_db, span_db) / (2. * span_db)) as f32;
     area.origin + point(area.size.width * x, area.size.height * y)
 }
 
@@ -401,13 +474,14 @@ fn hit_band(
     area: Bounds<Pixels>,
     at: Point<Pixels>,
     selected: Option<u8>,
+    span_db: f64,
 ) -> Option<EqBand> {
     settings
         .bands
         .iter()
         .copied()
         .filter_map(|band| {
-            let delta = position(area, band.frequency_hz, band_gain(band)) - at;
+            let delta = position(area, band.frequency_hz, band_gain(band), span_db) - at;
             let distance = f32::from(delta.x).hypot(f32::from(delta.y));
             (distance <= HIT_RADIUS).then_some((band, distance))
         })
@@ -418,13 +492,35 @@ fn hit_band(
         .map(|(band, _)| band)
 }
 
-fn format_freq_hz(hz: f64) -> String {
+pub(super) fn format_freq_hz(hz: f64) -> String {
     if hz >= 1_000. {
         format!("{:.2} kHz", hz / 1_000.)
     } else if hz >= 100. {
         format!("{hz:.0} Hz")
     } else {
         format!("{hz:.1} Hz")
+    }
+}
+
+/// Nearest 12-TET pitch name for a positive frequency (`A4 = 440 Hz`), e.g.
+/// `"A4"` or `"C#3"`. Returns `None` for non-positive or non-finite inputs.
+pub(super) fn nearest_note_name(hz: f64) -> Option<String> {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    if !hz.is_finite() || hz <= 0. {
+        return None;
+    }
+    let midi = (69. + 12. * (hz / 440.).log2()).round() as i32;
+    let name = NAMES[midi.rem_euclid(12) as usize];
+    let octave = midi.div_euclid(12) - 1;
+    Some(format!("{name}{octave}"))
+}
+
+pub(super) fn format_freq_with_note(hz: f64) -> String {
+    match nearest_note_name(hz) {
+        Some(note) => format!("{} ({note})", format_freq_hz(hz)),
+        None => format_freq_hz(hz),
     }
 }
 
@@ -451,7 +547,7 @@ fn band_readout(band: EqBand) -> String {
     }
 }
 
-fn cursor_readout(area: Bounds<Pixels>, at: Point<Pixels>) -> Option<String> {
+fn cursor_readout(area: Bounds<Pixels>, at: Point<Pixels>, span_db: f64) -> Option<String> {
     if !area.contains(&at) {
         return None;
     }
@@ -459,8 +555,8 @@ fn cursor_readout(area: Bounds<Pixels>, at: Point<Pixels>) -> Option<String> {
     let x = f64::from(relative.x / area.size.width);
     let y = f64::from(relative.y / area.size.height);
     let hz = frequency(x);
-    let db = (DB_SPAN * (1. - 2. * y)).clamp(-DB_SPAN, DB_SPAN);
-    Some(format!("{} · {db:+.1} dB", format_freq_hz(hz)))
+    let db = (span_db * (1. - 2. * y)).clamp(-span_db, span_db);
+    Some(format!("{} · {db:+.1} dB", format_freq_with_note(hz)))
 }
 
 fn plot(
@@ -468,9 +564,11 @@ fn plot(
     node: NodeId,
     settings: EqSettings,
     selected: Option<u8>,
+    db_range: EqDbRange,
     plots: InspectorPlotFrame,
     height: f32,
 ) -> impl IntoElement {
+    let span_db = db_range.span_db();
     let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
     let canvas_bounds = bounds.clone();
     let wheel_settings = settings.clone();
@@ -544,7 +642,8 @@ fn plot(
                     move |event, _, cx| {
                         let area = plot_area(down_bounds.get());
                         this.update(cx, |shell, cx| {
-                            if let Some(band) = hit_band(&settings, area, event.position, selected)
+                            if let Some(band) =
+                                hit_band(&settings, area, event.position, selected, span_db)
                             {
                                 shell.inspector.update(cx, |inspector, _| {
                                     inspector.dials.eq_selection = Some((node, band.id));
@@ -589,7 +688,7 @@ fn plot(
                                     node,
                                     Some((
                                         frequency(x),
-                                        (DB_SPAN * (1. - 2. * y)).clamp(-DB_SPAN, DB_SPAN),
+                                        (span_db * (1. - 2. * y)).clamp(-span_db, span_db),
                                     )),
                                     cx,
                                 );
@@ -626,7 +725,7 @@ fn plot(
                             );
                             let gain_db = drag.gain_adjustable.then(|| {
                                 drag.gain_db = (drag.gain_db
-                                    - 2. * DB_SPAN * fraction(delta.y, area.size.height))
+                                    - 2. * span_db * fraction(delta.y, area.size.height))
                                 .clamp(-DB_SPAN, DB_SPAN);
                                 drag.gain_db
                             });
@@ -653,6 +752,7 @@ fn plot(
                         plot_area(bounds.get()),
                         event.position,
                         selected,
+                        span_db,
                     )
                     .or_else(|| {
                         selected.and_then(|id| {
@@ -756,7 +856,10 @@ impl EqResponseCache {
     }
 }
 
-fn spectrum_status_text(phase: SessionPhase, status: crate::ui::monitoring::MeterStatus) -> String {
+pub(super) fn spectrum_status_text(
+    phase: SessionPhase,
+    status: crate::ui::monitoring::MeterStatus,
+) -> String {
     if phase != SessionPhase::Running {
         return t!("Stopped").to_string();
     }
@@ -771,12 +874,14 @@ pub(super) struct EqInteraction {
     pub(super) selection: Option<(NodeId, u8)>,
     pub(super) hover: Option<Point<Pixels>>,
     pub(super) drag: Option<EqDrag>,
+    pub(super) db_range: EqDbRange,
 }
 
 pub(super) struct EqOverlay {
     pub(super) status: Option<String>,
     pub(super) readout: Option<String>,
     pub(super) badges: Vec<(Point<Pixels>, u8)>,
+    pub(super) db_range: EqDbRange,
 }
 
 /// Paint one EQ plate: the shared logarithmic grid, the Eq node's real
@@ -796,7 +901,9 @@ pub(super) fn paint_eq_plot(
         selection,
         hover,
         drag,
+        db_range,
     } = interaction;
+    let span_db = db_range.span_db();
     let dragging = drag.map(|d| d.band);
     let area = plot_area(bounds);
     let plot = Plot::new(area)?;
@@ -811,7 +918,7 @@ pub(super) fn paint_eq_plot(
         .and_then(|(_, id)| settings.bands.iter().find(|band| band.id == id))
         .or_else(|| settings.bands.first())
         .map(|band| band.id);
-    let hovered_band = hover.and_then(|at| hit_band(settings, area, at, selected));
+    let hovered_band = hover.and_then(|at| hit_band(settings, area, at, selected, span_db));
     let spectrum = state.node_spectra.curve(node);
     let status = spectrum.is_none().then(|| eq_spectrum_status(state, node));
     let readout = drag
@@ -825,17 +932,17 @@ pub(super) fn paint_eq_plot(
         })
         .or(hovered_band)
         .map(band_readout)
-        .or_else(|| hover.and_then(|at| cursor_readout(area, at)));
+        .or_else(|| hover.and_then(|at| cursor_readout(area, at, span_db)));
     response.sync(node, settings, sample_rate, selected);
-    let response_domain = Domain::new(XAxis::Log, (MIN_HZ, MAX_HZ), (-DB_SPAN, DB_SPAN));
+    let response_domain = Domain::new(XAxis::Log, (MIN_HZ, MAX_HZ), (-span_db, span_db));
     let stroke = 1.0_f32;
     let mut badges = Vec::with_capacity(settings.bands.len());
     plot::clip(&plot, window, |window| {
         plot::frequency_grid(&plot, (MIN_HZ, MAX_HZ), stroke, window);
-        for db in [-18., -12., -6., 0., 6., 12., 18.] {
+        for &db in db_range.grid_lines() {
             plot::hline(
                 &plot,
-                plot.y_of(db, -DB_SPAN, DB_SPAN),
+                plot.y_of(db, -span_db, span_db),
                 if db == 0. {
                     theme::BORDER_STRONG
                 } else {
@@ -917,7 +1024,7 @@ pub(super) fn paint_eq_plot(
             let emphasized =
                 dragging == Some(band.id) || hovered_band.is_some_and(|h| h.id == band.id);
             let radius = if active { DOT_RADIUS + 1.5 } else { DOT_RADIUS };
-            let center = position(area, band.frequency_hz, band_gain(*band));
+            let center = position(area, band.frequency_hz, band_gain(*band), span_db);
             badges.push((center, band.id));
             if emphasized || active {
                 let halo_r = radius + if emphasized { 4.5 } else { 2.5 };
@@ -966,6 +1073,7 @@ pub(super) fn paint_eq_plot(
         status,
         readout,
         badges,
+        db_range,
     })
 }
 
@@ -1038,6 +1146,21 @@ pub(super) fn paint_eq_captions(
         cx,
     );
     if let Some(overlay) = overlay {
+        let span_db = overlay.db_range.span_db();
+        if let Some(plot) = Plot::new(area) {
+            for (db, tick) in overlay.db_range.major_ticks() {
+                let y = px(plot.y_of(db, -span_db, span_db) - size * 0.55);
+                labels.paint_text(
+                    tick,
+                    point(area.origin.x + px(3.), y),
+                    size,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
         for &(center, id) in &overlay.badges {
             let label = (id + 1).to_string();
             let above_y = center.y - px(DOT_RADIUS + size + 4.);
@@ -1088,8 +1211,8 @@ mod tests {
     // the plain `#[test]` below would expand into itself. Import the units
     // under test by name.
     use super::{
-        DB_SPAN, EXPANDED_PLOT_HEIGHT, MAX_HZ, MIN_HZ, PLOT_HEIGHT, SPECTRUM_FLOOR_DB, frequency,
-        log_x, plot_area, plot_height, position, spectrum_status_text,
+        DB_SPAN, EXPANDED_PLOT_HEIGHT, EqDbRange, MAX_HZ, MIN_HZ, PLOT_HEIGHT, SPECTRUM_FLOOR_DB,
+        frequency, log_x, plot_area, plot_height, position, spectrum_status_text,
     };
     use crate::service::SessionPhase;
     use crate::ui::monitoring::MeterStatus;
@@ -1123,20 +1246,22 @@ mod tests {
             point(px(0.), px(0.)),
             size(px(720.), px(EXPANDED_PLOT_HEIGHT)),
         ));
-        let left = position(area, MIN_HZ, 0.);
-        let right = position(area, MAX_HZ, 0.);
+        let left = position(area, MIN_HZ, 0., DB_SPAN);
+        let right = position(area, MAX_HZ, 0., DB_SPAN);
         assert!((f32::from(right.x) - f32::from(left.x) - f32::from(area.size.width)).abs() < 1e-3);
         assert!(
-            (f32::from(position(area, 1_000., DB_SPAN).y) - f32::from(area.origin.y)).abs() < 1e-3
+            (f32::from(position(area, 1_000., DB_SPAN, DB_SPAN).y) - f32::from(area.origin.y))
+                .abs()
+                < 1e-3
         );
         assert!(
-            (f32::from(position(area, 1_000., -DB_SPAN).y)
+            (f32::from(position(area, 1_000., -DB_SPAN, DB_SPAN).y)
                 - f32::from(area.origin.y + area.size.height))
             .abs()
                 < 1e-3
         );
         assert!(
-            (f32::from(position(area, 1_000., 0.).y)
+            (f32::from(position(area, 1_000., 0., DB_SPAN).y)
                 - f32::from(area.origin.y + area.size.height * 0.5))
             .abs()
                 < 1e-3
@@ -1144,9 +1269,9 @@ mod tests {
         let mut settings = super::EqSettings::default();
         settings.bands[0].frequency_hz = 1_000.;
         settings.bands[0].gain_db = 6.;
-        let center = position(area, 1_000., 6.);
+        let center = position(area, 1_000., 6., DB_SPAN);
         assert_eq!(
-            super::hit_band(&settings, area, center, None).map(|band| band.id),
+            super::hit_band(&settings, area, center, None, DB_SPAN).map(|band| band.id),
             Some(settings.bands[0].id)
         );
     }
@@ -1159,8 +1284,8 @@ mod tests {
         assert!((frequency(log_x(440.)) - 440.).abs() < 1e-9);
         // Two of three decades from 20 Hz to 20 kHz: 2 kHz sits two thirds in.
         assert!((log_x(2_000.) - 2. / 3.).abs() < 1e-12);
-        let left = position(area, MIN_HZ, 0.);
-        let right = position(area, MAX_HZ, 0.);
+        let left = position(area, MIN_HZ, 0., DB_SPAN);
+        let right = position(area, MAX_HZ, 0., DB_SPAN);
         assert!((f32::from(right.x) - f32::from(left.x) - f32::from(area.size.width)).abs() < 1e-3);
     }
 
@@ -1169,16 +1294,18 @@ mod tests {
         let area = plate();
         // Response: +24 dB at the top, −24 dB at the bottom, unity centered.
         assert!(
-            (f32::from(position(area, 1_000., DB_SPAN).y) - f32::from(area.origin.y)).abs() < 1e-3
+            (f32::from(position(area, 1_000., DB_SPAN, DB_SPAN).y) - f32::from(area.origin.y))
+                .abs()
+                < 1e-3
         );
         assert!(
-            (f32::from(position(area, 1_000., -DB_SPAN).y)
+            (f32::from(position(area, 1_000., -DB_SPAN, DB_SPAN).y)
                 - f32::from(area.origin.y + area.size.height))
             .abs()
                 < 1e-3
         );
         assert!(
-            (f32::from(position(area, 1_000., 0.).y)
+            (f32::from(position(area, 1_000., 0., DB_SPAN).y)
                 - f32::from(area.origin.y + area.size.height * 0.5))
             .abs()
                 < 1e-3
@@ -1244,8 +1371,36 @@ mod tests {
         assert_eq!(super::band_readout(band), "#1 1.00k +3.5dB Q1.4");
         let area = plate();
         let mid = area.center();
-        let text = super::cursor_readout(area, mid).expect("center is inside plot");
+        let text = super::cursor_readout(area, mid, EqDbRange::Db12.span_db())
+            .expect("center is inside plot");
         assert!(text.contains("Hz"));
         assert!(text.contains("dB"));
+        assert_eq!(super::nearest_note_name(440.).as_deref(), Some("A4"));
+        assert_eq!(super::nearest_note_name(261.63).as_deref(), Some("C4"));
+        assert_eq!(super::nearest_note_name(0.), None);
+    }
+
+    #[test]
+    fn eq_db_range_scales_vertical_mapping_and_clamps_out_of_range_handles() {
+        let area = plate();
+        assert_eq!(EqDbRange::default(), EqDbRange::Db12);
+        let span6 = EqDbRange::Db6.span_db();
+        let span12 = EqDbRange::Db12.span_db();
+        // +6 dB sits at the top edge under ±6 dB, and a quarter down under ±12 dB.
+        assert!(
+            (f32::from(position(area, 1_000., 6., span6).y) - f32::from(area.origin.y)).abs()
+                < 1e-3
+        );
+        assert!(
+            (f32::from(position(area, 1_000., 6., span12).y)
+                - f32::from(area.origin.y + area.size.height * 0.25))
+            .abs()
+                < 1e-3
+        );
+        // A band above the current zoom stays clamped on the top edge so it remains clickable.
+        assert!(
+            (f32::from(position(area, 1_000., 18., span6).y) - f32::from(area.origin.y)).abs()
+                < 1e-3
+        );
     }
 }

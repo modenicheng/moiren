@@ -786,6 +786,8 @@ pub(crate) struct InspectorDials {
     pub(crate) eq_hover: Option<(NodeId, gpui_kit::Point<Pixels>)>,
     pub(crate) eq_shape_menu: Option<NodeId>,
     pub(crate) eq_expanded: Option<NodeId>,
+    pub(crate) eq_db_range: super::eq_editor::EqDbRange,
+    pub(crate) spectrum_hover: Option<(NodeId, gpui_kit::Point<Pixels>)>,
     pub(crate) dynamics_drag: Option<DynamicsDrag>,
 }
 
@@ -837,6 +839,8 @@ impl InspectorDials {
             eq_hover: None,
             eq_shape_menu: None,
             eq_expanded: None,
+            eq_db_range: super::eq_editor::EqDbRange::default(),
+            spectrum_hover: None,
             dynamics_drag: None,
         }
     }

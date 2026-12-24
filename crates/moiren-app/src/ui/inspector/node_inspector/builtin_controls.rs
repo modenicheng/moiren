@@ -105,7 +105,7 @@ pub(super) fn builtin_controls(
             view = meter_controls(view, id, settings, cx);
         }
         crate::service::BuiltinState::SpectrumAnalyzer(settings) => {
-            view = spectrum_controls(view, id, settings, shell, cx);
+            view = spectrum_controls(view, id, settings, cx);
         }
         crate::service::BuiltinState::MediaPlaylist(settings) => {
             view = media_controls::buffer_row(view, id, settings, snapshot, cx);
@@ -275,7 +275,6 @@ fn spectrum_controls(
     mut view: Stateful<Div>,
     id: moiren_core::graph::NodeId,
     settings: &SpectrumSettings,
-    shell: &StudioShell,
     cx: &Context<StudioShell>,
 ) -> Stateful<Div> {
     view = view
@@ -304,7 +303,6 @@ fn spectrum_controls(
                     }),
             ),
         )
-        .child(super::super::spectrum_controls::view(shell, cx))
         .child(label(t!(
             "Larger FFT sizes resolve finer frequencies but take longer to fill."
         )));
