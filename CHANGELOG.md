@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.1.2](https://github.com/modenicheng/moiren/compare/v0.1.1...v0.1.2) (2026-12-26)
+
+
+### Features
+
+* **media:** extract moiren-media from the engine ([#303](https://github.com/modenicheng/moiren/issues/303)) ([2a05e35](https://github.com/modenicheng/moiren/commit/2a05e35e48a8896a25e96cb79fa20bb6202479fa))
+* **recorder:** extract moiren-recorder from the engine ([#302](https://github.com/modenicheng/moiren/issues/302)) ([9fc070a](https://github.com/modenicheng/moiren/commit/9fc070aaea8167d88352c22068d98c9347197370))
+* **threads:** extract moiren-threads from the engine ([#306](https://github.com/modenicheng/moiren/issues/306)) ([d7c42cd](https://github.com/modenicheng/moiren/commit/d7c42cd3b2e972022cecc8fb54dbdfd131ae9593))
+* **ui:** add port selection, live matrix/mixer drag-reorder, and page deselection ([a9b7dbe](https://github.com/modenicheng/moiren/commit/a9b7dbea40232bd929abaaba426cadca22e09c29))
+* **ui:** add workstation shortcuts and fix stale focus across page switches ([#315](https://github.com/modenicheng/moiren/issues/315)) ([14e410d](https://github.com/modenicheng/moiren/commit/14e410ddbfeed0eef735e299b1c0f683a4750e9f))
+* **ui:** complete sidechain S3c-3 inspector controls, audition badges, and bus summary ([#316](https://github.com/modenicheng/moiren/issues/316)) ([b105044](https://github.com/modenicheng/moiren/commit/b1050447da988075ff7d6ed5117f4b078be5cdbd))
+* **ui:** polish EQ/dynamics plot interactions, rotary fine-tuning, and WYSIWYG drag previews ([d62c272](https://github.com/modenicheng/moiren/commit/d62c272a42d46d9cb31bac10db82da13e2262c82))
+
+
+### Bug Fixes
+
+* **app:** close out VST2 preset restore, send tap, batch undo, entry refusal, and autosave safety ([#317](https://github.com/modenicheng/moiren/issues/317)) ([51b8c4f](https://github.com/modenicheng/moiren/commit/51b8c4f980dbc12b14f64b3651bbedb0f5925117))
+* **app:** unblock the Windows installer and close the clippy blind spot ([#311](https://github.com/modenicheng/moiren/issues/311)) ([606dd2a](https://github.com/modenicheng/moiren/commit/606dd2a8e88bada7dc5f889664ee82ad87f815b4))
+* **ui:** restore Windows virtual_inputs test imports and apply rustfmt ([c25ba3e](https://github.com/modenicheng/moiren/commit/c25ba3e03621330fe386ee72aaee9a92a1f252f0))
+
 ## [0.1.1](https://github.com/modenicheng/moiren/compare/v0.1.0...v0.1.1) (2026-12-14)
 
 
