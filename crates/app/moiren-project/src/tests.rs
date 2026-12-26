@@ -902,3 +902,84 @@ fn media_playlist_builtin_settings_round_trip_through_json() {
     );
     assert_eq!(serde_json::from_value::<BuiltinState>(json).unwrap(), state);
 }
+
+#[test]
+fn cleanup_orphan_temp_files_removes_only_other_pid_atomic_temps() {
+    let directory = TestDirectory::new();
+    let current_pid = std::process::id();
+    let dead_pid = current_pid.wrapping_add(1).max(1);
+    let live_pid = current_pid.wrapping_add(2).max(1);
+    let orphan = directory.file(&format!("autosave.moiren.json.{dead_pid}.0.tmp"));
+    let live_other = directory.file(&format!("preferences.json.{live_pid}.0.tmp"));
+    let own_temp = directory.file(&format!("autosave.moiren.json.{current_pid}.1.tmp"));
+    let unrelated = directory.file("notes.tmp");
+    let live = directory.file("preferences.json");
+    let malformed = directory.file(&format!("autosave.moiren.json.{dead_pid}.tmp"));
+    for path in [
+        &orphan,
+        &live_other,
+        &own_temp,
+        &unrelated,
+        &live,
+        &malformed,
+    ] {
+        fs::write(path, b"payload").unwrap();
+    }
+
+    let removed =
+        cleanup_orphan_temp_files_older_than(&directory.0, std::time::Duration::ZERO, |pid| {
+            pid == live_pid
+        });
+    assert_eq!(removed, 1);
+    assert!(
+        !orphan.exists(),
+        "a dead process's atomic temp file must be removed"
+    );
+    assert!(
+        live_other.exists(),
+        "a running process's atomic temp file must stay, however old"
+    );
+    assert!(own_temp.exists(), "current process temp file must stay");
+    assert!(unrelated.exists(), "non-atomic .tmp files must stay");
+    assert!(live.exists(), "live config files must stay");
+    assert!(malformed.exists(), "names without a counter must stay");
+}
+
+#[test]
+fn cleanup_orphan_temp_files_keeps_fresh_dead_pid_temps_within_the_age_guard() {
+    let directory = TestDirectory::new();
+    let dead_pid = std::process::id().wrapping_add(1).max(1);
+    let fresh = directory.file(&format!("autosave.moiren.json.{dead_pid}.0.tmp"));
+    fs::write(&fresh, b"in-flight concurrent save").unwrap();
+
+    let removed = cleanup_orphan_temp_files_older_than(
+        &directory.0,
+        std::time::Duration::from_secs(3600),
+        |_| false,
+    );
+    assert_eq!(removed, 0);
+    assert!(
+        fresh.exists(),
+        "a fresh temp file is never swept even when its PID looks dead"
+    );
+}
+
+#[test]
+fn quarantine_corrupt_file_preserves_contents_and_frees_slot() {
+    let directory = TestDirectory::new();
+    let autosave = directory.file("autosave.moiren.json");
+    fs::write(&autosave, b"{corrupt json").unwrap();
+
+    let quarantined = quarantine_corrupt_file(&autosave)
+        .unwrap()
+        .expect("existing corrupt file should be quarantined");
+    assert!(!autosave.exists(), "original slot must be freed");
+    assert!(quarantined.exists(), "quarantined copy must exist");
+    let name = quarantined.file_name().unwrap().to_str().unwrap();
+    assert!(
+        name.starts_with("autosave.corrupt-") && name.ends_with(".moiren.json"),
+        "unexpected quarantine name: {name}"
+    );
+    assert_eq!(fs::read(&quarantined).unwrap(), b"{corrupt json".to_vec());
+    assert_eq!(quarantine_corrupt_file(&autosave).unwrap(), None);
+}

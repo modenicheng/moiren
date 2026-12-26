@@ -1498,6 +1498,11 @@ fn desktop_falls_back_to_the_saved_project_and_protects_a_damaged_autosave() {
     assert_eq!(context.loaded_project.unwrap().name, "Saved project");
     assert!(launch.recovery.unwrap().contains("autosave.moiren.json"));
     assert!(launch.autosave_path.is_none());
+    assert_eq!(
+        launch.corrupt_autosave_path.as_deref(),
+        Some(autosave.as_path()),
+        "the damaged autosave waits for the user's Continue to be quarantined"
+    );
     assert_eq!(fs::read_to_string(autosave).unwrap(), "{ not json");
 }
 

@@ -1324,6 +1324,10 @@ pub(super) fn cancel(this: &Entity<StudioShell>) -> Rc<WindowAppCallback<()>> {
     let this = this.clone();
     Rc::new(move |(), _, cx| {
         this.update(cx, |shell, cx| {
+            if shell.cancel_open_entries(cx) {
+                cx.notify();
+                return;
+            }
             shell.restore_eq_view(cx);
             shell.cancel_active_gesture(cx);
         })

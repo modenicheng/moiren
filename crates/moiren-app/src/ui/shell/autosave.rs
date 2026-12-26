@@ -35,6 +35,7 @@ pub(crate) struct AutosaveStamp {
 #[derive(Default)]
 pub(crate) struct Autosave {
     pub(crate) path: Option<std::path::PathBuf>,
+    pub(crate) corrupt_path: Option<std::path::PathBuf>,
     pub(crate) stamp: AutosaveStamp,
     observed: Option<AutosaveStamp>,
     deadline: Option<Instant>,
@@ -143,9 +144,13 @@ impl AutosaveStamp {
 }
 
 impl Autosave {
-    pub(super) fn new(path: Option<std::path::PathBuf>) -> Self {
+    pub(super) fn with_recovery(
+        path: Option<std::path::PathBuf>,
+        corrupt_path: Option<std::path::PathBuf>,
+    ) -> Self {
         Self {
             path,
+            corrupt_path,
             ..Self::default()
         }
     }
@@ -176,9 +181,9 @@ impl Autosave {
         self.write = Some(PendingWrite { completion, stamp });
     }
 
-    fn settle(&mut self) -> Result<(), String> {
+    fn settle(&mut self) -> Result<bool, String> {
         let Some(write) = &self.write else {
-            return Ok(());
+            return Ok(false);
         };
         let result = write
             .completion
@@ -187,14 +192,14 @@ impl Autosave {
             .result
             .clone();
         let Some(result) = result else {
-            return Ok(());
+            return Ok(false);
         };
         let write = self.write.take().expect("completed autosave");
         result?;
         if let Some(stamp) = write.stamp {
             self.stamp = stamp;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn wait(&self, cx: &App) -> Option<Task<()>> {
@@ -217,13 +222,25 @@ impl StudioShell {
         if self.autosave.path.is_none() {
             return;
         }
-        if let Err(error) = self.autosave.settle() {
-            self.project_io.message =
-                Some(project::ProjectMessage::AutoSaveFailed { cause: error });
-            cx.notify();
-            self.autosave
-                .deadline
-                .get_or_insert(now + AUTOSAVE_DEBOUNCE);
+        match self.autosave.settle() {
+            Ok(true) => {
+                if matches!(
+                    self.project_io.message,
+                    Some(project::ProjectMessage::AutoSaveFailed { .. })
+                ) {
+                    self.project_io.message = None;
+                    cx.notify();
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.project_io.message =
+                    Some(project::ProjectMessage::AutoSaveFailed { cause: error });
+                cx.notify();
+                self.autosave
+                    .deadline
+                    .get_or_insert(now + AUTOSAVE_DEBOUNCE);
+            }
         }
         let observed = self
             .autosave
@@ -244,7 +261,12 @@ impl StudioShell {
             if !self.autosave.stamp.matches(self, cx)
                 && let Err(error) = self.autosave_write_now(cx)
             {
-                self.project_io.message = Some(project::ProjectMessage::Persisted(error.into()));
+                // Same channel as a failed background write, so the status
+                // bar's visible autosave failure covers both the serialization
+                // failure here and the disk failure settled above.
+                self.project_io.message = Some(project::ProjectMessage::AutoSaveFailed {
+                    cause: error.to_string(),
+                });
                 self.autosave.deadline = Some(now + AUTOSAVE_DEBOUNCE);
                 cx.notify();
             }
@@ -299,6 +321,29 @@ impl StudioShell {
             && let Err(error) = self.autosave_write_now(cx)
         {
             log::warn!(target: "moiren::app", "autosave: {error}");
+        }
+    }
+
+    /// Quarantines a corrupt startup autosave file under a timestamped copy
+    /// and re-enables session autosave on the freed slot.
+    pub(super) fn quarantine_corrupt_autosave(&mut self, cx: &mut Context<Self>) {
+        let Some(slot) = self.autosave.corrupt_path.take() else {
+            return;
+        };
+        match crate::project::quarantine_corrupt_file(&slot) {
+            Ok(_) => {
+                self.autosave.path = Some(slot);
+                self.autosave.stamp = AutosaveStamp::capture(self, cx);
+                self.autosave.observed = None;
+                self.autosave.deadline = None;
+            }
+            Err(error) => {
+                log::warn!(target: "moiren::app", "quarantining corrupt autosave: {error}");
+                self.autosave.corrupt_path = Some(slot);
+                self.project_io.message = Some(project::ProjectMessage::AutoSaveFailed {
+                    cause: error.to_string(),
+                });
+            }
         }
     }
 

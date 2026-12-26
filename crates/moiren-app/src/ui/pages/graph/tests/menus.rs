@@ -428,6 +428,83 @@ fn right_click_opens_the_node_context_menu_and_delete_removes_the_node(
     finish_service(runtime);
 }
 
+/// The context menu's delete honours the band: a right click on a card
+/// outside the current band deletes only that card and leaves the band
+/// (and its selection) alone; a right click on a card inside the band
+/// removes the whole band in one step and clears the selection with it.
+#[gpui_kit::test]
+fn context_menu_delete_takes_the_band_only_when_the_card_is_in_it(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::{Modifiers, MouseButton};
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    let in_band = add_node(&view, cx, NodeKind::Gain);
+    let outside = add_node(&view, cx, NodeKind::Gain);
+    let gain = view.update(cx, |shell, cx| {
+        let gain = shell.state.read(cx).snapshot.graph.nodes[1].id;
+        shell.selection.nodes.clear();
+        shell.selection.nodes.insert(gain);
+        shell.selection.nodes.insert(in_band);
+        shell.selection.node = Some(gain);
+        cx.notify();
+        gain
+    });
+    let right_click_delete = |view: &Entity<StudioShell>,
+                              node: moiren_core::graph::NodeId,
+                              cx: &mut VisualTestContext| {
+        let frame = canvas_frame(view, cx);
+        let index = frame
+            .world
+            .nodes
+            .iter()
+            .position(|n| n.node_id == Some(node))
+            .expect("projected card");
+        let at = node_position(&frame, index);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        render(cx);
+        cx.update(|window, cx| window.click("context-menu-delete", cx));
+    };
+    let exists = |view: &Entity<StudioShell>,
+                  cx: &mut VisualTestContext,
+                  node: moiren_core::graph::NodeId| {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell.state.read(cx).snapshot.graph.node(node).is_some()
+        })
+    };
+
+    // Outside the band: only that card goes, the band and its selection stay.
+    right_click_delete(&view, outside, cx);
+    wait_until(Duration::from_secs(2), || !exists(&view, cx, outside));
+    view.update(cx, |shell, cx| {
+        assert!(shell.state.read(cx).snapshot.graph.node(gain).is_some());
+        assert!(
+            shell.state.read(cx).snapshot.graph.node(in_band).is_some(),
+            "a card outside the band must not take the band with it"
+        );
+        assert_eq!(shell.selection.nodes.len(), 2);
+        assert_eq!(shell.selection.node, Some(gain));
+    });
+
+    // Inside the band: the whole band goes in one step.
+    right_click_delete(&view, in_band, cx);
+    wait_until(Duration::from_secs(2), || {
+        !exists(&view, cx, in_band) && !exists(&view, cx, gain)
+    });
+    view.update(cx, |shell, cx| {
+        assert!(shell.selection.nodes.is_empty());
+        assert!(shell.selection.node.is_none());
+        assert!(
+            shell.state.read(cx).snapshot.graph.can_undo,
+            "the band removal is one undoable step"
+        );
+    });
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn context_menu_actions_open_the_inspector_rename_and_tint(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{Modifiers, MouseButton};

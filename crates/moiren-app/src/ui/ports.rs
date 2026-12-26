@@ -68,6 +68,20 @@ pub(crate) fn main_input_index(node: &Node, port: PortId) -> Option<usize> {
     main_inputs(node).position(|input| input.id() == port)
 }
 
+/// Whether a send leaving `source` may be switched to a pre-fader tap. The
+/// engine enforces one boundary at compile time (`compile_inner`'s
+/// `UnsupportedTap` check): the source is a Gain node — whose input is the
+/// tap — or carries a channel strip. The service binds a strip for every
+/// node it prepares (`GraphPreparation::mixer_configs` covers the whole
+/// candidate), so every node still in the candidate qualifies, which is
+/// the assumption the mixer's PRE/POST button already makes for every send
+/// row. A source that has left the candidate since the panel was painted
+/// does not: there is no edit to offer against it, so the connection
+/// inspector keeps the read-only value rather than a switch.
+pub(crate) fn pre_fader_tap_supported(snapshot: &GraphSnapshot, source: NodeId) -> bool {
+    snapshot.graph.get_node(source).is_ok()
+}
+
 /// How an input port presents itself (design 27 R-8). `Main` is an
 /// ordinary input. A sidechain-kind port claims `SC` only where something
 /// declares it one — a built-in node's port layout, or a plugin bus whose
@@ -490,5 +504,23 @@ mod tests {
         assert_eq!(InputMark::Main.term(), None);
         assert_eq!(InputMark::Sidechain.term(), Some("SC"));
         assert_eq!(InputMark::Aux.term(), Some("AUX"));
+    }
+
+    #[test]
+    fn pre_fader_tap_support_follows_the_candidate() {
+        use crate::service::{GraphEdit, ServiceContext};
+        let mut context = ServiceContext::default();
+        let before = context.graph.snapshot();
+        let (source, gain) = (before.graph.nodes()[0].id(), before.graph.nodes()[1].id());
+        // Every prepared node carries a strip and a Gain node is the
+        // engine's other tap source: both qualify, like every send row.
+        assert!(pre_fader_tap_supported(&before, source));
+        assert!(pre_fader_tap_supported(&before, gain));
+        context.graph.edit(GraphEdit::RemoveNode(gain)).unwrap();
+        let after = context.graph.snapshot();
+        assert!(
+            !pre_fader_tap_supported(&after, gain),
+            "a source that left the candidate has no tap left to switch"
+        );
     }
 }

@@ -494,7 +494,7 @@ impl EditableValueFamily {
 
     /// The family's Enter/blur commit, so one match drives both the family's
     /// input subscription and [`commit_active_editor`].
-    fn commit(self) -> fn(&mut StudioShell, &NodeId, &str, &mut App) {
+    fn commit(self) -> fn(&mut StudioShell, &NodeId, &str, &mut App) -> EntryOutcome {
         match self {
             Self::Fader => commit_mixer_gain,
             Self::Balance => commit_mixer_balance,
@@ -507,7 +507,8 @@ impl EditableValueFamily {
 /// Click handler that opens one editable numeric readout: enters the family's
 /// edit mode, prefills the editor from the live snapshot and focuses it.
 /// Parsing and dispatch live in the family's input subscription, created once
-/// by [`sync_value_inputs`].
+/// by [`sync_value_inputs`]. Another editor still open — a refused one the
+/// user left behind — closes without committing first: the user moved on.
 pub(crate) fn start_value_edit(
     this: Entity<StudioShell>,
     surface: EditSurface,
@@ -517,6 +518,7 @@ pub(crate) fn start_value_edit(
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |_, window, cx| {
         let focused = this.update(cx, |shell, cx| {
+            shell.cancel_open_entries(cx);
             let text = prefill(&shell.state.read(cx).snapshot.graph);
             shell.mixer.presentation.edit_surface = surface;
             let (editing, inputs) = family.parts(shell);
@@ -719,15 +721,16 @@ pub(crate) fn reset_clip_on_click<O: 'static>(
 /// Creates (once) and value-syncs the inline editors for one keyed family.
 /// While a family member is being edited its text stands down, so typing is
 /// never overwritten by the snapshot write-back. `commit` runs on Enter and
-/// blur: it guards and clears the family's editing flag, parses the text and
-/// dispatches only a valid value — invalid input just closes the editor.
+/// blur: it guards the family's editing flag, parses the text and dispatches
+/// a valid, changed value; an invalid entry keeps the editor open on its
+/// text, marked refused (see [`EntryOutcome`]).
 pub(crate) fn sync_value_inputs<K: Ord + Clone + 'static>(
     window: &mut Window,
     cx: &mut Context<StudioShell>,
     map: &mut BTreeMap<K, Entity<component::input::InputState>>,
     editing: Option<&K>,
     rows: Vec<(K, String)>,
-    commit: impl Fn(&mut StudioShell, &K, &str, &mut App) + Clone + 'static,
+    commit: impl Fn(&mut StudioShell, &K, &str, &mut App) -> EntryOutcome + Clone + 'static,
 ) {
     for (id, text) in rows {
         let commit = commit.clone();
@@ -743,7 +746,7 @@ pub(crate) fn sync_value_inputs<K: Ord + Clone + 'static>(
                             | component::input::InputEvent::Blur
                     ) {
                         let text = input.read(cx).value().to_string();
-                        commit(shell, &captured, &text, cx);
+                        let _ = commit(shell, &captured, &text, cx);
                         cx.notify();
                     }
                 },
@@ -761,114 +764,322 @@ pub(crate) fn sync_value_inputs<K: Ord + Clone + 'static>(
     }
 }
 
-/// Guards the editing flag, clears it, and returns the parsed value.
-/// Returns `None` when another editor is active or the text is invalid.
-fn take_edit<K: PartialEq>(
+/// What an Enter or blur commit of an inline entry decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryOutcome {
+    /// The family's editing flag names another id, or nothing: the commit
+    /// did not belong to the open editor and changed nothing.
+    Other,
+    /// The text parsed to the value the readout already shows: the editor
+    /// closed, nothing was written back (an untouched entry leaves no
+    /// journal step).
+    Unchanged,
+    /// The text parsed and the edit went out.
+    Committed,
+    /// The text does not parse or lies outside the entry's domain: the
+    /// editor stays open on the user's text with the danger underline and
+    /// the accepted range as its hint, until the text parses or Escape
+    /// restores the original.
+    Refused,
+}
+
+/// [`EntryOutcome`] before the family's commit has run its apply step.
+enum Parsed<T> {
+    Other,
+    Valid(T),
+    Invalid,
+}
+
+/// Guards the editing flag and parses the text. Another editor's commit
+/// (`Other`) and an invalid entry both leave the flag alone — the invalid
+/// editor stays open; a valid entry clears it and hands the value back.
+fn parse_edit<K: PartialEq, T>(
     editing: &mut Option<K>,
     id: &K,
     text: &str,
-    parse: impl Fn(&str) -> Option<f64>,
-) -> Option<f64> {
+    parse: impl Fn(&str) -> Option<T>,
+) -> Parsed<T> {
     if editing.as_ref() != Some(id) {
-        return None;
+        return Parsed::Other;
     }
-    *editing = None;
-    parse(text)
+    match parse(text) {
+        Some(value) => {
+            *editing = None;
+            Parsed::Valid(value)
+        }
+        None => Parsed::Invalid,
+    }
+}
+
+/// Finishes a parsed entry: a valid value lifts the refusal and runs `apply`
+/// (which reports whether it dispatched — an unchanged value writes nothing
+/// back); an invalid text records `hint` on the family's refusal slot so the
+/// editor paints it under the danger underline.
+fn settle_entry<T>(
+    refused: &mut Option<SharedString>,
+    parsed: Parsed<T>,
+    hint: String,
+    apply: impl FnOnce(T) -> bool,
+) -> EntryOutcome {
+    match parsed {
+        Parsed::Other => EntryOutcome::Other,
+        Parsed::Invalid => {
+            *refused = Some(hint.into());
+            EntryOutcome::Refused
+        }
+        Parsed::Valid(value) => {
+            *refused = None;
+            if apply(value) {
+                EntryOutcome::Committed
+            } else {
+                EntryOutcome::Unchanged
+            }
+        }
+    }
+}
+
+/// The hint a refused dB entry shows: the entry domain in the readouts' own
+/// spelling (typographic minus, `-inf` as it is typed).
+pub(crate) fn gain_entry_hint() -> String {
+    t!(
+        "Enter a level from %{min} to %{max} dB, or -inf",
+        min = format!("−{}", -ENTRY_MIN_DB),
+        max = format!("{ENTRY_MAX_DB:+}"),
+    )
+    .into_owned()
+}
+
+/// The hint a refused balance label shows: the `C` / `L`·`R` percent
+/// grammar [`parse_balance`] accepts.
+pub(crate) fn balance_entry_hint() -> String {
+    t!("Enter C, or L / R with a percent from 0 to 100").into_owned()
+}
+
+/// The hint a refused pan position shows: a bare −1..=1 position or the
+/// balance grammar ([`parse_pan`]).
+pub(crate) fn pan_entry_hint() -> String {
+    t!("Enter a position from -1 to 1, or L / R with a percent from 0 to 100").into_owned()
 }
 
 /// Enter/blur commit shared by the fader readout editors: the edit is built
 /// from the live snapshot like the slider path, so a vanished node skips.
+/// "Unchanged" compares the displayed dB: the prefill is the readout's own
+/// one-decimal text, so pressing Enter on it never re-rounds a dragged gain.
 /// The input subscription that calls these notifies afterwards.
-pub(crate) fn commit_mixer_gain(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    let Some(gain) = take_edit(
+pub(crate) fn commit_mixer_gain(
+    shell: &mut StudioShell,
+    id: &NodeId,
+    text: &str,
+    cx: &mut App,
+) -> EntryOutcome {
+    let parsed = parse_edit(
         &mut shell.mixer.presentation.editing_value,
         id,
         text,
         parse_gain_db,
-    ) else {
-        return;
-    };
-    shell.state.update(cx, |state, _| {
-        state.edit_mixer(*id, |state| state.gain = gain)
-    });
+    );
+    settle_entry(
+        &mut shell.mixer.presentation.refused_entry,
+        parsed,
+        gain_entry_hint(),
+        |gain| {
+            shell.state.update(cx, |state, _| {
+                let Some(current) = state.snapshot.graph.node(*id).map(|node| node.mixer.gain)
+                else {
+                    return false;
+                };
+                if gain_db_text(gain) == gain_db_text(current) {
+                    return false;
+                }
+                state.edit_mixer(*id, |state| state.gain = gain);
+                true
+            })
+        },
+    )
 }
 
 /// Enter/blur commit for the balance label editors.
-pub(crate) fn commit_mixer_balance(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    let Some(balance) = take_edit(
+pub(crate) fn commit_mixer_balance(
+    shell: &mut StudioShell,
+    id: &NodeId,
+    text: &str,
+    cx: &mut App,
+) -> EntryOutcome {
+    let parsed = parse_edit(
         &mut shell.mixer.presentation.editing_balance,
         id,
         text,
         parse_balance,
-    ) else {
-        return;
-    };
-    shell.state.update(cx, |state, _| {
-        state.edit_mixer(*id, |state| state.balance = balance);
-    });
+    );
+    settle_entry(
+        &mut shell.mixer.presentation.refused_entry,
+        parsed,
+        balance_entry_hint(),
+        |balance| {
+            shell.state.update(cx, |state, _| {
+                let Some(current) = state
+                    .snapshot
+                    .graph
+                    .node(*id)
+                    .map(|node| node.mixer.balance)
+                else {
+                    return false;
+                };
+                if balance_text(balance) == balance_text(current) {
+                    return false;
+                }
+                state.edit_mixer(*id, |state| state.balance = balance);
+                true
+            })
+        },
+    )
 }
 
 /// Enter/blur commit for the Gain node's "Requested" dB field.
-pub(crate) fn commit_node_gain(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    let Some(gain) = take_edit(
+pub(crate) fn commit_node_gain(
+    shell: &mut StudioShell,
+    id: &NodeId,
+    text: &str,
+    cx: &mut App,
+) -> EntryOutcome {
+    let parsed = parse_edit(
         &mut shell.mixer.presentation.editing_node_gain,
         id,
         text,
         parse_gain_db,
-    ) else {
-        return;
-    };
-    shell.state.update(cx, |state, _| {
-        if state.snapshot.graph.node(*id).is_some() {
-            state.dispatch(AppRequest::EditGraph(GraphEdit::SetGain {
-                node: *id,
-                gain,
-            }));
-        }
-    });
+    );
+    settle_entry(
+        &mut shell.mixer.presentation.refused_entry,
+        parsed,
+        gain_entry_hint(),
+        |gain| {
+            shell.state.update(cx, |state, _| {
+                let Some(node) = state.snapshot.graph.node(*id) else {
+                    return false;
+                };
+                if gain_db_text(node.gain) == gain_db_text(gain) {
+                    return false;
+                }
+                state.dispatch(AppRequest::EditGraph(GraphEdit::SetGain {
+                    node: *id,
+                    gain,
+                }));
+                true
+            })
+        },
+    )
 }
 
 /// Enter/blur commit for the Pan node's position field.
-pub(crate) fn commit_node_pan(shell: &mut StudioShell, id: &NodeId, text: &str, cx: &mut App) {
-    let Some(pan) = take_edit(
+pub(crate) fn commit_node_pan(
+    shell: &mut StudioShell,
+    id: &NodeId,
+    text: &str,
+    cx: &mut App,
+) -> EntryOutcome {
+    let parsed = parse_edit(
         &mut shell.mixer.presentation.editing_node_pan,
         id,
         text,
         parse_pan,
-    ) else {
-        return;
-    };
-    shell.state.update(cx, |state, _| {
-        if state.snapshot.graph.node(*id).is_some() {
-            state.dispatch(AppRequest::EditGraph(GraphEdit::SetPan { node: *id, pan }));
-        }
-    });
+    );
+    settle_entry(
+        &mut shell.mixer.presentation.refused_entry,
+        parsed,
+        pan_entry_hint(),
+        |pan| {
+            shell.state.update(cx, |state, _| {
+                // The prefill is the raw position, so an untouched entry
+                // parses back to exactly the stored value.
+                let Some(node) = state.snapshot.graph.node(*id) else {
+                    return false;
+                };
+                if node.pan == pan {
+                    return false;
+                }
+                state.dispatch(AppRequest::EditGraph(GraphEdit::SetPan { node: *id, pan }));
+                true
+            })
+        },
+    )
 }
 
 /// Enter/blur commit for the send gain editor; the input subscription and
 /// [`commit_active_editor`] share it. Parsing goes through [`parse_gain_db`]
 /// like every fader readout, so the send and fader entries accept the same
 /// silence spellings and domain.
-pub(crate) fn commit_send_gain(shell: &mut StudioShell, id: &EdgeId, text: &str, cx: &mut App) {
-    let Some(gain) = take_edit(
+pub(crate) fn commit_send_gain(
+    shell: &mut StudioShell,
+    id: &EdgeId,
+    text: &str,
+    cx: &mut App,
+) -> EntryOutcome {
+    let parsed = parse_edit(
         &mut shell.mixer.presentation.editing_send,
         id,
         text,
         parse_gain_db,
-    ) else {
-        return;
-    };
-    shell.state.update(cx, |state, _| {
-        if let Ok(edge) = state.snapshot.graph.graph.get_edge(*id) {
-            state.dispatch(AppRequest::EditGraph(GraphEdit::SetSend {
-                edge: *id,
-                params: SendParams {
-                    gain,
-                    ..*edge.params()
-                },
-            }));
+    );
+    settle_entry(
+        &mut shell.mixer.presentation.refused_entry,
+        parsed,
+        gain_entry_hint(),
+        |gain| {
+            shell.state.update(cx, |state, _| {
+                let Ok(edge) = state.snapshot.graph.graph.get_edge(*id) else {
+                    return false;
+                };
+                if gain_db_text(gain) == gain_db_text(edge.params().gain) {
+                    return false;
+                }
+                state.dispatch(AppRequest::EditGraph(GraphEdit::SetSend {
+                    edge: *id,
+                    params: SendParams {
+                        gain,
+                        ..*edge.params()
+                    },
+                }));
+                true
+            })
+        },
+    )
+}
+
+impl StudioShell {
+    /// Whether any inline numeric editor is open — editing or refused.
+    pub(crate) fn inline_editor_open(&self, cx: &App) -> bool {
+        self.mixer.presentation.editing_send.is_some()
+            || self.mixer.presentation.editing_value.is_some()
+            || self.mixer.presentation.editing_balance.is_some()
+            || self.mixer.presentation.editing_node_gain.is_some()
+            || self.mixer.presentation.editing_node_pan.is_some()
+            || self.inspector.read(cx).dials.editing.is_some()
+    }
+
+    /// Closes every open inline numeric editor without committing — the
+    /// Escape path, and the start of another edit (the user moved on from a
+    /// refused one). The flags drop and the refusal clears; the input's text
+    /// is left alone because the next sync or click prefills it afresh.
+    /// Returns whether any editor was open.
+    pub(crate) fn cancel_open_entries(&mut self, cx: &mut Context<Self>) -> bool {
+        let presentation = &mut self.mixer.presentation;
+        let mut open = presentation.editing_send.take().is_some();
+        for editing in [
+            &mut presentation.editing_value,
+            &mut presentation.editing_balance,
+            &mut presentation.editing_node_gain,
+            &mut presentation.editing_node_pan,
+        ] {
+            open |= editing.take().is_some();
         }
-    });
+        presentation.refused_entry = None;
+        let inspector_open = self.inspector.update(cx, |inspector, _| {
+            let open = inspector.dials.editing.take().is_some();
+            inspector.dials.refused = None;
+            open
+        });
+        open || inspector_open
+    }
 }
 
 /// Commits whichever inline editor is open, exactly as its Enter or blur

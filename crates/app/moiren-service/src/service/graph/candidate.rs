@@ -123,6 +123,22 @@ pub(super) fn node_of_port(graph: &LogicalGraph, port: PortId) -> Option<NodeId>
         .map(|node| node.id())
 }
 
+/// The destinations a removed node fed that still exist after the edit:
+/// they lost an input and re-prepare like the far end of any disconnect.
+fn surviving_downstream(
+    before: &LogicalGraph,
+    after: &LogicalGraph,
+    removed: NodeId,
+) -> Vec<NodeId> {
+    before
+        .edges()
+        .iter()
+        .filter(|edge| edge.src() == removed)
+        .map(|edge| edge.dst())
+        .filter(|dst| after.get_node(*dst).is_ok())
+        .collect()
+}
+
 /// The channel or route an edit names, for fault placement.
 fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
     let node = |node: &NodeId| GraphSubject::Node(*node);
@@ -171,10 +187,13 @@ fn edit_subject(edit: &GraphEdit, graph: &LogicalGraph) -> GraphSubject {
             .get_edge(*edge)
             .map(|moved| GraphSubject::Route(moved.src_port(), *destination))
             .unwrap_or(GraphSubject::Graph),
+        // A batch spans several nodes; a rejection names the graph, since
+        // the failing member is only known after the edit ran.
         GraphEdit::SetExports(_)
         | GraphEdit::BindExport { .. }
         | GraphEdit::AddNode { .. }
-        | GraphEdit::AddPluginNode { .. } => GraphSubject::Graph,
+        | GraphEdit::AddPluginNode { .. }
+        | GraphEdit::RemoveNodes(_) => GraphSubject::Graph,
     }
 }
 
@@ -201,6 +220,7 @@ fn edit_affects_prepared_structure(edit: &GraphEdit, previous: &LogicalGraph) ->
         GraphEdit::AddNode { .. }
         | GraphEdit::AddPluginNode { .. }
         | GraphEdit::RemoveNode(_)
+        | GraphEdit::RemoveNodes(_)
         | GraphEdit::Connect { .. }
         | GraphEdit::ConnectReplacing { .. }
         | GraphEdit::ConnectBusInput { .. }
@@ -328,10 +348,14 @@ impl ServiceGraph {
                     }
                 }
                 GraphEdit::RemoveNode(node) => {
-                    pending.extend(before.graph.edges().iter().filter_map(|edge| {
-                        (edge.src() == node && next.graph.get_node(edge.dst()).is_ok())
-                            .then_some(edge.dst())
-                    }));
+                    pending.extend(surviving_downstream(&before.graph, &next.graph, node));
+                }
+                GraphEdit::RemoveNodes(ref nodes) => {
+                    pending.extend(
+                        nodes.iter().flat_map(|node| {
+                            surviving_downstream(&before.graph, &next.graph, *node)
+                        }),
+                    );
                 }
                 GraphEdit::BindPlugin { node, .. } => {
                     // The bind's port sync drops the sidechain wires the
@@ -345,6 +369,7 @@ impl ServiceGraph {
                 }
                 _ => {}
             }
+            pending.retain(|id| next.graph.get_node(*id).is_ok());
             next.preparing_nodes = pending.into_iter().collect();
         }
         self.journal.record(before, edit.undo_key());

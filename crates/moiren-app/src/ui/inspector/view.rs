@@ -49,11 +49,13 @@ pub(crate) struct InspectorKey {
     danger: Option<DangerTarget>,
     media_import_dialog: bool,
     editing_dial: Option<super::dials::Dial>,
+    refused_dial: Option<SharedString>,
     editing_value: Option<moiren_core::graph::NodeId>,
     editing_balance: Option<moiren_core::graph::NodeId>,
     editing_node_gain: Option<moiren_core::graph::NodeId>,
     editing_node_pan: Option<moiren_core::graph::NodeId>,
     editing_send: Option<moiren_core::graph::EdgeId>,
+    refused_entry: Option<SharedString>,
     compact: bool,
     collapsed_sections: u16,
     recording_directory: Option<std::path::PathBuf>,
@@ -105,6 +107,7 @@ impl CachedPanel for InspectorPanel {
             danger: inspector.danger.map(|armed| armed.target),
             media_import_dialog: shell.graph_view.media_import_dialog,
             editing_dial: inspector.dials.editing,
+            refused_dial: inspector.dials.refused.clone(),
             editing_value: shell
                 .mixer
                 .presentation
@@ -116,6 +119,7 @@ impl CachedPanel for InspectorPanel {
             editing_node_gain: shell.mixer.presentation.editing_node_gain,
             editing_node_pan: shell.mixer.presentation.editing_node_pan,
             editing_send: shell.mixer.presentation.editing_send,
+            refused_entry: shell.mixer.presentation.refused_entry.clone(),
             compact: shell.chrome.compact,
             collapsed_sections: inspector.collapsed_sections,
             recording_directory: shell.preferences.values.recording_directory.clone(),

@@ -213,6 +213,7 @@ impl StudioShell {
             preferences: crate::project::load_preferences().unwrap_or_default(),
             preferences_path: crate::project::preferences_path().ok(),
             autosave_path: crate::project::autosave_path().ok(),
+            corrupt_autosave_path: None,
             recovery: None,
         });
         let mut preferences =
@@ -300,7 +301,10 @@ impl StudioShell {
             },
             plugin_actions: Default::default(),
             preferences,
-            autosave: autosave::Autosave::new(startup.autosave_path),
+            autosave: autosave::Autosave::with_recovery(
+                startup.autosave_path,
+                startup.corrupt_autosave_path,
+            ),
             devices: devices::DevicesPageState {
                 device_tab: devices::DeviceTab::Outputs,
                 selected_device: None,

@@ -308,7 +308,7 @@ impl StudioShell {
         let can_restore = {
             let inspector = self.inspector.read(cx);
             inspector.dials.eq_expanded.is_some()
-                && inspector.dials.editing.is_none()
+                && !self.inline_editor_open(cx)
                 && inspector.dials.eq_drag.is_none()
         };
         if can_restore
@@ -333,6 +333,7 @@ impl StudioShell {
         // drag left dragging would keep its write-back suppressed after the
         // switch (issue #81).
         self.cancel_active_gesture(cx);
+        self.cancel_open_entries(cx);
         // The canvas tooltip follows the page: nothing is pending across a
         // switch, and the overlay's bubble (or its armed show delay)
         // collapses at once.
@@ -540,7 +541,8 @@ impl Render for StudioShell {
             .track_focus(&self.focus)
             .key_context(SHELL_KEY_CONTEXT)
             .when(
-                self.inspector.read(cx).dials.eq_expanded.is_some()
+                self.inline_editor_open(cx)
+                    || self.inspector.read(cx).dials.eq_expanded.is_some()
                     || (matches!(
                         self.presentation.workspace,
                         WorkspaceView::Page(Page::Matrix | Page::Mixer)
@@ -550,6 +552,14 @@ impl Render for StudioShell {
                 |root| {
                     root.on_key_down(cx.listener(|shell, event: &gpui_kit::KeyDownEvent, _, cx| {
                         if event.keystroke.key == "escape" {
+                            // Escape cancels an open inline numeric editor —
+                            // valid or refused — without committing, before
+                            // restoring EQ or clearing canvas selection.
+                            if shell.cancel_open_entries(cx) {
+                                cx.notify();
+                                cx.stop_propagation();
+                                return;
+                            }
                             if shell.inspector.read(cx).dials.eq_expanded.is_some() {
                                 shell.restore_eq_view(cx);
                             } else if matches!(
@@ -805,11 +815,12 @@ impl StudioShell {
 
     /// Cancels every in-flight slider drag: a journal step landing under a
     /// live drag (audit SD-7), and — through
-    /// [`Self::cancel_active_gesture`] — every lifecycle path that drops
-    /// the drag's closing mouse-up (page switch, window deactivation),
-    /// where the stuck `dragging` flag would suppress the snapshot
-    /// write-back forever (issue #81). Returns whether any drag was in
-    /// flight, so the caller can fold that into its notify decision.
+    /// [`Self::cancel_canvas_gestures`] (journal shortcuts) and
+    /// [`Self::cancel_active_gesture`] (every lifecycle path that drops the
+    /// drag's closing mouse-up: page switch, window deactivation), where the
+    /// stuck `dragging` flag would suppress the snapshot write-back forever
+    /// (issue #81). Returns whether any drag was in flight, so the caller
+    /// can fold that into its notify decision.
     pub(crate) fn cancel_active_drags(&self, cx: &App) -> bool {
         let mut cancelled = false;
         for slot in self.slider_slots(cx) {
@@ -840,12 +851,14 @@ impl StudioShell {
         if self.typing_keeps_the_keyboard(window, cx) {
             return;
         }
-        // Undo outranks an in-flight fader drag (audit SD-7): the drag holds
-        // the write-back down, so the undone value would stay invisible until
-        // release and the release would then land the stale pointer value
-        // over it. Cancelling first reopens the write-back and drops the
-        // gesture's tail; moving the pointer again starts a fresh drag.
-        self.cancel_active_drags(cx);
+        // Undo outranks every in-flight gesture (audit SD-7): a fader drag
+        // holds the write-back down, so the undone value would stay invisible
+        // until release and the release would then land the stale pointer
+        // value over it, and a canvas drag (a wire being pulled, a card being
+        // moved, a rubber band) would aim its release at topology the step
+        // just replaced. Cancelling first reopens the write-back and drops
+        // each gesture's tail; moving the pointer again starts a fresh drag.
+        self.cancel_canvas_gestures(cx);
         self.state.update(cx, |state, _| {
             state.dispatch(if redo {
                 AppRequest::RedoGraph

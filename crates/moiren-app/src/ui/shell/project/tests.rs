@@ -106,6 +106,7 @@ fn recovery_launch_shows_project_actions_and_can_continue_stopped(
             preferences: Default::default(),
             preferences_path: None,
             autosave_path: None,
+            corrupt_autosave_path: None,
             recovery: Some("project recovery fixture".into()),
         });
         desktop
@@ -578,5 +579,264 @@ fn project_popover_reports_the_project_channel_only(cx: &mut gpui_kit::TestAppCo
             "the popover still reports real project events"
         );
     });
+    finish_service(runtime);
+}
+
+#[gpui_kit::test]
+fn continuing_after_corrupt_autosave_quarantines_it_and_reenables_autosave(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let dir = std::env::temp_dir().join(format!(
+        "moiren-corrupt-autosave-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let autosave = dir.join("autosave.moiren.json");
+    std::fs::write(&autosave, b"{broken").unwrap();
+
+    let (handle, _mailbox) = crate::service::ServiceMailbox::new(std::thread::current());
+    let snapshot = handle.try_snapshot().unwrap();
+    let state = cx.new(|_| UiState::new(handle, snapshot));
+    cx.update(gpui_kit::init);
+    let desktop = cx.new(|cx| {
+        let mut desktop = desktop::Desktop::new(state.clone(), None, cx);
+        desktop.state_path = None;
+        desktop.saved = crate::project::WindowState::default();
+        desktop.startup = Some(crate::project::DesktopPreferences {
+            preferences: Default::default(),
+            preferences_path: None,
+            autosave_path: None,
+            corrupt_autosave_path: Some(autosave.clone()),
+            recovery: Some("invalid JSON in autosave".into()),
+        });
+        desktop
+    });
+    cx.update(|cx| desktop.update(cx, |desktop, cx| desktop.show_window(cx).unwrap()));
+    let window = cx.windows()[0];
+    cx.update(|cx| {
+        window
+            .update(cx, |_, window, cx| {
+                use gpui_kit::test::TestWindowExt;
+                window.render_frame(cx);
+                assert!(window.find("startup-recovery").visible());
+                window.click("recovery-continue", cx);
+                window.render_frame(cx);
+                assert!(window.try_find("startup-recovery").is_none());
+            })
+            .unwrap();
+    });
+    assert!(!autosave.exists(), "corrupt autosave should be moved aside");
+    let quarantined: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("autosave.corrupt-"))
+        })
+        .collect();
+    assert_eq!(quarantined.len(), 1, "corrupt contents must be preserved");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn statusbar_surfaces_autosave_failure_and_opens_project_menu(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{VisualTestContext, px, size, test::TestWindowExt};
+
+    fn render(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1200.), px(800.))));
+    render(cx);
+    cx.update(|window, _| {
+        assert!(window.try_find("statusbar-autosave-error").is_none());
+    });
+    view.update(cx, |shell, cx| {
+        shell.project_io.message = Some(ProjectMessage::AutoSaveFailed {
+            cause: "disk full".into(),
+        });
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, cx| {
+        assert!(window.find("statusbar-autosave-error").visible());
+        window.click("statusbar-autosave-error", cx);
+    });
+    render(cx);
+    cx.update(|window, _| {
+        assert!(window.find("project-popover").visible());
+    });
+    finish_service(runtime);
+}
+
+/// Continuing after a corrupt autosave re-enables the session's recovery
+/// slot: once the broken file is quarantined, the next graph edit debounces
+/// into a fresh autosave at the original path.
+#[gpui_kit::test]
+fn quarantined_autosave_slot_takes_the_next_session_write(cx: &mut gpui_kit::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!(
+        "moiren-autosave-quarantine-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let autosave = dir.join("autosave.moiren.json");
+    std::fs::write(&autosave, b"{broken").unwrap();
+
+    let (view, cx, runtime) = test_shell(cx);
+    view.update(cx, |shell, cx| {
+        // The shared harness clears both slots; install the corrupt recovery
+        // slot exactly as startup hands it to the shell.
+        shell.autosave.path = None;
+        shell.autosave.corrupt_path = Some(autosave.clone());
+        shell.quarantine_corrupt_autosave(cx);
+        assert_eq!(
+            shell.autosave.path.as_deref(),
+            Some(autosave.as_path()),
+            "the session autosave slot is enabled again"
+        );
+        assert!(shell.autosave.corrupt_path.is_none());
+    });
+    assert!(!autosave.exists(), "the corrupt slot was moved aside");
+    let quarantined: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("autosave.corrupt-"))
+        })
+        .collect();
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(std::fs::read(&quarantined[0]).unwrap(), b"{broken".to_vec());
+
+    let renamed = view.update(cx, |shell, cx| {
+        let id = shell.state.read(cx).snapshot.graph.graph.nodes()[0].id();
+        shell.state.update(cx, |state, _| {
+            state.dispatch(crate::service::AppRequest::EditGraph(
+                crate::service::GraphEdit::SetLabel {
+                    node: id,
+                    label: "Saved after quarantine".into(),
+                },
+            ));
+        });
+        id
+    });
+    wait_until(Duration::from_secs(2), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(renamed)
+                .is_some_and(|node| node.label == "Saved after quarantine")
+        })
+    });
+    let start = std::time::Instant::now();
+    view.update(cx, |shell, cx| {
+        for tick in 0..90 {
+            shell.poll_autosave_at(start + Duration::from_millis(tick * 33), cx);
+        }
+    });
+    cx.run_until_parked();
+    let document = crate::project::load_autosave_at(&autosave)
+        .expect("the re-enabled slot takes the next autosave write");
+    let graph = document.graph.expect("the autosave carries the graph");
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .any(|node| node.label == "Saved after quarantine")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    finish_service(runtime);
+}
+
+/// A background autosave write that fails on disk surfaces in the workspace
+/// status bar — not only in the Project popover — and shows the failed
+/// message channel until a later write succeeds or the user saves.
+#[gpui_kit::test]
+fn failed_autosave_write_surfaces_in_the_status_bar(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+
+    // A directory at the slot's path makes the atomic rename fail.
+    let dir = std::env::temp_dir().join(format!(
+        "moiren-autosave-failure-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let slot = dir.join("autosave.moiren.json");
+    std::fs::create_dir(&slot).unwrap();
+
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, cx| window.render_frame(cx));
+    let id = view.update(cx, |shell, cx| {
+        shell.autosave.path = Some(slot.clone());
+        let id = shell.state.read(cx).snapshot.graph.graph.nodes()[0].id();
+        shell.state.update(cx, |state, _| {
+            state.dispatch(crate::service::AppRequest::EditGraph(
+                crate::service::GraphEdit::SetLabel {
+                    node: id,
+                    label: "Autosave will fail".into(),
+                },
+            ));
+        });
+        id
+    });
+    wait_until(Duration::from_secs(2), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(id)
+                .is_some_and(|node| node.label == "Autosave will fail")
+        })
+    });
+    let start = std::time::Instant::now();
+    view.update(cx, |shell, cx| {
+        for tick in 0..40 {
+            shell.poll_autosave_at(start + Duration::from_millis(tick * 33), cx);
+        }
+    });
+    cx.run_until_parked();
+    view.update(cx, |shell, cx| {
+        // The next poll settles the completed failed write.
+        shell.poll_autosave_at(start + Duration::from_secs(2), cx);
+        assert!(
+            matches!(
+                &shell.project_io.message,
+                Some(ProjectMessage::AutoSaveFailed { .. })
+            ),
+            "a failed write must set the autosave failure message, got {:?}",
+            shell.project_io.message
+        );
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("statusbar-autosave-error").visible(),
+            "the failure is visible in the workspace status bar"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
     finish_service(runtime);
 }

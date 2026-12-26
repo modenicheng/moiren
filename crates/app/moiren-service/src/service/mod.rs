@@ -33,6 +33,8 @@ mod persist_tests;
 mod plugin_cache;
 #[forbid(unsafe_code)]
 mod plugins;
+#[cfg(any(windows, test))]
+mod process_probe;
 #[forbid(unsafe_code)]
 mod publish;
 mod recording;

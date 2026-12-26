@@ -290,6 +290,14 @@ pub enum GraphEdit {
         assignment: PluginAssignment,
     },
     RemoveNode(NodeId),
+    /// Remove several nodes in one candidate revision and one undo step,
+    /// in a stable order (sorted by id, duplicates collapsed) so the edit's
+    /// identity does not depend on how the selection iterates. Everything
+    /// each node would have released on its own — edges, the Bus inputs its
+    /// outgoing wires occupied, its state and any export binding to it —
+    /// goes into the same transaction; a failure on any node rejects the
+    /// whole edit with the candidate intact.
+    RemoveNodes(Vec<NodeId>),
     Connect {
         source: PortId,
         destination: PortId,

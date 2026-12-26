@@ -75,6 +75,52 @@ fn release_bus_input(
     Ok(())
 }
 
+/// The node-removal transaction `RemoveNode` and `RemoveNodes` share. The
+/// caller passes a stable order; for each node it drops the plugin
+/// revision, remembers the Bus inputs the node's outgoing wires occupied,
+/// removes the node (which takes its edges with it), releases those Bus
+/// inputs, drops its state and clears any export binding to it. A Bus
+/// input whose node was itself removed earlier in the same pass no longer
+/// exists, and `release_bus_input` leaves that case alone. The caller
+/// discards `next` wholesale on failure, so a later node failing leaves no
+/// partial removal behind.
+fn remove_nodes(
+    next: &mut GraphSnapshot,
+    nodes: impl IntoIterator<Item = NodeId>,
+) -> Result<(), EditError> {
+    for node in nodes {
+        next.plugin_revisions.remove(&node);
+        let released: Vec<_> = next
+            .graph
+            .edges()
+            .iter()
+            .filter(|edge| edge.src() == node)
+            .map(|edge| (edge.dst(), edge.dst_port()))
+            .collect();
+        next.graph.remove_node(node)?;
+        for (destination, port) in released {
+            release_bus_input(&mut next.graph, destination, port)?;
+        }
+        next.nodes.retain(|s| s.id != node);
+        for export in &mut next.exports {
+            if export.binding == Some(node) {
+                export.binding = None;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A batch removal's stable order: sorted by id (ids are monotonic, so this
+/// is creation order) with duplicates collapsed, so the same set of nodes
+/// always produces the same edit whatever order the selection yields.
+fn stable_nodes(nodes: &[NodeId]) -> Vec<NodeId> {
+    let mut ordered = nodes.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    ordered
+}
+
 fn reconnect(graph: &mut LogicalGraph, edge: EdgeId, destination: PortId) -> Result<(), EditError> {
     let moved = graph.get_edge(edge)?;
     if moved.dst_port() == destination {
@@ -518,26 +564,8 @@ pub(super) fn edit_candidate(
                 }
             }
         }
-        GraphEdit::RemoveNode(node) => {
-            next.plugin_revisions.remove(&node);
-            let released: Vec<_> = next
-                .graph
-                .edges()
-                .iter()
-                .filter(|edge| edge.src() == node)
-                .map(|edge| (edge.dst(), edge.dst_port()))
-                .collect();
-            next.graph.remove_node(node)?;
-            for (destination, port) in released {
-                release_bus_input(&mut next.graph, destination, port)?;
-            }
-            next.nodes.retain(|s| s.id != node);
-            for export in &mut next.exports {
-                if export.binding == Some(node) {
-                    export.binding = None;
-                }
-            }
-        }
+        GraphEdit::RemoveNode(node) => remove_nodes(next, [node])?,
+        GraphEdit::RemoveNodes(nodes) => remove_nodes(next, stable_nodes(&nodes))?,
         GraphEdit::Connect {
             source,
             destination,

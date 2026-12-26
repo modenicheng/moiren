@@ -22,9 +22,10 @@ use crate::ui::inspector::dials::{Dial, dial_bank};
 #[cfg(test)]
 pub(crate) use crate::ui::ports::RouteVerdict;
 pub(crate) use crate::ui::ports::classify as route_verdict;
-use crate::ui::ports::{InputMark, input_mark};
+use crate::ui::ports::{InputMark, input_mark, pre_fader_tap_supported};
 use crate::ui::shell::controls::*;
-use moiren_core::graph::{LogicalGraph, NodeId, PortId, SendParams};
+use crate::ui::widgets::segmented::SegmentedControl;
+use moiren_core::graph::{EdgeId, LogicalGraph, NodeId, PortId, SendParams, SendTap};
 
 use super::*;
 
@@ -53,6 +54,72 @@ fn dispatch(shell: &mut StudioShell, cx: &mut Context<StudioShell>, edit: GraphE
     shell
         .state
         .update(cx, |state, _| state.dispatch(AppRequest::EditGraph(edit)));
+}
+
+/// One tap point of the selected send: a structural edit (the prepared
+/// routing rewires), journaled like every other send change.
+fn set_tap(
+    this: Entity<StudioShell>,
+    edge: EdgeId,
+    params: SendParams,
+    tap: SendTap,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    edit(
+        this,
+        GraphEdit::SetSend {
+            edge,
+            params: SendParams { tap, ..params },
+        },
+    )
+}
+
+/// The send's tap point, laid out like a `detail` row: where the source
+/// supports a pre-fader tap ([`pre_fader_tap_supported`], the mixer's own
+/// boundary) the value is the shared segmented Pre-fader / Post-fader
+/// switch; otherwise the plain read-only value, so no node is offered a
+/// switch the engine would refuse.
+fn tap_row(
+    shell: &StudioShell,
+    cx: &Context<StudioShell>,
+    edge: EdgeId,
+    params: SendParams,
+    source: NodeId,
+) -> Div {
+    let value: AnyElement = if pre_fader_tap_supported(&shell.state.read(cx).snapshot.graph, source)
+    {
+        SegmentedControl::new("route-tap", Density::Compact)
+            .segment(
+                t!("Pre-fader"),
+                params.tap == SendTap::PreFader,
+                set_tap(cx.entity(), edge, params, SendTap::PreFader),
+            )
+            .segment(
+                t!("Post-fader"),
+                params.tap == SendTap::PostFader,
+                set_tap(cx.entity(), edge, params, SendTap::PostFader),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .min_w_0()
+            .flex_1()
+            .text_size(px(theme::TEXT_SM))
+            .line_height(px(theme::LINE_LABEL))
+            .text_color(theme::TEXT)
+            .child(match params.tap {
+                SendTap::PreFader => t!("Pre-fader"),
+                SendTap::PostFader => t!("Post-fader"),
+            })
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::SPACE_3))
+        .py(px(theme::SPACE_1_5))
+        .child(label(t!("Tap")))
+        .child(value)
 }
 
 /// The grid's and the panel's one disconnect press: the first press arms
@@ -172,13 +239,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                             &[Dial::SendGain(id), Dial::SendPan(id)],
                             cx,
                         ))
-                        .child(detail(
-                            &t!("Tap"),
-                            match params.tap {
-                                moiren_core::graph::SendTap::PreFader => t!("Pre-fader"),
-                                moiren_core::graph::SendTap::PostFader => t!("Post-fader"),
-                            },
-                        ))
+                        .child(tap_row(shell, cx, id, params, edge.src()))
                         .child(
                             button(
                                 "mute-route",

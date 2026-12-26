@@ -1503,3 +1503,138 @@ fn graph_card_pan_knob_wheels_the_shared_stereo_step(cx: &mut gpui_kit::TestAppC
     );
     finish_service(runtime);
 }
+
+/// `docs/TODO.md` #2 on the inspector's own dial editor: an entry outside the
+/// domain changes nothing, keeps the user's text, stays open and shows the
+/// accepted range; Escape cancels it without writing back, and a valid entry
+/// in a fresh open still commits.
+#[gpui_kit::test]
+fn inspector_dial_refusal_keeps_the_text_until_a_valid_entry_or_escape(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1600.), px(1000.))));
+    // Headless windows start inactive; without activation blur/focus paths
+    // are blank and real Escape dispatch would not reach the focused input.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let id = add_node(&view, cx, NodeKind::Compressor);
+    view.update(cx, |shell, cx| {
+        shell.selection.node = Some(id);
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, cx| {
+        window.click("compressor-1", cx);
+        window.render_frame(cx);
+    });
+    let input = view.update(cx, |shell, cx| {
+        assert!(
+            shell.inspector.read(cx).dials.editing.is_some(),
+            "clicking the dial readout opens the inline editor"
+        );
+        shell.inspector.read(cx).dials.input.clone()
+    });
+    let threshold = |view: &Entity<StudioShell>, cx: &mut VisualTestContext| -> f64 {
+        view.update(cx, |shell, cx| {
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(id)
+                .expect("compressor node")
+                .compressor
+                .threshold_db
+        })
+    };
+    let before = threshold(&view, cx);
+    cx.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("9999", window, cx);
+            cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            });
+        });
+        window.render_frame(cx);
+    });
+    assert_eq!(
+        threshold(&view, cx),
+        before,
+        "invalid dial text changes nothing"
+    );
+    view.update(cx, |shell, cx| {
+        let dials = &shell.inspector.read(cx).dials;
+        assert!(
+            dials.editing.is_some(),
+            "a refused dial stays open instead of silently closing"
+        );
+        assert_eq!(
+            input.read(cx).value().as_ref(),
+            "9999",
+            "the user's text stays in the editor"
+        );
+        let hint = dials
+            .refused
+            .as_deref()
+            .expect("a refused dial entry carries a hint");
+        assert!(
+            hint.contains("dB"),
+            "the hint names the accepted unit: {hint}"
+        );
+    });
+
+    // Escape on the focused input cancels the refused entry without
+    // committing anything.
+    cx.simulate_keystrokes("escape");
+    render(cx);
+    assert_eq!(threshold(&view, cx), before, "Escape writes nothing back");
+    view.update(cx, |shell, cx| {
+        let dials = &shell.inspector.read(cx).dials;
+        assert!(
+            dials.editing.is_none(),
+            "Escape closes the refused dial editor"
+        );
+        assert!(dials.refused.is_none(), "Escape lifts the refusal");
+    });
+
+    // Reopen: the prefill is the published value again, and a valid entry
+    // commits normally.
+    cx.update(|window, cx| {
+        window.click("compressor-1", cx);
+        window.render_frame(cx);
+    });
+    view.update(cx, |shell, cx| {
+        assert!(
+            !input.read(cx).value().is_empty(),
+            "a reopened dial is prefilled from the snapshot"
+        );
+        assert!(shell.inspector.read(cx).dials.refused.is_none());
+    });
+    cx.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.set_value("-30", window, cx);
+            cx.emit(gpui_kit::component::input::InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            });
+        });
+    });
+    wait_for_graph(&view, cx, |graph| {
+        graph
+            .node(id)
+            .is_some_and(|node| node.compressor.threshold_db == -30.)
+    });
+    view.update(cx, |shell, cx| {
+        let dials = &shell.inspector.read(cx).dials;
+        assert!(
+            dials.editing.is_none(),
+            "a valid dial entry closes the editor"
+        );
+        assert!(dials.refused.is_none(), "and lifts any earlier refusal");
+    });
+    finish_service(runtime);
+}

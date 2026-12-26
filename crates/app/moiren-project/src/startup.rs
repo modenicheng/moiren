@@ -59,5 +59,9 @@ pub struct DesktopPreferences {
     pub preferences: AppPreferences,
     pub preferences_path: Option<PathBuf>,
     pub autosave_path: Option<PathBuf>,
+    /// Preserved path of an unreadable autosave so the user's explicit
+    /// "Continue in workspace" action can quarantine it and re-enable
+    /// autosave for the session.
+    pub corrupt_autosave_path: Option<PathBuf>,
     pub recovery: Option<String>,
 }
