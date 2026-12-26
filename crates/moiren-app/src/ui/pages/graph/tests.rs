@@ -38,7 +38,9 @@ mod media_seek;
 mod media_tooltip;
 mod menus;
 mod meters_and_cache;
+mod plugin_buses;
 mod plugins;
+mod sidechain_inspector;
 mod virtual_inputs;
 mod wiring;
 

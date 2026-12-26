@@ -134,6 +134,10 @@ pub struct CanvasNode {
     pub body_height: f32,
     pub gain_reduction: bool,
     pub channels: usize,
+    /// The dynamics card wears its sidechain audition badge (design 27
+    /// §3.1): the request's `audition` flag, projected off the node's
+    /// settings so the cached card repaints exactly when the switch flips.
+    pub audition_sidechain: bool,
     /// Knob controls exposed on the body (design 18 B3); empty for kinds
     /// whose body is informational.
     pub knobs: Vec<CardKnob>,
@@ -319,6 +323,7 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         faults: Vec::new(),
         body_height: theme::card::BODY_H,
         gain_reduction: false,
+        audition_sidechain: false,
         channels: 2,
         knobs: Vec::new(),
         binding: None,
@@ -1182,6 +1187,12 @@ fn populate_curve(
         }
         _ => {}
     }
+    // Every dynamics card wears the audition badge off the same request
+    // (design 27 §3.1): the Ducker reads its copy through the same accessor
+    // as the four kinds whose curve is a plain transfer.
+    card.audition_sidechain = state
+        .sidechain(kind)
+        .is_some_and(|settings| settings.audition);
     if card.curve.is_some() {
         card.body_height = theme::card::CURVE_BODY_H
             + if card.knobs.is_empty() {

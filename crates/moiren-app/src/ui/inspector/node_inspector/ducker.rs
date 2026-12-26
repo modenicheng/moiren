@@ -1,47 +1,14 @@
 //! External-only Ducker controls. The graph owns the trigger connection;
 //! unlike Gate, there is no source selector or ratio to configure.
+//! The audition and filter switches and the three sidechain dials are the
+//! shared ones every dynamics processor mounts (see [`super::sidechain`]).
+use super::sidechain::{set_flag, switch};
 use super::*;
-use crate::service::{BuiltinParameter, BuiltinValue, DynamicsProcessor, SidechainParameter};
-use crate::ui::inspector::dials::{DUCKER_DIALS, DuckerSidechainDial, dial_bank};
+use crate::service::{BuiltinParameter, DynamicsProcessor, SidechainParameter};
+use crate::ui::inspector::dials::{DUCKER_DIALS, dial_bank, sidechain_dials};
 use moiren_core::graph::{Node, NodeId};
 use moiren_engine::processor::DuckerSettings;
 use moiren_i18n::t;
-
-fn switch(
-    key: &'static str,
-    title: impl Into<SharedString>,
-    checked: bool,
-    request: impl Fn(bool) -> GraphEdit + 'static,
-    cx: &Context<StudioShell>,
-) -> Div {
-    let this = cx.entity();
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(label(title))
-        .child(
-            component::switch::Switch::new(key)
-                .checked(checked)
-                .on_click(move |enabled, _, cx| {
-                    this.update(cx, |shell, cx| {
-                        shell.state.update(cx, |state, _| {
-                            state.dispatch(AppRequest::EditGraph(request(*enabled)))
-                        });
-                        cx.notify();
-                    });
-                }),
-        )
-}
-
-fn set_flag(node: NodeId, parameter: SidechainParameter) -> impl Fn(bool) -> GraphEdit {
-    move |enabled| GraphEdit::SetSidechainParameter {
-        node,
-        processor: DynamicsProcessor::Ducker,
-        parameter,
-        value: BuiltinValue::Bool(enabled),
-    }
-}
 
 /// Scale the detector and threshold marker together, including the full
 /// threshold range. A missing observation has no fill, not a zero readout.
@@ -122,7 +89,7 @@ pub(super) fn controls(
             "ducker-audition",
             t!("Audition sidechain"),
             settings.sidechain.audition,
-            set_flag(id, SidechainParameter::Audition),
+            set_flag(id, DynamicsProcessor::Ducker, SidechainParameter::Audition),
             cx,
         ))
 }
@@ -134,35 +101,34 @@ pub(super) fn advanced(
     cx: &Context<StudioShell>,
 ) -> Div {
     let sidechain = &settings.sidechain;
+    let [high_pass, low_pass, link] = sidechain_dials(id, DynamicsProcessor::Ducker);
     inspector_section_body()
         .child(dial_bank(
             shell,
-            &[
-                Dial::Builtin(id, BuiltinParameter::DuckerHysteresis),
-                Dial::DuckerSidechain(id, DuckerSidechainDial::Link),
-            ],
+            &[Dial::Builtin(id, BuiltinParameter::DuckerHysteresis), link],
             cx,
         ))
         .child(switch(
             "ducker-hpf",
             t!("High-pass"),
             sidechain.hpf_enabled,
-            set_flag(id, SidechainParameter::HpfEnabled),
+            set_flag(
+                id,
+                DynamicsProcessor::Ducker,
+                SidechainParameter::HpfEnabled,
+            ),
             cx,
         ))
         .child(switch(
             "ducker-lpf",
             t!("Low-pass"),
             sidechain.lpf_enabled,
-            set_flag(id, SidechainParameter::LpfEnabled),
+            set_flag(
+                id,
+                DynamicsProcessor::Ducker,
+                SidechainParameter::LpfEnabled,
+            ),
             cx,
         ))
-        .child(dial_bank(
-            shell,
-            &[
-                Dial::DuckerSidechain(id, DuckerSidechainDial::HighPass),
-                Dial::DuckerSidechain(id, DuckerSidechainDial::LowPass),
-            ],
-            cx,
-        ))
+        .child(dial_bank(shell, &[high_pass, low_pass], cx))
 }

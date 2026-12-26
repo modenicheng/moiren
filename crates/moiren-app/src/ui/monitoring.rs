@@ -35,6 +35,9 @@ pub(super) const SPECTRUM_FLOOR_DB: f32 = -96.;
 
 mod ballistics;
 mod display;
+mod effective_source;
+#[cfg(test)]
+mod effective_source_tests;
 pub(crate) mod observation;
 pub(crate) mod perf;
 mod reduction;
@@ -49,6 +52,7 @@ use ballistics::ChannelBallistics;
 #[cfg(test)]
 use ballistics::{PEAK_HOLD, RMS_INTEGRATION};
 pub(crate) use display::{ClipLatch, MeterDisplay};
+pub(crate) use effective_source::EffectiveSources;
 pub(crate) use observation::ObservationSnapshot;
 pub(crate) use reduction::{DetectorLevels, NodeReductions};
 pub(crate) use spectrum::{

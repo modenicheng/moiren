@@ -6,8 +6,8 @@ use crate::service::{
     PluginScanSummary,
 };
 use crate::ui::presentation::plugins::{
-    channel_summary, failure_kind, format_name, normalize_category, sandbox_error, scan_error,
-    scan_phase_text, unsupported_reason,
+    aux_input_summary, channel_summary, failure_kind, format_name, normalize_category,
+    sandbox_error, scan_error, scan_phase_text, unsupported_reason,
 };
 use crate::ui::{presentation::failure_text, state::UiFailure};
 use moiren_core::graph::NodeId;
@@ -256,6 +256,14 @@ fn assignment_status(
             Some(failure_kind(&problem.kind)),
         ),
     };
+    // The declared sidechain / aux input buses (design 27 §3.2) ride under
+    // the assignment's channel summary: the main pair's width above, each
+    // extra input by name, reported role and native width here. A plugin
+    // without extra inputs shows no bus block at all.
+    let buses = match availability {
+        PluginAvailability::Available(plugin) => aux_input_summary(&plugin.descriptor),
+        _ => Vec::new(),
+    };
     div()
         .id("plugin-assignment")
         .flex()
@@ -263,6 +271,17 @@ fn assignment_status(
         .gap(px(theme::SPACE_0_5))
         .child(heading(name).min_w_0())
         .children(detail_line.map(|meta| label(meta).min_w_0().truncate()))
+        .when(!buses.is_empty(), |block| {
+            block.child(inspector_caption(t!("Sidechain / aux inputs")))
+        })
+        .children(buses.iter().enumerate().map(|(index, (name, value))| {
+            // Each row's accessible name is its visible text, so a
+            // test reads exactly what a viewer sees.
+            detail(name.as_str(), value.clone())
+                .id(SharedString::from(format!("plugin-bus-{index}")))
+                .aria_label(format!("{name}: {value}"))
+                .gpui_test_observe()
+        }))
         .child(picker_message(id, status))
         .children(reason.map(label))
         .gpui_test_observe()

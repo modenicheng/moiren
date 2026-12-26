@@ -6,10 +6,11 @@ use moiren_i18n::t;
 use moiren_plugins::{
     sandbox::{PluginClassIdentity, ProbeFailureKind, SandboxError},
     scan::DiscoveryFailureKind,
-    spec::{PluginDescriptor, PluginFormat, PluginSupportError},
+    spec::{PluginBusRole, PluginDescriptor, PluginFormat, PluginSupportError},
 };
 
 use crate::service::{PluginProbeFailureKind, PluginScanPhase};
+use crate::ui::ports::InputMark;
 
 pub(crate) fn scan_phase_text(phase: PluginScanPhase) -> Option<Cow<'static, str>> {
     match phase {
@@ -41,6 +42,44 @@ pub(crate) fn channel_summary(descriptor: &PluginDescriptor) -> String {
         )
         .into_owned(),
     }
+}
+
+/// The declared non-main input buses as the inspector's assignment block
+/// lists them (design 27 §3.2): each bus's own name over `SC · n ch` or
+/// `AUX · n ch` — the role the format reported (R-8: only a declared
+/// sidechain is called `SC`; anything unconfirmed, or a mislabelled main
+/// bus, takes the least claim `AUX`) and the bus's native width. A bus the
+/// format left unnamed is listed under its role term rather than a blank
+/// label. The main pair's width stays in [`channel_summary`]; a plugin
+/// without extra input buses yields nothing, so no surface invents a
+/// sidechain it lacks.
+pub(crate) fn aux_input_summary(descriptor: &PluginDescriptor) -> Vec<(String, String)> {
+    descriptor
+        .buses
+        .aux_inputs
+        .iter()
+        .map(|bus| {
+            let mark = match bus.role {
+                PluginBusRole::Sidechain => InputMark::Sidechain,
+                PluginBusRole::Aux | PluginBusRole::Main => InputMark::Aux,
+            };
+            let role = mark.term().unwrap_or("AUX");
+            let name = if bus.name.trim().is_empty() {
+                role.to_owned()
+            } else {
+                bus.name.clone()
+            };
+            (
+                name,
+                t!(
+                    "%{role} · %{channels} ch",
+                    role = role,
+                    channels = bus.channels
+                )
+                .into_owned(),
+            )
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -365,5 +404,67 @@ mod tests {
         assert!(descriptor_matches(&eq, "均衡"));
         assert!(descriptor_matches(&eq, "fab"));
         assert!(!descriptor_matches(&eq, "reverb"));
+    }
+
+    /// The bus summary lists every declared extra input in declaration
+    /// order, by the role the format reported and at its own width; a plugin
+    /// without extra inputs lists nothing, and a mislabelled main bus takes
+    /// the least claim rather than being called a sidechain.
+    #[test]
+    fn aux_input_summary_names_each_declared_bus_by_role_and_native_width() {
+        let plain = sample_descriptor(false, &["Fx"]);
+        assert!(aux_input_summary(&plain).is_empty());
+
+        let mut sidechained = sample_descriptor(false, &["Dynamics"]);
+        sidechained.buses.aux_inputs = vec![
+            moiren_plugins::spec::PluginAudioBus {
+                index: 1,
+                name: "Sidechain In".into(),
+                channels: 2,
+                role: PluginBusRole::Sidechain,
+                default_active: false,
+            },
+            moiren_plugins::spec::PluginAudioBus {
+                index: 3,
+                name: "Aux".into(),
+                channels: 1,
+                role: PluginBusRole::Aux,
+                default_active: false,
+            },
+            moiren_plugins::spec::PluginAudioBus {
+                index: 5,
+                name: "Odd".into(),
+                channels: 4,
+                role: PluginBusRole::Main,
+                default_active: false,
+            },
+            // A bus the format left unnamed is listed under its role term.
+            moiren_plugins::spec::PluginAudioBus {
+                index: 7,
+                name: "  ".into(),
+                channels: 2,
+                role: PluginBusRole::Sidechain,
+                default_active: false,
+            },
+        ];
+        let rows = aux_input_summary(&sidechained);
+        assert_eq!(
+            rows.iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["Sidechain In", "Aux", "Odd", "SC"]
+        );
+        let line = |role: &str, channels: u32| {
+            t!("%{role} · %{channels} ch", role = role, channels = channels).into_owned()
+        };
+        assert_eq!(rows[0].1, line("SC", 2));
+        assert_eq!(rows[1].1, line("AUX", 1));
+        assert_eq!(rows[2].1, line("AUX", 4), "the least claim");
+        assert_eq!(rows[3].1, line("SC", 2));
+        // The main pair's width is untouched by the extra buses.
+        assert_eq!(
+            channel_summary(&sidechained),
+            t!("%{channels} ch", channels = 2).into_owned()
+        );
     }
 }

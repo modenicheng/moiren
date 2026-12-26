@@ -32,14 +32,12 @@
 - 同日实机反馈的第二轮：曲目窗口加高半行（列表溢出时露出下一行的上半截，滚动范围不变）；「清空列表」改成两段式确认（警示色填充的确认文案、0.8 秒防连点死区、3 秒无动作自动复原）；修复长列表滚动过之后切到短列表时曲目窗口空白（滚动偏移越界）。
 - 便携测试已进 CI 门禁；已实机验收（2026-12-25，基线 `main @ 606dd2a8`），清单见设计 28 §7.2。
 
-### 2026-12-12：侧链（设计 27）部分落地，收口遗留
+### 2026-12-12：侧链（设计 27）实施与 S3c-3 / S5 收口（已落地，S3c-3 UI 待真机复验）
 
-- 设计 27 的 S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已随 #250/#251/#252/#254/#256/#257/#261/#264/#265/#267/#271 并入 main；S3c-3（#272）只落了公共分段控件与「有效检测源」观测的应用层接入。切片与合并记录见[设计 27](designs/27-processing-node-modeling-and-sidechain.md)。
-- **Ducker 已有 Inspector 侧链区**：检测电平读数、Audition、HPF / LPF、Stereo Link 可在检查器调节，卡片也有试听标记；Gate 的 Ratio / Knee 已随 #265 落地。
-- **Compressor / Gate / Limiter / Expander 侧链控件仍有缺口**：检测源三态（Auto / Internal / External）、Audition、HPF / LPF 与 Stereo Link 没有界面入口，Gate 的 Duck 开关也没有；这些参数目前只随工程文件保存与加载。
-- **S3c-3 验收未达成**：退出条件是「全部新增参数可在 Inspector 调节并经实时通道生效；有效来源只读显示」。有效检测源观测已到服务层，但 Inspector 没有文字形式的只读「有效来源」显示。S3c-3 收口在途（独立分支进行中）。
+- 设计 27 的 S0、S1、S2、S3a、S3b、S3c-1、S3c-2、S3c-3 与 S4a–S4c 已全部落地。切片与合并记录见[设计 27](designs/27-processing-node-modeling-and-sidechain.md)。
+- **全动力学节点 Inspector 侧链区已齐备**：Ducker 保留既有侧链区；Compressor / Gate / Limiter / Expander 新增共享 `Sidechain` 分组（检测源三态 Auto / Internal / External、`External` 未连线提示、只读引擎观测「有效来源」、Audition、HPF / LPF、Stereo Link）、Gate `Duck` 开关、四类卡片试听徽标与 Plugin `SC` / `AUX` 总线摘要，均经实时参数通道生效。
 - **S5 文档收口**：§6.2 真机验收矩阵已迁入 [docs/validation/sidechain.md](validation/sidechain.md)。`docs/validation/backend-nodes.md` 已改为历史验收快照并指向现行能力清单；设计 25 的侧链端口修订已补。
-- 真机验收：已合入部分 2026-12-25（基线 `main @ 606dd2a8`）实机验收通过（端口绘制与连线、Ducker 侧链控件、第三方插件侧链等）；S3c-3 相关 UI 待合入后复验。矩阵与结果见 [docs/validation/sidechain.md](validation/sidechain.md)。
+- 真机验收：核心侧链与 Ducker / 插件侧链已于 2026-12-25（基线 `main @ 606dd2a8`）实机通过；S3c-3 新增 Inspector 控件与试听徽标待合入后真机复验。矩阵与结果见 [docs/validation/sidechain.md](validation/sidechain.md)。
 
 ### 2026-12-08：ASIO 与 WASAPI 按节点混合接入（真机待验）
 

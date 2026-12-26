@@ -590,6 +590,7 @@ pub(in crate::ui) fn plugin_drag_preview(
         faults: Vec::new(),
         body_height: theme::card::BODY_H,
         gain_reduction: false,
+        audition_sidechain: false,
         channels: channels.clamp(1, 256),
         knobs: Vec::new(),
         binding: None,

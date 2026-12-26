@@ -4,6 +4,7 @@
 //! project documents) routes through.
 
 use moiren_core::graph::{NodeId, NodeKind, PortId};
+use moiren_engine::processor::SidechainSettings;
 
 use super::builtin::BuiltinState;
 use super::compressor::CompressorState;
@@ -33,6 +34,27 @@ pub struct GraphNodeState {
     pub tint: Option<u8>,
     /// The Media playlist node's playlists; `None` on every other kind.
     pub media: Option<MediaState>,
+}
+
+impl GraphNodeState {
+    /// The sidechain detector front end a dynamics node of `kind` carries
+    /// (design 27): the Compressor keeps its copy on `compressor.sidechain`,
+    /// the other dynamics kinds inside their builtin settings. `None` for
+    /// every other kind, and for a dynamics kind whose builtin state is not
+    /// the matching variant. This is the *request*; the source the engine
+    /// actually used is an observation, never read from here.
+    pub fn sidechain(&self, kind: NodeKind) -> Option<&SidechainSettings> {
+        match kind {
+            NodeKind::Compressor => {
+                matches!(self.builtin, BuiltinState::None).then_some(&self.compressor.sidechain)
+            }
+            NodeKind::Ducker => self.builtin.ducker().map(|settings| &settings.sidechain),
+            NodeKind::Gate => self.builtin.gate().map(|settings| &settings.sidechain),
+            NodeKind::Expander => self.builtin.expander().map(|settings| &settings.sidechain),
+            NodeKind::Limiter => self.builtin.limiter().map(|settings| &settings.sidechain),
+            _ => None,
+        }
+    }
 }
 
 /// How many entries the node tint palette has. The palette itself is a
