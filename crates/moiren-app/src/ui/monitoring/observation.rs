@@ -85,7 +85,11 @@ impl StudioShell {
             .filter(|_| {
                 visible
                     && self.chrome.inspector_open
-                    && matches!(self.presentation.page(), Page::Graph | Page::Mixer)
+                    && self.selection.route.is_none()
+                    && matches!(
+                        self.presentation.page(),
+                        Page::Graph | Page::Mixer | Page::Matrix
+                    )
             })
             .and_then(|id| self.state.read(cx).snapshot.graph.node(id));
         let inspector_selected = selected

@@ -929,7 +929,8 @@ impl StudioShell {
         let mut dials = Vec::new();
         if self.chrome.inspector_open && !self.presentation.workspace.is_settings() {
             let page = self.presentation.page();
-            if matches!(page, Page::Graph | Page::Mixer)
+            if matches!(page, Page::Graph | Page::Mixer | Page::Matrix)
+                && self.selection.route.is_none()
                 && let Some(id) = self.selection.node
                 && let Ok(node) = graph.graph.get_node(id)
             {

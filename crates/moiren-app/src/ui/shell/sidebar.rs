@@ -211,53 +211,47 @@ pub(crate) fn library_host(
             "library-rail-width",
             !shell.chrome.sidebar_open,
             theme::LIBRARY_RAIL_WIDTH,
-            deselecting(
-                div()
-                    .relative()
-                    .size_full()
-                    .child(
-                        shell
-                            .library
-                            .rail_panel
-                            .clone()
-                            .cached(StyleRefinement::default().size_full())
-                            .into_any_element(),
-                    )
-                    .child(overlay_scrollbar(
-                        &shell.library.rail_scroll,
-                        "scrollbar-library-rail",
-                        ScrollbarAxis::Vertical,
-                    ))
-                    .into_any_element(),
-                &this,
-            ),
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    shell
+                        .library
+                        .rail_panel
+                        .clone()
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element(),
+                )
+                .child(overlay_scrollbar(
+                    &shell.library.rail_scroll,
+                    "scrollbar-library-rail",
+                    ScrollbarAxis::Vertical,
+                ))
+                .into_any_element(),
         ))
         .child(panel(
             "library-panel-width",
             shell.chrome.sidebar_open,
             shell.library.width,
-            deselecting_in_nodes_tab(
-                div()
-                    .relative()
-                    .size_full()
-                    .child(
-                        shell
-                            .library
-                            .panel
-                            .clone()
-                            .cached(StyleRefinement::default().size_full())
-                            .into_any_element(),
-                    )
-                    .when(shell.library.tab == LibraryTab::Nodes, |d| {
-                        d.child(overlay_scrollbar(
-                            &shell.library.scroll,
-                            "scrollbar-node-library",
-                            ScrollbarAxis::Vertical,
-                        ))
-                    })
-                    .into_any_element(),
-                &this,
-            ),
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    shell
+                        .library
+                        .panel
+                        .clone()
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element(),
+                )
+                .when(shell.library.tab == LibraryTab::Nodes, |d| {
+                    d.child(overlay_scrollbar(
+                        &shell.library.scroll,
+                        "scrollbar-node-library",
+                        ScrollbarAxis::Vertical,
+                    ))
+                })
+                .into_any_element(),
         ))
         .when(shell.chrome.sidebar_open, |host| {
             host.child(
@@ -269,6 +263,8 @@ pub(crate) fn library_host(
                     .right(px(-LIBRARY_RESIZE_REACH))
                     .w(px(LIBRARY_RESIZE_REACH * 2. + 1.))
                     .cursor_ew_resize()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_drag(LibraryResize, |_, _, _, cx| cx.new(|_| LibraryResize))
                     .on_drag_move(move |event: &DragMoveEvent<LibraryResize>, _, cx| {
                         let host = host_bounds.get();
@@ -300,47 +296,9 @@ pub(crate) fn library_host(
         ))
 }
 
-fn deselecting_in_nodes_tab(content: AnyElement, this: &Entity<StudioShell>) -> AnyElement {
-    let this = this.clone();
-    div()
-        .size_full()
-        .capture_any_mouse_down(move |event, _, cx| {
-            if event.button != MouseButton::Left {
-                return;
-            }
-            this.update(cx, |shell, cx| {
-                if shell.library.tab == LibraryTab::Nodes && shell.selection.has_any() {
-                    shell.clear_canvas_selection();
-                    cx.notify();
-                }
-            });
-        })
-        .child(content)
-        .into_any_element()
-}
-
 pub(in crate::ui) enum Side {
     Left,
     Right,
-}
-
-fn deselecting(content: AnyElement, this: &Entity<StudioShell>) -> AnyElement {
-    let this = this.clone();
-    div()
-        .size_full()
-        .capture_any_mouse_down(move |event, _, cx| {
-            if event.button != MouseButton::Left {
-                return;
-            }
-            this.update(cx, |shell, cx| {
-                if shell.selection.has_any() {
-                    shell.clear_canvas_selection();
-                    cx.notify();
-                }
-            });
-        })
-        .child(content)
-        .into_any_element()
 }
 
 /// The animated width sleeve. The inner content keeps its full fixed width so
@@ -409,6 +367,8 @@ pub(in crate::ui) fn edge_handle(
         .border_color(theme::BORDER_STRONG)
         .text_color(theme::controls::FOCUS)
         .cursor_pointer()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .hover(|style| style.bg(theme::SURFACE_4))
         .when_some(probe, |handle, probe| handle.child(probe))
         .child(
@@ -418,6 +378,7 @@ pub(in crate::ui) fn edge_handle(
                 .text_color(theme::controls::FOCUS),
         )
         .on_click(move |_, _, cx| {
+            cx.stop_propagation();
             this.update(cx, |shell, cx| {
                 match side {
                     Side::Left => {

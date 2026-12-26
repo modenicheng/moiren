@@ -205,11 +205,17 @@ impl StudioShell {
     /// a page with no hot layer must not starve the control-side poll.
     fn frames_eligible(&self, cx: &App) -> bool {
         let snapshot = &self.state.read(cx).snapshot;
+        let page_has_live_surface = match self.presentation.workspace {
+            WorkspaceView::Page(Page::Graph | Page::Mixer) => true,
+            WorkspaceView::Page(Page::Matrix) => {
+                self.chrome.inspector_open
+                    && self.selection.node.is_some()
+                    && self.selection.route.is_none()
+            }
+            _ => false,
+        };
         self.presentation.visible
-            && matches!(
-                self.presentation.workspace,
-                WorkspaceView::Page(Page::Graph | Page::Mixer)
-            )
+            && page_has_live_surface
             && snapshot.phase == SessionPhase::Running
     }
 

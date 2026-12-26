@@ -576,3 +576,72 @@ fn matrix_inspector_follows_unified_selection_contract_and_port_key(cx: &mut Tes
 
     finish_service(runtime);
 }
+
+#[gpui_kit::test]
+fn sidebar_edge_handles_and_matrix_dials_preserve_node_inspector(cx: &mut TestAppContext) {
+    use crate::ui::inspector::dials::Dial;
+    use crate::ui::pages::{Page, WorkspaceView};
+    use crate::ui::shell::test_harness::wait_for;
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    open_graph_page(cx);
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                kind: NodeKind::Gain,
+                channels: 2,
+            }));
+        });
+    });
+    let gain = wait_for(Duration::from_secs(3), || {
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .graph
+                .nodes()
+                .iter()
+                .find(|n| n.kind() == NodeKind::Gain)
+                .map(|n| n.id())
+        })
+    });
+    view.update(cx, |shell, cx| {
+        shell.selection.select_node(gain);
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    settle_panels(cx);
+
+    // Toggling either sidebar edge handle must not clear the selected node.
+    for handle in ["library-toggle", "inspector-toggle", "inspector-toggle"] {
+        cx.update(|window, cx| window.click(handle, cx));
+        cached_frame(cx);
+        let selected = view.read_with(cx, |shell, _| shell.selection.node);
+        assert_eq!(
+            selected,
+            Some(gain),
+            "clicking {handle} must preserve the selected node"
+        );
+    }
+
+    // Switching to Matrix while holding the Gain node must sync the exact
+    // same inspector dials (Gain + Balance) as Graph.
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Matrix);
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    settle_panels(cx);
+    let has_dials = view.read_with(cx, |shell, cx| {
+        let slots = &shell.inspector.read(cx).dials.slots;
+        slots.contains_key(&Dial::Gain(gain)) && slots.contains_key(&Dial::Balance(gain))
+    });
+    assert!(
+        has_dials,
+        "Matrix node inspector must sync Gain and Balance dials just like Graph"
+    );
+    finish_service(runtime);
+}

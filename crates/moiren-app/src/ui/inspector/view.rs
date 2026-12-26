@@ -235,8 +235,26 @@ pub(crate) type InspectorMeterFrame = SharedFrame<MeterTracks>;
 impl HotSurface for InspectorMeters {
     type Frame = MeterTracks;
 
-    fn pump(&mut self, _: &mut Window, _: &mut App) -> bool {
-        false
+    fn pump(&mut self, _: &mut Window, cx: &mut App) -> bool {
+        // Graph and Mixer own the window's frame loop through their page meter
+        // layers. Matrix mounts no page-level meter surface, so the inspector
+        // meter layer pumps when Matrix is showing a live node inspector.
+        let Some(shell) = self.shell.upgrade() else {
+            return false;
+        };
+        shell.update(cx, |shell, cx| {
+            if shell.presentation.workspace != crate::ui::WorkspaceView::Page(Page::Matrix)
+                || !shell.chrome.inspector_open
+                || shell.selection.node.is_none()
+                || shell.selection.route.is_some()
+            {
+                return false;
+            }
+            if shell.pump_meters(cx) {
+                cx.notify();
+            }
+            shell.frames_wanted(cx)
+        })
     }
 
     fn frame(&self) -> &SharedFrame<MeterTracks> {
