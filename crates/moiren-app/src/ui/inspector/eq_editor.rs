@@ -462,6 +462,53 @@ pub(super) fn plot_area(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     }
 }
 
+/// The frequency axis labels under a plot plate, shared by the EQ editor and
+/// the spectrum inspector so the two axes cannot drift apart. The ticks are
+/// the same decade grid the rules draw: each label is centered on its line,
+/// the end labels clamp to the plate instead of hanging half a glyph
+/// outside it.
+pub(super) fn paint_frequency_axis_ticks(
+    area: Bounds<Pixels>,
+    labels: &mut LabelShapes,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let size = theme::TEXT_XS;
+    let tick_top = area.origin.y + area.size.height + px(3.);
+    let x_of = |hz: f64| area.origin.x + area.size.width * log_x(hz) as f32;
+    labels.paint_text(
+        "20 Hz",
+        point(x_of(MIN_HZ), tick_top),
+        size,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    for (text, hz) in [("200", 200.), ("2k", 2_000.)] {
+        let x = x_of(hz);
+        labels.paint_text(
+            text,
+            point(x - px(30.), tick_top),
+            size,
+            TextAlign::Center,
+            Some(px(60.)),
+            window,
+            cx,
+        );
+    }
+    let right = x_of(MAX_HZ);
+    labels.paint_text(
+        "20k",
+        point(area.origin.x, tick_top),
+        size,
+        TextAlign::Right,
+        Some(right - area.origin.x),
+        window,
+        cx,
+    );
+}
+
 fn position(area: Bounds<Pixels>, hz: f64, db: f64, span_db: f64) -> Point<Pixels> {
     let x = log_x(hz).clamp(0., 1.) as f32;
     let y = (0.5 - db.clamp(-span_db, span_db) / (2. * span_db)) as f32;
@@ -1119,42 +1166,7 @@ pub(super) fn paint_eq_captions(
             cx,
         );
     }
-    // The ticks are the same decade grid the rules draw: each label is
-    // centered on its line, the end labels clamp to the plate instead of
-    // hanging half a glyph outside it.
-    let tick_top = area.origin.y + area.size.height + px(3.);
-    let x_of = |hz: f64| area.origin.x + area.size.width * log_x(hz) as f32;
-    labels.paint_text(
-        "20 Hz",
-        point(x_of(MIN_HZ), tick_top),
-        size,
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
-    for (text, hz) in [("200", 200.), ("2k", 2_000.)] {
-        let x = x_of(hz);
-        labels.paint_text(
-            text,
-            point(x - px(30.), tick_top),
-            size,
-            TextAlign::Center,
-            Some(px(60.)),
-            window,
-            cx,
-        );
-    }
-    let right = x_of(MAX_HZ);
-    labels.paint_text(
-        "20k",
-        point(area.origin.x, tick_top),
-        size,
-        TextAlign::Right,
-        Some(right - area.origin.x),
-        window,
-        cx,
-    );
+    paint_frequency_axis_ticks(area, labels, window, cx);
     if let Some(overlay) = overlay {
         let span_db = overlay.db_range.span_db();
         if let Some(plot) = Plot::new(area) {

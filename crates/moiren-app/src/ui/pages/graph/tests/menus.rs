@@ -111,9 +111,7 @@ fn collapsed_library_rail_keeps_spawning_and_the_handle_stays_visible(
 }
 
 #[gpui_kit::test]
-fn library_press_drops_the_canvas_selection_and_a_spawn_selects_only_itself(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn library_spawn_selects_only_the_new_node(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
     cx.update(|window, cx| window.render_frame(cx));
@@ -129,18 +127,31 @@ fn library_press_drops_the_canvas_selection_and_a_spawn_selects_only_itself(
         (id, baseline)
     });
     cx.update(|window, cx| window.render_frame(cx));
+    // A sidebar press that creates nothing (the already active Nodes tab)
+    // must leave the canvas selection exactly as it was: the library no
+    // longer deselects on a background press.
+    cx.update(|window, cx| window.click("library-tab-nodes", cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    view.update(cx, |shell, _| {
+        assert_eq!(shell.selection.node, Some(previous));
+        assert_eq!(
+            shell.selection.nodes.iter().copied().collect::<Vec<_>>(),
+            vec![previous]
+        );
+    });
     // Pressing a library card spawns the new node and replaces the selection
     // with only the spawned node, so the old node never rides along with it.
     cx.update(|window, cx| window.click("add-Gain", cx));
     wait_for_graph(&view, cx, |graph| graph.nodes.len() == baseline + 1);
     // The spawn finished on that render: the new node is the whole selection.
-    view.update(cx, |shell, _| {
+    let spawned = view.update(cx, |shell, _| {
         let spawned = shell.selection.node.expect("spawned node selected");
         assert_ne!(spawned, previous);
         assert_eq!(
             shell.selection.nodes.iter().copied().collect::<Vec<_>>(),
             vec![spawned]
         );
+        spawned
     });
     // The inspector keeps the selection it edits: pressing its title area
     // changes nothing.
@@ -149,8 +160,11 @@ fn library_press_drops_the_canvas_selection_and_a_spawn_selects_only_itself(
     cx.simulate_mouse_down(title, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(title, MouseButton::Left, Modifiers::default());
     view.update(cx, |shell, _| {
-        assert!(shell.selection.node.is_some());
-        assert_eq!(shell.selection.nodes.len(), 1);
+        assert_eq!(shell.selection.node, Some(spawned));
+        assert_eq!(
+            shell.selection.nodes.iter().copied().collect::<Vec<_>>(),
+            vec![spawned]
+        );
     });
     finish_service(runtime);
 }

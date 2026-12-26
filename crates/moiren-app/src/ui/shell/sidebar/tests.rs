@@ -616,6 +616,9 @@ fn sidebar_edge_handles_and_matrix_dials_preserve_node_inspector(cx: &mut TestAp
     settle_panels(cx);
 
     // Toggling either sidebar edge handle must not clear the selected node.
+    // Each toggle starts a width spring that moves the other handle, so let
+    // it land before the next press: a click aimed at a moving handle lands
+    // on the canvas behind it and clears the selection for real.
     for handle in ["library-toggle", "inspector-toggle", "inspector-toggle"] {
         cx.update(|window, cx| window.click(handle, cx));
         cached_frame(cx);
@@ -625,6 +628,7 @@ fn sidebar_edge_handles_and_matrix_dials_preserve_node_inspector(cx: &mut TestAp
             Some(gain),
             "clicking {handle} must preserve the selected node"
         );
+        settle_spring(cx);
     }
 
     // Switching to Matrix while holding the Gain node must sync the exact
@@ -643,5 +647,161 @@ fn sidebar_edge_handles_and_matrix_dials_preserve_node_inspector(cx: &mut TestAp
         has_dials,
         "Matrix node inspector must sync Gain and Balance dials just like Graph"
     );
+    finish_service(runtime);
+}
+
+/// A Matrix frame that shows the node inspector (a node held, no route) is
+/// a live surface: the root render must keep the inspector's meter demand
+/// instead of pumping the meters as hidden. Before the fix every root
+/// render released the demand and dropped the sampled observation while the
+/// inspector's meter layer re-registered it on the next pump, so the
+/// observation flipped in and out of the inspector key and the cached panel
+/// rebuilt on every notified frame.
+#[gpui_kit::test]
+fn matrix_node_inspector_keeps_meter_demand_and_cache_across_frames(cx: &mut TestAppContext) {
+    use crate::service::{
+        AppRequest, InputSelection, ManagedDriver, ServiceRuntime, SessionPhase, SessionSpec,
+        test_backend::FakeBackend,
+    };
+    use crate::ui::monitoring::MeterStatus;
+    use crate::ui::pages::{Page, WorkspaceView};
+    use crate::ui::shell::test_harness::{shell_with_state, wait_for};
+    use crate::ui::state::UiState;
+    use gpui_kit::AppContext;
+    use std::sync::atomic::Ordering;
+
+    // A real running session publishes level windows, so the inspector
+    // demands the node's topic and samples its readout.
+    let backend = FakeBackend::default();
+    backend.0.timed_meter_frames.store(96, Ordering::Relaxed);
+    let runtime = ServiceRuntime::spawn_with_driver(ManagedDriver::new(move |_| {
+        Ok(Box::new(backend.clone()))
+    }))
+    .unwrap();
+    let handle = runtime.handle();
+    handle
+        .try_request(AppRequest::Start(SessionSpec {
+            source: InputSelection::Physical {
+                endpoint_id: "input".into(),
+            },
+            output_endpoint_id: "output".into(),
+            gain: 1.,
+            pan: 0.,
+            max_block_frames: 256,
+        }))
+        .unwrap();
+    let snapshot = wait_for(Duration::from_secs(3), || {
+        handle
+            .try_snapshot()
+            .filter(|snapshot| snapshot.phase == SessionPhase::Running)
+    });
+    let node = snapshot.graph.graph.nodes()[0].id();
+    let topic = snapshot.signal_topics.node_levels[&node].clone();
+    let state = cx.new(|_| UiState::new(handle, snapshot));
+    let (view, cx) = shell_with_state(cx, state);
+    cx.update(|window, _| window.resize(size(gpui_kit::px(1440.), gpui_kit::px(900.))));
+    view.update(cx, |shell, cx| {
+        shell.selection.select_node(node);
+        shell.chrome.inspector_open = true;
+        shell.presentation.workspace = WorkspaceView::Page(Page::Matrix);
+        cx.notify();
+    });
+    settle_spring(cx);
+    // Let the ballistics converge on the constant source so the observation
+    // texts stop re-keying the panel on the sampling cadence.
+    wait_until(Duration::from_secs(8), || {
+        std::thread::sleep(Duration::from_millis(250));
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| state.poll());
+            let before = shell.inspector.read(cx).observation.clone();
+            shell.pump_meters(cx);
+            let after = shell.inspector.read(cx).observation.clone();
+            before.is_some() && before == after
+        })
+    });
+    burn_in(&view, |cx| inspector_rebuilds(&view, cx), cx);
+    let before = inspector_rebuilds(&view, cx);
+    for _ in 0..4 {
+        // The meter layer's notify and the poll tick both re-render the root.
+        view.update(cx, |_, cx| cx.notify());
+        cached_frame(cx);
+    }
+    assert_eq!(
+        inspector_rebuilds(&view, cx),
+        before,
+        "a Matrix frame with the node inspector live must not re-key the cached panel"
+    );
+    view.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell
+                .inspector
+                .read(cx)
+                .observation
+                .as_ref()
+                .map(|snapshot| snapshot.status.clone()),
+            Some(MeterStatus::Live),
+            "the observation readout must stay sampled"
+        );
+    });
+    assert_ne!(
+        topic.business_subscribers(),
+        0,
+        "the selected node's level topic must stay demanded"
+    );
+    finish_service(runtime);
+}
+
+/// The widened EQ and spectrum plots share one temporary state behind the
+/// inspector; on Matrix the shell's auto-collapse guard used to fold them on
+/// the next frame (it knew only Graph and Mixer, and only the EQ). Holding
+/// the node on Matrix must keep either plot widened across frames, and a
+/// route selection — which swaps in the connection inspector — must fold it.
+#[gpui_kit::test]
+fn matrix_node_inspector_keeps_eq_and_spectrum_plots_widened_across_frames(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui::pages::{Page, WorkspaceView};
+    use crate::ui::shell::test_harness::add_node_of_kind;
+    use moiren_core::graph::NodeKind;
+    let (view, cx, runtime) = test_shell(cx);
+    open_graph_page(cx);
+    let eq = add_node_of_kind(&view, cx, NodeKind::Eq, 2);
+    let analyzer = add_node_of_kind(&view, cx, NodeKind::SpectrumAnalyzer, 2);
+    let route = view.read_with(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph.graph;
+        let edge = &graph.edges()[0];
+        (edge.src_port(), edge.dst_port())
+    });
+    let widened = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |shell, cx| shell.inspector.read(cx).dials.eq_expanded)
+    };
+    for (node, toggle) in [(eq, "eq-expand"), (analyzer, "spectrum-expand")] {
+        view.update(cx, |shell, cx| {
+            shell.selection.select_node(node);
+            shell.chrome.inspector_open = true;
+            shell.presentation.workspace = WorkspaceView::Page(Page::Matrix);
+            cx.notify();
+        });
+        settle_spring(cx);
+        cx.update(|window, cx| window.click(toggle, cx));
+        // The inspector width springs open: let it land, then keep drawing.
+        settle_spring(cx);
+        for _ in 0..3 {
+            cx.update(|window, cx| window.render_frame(cx));
+            assert_eq!(
+                widened(cx),
+                Some(node),
+                "{toggle} must stay widened across Matrix frames"
+            );
+        }
+        // The Matrix page sets a route beside the held node; the connection
+        // inspector that follows has no wide plot, so the state must go.
+        view.update(cx, |shell, cx| {
+            shell.selection.route = Some(route);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(widened(cx), None, "a route selection must fold {toggle}");
+    }
     finish_service(runtime);
 }

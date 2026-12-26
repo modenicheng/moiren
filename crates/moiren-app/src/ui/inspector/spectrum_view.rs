@@ -3,8 +3,8 @@
 //! hot plot layer so cached panels never rebuild at frame rate.
 
 use super::eq_editor::{
-    MAX_HZ, MIN_HZ, format_freq_with_note, frequency, log_x, plot_area, plot_height,
-    spectrum_status_text,
+    MAX_HZ, MIN_HZ, format_freq_with_note, frequency, paint_frequency_axis_ticks, plot_area,
+    plot_height, spectrum_status_text,
 };
 use super::*;
 use crate::ui::monitoring::{SPECTRUM_FLOOR_DB, SpectrumCurve};
@@ -187,11 +187,26 @@ pub(super) fn spectrum_section(
     section.into_any_element()
 }
 
-/// Interpolate the measured spectrum curve at `hz` in the log-frequency domain.
-/// Returns `None` when `hz` is outside the curve's span or both surrounding
-/// bins are missing / at or below the floor (truthful state: never fabricate
-/// a dBFS reading from silence).
-pub(super) fn sample_spectrum_db(curve: SpectrumCurve<'_>, hz: f64) -> Option<f32> {
+/// What the probe found at a frequency, keeping the three truthful outcomes
+/// apart: a measured level, a measured band that is silent (at or below the
+/// shared floor, so no finite dBFS to report), and a frequency no live
+/// curve covered. Never collapses silence into a fabricated level, nor an
+/// unmeasured band into silence.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum SpectrumSample {
+    Measured(f32),
+    AtFloor,
+    OutOfRange,
+}
+
+/// Interpolate the measured spectrum curve at `hz` in the log-frequency
+/// domain. Returns [`SpectrumSample::OutOfRange`] when there is no usable
+/// curve or `hz` lies outside its span (above the Nyquist-limited end at
+/// low sample rates, for instance), [`SpectrumSample::AtFloor`] when the
+/// band is measured but silent — both surrounding bins missing or at or
+/// below the floor, or the interpolation landing there — and the clamped
+/// level otherwise.
+pub(super) fn sample_spectrum_db(curve: SpectrumCurve<'_>, hz: f64) -> SpectrumSample {
     let count = curve.points.len();
     if count < 2
         || ![hz, curve.lo_hz, curve.hi_hz]
@@ -203,7 +218,7 @@ pub(super) fn sample_spectrum_db(curve: SpectrumCurve<'_>, hz: f64) -> Option<f3
         || hz < curve.lo_hz
         || hz > curve.hi_hz
     {
-        return None;
+        return SpectrumSample::OutOfRange;
     }
     let t = (hz.ln() - curve.lo_hz.ln()) / (curve.hi_hz.ln() - curve.lo_hz.ln());
     let pos = (t * (count - 1) as f64).clamp(0., (count - 1) as f64);
@@ -215,20 +230,28 @@ pub(super) fn sample_spectrum_db(curve: SpectrumCurve<'_>, hz: f64) -> Option<f3
     let a_valid = a.is_finite() && a > SPECTRUM_FLOOR_DB;
     let b_valid = b.is_finite() && b > SPECTRUM_FLOOR_DB;
     if !a_valid && !b_valid {
-        return None;
+        return SpectrumSample::AtFloor;
     }
     let a = if a_valid { a } else { SPECTRUM_FLOOR_DB };
     let b = if b_valid { b } else { SPECTRUM_FLOOR_DB };
     let db = a + (b - a) * frac;
-    (db > SPECTRUM_FLOOR_DB).then(|| db.clamp(SPECTRUM_FLOOR_DB, 0.))
+    if db <= SPECTRUM_FLOOR_DB {
+        SpectrumSample::AtFloor
+    } else {
+        SpectrumSample::Measured(db.clamp(SPECTRUM_FLOOR_DB, 0.))
+    }
 }
 
-fn probe_readout(hz: f64, measured_db: Option<f32>, live: bool) -> String {
+/// The probe's text: frequency with pitch, then the truthful dBFS state.
+/// Measured silence reads `−∞ dBFS` with the U+2212 minus the whole library
+/// uses (`presentation.rs`, FRONTEND.md); an unmeasured band or no live
+/// curve reads `— dBFS`, the shared unknown marker.
+fn probe_readout(hz: f64, sample: Option<SpectrumSample>) -> String {
     let freq_note = format_freq_with_note(hz);
-    match measured_db {
-        Some(db) => format!("{freq_note} · {db:.1} dBFS"),
-        None if live => format!("{freq_note} · -\u{221e} dBFS"),
-        None => format!("{freq_note} · \u{2014} dBFS"),
+    match sample {
+        Some(SpectrumSample::Measured(db)) => format!("{freq_note} · {db:.1} dBFS"),
+        Some(SpectrumSample::AtFloor) => format!("{freq_note} · \u{2212}\u{221e} dBFS"),
+        Some(SpectrumSample::OutOfRange) | None => format!("{freq_note} · \u{2014} dBFS"),
     }
 }
 
@@ -255,10 +278,10 @@ pub(super) fn paint_spectrum_plot(
         let relative = at - area.origin;
         let x_frac = f64::from(relative.x / area.size.width);
         let hz = frequency(x_frac);
-        let db = spectrum.and_then(|curve| sample_spectrum_db(curve, hz));
-        (at, hz, db)
+        let sample = spectrum.map(|curve| sample_spectrum_db(curve, hz));
+        (at, hz, sample)
     });
-    let readout = probe.map(|(_, hz, db)| probe_readout(hz, db, spectrum.is_some()));
+    let readout = probe.map(|(_, hz, sample)| probe_readout(hz, sample));
     let stroke = 1.0_f32;
     plot::clip(&plot, window, |window| {
         plot::frequency_grid(&plot, (MIN_HZ, MAX_HZ), stroke, window);
@@ -281,10 +304,13 @@ pub(super) fn paint_spectrum_plot(
                 window,
             );
         }
-        if let Some((at, _, db)) = probe {
+        if let Some((at, _, sample)) = probe {
             let guide = theme::BORDER_STRONG.opacity(0.45);
             plot::vline(&plot, f32::from(at.x), guide, stroke, window);
-            if let Some(db) = db {
+            // Only a measured level pins the tracking dot and its level
+            // line to the curve; silence and unmeasured bands keep the
+            // crosshair at the pointer, where the readout alone speaks.
+            if let Some(SpectrumSample::Measured(db)) = sample {
                 let py = plot.y_of(f64::from(db), floor, 0.);
                 plot::hline(&plot, py, guide, stroke, window);
                 let center = point(at.x, px(py));
@@ -365,39 +391,7 @@ pub(super) fn paint_spectrum_captions(
             );
         }
     }
-    let tick_top = area.origin.y + area.size.height + px(3.);
-    let x_of = |hz: f64| area.origin.x + area.size.width * log_x(hz) as f32;
-    labels.paint_text(
-        "20 Hz",
-        point(x_of(MIN_HZ), tick_top),
-        size,
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
-    for (text, hz) in [("200", 200.), ("2k", 2_000.)] {
-        let x = x_of(hz);
-        labels.paint_text(
-            text,
-            point(x - px(30.), tick_top),
-            size,
-            TextAlign::Center,
-            Some(px(60.)),
-            window,
-            cx,
-        );
-    }
-    let right = x_of(MAX_HZ);
-    labels.paint_text(
-        "20k",
-        point(area.origin.x, tick_top),
-        size,
-        TextAlign::Right,
-        Some(right - area.origin.x),
-        window,
-        cx,
-    );
+    paint_frequency_axis_ticks(area, labels, window, cx);
     if let Some(overlay) = overlay {
         if let Some(readout) = &overlay.readout {
             labels.paint_text(
@@ -425,44 +419,117 @@ pub(super) fn paint_spectrum_captions(
 
 #[cfg(test)]
 mod tests {
-    use super::{probe_readout, sample_spectrum_db};
+    use super::{SpectrumSample, probe_readout, sample_spectrum_db};
     use crate::ui::monitoring::{SPECTRUM_FLOOR_DB, SpectrumCurve};
 
-    #[test]
-    fn sample_spectrum_db_interpolates_log_frequency_and_rejects_floor() {
-        let points = [-40.0_f32, -20.0, -60.0];
-        let curve = SpectrumCurve {
-            points: &points,
+    fn curve(points: &[f32], lo_hz: f64, hi_hz: f64) -> SpectrumCurve<'_> {
+        SpectrumCurve {
+            points,
             peaks: None,
-            lo_hz: 100.,
-            hi_hz: 400.,
-        };
-        // Midpoint in log frequency between 100 Hz and 400 Hz is 200 Hz -> index 1 (-20 dBFS).
-        let at_200 = sample_spectrum_db(curve, 200.).expect("valid mid band");
-        assert!((at_200 - (-20.0)).abs() < 1e-4);
-        // Out of range returns None.
-        assert_eq!(sample_spectrum_db(curve, 50.), None);
-        assert_eq!(sample_spectrum_db(curve, 800.), None);
+            lo_hz,
+            hi_hz,
+        }
+    }
 
-        // Silent curve at floor returns None instead of fabricating a level.
+    fn measured(sample: SpectrumSample) -> f32 {
+        match sample {
+            SpectrumSample::Measured(db) => db,
+            other => panic!("expected a measured level, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sample_spectrum_db_interpolates_log_frequency_and_separates_the_truthful_states() {
+        let points = [-40.0_f32, -20.0, -60.0];
+        let live = curve(&points, 100., 400.);
+        // Midpoint in log frequency between 100 Hz and 400 Hz is 200 Hz -> index 1 (-20 dBFS).
+        assert!((measured(sample_spectrum_db(live, 200.)) - (-20.0)).abs() < 1e-4);
+        // The span edges are measured; beyond them — a Nyquist-limited end
+        // at a low sample rate, for one — the band was never measured.
+        assert_eq!(measured(sample_spectrum_db(live, 100.)), -40.0);
+        assert_eq!(measured(sample_spectrum_db(live, 400.)), -60.0);
+        assert_eq!(sample_spectrum_db(live, 50.), SpectrumSample::OutOfRange);
+        assert_eq!(sample_spectrum_db(live, 800.), SpectrumSample::OutOfRange);
+        // Degenerate curves and probes are unmeasured, not silent.
+        assert_eq!(
+            sample_spectrum_db(live, f64::NAN),
+            SpectrumSample::OutOfRange
+        );
+        assert_eq!(
+            sample_spectrum_db(curve(&points, 400., 100.), 200.),
+            SpectrumSample::OutOfRange
+        );
+        assert_eq!(
+            sample_spectrum_db(curve(&[-40.], 100., 400.), 200.),
+            SpectrumSample::OutOfRange
+        );
+
+        // A silent curve is measured but at the floor: never a fabricated level.
         let silent = [SPECTRUM_FLOOR_DB; 3];
-        let silent_curve = SpectrumCurve {
-            points: &silent,
-            peaks: None,
-            lo_hz: 100.,
-            hi_hz: 400.,
-        };
-        assert_eq!(sample_spectrum_db(silent_curve, 200.), None);
+        assert_eq!(
+            sample_spectrum_db(curve(&silent, 100., 400.), 200.),
+            SpectrumSample::AtFloor
+        );
+        let missing = [f32::NAN; 3];
+        assert_eq!(
+            sample_spectrum_db(curve(&missing, 100., 400.), 200.),
+            SpectrumSample::AtFloor
+        );
+        // One valid bin lifts its floor-level neighbour by interpolation...
+        let half = [-30.0_f32, SPECTRUM_FLOOR_DB];
+        assert_eq!(
+            measured(sample_spectrum_db(curve(&half, 100., 400.), 100.)),
+            -30.0
+        );
+        // ...but a probe that interpolates to the floor itself reads as floor.
+        let rising = [SPECTRUM_FLOOR_DB, -40.0];
+        assert_eq!(
+            sample_spectrum_db(curve(&rising, 100., 400.), 100.),
+            SpectrumSample::AtFloor
+        );
+        // Readings above full scale clamp to 0 dBFS instead of leaving the plot.
+        let hot = [3.0_f32, 6.0];
+        assert_eq!(
+            measured(sample_spectrum_db(curve(&hot, 100., 400.), 200.)),
+            0.0
+        );
     }
 
     #[test]
     fn probe_readout_shows_note_and_truthful_dbfs_state() {
+        use SpectrumSample::{AtFloor, Measured, OutOfRange};
         assert_eq!(
-            probe_readout(440., Some(-18.2), true),
+            probe_readout(440., Some(Measured(-18.2))),
             "440 Hz (A4) · -18.2 dBFS"
         );
-        assert_eq!(probe_readout(440., None, true), "440 Hz (A4) · -∞ dBFS");
-        assert_eq!(probe_readout(440., None, false), "440 Hz (A4) · — dBFS");
+        // Measured silence: the U+2212 minus before ∞, the library-wide
+        // spelling — never an ASCII hyphen.
+        let floor = probe_readout(440., Some(AtFloor));
+        assert_eq!(floor, "440 Hz (A4) · \u{2212}\u{221e} dBFS");
+        assert!(floor.contains('\u{2212}') && !floor.contains('-'));
+        // An unmeasured band and no live curve both read as unknown.
+        assert_eq!(
+            probe_readout(440., Some(OutOfRange)),
+            "440 Hz (A4) · \u{2014} dBFS"
+        );
+        assert_eq!(probe_readout(440., None), "440 Hz (A4) · \u{2014} dBFS");
+    }
+
+    #[test]
+    fn probe_readout_follows_the_sample_across_the_curve_span() {
+        let points = [-40.0_f32, -20.0, -60.0];
+        let live = curve(&points, 100., 400.);
+        let probe = |hz: f64| probe_readout(hz, Some(sample_spectrum_db(live, hz)));
+        assert_eq!(probe(200.), "200 Hz (G3) · -20.0 dBFS");
+        // Below the measured span and above it (the Nyquist-limited end at a
+        // low sample rate) both read as unknown rather than silent.
+        assert!(probe(50.).ends_with("· \u{2014} dBFS"));
+        assert!(probe(800.).ends_with("· \u{2014} dBFS"));
+        // A silent band reads as minus infinity with the U+2212 minus.
+        let silent = [SPECTRUM_FLOOR_DB; 3];
+        let muted = curve(&silent, 100., 400.);
+        let readout = probe_readout(200., Some(sample_spectrum_db(muted, 200.)));
+        assert_eq!(readout, "200 Hz (G3) · \u{2212}\u{221e} dBFS");
     }
 }
 
@@ -542,6 +609,73 @@ mod gpui_tests {
             shell.inspector.read(cx).dials.spectrum_hover
         });
         assert_eq!(hover.map(|(node, _)| node), Some(analyzer));
+        finish_service(runtime);
+    }
+
+    /// The widened spectrum plot is temporary inspector state behind the
+    /// same `eq_expanded` the EQ uses, so the shell's auto-collapse guard
+    /// must recognise a SpectrumAnalyzer: once widened, frames keep it
+    /// widened until the toggle restores the resting view.
+    #[gpui_kit::test]
+    fn spectrum_expand_holds_across_frames_until_toggled_back(cx: &mut gpui_kit::TestAppContext) {
+        let (view, cx, runtime) = test_shell(cx);
+        cx.update(|window, cx| {
+            window.resize(size(px(1440.), px(900.)));
+            window.render_frame(cx);
+        });
+        view.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| {
+                state.dispatch(AppRequest::EditGraph(GraphEdit::AddNode {
+                    kind: NodeKind::SpectrumAnalyzer,
+                    channels: 2,
+                }));
+            });
+        });
+        let analyzer = wait_for(Duration::from_secs(3), || {
+            view.update(cx, |shell, cx| {
+                shell.state.update(cx, |state, _| state.poll());
+                shell
+                    .state
+                    .read(cx)
+                    .snapshot
+                    .graph
+                    .graph
+                    .nodes()
+                    .iter()
+                    .find(|node| node.kind() == NodeKind::SpectrumAnalyzer)
+                    .map(|node| node.id())
+            })
+        });
+        let expanded = |cx: &mut gpui_kit::VisualTestContext| {
+            view.read_with(cx, |shell, cx| shell.inspector.read(cx).dials.eq_expanded)
+        };
+        view.update(cx, |shell, cx| {
+            shell.presentation.workspace = WorkspaceView::Page(Page::Graph);
+            shell.chrome.inspector_open = true;
+            shell.selection.node = Some(analyzer);
+            cx.notify();
+        });
+        settle_panels(cx);
+        assert_eq!(expanded(cx), None, "the resting view starts collapsed");
+        cx.update(|window, cx| window.click("spectrum-expand", cx));
+        // The inspector width springs open: let it land, then keep drawing.
+        settle_panels(cx);
+        for _ in 0..4 {
+            cx.update(|window, cx| window.render_frame(cx));
+            assert_eq!(
+                expanded(cx),
+                Some(analyzer),
+                "a frame must not fold the widened spectrum view"
+            );
+        }
+        cx.update(|window, cx| window.click("spectrum-expand", cx));
+        settle_panels(cx);
+        cx.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            expanded(cx),
+            None,
+            "the restore toggle must fold the view again"
+        );
         finish_service(runtime);
     }
 }
