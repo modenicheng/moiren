@@ -2,6 +2,7 @@
 name = "moiren-plugin-host"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Dedicated host for split plugin UI lifecycles and native Win32 plugin editor windows"
 # Integration tests build as a single binary (tests/tests.rs, matklad style);
 # auto-discovery stays off so the module files next to it are not separate

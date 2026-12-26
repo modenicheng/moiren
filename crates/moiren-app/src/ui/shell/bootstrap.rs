@@ -273,6 +273,7 @@ impl StudioShell {
                 scroll: ScrollHandle::new(),
                 panel: settings_panel,
                 plugins: settings::PluginSettingsState::new(inputs.settings_plugin_search),
+                licenses: settings::LicenseSettingsState::new(),
             },
             plugin_actions: Default::default(),
             preferences,

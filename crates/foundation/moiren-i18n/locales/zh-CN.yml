@@ -2733,3 +2733,30 @@ _version: 2
 "Clear?":
   en: Clear?
   zh-CN: 确认清空？
+"Licenses":
+  en: Licenses
+  zh-CN: 开源许可
+"This application":
+  en: This application
+  zh-CN: 本应用
+"MIT License":
+  en: MIT License
+  zh-CN: MIT 许可证
+"Third-party components":
+  en: Third-party components
+  zh-CN: 第三方组件
+"%{packages} packages · %{expressions} license expressions":
+  en: "%{packages} packages · %{expressions} license expressions"
+  zh-CN: "%{packages} 个包 · %{expressions} 种许可表达式"
+"%{copyleft} of them under weak-copyleft or copyleft terms (LGPL, MPL). Every license text, copyright notice and source link is embedded in this build.":
+  en: "%{copyleft} of them under weak-copyleft or copyleft terms (LGPL, MPL). Every license text, copyright notice and source link is embedded in this build."
+  zh-CN: "其中 %{copyleft} 个采用弱著佐权或著佐权条款（LGPL、MPL）。全部许可原文、版权声明与来源链接均已内嵌在本构建中。"
+"View license":
+  en: View license
+  zh-CN: 查看许可
+"Hide license":
+  en: Hide license
+  zh-CN: 收起许可
+"License text":
+  en: License text
+  zh-CN: 许可正文

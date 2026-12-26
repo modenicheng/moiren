@@ -15,6 +15,7 @@ use moiren_engine::node::DeviceMode;
 
 mod buffer;
 mod fields;
+mod licenses;
 mod menu;
 mod model;
 #[cfg(test)]
@@ -27,6 +28,7 @@ use fields::{choices, rate_title, row_with_note, rows, segmented, select_trigger
 // `row` rides the pub(crate) re-export below: the devices page's creation
 // card speaks the same row language.
 pub(crate) use fields::{footer, row, stream_editor};
+pub(crate) use licenses::LicenseSettingsState;
 use menu::ValueField;
 pub(crate) use menu::{ValueMenu, menu_overlay};
 #[cfg(all(test, feature = "gpui-test"))]
@@ -60,6 +62,8 @@ pub(crate) struct SettingsKey {
     project_message: Option<project::ProjectMessage>,
     preferences_message: Option<PreferenceMessage>,
     plugins: Option<plugins::PluginSettingsKey>,
+    /// The licenses card's open document and viewer offset; Diagnostics only.
+    licenses: Option<licenses::LicenseSettingsKey>,
 }
 
 pub(crate) type SettingsPanelHost = PanelHost<SettingsPanel>;
@@ -84,6 +88,7 @@ impl CachedPanel for SettingsPanel {
             preferences_message: shell.preferences.message.clone(),
             scroll: page_scroll(shell).offset().y,
             plugins: (settings.section == Section::Plugins).then(|| plugins::key(shell, cx)),
+            licenses: (settings.section == Section::Diagnostics).then(|| licenses::key(shell)),
         }
     }
 
@@ -129,6 +134,8 @@ pub(crate) struct SettingsPageState {
     pub(crate) menu: Option<ValueMenu>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) plugins: PluginSettingsState,
+    /// The Diagnostics licenses card's open document and viewer scroll.
+    pub(crate) licenses: LicenseSettingsState,
     pub(crate) panel: Entity<SettingsPanelHost>,
 }
 
@@ -818,6 +825,10 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     )
                 }),
         ))
+        // The license texts are embedded, so the card needs no disk access;
+        // it stays collapsed until the user opens a document (see
+        // `licenses`).
+        .child(licenses::card(shell, cx))
         .child(
             div().self_start().child(
                 button("quit-application", t!("Quit Moiren"))

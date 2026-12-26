@@ -27,6 +27,12 @@ WizardStyle=modern
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+; Moiren's own MIT license and the generated dependency notices
+; (scripts/generate-third-party-licenses.py). The licenses\ folder is the
+; complete set; the top-level LICENSE.txt is the conventional entry point.
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "LICENSE-Moiren.txt"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\..\crates\moiren-app\assets\fonts\OFL-Inter.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\..\crates\moiren-app\assets\icons\LICENSE.tabler.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\..\vendor\gpui-pre\LICENSE-APACHE"; DestDir: "{app}\licenses"; DestName: "LICENSE.gpui-pre.txt"; Flags: ignoreversion

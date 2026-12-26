@@ -2,6 +2,7 @@
 name = "moiren-windows-sessions"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Windows audio session view models: application session rows, endpoint snapshots, executable icon pixels and lock-free application meters"
 
 [lints]
