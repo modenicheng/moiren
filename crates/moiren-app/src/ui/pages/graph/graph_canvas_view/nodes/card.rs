@@ -5,7 +5,9 @@ use gpui_kit::{
 use moiren_core::graph::PortKind;
 use moiren_i18n::t;
 
-use crate::ui::pages::graph::graph_canvas::{CanvasFrame, CanvasNode, NodeLayout, TextLayout};
+use crate::ui::pages::graph::graph_canvas::{
+    CanvasFrame, CanvasNode, CurveSpec, NodeLayout, TextLayout,
+};
 use crate::ui::theme;
 
 use super::super::{CardSelection, NodeLive};
@@ -425,8 +427,9 @@ pub(in crate::ui) fn paint_node(
         } else if let (Some(spec), Some(bounds)) = (&node.curve, layout.curve) {
             paint_curve_thumb(frame, bounds, spec, tint, layout.scale, window);
             // The second rail's right half has no output socket. Keep a
-            // selected audition or bypass visible even with the inspector shut.
-            if let crate::ui::pages::graph::graph_canvas::CurveSpec::Ducker(settings) = spec
+            // selected audition or bypass visible even with the inspector
+            // shut (design 27 §3.1).
+            if let Some((text, color)) = rail_status(node.audition_sidechain, &node.detail, spec)
                 && let (Some(input), Some(output)) =
                     (layout.input_hints.get(1), layout.output_hints.first())
             {
@@ -434,16 +437,6 @@ pub(in crate::ui) fn paint_node(
                 let right = output.bounds.origin.x + output.bounds.size.width;
                 hint.bounds.origin.x += hint.bounds.size.width + theme::SPACE_1 * layout.scale;
                 hint.bounds.size.width = (right - hint.bounds.origin.x).max(0.);
-                let (text, color) = if settings.bypass {
-                    (t!("Bypass"), theme::WARNING)
-                } else if settings.sidechain.audition {
-                    (t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE)
-                } else {
-                    (
-                        std::borrow::Cow::Borrowed(node.detail.as_str()),
-                        theme::TEXT_MUTED,
-                    )
-                };
                 paint_label(
                     frame,
                     &hint,
@@ -600,6 +593,33 @@ pub(in crate::ui) fn paint_node(
     }
 }
 
+/// What the second rail's right half of a curve card says (design 27 §3.1):
+/// the sidechain audition badge, in the sidechain color, that every dynamics
+/// card wears while its `audition` request is on — so a listener who hears
+/// the detector feed knows why the output sounds thin. A Ducker names its
+/// bypass first, then the audition, then its plain channel detail; the
+/// transfer-curve kinds (Compressor, Gate, Expander, Limiter) say only the
+/// audition and otherwise leave the half empty, as before. The request is
+/// the card's projected flag, not an observation: audition routes the
+/// detector to the output and nothing reports that back.
+fn rail_status<'a>(
+    audition: bool,
+    detail: &'a str,
+    spec: &CurveSpec,
+) -> Option<(std::borrow::Cow<'a, str>, Hsla)> {
+    match spec {
+        CurveSpec::Ducker(settings) if settings.bypass => Some((t!("Bypass"), theme::WARNING)),
+        CurveSpec::Ducker(_) if audition => {
+            Some((t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE))
+        }
+        CurveSpec::Ducker(_) => Some((std::borrow::Cow::Borrowed(detail), theme::TEXT_MUTED)),
+        CurveSpec::Dynamics(_) if audition => {
+            Some((t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE))
+        }
+        CurveSpec::Dynamics(_) | CurveSpec::Eq { .. } => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{inset_triangle, sidechain_corners};
@@ -719,5 +739,54 @@ mod tests {
         // A collapsed triangle has no inradius: the guard keeps it NaN-free.
         let collapsed = [(1., 1.); 3];
         assert_eq!(inset_triangle(collapsed, 0.5), collapsed);
+    }
+
+    /// The second rail's badge (design 27 §3.1): every dynamics card wears
+    /// the audition in the sidechain color while the request is on, the
+    /// transfer-curve kinds say nothing otherwise, and the Ducker alone
+    /// names its bypass — outranking the audition — or its channel detail.
+    #[test]
+    fn every_dynamics_card_wears_the_audition_badge_and_only_the_ducker_names_bypass() {
+        use super::rail_status;
+        use crate::ui::pages::graph::graph_canvas::{CurveSpec, curves::DynamicsCurve};
+        use crate::ui::theme;
+        use moiren_engine::processor::{DuckerSettings, EqSettings, GateSettings, LimiterSettings};
+        use moiren_i18n::t;
+
+        let ducker = CurveSpec::Ducker(DuckerSettings::default());
+        let gate = CurveSpec::Dynamics(DynamicsCurve::gate(&GateSettings::default()));
+        let limiter = CurveSpec::Dynamics(DynamicsCurve::limiter(&LimiterSettings::default()));
+        let eq = CurveSpec::Eq {
+            settings: EqSettings::default(),
+            sample_rate: 48_000.,
+        };
+        let (badge, color) = (t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE);
+
+        // Audition off: a transfer-curve kind leaves the half empty, the EQ
+        // never wears one, and the Ducker keeps its channel detail.
+        assert_eq!(rail_status(false, "L/R", &gate), None);
+        assert_eq!(rail_status(false, "L/R", &limiter), None);
+        assert_eq!(rail_status(true, "L/R", &eq), None);
+        assert_eq!(
+            rail_status(false, "L/R", &ducker),
+            Some((std::borrow::Cow::Borrowed("L/R"), theme::TEXT_MUTED))
+        );
+        // Audition on: the badge in the sidechain color on every dynamics card.
+        for spec in [&gate, &limiter, &ducker] {
+            assert_eq!(
+                rail_status(true, "L/R", spec),
+                Some((badge.clone(), color)),
+                "{spec:?}"
+            );
+        }
+        // The Ducker's bypass outranks the audition.
+        let bypassed = CurveSpec::Ducker(DuckerSettings {
+            bypass: true,
+            ..DuckerSettings::default()
+        });
+        assert_eq!(
+            rail_status(true, "L/R", &bypassed),
+            Some((t!("Bypass"), theme::WARNING))
+        );
     }
 }

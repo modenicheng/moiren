@@ -29,20 +29,26 @@ pub(crate) enum Dial {
     Tone(NodeId),
     Compressor(NodeId, CompressorParameter),
     Builtin(NodeId, BuiltinParameter),
-    DuckerSidechain(NodeId, DuckerSidechainDial),
+    /// One of the three continuous sidechain parameters on any dynamics
+    /// processor (design 27, S3c-3): the processor names the owner because
+    /// the edit resolves ids without the graph.
+    Sidechain(NodeId, DynamicsProcessor, SidechainDial),
     SendGain(EdgeId),
     SendPan(EdgeId),
 }
 
-/// Only the three continuous sidechain parameters can be edited as dials.
+/// Only the three continuous sidechain parameters can be edited as dials;
+/// the source choice, audition and filter switches are not dials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DuckerSidechainDial {
+pub(crate) enum SidechainDial {
     HighPass,
     LowPass,
     Link,
 }
-impl DuckerSidechainDial {
+
+impl SidechainDial {
     pub(crate) const ALL: [Self; 3] = [Self::HighPass, Self::LowPass, Self::Link];
+
     fn parameter(self) -> SidechainParameter {
         match self {
             Self::HighPass => SidechainParameter::HpfFreq,
@@ -50,6 +56,40 @@ impl DuckerSidechainDial {
             Self::Link => SidechainParameter::Link,
         }
     }
+
+    /// The element-id suffix of this dial, appended to the processor's
+    /// [`sidechain_key_prefix`].
+    fn key_suffix(self) -> &'static str {
+        match self {
+            Self::HighPass => "hpf-freq",
+            Self::LowPass => "lpf-freq",
+            Self::Link => "link",
+        }
+    }
+}
+
+/// The element-id prefix of a dynamics processor's sidechain controls: every
+/// sidechain switch and dial id is `{prefix}-{part}`, so one inspector can
+/// never address another processor's control.
+pub(crate) fn sidechain_key_prefix(processor: DynamicsProcessor) -> &'static str {
+    match processor {
+        DynamicsProcessor::Compressor => "compressor",
+        DynamicsProcessor::Gate => "gate",
+        DynamicsProcessor::Expander => "expander",
+        DynamicsProcessor::Ducker => "ducker",
+        DynamicsProcessor::Limiter => "limiter",
+    }
+}
+
+/// Which optional inspector groups are open: the dial sync reserves slots
+/// for exactly the dials the open sections paint, so a closed group's dials
+/// hold no editor and a reopened one finds its slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct OpenDialGroups {
+    /// The Ducker's Advanced section (hysteresis plus its sidechain dials).
+    pub(crate) ducker_advanced: bool,
+    /// The sidechain section of Compressor / Gate / Expander / Limiter.
+    pub(crate) sidechain: bool,
 }
 
 pub(crate) const EXPANDER_DIALS: [BuiltinParameter; 7] = [
@@ -96,13 +136,14 @@ pub(crate) const DELAY_DIALS: [BuiltinParameter; 3] = [
 /// the Compressor's parameter list plus the shared dynamics and delay lists.
 /// EQ dials follow the selected band's shape and are enumerated by the sync's
 /// `Eq` arm together with `eq_editor`; every other kind has no builtin rows.
-/// `ducker_advanced` mirrors the sidebar section that opens the Ducker's
-/// extra hysteresis and sidechain dials.
+/// `groups` mirrors the sidebar sections that open the Ducker's extra
+/// hysteresis and sidechain dials, and the other dynamics kinds' sidechain
+/// dials.
 ///
 /// This is the sync side of the visibility contract. The render side consumes
 /// the same lists and is pinned to this enumeration by the
 /// `builtin_controls` guard test.
-pub(crate) fn builtin_dial_rows(id: NodeId, kind: NodeKind, ducker_advanced: bool) -> Vec<Dial> {
+pub(crate) fn builtin_dial_rows(id: NodeId, kind: NodeKind, groups: OpenDialGroups) -> Vec<Dial> {
     use BuiltinParameter::*;
     let builtin: &[BuiltinParameter] = match kind {
         NodeKind::Delay => &DELAY_DIALS,
@@ -111,9 +152,14 @@ pub(crate) fn builtin_dial_rows(id: NodeId, kind: NodeKind, ducker_advanced: boo
         NodeKind::Gate => &GATE_DIALS,
         NodeKind::Limiter => &LIMITER_DIALS,
         NodeKind::Compressor => {
-            return CompressorParameter::ALL
+            let mut dials: Vec<Dial> = CompressorParameter::ALL
+                .into_iter()
                 .map(|parameter| Dial::Compressor(id, parameter))
-                .to_vec();
+                .collect();
+            if groups.sidechain {
+                dials.extend(sidechain_dials(id, DynamicsProcessor::Compressor));
+            }
+            return dials;
         }
         _ => return Vec::new(),
     };
@@ -121,11 +167,22 @@ pub(crate) fn builtin_dial_rows(id: NodeId, kind: NodeKind, ducker_advanced: boo
         .iter()
         .map(|parameter| Dial::Builtin(id, *parameter))
         .collect();
-    if kind == NodeKind::Ducker && ducker_advanced {
+    if kind == NodeKind::Ducker && groups.ducker_advanced {
         dials.push(Dial::Builtin(id, DuckerHysteresis));
-        dials.extend(DuckerSidechainDial::ALL.map(|dial| Dial::DuckerSidechain(id, dial)));
+        dials.extend(sidechain_dials(id, DynamicsProcessor::Ducker));
+    }
+    if let Some(processor) = DynamicsProcessor::of_kind(kind)
+        && processor != DynamicsProcessor::Ducker
+        && groups.sidechain
+    {
+        dials.extend(sidechain_dials(id, processor));
     }
     dials
+}
+
+/// The three sidechain dials of `processor` on `id`, in dial-bank order.
+pub(crate) fn sidechain_dials(id: NodeId, processor: DynamicsProcessor) -> [Dial; 3] {
+    SidechainDial::ALL.map(|dial| Dial::Sidechain(id, processor, dial))
 }
 
 #[derive(Clone, Copy)]
@@ -372,15 +429,17 @@ fn compressor_domain(parameter: CompressorParameter) -> Domain {
     }
 }
 
-/// The Ducker sidechain dials' fixed domains: the conditioner's frequency
-/// range for the two filters and the stereo link's 0..1 amount, with the
-/// defaults from `DuckerSettings::default().sidechain`.
-fn ducker_sidechain_domain(dial: DuckerSidechainDial) -> Domain {
+/// The sidechain dials' fixed domains for every dynamics processor: the
+/// conditioner's frequency range for the two filters and the stereo link's
+/// 0..1 amount, with the defaults from `SidechainSettings::default()`. The
+/// same three parameters share one schema on all five kernels (pinned by
+/// `builtin_dial_constants_match_the_engine_schemas`).
+fn sidechain_domain(dial: SidechainDial) -> Domain {
     let step = 0.01;
     match dial {
-        DuckerSidechainDial::HighPass => Domain::new(20., 20_000., 80., true, Units::Hz, step),
-        DuckerSidechainDial::LowPass => Domain::new(20., 20_000., 12_000., true, Units::Hz, step),
-        DuckerSidechainDial::Link => Domain::new(0., 1., 1., false, Units::Percent, step),
+        SidechainDial::HighPass => Domain::new(20., 20_000., 80., true, Units::Hz, step),
+        SidechainDial::LowPass => Domain::new(20., 20_000., 12_000., true, Units::Hz, step),
+        SidechainDial::Link => Domain::new(0., 1., 1., false, Units::Percent, step),
     }
 }
 
@@ -407,12 +466,9 @@ impl Dial {
                     format!("{key}-{id}")
                 }
             }
-            Self::DuckerSidechain(_, dial) => match dial {
-                DuckerSidechainDial::HighPass => "ducker-hpf-freq",
-                DuckerSidechainDial::LowPass => "ducker-lpf-freq",
-                DuckerSidechainDial::Link => "ducker-link",
+            Self::Sidechain(_, processor, dial) => {
+                format!("{}-{}", sidechain_key_prefix(processor), dial.key_suffix())
             }
-            .into(),
             Self::Builtin(_, parameter) => match parameter {
                 DuckerThreshold => "ducker-threshold",
                 DuckerDepth => "ducker-depth",
@@ -455,10 +511,10 @@ impl Dial {
             Self::Compressor(_, parameter) => t!(parameter.label()),
             Self::SendGain(_) => t!("Route gain"),
             Self::SendPan(_) => t!("Route balance"),
-            Self::DuckerSidechain(_, dial) => match dial {
-                DuckerSidechainDial::HighPass => t!("High-pass"),
-                DuckerSidechainDial::LowPass => t!("Low-pass"),
-                DuckerSidechainDial::Link => t!("Stereo link"),
+            Self::Sidechain(_, _, dial) => match dial {
+                SidechainDial::HighPass => t!("High-pass"),
+                SidechainDial::LowPass => t!("Low-pass"),
+                SidechainDial::Link => t!("Stereo link"),
             },
             Self::Builtin(_, parameter) => match parameter {
                 DuckerDepth => t!("Depth"),
@@ -505,12 +561,12 @@ impl Dial {
                 compressor_domain(parameter),
                 graph.node(id)?.compressor.value(parameter),
             ),
-            Self::DuckerSidechain(id, dial) => {
-                let settings = graph.node(id)?.builtin.ducker()?;
-                let BuiltinValue::Float(value) = dial.parameter().get(&settings.sidechain) else {
+            Self::Sidechain(id, processor, dial) => {
+                let settings = processor.sidechain_on(graph.kind_of(id)?, graph.node(id)?)?;
+                let BuiltinValue::Float(value) = dial.parameter().get(settings) else {
                     return None;
                 };
-                (ducker_sidechain_domain(dial), value)
+                (sidechain_domain(dial), value)
             }
             Self::Builtin(id, parameter) => {
                 let state = &graph.node(id)?.builtin;
@@ -636,9 +692,9 @@ impl Dial {
                 parameter,
                 value,
             },
-            Self::DuckerSidechain(node, dial) => GraphEdit::SetSidechainParameter {
+            Self::Sidechain(node, processor, dial) => GraphEdit::SetSidechainParameter {
                 node,
-                processor: DynamicsProcessor::Ducker,
+                processor,
                 parameter: dial.parameter(),
                 value: BuiltinValue::Float(value),
             },
@@ -826,13 +882,17 @@ impl StudioShell {
                             );
                         }
                     }
-                    kind => dials.extend(builtin_dial_rows(
-                        id,
-                        kind,
-                        self.inspector
-                            .read(cx)
-                            .section_open(crate::ui::inspector::InspectorSection::DuckerAdvanced),
-                    )),
+                    kind => {
+                        let inspector = self.inspector.read(cx);
+                        let groups = OpenDialGroups {
+                            ducker_advanced: inspector.section_open(
+                                crate::ui::inspector::InspectorSection::DuckerAdvanced,
+                            ),
+                            sidechain: inspector
+                                .section_open(crate::ui::inspector::InspectorSection::Sidechain),
+                        };
+                        dials.extend(builtin_dial_rows(id, kind, groups));
+                    }
                 }
             } else if matches!(page, Page::Graph | Page::Mixer | Page::Matrix)
                 && let Some((src, dst)) = self.selection.route
@@ -1037,12 +1097,13 @@ pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioS
 #[cfg(test)]
 mod tests {
     use super::{
-        Dial, Domain, DuckerSidechainDial, Units, WheelStep, builtin_domain, compressor_domain,
-        ducker_sidechain_domain,
+        Dial, Domain, OpenDialGroups, SidechainDial, Units, WheelStep, builtin_dial_rows,
+        builtin_domain, compressor_domain, sidechain_dials, sidechain_domain, sidechain_key_prefix,
     };
     use crate::service::{
-        BuiltinParameter, BuiltinState, CompressorParameter, CompressorState, GraphNodeState,
-        GraphSnapshot, InputSelection, MixerState,
+        BuiltinParameter, BuiltinState, BuiltinValue, CompressorParameter, CompressorState,
+        DynamicsProcessor, GraphNodeState, GraphSnapshot, InputSelection, MixerState,
+        SidechainParameter,
     };
     use crate::ui::editors::PAN_STEP;
     use crate::ui::pages::graph::graph_canvas::KnobControl;
@@ -1389,12 +1450,13 @@ mod tests {
     /// tables: a range or default change on either side fails here.
     #[test]
     fn builtin_dial_constants_match_the_engine_schemas() {
-        use crate::service::{BuiltinParameter::*, DynamicsProcessor};
+        use crate::service::BuiltinParameter::*;
         use moiren_core::protocol::{ParamValue, ProcessorId};
         use moiren_engine::control::{ParamDomain, ParamSpec};
         use moiren_engine::processor::{
             Compressor, CompressorSettings, Delay, Ducker, DuckerSettings, Eq, EqSettings,
             Expander, ExpanderSettings, Gate, GateSettings, Limiter, LimiterSettings,
+            SidechainSettings,
         };
 
         fn assert_float(domain: Domain, spec: &ParamSpec, label: &str) {
@@ -1470,14 +1532,44 @@ mod tests {
         for parameter in [EqFrequency(0), EqGain(0), EqQ(0)] {
             check(parameter, &eq[..]);
         }
-        for dial in DuckerSidechainDial::ALL {
-            let parameter = dial.parameter();
-            let spec = ducker
-                .iter()
-                .find(|spec| spec.key.parameter == parameter.id(DynamicsProcessor::Ducker))
-                .expect("the ducker schema carries each sidechain dial");
-            assert_float(ducker_sidechain_domain(dial), spec, &format!("{dial:?}"));
+        // One sidechain schema on all five kernels (design 27, R-ar): the
+        // shared dial domains pin against each processor's own table, and
+        // the static defaults are the conditioner's.
+        let tables = [
+            (DynamicsProcessor::Compressor, &compressor[..]),
+            (DynamicsProcessor::Gate, &gate[..]),
+            (DynamicsProcessor::Expander, &expander[..]),
+            (DynamicsProcessor::Ducker, &ducker[..]),
+            (DynamicsProcessor::Limiter, &limiter[..]),
+        ];
+        for (processor, specs) in tables {
+            for dial in SidechainDial::ALL {
+                let spec = specs
+                    .iter()
+                    .find(|spec| spec.key.parameter == dial.parameter().id(processor))
+                    .unwrap_or_else(|| {
+                        panic!("{processor:?}: the engine schema has no spec for {dial:?}")
+                    });
+                assert_float(
+                    sidechain_domain(dial),
+                    spec,
+                    &format!("{processor:?} {dial:?}"),
+                );
+            }
         }
+        let defaults = SidechainSettings::default();
+        assert_eq!(
+            sidechain_domain(SidechainDial::HighPass).default,
+            defaults.hpf_freq_hz
+        );
+        assert_eq!(
+            sidechain_domain(SidechainDial::LowPass).default,
+            defaults.lpf_freq_hz
+        );
+        assert_eq!(
+            sidechain_domain(SidechainDial::Link).default,
+            defaults.stereo_link
+        );
         for parameter in CompressorParameter::ALL {
             let spec = compressor
                 .iter()
@@ -1489,6 +1581,81 @@ mod tests {
                 &format!("{parameter:?}"),
             );
         }
+    }
+
+    /// The sidechain dials carry stable element ids per processor: the
+    /// Ducker's keep their historical ids (the headless Ducker test reads
+    /// them), and the other four kinds get their own prefix so one
+    /// inspector never addresses another processor's dial. Every one edits
+    /// through the shared typed channel, naming its owner.
+    #[test]
+    fn sidechain_dials_carry_processor_prefixed_ids_and_sync_with_their_section() {
+        let id = LogicalGraph::new()
+            .create_node(NodeKind::Gate, 2)
+            .expect("throwaway gate node");
+        let snapshot = shared_parameter_snapshot().0;
+        for (processor, prefix) in [
+            (DynamicsProcessor::Compressor, "compressor"),
+            (DynamicsProcessor::Gate, "gate"),
+            (DynamicsProcessor::Expander, "expander"),
+            (DynamicsProcessor::Ducker, "ducker"),
+            (DynamicsProcessor::Limiter, "limiter"),
+        ] {
+            assert_eq!(sidechain_key_prefix(processor), prefix);
+            let [high, low, link] = sidechain_dials(id, processor);
+            assert_eq!(high.key(), format!("{prefix}-hpf-freq"));
+            assert_eq!(low.key(), format!("{prefix}-lpf-freq"));
+            assert_eq!(link.key(), format!("{prefix}-link"));
+            let owner = match link.request(&snapshot, 0.5) {
+                Some(crate::service::AppRequest::EditGraph(
+                    crate::service::GraphEdit::SetSidechainParameter {
+                        processor: owner,
+                        parameter: SidechainParameter::Link,
+                        value: BuiltinValue::Float(0.5),
+                        ..
+                    },
+                )) => owner,
+                other => panic!("{prefix}: unexpected request {other:?}"),
+            };
+            assert_eq!(owner, processor);
+        }
+        // The sync enumerates the sidechain dials exactly when the
+        // processor's section is open. The Ducker's live in its Advanced
+        // group instead, so the Sidechain section adds nothing to it.
+        let open = OpenDialGroups {
+            sidechain: true,
+            ..OpenDialGroups::default()
+        };
+        for (processor, kind) in [
+            (DynamicsProcessor::Compressor, NodeKind::Compressor),
+            (DynamicsProcessor::Gate, NodeKind::Gate),
+            (DynamicsProcessor::Expander, NodeKind::Expander),
+            (DynamicsProcessor::Limiter, NodeKind::Limiter),
+        ] {
+            let closed = builtin_dial_rows(id, kind, OpenDialGroups::default());
+            assert!(
+                closed
+                    .iter()
+                    .all(|dial| !matches!(dial, Dial::Sidechain(..))),
+                "{kind:?}: a closed section reserves no sidechain dial"
+            );
+            let shown = builtin_dial_rows(id, kind, open);
+            assert_eq!(shown.len(), closed.len() + 3);
+            assert!(shown.ends_with(&sidechain_dials(id, processor)));
+        }
+        assert_eq!(
+            builtin_dial_rows(id, NodeKind::Ducker, OpenDialGroups::default()),
+            builtin_dial_rows(id, NodeKind::Ducker, open)
+        );
+        let advanced = builtin_dial_rows(
+            id,
+            NodeKind::Ducker,
+            OpenDialGroups {
+                ducker_advanced: true,
+                ..OpenDialGroups::default()
+            },
+        );
+        assert!(advanced.ends_with(&sidechain_dials(id, DynamicsProcessor::Ducker)));
     }
 
     /// DelayTime is the one builtin parameter whose schema is not static: the

@@ -1,6 +1,6 @@
 # 处理节点重新建模与侧链（Sidechain）架构计划
 
-> 状态：已实施（部分）（2026-12-12，基线 `main @ 3ee39f14`；2026-12-22 复核）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已并入 main；S3c-3 落到底层有效检测源观测（#272）、公共分段控件与 Ducker Inspector 的 Audition / HPF / LPF / Stereo Link 控件，有效来源已用于工作点 / GR 着色；Compressor / Gate / Limiter / Expander 仍无 Inspector 侧链面板、文字来源显示与试听徽标，退出条件未满足；S5 验收矩阵已迁入 [docs/validation/sidechain.md](../validation/sidechain.md)，已合入部分 2026-12-25（基线 `main @ 606dd2a8`）实机验收通过，随 S3c-3 的 Inspector UI 待合入后复验\
+> 状态：已实施（2026-12-12，基线 `main @ 3ee39f14`；2026-12-26 S3c-3 收尾与 S5 文档收口完成）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2、S3c-3 与 S4a–S4c 已落地，补齐 Compressor / Gate / Limiter / Expander 的 Inspector 侧链分组（三态检测源、External 未连线提示、只读有效来源、试听、HPF / LPF、Stereo Link）、Gate 的 Duck 开关、四类卡片试听徽标与 Plugin `SC` / `AUX` 总线摘要；S5 验收矩阵已迁入 [docs/validation/sidechain.md](../validation/sidechain.md)，已合入部分 2026-12-25（基线 `main @ 606dd2a8`）实机验收通过，S3c-3 新增 UI 控件待合入后真机复验\
 > 范围：`moiren-core`、`moiren-plugins`、`moiren-engine`、`moiren-app`（含内置动力学处理器、第三方 VST3 / CLAP / VST2 插件与全视图 UI）
 
 **v2 修订记录（2026-12-10，依审计反馈）**
@@ -29,6 +29,14 @@
 **2026-12-25 更新注记**
 
 - §6.2 真机验收矩阵迁入 [docs/validation/sidechain.md](../validation/sidechain.md)（本节保留指针）；已并入 main 的部分于 2026-12-25（基线 `main @ 606dd2a8`）实机验收通过：端口绘制与连线、Ducker Inspector 侧链控件、第三方插件侧链等。随 S3c-3 的 Inspector UI（Compressor / Gate / Limiter / Expander 的侧链面板、文字有效来源显示与试听徽标）与需第三方 CLAP 的条目仍待验；S3c-3 收口在途，结果记录见上述验收文件。
+
+**2026-12-25 更新注记（S3c-3 收尾）**
+
+- 四类动力学节点（Compressor / Gate / Expander / Limiter）的 Inspector 新增默认展开的「侧链」分组：检测源 `Auto` / `Internal` / `External`（公共 `SegmentedControl`）、`External` 未连线弱提示、只读「有效来源」（新监控层 `monitoring::EffectiveSources` 按可见节点订阅 `SignalTopics::node_effective_sources`，陈旧与会话栅栏同 `NodeReductions`，经 `ObservationSnapshot.effective_source` 进入检查器缓存键）、试听、HPF / LPF 开关与旋钮、Stereo Link；Ducker 的共享开关与旋钮助手迁入同一模块（`Dial::DuckerSidechain` 泛化为 `Dial::Sidechain(NodeId, DynamicsProcessor, SidechainDial)`，Ducker 的元素 id 保持不变）。
+- Gate 的 Duck（反转）开关经 `GraphEdit::SetGateDuck` 下发（服务层已映射到 `Gate::DUCK` 实时参数并持久化到 `GateSettings.duck`）。
+- 卡片试听徽标：`CanvasNode.audition_sidechain` 由 `GraphNodeState::sidechain(kind)` 投影，`card.rs::rail_status` 覆盖四类卡片；世界缓存以 `GraphSnapshot` 的 Arc 身份为键，切换试听即重投影。
+- Plugin Inspector 在可用分配块下列出描述符声明的侧链 / Aux 输入总线（`presentation::plugins::aux_input_summary`：名称、`SC` / `AUX`、原生声道数）。
+- 本次只做了静态精读与 `rustfmt`，编译 / clippy / 测试由协调器统一串行执行；§6.2 真机验收仍未做。
 
 ---
 

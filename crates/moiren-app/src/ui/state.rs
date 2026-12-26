@@ -109,6 +109,10 @@ pub struct UiState {
     pub node_spectra: crate::ui::monitoring::NodeSpectra,
     pub node_reductions: crate::ui::monitoring::NodeReductions,
     pub detector_levels: crate::ui::monitoring::DetectorLevels,
+    /// The detector source the engine actually used per visible dynamics
+    /// node (design 27, task 44b): the read-only observation behind the
+    /// inspector's "Effective source" row.
+    pub effective_sources: crate::ui::monitoring::EffectiveSources,
     /// The status bar's runtime statistics — XRUN history and DSP load —
     /// derived here from consecutive observation snapshots so the counters'
     /// deltas turn into one consistent model for the bar and its panels.
@@ -135,6 +139,7 @@ impl UiState {
             node_spectra,
             node_reductions: Default::default(),
             detector_levels: Default::default(),
+            effective_sources: Default::default(),
             runtime: Default::default(),
             monitored_apps: Vec::new(),
             pending_request: false,

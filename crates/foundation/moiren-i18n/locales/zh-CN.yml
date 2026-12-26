@@ -476,6 +476,12 @@ _version: 2
 "Aux input":
   en: Aux input
   zh-CN: Aux 输入
+"Sidechain / aux inputs":
+  en: Sidechain / aux inputs
+  zh-CN: 侧链 / Aux 输入
+"%{role} · %{channels} ch":
+  en: "%{role} · %{channels} ch"
+  zh-CN: "%{role} · %{channels} 声道"
 "Output %{index}":
   en: "Output %{index}"
   zh-CN: "输出 %{index}"
@@ -542,6 +548,33 @@ _version: 2
 "Stereo link":
   en: Stereo link
   zh-CN: 声道联动
+"Sidechain":
+  en: Sidechain
+  zh-CN: 侧链
+"Detector source":
+  en: Detector source
+  zh-CN: 检测源
+"Internal":
+  en: Internal
+  zh-CN: 内部
+"External":
+  en: External
+  zh-CN: 外部
+"External (silent)":
+  en: External (silent)
+  zh-CN: 外部（静音）
+"No external sidechain is connected; the detector currently hears silence":
+  en: No external sidechain is connected; the detector currently hears silence
+  zh-CN: 未连接外部侧链，当前检测静音
+"Effective source":
+  en: Effective source
+  zh-CN: 有效来源
+"Duck":
+  en: Duck
+  zh-CN: 闪避（Duck）
+"Attenuates while the detector is open instead of while it is closed":
+  en: Attenuates while the detector is open instead of while it is closed
+  zh-CN: 检测开启时衰减，而不是关闭时衰减
 "Advanced":
   en: Advanced
   zh-CN: 高级设置

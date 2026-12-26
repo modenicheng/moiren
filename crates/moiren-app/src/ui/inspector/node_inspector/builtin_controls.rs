@@ -62,12 +62,26 @@ pub(super) fn builtin_controls(
                 .child(inspector_caption(t!("Expander")))
                 .child(dial_bank(shell, &dials_for_state(id, state), cx));
         }
-        crate::service::BuiltinState::Gate(_) => {
+        crate::service::BuiltinState::Gate(settings) => {
             view = view.child(inspector_caption(t!("Gate"))).child(dial_bank(
                 shell,
                 &dials_for_state(id, state),
                 cx,
             ));
+            // Duck (invert) mode (design 27 §4.4.2): a boolean edit like the
+            // strip's Mono/Swap, so it rides the realtime channel and the
+            // candidate stays a plain `GateSettings.duck` (R-at).
+            view = view
+                .child(sidechain::switch(
+                    "gate-duck",
+                    t!("Duck"),
+                    settings.duck,
+                    move |enabled| GraphEdit::SetGateDuck { node: id, enabled },
+                    cx,
+                ))
+                .child(label(t!(
+                    "Attenuates while the detector is open instead of while it is closed"
+                )));
         }
         crate::service::BuiltinState::Limiter(_) => {
             view = view
@@ -339,8 +353,10 @@ mod tests {
     // macro, so under that glob the plain `#[test]` below would expand into
     // itself until the recursion limit.
     use super::dials_for_state;
-    use crate::service::{BuiltinParameter, BuiltinState};
-    use crate::ui::inspector::dials::{DUCKER_DIALS, Dial, DuckerSidechainDial, builtin_dial_rows};
+    use crate::service::{BuiltinParameter, BuiltinState, DynamicsProcessor};
+    use crate::ui::inspector::dials::{
+        DUCKER_DIALS, Dial, OpenDialGroups, builtin_dial_rows, sidechain_dials,
+    };
     use moiren_core::graph::{LogicalGraph, NodeId, NodeKind};
     use std::collections::BTreeSet;
 
@@ -356,7 +372,8 @@ mod tests {
 
     /// The Ducker's render rows: `ducker::controls` paints `DUCKER_DIALS` and
     /// `ducker::advanced` adds the hysteresis and three sidechain dials while
-    /// the sidebar's Advanced section is open.
+    /// the sidebar's Advanced section is open. The Ducker mounts no Sidechain
+    /// section, so `sidechain` changes nothing for it.
     fn ducker_dials(id: NodeId, advanced: bool) -> Vec<Dial> {
         let mut dials: Vec<Dial> = DUCKER_DIALS
             .iter()
@@ -364,7 +381,7 @@ mod tests {
             .collect();
         if advanced {
             dials.push(Dial::Builtin(id, BuiltinParameter::DuckerHysteresis));
-            dials.extend(DuckerSidechainDial::ALL.map(|dial| Dial::DuckerSidechain(id, dial)));
+            dials.extend(sidechain_dials(id, DynamicsProcessor::Ducker));
         }
         dials
     }
@@ -372,11 +389,26 @@ mod tests {
     /// The render-side enumeration for `state`: `builtin_controls` for
     /// Expander/Gate/Limiter/Delay, the Ducker's own controls for the Ducker,
     /// and nothing here for states whose controls have no dial bank. The
-    /// Compressor has no `BuiltinState` variant, so the NodeKind table below
-    /// compares it through `sections::compressor_dials` instead.
-    fn render_side_dials(id: NodeId, state: &BuiltinState) -> BTreeSet<Dial> {
+    /// sidechain section (`sidechain::section`) adds the three shared
+    /// sidechain dials to the Expander, Gate and Limiter while it is open.
+    /// The Compressor has no `BuiltinState` variant, so the NodeKind table
+    /// below compares it through `sections::compressor_dials` instead.
+    fn render_side_dials(id: NodeId, state: &BuiltinState, sidechain: bool) -> BTreeSet<Dial> {
         match state {
             BuiltinState::Ducker(_) => set(ducker_dials(id, false)),
+            BuiltinState::Expander(_) | BuiltinState::Gate(_) | BuiltinState::Limiter(_)
+                if sidechain =>
+            {
+                let processor = DynamicsProcessor::of_kind(match state {
+                    BuiltinState::Expander(_) => NodeKind::Expander,
+                    BuiltinState::Gate(_) => NodeKind::Gate,
+                    _ => NodeKind::Limiter,
+                })
+                .expect("a sidechain kind");
+                set(dials_for_state(id, state)
+                    .into_iter()
+                    .chain(sidechain_dials(id, processor)))
+            }
             BuiltinState::Expander(_)
             | BuiltinState::Gate(_)
             | BuiltinState::Limiter(_)
@@ -416,13 +448,37 @@ mod tests {
             NodeKind::Plugin,
         ];
         for kind in kinds {
-            let sync = set(builtin_dial_rows(id, kind, false));
-            let render = if kind == NodeKind::Compressor {
-                set(super::super::sections::compressor_dials(id))
+            let closed = set(builtin_dial_rows(id, kind, OpenDialGroups::default()));
+            let open = set(builtin_dial_rows(
+                id,
+                kind,
+                OpenDialGroups {
+                    sidechain: true,
+                    ..OpenDialGroups::default()
+                },
+            ));
+            let (render_closed, render_open) = if kind == NodeKind::Compressor {
+                let base = set(super::super::sections::compressor_dials(id));
+                let with_sidechain = set(base
+                    .iter()
+                    .copied()
+                    .chain(sidechain_dials(id, DynamicsProcessor::Compressor)));
+                (base, with_sidechain)
             } else {
-                render_side_dials(id, &BuiltinState::for_kind(kind))
+                let state = BuiltinState::for_kind(kind);
+                (
+                    render_side_dials(id, &state, false),
+                    render_side_dials(id, &state, true),
+                )
             };
-            assert_eq!(render, sync, "{kind:?}: render and sync dial sets differ");
+            assert_eq!(
+                render_closed, closed,
+                "{kind:?}: render and sync dial sets differ with the sidechain section closed"
+            );
+            assert_eq!(
+                render_open, open,
+                "{kind:?}: render and sync dial sets differ with the sidechain section open"
+            );
         }
 
         // Every BuiltinState variant (all twelve come out of `for_kind`
@@ -458,15 +514,37 @@ mod tests {
                 BuiltinState::None => NodeKind::Gain,
             };
             assert_eq!(
-                render_side_dials(id, state),
-                set(builtin_dial_rows(id, kind, false)),
-                "{state:?}: render and sync dial sets differ"
+                render_side_dials(id, state, true),
+                set(builtin_dial_rows(
+                    id,
+                    kind,
+                    OpenDialGroups {
+                        sidechain: true,
+                        ..OpenDialGroups::default()
+                    }
+                )),
+                "{state:?}: render and sync dial sets differ with the sidechain section open"
+            );
+            // The same state with the sidechain section closed: the three
+            // shared dials leave both sides together (the Ducker's live in
+            // its Advanced group, so for it `closed` is the baseline).
+            assert_eq!(
+                render_side_dials(id, state, false),
+                set(builtin_dial_rows(id, kind, OpenDialGroups::default())),
+                "{state:?}: render and sync dial sets differ with the sidechain section closed"
             );
         }
 
         // The Ducker's open Advanced section reserves its extra rows too.
         assert_eq!(
-            set(builtin_dial_rows(id, NodeKind::Ducker, true)),
+            set(builtin_dial_rows(
+                id,
+                NodeKind::Ducker,
+                OpenDialGroups {
+                    ducker_advanced: true,
+                    ..OpenDialGroups::default()
+                }
+            )),
             set(ducker_dials(id, true)),
             "Ducker advanced dial set"
         );

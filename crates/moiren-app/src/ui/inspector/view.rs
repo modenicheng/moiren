@@ -276,6 +276,11 @@ impl HotSurface for InspectorMeters {
 pub(crate) enum InspectorSection {
     ChannelStrip,
     NodeParameters,
+    /// The dynamics processors' sidechain detector front end (design 27,
+    /// S3c-3): source, audition, filters and link for Compressor, Gate,
+    /// Expander and Limiter. Open by default; the Ducker keeps its own
+    /// controls in [`Self::DuckerAdvanced`].
+    Sidechain,
     DuckerAdvanced,
     RuntimeObservation,
     Ports,
@@ -292,6 +297,7 @@ impl InspectorSection {
         match self {
             Self::ChannelStrip => "inspector-channel-strip-toggle",
             Self::NodeParameters => "inspector-node-parameters-toggle",
+            Self::Sidechain => "inspector-sidechain-toggle",
             Self::DuckerAdvanced => "inspector-ducker-advanced-toggle",
             Self::RuntimeObservation => "inspector-observation-toggle",
             Self::Ports => "inspector-ports-toggle",
@@ -306,6 +312,7 @@ impl InspectorSection {
         match self {
             Self::ChannelStrip => ActionIcon::Sliders,
             Self::NodeParameters => ActionIcon::Adjustments,
+            Self::Sidechain => ActionIcon::Wave,
             Self::RuntimeObservation => ActionIcon::Activity,
             Self::Ports => ActionIcon::Plug,
             Self::RouteEndpoints => ActionIcon::Matrix,

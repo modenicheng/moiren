@@ -7,8 +7,10 @@
 
 use gpui_kit::Context;
 use moiren_core::graph::NodeId;
+use moiren_engine::processor::EffectiveSource;
 
 use super::MeterStatus;
+use crate::service::DynamicsProcessor;
 use crate::ui::inspector::InspectorSection;
 use crate::ui::pages::Page;
 use crate::ui::presentation::dbfs_text;
@@ -25,11 +27,17 @@ use crate::ui::shell::StudioShell;
 pub(crate) struct ObservationSnapshot {
     pub(crate) status: MeterStatus,
     pub(crate) texts: Vec<String>,
+    /// The detector source the engine last used for the selected dynamics
+    /// node (design 27, task 44b), or `None` without a recent publication.
+    /// A discrete observation, keyed in full: every change is a visible
+    /// change to the inspector's "Effective source" row.
+    pub(crate) effective_source: Option<EffectiveSource>,
 }
 
 pub(crate) fn observation_snapshot(
     meters: &super::NodeMeters,
     node: moiren_core::graph::NodeId,
+    effective_source: Option<EffectiveSource>,
 ) -> ObservationSnapshot {
     let texts = meters
         .channel_levels(node)
@@ -43,6 +51,7 @@ pub(crate) fn observation_snapshot(
     ObservationSnapshot {
         status: meters.status(node),
         texts,
+        effective_source,
     }
 }
 
@@ -61,12 +70,13 @@ impl StudioShell {
         // page switch must not keep the node's level topic demanded.
         // `visible` alone proves a Graph/Mixer frame gate or a graph
         // gesture, not that the current page's inspector paints the node.
-        let (strip_open, observation_open, parameters_open) = {
+        let (strip_open, observation_open, parameters_open, sidechain_open) = {
             let inspector = self.inspector.read(cx);
             (
                 inspector.section_open(InspectorSection::ChannelStrip),
                 inspector.section_open(InspectorSection::RuntimeObservation),
                 inspector.section_open(InspectorSection::NodeParameters),
+                inspector.section_open(InspectorSection::Sidechain),
             )
         };
         let selected = self
@@ -86,6 +96,26 @@ impl StudioShell {
         let parameters = selected.filter(|_| parameters_open);
         let ducker = parameters
             .filter(|node| node.builtin.ducker().is_some())
+            .map(|node| node.id);
+        // The sidechain section's "Effective source" row reads the engine's
+        // observation of the selected dynamics node (never the request), so
+        // its topic is demanded only while that section is open — and only
+        // for the four kinds that mount the section (the Ducker has no
+        // source choice and keeps its own controls).
+        let sidechain = selected
+            .filter(|_| sidechain_open)
+            .filter(|node| {
+                self.state
+                    .read(cx)
+                    .snapshot
+                    .graph
+                    .graph
+                    .get_node(node.id)
+                    .is_ok_and(|logical| {
+                        DynamicsProcessor::of_kind(logical.kind())
+                            .is_some_and(|processor| processor != DynamicsProcessor::Ducker)
+                    })
+            })
             .map(|node| node.id);
         // The sidebar can scroll independently. Do not keep a transform
         // running for a selected EQ whose entire plot is clipped away.
@@ -138,7 +168,8 @@ impl StudioShell {
                 let reduction = state
                     .node_reductions
                     .update(&state.snapshot, cards.chain(inspector_node));
-                meters || spectra || reduction || detectors
+                let sources = state.effective_sources.update(&state.snapshot, sidechain);
+                meters || spectra || reduction || detectors || sources
             } else {
                 // Nothing is registered and the inspector demand (above)
                 // cannot exist without visibility: release everything.
@@ -146,13 +177,14 @@ impl StudioShell {
                 let spectra = state.node_spectra.update(&state.snapshot, []);
                 let reduction = state.node_reductions.update(&state.snapshot, []);
                 let detectors = state.detector_levels.update(&state.snapshot, []);
-                meters || spectra || reduction || detectors
+                let sources = state.effective_sources.update(&state.snapshot, []);
+                meters || spectra || reduction || detectors || sources
             }
         });
         self.sample_inspector_observation(
-            observed_node.or(ducker),
+            observed_node.or(ducker).or(sidechain),
             observation_status_before,
-            ducker.is_some(),
+            (ducker.is_some(), observed_node.is_some()),
             cx,
         );
         changed
@@ -164,13 +196,19 @@ impl StudioShell {
     /// with. A status transition re-keys immediately (discrete, rare); the
     /// Peak/RMS texts re-key on [`OBSERVATION_SAMPLE_CADENCE`] because they
     /// move at the meter frame rate and every re-key rebuilds the panel.
+    /// The effective detector source rides the snapshot the same way a
+    /// status does: keyed in full, re-keyed the moment it changes. The
+    /// Peak/RMS texts ride the key only while the observation section shows
+    /// them: a Ducker's readouts or a sidechain section alone must not
+    /// rebuild the panel on the text cadence for meters nobody sees.
     fn sample_inspector_observation(
         &mut self,
         node: Option<NodeId>,
         status_before: Option<MeterStatus>,
-        ducker: bool,
+        readouts: (bool, bool),
         cx: &mut Context<Self>,
     ) {
+        let (ducker, meters_shown) = readouts;
         let Some(node) = node else {
             // The demand is gone (inspector closed, page switch, selection
             // dropped, node deleted): drop the snapshot so the next demand
@@ -185,6 +223,17 @@ impl StudioShell {
         };
         let status_now = self.state.read(cx).node_meters.status(node);
         let status_changed = status_before.is_some_and(|before| before != status_now);
+        // The effective source is a discrete observation too: a change
+        // (including the reading arriving or lapsing) re-keys at once, like
+        // a status transition, not on the text cadence.
+        let source_now = self.state.read(cx).effective_sources.reading(node);
+        let source_changed = self
+            .inspector
+            .read(cx)
+            .observation
+            .as_ref()
+            .map(|snapshot| snapshot.effective_source)
+            != Some(source_now);
         let now = std::time::Instant::now();
         // A first sample for this node (fresh selection) is due at once;
         // otherwise the texts follow the cadence.
@@ -194,11 +243,14 @@ impl StudioShell {
                 sampled_node != node || now.duration_since(sampled_at) >= OBSERVATION_SAMPLE_CADENCE
             }
         };
-        if !status_changed && !due {
+        if !status_changed && !source_changed && !due {
             return;
         }
         let state = self.state.read(cx);
-        let mut snapshot = observation_snapshot(&state.node_meters, node);
+        let mut snapshot = observation_snapshot(&state.node_meters, node, source_now);
+        if !meters_shown {
+            snapshot.texts.clear();
+        }
         if ducker {
             snapshot.texts.push(
                 state

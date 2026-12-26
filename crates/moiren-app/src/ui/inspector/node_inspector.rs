@@ -9,7 +9,7 @@
 use moiren_i18n::t;
 
 use super::*;
-use crate::service::GraphEdit;
+use crate::service::{DynamicsProcessor, GraphEdit};
 use crate::ui::editors::{
     EditSurface, EditableValueFamily, fader_readout_gain, gain_db_text, node_controls,
     reset_clip_on_click, start_value_edit,
@@ -30,6 +30,7 @@ pub(in crate::ui) mod media_controls;
 pub(in crate::ui) mod plugins;
 mod recorder_controls;
 mod sections;
+mod sidechain;
 
 pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let state = shell.state.read(cx);
@@ -164,6 +165,23 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             t!("Node parameters"),
             None,
             || node_properties(shell, snapshot, node, entry, cx),
+        ));
+    }
+    // The dynamics processors' sidechain detector front end (design 27,
+    // S3c-3): its own collapsible group, open by default, with the requested
+    // source as its collapsed summary. The Ducker keeps its sidechain
+    // controls inside its Advanced group instead (it has no source choice).
+    if let Some(processor) = DynamicsProcessor::of_kind(node.kind())
+        .filter(|processor| *processor != DynamicsProcessor::Ducker)
+        && let Some(settings) = processor.sidechain_on(node.kind(), entry)
+    {
+        groups = groups.child(inspector_section(
+            shell,
+            cx,
+            InspectorSection::Sidechain,
+            t!("Sidechain"),
+            Some(sidechain::source_label(settings.source)),
+            || sidechain::section(shell, node, settings, processor, cx),
         ));
     }
     if let Some(settings) = entry.builtin.ducker() {

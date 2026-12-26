@@ -3,7 +3,7 @@
 //! kernel's named `SC_*` parameter ids (design 27, R-ar: one shared parameter
 //! set, one edit channel for all dynamics processors).
 
-use super::NodeKind;
+use super::{GraphNodeState, NodeKind};
 use moiren_core::protocol::{ParamValue, ParameterId};
 use moiren_engine::processor::{
     Compressor, Ducker, Expander, Gate, Limiter, SidechainSettings, SidechainSource,
@@ -12,7 +12,7 @@ use moiren_engine::processor::{
 /// Which dynamics processor owns a sidechain parameter; parameter ids are
 /// per processor, and the edit carries the owner because the real-time
 /// intent mapping resolves ids without the graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DynamicsProcessor {
     Compressor,
     Gate,
@@ -30,6 +30,18 @@ impl DynamicsProcessor {
         Self::Expander,
     ];
 
+    /// The node kind that carries this processor's detector front end; the
+    /// exact inverse of [`Self::of_kind`].
+    pub fn kind(self) -> NodeKind {
+        match self {
+            Self::Compressor => NodeKind::Compressor,
+            Self::Gate => NodeKind::Gate,
+            Self::Expander => NodeKind::Expander,
+            Self::Ducker => NodeKind::Ducker,
+            Self::Limiter => NodeKind::Limiter,
+        }
+    }
+
     /// The processor whose detector front end a node kind carries, `None`
     /// for every other kind.
     pub fn of_kind(kind: NodeKind) -> Option<Self> {
@@ -41,6 +53,25 @@ impl DynamicsProcessor {
             NodeKind::Limiter => Some(Self::Limiter),
             _ => None,
         }
+    }
+
+    /// The sidechain settings this processor owns on a node of `kind` whose
+    /// candidate state is `entry`, `None` when `kind` is not this processor's
+    /// kind (design 27): the Compressor keeps its copy on the dedicated
+    /// `CompressorState`, the others live in `BuiltinState`, and every node
+    /// state carries a `CompressorState` whether or not its node is a
+    /// Compressor — hence the explicit kind. One read path for every surface
+    /// that shows the request — the inspector, the dials, the card badge — so
+    /// none of them re-derives it from the candidate graph's edges.
+    pub fn sidechain_on(
+        self,
+        kind: NodeKind,
+        entry: &GraphNodeState,
+    ) -> Option<&SidechainSettings> {
+        if Self::of_kind(kind) != Some(self) {
+            return None;
+        }
+        entry.sidechain(kind)
     }
 }
 

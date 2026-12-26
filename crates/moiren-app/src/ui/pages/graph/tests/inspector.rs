@@ -1021,7 +1021,11 @@ fn inspector_observation_readout_follows_meter_status_changes(cx: &mut gpui_kit:
         view.update(cx, |shell, cx| {
             shell.state.update(cx, |state, _| state.poll());
             shell.update_node_meters(true, cx);
-            let live = observation_snapshot(&shell.state.read(cx).node_meters, node);
+            let live = observation_snapshot(
+                &shell.state.read(cx).node_meters,
+                node,
+                shell.state.read(cx).effective_sources.reading(node),
+            );
             !live.texts.is_empty() && shell.inspector.read(cx).observation.as_ref() == Some(&live)
         })
     });
