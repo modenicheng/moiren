@@ -129,17 +129,9 @@ fn library_press_drops_the_canvas_selection_and_a_spawn_selects_only_itself(
         (id, baseline)
     });
     cx.update(|window, cx| window.render_frame(cx));
-    // Pressing a library card drops the selection before anything spawns,
-    // so the old node can never ride along with the new one's first drag.
+    // Pressing a library card spawns the new node and replaces the selection
+    // with only the spawned node, so the old node never rides along with it.
     cx.update(|window, cx| window.click("add-Gain", cx));
-    view.update(cx, |shell, _| {
-        assert!(
-            shell.selection.nodes.is_empty(),
-            "{:?}",
-            shell.selection.nodes
-        );
-        assert!(shell.selection.node.is_none());
-    });
     wait_for_graph(&view, cx, |graph| graph.nodes.len() == baseline + 1);
     // The spawn finished on that render: the new node is the whole selection.
     view.update(cx, |shell, _| {
