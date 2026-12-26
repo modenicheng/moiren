@@ -240,6 +240,36 @@ pub(super) fn eq_section(
             inspector.plots.clone(),
         )
     };
+    let mut range_control = SegmentedControl::new("eq-db-range", Density::Compact);
+    for choice in EqDbRange::ALL {
+        let this = this.clone();
+        range_control =
+            range_control.segment(choice.label(), db_range == choice, move |_, _, cx| {
+                this.update(cx, |shell, cx| {
+                    shell.inspector.update(cx, |inspector, _| {
+                        inspector.dials.eq_db_range = choice;
+                    });
+                    cx.notify();
+                });
+            });
+    }
+    let header = div()
+        .flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::SPACE_1))
+        .child(
+            div()
+                .id("eq-db-range-help")
+                .child(range_control)
+                .tooltip(|window, cx| {
+                    component::tooltip::Tooltip::new(t!("EQ vertical gain range").into_owned())
+                        .build(window, cx)
+                }),
+        )
+        .child(expand_toggle(&this, node, expanded));
+
     let mut selector = div()
         .flex()
         .flex_wrap()
@@ -277,35 +307,12 @@ pub(super) fn eq_section(
                 move |_, _, cx| this.update(cx, |shell, cx| add_band(shell, node, None, cx))
             }),
     );
-    let mut range_control = SegmentedControl::new("eq-db-range", Density::Compact);
-    for choice in EqDbRange::ALL {
-        let this = this.clone();
-        range_control =
-            range_control.segment(choice.label(), db_range == choice, move |_, _, cx| {
-                this.update(cx, |shell, cx| {
-                    shell.inspector.update(cx, |inspector, _| {
-                        inspector.dials.eq_db_range = choice;
-                    });
-                    cx.notify();
-                });
-            });
-    }
-    selector = selector
-        .child(
-            div()
-                .id("eq-db-range-help")
-                .child(range_control)
-                .tooltip(|window, cx| {
-                    component::tooltip::Tooltip::new(t!("EQ vertical gain range").into_owned())
-                        .build(window, cx)
-                }),
-        )
-        .child(expand_toggle(&this, node, expanded));
 
     let mut view = div()
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_2))
+        .child(header)
         .child(plot(
             this.clone(),
             node,
@@ -1149,7 +1156,7 @@ pub(super) fn paint_eq_captions(
         let span_db = overlay.db_range.span_db();
         if let Some(plot) = Plot::new(area) {
             for (db, tick) in overlay.db_range.major_ticks() {
-                let y = px(plot.y_of(db, -span_db, span_db) - size * 0.55);
+                let y = px(plot.y_of(db, -span_db, span_db) - size - 2.);
                 labels.paint_text(
                     tick,
                     point(area.origin.x + px(3.), y),

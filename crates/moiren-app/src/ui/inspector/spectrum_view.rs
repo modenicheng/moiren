@@ -116,21 +116,20 @@ pub(super) fn spectrum_section(
                 .gpui_test_observe(),
         );
 
-    let toolbar = div()
+    let header = div()
         .flex()
-        .flex_wrap()
+        .w_full()
         .items_center()
-        .justify_between()
-        .gap(px(theme::SPACE_1))
-        .child(super::spectrum_controls::view(shell, cx))
+        .justify_end()
         .child(expand_toggle(&this, node, expanded));
 
     div()
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_2))
+        .child(header)
         .child(plot_plate)
-        .child(toolbar)
+        .child(super::spectrum_controls::view(shell, cx))
         .into_any_element()
 }
 
@@ -296,7 +295,7 @@ pub(super) fn paint_spectrum_captions(
     if let Some(plot) = Plot::new(area) {
         let floor = f64::from(SPECTRUM_FLOOR_DB);
         for (db, tick) in DBFS_TICKS {
-            let y = px(plot.y_of(db, floor, 0.) - size * 0.55);
+            let y = px(plot.y_of(db, floor, 0.) - size - 2.);
             labels.paint_text(
                 tick,
                 point(area.origin.x + px(3.), y),

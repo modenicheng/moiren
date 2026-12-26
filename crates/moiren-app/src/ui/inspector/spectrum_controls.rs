@@ -41,8 +41,10 @@ pub(super) fn view(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
     }
     div()
         .flex()
+        .w_full()
         .flex_wrap()
         .items_center()
+        .justify_between()
         .gap(px(theme::SPACE_1))
         .child(
             div()
