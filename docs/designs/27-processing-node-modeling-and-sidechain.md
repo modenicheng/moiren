@@ -1,6 +1,6 @@
 # 处理节点重新建模与侧链（Sidechain）架构计划
 
-> 状态：已实施（部分）（2026-12-12，基线 `main @ 3ee39f14`；2026-12-22 复核）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已并入 main；S3c-3 落到底层有效检测源观测（#272）、公共分段控件与 Ducker Inspector 的 Audition / HPF / LPF / Stereo Link 控件，有效来源已用于工作点 / GR 着色；Compressor / Gate / Limiter / Expander 仍无 Inspector 侧链面板、文字来源显示与试听徽标，退出条件未满足；S5 收口与真机验收未完成\
+> 状态：已实施（部分）（2026-12-12，基线 `main @ 3ee39f14`；2026-12-22 复核）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已并入 main；S3c-3 落到底层有效检测源观测（#272）、公共分段控件与 Ducker Inspector 的 Audition / HPF / LPF / Stereo Link 控件，有效来源已用于工作点 / GR 着色；Compressor / Gate / Limiter / Expander 仍无 Inspector 侧链面板、文字来源显示与试听徽标，退出条件未满足；S5 验收矩阵已迁入 [docs/validation/sidechain.md](../validation/sidechain.md)，已合入部分 2026-12-25（基线 `main @ 606dd2a8`）实机验收通过，随 S3c-3 的 Inspector UI 待合入后复验\
 > 范围：`moiren-core`、`moiren-plugins`、`moiren-engine`、`moiren-app`（含内置动力学处理器、第三方 VST3 / CLAP / VST2 插件与全视图 UI）
 
 **v2 修订记录（2026-12-10，依审计反馈）**
@@ -18,13 +18,17 @@
 
 - 已合并：S0 #252、S1 #251、S2 #254、S3a #256、S3b #265、S3c-1 #267、S3c-2 #271、S4a #257、S4b #261、S4c #264；本设计随 #250 入库。全部切片合并后的 main 为 `3ee39f14`。
 - S3c-3（#272）只合并了公共分段控件（任务 41）与有效检测源观测的应用层接入（任务 44a）；Inspector 侧链面板（任务 42）、试听徽标（任务 43）与有效来源只读显示（任务 44b）未做，退出条件未满足。
-- 未做项的登记与证据见 [docs/TODO.md](../TODO.md) 的 2026-12-12 侧链条目；S5 的 §6.2 真机验收矩阵与验收结果仍待补。
+- 未做项的登记与证据见 [docs/TODO.md](../TODO.md) 的 2026-12-12 侧链条目；S5 的 §6.2 真机验收矩阵已迁入 [docs/validation/sidechain.md](../validation/sidechain.md)，已合入部分 2026-12-25 实机验收通过，其余条目待验。
 
 **2026-12-22 更新注记**
 
 - **Ducker Inspector** 已有 Audition、HPF / LPF 开关与频率、Stereo Link 等侧链控件（`ui/inspector/node_inspector/ducker.rs`）；这缩小了 2026-12-12“Inspector 侧链面板未做”的范围，且只覆盖 Ducker。Ducker 没有检测源三态选择。
 - **有效来源** 已随 `DynamicsPoint.source` 用于工作点与 Inspector GR 条的着色（外部来源用侧链色）；服务层的 `SignalTopics::node_effective_sources` 仍没有 UI 消费者，文字来源显示未做。
-- **Compressor / Gate / Limiter / Expander** 仍无 Inspector 侧链面板、文字来源显示与试听徽标；S3c-3 验收未达成。S5 收口与真机验收未完成；登记见 [docs/TODO.md](../TODO.md) 的 2026-12-12 侧链条目。
+- **Compressor / Gate / Limiter / Expander** 仍无 Inspector 侧链面板、文字来源显示与试听徽标；S3c-3 验收未达成。登记见 [docs/TODO.md](../TODO.md) 的 2026-12-12 侧链条目。
+
+**2026-12-25 更新注记**
+
+- §6.2 真机验收矩阵迁入 [docs/validation/sidechain.md](../validation/sidechain.md)（本节保留指针）；已并入 main 的部分于 2026-12-25（基线 `main @ 606dd2a8`）实机验收通过：端口绘制与连线、Ducker Inspector 侧链控件、第三方插件侧链等。随 S3c-3 的 Inspector UI（Compressor / Gate / Limiter / Expander 的侧链面板、文字有效来源显示与试听徽标）与需第三方 CLAP 的条目仍待验；S3c-3 收口在途，结果记录见上述验收文件。
 
 ---
 
@@ -626,23 +630,7 @@ cargo test -j 2 --locked -p moiren-app --features gpui-test -- --test-threads=2
 
 ### 6.2 真机第三方插件验收矩阵（用户侧运行）
 
-商业插件无法进入 CI。S3 与 S4 完成后在本机用真实插件逐项验收。S0 探测时本机无第三方 CLAP，凡涉及 CLAP 的条目（含第 1、2 项的 CLAP 版）需安装后验收：
-
-1. **FabFilter Pro-C 2（VST3 + CLAP + VST2）**：
-   - 扫描均识别为可用，总线摘要显示主总线 2ch + 侧链总线 2ch（VST2 的 4in / 2out 不再被判不可用）；
-   - 拖入画布即展示主输入圆环 + 侧链三角端口；
-   - 打开原生 GUI 窗口后，将 1ch 单声道激励信号拖入侧链端口，在 Pro-C 2 切到 `Ext` 并点开 Audition：听到清晰双声道的侧链信号，压缩衰减跟随侧链节拍；
-   - 整个连线 / 断开 / 换声道数过程中原生视图不重建；状态栏 XRUN 时间线无新增事件。
-2. **FabFilter Pro-G / Pro-Q 3 / Pro-MB / Pro-L 2（VST3 / CLAP / VST2）**：均正确暴露侧链端口；Pro-Q 3 频谱叠层可实时显示外部侧链频谱；Pro-MB / Pro-G / Pro-L 2 外部侧链触发正常。
-3. **无侧链插件与插件替换**：
-   - 无侧链插件不显示三角端口；
-   - 在 Pro-C 2 与 Pro-G 之间替换插件时，已有侧链连线保留；替换为无侧链插件时侧链边断开且 `Ctrl+Z` 可恢复连线。
-4. **描述符与实例不一致**：插件升级后未重扫时，节点给出类型化故障与重扫提示，不出现静默降级或崩溃。
-5. **CLAP 多输出端口插件**（本机无第三方 CLAP，需安装后验收）：加载与处理不崩溃，额外输出端口被安全丢弃。
-6. **无 main 标记的 CLAP 插件**：此前被判不可用的，现按 index 0 为主端口正常加载（本机无第三方 CLAP，需安装后验收）。
-7. **B 类观察**：记录“Aux 常开且未连线时行为异常”的插件清单；有则按 §4.2.3 的处置立项。
-8. **内置 `Compressor` / `Gate` / `Limiter`**：验证 `Auto` / `Internal` / `External` 与只读有效来源、`Audition` 试听（含卡片徽标）、HPF / LPF 滤波对触发频率的过滤、`Stereo Link` 0% 与 100% 行为、Gate `Duck` 模式闪避、调参期间零图重编译、连线期间包络状态不重置。
-9. **旧工程与 autosave**：用改造前版本保存的工程和 autosave 在新版本正常打开，三类节点与连线完整。
+真机验收矩阵已于 2026-12-25 迁入 [docs/validation/sidechain.md](../validation/sidechain.md)，验收结果也在该文件记录：已并入 main 的部分（端口绘制与连线、Ducker Inspector 侧链控件、第三方插件侧链等）2026-12-25（基线 `main @ 606dd2a8`）实机验收通过；随 S3c-3 的 Inspector UI（Compressor / Gate / Limiter / Expander 的侧链面板、文字有效来源显示与试听徽标）与需第三方 CLAP 的条目仍待验，见该文件的「验收记录」。
 
 ---
 
