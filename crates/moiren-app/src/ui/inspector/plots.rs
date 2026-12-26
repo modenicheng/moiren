@@ -1,6 +1,7 @@
 //! One inspector overlay for live spectrum and dynamics plots. Cached
 //! panels publish geometry; frame paints read only current observations.
 use super::eq_editor::{EqInteraction, EqResponseCache, paint_eq_captions, paint_eq_plot};
+use super::spectrum_view::{paint_spectrum_captions, paint_spectrum_plot};
 use super::*;
 use crate::ui::shell::hot::{HotLayerView, HotSurface, MeterTracks};
 use crate::ui::widgets::fader::LabelShapes;
@@ -91,6 +92,7 @@ impl HotSurface for InspectorPlots {
                                     .filter(|(owner, _)| *owner == node)
                                     .map(|(_, at)| at),
                                 drag: dials.eq_drag.filter(|d| d.node == node),
+                                db_range: dials.eq_db_range,
                             }
                         };
                         let overlay = window.with_content_mask(Some(mask), |window| {
@@ -179,6 +181,28 @@ impl HotSurface for InspectorPlots {
                                 drag,
                                 point,
                                 &mut labels,
+                                window,
+                                &mut *cx,
+                            );
+                        });
+                    }
+                    Some(NodeKind::SpectrumAnalyzer) => {
+                        let hover = shell
+                            .inspector
+                            .read(cx)
+                            .dials
+                            .spectrum_hover
+                            .filter(|(owner, _)| *owner == node)
+                            .map(|(_, at)| at);
+                        let overlay = window.with_content_mask(Some(mask), |window| {
+                            let state = shell.state.read(cx);
+                            paint_spectrum_plot(bounds, node, state, hover, window)
+                        });
+                        window.with_content_mask(Some(mask), |window| {
+                            paint_spectrum_captions(
+                                bounds,
+                                &mut labels,
+                                overlay.as_ref(),
                                 window,
                                 &mut *cx,
                             );

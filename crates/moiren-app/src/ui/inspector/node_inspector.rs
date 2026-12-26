@@ -270,6 +270,9 @@ fn node_properties(
     // transfer curve render here.
     properties = match node.kind() {
         NodeKind::Eq => properties.child(super::eq_editor::eq_section(id, entry, shell, cx)),
+        NodeKind::SpectrumAnalyzer => {
+            properties.child(super::spectrum_view::spectrum_section(id, entry, shell, cx))
+        }
         NodeKind::Compressor | NodeKind::Gate | NodeKind::Expander | NodeKind::Limiter => {
             properties.child(headline::dynamics_section(
                 cx.entity(),

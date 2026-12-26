@@ -866,6 +866,8 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
         .bg(theme::SURFACE)
         .border_1()
         .border_color(theme::BORDER)
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         // The meter frame paints around this rect (it is a later sibling of
         // the cached panel, so live bars would otherwise cover the HUD).
         .child(shell.graph_view.overlays.probe("toolbar"));

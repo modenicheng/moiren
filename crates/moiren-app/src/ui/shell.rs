@@ -200,17 +200,35 @@ impl StudioShell {
 
     /// Whether the window may animate right now: the platform presents it,
     /// settings closed, session running, and on a page that mounts meter hot
-    /// layers. Page membership stands in for mounting — the Graph and Mixer
-    /// pages are where meter layers exist — because leftover meter demand on
-    /// a page with no hot layer must not starve the control-side poll.
+    /// layers ([`Self::page_has_live_surface`]). Page membership stands in
+    /// for mounting because leftover meter demand on a page with no hot
+    /// layer must not starve the control-side poll.
     fn frames_eligible(&self, cx: &App) -> bool {
         let snapshot = &self.state.read(cx).snapshot;
         self.presentation.visible
-            && matches!(
-                self.presentation.workspace,
-                WorkspaceView::Page(Page::Graph | Page::Mixer)
-            )
+            && self.page_has_live_surface()
             && snapshot.phase == SessionPhase::Running
+    }
+
+    /// Whether the shown workspace mounts a meter hot layer. Graph and Mixer
+    /// always do. Matrix mounts none of its own, so only the inspector's
+    /// live node meter counts: open, a node selected, and no route (the
+    /// connection inspector shows no meter surface). Settings and the other
+    /// pages mount nothing. One rule for the frame gate above and the root
+    /// render's hidden-meter pump: were the two to disagree, a Matrix frame
+    /// with a selected node would release the inspector's demand on every
+    /// render while the meter layer re-registered it on every pump,
+    /// re-keying the cached inspector panel each frame.
+    fn page_has_live_surface(&self) -> bool {
+        match self.presentation.workspace {
+            WorkspaceView::Page(Page::Graph | Page::Mixer) => true,
+            WorkspaceView::Page(Page::Matrix) => {
+                self.chrome.inspector_open
+                    && self.selection.node.is_some()
+                    && self.selection.route.is_none()
+            }
+            _ => false,
+        }
     }
 
     /// Reconciles the stored visibility flag with the platform's live state,
@@ -493,29 +511,43 @@ impl Render for StudioShell {
             self.chrome.inspector_open = false;
         }
         self.chrome.compact = compact;
-        // A wide EQ is temporary, never a persistent mixer/layout preference.
+        // A widened EQ or spectrum plot is temporary, never a persistent
+        // mixer/layout preference (both ride `eq_expanded`): it survives only
+        // while the inspector is open on the page it was widened from
+        // (Graph, Mixer or Matrix), the same EQ or SpectrumAnalyzer is still
+        // the selected node — a route selection swaps in the connection
+        // inspector, which has no wide plot — and its parameters section is
+        // open.
         let eq_expanded_id = self.inspector.read(cx).dials.eq_expanded;
         if let Some(id) = eq_expanded_id
             && (!self.chrome.inspector_open
                 || self.selection.node != Some(id)
+                || self.selection.route.is_some()
                 || !matches!(
                     self.presentation.workspace,
-                    WorkspaceView::Page(Page::Graph | Page::Mixer)
+                    WorkspaceView::Page(Page::Graph | Page::Mixer | Page::Matrix)
                 )
                 || !self
                     .inspector
                     .read(cx)
                     .section_open(crate::ui::inspector::InspectorSection::NodeParameters)
-                || self.state.read(cx).snapshot.graph.kind_of(id)
-                    != Some(moiren_core::graph::NodeKind::Eq))
+                || !matches!(
+                    self.state.read(cx).snapshot.graph.kind_of(id),
+                    Some(
+                        moiren_core::graph::NodeKind::Eq
+                            | moiren_core::graph::NodeKind::SpectrumAnalyzer
+                    )
+                ))
         {
             self.inspector.update(cx, |inspector, _| {
                 inspector.dials.eq_expanded = None;
             });
         }
         self.sync_buffer_editor(window, cx);
-        let visible =
-            window.is_visible() && matches!(self.presentation.page(), Page::Graph | Page::Mixer);
+        // The same page rule as the frame gate, so a Matrix frame that shows
+        // the node inspector keeps its meter demand instead of pumping the
+        // meters as hidden below (see `page_has_live_surface`).
+        let visible = window.is_visible() && self.page_has_live_surface();
         // Meter pumping lives in the pages' dedicated meter-frame views
         // (Graph and Mixer each own one), so animation frames no longer
         // notify this root. A drawn frame still rebuilds the root element;
@@ -524,7 +556,8 @@ impl Render for StudioShell {
         // Graph and Mixer demand is retained with their cached controls,
         // which re-register on a cache rebuild. Clearing on an ordinary
         // frame would unsubscribe meters that remain visible; other pages
-        // hold no meter demand of their own.
+        // hold no canvas-level demand of their own (the Matrix inspector's
+        // node demand rides `update_node_meters`, never these canvas sets).
         if !matches!(self.presentation.page(), Page::Graph | Page::Mixer) {
             self.metering.meter_points.set((false, false));
             self.metering.node_meter_points.borrow_mut().clear();

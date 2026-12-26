@@ -674,6 +674,8 @@ fn overview(prepared: PreparedFrame, overlays: &OverlayRects) -> impl IntoElemen
         .border_1()
         .border_color(theme::BORDER)
         .overflow_hidden()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(overlays.probe("overview"))
         .child(
             div()
