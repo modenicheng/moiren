@@ -180,7 +180,7 @@ impl XrunStats {
     /// Shortfall events per rendered block, in percent.
     pub(crate) fn percent(&self) -> Option<f32> {
         (self.blocks > 0)
-            .then(|| self.total as f64 / self.blocks as f64 * 100.)
+            .then_some(self.total as f64 / self.blocks as f64 * 100.)
             .map(|percent| percent as f32)
     }
 
