@@ -24,7 +24,7 @@ fn change(
     }
 }
 
-pub(super) fn view(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
+pub(super) fn smoothing_control(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let options = shell.state.read(cx).node_spectra.options();
     let mut average = SegmentedControl::new("spectrum-average", Density::Compact);
     for mode in SpectrumSmoothing::ALL {
@@ -40,34 +40,41 @@ pub(super) fn view(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         );
     }
     div()
+        .id("spectrum-average-help")
+        .child(average)
+        .tooltip(|window, cx| {
+            component::tooltip::Tooltip::new(
+                t!("Spectrum averaging for EQ and analyzers").into_owned(),
+            )
+            .build(window, cx)
+        })
+        .into_any_element()
+}
+
+pub(super) fn peak_hold_button(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
+    let options = shell.state.read(cx).node_spectra.options();
+    controls::button("spectrum-peak-hold", t!("Peak hold"))
+        .density(Density::Compact)
+        .tooltip(t!("Hold spectrum peaks for 500 ms in EQ and analyzers"))
+        .choice(options.peak_hold == SpectrumPeakHold::On)
+        .on_click(change(cx, |view| {
+            view.peak_hold = match view.peak_hold {
+                SpectrumPeakHold::On => SpectrumPeakHold::Off,
+                SpectrumPeakHold::Off => SpectrumPeakHold::On,
+            }
+        }))
+        .into_any_element()
+}
+
+pub(super) fn view(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
+    div()
         .flex()
         .w_full()
         .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(theme::SPACE_1))
-        .child(
-            div()
-                .id("spectrum-average-help")
-                .child(average)
-                .tooltip(|window, cx| {
-                    component::tooltip::Tooltip::new(
-                        t!("Spectrum averaging for EQ and analyzers").into_owned(),
-                    )
-                    .build(window, cx)
-                }),
-        )
-        .child(
-            controls::button("spectrum-peak-hold", t!("Peak hold"))
-                .density(Density::Compact)
-                .tooltip(t!("Hold spectrum peaks for 500 ms in EQ and analyzers"))
-                .choice(options.peak_hold == SpectrumPeakHold::On)
-                .on_click(change(cx, |view| {
-                    view.peak_hold = match view.peak_hold {
-                        SpectrumPeakHold::On => SpectrumPeakHold::Off,
-                        SpectrumPeakHold::Off => SpectrumPeakHold::On,
-                    }
-                })),
-        )
+        .child(smoothing_control(shell, cx))
+        .child(peak_hold_button(shell, cx))
         .into_any_element()
 }

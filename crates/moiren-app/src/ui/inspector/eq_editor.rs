@@ -1098,24 +1098,27 @@ pub(super) fn paint_eq_captions(
     let area = plot_area(bounds);
     let size = theme::TEXT_XS;
     let top = area.origin.y + px(2.);
-    labels.paint_text(
-        "dB",
-        point(area.origin.x + px(3.), top),
-        size,
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
-    labels.paint_text(
-        "dBFS",
-        point(area.origin.x, top),
-        size,
-        TextAlign::Right,
-        Some(area.size.width - px(3.)),
-        window,
-        cx,
-    );
+    let has_readout = overlay.and_then(|o| o.readout.as_ref()).is_some();
+    if !has_readout {
+        labels.paint_text(
+            "dB",
+            point(area.origin.x + px(3.), top),
+            size,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+        labels.paint_text(
+            "dBFS",
+            point(area.origin.x, top),
+            size,
+            TextAlign::Right,
+            Some(area.size.width - px(3.)),
+            window,
+            cx,
+        );
+    }
     // The ticks are the same decade grid the rules draw: each label is
     // centered on its line, the end labels clamp to the plate instead of
     // hanging half a glyph outside it.

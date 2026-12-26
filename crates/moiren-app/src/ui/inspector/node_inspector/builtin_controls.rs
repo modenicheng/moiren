@@ -8,9 +8,7 @@ use moiren_i18n::t;
 use super::*;
 use crate::service::GraphEdit;
 use moiren_core::graph::NodeKind;
-use moiren_engine::{
-    meter::MeterSettings, processor::ChannelMapperSettings, spectrum::SpectrumSettings,
-};
+use moiren_engine::{meter::MeterSettings, processor::ChannelMapperSettings};
 
 use crate::ui::inspector::dials::{
     DELAY_DIALS, Dial, EXPANDER_DIALS, GATE_DIALS, LIMITER_DIALS, dial_bank,
@@ -104,13 +102,12 @@ pub(super) fn builtin_controls(
         crate::service::BuiltinState::Meter(settings) => {
             view = meter_controls(view, id, settings, cx);
         }
-        crate::service::BuiltinState::SpectrumAnalyzer(settings) => {
-            view = spectrum_controls(view, id, settings, cx);
-        }
         crate::service::BuiltinState::MediaPlaylist(settings) => {
             view = media_controls::buffer_row(view, id, settings, snapshot, cx);
         }
-        crate::service::BuiltinState::None | crate::service::BuiltinState::Eq(_) => {}
+        crate::service::BuiltinState::None
+        | crate::service::BuiltinState::Eq(_)
+        | crate::service::BuiltinState::SpectrumAnalyzer(_) => {}
     }
     // The recorder's observation is the session itself, shown above; meters
     // and analyzers still become available only with a live graph.
@@ -268,44 +265,6 @@ fn meter_controls(
                 },
             )),
         );
-    view
-}
-
-fn spectrum_controls(
-    mut view: Stateful<Div>,
-    id: moiren_core::graph::NodeId,
-    settings: &SpectrumSettings,
-    cx: &Context<StudioShell>,
-) -> Stateful<Div> {
-    view = view
-        .child(inspector_caption(t!("Spectrum analyzer")))
-        .child(detail(&t!("FFT"), settings.fft_size.to_string()))
-        .child(detail(&t!("Hop"), settings.hop_frames.to_string()))
-        .child(
-            div().flex().flex_wrap().gap(px(theme::SPACE_1)).children(
-                SpectrumSettings::SELECTABLE_FFT_SIZES
-                    .into_iter()
-                    .filter_map(|size| {
-                        let choice = SpectrumSettings::for_fft_size(size)?;
-                        Some(
-                            button(format!("spectrum-size-{size}"), size.to_string())
-                                .choice(settings.fft_size == size)
-                                .on_click(edit(
-                                    cx.entity(),
-                                    GraphEdit::SetBuiltin {
-                                        node: id,
-                                        state: crate::service::BuiltinState::SpectrumAnalyzer(
-                                            choice,
-                                        ),
-                                    },
-                                )),
-                        )
-                    }),
-            ),
-        )
-        .child(label(t!(
-            "Larger FFT sizes resolve finer frequencies but take longer to fill."
-        )));
     view
 }
 

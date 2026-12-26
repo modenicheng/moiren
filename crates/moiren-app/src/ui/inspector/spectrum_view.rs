@@ -17,6 +17,7 @@ use gpui_kit::{
     px, size,
 };
 use moiren_core::graph::NodeId;
+use moiren_engine::spectrum::SpectrumSettings;
 
 const DBFS_GRID_LINES: [f64; 4] = [-20., -40., -60., -80.];
 const DBFS_TICKS: [(f64, &str); 4] = [(-20., "-20"), (-40., "-40"), (-60., "-60"), (-80., "-80")];
@@ -46,6 +47,7 @@ fn expand_toggle(this: &Entity<StudioShell>, node: NodeId, expanded: bool) -> im
 
 pub(super) fn spectrum_section(
     node: NodeId,
+    entry: &crate::service::GraphNodeState,
     shell: &StudioShell,
     cx: &Context<StudioShell>,
 ) -> AnyElement {
@@ -120,17 +122,69 @@ pub(super) fn spectrum_section(
         .flex()
         .w_full()
         .items_center()
-        .justify_end()
+        .justify_between()
+        .gap(px(theme::SPACE_1))
+        .child(super::spectrum_controls::smoothing_control(shell, cx))
         .child(expand_toggle(&this, node, expanded));
 
-    div()
+    let mut section = div()
         .flex()
         .flex_col()
         .gap(px(theme::SPACE_2))
         .child(header)
-        .child(plot_plate)
-        .child(super::spectrum_controls::view(shell, cx))
-        .into_any_element()
+        .child(plot_plate);
+
+    if let Some(settings) = entry.builtin.spectrum() {
+        let meta = div()
+            .id("spectrum-fft-help")
+            .flex()
+            .items_center()
+            .gap(px(theme::SPACE_1_5))
+            .text_size(px(theme::TEXT_XS))
+            .text_color(theme::TEXT_MUTED)
+            .child(t!("FFT"))
+            .child("·")
+            .child(format!("{} {}", t!("Hop"), settings.hop_frames))
+            .tooltip(|window, cx| {
+                component::tooltip::Tooltip::new(
+                    t!("Larger FFT sizes resolve finer frequencies but take longer to fill.")
+                        .into_owned(),
+                )
+                .build(window, cx)
+            });
+        let footer = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::SPACE_1))
+            .child(meta)
+            .child(super::spectrum_controls::peak_hold_button(shell, cx));
+        let fft_buttons = div().flex().flex_wrap().gap(px(theme::SPACE_1)).children(
+            SpectrumSettings::SELECTABLE_FFT_SIZES
+                .into_iter()
+                .filter_map(|size| {
+                    let choice = SpectrumSettings::for_fft_size(size)?;
+                    Some(
+                        controls::button(format!("spectrum-size-{size}"), size.to_string())
+                            .density(Density::Compact)
+                            .choice(settings.fft_size == size)
+                            .on_click(controls::edit(
+                                this.clone(),
+                                crate::service::GraphEdit::SetBuiltin {
+                                    node,
+                                    state: crate::service::BuiltinState::SpectrumAnalyzer(choice),
+                                },
+                            )),
+                    )
+                }),
+        );
+        section = section.child(footer).child(fft_buttons);
+    } else {
+        section = section.child(super::spectrum_controls::peak_hold_button(shell, cx));
+    }
+
+    section.into_any_element()
 }
 
 /// Interpolate the measured spectrum curve at `hz` in the log-frequency domain.
@@ -169,11 +223,12 @@ pub(super) fn sample_spectrum_db(curve: SpectrumCurve<'_>, hz: f64) -> Option<f3
     (db > SPECTRUM_FLOOR_DB).then(|| db.clamp(SPECTRUM_FLOOR_DB, 0.))
 }
 
-fn probe_readout(hz: f64, measured_db: Option<f32>) -> String {
+fn probe_readout(hz: f64, measured_db: Option<f32>, live: bool) -> String {
     let freq_note = format_freq_with_note(hz);
     match measured_db {
         Some(db) => format!("{freq_note} · {db:.1} dBFS"),
-        None => freq_note,
+        None if live => format!("{freq_note} · -\u{221e} dBFS"),
+        None => format!("{freq_note} · \u{2014} dBFS"),
     }
 }
 
@@ -203,7 +258,7 @@ pub(super) fn paint_spectrum_plot(
         let db = spectrum.and_then(|curve| sample_spectrum_db(curve, hz));
         (at, hz, db)
     });
-    let readout = probe.map(|(_, hz, db)| probe_readout(hz, db));
+    let readout = probe.map(|(_, hz, db)| probe_readout(hz, db, spectrum.is_some()));
     let stroke = 1.0_f32;
     plot::clip(&plot, window, |window| {
         plot::frequency_grid(&plot, (MIN_HZ, MAX_HZ), stroke, window);
@@ -283,15 +338,18 @@ pub(super) fn paint_spectrum_captions(
     let area = plot_area(bounds);
     let size = theme::TEXT_XS;
     let top = area.origin.y + px(2.);
-    labels.paint_text(
-        "dBFS",
-        point(area.origin.x + px(3.), top),
-        size,
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
+    let has_readout = overlay.and_then(|o| o.readout.as_ref()).is_some();
+    if !has_readout {
+        labels.paint_text(
+            "dBFS",
+            point(area.origin.x + px(3.), top),
+            size,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
     if let Some(plot) = Plot::new(area) {
         let floor = f64::from(SPECTRUM_FLOOR_DB);
         for (db, tick) in DBFS_TICKS {
@@ -398,9 +456,13 @@ mod tests {
     }
 
     #[test]
-    fn probe_readout_shows_note_and_only_includes_dbfs_when_measured() {
-        assert_eq!(probe_readout(440., Some(-18.2)), "440 Hz (A4) · -18.2 dBFS");
-        assert_eq!(probe_readout(440., None), "440 Hz (A4)");
+    fn probe_readout_shows_note_and_truthful_dbfs_state() {
+        assert_eq!(
+            probe_readout(440., Some(-18.2), true),
+            "440 Hz (A4) · -18.2 dBFS"
+        );
+        assert_eq!(probe_readout(440., None, true), "440 Hz (A4) · -∞ dBFS");
+        assert_eq!(probe_readout(440., None, false), "440 Hz (A4) · — dBFS");
     }
 }
 
