@@ -765,7 +765,7 @@ fn paint_clock(
 /// assertions; the slot's own width is the bound, and a slot with no width
 /// left (a card squeezed by the layout) keeps the layout's face.
 fn shrunk_clock_face(size: f32, available: f32, shaped: f32) -> Option<f32> {
-    (available > 0. && shaped > available).then(|| size * available / shaped)
+    (available > 0. && shaped > available).then_some(size * available / shaped)
 }
 
 /// No playback reading yet: a selected track with a known length shows

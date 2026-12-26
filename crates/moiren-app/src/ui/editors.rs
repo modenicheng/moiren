@@ -320,7 +320,7 @@ fn parse_centered(text: &str, bare: bool) -> Option<f64> {
         _ => return None,
     };
     let percent: f64 = text[skip..].trim().parse().ok()?;
-    (percent.is_finite() && (0. ..=100.).contains(&percent)).then(|| direction * percent / 100.)
+    (percent.is_finite() && (0. ..=100.).contains(&percent)).then_some(direction * percent / 100.)
 }
 
 /// Editable text for a gain: exact digital silence is `-inf`, anything else

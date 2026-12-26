@@ -53,60 +53,6 @@ pub enum PlanSwapError {
     SignalActivation(#[from] moiren_signal::ActivateError),
 }
 
-#[cfg(test)]
-mod signal_tests;
-
-#[cfg(test)]
-mod main_io_tests {
-    use super::*;
-
-    fn schema(mode: IoMode, inputs: &[(u16, usize)], outputs: &[(u16, usize)]) -> IoSchema {
-        IoSchema {
-            mode,
-            inputs: inputs.iter().copied().collect(),
-            outputs: outputs.iter().copied().collect(),
-        }
-    }
-
-    #[test]
-    fn aux_input_plug_unplug_and_resize_do_not_affect_main_io_equality() {
-        let bare = schema(IoMode::Separate, &[(0, 1)], &[(0, 1)]);
-        let plugged = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
-        let stacked = schema(IoMode::Separate, &[(0, 1), (1, 5), (2, 3)], &[(0, 1)]);
-        assert!(IoSchema::main_io_eq(Some(&bare), Some(&plugged)));
-        assert!(IoSchema::main_io_eq(Some(&plugged), Some(&bare)));
-        assert!(IoSchema::main_io_eq(Some(&plugged), Some(&stacked)));
-    }
-
-    #[test]
-    fn main_input_width_output_table_and_mode_changes_are_still_rejected() {
-        let base = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
-        let main_width = schema(IoMode::Separate, &[(0, 2), (1, 2)], &[(0, 1)]);
-        let output_width = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 2)]);
-        let output_count = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1), (1, 1)]);
-        let mode = schema(IoMode::InPlace, &[(0, 1), (1, 2)], &[(0, 1)]);
-        for changed in [&main_width, &output_width, &output_count, &mode] {
-            assert!(!IoSchema::main_io_eq(Some(&base), Some(changed)));
-            assert!(!IoSchema::main_io_eq(Some(changed), Some(&base)));
-        }
-    }
-
-    #[test]
-    fn a_missing_main_input_never_compares_equal() {
-        let side_only = schema(IoMode::Separate, &[(1, 2)], &[(0, 1)]);
-        let other_side_only = schema(IoMode::Separate, &[(1, 3)], &[(0, 1)]);
-        let with_main = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
-        assert!(!IoSchema::main_io_eq(Some(&side_only), Some(&with_main)));
-        assert!(!IoSchema::main_io_eq(
-            Some(&side_only),
-            Some(&other_side_only)
-        ));
-        assert!(!IoSchema::main_io_eq(Some(&side_only), None));
-        assert!(!IoSchema::main_io_eq(None, Some(&with_main)));
-        assert!(IoSchema::main_io_eq(None, None));
-    }
-}
-
 #[derive(Clone, PartialEq, Eq)]
 struct IoSchema {
     mode: IoMode,
@@ -898,4 +844,58 @@ fn retire_swapped_plan<S: ProcessingSample>(
             _prepared_signals: prepared_signals,
         })
         .unwrap_or_else(|_| unreachable!("single producer reserved retire slot"));
+}
+
+#[cfg(test)]
+mod signal_tests;
+
+#[cfg(test)]
+mod main_io_tests {
+    use super::*;
+
+    fn schema(mode: IoMode, inputs: &[(u16, usize)], outputs: &[(u16, usize)]) -> IoSchema {
+        IoSchema {
+            mode,
+            inputs: inputs.iter().copied().collect(),
+            outputs: outputs.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn aux_input_plug_unplug_and_resize_do_not_affect_main_io_equality() {
+        let bare = schema(IoMode::Separate, &[(0, 1)], &[(0, 1)]);
+        let plugged = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
+        let stacked = schema(IoMode::Separate, &[(0, 1), (1, 5), (2, 3)], &[(0, 1)]);
+        assert!(IoSchema::main_io_eq(Some(&bare), Some(&plugged)));
+        assert!(IoSchema::main_io_eq(Some(&plugged), Some(&bare)));
+        assert!(IoSchema::main_io_eq(Some(&plugged), Some(&stacked)));
+    }
+
+    #[test]
+    fn main_input_width_output_table_and_mode_changes_are_still_rejected() {
+        let base = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
+        let main_width = schema(IoMode::Separate, &[(0, 2), (1, 2)], &[(0, 1)]);
+        let output_width = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 2)]);
+        let output_count = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1), (1, 1)]);
+        let mode = schema(IoMode::InPlace, &[(0, 1), (1, 2)], &[(0, 1)]);
+        for changed in [&main_width, &output_width, &output_count, &mode] {
+            assert!(!IoSchema::main_io_eq(Some(&base), Some(changed)));
+            assert!(!IoSchema::main_io_eq(Some(changed), Some(&base)));
+        }
+    }
+
+    #[test]
+    fn a_missing_main_input_never_compares_equal() {
+        let side_only = schema(IoMode::Separate, &[(1, 2)], &[(0, 1)]);
+        let other_side_only = schema(IoMode::Separate, &[(1, 3)], &[(0, 1)]);
+        let with_main = schema(IoMode::Separate, &[(0, 1), (1, 2)], &[(0, 1)]);
+        assert!(!IoSchema::main_io_eq(Some(&side_only), Some(&with_main)));
+        assert!(!IoSchema::main_io_eq(
+            Some(&side_only),
+            Some(&other_side_only)
+        ));
+        assert!(!IoSchema::main_io_eq(Some(&side_only), None));
+        assert!(!IoSchema::main_io_eq(None, Some(&with_main)));
+        assert!(IoSchema::main_io_eq(None, None));
+    }
 }
