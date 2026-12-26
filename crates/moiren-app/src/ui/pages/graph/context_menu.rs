@@ -96,7 +96,9 @@ impl ContextMenu {
 
 /// The identity actions over a node: delete, inspector, rename — the same
 /// effects the detail window and the inspector offered, now reachable in
-/// place. The tint palette rides above them, straight in the menu.
+/// place. The tint palette rides above them, straight in the menu. Delete
+/// on a card inside the current band removes the whole band in one undo
+/// step (`delete_node_or_band`).
 fn action_rows(this: Entity<StudioShell>, node: moiren_core::graph::NodeId) -> Vec<AnyElement> {
     use controls::*;
     vec![
@@ -109,9 +111,7 @@ fn action_rows(this: Entity<StudioShell>, node: moiren_core::graph::NodeId) -> V
                 let this = this.clone();
                 move |_, _, cx| {
                     this.update(cx, |shell, cx| {
-                        shell.state.update(cx, |state, _| {
-                            state.dispatch(AppRequest::EditGraph(GraphEdit::RemoveNode(node)))
-                        });
+                        shell.delete_node_or_band(node, cx);
                         shell.graph_view.context_menu = None;
                         cx.notify();
                     });

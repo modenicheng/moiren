@@ -374,6 +374,83 @@ fn graph_connection_cycle_drop_on_node_body_is_rejected(cx: &mut gpui_kit::TestA
     finish_service(runtime);
 }
 
+/// Undo outranks a live canvas gesture (audit SD-7; the 11-03 audit's
+/// leftover that undo only cancelled sliders, never `connection_drag`). A
+/// wire dragged off pan's output and held over gain's body would close a
+/// cycle, so its release dispatches nothing on its own — which makes it the
+/// clean probe for "the step took the gesture away": after the journal step
+/// the drag is gone, the release finds nothing to commit, and the undone
+/// topology is exactly the step's.
+#[gpui_kit::test]
+fn undo_during_a_connection_drag_cancels_the_gesture(cx: &mut gpui_kit::TestAppContext) {
+    use crate::service::{AppRequest, GraphEdit};
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    view.update(cx, |shell, cx| {
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    settle_panels(cx);
+    // A journaled edit gives the undo something to step back to: the rig's
+    // gain starts at digital zero, so 0.5 is a visible step.
+    let gain = view.update(cx, |shell, cx| {
+        shell.state.read(cx).snapshot.graph.nodes[1].id
+    });
+    view.update(cx, |shell, cx| {
+        shell.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(GraphEdit::SetGain {
+                node: gain,
+                gain: 0.5,
+            }))
+        });
+    });
+    wait_for_graph(&view, cx, |graph| {
+        graph.node(gain).is_some_and(|node| node.gain == 0.5)
+    });
+    let frame = canvas_frame(&view, cx);
+    let pan_anchor = frame.nodes[2].outputs[0];
+    let gain_card = frame.nodes[1].card;
+    let from = frame.bounds.origin + point(px(pan_anchor.0), px(pan_anchor.1));
+    let body = frame.bounds.origin
+        + point(
+            px(gain_card.origin.x + gain_card.size.width / 2.),
+            px(gain_card.origin.y + gain_card.size.height / 3.),
+        );
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(body, Some(MouseButton::Left), Modifiers::default());
+    render(cx);
+    view.update(cx, |shell, cx| {
+        assert!(shell.graph_gestures.connection_drag.is_some());
+        assert!(
+            shell.state.read(cx).snapshot.graph.can_undo,
+            "the journaled edit must be undoable"
+        );
+    });
+    // Undo while the wire is still held: the journal step is invoked
+    // directly, the keystroke routing is covered by the window-level tests.
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| shell.undo_redo_graph(false, window, cx));
+    });
+    wait_for_graph(&view, cx, |graph| {
+        graph.node(gain).is_some_and(|node| node.gain == 0.)
+    });
+    view.update(cx, |shell, _| {
+        assert!(
+            shell.graph_gestures.connection_drag.is_none(),
+            "undo must cancel the in-flight connection drag"
+        );
+    });
+    // The cancelled gesture's release must not dispatch anything.
+    cx.simulate_mouse_up(body, MouseButton::Left, Modifiers::default());
+    render(cx);
+    view.update(cx, |shell, cx| {
+        assert!(!shell.state.read(cx).pending_request);
+        assert_eq!(shell.state.read(cx).snapshot.graph.graph.edges().len(), 3);
+    });
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn graph_fader_wheel_track_click_grab_and_reset_leave_camera_unchanged(
     cx: &mut gpui_kit::TestAppContext,

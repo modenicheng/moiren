@@ -1506,7 +1506,8 @@ fn send_numeric_edit_commits_on_blur_and_rejects_invalid(cx: &mut TestAppContext
     );
     assert_eq!(editing, None, "blur closes the send editor");
 
-    // An invalid entry changes nothing on blur, and still closes.
+    // An invalid entry changes nothing on blur, and the editor stays open
+    // on the user's text: refused, with the accepted range as its hint.
     open(&view, cx);
     type_and_blur(&view, cx, &editor, "abc");
     let (value, editing) = gain(&view, cx);
@@ -1514,7 +1515,35 @@ fn send_numeric_edit_commits_on_blur_and_rejects_invalid(cx: &mut TestAppContext
         (20. * value.log10() + 18.5).abs() < 1e-9,
         "an invalid blur changes nothing"
     );
-    assert_eq!(editing, None);
+    assert_eq!(editing, Some(edge), "an invalid blur keeps the editor open");
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            editor.read(cx).value().as_ref(),
+            "abc",
+            "the refused text is kept, not silently discarded"
+        );
+        let hint = shell
+            .mixer
+            .presentation
+            .refused_entry
+            .as_deref()
+            .expect("a refused entry carries its range hint");
+        assert!(
+            hint.contains("120") && hint.contains("24") && hint.contains("-inf"),
+            "the send gain hint names the dB domain and silence: {hint}"
+        );
+    });
+    // Typing a valid value into the still-open refused editor commits it.
+    type_and_commit(&view, cx, &editor, "-24");
+    let (value, editing) = gain(&view, cx);
+    assert!(
+        (20. * value.log10() + 24.).abs() < 1e-9,
+        "the refused editor must still accept a valid value, got {value}"
+    );
+    assert_eq!(editing, None, "a valid entry closes the send editor");
+    assert!(!view.update(cx, |shell, _| {
+        shell.mixer.presentation.refused_entry.is_some()
+    }));
     finish_service(runtime);
 }
 
@@ -1698,15 +1727,39 @@ fn fader_readout_click_to_type_commits_valid_and_rejects_invalid(cx: &mut TestAp
     assert_eq!(editing, None, "a valid entry closes the editor");
 
     let (before, _) = gain(&view, cx);
+    open_editor(&view, cx, readout_of(id), |shell| {
+        shell.mixer.presentation.editing_value
+    });
     for rejected in ["abc", "99"] {
-        open_editor(&view, cx, readout_of(id), |shell| {
-            shell.mixer.presentation.editing_value
-        });
         type_and_commit(&view, cx, &editor, rejected);
         let (value, editing) = gain(&view, cx);
         assert_eq!(value, before, "\"{rejected}\" must change nothing");
-        assert_eq!(editing, None, "an invalid entry still closes the editor");
+        assert_eq!(
+            editing,
+            Some(id),
+            "an invalid entry keeps the editor open instead of silently closing"
+        );
+        view.update(cx, |shell, cx| {
+            assert_eq!(
+                editor.read(cx).value().as_ref(),
+                rejected,
+                "the refused text stays in the editor"
+            );
+            assert!(
+                shell.mixer.presentation.refused_entry.is_some(),
+                "the refused entry must show its range hint"
+            );
+        });
     }
+    // A valid entry in the still-open refused editor commits, closes it,
+    // and lifts the refusal (the original -inf path below stays intact).
+    type_and_commit(&view, cx, &editor, "-inf");
+    let (value, editing) = gain(&view, cx);
+    assert_eq!(value, 0., "a valid entry from the refused state lands");
+    assert_eq!(editing, None, "a valid entry closes the editor");
+    assert!(!view.update(cx, |shell, _| {
+        shell.mixer.presentation.refused_entry.is_some()
+    }));
 
     open_editor(&view, cx, readout_of(id), |shell| {
         shell.mixer.presentation.editing_value
@@ -1762,7 +1815,9 @@ fn fader_readout_blur_commits_valid_and_rejects_invalid(cx: &mut TestAppContext)
     );
     assert_eq!(editing, None, "blur closes the editor");
 
-    // An invalid entry changes nothing on blur, and still closes.
+    // An invalid entry changes nothing on blur and keeps the editor open on
+    // the user's text; the refused state lasts until the text parses or the
+    // user cancels it.
     let (before, _) = gain(&view, cx);
     for rejected in ["abc", "99"] {
         open_editor(&view, cx, readout_of(id), |shell| {
@@ -1774,7 +1829,33 @@ fn fader_readout_blur_commits_valid_and_rejects_invalid(cx: &mut TestAppContext)
             value, before,
             "blur with \"{rejected}\" must change nothing"
         );
-        assert_eq!(editing, None, "an invalid blur still closes the editor");
+        assert_eq!(
+            editing,
+            Some(id),
+            "an invalid blur keeps the editor open instead of silently closing"
+        );
+        view.update(cx, |shell, cx| {
+            assert_eq!(editor.read(cx).value().as_ref(), rejected);
+            let hint = shell
+                .mixer
+                .presentation
+                .refused_entry
+                .as_deref()
+                .expect("a refused entry carries its range hint");
+            assert!(
+                hint.contains("120") && hint.contains("24") && hint.contains("-inf"),
+                "the fader entry hint names the dB domain: {hint}"
+            );
+            // Cancel like Escape / moving on: the readout returns to the
+            // published value and the next click reopens a clean editor.
+            assert!(shell.cancel_open_entries(cx));
+            cx.notify();
+        });
+        poll(&view, cx);
+        assert_eq!(gain(&view, cx), (before, None));
+        assert!(!view.update(cx, |shell, _| {
+            shell.mixer.presentation.refused_entry.is_some()
+        }));
     }
     finish_service(runtime);
 }
@@ -1893,7 +1974,9 @@ fn fader_readout_commits_when_clicking_outside_the_editor(cx: &mut TestAppContex
     );
     assert_eq!(editing, None, "an outside click closes the editor");
 
-    // Invalid text: the outside click still closes, and changes nothing.
+    // Invalid text: the outside click changes nothing and the editor stays
+    // open on the user's text, marked refused — the click does not discard
+    // the entry behind the user's back.
     let (before, _) = gain(&view, cx);
     open_editor(&view, cx, readout_of(id), |shell| {
         shell.mixer.presentation.editing_value
@@ -1909,9 +1992,43 @@ fn fader_readout_commits_when_clicking_outside_the_editor(cx: &mut TestAppContex
         "an outside click with invalid text changes nothing"
     );
     assert_eq!(
-        editing, None,
-        "an invalid outside click still closes the editor"
+        editing,
+        Some(id),
+        "an invalid outside click keeps the editor open instead of silently closing"
     );
+    view.update(cx, |shell, cx| {
+        assert_eq!(editor.read(cx).value().as_ref(), "abc");
+        assert!(
+            shell.mixer.presentation.refused_entry.is_some(),
+            "the refused editor shows the range hint"
+        );
+    });
+
+    // Moving on to another readout is allowed and ends the refused editor
+    // without writing its text: the click lands the new editor cleanly.
+    let other = view.update(cx, |shell, _| shell.mixer.presentation.order[1]);
+    let other_center = cx.update(|window, _| window.find(readout_of(other)).bounds().center());
+    click(&view, cx, other_center);
+    let (value, editing) = gain(&view, cx);
+    assert_eq!(value, before, "moving on leaves the first value untouched");
+    assert_eq!(
+        editing,
+        Some(other),
+        "the refused editor closed and the other readout took the edit slot"
+    );
+    view.update(cx, |shell, cx| {
+        assert_eq!(shell.mixer.presentation.editing_value, Some(other));
+        assert!(
+            shell.mixer.presentation.refused_entry.is_none(),
+            "the new editor starts clean"
+        );
+        let other_input = &shell.mixer.presentation.value_inputs[&other];
+        assert_ne!(
+            other_input.read(cx).value().as_ref(),
+            "abc",
+            "the new editor is prefilled from the snapshot, not the old draft"
+        );
+    });
     finish_service(runtime);
 }
 
@@ -2057,13 +2174,43 @@ fn balance_label_click_to_type_commits_valid_and_rejects_invalid(cx: &mut TestAp
     type_and_blur(&view, cx, &editor, "150");
     let (value, editing) = balance(&view, cx);
     assert_eq!(value, 0., "an invalid blur changes nothing");
-    assert_eq!(editing, None, "an invalid blur still closes the editor");
+    assert_eq!(
+        editing,
+        Some(id),
+        "an invalid blur keeps the balance editor open"
+    );
+    view.update(cx, |shell, cx| {
+        assert_eq!(editor.read(cx).value().as_ref(), "150");
+        let hint = shell
+            .mixer
+            .presentation
+            .refused_entry
+            .as_deref()
+            .expect("the balance refusal names its grammar");
+        assert!(
+            hint.contains('C') && hint.contains("L / R") && hint.contains("100"),
+            "the balance hint names the accepted grammar: {hint}"
+        );
+        assert!(shell.cancel_open_entries(cx));
+        cx.notify();
+    });
+    poll(&view, cx);
+    assert_eq!(balance(&view, cx), (0., None));
 
     open_editor(&view, cx, label, editing_flag);
     type_and_commit(&view, cx, &editor, "150");
     let (value, editing) = balance(&view, cx);
     assert_eq!(value, 0., "\"150\" is out of range and changes nothing");
+    assert_eq!(editing, Some(id), "an invalid Enter keeps the editor open");
+    // A valid balance label in the still-open refused editor lands and
+    // closes it, lifting the refusal.
+    type_and_commit(&view, cx, &editor, "L 25");
+    let (value, editing) = balance(&view, cx);
+    assert!((value + 0.25).abs() < 1e-9, "\"L 25\" landed {value}");
     assert_eq!(editing, None);
+    assert!(!view.update(cx, |shell, _| {
+        shell.mixer.presentation.refused_entry.is_some()
+    }));
     finish_service(runtime);
 }
 
@@ -2129,6 +2276,16 @@ fn node_gain_and_pan_readouts_commit_their_own_parameters(cx: &mut TestAppContex
             (gain - 10f64.powf(6. / 20.)).abs() < 1e-9,
             "\"99\" is out of range and changes nothing"
         );
+        assert_eq!(
+            shell.mixer.presentation.editing_node_gain,
+            Some(gain_id),
+            "an invalid node gain entry stays open with its text"
+        );
+        assert!(
+            shell.mixer.presentation.refused_entry.is_some(),
+            "the refused node gain shows the dB domain hint"
+        );
+        assert!(shell.cancel_open_entries(cx));
     });
 
     view.update(cx, |shell, cx| {
@@ -2174,6 +2331,136 @@ fn node_gain_and_pan_readouts_commit_their_own_parameters(cx: &mut TestAppContex
         );
         assert_eq!(graph.node(pan_id).unwrap().mixer.balance, 0.);
         assert!(shell.mixer.presentation.editing_node_pan.is_none());
+    });
+    finish_service(runtime);
+}
+
+/// `docs/TODO.md` #2: Escape cancels an open numeric entry — including a
+/// refused one — without writing back: the readout returns to the published
+/// value and both the editing flag and the refusal clear.
+#[gpui_kit::test]
+fn escape_cancels_a_refused_fader_entry_without_writing_back(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    activate_window(cx);
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let id = view.update(cx, |shell, _| shell.mixer.presentation.order[0]);
+    let editor = view.update(cx, |shell, _| {
+        shell.mixer.presentation.value_inputs[&id].clone()
+    });
+    let before = view.update(cx, |shell, cx| {
+        shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .node(id)
+            .expect("strip node")
+            .mixer
+            .gain
+    });
+    open_editor(&view, cx, readout_of(id), |shell| {
+        shell.mixer.presentation.editing_value
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |input, cx| input.set_value("abc", window, cx));
+        window.render_frame(cx);
+    });
+    cx.simulate_keystrokes("enter");
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell.mixer.presentation.editing_value,
+            Some(id),
+            "the refused entry must be open before Escape is tested"
+        );
+        assert!(shell.mixer.presentation.refused_entry.is_some());
+        assert_eq!(editor.read(cx).value().as_ref(), "abc");
+    });
+
+    cx.simulate_keystrokes("escape");
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell.mixer.presentation.editing_value, None,
+            "Escape closes the refused editor"
+        );
+        assert!(
+            shell.mixer.presentation.refused_entry.is_none(),
+            "Escape lifts the refusal so the next open starts clean"
+        );
+        assert_eq!(
+            shell
+                .state
+                .read(cx)
+                .snapshot
+                .graph
+                .node(id)
+                .expect("strip node")
+                .mixer
+                .gain,
+            before,
+            "Escape writes nothing back"
+        );
+    });
+
+    // Reopening prefills the published value again, not the cancelled "abc".
+    open_editor(&view, cx, readout_of(id), |shell| {
+        shell.mixer.presentation.editing_value
+    });
+    view.update(cx, |shell, cx| {
+        assert_ne!(
+            editor.read(cx).value().as_ref(),
+            "abc",
+            "a fresh open prefills from the snapshot after a cancel"
+        );
+        assert!(shell.mixer.presentation.refused_entry.is_none());
+    });
+    finish_service(runtime);
+}
+
+/// `docs/TODO.md` #2: an untouched entry commits nothing — pressing Enter on
+/// the prefill closes the editor without a write-back or a journal step.
+#[gpui_kit::test]
+fn untouched_fader_entry_closes_without_writing_back(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(px(1600.), px(1000.)));
+    activate_window(cx);
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = WorkspaceView::Page(Page::Mixer);
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    poll(&view, cx);
+    let id = view.update(cx, |shell, _| shell.mixer.presentation.order[0]);
+    let (revision, can_undo) = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph;
+        (graph.candidate_revision, graph.can_undo)
+    });
+    open_editor(&view, cx, readout_of(id), |shell| {
+        shell.mixer.presentation.editing_value
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.simulate_keystrokes("enter");
+    poll(&view, cx);
+    view.update(cx, |shell, cx| {
+        assert_eq!(
+            shell.mixer.presentation.editing_value, None,
+            "Enter on the untouched prefill closes the editor"
+        );
+        assert!(shell.mixer.presentation.refused_entry.is_none());
+        let graph = &shell.state.read(cx).snapshot.graph;
+        assert_eq!(
+            graph.candidate_revision, revision,
+            "an untouched entry must not write back"
+        );
+        assert_eq!(graph.can_undo, can_undo, "and leaves no journal step");
     });
     finish_service(runtime);
 }

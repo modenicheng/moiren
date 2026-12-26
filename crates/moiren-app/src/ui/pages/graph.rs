@@ -333,25 +333,16 @@ impl StudioShell {
     /// never synthesizes one (issue #81). Same effect as the canvas's
     /// Escape handler.
     pub(crate) fn cancel_active_gesture(&mut self, cx: &mut Context<Self>) {
-        // A drag ended without its pointer event still commits: the offset
-        // rode the hot layer, so the cards keep where the drag put them,
-        // exactly as the per-frame writes used to (audit A-1).
-        let committed = self.commit_node_drag();
         self.graph_gestures.scroll_target = None;
-        let sliders_cancelled = self.cancel_active_drags(cx);
-        let cancelled = self.drag_active()
-            || committed
-            || self.graph_gestures.background_click.is_some()
-            || self.graph_gestures.media.is_some()
-            || sliders_cancelled;
-        self.graph_gestures.connection_drag = None;
+        let gestures_cancelled = self.cancel_canvas_gestures(cx);
+        // The camera-only gestures ride along on the Escape and lifecycle
+        // paths: a hand-tool pan or a pending background click makes no
+        // sense once the surface that owned the pointer is gone.
+        let camera_active = self.graph_gestures.pan_grab.is_some()
+            || self.graph_gestures.background_click.is_some();
         self.graph_gestures.pan_grab = None;
         self.graph_gestures.background_click = None;
-        self.graph_gestures.selection_drag = None;
-        self.graph_gestures.knob_drag = None;
-        self.graph_gestures.application = None;
-        self.graph_gestures.media = None;
-        self.graph_gestures.media_seek = None;
+        let cancelled = gestures_cancelled || camera_active;
         // Keyboard focus stays on the canvas while the page's popovers are
         // open, so Escape lands here: it dismisses them too. The session
         // popover and the context menu ride along — they can be open on
@@ -369,6 +360,45 @@ impl StudioShell {
         if cancelled || dismissed || settled_text {
             cx.notify();
         }
+    }
+
+    /// Cancels every in-flight canvas gesture that edits graph state or the
+    /// selection — the card drag (which commits where it put the cards,
+    /// like every other end of a drag), the rubber band, the connection
+    /// drag, knob drags, and the application-row and media-card gestures —
+    /// together with the mixer-style slider drags
+    /// ([`Self::cancel_active_drags`]). Camera-only gestures (the hand-tool
+    /// pan, a pending background click) and open popovers are left alone;
+    /// [`Self::cancel_active_gesture`] adds those for the Escape and
+    /// lifecycle paths, and the journal shortcuts use this half so a step
+    /// under a live drag (Ctrl+Z while a wire is being pulled) never leaves
+    /// a drag aiming at topology the undo just replaced (audit SD-7, 11-03
+    /// leftover). Returns whether any gesture was in flight, so the caller
+    /// can fold that into its notify decision.
+    pub(crate) fn cancel_canvas_gestures(&mut self, cx: &mut Context<Self>) -> bool {
+        // A drag ended without its pointer event still commits: the offset
+        // rode the hot layer, so the cards keep where the drag put them,
+        // exactly as the per-frame writes used to (audit A-1).
+        let committed = self.commit_node_drag();
+        let sliders_cancelled = self.cancel_active_drags(cx);
+        let cancelled = committed
+            || sliders_cancelled
+            || self.graph_gestures.selection_drag.is_some()
+            || self.graph_gestures.connection_drag.is_some()
+            || self.graph_gestures.knob_drag.is_some()
+            || self.graph_gestures.application.is_some()
+            || self.graph_gestures.media.is_some()
+            || self.graph_gestures.media_seek.is_some();
+        self.graph_gestures.connection_drag = None;
+        self.graph_gestures.selection_drag = None;
+        self.graph_gestures.knob_drag = None;
+        self.graph_gestures.application = None;
+        self.graph_gestures.media = None;
+        self.graph_gestures.media_seek = None;
+        if cancelled {
+            self.sync_drag_demand();
+        }
+        cancelled
     }
 
     pub(crate) fn clear_canvas_selection(&mut self) {
@@ -434,6 +464,31 @@ impl StudioShell {
     /// band — the context menu's identity actions act on this node alone.
     fn select_single_node(&mut self, node: moiren_core::graph::NodeId) {
         self.selection.select_node(node);
+    }
+
+    /// The context menu's delete: a right click on a card inside the current
+    /// band takes the whole band — one edit, one undo step, like Delete on
+    /// the selection — and clears the selection with it; a card outside the
+    /// band deletes alone and leaves the band as it was.
+    pub(crate) fn delete_node_or_band(
+        &mut self,
+        node: moiren_core::graph::NodeId,
+        cx: &mut Context<Self>,
+    ) {
+        let in_band = self.selection.nodes.contains(&node);
+        let targets: Vec<_> = if in_band {
+            self.selection.nodes.iter().copied().collect()
+        } else {
+            vec![node]
+        };
+        self.state.update(cx, |state, _| {
+            state.dispatch(AppRequest::EditGraph(
+                crate::service::GraphEdit::RemoveNodes(targets),
+            ))
+        });
+        if in_band {
+            self.selection.clear();
+        }
     }
 
     /// Jump navigation for "locate in graph" affordances (design 23 §3.6):
@@ -508,17 +563,19 @@ impl StudioShell {
         if let Some(id) = self.selection.node {
             self.selection.nodes.insert(id);
         }
-        let mut removed = false;
-        for id in self.selection.nodes.iter().copied().collect::<Vec<_>>() {
-            let removed_here = self.state.update(cx, |state, _| {
+        // The whole band goes in one edit — one candidate revision, one
+        // undo step — instead of one `RemoveNode` per card, which left the
+        // journal with as many steps as there were selected cards and let
+        // a rejected member split the deletion.
+        let band: Vec<_> = self.selection.nodes.iter().copied().collect();
+        let removed = !band.is_empty()
+            && self.state.update(cx, |state, _| {
                 state
                     .try_dispatch(AppRequest::EditGraph(
-                        crate::service::GraphEdit::RemoveNode(id),
+                        crate::service::GraphEdit::RemoveNodes(band),
                     ))
                     .is_ok()
             });
-            removed |= removed_here;
-        }
         if !removed {
             let edge_id = {
                 let graph = &self.state.read(cx).snapshot.graph.graph;

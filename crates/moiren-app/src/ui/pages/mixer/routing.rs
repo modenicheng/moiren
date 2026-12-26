@@ -933,6 +933,7 @@ fn send_slot(
                     &shell.mixer.presentation.send_inputs[&id],
                     px(9.),
                     TextAlign::Right,
+                    shell.mixer.presentation.refused_entry.as_deref(),
                 )),
         );
     } else {
@@ -1011,6 +1012,7 @@ fn start_send_edit(
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
     move |_, window, cx| {
         this.update(cx, |shell, cx| {
+            shell.cancel_open_entries(cx);
             if let Some(input) = shell.mixer.presentation.send_inputs.get(&id) {
                 input.update(cx, |input, cx| input.select_all(window, cx));
                 input.read(cx).focus_handle(cx).focus(window, cx);

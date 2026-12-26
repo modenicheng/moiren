@@ -2707,6 +2707,99 @@ fn deleting_processors_and_reconnecting_a_direct_route_changes_audio() {
     assert_eq!(service.preparation().gain_pan_nodes(), None);
     assert_eq!(render(&service), vec![1.0; 16]);
 }
+
+/// `RemoveNodes` is one transaction and one undo step. The batch removes
+/// every target in a stable order (duplicates collapse), and each target
+/// takes with it exactly what a single `RemoveNode` would have released —
+/// its edges, its state and the Bus input its outgoing wire occupied —
+/// inside one candidate revision. A target that no longer exists rejects
+/// the whole batch with the candidate untouched, and one undo brings the
+/// entire batch back.
+#[test]
+fn remove_nodes_is_one_atomic_edit_and_one_undo_step() {
+    let mut service = ServiceGraph::default();
+    let (source, gain, pan, sink) = ids(&service);
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Bus,
+            channels: 2,
+        })
+        .unwrap();
+    let bus = service.snapshot.graph.nodes().last().unwrap().id();
+    service.edit(GraphEdit::AddBusInput(bus)).unwrap();
+    service.edit(GraphEdit::AddBusInput(bus)).unwrap();
+    let (pan_out, bus_extra_in) = {
+        let graph = &service.snapshot.graph;
+        (
+            graph.get_node(pan).unwrap().outputs()[0].id(),
+            graph.get_node(bus).unwrap().inputs()[1].id(),
+        )
+    };
+    service
+        .edit(GraphEdit::Connect {
+            source: pan_out,
+            destination: bus_extra_in,
+        })
+        .unwrap();
+    let before = service.snapshot();
+    assert_eq!(before.graph.edges().len(), 4);
+    assert_eq!(before.graph.get_node(bus).unwrap().inputs().len(), 2);
+
+    // Duplicate targets and selection order do not change the edit.
+    let structural = service
+        .edit(GraphEdit::RemoveNodes(vec![pan, gain, pan]))
+        .unwrap();
+    assert!(structural, "a batch removal rebuilds the plan");
+    let after = service.snapshot();
+    assert_eq!(
+        after.candidate_revision,
+        before.candidate_revision + 1,
+        "the batch is one candidate revision"
+    );
+    for gone in [gain, pan] {
+        assert!(after.graph.get_node(gone).is_err(), "{gone:?} removed");
+        assert!(after.nodes.iter().all(|state| state.id != gone));
+        assert!(!after.preparing_nodes.contains(&gone));
+    }
+    assert!(after.graph.get_node(source).is_ok());
+    assert!(after.graph.get_node(sink).is_ok());
+    assert!(
+        after.graph.edges().is_empty(),
+        "every edge either removed node touched went with it"
+    );
+    assert_eq!(
+        after.graph.get_node(bus).unwrap().inputs().len(),
+        1,
+        "pan's wire released the Bus input it occupied"
+    );
+    for neighbour in [bus, sink] {
+        assert!(
+            after.preparing_nodes.contains(&neighbour),
+            "{neighbour:?} lost an input and re-prepares"
+        );
+    }
+
+    // A stale target rejects the whole batch: the removal of the valid
+    // member must not survive it.
+    let cause = service
+        .edit(GraphEdit::RemoveNodes(vec![source, pan]))
+        .unwrap_err();
+    assert!(!cause.is_empty());
+    let untouched = service.snapshot();
+    assert_eq!(untouched.graph, after.graph);
+    assert_eq!(untouched.nodes, after.nodes);
+    assert_eq!(untouched.candidate_revision, after.candidate_revision);
+    assert!(untouched.graph.get_node(source).is_ok());
+
+    // One undo restores the whole batch exactly as it was.
+    assert!(service.undo());
+    let restored = service.snapshot();
+    assert_eq!(restored.graph, before.graph);
+    assert_eq!(restored.nodes, before.nodes);
+    assert!(restored.graph.get_node(gain).is_ok() && restored.graph.get_node(pan).is_ok());
+    assert_eq!(restored.graph.get_node(bus).unwrap().inputs().len(), 2);
+}
+
 #[test]
 fn bus_input_and_additional_gain_nodes_are_compiled_with_individual_values() {
     let mut service = ServiceGraph::default();

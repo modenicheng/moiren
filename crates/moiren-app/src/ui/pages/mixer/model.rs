@@ -55,6 +55,14 @@ pub(crate) struct MixerPresentation {
     /// Pan-node position editors, likewise separate from the strip fader.
     pub node_pan_inputs: BTreeMap<NodeId, Entity<component::input::InputState>>,
     pub editing_node_pan: Option<NodeId>,
+    /// The open editor refused its text (Enter or blur with an entry that
+    /// does not parse or lies outside its domain): the editor stays mounted
+    /// on the user's text with the danger underline, and this carries the
+    /// accepted range or format to show. Lifted by a valid commit, by
+    /// Escape, or by moving on to another edit. One slot serves every
+    /// family because only one editor is ever open: an outside press
+    /// commits the previous one before a new `on_start` runs.
+    pub refused_entry: Option<SharedString>,
     pub sends_collapsed: bool,
     /// The one open input dropdown (checkbox multi-select) and the input row
     /// rect it hangs from, in window pixels. `None` = every strip's dropdown
@@ -138,6 +146,7 @@ impl MixerPresentation {
             editing_node_gain: None,
             node_pan_inputs: BTreeMap::new(),
             editing_node_pan: None,
+            refused_entry: None,
             sends_collapsed: false,
             input_popover: None,
             input_popover_scroll: ScrollHandle::default(),
@@ -259,6 +268,16 @@ impl StudioShell {
         clear_editing(&mut self.mixer.presentation.editing_node_pan, |id| {
             kind_of(*id) == Some(NodeKind::Pan)
         });
+        // A refusal only belongs to an open editor: once the last family's
+        // flag dropped (its target vanished), nothing is left to mark.
+        if self.mixer.presentation.editing_send.is_none()
+            && self.mixer.presentation.editing_value.is_none()
+            && self.mixer.presentation.editing_balance.is_none()
+            && self.mixer.presentation.editing_node_gain.is_none()
+            && self.mixer.presentation.editing_node_pan.is_none()
+        {
+            self.mixer.presentation.refused_entry = None;
+        }
         for node in &graph.nodes {
             if !self.mixer.presentation.order.contains(&node.id) {
                 self.mixer.presentation.order.push(node.id);

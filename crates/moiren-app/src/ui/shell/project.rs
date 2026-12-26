@@ -443,8 +443,10 @@ impl StudioShell {
         self.inspector.update(cx, |inspector, _| {
             inspector.node_name_editing = None;
             inspector.dials.editing = None;
+            inspector.dials.refused = None;
             inspector.dials.slots.clear();
         });
+        self.mixer.presentation.refused_entry = None;
         self.mixer.presentation.order.clear();
         if let Some(graph) = &document.graph {
             let restored = graph.to_graph()?;
@@ -534,6 +536,7 @@ pub(super) fn startup_recovery(
                         move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 shell.project_io.startup_recovery = None;
+                                shell.quarantine_corrupt_autosave(cx);
                                 cx.notify();
                             });
                         },

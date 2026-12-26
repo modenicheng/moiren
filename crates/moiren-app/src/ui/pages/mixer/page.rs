@@ -89,6 +89,7 @@ pub(crate) struct StripKey {
     position: usize,
     editing_value: bool,
     editing_balance: bool,
+    refused_entry: Option<SharedString>,
     /// Registered meter geometry goes stale under scroll just like under any
     /// other layout change, so the offset of the strip's own container rides
     /// in the key — the main strip row or the dock, per kind.
@@ -110,6 +111,7 @@ impl PartialEq for StripKey {
             && self.position == other.position
             && self.editing_value == other.editing_value
             && self.editing_balance == other.editing_balance
+            && self.refused_entry == other.refused_entry
             && self.scroll == other.scroll
             && self.meters == other.meters
             && self.faulted == other.faulted
@@ -132,6 +134,16 @@ impl StripPanel {
         // main row: a stale container's offset would freeze the strip's
         // cached paint (scroll-under-cache) on the other container's scroll.
         let docked = node.is_ok_and(|node| matches!(node.kind(), NodeKind::Bus | NodeKind::Sink));
+        let editing_value = shell
+            .mixer
+            .presentation
+            .fader_editor(crate::ui::editors::EditSurface::Strip)
+            == Some(id);
+        let editing_balance = shell
+            .mixer
+            .presentation
+            .balance_editor(crate::ui::editors::EditSurface::Strip)
+            == Some(id);
         StripKey {
             id,
             graph: snapshot.graph.clone(),
@@ -146,16 +158,13 @@ impl StripPanel {
                 .iter()
                 .position(|node| *node == id)
                 .unwrap_or(0),
-            editing_value: shell
-                .mixer
-                .presentation
-                .fader_editor(crate::ui::editors::EditSurface::Strip)
-                == Some(id),
-            editing_balance: shell
-                .mixer
-                .presentation
-                .balance_editor(crate::ui::editors::EditSurface::Strip)
-                == Some(id),
+            editing_value,
+            editing_balance,
+            refused_entry: if editing_value || editing_balance {
+                shell.mixer.presentation.refused_entry.clone()
+            } else {
+                None
+            },
             scroll: if docked {
                 shell.mixer.dock_scroll.offset()
             } else {

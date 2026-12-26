@@ -190,7 +190,7 @@ fn strip_body(
                     entry.mixer.gain,
                     cx,
                 )),
-                editing,
+                EditState::of(editing, shell.mixer.presentation.refused_entry.as_deref()),
                 &shell.mixer.presentation.value_inputs[&id],
                 start_value_edit(
                     cx.entity(),

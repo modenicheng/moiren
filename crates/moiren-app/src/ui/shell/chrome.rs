@@ -216,6 +216,7 @@ impl CachedPanel for ToolbarPanel {
 pub(crate) struct StatusbarKey {
     snapshot: PublishRef<crate::service::AppSnapshot>,
     dispatch_error: Option<UiFailure>,
+    autosave_error: Option<project::ProjectMessage>,
 }
 
 pub(crate) struct StatusbarPanel;
@@ -226,9 +227,14 @@ impl CachedPanel for StatusbarPanel {
 
     fn key(&self, shell: &StudioShell, cx: &App) -> Self::Key {
         let state = shell.state.read(cx);
+        let autosave_error = match &shell.project_io.message {
+            Some(message @ project::ProjectMessage::AutoSaveFailed { .. }) => Some(message.clone()),
+            _ => None,
+        };
         Self::Key {
             snapshot: PublishRef::new(Arc::clone(&state.snapshot)),
             dispatch_error: state.dispatch_error.clone(),
+            autosave_error,
         }
     }
 
@@ -386,6 +392,15 @@ pub(super) fn statusbar(shell: &StudioShell, cx: &Context<StudioShell>) -> State
                     super::fault_popover::has_unlocated(shell.state.read(cx)),
                     |view| view.child(fault_summary(shell, cx)),
                 )
+                .when_some(
+                    match &shell.project_io.message {
+                        Some(message @ project::ProjectMessage::AutoSaveFailed { .. }) => {
+                            Some(message.clone())
+                        }
+                        _ => None,
+                    },
+                    |view, message| view.child(autosave_error_summary(message, cx)),
+                )
                 .child(status::clock_item(shell, cx))
                 .children(status::plugin_scan_item(shell, cx)),
         )
@@ -460,6 +475,60 @@ fn fault_summary(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoEle
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::DANGER)
                 .child(summary),
+        )
+        .gpui_test_observe()
+}
+
+/// Surfaces a background autosave failure in the status bar so it is never
+/// hidden solely inside the closed Project popover. Clicking opens the
+/// Project popover where the full failure detail and explicit Save live.
+fn autosave_error_summary(
+    message: project::ProjectMessage,
+    cx: &Context<StudioShell>,
+) -> impl IntoElement {
+    let this = cx.entity();
+    let detail = project::message_text(&message);
+    div()
+        .id("statusbar-autosave-error")
+        .flex()
+        .flex_initial()
+        .min_w_0()
+        .max_w(px(220.))
+        .items_center()
+        .gap(px(theme::SPACE_1_5))
+        .overflow_x_hidden()
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            this.update(cx, |shell, cx| {
+                shell.chrome.project_menu = true;
+                cx.notify();
+            })
+        })
+        .tooltip(move |window, cx| {
+            component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+        })
+        .child(
+            div()
+                .flex_none()
+                .size(px(14.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::DANGER)
+                .text_color(theme::controls::ON_ACCENT)
+                .text_size(px(theme::TEXT_TINY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("!"),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_x_hidden()
+                .text_size(px(theme::TEXT_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::DANGER)
+                .child(t!("Auto-save failed")),
         )
         .gpui_test_observe()
 }

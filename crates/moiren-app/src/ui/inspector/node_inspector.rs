@@ -586,35 +586,56 @@ fn channel_strip(
                 .child(fader(&slot.state, &slot.behavior, cx)),
         )
         .child(inspector_caption(t!("Fader")))
-        .child(
-            editable_value(
-                format!("inspector-fader-{id:?}"),
-                db_text(fader_readout_gain(Some(slot), entry.mixer.gain, cx)),
+        .child({
+            let state = EditState::of(
                 shell
                     .mixer
                     .presentation
                     .fader_editor(EditSurface::Inspector)
                     == Some(id),
-                &shell.mixer.presentation.value_inputs[&id],
-                start_value_edit(
-                    cx.entity(),
-                    EditSurface::Inspector,
-                    EditableValueFamily::Fader,
-                    id,
-                    move |graph| {
-                        graph
-                            .node(id)
-                            .map(|node| gain_db_text(node.mixer.gain))
-                            .unwrap_or_default()
-                    },
-                ),
-                px(theme::TEXT_CAPTION),
-                TextAlign::Center,
-            )
-            .w_full()
-            .font_family(theme::FONT_MONO)
-            .gpui_test_observe(),
-        );
+                shell.mixer.presentation.refused_entry.as_deref(),
+            );
+            let hint = match state {
+                EditState::Refused(hint) => Some(hint),
+                EditState::Open | EditState::Closed => None,
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    editable_value(
+                        format!("inspector-fader-{id:?}"),
+                        db_text(fader_readout_gain(Some(slot), entry.mixer.gain, cx)),
+                        state,
+                        &shell.mixer.presentation.value_inputs[&id],
+                        start_value_edit(
+                            cx.entity(),
+                            EditSurface::Inspector,
+                            EditableValueFamily::Fader,
+                            id,
+                            move |graph| {
+                                graph
+                                    .node(id)
+                                    .map(|node| gain_db_text(node.mixer.gain))
+                                    .unwrap_or_default()
+                            },
+                        ),
+                        px(theme::TEXT_CAPTION),
+                        TextAlign::Center,
+                    )
+                    .w_full()
+                    .font_family(theme::FONT_MONO)
+                    .gpui_test_observe(),
+                )
+                // The inspector column has room under the editor, so
+                // the refused entry's range shows here outright; the
+                // compact strip boxes carry it as the tooltip instead.
+                .when_some(hint, |column, hint| {
+                    column.child(entry_hint_line(hint).text_center())
+                })
+        });
     div()
         .flex()
         .gap(px(theme::SPACE_2))

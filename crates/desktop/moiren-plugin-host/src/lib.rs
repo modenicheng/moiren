@@ -57,8 +57,8 @@ use moiren_engine::{
     processor::{PluginSettings, PreparedPluginInstance},
 };
 use moiren_plugins::{
-    PluginDescriptor, PluginError, PluginInstance, PluginInstanceId, PluginParameterSpec,
-    PluginProcessAudio, PluginProcessError, spec::PluginParamEvent,
+    PluginController, PluginDescriptor, PluginError, PluginInstance, PluginInstanceId,
+    PluginParameterSpec, PluginProcessAudio, PluginProcessError, spec::PluginParamEvent,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -102,6 +102,11 @@ pub(crate) enum UiCommand {
         sample_rate: f64,
         max_block_frames: usize,
         preset: Option<Arc<[u8]>>,
+        // Factory preset index (`PluginSettings::preset_program`). It travels
+        // with the chunk because the app layer validates that at most one
+        // form is set, and the host must honour whichever is present — the
+        // same contract the engine's single-owner construction upholds.
+        preset_program: Option<u32>,
         reply: mpsc::SyncSender<Result<PreparedPayload, PluginError>>,
     },
     CancelInstantiate(u64),
@@ -120,6 +125,25 @@ pub(crate) enum UiCommand {
         reply: mpsc::SyncSender<Vec<(NodeId, Arc<[u8]>)>>,
     },
     Shutdown,
+}
+
+/// Restores a freshly split-instantiated plugin to the configuration the
+/// candidate graph carries, in the same order as the engine's single-owner
+/// construction (`PluginProcessor::new`): a captured state chunk first, then
+/// a factory preset index. Every failure is the plugin's own and propagates
+/// so the caller can tear the half-built instance down and report it.
+pub(crate) fn restore_controller_state(
+    controller: &mut dyn PluginController,
+    preset: Option<&[u8]>,
+    preset_program: Option<u32>,
+) -> Result<(), PluginError> {
+    if let Some(bytes) = preset {
+        controller.load_state(bytes)?;
+    }
+    if let Some(program) = preset_program {
+        controller.select_preset(program)?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -323,6 +347,30 @@ impl Drop for PluginUiHost {
     }
 }
 
+/// The command `instantiate` hands to the STA thread. Kept as a function so
+/// a test can pin that every `PluginSettings` restore field — the chunk and
+/// the factory program — travels with it; dropping one here silently
+/// discards the user's preset selection on the desktop host.
+fn instantiate_command(
+    req_id: u64,
+    node: NodeId,
+    settings: &PluginSettings,
+    sample_rate: f64,
+    max_block_frames: usize,
+    reply: mpsc::SyncSender<Result<PreparedPayload, PluginError>>,
+) -> UiCommand {
+    UiCommand::Instantiate {
+        req_id,
+        node,
+        descriptor: Box::new(settings.descriptor.clone()),
+        sample_rate,
+        max_block_frames,
+        preset: settings.preset.clone(),
+        preset_program: settings.preset_program,
+        reply,
+    }
+}
+
 impl PluginLifecycleHost for PluginUiHost {
     fn instantiate(
         &self,
@@ -341,15 +389,14 @@ impl PluginLifecycleHost for PluginUiHost {
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx
-            .send(UiCommand::Instantiate {
+            .send(instantiate_command(
                 req_id,
                 node,
-                descriptor: Box::new(settings.descriptor.clone()),
+                settings,
                 sample_rate,
                 max_block_frames,
-                preset: settings.preset.clone(),
-                reply: reply_tx,
-            })
+                reply_tx,
+            ))
             .map_err(|_| PluginError::Init("plugin UI thread disconnected".into()))?;
         self.wake.wake();
 
@@ -388,7 +435,27 @@ impl PluginLifecycleHost for PluginUiHost {
 mod tests {
     use super::*;
     use moiren_core::graph::{LogicalGraph, NodeKind};
-    use moiren_plugins::spec::{PluginBusLayout, PluginDescriptor, PluginFormat};
+    use moiren_plugins::{
+        EditorHostCallbacks, EditorSize, RawWindowHandle,
+        spec::{PluginBusLayout, PluginDescriptor, PluginFormat},
+    };
+
+    fn missing_descriptor() -> PluginDescriptor {
+        PluginDescriptor {
+            format: PluginFormat::Vst3,
+            path: std::path::PathBuf::from("nonexistent.vst3"),
+            id: "00000000000000000000000000000000".into(),
+            name: "Missing".into(),
+            vendor: String::new(),
+            version: String::new(),
+            input_channels: 2,
+            output_channels: 2,
+            is_synth: false,
+            has_editor: true,
+            categories: Vec::new(),
+            buses: PluginBusLayout::default(),
+        }
+    }
 
     #[test]
     fn sta_host_spawns_cancels_cleanly_and_shuts_down() {
@@ -401,20 +468,7 @@ mod tests {
         let token = CancellationToken::default();
         token.cancel();
         let settings = PluginSettings {
-            descriptor: PluginDescriptor {
-                format: PluginFormat::Vst3,
-                path: std::path::PathBuf::from("nonexistent.vst3"),
-                id: "00000000000000000000000000000000".into(),
-                name: "Missing".into(),
-                vendor: String::new(),
-                version: String::new(),
-                input_channels: 2,
-                output_channels: 2,
-                is_synth: false,
-                has_editor: true,
-                categories: Vec::new(),
-                buses: PluginBusLayout::default(),
-            },
+            descriptor: missing_descriptor(),
             parameters: Vec::new(),
             preset: None,
             preset_program: None,
@@ -429,5 +483,155 @@ mod tests {
 
         host.shutdown();
         host.shutdown();
+    }
+
+    #[test]
+    fn instantiate_command_carries_the_factory_program_alongside_the_chunk() {
+        let mut graph = LogicalGraph::new();
+        let node = graph.create_node(NodeKind::Plugin, 2).expect("node");
+        let (reply, _keepalive) = mpsc::sync_channel(1);
+        for (preset, preset_program) in [(None, Some(4)), (Some(Arc::<[u8]>::from([1u8])), None)] {
+            let settings = PluginSettings {
+                descriptor: missing_descriptor(),
+                parameters: Vec::new(),
+                preset: preset.clone(),
+                preset_program,
+                state_revision: 0,
+            };
+            let UiCommand::Instantiate {
+                preset: sent_preset,
+                preset_program: sent_program,
+                ..
+            } = instantiate_command(7, node, &settings, 48_000.0, 256, reply.clone())
+            else {
+                panic!("instantiate must produce an Instantiate command");
+            };
+            assert_eq!(sent_preset, preset);
+            assert_eq!(sent_program, preset_program);
+        }
+    }
+
+    /// Controller double that records the restore calls in order. Only the
+    /// restore surface matters here; the editor half is never reached.
+    struct RecordingController {
+        descriptor: PluginDescriptor,
+        calls: Vec<String>,
+        rejected_program: Option<u32>,
+    }
+
+    impl RecordingController {
+        fn new(rejected_program: Option<u32>) -> Self {
+            Self {
+                descriptor: missing_descriptor(),
+                calls: Vec::new(),
+                rejected_program,
+            }
+        }
+    }
+
+    impl PluginController for RecordingController {
+        fn descriptor(&self) -> &PluginDescriptor {
+            &self.descriptor
+        }
+
+        fn parameters(&self) -> &[PluginParameterSpec] {
+            &[]
+        }
+
+        fn has_editor(&self) -> bool {
+            false
+        }
+
+        fn is_editor_open(&self) -> bool {
+            false
+        }
+
+        fn open_editor(
+            &mut self,
+            _parent: RawWindowHandle,
+            _scale: f32,
+            _callbacks: Arc<dyn EditorHostCallbacks>,
+        ) -> Result<EditorSize, PluginError> {
+            Err(PluginError::Init(
+                "no editor on the recording controller".into(),
+            ))
+        }
+
+        fn close_editor(&mut self) {}
+
+        fn set_editor_scale(&mut self, _scale: f32) -> Result<Option<EditorSize>, PluginError> {
+            Ok(None)
+        }
+
+        fn resize_editor(&mut self, _size: EditorSize) -> Result<EditorSize, PluginError> {
+            Err(PluginError::Init(
+                "no editor on the recording controller".into(),
+            ))
+        }
+
+        fn idle(&mut self) {}
+
+        fn load_state(&mut self, data: &[u8]) -> Result<(), PluginError> {
+            self.calls.push(format!("load_state:{data:?}"));
+            Ok(())
+        }
+
+        fn save_state(&self) -> Result<Option<Vec<u8>>, PluginError> {
+            Ok(None)
+        }
+
+        fn preset_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn select_preset(&mut self, index: u32) -> Result<(), PluginError> {
+            self.calls.push(format!("select_preset:{index}"));
+            if self.rejected_program == Some(index) {
+                return Err(PluginError::State("program rejected by plugin".into()));
+            }
+            Ok(())
+        }
+
+        fn parameter_value(&self, _id: u32) -> Result<Option<f64>, PluginError> {
+            Ok(None)
+        }
+
+        fn take_state_dirty(&mut self) -> bool {
+            false
+        }
+
+        fn reclaim_audio(&mut self, audio: Box<dyn PluginInstance>) {
+            drop(audio);
+        }
+    }
+
+    #[test]
+    fn restore_selects_the_factory_program_when_no_chunk_is_set() {
+        let mut controller = RecordingController::new(None);
+        restore_controller_state(&mut controller, None, Some(3)).expect("program restore");
+        assert_eq!(controller.calls, ["select_preset:3"]);
+    }
+
+    #[test]
+    fn restore_applies_the_chunk_before_the_factory_program() {
+        let mut controller = RecordingController::new(None);
+        restore_controller_state(&mut controller, Some(&[7, 8]), Some(1)).expect("restore");
+        assert_eq!(controller.calls, ["load_state:[7, 8]", "select_preset:1"]);
+    }
+
+    #[test]
+    fn restore_with_nothing_configured_leaves_the_instance_untouched() {
+        let mut controller = RecordingController::new(None);
+        restore_controller_state(&mut controller, None, None).expect("no-op restore");
+        assert!(controller.calls.is_empty());
+    }
+
+    #[test]
+    fn restore_propagates_a_rejected_factory_program() {
+        let mut controller = RecordingController::new(Some(2));
+        let err = restore_controller_state(&mut controller, None, Some(2))
+            .expect_err("a rejected program fails the restore");
+        assert!(matches!(err, PluginError::State(_)));
+        assert_eq!(controller.calls, ["select_preset:2"]);
     }
 }

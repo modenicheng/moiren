@@ -59,7 +59,10 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-use super::{PluginLiveStatus, PreparedPayload, SharedHostState, UiCommand, icons::StripIcon};
+use super::{
+    PluginLiveStatus, PreparedPayload, SharedHostState, UiCommand, icons::StripIcon,
+    restore_controller_state,
+};
 use caption_strip::{BG_COLOR, StripButton, wrapper_wndproc};
 use editor_window::{HostCallbacks, ResizeControl, WrapperWindow, container_wndproc};
 
@@ -473,6 +476,7 @@ impl StaState {
                 sample_rate,
                 max_block_frames,
                 preset,
+                preset_program,
                 reply,
             } => {
                 if self.cancelled_reqs.borrow_mut().remove(&req_id) || self.should_quit.get() {
@@ -487,8 +491,13 @@ impl StaState {
                         return;
                     }
                 };
-                if let Some(bytes) = preset.as_deref()
-                    && let Err(err) = controller.load_state(bytes)
+                // Same restore order as the engine's single-owner plugin
+                // construction: state chunk, then factory program. Both run
+                // before the live values below are read, so a restored preset
+                // seeds the automation bank rather than being overwritten by
+                // the scan-time defaults.
+                if let Err(err) =
+                    restore_controller_state(controller.as_mut(), preset.as_deref(), preset_program)
                 {
                     controller.reclaim_audio(audio);
                     let _ = reply.send(Err(err));

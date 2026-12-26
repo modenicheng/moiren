@@ -176,7 +176,7 @@ pub(crate) fn balance(
             editable_value(
                 SharedString::from(format!("balance-label-{id:?}")),
                 balance_text(value),
-                editing,
+                EditState::of(editing, shell.mixer.presentation.refused_entry.as_deref()),
                 &shell.mixer.presentation.balance_inputs[&id],
                 start_value_edit(
                     cx.entity(),

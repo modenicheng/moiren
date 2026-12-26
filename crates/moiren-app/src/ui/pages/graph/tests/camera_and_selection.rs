@@ -561,6 +561,68 @@ fn graph_rubber_band_selects_then_delete_removes_the_whole_selection(
     finish_service(runtime);
 }
 
+/// Delete on a band is one journal step, not one per card: the band used to
+/// go as one `RemoveNode` per card, so undo brought the cards back one at a
+/// time. One undo now restores the whole band with its wiring.
+#[gpui_kit::test]
+fn graph_delete_on_a_band_is_a_single_undo_step(cx: &mut gpui_kit::TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.update(|window, _| window.resize(size(px(1440.), px(900.))));
+    view.update(cx, |shell, cx| {
+        let nodes = shell
+            .state
+            .read(cx)
+            .snapshot
+            .graph
+            .graph
+            .topological_order()
+            .unwrap();
+        for (index, id) in nodes.iter().enumerate() {
+            shell
+                .graph_view
+                .node_positions
+                .insert(*id, (80. + index as f32 * 230., 60.));
+        }
+        shell.graph_view.camera = Camera {
+            pan_x: 0.,
+            pan_y: 0.,
+            zoom: 1.,
+            adjusted: true,
+        };
+        shell.chrome.sidebar_open = false;
+        shell.chrome.inspector_open = false;
+        cx.notify();
+    });
+    settle_panels(cx);
+    let frame = canvas_frame(&view, cx);
+    let start = frame.bounds.origin + point(px(20.), px(10.));
+    let end = frame.bounds.origin + point(px(500.), px(170.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    render(cx);
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    view.update(cx, |shell, _| assert_eq!(shell.selection.nodes.len(), 2));
+    render(cx);
+    let before = view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph;
+        (graph.graph.clone(), graph.nodes.clone())
+    });
+    cx.simulate_keystrokes("delete");
+    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 2);
+    // One journal step brings the whole band back, edges and states included.
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| shell.undo_redo_graph(false, window, cx));
+    });
+    wait_for_graph(&view, cx, |graph| graph.nodes.len() == 4);
+    view.update(cx, |shell, cx| {
+        let graph = &shell.state.read(cx).snapshot.graph;
+        assert_eq!(graph.graph, before.0);
+        assert_eq!(graph.nodes, before.1);
+        assert!(graph.can_redo, "the single step is redoable as a whole");
+    });
+    finish_service(runtime);
+}
+
 #[gpui_kit::test]
 fn graph_curved_wire_click_after_fit_selects_real_edge_without_changing_topology(
     cx: &mut gpui_kit::TestAppContext,

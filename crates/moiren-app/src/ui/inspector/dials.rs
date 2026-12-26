@@ -5,13 +5,14 @@ use crate::service::{
     GraphSnapshot, InputSelection, SidechainParameter,
 };
 use crate::ui::editors::{
-    EditSurface, EditableValueFamily, PAN_STEP, SliderEdit, SliderSlot, balance_text,
-    commit_closure, fold_minus, gain_db_text, parse_pan, start_value_edit, sync_slider_range,
+    EditSurface, EditableValueFamily, EntryOutcome, PAN_STEP, SliderEdit, SliderSlot,
+    balance_entry_hint, balance_text, commit_closure, fold_minus, gain_db_text, gain_entry_hint,
+    parse_pan, start_value_edit, sync_slider_range,
 };
 use crate::ui::pages::graph::graph_canvas::KnobControl;
 use crate::ui::presentation::db_text;
 use crate::ui::widgets::{fader::SliderBehavior, rotary::rotary};
-use controls::editable_value;
+use controls::{EditState, editable_value, entry_hint_line};
 use moiren_core::graph::{EdgeId, NodeId, NodeKind, SendParams};
 use moiren_core::protocol::ProcessorId;
 use moiren_engine::{
@@ -337,6 +338,22 @@ impl Domain {
             (self.min..=self.max).contains(&value)
         };
         (value.is_finite() && valid).then_some(value)
+    }
+
+    /// The hint a refused entry shows: the accepted domain in this dial's
+    /// own readout units, the shared dB entry domain for a gain readout, or
+    /// the balance grammar for a stereo position.
+    fn entry_hint(self) -> String {
+        match self.units {
+            Units::Pan => balance_entry_hint(),
+            Units::Gain => gain_entry_hint(),
+            _ => t!(
+                "Enter a value from %{min} to %{max}",
+                min = self.readout(self.min),
+                max = self.readout(self.max),
+            )
+            .into_owned(),
+        }
     }
 }
 
@@ -758,6 +775,11 @@ pub(crate) struct DynamicsDrag {
 pub(crate) struct InspectorDials {
     pub(crate) input: Entity<component::input::InputState>,
     pub(crate) editing: Option<Dial>,
+    /// The open dial editor refused its text: the editor stays mounted on
+    /// the user's text with the danger underline, and this is the accepted
+    /// range to show (the mixer families keep the same state in
+    /// `MixerPresentation::refused_entry`).
+    pub(crate) refused: Option<SharedString>,
     pub(crate) slots: BTreeMap<Dial, SliderSlot>,
     pub(crate) eq_selection: Option<(NodeId, u8)>,
     pub(crate) eq_drag: Option<EqDrag>,
@@ -788,15 +810,19 @@ impl InspectorDials {
                     event,
                     component::input::InputEvent::PressEnter { .. }
                         | component::input::InputEvent::Blur
-                ) && let Some(dial) = inspector.dials.editing.take()
+                ) && let Some(dial) = inspector.dials.editing
                 {
                     let text = inspector.dials.input.read(cx).value().to_string();
                     if let Some(shell) = shell.upgrade() {
-                        shell.update(cx, |shell, cx| {
-                            shell.apply_inspector_dial_text(dial, &text, cx);
-                            cx.notify();
+                        // The inspector entity is leased here (this is its
+                        // own event handler), so the shell only parses and
+                        // dispatches; the flag and the refusal settle below.
+                        let (outcome, hint) = shell.update(cx, |shell, cx| {
+                            shell.submit_inspector_dial_text(dial, &text, cx)
                         });
+                        settle_dial_entry(&mut inspector.dials, outcome, hint);
                     }
+                    cx.notify();
                 }
             },
         )
@@ -804,6 +830,7 @@ impl InspectorDials {
         Self {
             input,
             editing: None,
+            refused: None,
             slots: BTreeMap::new(),
             eq_selection: None,
             eq_drag: None,
@@ -815,32 +842,80 @@ impl InspectorDials {
     }
 }
 
+/// Settles the inspector's dial editor after a commit attempt: a refusal
+/// keeps the editor open on its text and records the hint; a valid entry —
+/// committed or unchanged — closes it and lifts any earlier refusal.
+pub(crate) fn settle_dial_entry(
+    dials: &mut InspectorDials,
+    outcome: EntryOutcome,
+    hint: Option<String>,
+) {
+    match outcome {
+        EntryOutcome::Other => {}
+        EntryOutcome::Refused => dials.refused = hint.map(SharedString::from),
+        EntryOutcome::Unchanged | EntryOutcome::Committed => {
+            dials.editing = None;
+            dials.refused = None;
+        }
+    }
+}
+
 impl StudioShell {
-    fn apply_inspector_dial_text(&mut self, dial: Dial, text: &str, cx: &mut App) {
+    /// Parses and applies an inspector dial entry: the outcome plus, for a
+    /// refusal, the hint to show. The caller owns the editing flag and the
+    /// refusal slot, because this may run inside the inspector entity's own
+    /// event handler (which cannot re-enter that entity).
+    fn submit_inspector_dial_text(
+        &mut self,
+        dial: Dial,
+        text: &str,
+        cx: &mut App,
+    ) -> (EntryOutcome, Option<String>) {
+        let mut outcome = EntryOutcome::Other;
+        let mut hint = None;
         self.state.update(cx, |state, _| {
             let graph = &state.snapshot.graph;
-            if let Some((domain, current)) = dial.read(graph)
-                && let Some(value) = domain.parse(text, matches!(dial, Dial::SendGain(_)))
-                && value != current
-                && let Some(request) = dial.request(graph, value)
-            {
-                state.dispatch(request);
+            let Some((domain, current)) = dial.read(graph) else {
+                return;
+            };
+            match domain.parse(text, matches!(dial, Dial::SendGain(_))) {
+                Some(value) if value == current => outcome = EntryOutcome::Unchanged,
+                Some(value) => {
+                    outcome = match dial.request(graph, value) {
+                        Some(request) => {
+                            state.dispatch(request);
+                            EntryOutcome::Committed
+                        }
+                        None => EntryOutcome::Unchanged,
+                    };
+                }
+                None => {
+                    outcome = EntryOutcome::Refused;
+                    hint = Some(domain.entry_hint());
+                }
             }
         });
+        (outcome, hint)
     }
 
+    /// The outside-press commit of the inspector's open dial editor, the
+    /// same parse as its Enter and blur.
     pub(crate) fn commit_inspector_dial(&mut self, cx: &mut App) -> bool {
-        let Some((dial, input)) = self.inspector.update(cx, |inspector, _| {
-            inspector
-                .dials
-                .editing
-                .take()
-                .map(|dial| (dial, inspector.dials.input.clone()))
-        }) else {
+        let Some(dial) = self.inspector.read(cx).dials.editing else {
             return false;
         };
-        let text = input.read(cx).value().to_string();
-        self.apply_inspector_dial_text(dial, &text, cx);
+        let text = self
+            .inspector
+            .read(cx)
+            .dials
+            .input
+            .read(cx)
+            .value()
+            .to_string();
+        let (outcome, hint) = self.submit_inspector_dial_text(dial, &text, cx);
+        self.inspector.update(cx, |inspector, _| {
+            settle_dial_entry(&mut inspector.dials, outcome, hint);
+        });
         true
     }
 
@@ -931,6 +1006,9 @@ impl StudioShell {
                 keep
             });
             clear_editing(&mut inspector.dials.editing, alive);
+            if inspector.dials.editing.is_none() {
+                inspector.dials.refused = None;
+            }
             sync_slider_range(
                 window,
                 cx,
@@ -975,7 +1053,7 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
         _ => None,
     };
     let readout = domain.readout(value);
-    let label = if let Some((id, family)) = legacy {
+    let (label, hint) = if let Some((id, family)) = legacy {
         let (editing, input) = match family {
             EditableValueFamily::Balance => (
                 shell
@@ -999,54 +1077,78 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
         } else {
             key.clone()
         };
-        editable_value(
-            label_key,
-            readout,
+        let state = EditState::of(
             editing == Some(id),
-            input,
-            start_value_edit(this, EditSurface::Inspector, family, id, move |graph| {
-                let (_, current) = dial.read(graph).expect("editing current dial");
-                match family {
-                    EditableValueFamily::Balance => balance_text(current),
-                    EditableValueFamily::NodeGain => gain_db_text(gain_from_db(current)),
-                    _ => current.to_string(),
-                }
-            }),
-            px(theme::TEXT_CAPTION),
-            TextAlign::Center,
+            shell.mixer.presentation.refused_entry.as_deref(),
+        );
+        let hint = match state {
+            EditState::Refused(hint) => Some(hint.to_owned()),
+            EditState::Open | EditState::Closed => None,
+        };
+        (
+            editable_value(
+                label_key,
+                readout,
+                state,
+                input,
+                start_value_edit(this, EditSurface::Inspector, family, id, move |graph| {
+                    let (_, current) = dial.read(graph).expect("editing current dial");
+                    match family {
+                        EditableValueFamily::Balance => balance_text(current),
+                        EditableValueFamily::NodeGain => gain_db_text(gain_from_db(current)),
+                        _ => current.to_string(),
+                    }
+                }),
+                px(theme::TEXT_CAPTION),
+                TextAlign::Center,
+            ),
+            hint,
         )
     } else {
         let inspector = shell.inspector.read(cx);
-        editable_value(
-            key.clone(),
-            readout,
+        let state = EditState::of(
             inspector.dials.editing == Some(dial),
-            &inspector.dials.input,
-            move |_, window, cx| {
-                let input = this.update(cx, |shell, cx| {
-                    let (domain, value) = dial.read(&shell.state.read(cx).snapshot.graph)?;
-                    let input = shell.inspector.update(cx, |inspector, _| {
-                        inspector.dials.editing = Some(dial);
-                        inspector.dials.input.clone()
+            inspector.dials.refused.as_deref(),
+        );
+        let hint = match state {
+            EditState::Refused(hint) => Some(hint.to_owned()),
+            EditState::Open | EditState::Closed => None,
+        };
+        (
+            editable_value(
+                key.clone(),
+                readout,
+                state,
+                &inspector.dials.input,
+                move |_, window, cx| {
+                    let input = this.update(cx, |shell, cx| {
+                        shell.cancel_open_entries(cx);
+                        let (domain, value) = dial.read(&shell.state.read(cx).snapshot.graph)?;
+                        let input = shell.inspector.update(cx, |inspector, _| {
+                            inspector.dials.refused = None;
+                            inspector.dials.editing = Some(dial);
+                            inspector.dials.input.clone()
+                        });
+                        let text = match domain.units {
+                            Units::Gain if !value.is_finite() => "-inf".into(),
+                            Units::Pan => value.to_string(),
+                            _ => value.to_string(),
+                        };
+                        input.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                            state.select_all(window, cx);
+                        });
+                        cx.notify();
+                        Some(input)
                     });
-                    let text = match domain.units {
-                        Units::Gain if !value.is_finite() => "-inf".into(),
-                        Units::Pan => value.to_string(),
-                        _ => value.to_string(),
-                    };
-                    input.update(cx, |state, cx| {
-                        state.set_value(text, window, cx);
-                        state.select_all(window, cx);
-                    });
-                    cx.notify();
-                    Some(input)
-                });
-                if let Some(input) = input {
-                    window.focus(&input.read(cx).focus_handle(cx), cx);
-                }
-            },
-            px(theme::TEXT_CAPTION),
-            TextAlign::Center,
+                    if let Some(input) = input {
+                        window.focus(&input.read(cx).focus_handle(cx), cx);
+                    }
+                },
+                px(theme::TEXT_CAPTION),
+                TextAlign::Center,
+            ),
+            hint,
         )
     };
     let neutral = if domain.min < 0. && domain.max > 0. {
@@ -1079,6 +1181,11 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
                 .hover(|style| style.text_color(theme::controls::FOCUS))
                 .gpui_test_observe(),
         )
+        // A refused entry shows its accepted range under the readout; the
+        // column has room for it, unlike the compact strip boxes.
+        .when_some(hint.as_deref(), |column, hint| {
+            column.child(entry_hint_line(hint).max_w(px(88.)).text_center())
+        })
 }
 
 pub(crate) fn dial_bank(shell: &StudioShell, rows: &[Dial], cx: &Context<StudioShell>) -> Div {

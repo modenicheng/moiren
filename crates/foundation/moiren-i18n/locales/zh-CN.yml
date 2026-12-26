@@ -182,6 +182,9 @@ _version: 2
 "Could not auto-save: %{error}":
   en: "Could not auto-save: %{error}"
   zh-CN: "无法自动保存：%{error}"
+"Auto-save failed":
+  en: Auto-save failed
+  zh-CN: 自动保存失败
 "Inputs":
   en: Inputs
   zh-CN: 输入
@@ -1755,6 +1758,18 @@ _version: 2
 "Enter a whole number of frames, or clear the field for Auto.":
   en: "Enter a whole number of frames, or clear the field for Auto."
   zh-CN: "请输入整数帧数，或留空以使用自动设置。"
+"Enter a level from %{min} to %{max} dB, or -inf":
+  en: "Enter a level from %{min} to %{max} dB, or -inf"
+  zh-CN: "请输入 %{min} 至 %{max} dB 的数值，或 -inf"
+"Enter C, or L / R with a percent from 0 to 100":
+  en: "Enter C, or L / R with a percent from 0 to 100"
+  zh-CN: "请输入 C，或 L / R 加 0 到 100 的百分比"
+"Enter a position from -1 to 1, or L / R with a percent from 0 to 100":
+  en: "Enter a position from -1 to 1, or L / R with a percent from 0 to 100"
+  zh-CN: "请输入 -1 到 1 的数值，或 L / R 加 0 到 100 的百分比"
+"Enter a value from %{min} to %{max}":
+  en: "Enter a value from %{min} to %{max}"
+  zh-CN: "请输入 %{min} 至 %{max} 范围内的数值"
 "Checking device buffer support…":
   en: "Checking device buffer support…"
   zh-CN: "正在查询设备支持的缓冲…"

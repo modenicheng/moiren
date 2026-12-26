@@ -278,12 +278,20 @@ pub(crate) fn underline_editor(
     input: &Entity<component::input::InputState>,
     text_size: Pixels,
     align: TextAlign,
+    refused: Option<&str>,
 ) -> impl IntoElement {
     div()
         .id(("editable-editor", input.entity_id()))
         .relative()
         .w_full()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        // Single-line `InputState::enter` calls `cx.propagate()` after
+        // queuing `InputEvent::PressEnter` (for dialogs/chat submit). Without
+        // an ancestor consuming `Enter`, GPUI treats the keystroke as
+        // unhandled and falls through to `replace_text_in_range("\n")`,
+        // which normalizes to `""` and wipes an all-selected prefill before
+        // `PressEnter` fires. Consume `Enter` here after `InputState` emits.
+        .on_action(|_: &component::input::Enter, _, _| {})
         .child(
             div()
                 .absolute()
@@ -291,7 +299,14 @@ pub(crate) fn underline_editor(
                 .right_0()
                 .bottom_0()
                 .h(px(theme::HAIRLINE_W))
-                .bg(theme::BORDER),
+                // A refused entry paints the danger underline instead of
+                // the resting hairline; its hint rides as the tooltip, so
+                // the compact strip boxes (17–24 px) need no extra row.
+                .bg(if refused.is_some() {
+                    theme::DANGER
+                } else {
+                    theme::BORDER
+                }),
         )
         .child(
             component::input::Input::new(input)
@@ -307,7 +322,37 @@ pub(crate) fn underline_editor(
                 .when(align == TextAlign::Center, |input| input.text_center())
                 .when(align == TextAlign::Right, |input| input.text_right()),
         )
+        .when_some(refused, |editor, hint| {
+            let hint = SharedString::from(hint.to_owned());
+            editor.tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
+            })
+        })
         .gpui_test_observe()
+}
+
+/// How a click-to-type readout shows its inline editor: closed (the plain
+/// value), open for typing, or open on text that was refused — kept on the
+/// user's text with the danger underline and the accepted range as its
+/// hint (see `editors::EntryOutcome::Refused`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditState<'a> {
+    Closed,
+    Open,
+    Refused(&'a str),
+}
+
+impl<'a> EditState<'a> {
+    /// The state for an editor of the family that owns `editing`: closed
+    /// when it names another id, otherwise open — refused, with `hint`,
+    /// when the family carries a refusal.
+    pub(crate) fn of(editing: bool, hint: Option<&'a str>) -> Self {
+        match (editing, hint) {
+            (false, _) => Self::Closed,
+            (true, None) => Self::Open,
+            (true, Some(hint)) => Self::Refused(hint),
+        }
+    }
 }
 
 /// Click-to-type numeric readout shared by the mixer strip, the balance
@@ -316,22 +361,27 @@ pub(crate) fn underline_editor(
 /// `text_size` and `align` style the label and the editor alike so the text
 /// neither moves nor resizes when the editor opens. The helper owns no
 /// parsing — the call site's `on_start` enters edit mode and the value
-/// family's input subscription commits on Enter/blur. The site keeps its
-/// layout styling and `gpui_test_observe` by chaining on the returned
-/// `Stateful<Div>`.
+/// family's input subscription commits on Enter/blur; a refused editor
+/// stays open in the danger state until it parses or Escape restores the
+/// original. The site keeps its layout styling and `gpui_test_observe` by
+/// chaining on the returned `Stateful<Div>`.
 pub(crate) fn editable_value(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
-    editing: bool,
+    state: EditState,
     input: &Entity<component::input::InputState>,
     on_start: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     text_size: Pixels,
     align: TextAlign,
 ) -> Stateful<Div> {
-    if editing {
+    if let EditState::Open | EditState::Refused(_) = state {
+        let refused = match state {
+            EditState::Refused(hint) => Some(hint),
+            EditState::Open | EditState::Closed => None,
+        };
         return div()
             .id(id)
-            .child(underline_editor(input, text_size, align));
+            .child(underline_editor(input, text_size, align, refused));
     }
     div()
         .id(id)
@@ -345,6 +395,19 @@ pub(crate) fn editable_value(
                 .build(window, cx)
         })
         .on_click(on_start)
+}
+
+/// The refused entry's hint as a caption line, for the sites with room
+/// under the editor (the inspector rows); the compact strip boxes carry the
+/// same text as the editor's tooltip instead.
+pub(crate) fn entry_hint_line(hint: &str) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(theme::TEXT_TINY))
+        .line_height(px(theme::LINE_CAPTION))
+        .text_color(theme::DANGER)
+        .child(hint.to_owned())
 }
 
 /// The inspector panel's scroll container. The outer column sizing lives on

@@ -7,8 +7,8 @@ use super::{AudioBackend, DeviceCatalog, InputSelection, ServiceContext, Session
 use moiren_project::{AppPreferences, StartupDocuments};
 #[cfg(any(windows, test))]
 use moiren_project::{
-    DesktopPreferences, PersistenceError, autosave_at_preferences, load_preferences_at,
-    load_project,
+    DesktopPreferences, PersistenceError, autosave_at_preferences, cleanup_orphan_temp_files,
+    load_preferences_at, load_project,
 };
 
 /// WASAPI owns system defaults; ASIO has no safe default driver binding in the
@@ -91,6 +91,9 @@ pub(crate) fn load_desktop_preferences(
         Ok(path) => path,
         Err(error) => return fallback(error),
     };
+    if let Some(parent) = path.parent() {
+        let _ = cleanup_orphan_temp_files(parent, super::process_probe::is_running);
+    }
     let mut preferences = match load_preferences_at(&path) {
         Ok(preferences) => preferences,
         Err(error) => return fallback(error),
@@ -100,6 +103,7 @@ pub(crate) fn load_desktop_preferences(
         Err(error) => return fallback(format!("{}: {error}", path.display())),
     };
     let mut autosave_path = Some(autosave_at_preferences(&path));
+    let mut corrupt_autosave_path = None;
     let mut recovery = None;
     let slot = autosave_path.as_ref().expect("configured recovery slot");
     match restore(&mut context, slot) {
@@ -107,7 +111,7 @@ pub(crate) fn load_desktop_preferences(
         Err(error) if missing(&error) => {}
         Err(error) => {
             recovery = Some(error.to_string());
-            autosave_path = None;
+            corrupt_autosave_path = autosave_path.take();
         }
     }
     if context.loaded_project.is_none()
@@ -132,6 +136,7 @@ pub(crate) fn load_desktop_preferences(
             preferences,
             preferences_path: Some(path),
             autosave_path,
+            corrupt_autosave_path,
             recovery,
         },
     )
@@ -153,6 +158,7 @@ fn fallback(error: impl std::fmt::Display) -> (ServiceContext, DesktopPreference
             preferences: AppPreferences::default(),
             preferences_path: None,
             autosave_path: None,
+            corrupt_autosave_path: None,
             recovery: Some(error.to_string()),
         },
     )
