@@ -1,6 +1,6 @@
 use super::{
     Density, PageCell, ServiceRuntime, StudioShell, UiState, actions, bind_graph_history_shortcuts,
-    desktop, devices, pages, settings, theme,
+    bind_shell_shortcuts, desktop, devices, pages, settings, theme,
 };
 use crate::ui::shell::test_harness::{
     finish_service, initial_projection, settle_panels, shell_with_state, spawn_service, test_shell,
@@ -17,5 +17,6 @@ mod inspector;
 mod poll_visibility;
 mod preferences_quit;
 mod settings_page;
+mod shortcuts;
 mod statusbar_library;
 mod undo_editors;

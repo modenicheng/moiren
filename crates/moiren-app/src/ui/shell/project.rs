@@ -131,7 +131,7 @@ impl StudioShell {
         Ok(document)
     }
 
-    fn save_project(&mut self, save_as: bool, cx: &mut Context<Self>) {
+    pub(super) fn save_project(&mut self, save_as: bool, cx: &mut Context<Self>) {
         if let Err(error) = self.project_document(cx) {
             self.project_io.message = Some(ProjectMessage::Persisted(error.into()));
             cx.notify();
@@ -232,7 +232,39 @@ impl StudioShell {
         .detach();
     }
 
-    fn open_project(&mut self, cx: &mut Context<Self>) {
+    /// Ctrl+S / Ctrl+Shift+S: the keyboard form of the session menu's save
+    /// buttons, through the same [`Self::save_project`] the menu drives. The
+    /// menu disables its buttons while a save or a load is pending
+    /// (`save_pending`); the shortcut obeys the same rule, and a focused
+    /// text field keeps the shortcut for itself (the undo guard).
+    pub(super) fn save_project_shortcut(
+        &mut self,
+        save_as: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_io.busy || self.state.read(cx).pending_request {
+            return;
+        }
+        if self.typing_keeps_the_keyboard(window, cx) {
+            return;
+        }
+        self.save_project(save_as, cx);
+    }
+
+    /// Ctrl+O: the keyboard form of the session menu's open button, under
+    /// the same pending-write rule as [`Self::save_project_shortcut`].
+    pub(super) fn open_project_shortcut(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.project_io.busy || self.state.read(cx).pending_request {
+            return;
+        }
+        if self.typing_keeps_the_keyboard(window, cx) {
+            return;
+        }
+        self.open_project(cx);
+    }
+
+    pub(super) fn open_project(&mut self, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
