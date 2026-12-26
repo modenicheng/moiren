@@ -65,11 +65,13 @@ impl StudioShell {
     pub(crate) fn update_node_meters(&mut self, visible: bool, cx: &mut Context<Self>) -> bool {
         // The node inspector is the only inspector that renders meter
         // tracks, and it shows the selected node's own meters (sidebar's
-        // `page_inspector`). The Matrix route view and the Devices page
-        // mount no meter surface at all, so a selection carried across a
-        // page switch must not keep the node's level topic demanded.
-        // `visible` alone proves a Graph/Mixer frame gate or a graph
-        // gesture, not that the current page's inspector paints the node.
+        // `page_inspector`). The selection contract is one across Graph,
+        // Mixer and Matrix, so the Matrix node inspector paints the same
+        // level table; the Matrix route view and the Devices page mount no
+        // meter surface at all, so a selection carried there must not keep
+        // the node's level topic demanded. `visible` alone proves a frame
+        // gate (`StudioShell::page_has_live_surface`) or a graph gesture,
+        // not that the current page's inspector paints the node.
         let (strip_open, observation_open, parameters_open, sidechain_open) = {
             let inspector = self.inspector.read(cx);
             (
@@ -85,14 +87,19 @@ impl StudioShell {
             .filter(|_| {
                 visible
                     && self.chrome.inspector_open
-                    && matches!(self.presentation.page(), Page::Graph | Page::Mixer)
+                    && self.selection.route.is_none()
+                    && matches!(
+                        self.presentation.page(),
+                        Page::Graph | Page::Mixer | Page::Matrix
+                    )
             })
             .and_then(|id| self.state.read(cx).snapshot.graph.node(id));
         let inspector_selected = selected
             .filter(|_| strip_open || observation_open)
             .map(|node| node.id);
         // Parameter plots remain live even when the card is offscreen or
-        // the mixer has replaced the graph. Only the EQ needs an FFT.
+        // the mixer has replaced the graph. The EQ and the SpectrumAnalyzer
+        // are the two kinds whose plots need an FFT.
         let parameters = selected.filter(|_| parameters_open);
         let ducker = parameters
             .filter(|node| node.builtin.ducker().is_some())
@@ -118,9 +125,10 @@ impl StudioShell {
             })
             .map(|node| node.id);
         // The sidebar can scroll independently. Do not keep a transform
-        // running for a selected EQ whose entire plot is clipped away.
-        let eq = parameters
-            .filter(|node| node.builtin.eq().is_some())
+        // running for a selected EQ or spectrum analyzer whose entire plot is
+        // clipped away.
+        let spectrum_inspector = parameters
+            .filter(|node| node.builtin.eq().is_some() || node.builtin.spectrum().is_some())
             .map(|node| node.id)
             .filter(|id| {
                 self.inspector.read(cx).plots.read().is_some_and(|tracks| {
@@ -163,7 +171,7 @@ impl StudioShell {
                         .iter()
                         .copied()
                         .filter(|_| graph_visible)
-                        .chain(eq),
+                        .chain(spectrum_inspector),
                 );
                 let reduction = state
                     .node_reductions

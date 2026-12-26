@@ -2808,3 +2808,12 @@ _version: 2
 "License text":
   en: License text
   zh-CN: 许可正文
+"EQ vertical gain range":
+  en: EQ vertical gain range
+  zh-CN: EQ 纵轴增益量程
+"Expand spectrum view":
+  en: Expand spectrum view
+  zh-CN: 展开频谱视图
+"Restore spectrum view":
+  en: Restore spectrum view
+  zh-CN: 恢复频谱视图

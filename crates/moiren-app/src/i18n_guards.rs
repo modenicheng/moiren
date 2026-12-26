@@ -407,6 +407,7 @@ const DYNAMIC_KEY_EXCEPTIONS: &[&str] = &[
     // render time in the node inspector and the mixer/tray strip subtitle.
     "Channel Splitter",
     "Parametric EQ",
+    "Spectrum analyzer",
     "Ducker",
     "Recorder",
     "Physical input",

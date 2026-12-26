@@ -932,11 +932,19 @@ fn selected_node_level_demand_follows_the_inspector_meter_surface(
         shell.update_node_meters(true, cx);
     });
     wait_until(Duration::from_secs(3), || topic.business_subscribers() != 0);
-    // The Matrix page's inspector paints routes, not node meters: with the
-    // pump gate still open and the node still selected, the demand must
-    // release there instead of riding the selection forever (SD-9).
+    // On the Matrix page the inspector also renders the selected node's meter
+    // when no route is selected, so the demand stays live.
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Matrix);
+        shell.metering.node_meter_points.borrow_mut().clear();
+        shell.update_node_meters(true, cx);
+    });
+    assert_ne!(topic.business_subscribers(), 0);
+    // The Devices page has no node inspector meter surface: with the pump
+    // gate still open and the node still selected, the demand must release
+    // there instead of riding the selection forever (SD-9).
+    view.update(cx, |shell, cx| {
+        shell.presentation.workspace = pages::WorkspaceView::Page(pages::Page::Devices);
         shell.metering.node_meter_points.borrow_mut().clear();
         shell.update_node_meters(true, cx);
     });

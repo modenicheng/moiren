@@ -23,6 +23,7 @@ pub(in crate::ui) mod headline;
 pub(in crate::ui) mod node_inspector;
 pub(crate) mod plots;
 mod spectrum_controls;
+mod spectrum_view;
 pub(crate) mod view;
 
 pub(crate) use node_inspector::inspector;
