@@ -50,6 +50,10 @@ cargo test --locked --workspace
 - 闪避（Ducker）：将背景音乐接主输入，麦克风接 `SC`。侧链达到阈值（默认 −32 dBFS）后，音乐按起音时间降到固定深度（默认降低 12 dB），不会因说话更响而继续降低。低于退出阈值后先保持再恢复；断开 `SC` 时直通，不检测音乐本身。若需要同时听到人声，请把麦克风另送到混音总线。
 - PreFader 支持 Gain 或已绑定 channel strip 的节点，并按各输出端口独立取 tap。
 
+## 许可证
+
+Moiren 以 [MIT License](LICENSE) 发布。安装包 `licenses\` 目录、应用内「设置 → 诊断 → 开源许可」以及仓库根目录的 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) 列出随软件分发的全部第三方依赖、字体、图标与插件 ABI 声明及其许可原文。该文件由 `scripts/generate-third-party-licenses.py` 依据 `Cargo.lock` 与本地 Cargo 缓存生成：升级依赖后运行 `python scripts/generate-third-party-licenses.py` 重新生成，`--check` 只校验是否存在漂移。
+
 ## 文档
 
 - [开发与协作细则](docs/development/README.md)（worktree、验证门禁、架构规则、文档与协作约定）

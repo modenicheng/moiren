@@ -9,6 +9,7 @@ use crate::ui::widgets::actions::Density;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, size};
 
+mod licenses;
 mod plugins;
 
 /// One cached-path frame: notified views re-render, unnotified cached

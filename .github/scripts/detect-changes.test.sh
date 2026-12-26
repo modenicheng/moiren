@@ -319,6 +319,15 @@ assert includes-generated pkgs 'moiren-app' "$(value "$out" pkgs)"
 assert includes-generated app true "$(value "$out" app)"
 assert includes-generated linux_pkgs '' "$(value "$out" linux_pkgs)"
 
+# Registered includes: the license texts moiren-app embeds via include_str!
+# (the root LICENSE and the generated THIRD-PARTY-LICENSES.txt).
+out=$(surfaces 'LICENSE')
+assert includes-license pkgs 'moiren-app' "$(value "$out" pkgs)"
+assert includes-license app true "$(value "$out" app)"
+out=$(surfaces 'THIRD-PARTY-LICENSES.txt')
+assert includes-third-party pkgs 'moiren-app' "$(value "$out" pkgs)"
+assert includes-third-party app true "$(value "$out" app)"
+
 # Root manifest, lockfile, toolchain and workflow/script edits run everything.
 for trigger in Cargo.toml Cargo.lock rust-toolchain.toml .github/workflows/runtime-foundation.yml .github/scripts/detect-changes.sh; do
   out=$(surfaces "$trigger")

@@ -2,6 +2,7 @@
 name = "moiren-vad-protocol"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Control-side ABI v2 contract and bounded PCM bridging for the Moiren VAD driver, portable except for the cfg(windows) direct-IO owner"
 # Integration tests build as a single binary (tests/tests.rs, matklad style);
 # auto-discovery stays off so the module files next to it are not separate

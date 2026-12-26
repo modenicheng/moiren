@@ -18,6 +18,9 @@ pub use moiren_i18n as i18n;
 mod i18n_guards;
 #[cfg(test)]
 pub(crate) mod i18n_test_support;
+// The embedded license texts behind Settings → Diagnostics; the integration
+// suite reads them through this module too.
+pub mod licenses;
 pub use moiren_plugin_host as plugin_host;
 pub use moiren_project as project;
 #[doc(hidden)]

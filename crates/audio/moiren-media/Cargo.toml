@@ -2,6 +2,7 @@
 name = "moiren-media"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Control-side media playback pipeline over Moiren engine media endpoints: probe, decode, resample, channel mix, per-track analysis and the playback session worker"
 
 [lints]

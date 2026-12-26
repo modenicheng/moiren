@@ -2,6 +2,7 @@
 name = "moiren-recorder"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Control-side recording pipeline over Moiren engine recorder endpoints: format sinks, the dedicated file worker, and managed-reader entry points"
 # The host recording suite builds as a single binary (tests/host_recording.rs);
 # auto-discovery stays off so tests/support.rs is not a separate test target.

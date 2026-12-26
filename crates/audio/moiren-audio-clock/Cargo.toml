@@ -2,6 +2,7 @@
 name = "moiren-audio-clock"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Portable audio clock adaptation: bounded clock bridges, follower servos, windowed-sinc SRC, latency telemetry and capture statistics"
 # Integration tests build as a single binary (tests/tests.rs, matklad style);
 # auto-discovery stays off so the module files next to it are not separate

@@ -32,9 +32,25 @@ try {
         if (-not (Test-Path -LiteralPath $uninstallKey)) {
             throw 'Current-user uninstall registration is missing.'
         }
-        $gpuiLicense = Join-Path $appDir 'licenses/LICENSE.gpui-pre.txt'
-        if (-not (Test-Path -LiteralPath $gpuiLicense -PathType Leaf)) {
-            throw 'The GPUI license is missing from the installation.'
+        # The installer ships Moiren's license, the generated dependency
+        # notices and the individual asset licenses; each must exist and be
+        # non-empty after every (re)install.
+        $licenseFiles = @(
+            'LICENSE.txt',
+            'licenses/LICENSE-Moiren.txt',
+            'licenses/THIRD-PARTY-LICENSES.txt',
+            'licenses/LICENSE.gpui-pre.txt',
+            'licenses/OFL-Inter.txt',
+            'licenses/LICENSE.tabler.txt'
+        )
+        foreach ($relative in $licenseFiles) {
+            $file = Join-Path $appDir $relative
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                throw "License file $relative is missing from the installation."
+            }
+            if ((Get-Item -LiteralPath $file).Length -eq 0) {
+                throw "License file $relative is empty."
+            }
         }
         $report = Join-Path $temp.FullName "scanner report $attempt.json"
         Invoke-CheckedProcess $exe @('--internal-plugin-scanner', '--probe-files', "`"$manifest`"", "`"$report`"")

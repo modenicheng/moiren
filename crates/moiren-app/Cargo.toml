@@ -2,6 +2,7 @@
 name = "moiren-app"
 version = "0.1.1"
 edition = "2024"
+license.workspace = true
 # Integration tests build as a single binary (tests/tests.rs, matklad style);
 # auto-discovery stays off so the module files next to it are not separate
 # test targets.
@@ -90,9 +91,12 @@ windows = { workspace = true, features = ["Wdk_System_SystemInformation", "Win32
 # CI surface facts consumed by .github/scripts/detect-changes.sh (see
 # moiren-core for the schema). `platform = "windows"` keeps the desktop GPUI
 # shell off the Linux lanes and out of Miri; `miri = false` follows from it.
-# `includes` pins the repo-level branding assets the crate embeds: the logo
-# sources and the pre-rendered icons under assets/generated (see
-# tools/gen-icons), so an SVG edit re-runs the app surface.
+# `includes` pins the repo-level files the crate embeds: the logo sources and
+# the pre-rendered icons under assets/generated (see tools/gen-icons), plus
+# the license texts `src/licenses.rs` includes with `include_str!` (the
+# generated THIRD-PARTY-LICENSES.txt comes from
+# scripts/generate-third-party-licenses.py), so an edit to any of them
+# re-runs the app surface. Patterns are repo-relative globs.
 [package.metadata.moiren.ci]
 tier = 60
 platform = "windows"
@@ -101,4 +105,4 @@ features-lint = "vad-integration-probe,ui-profiler,component-gallery"
 miri = false
 
 [package.metadata.moiren.ci.includes]
-paths = ["assets/logos/**", "assets/generated/**"]
+paths = ["assets/logos/**", "assets/generated/**", "LICENSE", "THIRD-PARTY-LICENSES.txt"]

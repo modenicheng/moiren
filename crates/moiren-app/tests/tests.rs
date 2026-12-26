@@ -13,6 +13,7 @@ mod generated_assets;
 mod i18n_contract;
 mod i18n_ledger;
 mod icons_ledger;
+mod licenses_embedded;
 mod offline;
 mod scanner_cli;
 mod ui_acceptance;

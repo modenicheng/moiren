@@ -12,6 +12,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo run --locked -p moiren-app
 cargo run --locked -p moiren-app -- --gain 0.25   # 离线音频演示，不打开设备
+python scripts/generate-third-party-licenses.py --check   # THIRD-PARTY-LICENSES.txt 与 Cargo.lock 无漂移
 ```
 
 普通测试不打开音频设备；`moiren-app` 的 headless UI 验收需要 Windows，不包含下表中的 `moiren-ui-kit` 单元测试：
