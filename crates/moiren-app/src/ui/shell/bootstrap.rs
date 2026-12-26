@@ -50,6 +50,7 @@ fn run_app(handle: AppHandle, startup: crate::project::DesktopPreferences) -> an
             gpui_kit::init(cx);
             register_fonts(cx).expect("register embedded Inter font");
             bind_graph_history_shortcuts(cx);
+            bind_shell_shortcuts(cx);
 
             let tray = match crate::ui::tray::AppTray::new() {
                 Ok(tray) => Some(tray),
@@ -101,6 +102,26 @@ pub(crate) fn bind_graph_history_shortcuts(cx: &mut App) {
         KeyBinding::new("ctrl-z", actions::Undo, history_context),
         KeyBinding::new("ctrl-y", actions::Redo, history_context),
         KeyBinding::new("ctrl-shift-z", actions::Redo, history_context),
+    ]);
+}
+
+/// The shell's workstation shortcuts (FRONTEND §6.1): `Ctrl+1…4` switch
+/// workspaces and `Ctrl+,` toggles Settings through the same entry points
+/// the toolbar drives, and `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O` reuse the
+/// session menu's save / save-as / open paths. The history bindings'
+/// context again: a focused text input keeps every one of these keys, and
+/// the handlers double-check the same `typing_focus` set.
+pub(crate) fn bind_shell_shortcuts(cx: &mut App) {
+    let shell_context = Some("StudioShell && !Input");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-1", actions::SwitchToGraph, shell_context),
+        KeyBinding::new("ctrl-2", actions::SwitchToMixer, shell_context),
+        KeyBinding::new("ctrl-3", actions::SwitchToMatrix, shell_context),
+        KeyBinding::new("ctrl-4", actions::SwitchToDevices, shell_context),
+        KeyBinding::new("ctrl-,", actions::ToggleSettings, shell_context),
+        KeyBinding::new("ctrl-s", actions::SaveProject, shell_context),
+        KeyBinding::new("ctrl-shift-s", actions::SaveProjectAs, shell_context),
+        KeyBinding::new("ctrl-o", actions::OpenProject, shell_context),
     ]);
 }
 
@@ -232,6 +253,8 @@ impl StudioShell {
         });
         cx.observe(&inspector, |_, _, cx| cx.notify()).detach();
         let mut shell = Self {
+            focus: cx.focus_handle(),
+            page_focus_pending: false,
             state,
             metering: MeteringInfra {
                 meters,

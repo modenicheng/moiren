@@ -26,10 +26,10 @@ use crate::ui::editors;
 
 #[cfg(feature = "gpui-test")]
 use bootstrap::OwnedService;
-#[cfg(all(test, feature = "gpui-test"))]
-pub(crate) use bootstrap::bind_graph_history_shortcuts;
 use bootstrap::pump_wait;
 pub use bootstrap::run;
+#[cfg(all(test, feature = "gpui-test"))]
+pub(crate) use bootstrap::{bind_graph_history_shortcuts, bind_shell_shortcuts};
 pub(crate) use metering::{AppMeterView, MeteringInfra};
 
 /// Presentation survives hiding independently of the service/audio lifetime.
@@ -84,6 +84,7 @@ struct RepaintTerms {
 
 /// Root view: toolbar, active page, status bar.
 pub struct StudioShell {
+    pub(crate) focus: FocusHandle,
     pub(crate) state: Entity<UiState>,
     pub(crate) chrome: chrome::ShellChrome,
     pub(crate) selection: graph::Selection,
@@ -104,6 +105,10 @@ pub struct StudioShell {
     #[cfg(feature = "gpui-test")]
     test_page: Option<Entity<PageCell>>,
     pub(crate) presentation: WindowPresentation,
+    /// Set by [`Self::set_page`] whenever the shown page changes: the next
+    /// render hands keyboard focus to the new page ([`Self::settle_page_focus`])
+    /// because the previous page's focus handle was unmounted with it.
+    page_focus_pending: bool,
     pub(crate) graph_gestures: graph::GraphInteractionState,
     pub(crate) graph_view: graph::page::GraphViewState,
     pub(crate) matrix: matrix::MatrixPageState,
@@ -337,6 +342,12 @@ impl StudioShell {
             .update(cx, |overlay, cx| overlay.hide(cx));
         // Selecting a tab also leaves the Settings page: the tab strip stays
         // clickable while Settings shows, and a click switches away from it.
+        if !matches!(
+            self.presentation.workspace,
+            WorkspaceView::Page(shown) if shown == page
+        ) {
+            self.page_focus_pending = true;
+        }
         self.presentation.workspace = WorkspaceView::Page(page);
         self.window_state.workspace = desktop::workspace(page);
         self.chrome.project_menu = false;
@@ -433,6 +444,8 @@ impl StudioShell {
         self.sync_danger(cx);
         self.sync_media_playlist_edit(cx);
         self.keep_graph_focus(window, cx);
+        self.keep_shell_focus(window, cx);
+        self.settle_page_focus(window, cx);
         self.sync_export_controls(window, cx);
         self.sync_mixer_controls(window, cx);
         self.sync_matrix_presentation(cx);
@@ -524,6 +537,7 @@ impl Render for StudioShell {
         }
         div()
             .id("studio-shell")
+            .track_focus(&self.focus)
             .key_context(SHELL_KEY_CONTEXT)
             .when(
                 self.inspector.read(cx).dials.eq_expanded.is_some()
@@ -643,6 +657,42 @@ impl Render for StudioShell {
             }))
             .on_action(cx.listener(|shell, _: &actions::Redo, window, cx| {
                 shell.undo_redo_graph(true, window, cx);
+            }))
+            .on_action(
+                cx.listener(|shell, _: &actions::SwitchToGraph, window, cx| {
+                    shell.switch_workspace_shortcut(Page::Graph, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|shell, _: &actions::SwitchToMixer, window, cx| {
+                    shell.switch_workspace_shortcut(Page::Mixer, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|shell, _: &actions::SwitchToMatrix, window, cx| {
+                    shell.switch_workspace_shortcut(Page::Matrix, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|shell, _: &actions::SwitchToDevices, window, cx| {
+                    shell.switch_workspace_shortcut(Page::Devices, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|shell, _: &actions::ToggleSettings, window, cx| {
+                    shell.toggle_settings_shortcut(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|shell, _: &actions::SaveProject, window, cx| {
+                shell.save_project_shortcut(false, window, cx);
+            }))
+            .on_action(
+                cx.listener(|shell, _: &actions::SaveProjectAs, window, cx| {
+                    shell.save_project_shortcut(true, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|shell, _: &actions::OpenProject, window, cx| {
+                shell.open_project_shortcut(window, cx);
             }))
             .into_any_element()
     }
@@ -787,9 +837,7 @@ impl StudioShell {
         }
         // A focused text field owns ctrl-z; undoing the graph out from under
         // a keystroke the user is typing would be a surprise.
-        if let Some(focused) = window.focused(cx)
-            && self.typing_focus(&focused, cx)
-        {
+        if self.typing_keeps_the_keyboard(window, cx) {
             return;
         }
         // Undo outranks an in-flight fader drag (audit SD-7): the drag holds
@@ -806,6 +854,42 @@ impl StudioShell {
             });
         });
         cx.notify();
+    }
+
+    /// Whether a text field anywhere in the shell owns the keyboard and the
+    /// shell-level shortcuts (undo, workspace switching, the settings
+    /// toggle, the project file trio) must stand down — the same
+    /// [`Self::typing_focus`] set the undo journal guards.
+    fn typing_keeps_the_keyboard(&self, window: &Window, cx: &App) -> bool {
+        window
+            .focused(cx)
+            .is_some_and(|focused| self.typing_focus(&focused, cx))
+    }
+
+    /// Ctrl+1…4: the keyboard form of a workspace tab click. The transition
+    /// is the tab strip's own [`Self::set_page`] — including leaving an open
+    /// Settings page — so the two entry points cannot drift. A focused text
+    /// field keeps the shortcut for itself.
+    pub(crate) fn switch_workspace_shortcut(
+        &mut self,
+        page: Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.typing_keeps_the_keyboard(window, cx) {
+            return;
+        }
+        self.set_page(page, cx);
+    }
+
+    /// Ctrl+,: the gear's click on the keyboard, through the same
+    /// [`StudioShell::toggle_settings`] the toolbar drives. A focused text
+    /// field keeps the shortcut for itself.
+    pub(crate) fn toggle_settings_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing_keeps_the_keyboard(window, cx) {
+            return;
+        }
+        self.toggle_settings(window, cx);
     }
 
     /// Keeps Delete/Escape alive on the graph page by restoring canvas focus
@@ -828,6 +912,69 @@ impl StudioShell {
         });
         if !editor_focused && !self.plugin_scan_focused(window, cx) {
             window.focus(&self.graph_view.focus, cx);
+        }
+    }
+
+    /// Keeps shell-level shortcuts (`Ctrl+1…4`, `Ctrl+,`, `Ctrl+S/O`,
+    /// `Ctrl+Z/Y`) live on pages without their own page-level focus target
+    /// (Mixer, Matrix, Devices). Leaving Graph or Settings unmounts their
+    /// focus handles and GPUI drops keystrokes dispatched against an
+    /// unmounted handle; returning stale or absent focus to `#studio-shell`
+    /// keeps the dispatch chain anchored without disturbing live editors or
+    /// keyboard-focused controls on the active page.
+    fn keep_shell_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(
+            self.presentation.workspace,
+            WorkspaceView::Page(Page::Mixer | Page::Matrix | Page::Devices)
+        ) {
+            return;
+        }
+        let focused = window.focused(cx);
+        let unmounted_page_focus = focused.as_ref().is_some_and(|focused| {
+            *focused == self.graph_view.focus
+                || *focused == self.settings.editor.focus
+                || *focused == self.graph_view.node_search.read(cx).focus_handle(cx)
+                || *focused == self.settings.plugins.search.read(cx).focus_handle(cx)
+        });
+        if unmounted_page_focus {
+            window.focus(&self.focus, cx);
+            return;
+        }
+        if self.focus.contains_focused(window, cx) {
+            return;
+        }
+        let editor_focused = focused.is_some_and(|focused| {
+            self.typing_focus(&focused, cx)
+                || (self.chrome.inspector_open && {
+                    let inspector = self.inspector.read(cx);
+                    inspector.rename_focus == focused || inspector.section_focus.contains(&focused)
+                })
+        });
+        if !editor_focused && !self.plugin_scan_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Hands keyboard focus to the page [`Self::set_page`] switched to. A
+    /// page switch unmounts the old page's focus handle — an inline editor
+    /// still holding window focus included — and GPUI dispatches a stale
+    /// handle against the context-less dispatch root, where no `StudioShell`
+    /// shortcut matches until the next click. Re-anchoring on the new page's
+    /// own handle in the frame after the switch keeps the dispatch chain
+    /// inside the shell without guessing from the previous frame's tree.
+    fn settle_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.page_focus_pending {
+            return;
+        }
+        self.page_focus_pending = false;
+        if let WorkspaceView::Page(page) = self.presentation.workspace {
+            let target = match page {
+                Page::Graph => &self.graph_view.focus,
+                Page::Mixer => &self.mixer.focus,
+                Page::Matrix => &self.matrix.focus,
+                Page::Devices => &self.focus,
+            };
+            window.focus(target, cx);
         }
     }
 }
