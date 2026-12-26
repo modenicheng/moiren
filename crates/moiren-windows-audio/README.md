@@ -97,20 +97,25 @@ sink guards; arbitrary candidates that omit any protected sink reuse are retired
 the current output continues. Successful swaps publish the current revision and
 continuous frame.
 
-VAD playback and microphone bindings do not own the project clock. A missing,
-preparing or failed VAD supplies silence or discards output at that node. The
+Virtual playback and microphone bindings do not own the project clock. A
+missing, preparing or failed virtual device supplies silence or discards
+output at that node. The
 boundary worker retries against the existing provider and hands a fresh PCM
 carrier to the graph at a block boundary; the old carrier and SRC history are
 not reused. The physical master keeps rendering, or the existing QPC clock
 continues when no physical master is available. Running on QPC does not imply
 that any physical output is audible.
 
-The app uses `usbip_playback` for virtual speakers, with the installed
-`usbip-win2` client and inbox UAC2 driver. The USB/IP server is loopback-only;
-its 48 kHz PCM feeds the same virtual playback boundary. Device attachment is
-independent of the Engine and of application sessions. Virtual microphones
-still use the VAD provider discovered at launch. Export admission is fenced
-across Apply, so gates can briefly close even when the Engine keeps running.
+The app uses `usbip_playback` for both virtual speakers and virtual
+microphones, with the installed `usbip-win2` client and inbox UAC2 driver. The
+USB/IP server is loopback-only and carries 48 kHz PCM in both directions:
+virtual speakers feed graph inputs, and graph outputs feed virtual microphone
+endpoints. Device attachment is independent of the Engine and of application
+sessions. The in-repository ACX VAD driver is an experimental/probe line only:
+it is not shipped with releases and the production app never falls back to it
+(see the [driver README](../../driver/README.md) and
+[docs/TODO.md](../../docs/TODO.md)). Export admission is fenced across Apply,
+so gates can briefly close even when the Engine keeps running.
 
 The saved latency profile (Compatible / Balanced / Low) is an application-level
 setting: `moiren-app` maps it to `DeviceOptions.period_frames` device buffer

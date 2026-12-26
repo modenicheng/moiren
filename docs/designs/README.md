@@ -23,8 +23,8 @@
 | [24](24-devices-page-redesign.md) | 设备页整体重设计(间距、尺寸、信息架构) | 已实施（#208=d8610e05，2026-11-19 并入 main；2026-12-22 复核：分支 3ea6fc39 与 d8610e05 的树同为 ad29437，内容已含） | 2026-12-22 |
 | [25](25-graph-node-controls.md) | Graph 节点卡片与操作 | 现行行为记录（2026-12-05 起，基线 main；#218=50299f50 建、#243=e2e6d0e0 更新；2026-12-22 按 HEAD 校准节点清单、EQ 与动态读数） | 2026-12-22 |
 | [26](26-usbip-transport-scheduling.md) | USB/IP 传输线程调度与 XRUN | 已实施（2026-12-08，基线 main @ 39dd6407；S3.1–S3.3 在 fork 的 5528736；真机高负载验收待用户执行） | 2026-12-11 |
-| [27](27-processing-node-modeling-and-sidechain.md) | 处理节点重新建模与侧链（Sidechain）架构计划 | 已实施（部分）（2026-12-12，基线 main @ 3ee39f14；2026-12-22 复核）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已并入 main；S3c-3 落到底层有效检测源观测（#272）、公共分段控件与 Ducker Inspector 的 Audition / HPF / LPF / Stereo Link 控件，有效来源已用于工作点 / GR 着色；Compressor / Gate / Limiter / Expander 仍无 Inspector 侧链面板、文字来源显示与试听徽标，退出条件未满足；S5 收口与真机验收未完成 | 2026-12-22 |
-| [28](28-media-playlist.md) | 媒体播放列表节点：把本地音频文件当信号源 | 已实施（含 2026-12-12 迭代二的卡片改版与曲内定位，以及同日两轮实机反馈的修复；2026-12-22 复核：#303=2a05e35e 已将控制侧播放管线抽为 `crates/audio/moiren-media`）；便携门禁以 CI 为准（PR #253）；用户实机验收待做 | 2026-12-22 |
+| [27](27-processing-node-modeling-and-sidechain.md) | 处理节点重新建模与侧链（Sidechain）架构计划 | 已实施（部分）（2026-12-12，基线 main @ 3ee39f14；2026-12-22 复核）：S0、S1、S2、S3a、S3b、S3c-1、S3c-2 与 S4a–S4c 已并入 main；S3c-3 落到底层有效检测源观测（#272）、公共分段控件与 Ducker Inspector 的 Audition / HPF / LPF / Stereo Link 控件，有效来源已用于工作点 / GR 着色；Compressor / Gate / Limiter / Expander 仍无 Inspector 侧链面板、文字来源显示与试听徽标，退出条件未满足；S5 验收矩阵已迁入 docs/validation/sidechain.md，已合入部分 2026-12-25（基线 main @ 606dd2a8）实机验收通过，随 S3c-3 的 Inspector UI 待合入后复验 | 2026-12-25 |
+| [28](28-media-playlist.md) | 媒体播放列表节点：把本地音频文件当信号源 | 已实施（含 2026-12-12 迭代二的卡片改版与曲内定位，以及同日两轮实机反馈的修复；2026-12-22 复核：#303=2a05e35e 已将控制侧播放管线抽为 `crates/audio/moiren-media`）；便携门禁以 CI 为准（PR #253）；用户实机验收已通过（2026-12-25，基线 main @ 606dd2a8） | 2026-12-25 |
 
 子目录：`screenshots/`（截图与测量证据，各子目录的生成方式见其 README，范本
 [screenshots/application/README.md](screenshots/application/README.md)）、`evidence/`。
