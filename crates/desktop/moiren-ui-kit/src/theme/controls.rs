@@ -33,6 +33,16 @@ pub const DANGER_DISABLED: Hsla = super::status::DANGER_DISABLED;
 pub const CONTROL_DISABLED: Hsla = super::surface::DISABLED;
 pub const TAB_DISABLED: Hsla = super::fg::TAB_DISABLED;
 pub const CLOSE_PRESSED: Hsla = super::status::CLOSE_PRESSED;
+/// The window close button's hover face: the danger fill.
+pub const CLOSE_HOVER: Hsla = super::status::DANGER;
+/// Ink on the close button's hover face. The white accent ink sinks into the
+/// light danger red (WCAG 2.8:1); the dark ink clears AA on it (7.1:1), the
+/// same swap the danger button skins made.
+pub const CLOSE_HOVER_FG: Hsla = super::fg::ON_DANGER;
+/// Ink on the close button's pressed face: the pressed red is dark enough
+/// for the white accent ink to clear AA on it (6.1:1), so the press keeps
+/// the window-control ink.
+pub const CLOSE_PRESSED_FG: Hsla = super::fg::ON_ACCENT;
 pub const INDICATOR: Hsla = hsla(0.104167, 0.307692, 0.94902, 1.0); // #f6f3ee
 pub const TRANSPARENT: Hsla = hsla(0., 0., 0., 0.);
 pub const FONT: &str = "Inter";

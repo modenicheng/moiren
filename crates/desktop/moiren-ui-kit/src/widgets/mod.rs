@@ -5,6 +5,7 @@ mod action_style;
 pub mod actions;
 pub mod anchored_popover;
 pub mod fader;
+pub mod layout;
 pub mod navigation;
 pub mod occluding_page;
 pub mod overlay_scrollbar;
@@ -12,6 +13,10 @@ pub mod scroll_step;
 pub mod segmented;
 
 pub use action_icon::ActionIcon;
+pub use layout::{
+    CardPad, CardShell, PopoverKind, PopoverOverflow, PopoverSurface, PropertyRow, PropertyValue,
+    Rail, ReadingColumn, SectionLevel, SectionTitle, status_item_skin,
+};
 
 /// Standard search and editing field. Inline numeric editors own their
 /// underline-only layout instead of using this framed appearance.
