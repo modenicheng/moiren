@@ -168,7 +168,7 @@ impl HotSurface for InspectorPlots {
                                 super::headline::WorkPlot::Ducker.paint(
                                     bounds,
                                     point,
-                                    theme::SIDECHAIN_ACTIVE,
+                                    theme::signal::SIDECHAIN,
                                     1.,
                                     window,
                                 );

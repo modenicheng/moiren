@@ -106,7 +106,7 @@ fn tap_row(
             .flex_1()
             .text_size(px(theme::TEXT_SM))
             .line_height(px(theme::LINE_LABEL))
-            .text_color(theme::TEXT)
+            .text_color(theme::fg::PRIMARY)
             .child(match params.tap {
                 SendTap::PreFader => t!("Pre-fader"),
                 SendTap::PostFader => t!("Post-fader"),
@@ -203,7 +203,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             shell.danger_armed(DangerTarget::DisconnectRoute(source, destination), cx);
         view = view.child(inspector_identity(
             t!("Connection"),
-            theme::controls::FOCUS,
+            theme::signal::ACTIVE,
             heading(dst.clone()),
         ));
         let mut groups = inspector_sections().child(inspector_section(
@@ -218,9 +218,11 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .child(detail(&t!("To"), dst))
                     .child(label(t!("%{channels} ch", channels = channels)))
                     .child(div().flex().child(match edge {
-                        Some(edge) if edge.params().mute => badge(t!("Muted"), theme::WARNING),
-                        Some(_) => badge(t!("Connected"), theme::controls::FOCUS),
-                        None => badge(t!("Not connected"), theme::TEXT_MUTED),
+                        Some(edge) if edge.params().mute => {
+                            badge(t!("Muted"), theme::state::PENDING)
+                        }
+                        Some(_) => badge(t!("Connected"), theme::signal::ACTIVE),
+                        None => badge(t!("Not connected"), theme::fg::SECONDARY),
                     }))
             },
         ));

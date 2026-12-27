@@ -248,7 +248,7 @@ fn paint_snap_guides(frame: &CanvasFrame, guides: DragGuides, window: &mut Windo
                     origin: point(left, 0.),
                     size: size(1., viewport.size.height),
                 }),
-                theme::controls::FOCUS,
+                theme::border::FOCUS,
             ));
         }
     }
@@ -260,7 +260,7 @@ fn paint_snap_guides(frame: &CanvasFrame, guides: DragGuides, window: &mut Windo
                     origin: point(0., top),
                     size: size(viewport.size.width, 1.),
                 }),
-                theme::controls::FOCUS,
+                theme::border::FOCUS,
             ));
         }
     }
@@ -286,15 +286,15 @@ pub(in crate::ui) fn paint_wire(
     }) * frame.camera.zoom)
         .max(if selected { 1.8 } else { 0.75 });
     if selected && let Ok(halo) = geometry.stroke(width + 5., origin) {
-        window.paint_path(halo, theme::halo(theme::controls::FOCUS));
+        window.paint_path(halo, theme::halo(theme::signal::ACTIVE));
     }
     if let Ok(path) = geometry.stroke(width, origin) {
         window.paint_path(
             path,
             if selected {
-                theme::TEXT
+                theme::fg::PRIMARY
             } else {
-                wire.tint.unwrap_or(theme::controls::FOCUS)
+                wire.tint.unwrap_or(theme::signal::ACTIVE)
             },
         );
     }
@@ -453,9 +453,9 @@ pub(in crate::ui) fn paint_connection_drag(
         PortDirection::Input => (snap.unwrap_or(cursor), anchor),
     };
     let color = match candidate.as_ref().map(|candidate| candidate.status) {
-        Some(CandidateStatus::Incompatible | CandidateStatus::Cycles) => theme::DANGER,
-        Some(CandidateStatus::Displacing) => theme::WARNING,
-        _ => theme::controls::FOCUS,
+        Some(CandidateStatus::Incompatible | CandidateStatus::Cycles) => theme::status::DANGER,
+        Some(CandidateStatus::Displacing) => theme::state::PENDING,
+        _ => theme::signal::ACTIVE,
     };
     let origin = (
         f32::from(frame.bounds.origin.x),
@@ -475,9 +475,9 @@ pub(in crate::ui) fn paint_connection_drag(
         return;
     };
     let status_color = match candidate.status {
-        CandidateStatus::Valid => theme::controls::FOCUS,
-        CandidateStatus::Displacing => theme::WARNING,
-        CandidateStatus::Incompatible | CandidateStatus::Cycles => theme::DANGER,
+        CandidateStatus::Valid => theme::signal::ACTIVE,
+        CandidateStatus::Displacing => theme::state::PENDING,
+        CandidateStatus::Incompatible | CandidateStatus::Cycles => theme::status::DANGER,
     };
     if let Some(anchor) = frame.candidate_position(candidate) {
         let radius = 9.;
@@ -501,7 +501,7 @@ pub(in crate::ui) fn paint_connection_drag(
         window.paint_quad(PaintQuad {
             bounds: card,
             corner_radii: (theme::card::RADIUS * layout.scale).into(),
-            background: theme::controls::TRANSPARENT.into(),
+            background: theme::surface::TRANSPARENT.into(),
             border_widths: theme::card::OUTLINE_W.into(),
             border_color: status_color,
             border_style: BorderStyle::default(),
@@ -521,7 +521,7 @@ pub(in crate::ui) fn paint_connection_drag(
         })
         && let Ok(path) = frame.wires[index].stroke(3., origin)
     {
-        window.paint_path(path, theme::dim(theme::WINDOW_BG));
+        window.paint_path(path, theme::dim(theme::surface::CANVAS));
     }
 }
 
@@ -670,9 +670,9 @@ fn overview(prepared: PreparedFrame, overlays: &OverlayRects) -> impl IntoElemen
         .w(px(164.))
         .p(px(theme::SPACE_2))
         .rounded(px(theme::RADIUS_SM))
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .overflow_hidden()
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -680,7 +680,7 @@ fn overview(prepared: PreparedFrame, overlays: &OverlayRects) -> impl IntoElemen
         .child(
             div()
                 .text_size(px(theme::TEXT_XS))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::fg::SECONDARY)
                 .child(t!("Overview")),
         )
         .child(
@@ -709,9 +709,9 @@ fn overview(prepared: PreparedFrame, overlays: &OverlayRects) -> impl IntoElemen
                         window.paint_quad(PaintQuad {
                             bounds: project(overview.viewport),
                             corner_radii: 0f32.into(),
-                            background: theme::controls::TRANSPARENT.into(),
+                            background: theme::surface::TRANSPARENT.into(),
                             border_widths: 1f32.into(),
-                            border_color: theme::TEXT_MUTED,
+                            border_color: theme::fg::SECONDARY,
                             border_style: BorderStyle::default(),
                         });
                     });
@@ -781,7 +781,7 @@ pub fn graph_canvas_view(
         .id("graph-canvas")
         .relative()
         .size_full()
-        .bg(theme::WINDOW_BG)
+        .bg(theme::surface::CANVAS)
         .overflow_hidden()
         .child(
             canvas(

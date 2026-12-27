@@ -863,9 +863,9 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
         .gap(px(theme::SPACE_1))
         .p(px(theme::SPACE_1))
         .rounded(px(theme::RADIUS_MD))
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         // The meter frame paints around this rect (it is a later sibling of
@@ -897,7 +897,7 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
             .h(px(16.))
             .mx(px(theme::SPACE_0_5))
             .rounded_full()
-            .bg(theme::BORDER),
+            .bg(theme::border::DEFAULT),
     );
     // Zoom-out · readout · zoom-in reads as a stepper around the percentage;
     // the readout's width is pinned so the stepper never reflows.

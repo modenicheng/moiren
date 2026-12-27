@@ -76,13 +76,13 @@ pub(crate) fn kind_tint(kind: NodeKind) -> Hsla {
     match kind {
         // MediaPlaylist is an audio source like Source itself, so it wears
         // the same source hue.
-        Source | MediaPlaylist => theme::NODE_SOURCE,
-        Sink => theme::NODE_SINK,
-        Bus | ChannelMapper | ChannelSplitter => theme::TEXT_FAINT,
-        Recorder | Meter | SpectrumAnalyzer => theme::SIGNAL_DEVICE,
+        Source | MediaPlaylist => theme::node::SOURCE,
+        Sink => theme::node::SINK,
+        Bus | ChannelMapper | ChannelSplitter => theme::fg::MUTED,
+        Recorder | Meter | SpectrumAnalyzer => theme::node::ANALYSIS,
         // DSP (and any future kind without a dedicated hue) wears the shared
-        // accent: `controls::FOCUS` doubles as the DSP node tint.
-        _ => theme::controls::FOCUS,
+        // accent: `node::DSP` is the DSP node tint.
+        _ => theme::node::DSP,
     }
 }
 
@@ -323,7 +323,7 @@ impl NodeTemplate {
     }
 
     pub fn tint(self) -> Hsla {
-        self.kind().map_or(theme::controls::FOCUS, kind_tint)
+        self.kind().map_or(theme::node::DSP, kind_tint)
     }
 
     pub fn matches(self, query: &str) -> bool {

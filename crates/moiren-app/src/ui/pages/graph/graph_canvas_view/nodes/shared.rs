@@ -374,7 +374,12 @@ mod tests {
         cx.add_empty_window().update(|window, _| {
             let mut shapes = CanvasShapes::default();
             let text = "A long device name that cannot fit on the node card";
-            let style = ShapeStyle::new(14., theme::FONT_UI, FontWeight::NORMAL, theme::DANGER);
+            let style = ShapeStyle::new(
+                14.,
+                theme::FONT_UI,
+                FontWeight::NORMAL,
+                theme::status::DANGER,
+            );
             let width = (f32::from(shapes.full(window, text, style).width()) / 2.).floor() + 0.125;
             let first = shapes.fitted(window, text, style, width).text.clone();
             assert!(!first.is_empty() && first.as_ref() != text);
@@ -485,7 +490,7 @@ pub(super) fn rounded(bounds: Bounds<Pixels>, color: Hsla, radius: f32, window: 
         corner_radii: radius.into(),
         background: color.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
 }

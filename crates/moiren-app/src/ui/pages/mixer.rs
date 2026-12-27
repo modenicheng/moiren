@@ -14,6 +14,7 @@ use crate::ui::editors::{
     reset_clip_on_click, start_value_edit,
 };
 use crate::ui::widgets::fader::{FaderScale, fader, ruler};
+use crate::ui::widgets::layout::FaultBadge;
 // The slider/click-to-type editing kernel shared with the graph inspector
 // and the tray flyout lives in `crate::ui::editors`; this page consumes it
 // like any other surface and only re-exports its own presentation model.
@@ -124,7 +125,7 @@ fn strip_body(
         .px(px(10.))
         .justify_center()
         .border_t_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .cursor_grab()
         .child(
             div()
@@ -239,7 +240,7 @@ fn strip_body(
                         .top(relative(FaderScale::position(1.)))
                         .h(px(theme::HAIRLINE_W))
                         .w_full()
-                        .bg(theme::BORDER_STRONG)
+                        .bg(theme::border::STRONG)
                         .gpui_test_observe(),
                 )
                 .child(meter(shell, entry, kind, channels, cx))
@@ -264,19 +265,11 @@ fn strip_fault_badge(id: NodeId, cx: &Context<StudioShell>) -> impl IntoElement 
         .id(SharedString::from(format!("strip-fault-{id:?}")))
         .flex_none()
         .size(px(14.))
-        .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .bg(theme::DANGER)
-        .text_color(theme::fg::ON_DANGER)
-        // `LabelStrong` at the 12 px floor in the badge's own 14 px box, so
-        // the glyph centers in the circle (audit 03 §3.3).
-        .text_size(px(theme::TEXT_SM))
-        .line_height(px(14.))
-        .font_weight(FontWeight::BOLD)
         .cursor_pointer()
-        .child("!")
+        .child(FaultBadge::new())
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation()
         })
@@ -375,7 +368,7 @@ fn meter(
                 .text_center()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(page::READOUT_TEXT_SIZE))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::fg::SECONDARY)
                 .child(page::readout(shell, entry.id))
                 .gpui_test_observe(),
         )

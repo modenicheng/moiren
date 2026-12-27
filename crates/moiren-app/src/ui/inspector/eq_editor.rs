@@ -651,7 +651,7 @@ fn plot(
         .flex_none()
         .rounded(px(theme::RADIUS_MD))
         .overflow_hidden()
-        .bg(theme::WINDOW_BG)
+        .bg(theme::surface::CANVAS)
         .child(
             // Painting belongs to the sidebar's plot layer: the cached panel
             // freezes per-frame paint, and the live analyzer trace must move.
@@ -998,9 +998,9 @@ pub(super) fn paint_eq_plot(
                 &plot,
                 plot.y_of(db, -span_db, span_db),
                 if db == 0. {
-                    theme::BORDER_STRONG
+                    theme::border::STRONG
                 } else {
-                    theme::HAIRLINE
+                    theme::border::HAIRLINE
                 },
                 stroke,
                 window,
@@ -1013,14 +1013,14 @@ pub(super) fn paint_eq_plot(
             plot::vline(
                 &plot,
                 f32::from(at.x),
-                theme::BORDER_STRONG.opacity(0.45),
+                theme::border::STRONG.opacity(0.45),
                 stroke,
                 window,
             );
             plot::hline(
                 &plot,
                 f32::from(at.y),
-                theme::BORDER_STRONG.opacity(0.45),
+                theme::border::STRONG.opacity(0.45),
                 stroke,
                 window,
             );
@@ -1030,7 +1030,7 @@ pub(super) fn paint_eq_plot(
                 &plot,
                 (MIN_HZ, MAX_HZ),
                 spectrum,
-                theme::SIGNAL_DEVICE,
+                theme::signal::INPUT,
                 1.,
                 window,
             );
@@ -1043,14 +1043,14 @@ pub(super) fn paint_eq_plot(
                 response.band.iter().copied(),
                 response_domain,
                 0.,
-                theme::halo(theme::controls::FOCUS),
+                theme::halo(theme::signal::ACTIVE),
                 window,
             );
             plot::curve(
                 &plot,
                 response.band.iter().copied(),
                 response_domain,
-                theme::controls::FOCUS.opacity(0.85),
+                theme::signal::ACTIVE.opacity(0.85),
                 1.25,
                 window,
             );
@@ -1059,7 +1059,7 @@ pub(super) fn paint_eq_plot(
             &plot,
             response.aggregate.iter().copied(),
             response_domain,
-            theme::TEXT.opacity(0.9),
+            theme::fg::PRIMARY.opacity(0.9),
             plot::curve_width(1.0),
             window,
         );
@@ -1088,7 +1088,7 @@ pub(super) fn paint_eq_plot(
                             origin: center - point(px(halo_r), px(halo_r)),
                             size: size(px(halo_r * 2.), px(halo_r * 2.)),
                         },
-                        theme::halo(theme::controls::FOCUS),
+                        theme::halo(theme::signal::ACTIVE),
                     )
                     .corner_radii(px(halo_r)),
                 );
@@ -1100,11 +1100,11 @@ pub(super) fn paint_eq_plot(
                         size: size(px(radius * 2.), px(radius * 2.)),
                     },
                     if !band.enabled {
-                        theme::TEXT_FAINT
+                        theme::fg::MUTED
                     } else if active || emphasized {
-                        theme::controls::FOCUS
+                        theme::signal::ACTIVE
                     } else {
-                        theme::TEXT_MUTED
+                        theme::fg::SECONDARY
                     },
                 )
                 .corner_radii(px(radius)),
@@ -1117,7 +1117,7 @@ pub(super) fn paint_eq_plot(
                         origin: center - point(px(core_r), px(core_r)),
                         size: size(px(core_r * 2.), px(core_r * 2.)),
                     },
-                    theme::WINDOW_BG,
+                    theme::surface::CANVAS,
                 )
                 .corner_radii(px(core_r)),
             );

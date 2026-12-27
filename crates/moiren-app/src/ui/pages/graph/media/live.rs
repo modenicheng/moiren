@@ -26,12 +26,12 @@ use crate::ui::presentation::media_duration_text;
 /// The unknown marker the duration column and the clocks share.
 const DASH: &str = "\u{2014}";
 
-/// The neutral row wash: the application rows' hover face (`SURFACE_4`)
+/// The neutral row wash: the application rows' hover face (`surface::HOVER`)
 /// kept translucent, because this layer paints over the cached rows and
 /// their text — and the current track's tint — must read through it.
 const ROW_HOVER: Hsla = Hsla {
     a: 0.6,
-    ..theme::SURFACE_4
+    ..theme::surface::HOVER
 };
 
 /// The control lift: hover raises the grip gray's alpha over the resting
@@ -39,7 +39,7 @@ const ROW_HOVER: Hsla = Hsla {
 /// thumb follows (a widget token over a theme token, one step up).
 const CONTROL_HOVER: Hsla = Hsla {
     a: 0.35,
-    ..theme::GRIP
+    ..theme::border::GRIP
 };
 
 /// Clock text, the waveform strip's fill and time cursors, the playing
@@ -405,8 +405,8 @@ pub(in crate::ui::pages::graph) fn paint_interaction(
     // remove affordance rides the same share: both icons are this row's
     // hover-only dress.
     let alpha = handle_mix(shell.graph_view.media_handle_fade, hovered_slot, now);
-    let grip = theme::TEXT.opacity(alpha);
-    let remove = theme::TEXT_MUTED.opacity(alpha);
+    let grip = theme::fg::PRIMARY.opacity(alpha);
+    let remove = theme::fg::SECONDARY.opacity(alpha);
     let overlays = shell.graph_view.overlays.rects();
     let pieces = carve(frame.window_rect(layout.card), &overlays);
     let context = MediaRowContext {
@@ -565,7 +565,7 @@ fn paint_wave(
             let line_y = top + (height - 2.) / 2.;
             for (x, w, color) in [
                 (left, fraction * width, tint),
-                (played_x, width - fraction * width, theme::TEXT_FAINT),
+                (played_x, width - fraction * width, theme::fg::MUTED),
             ] {
                 if w <= 0. {
                     continue;
@@ -575,7 +575,7 @@ fn paint_wave(
                     corner_radii: 0f32.into(),
                     background: color.into(),
                     border_widths: 0f32.into(),
-                    border_color: theme::controls::TRANSPARENT,
+                    border_color: theme::surface::TRANSPARENT,
                     border_style: BorderStyle::default(),
                 });
             }
@@ -595,7 +595,7 @@ fn paint_wave(
             let color = if center < played_x {
                 tint
             } else {
-                theme::TEXT_FAINT
+                theme::fg::MUTED
             };
             window.paint_quad(PaintQuad {
                 bounds: Bounds::new(
@@ -605,7 +605,7 @@ fn paint_wave(
                 corner_radii: 0f32.into(),
                 background: color.into(),
                 border_widths: 0f32.into(),
-                border_color: theme::controls::TRANSPARENT,
+                border_color: theme::surface::TRANSPARENT,
                 border_style: BorderStyle::default(),
             });
         }
@@ -633,9 +633,9 @@ fn paint_seek_cursor(
     window.paint_quad(PaintQuad {
         bounds: Bounds::new(point(px(x), wave.origin.y), size(px(1.), wave.size.height)),
         corner_radii: 0f32.into(),
-        background: theme::TEXT.into(),
+        background: theme::fg::PRIMARY.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
     let scale = media_layout.scale;
@@ -649,7 +649,7 @@ fn paint_seek_cursor(
             size: font,
             family: theme::FONT_MONO,
             weight: FontWeight::NORMAL,
-            color: theme::TEXT,
+            color: theme::fg::PRIMARY,
         },
     );
     let pad_x = 4. * scale;
@@ -664,9 +664,9 @@ fn paint_seek_cursor(
             size(px(bubble_w), px(bubble_h)),
         ),
         corner_radii: (theme::RADIUS_SM * scale).into(),
-        background: theme::SURFACE.into(),
+        background: theme::surface::OVERLAY.into(),
         border_widths: theme::HAIRLINE_W.into(),
-        border_color: theme::GRIP,
+        border_color: theme::border::GRIP,
         border_style: BorderStyle::default(),
     });
     let _ = line.paint(
@@ -698,7 +698,7 @@ fn paint_loader(
             size(icon, icon),
         ),
         "icons/loader-2.svg",
-        theme::TEXT_MUTED,
+        theme::fg::SECONDARY,
         scale,
         window,
         cx,
@@ -728,11 +728,11 @@ fn paint_clock(
         |(position_ms, total_ms)| media_clock_text(Some(position_ms), total_ms),
     );
     let color = if text == DASH {
-        theme::TEXT_FAINT
+        theme::fg::MUTED
     } else if media.phase == MediaPhase::Playing {
-        theme::TEXT
+        theme::fg::PRIMARY
     } else {
-        theme::TEXT_MUTED
+        theme::fg::SECONDARY
     };
     let clock = &media_layout.clock;
     let rect = frame.window_rect(clock.bounds);
@@ -830,7 +830,7 @@ fn paint_playing_bars(
                 corner_radii: (width / 2.).into(),
                 background: tint.into(),
                 border_widths: 0f32.into(),
-                border_color: theme::controls::TRANSPARENT,
+                border_color: theme::surface::TRANSPARENT,
                 border_style: BorderStyle::default(),
             });
         }
@@ -887,7 +887,7 @@ fn paint_import_notice(
             text: &text,
             family: theme::FONT_UI,
             weight: FontWeight::NORMAL,
-            color: theme::TEXT_MUTED,
+            color: theme::fg::SECONDARY,
         },
         window,
         cx,
@@ -915,7 +915,7 @@ fn paint_import_clock_line(
             size: clock.font_size,
             family: theme::FONT_UI,
             weight: FontWeight::NORMAL,
-            color: theme::TEXT_MUTED,
+            color: theme::fg::SECONDARY,
         },
         clock.bounds.size.width - icon - gap,
     );
@@ -991,7 +991,7 @@ fn paint_hover_dress(
                 corner_radii: radius.into(),
                 background: ROW_HOVER.into(),
                 border_widths: 0f32.into(),
-                border_color: theme::controls::TRANSPARENT,
+                border_color: theme::surface::TRANSPARENT,
                 border_style: BorderStyle::default(),
             });
             // The translucent wash went over the cached row; the row's own
@@ -1027,7 +1027,7 @@ fn paint_hover_dress(
         corner_radii: radius.into(),
         background: CONTROL_HOVER.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
     // The dimmed resting glyphs give way to their hover colors; the
@@ -1038,7 +1038,7 @@ fn paint_hover_dress(
                 frame,
                 layout.import_files,
                 "icons/playlist-add.svg",
-                theme::TEXT,
+                theme::fg::PRIMARY,
                 scale,
                 window,
                 cx,
@@ -1049,7 +1049,7 @@ fn paint_hover_dress(
                 frame,
                 layout.import_folder,
                 "icons/folder-plus.svg",
-                theme::TEXT,
+                theme::fg::PRIMARY,
                 scale,
                 window,
                 cx,
@@ -1126,7 +1126,7 @@ fn paint_fading_grip(
                             frame,
                             row.handle,
                             "icons/grip-vertical.svg",
-                            theme::TEXT.opacity(alpha),
+                            theme::fg::PRIMARY.opacity(alpha),
                             media_layout.scale,
                             window,
                             cx,
@@ -1135,7 +1135,7 @@ fn paint_fading_grip(
                             frame,
                             row.remove,
                             "icons/x.svg",
-                            theme::TEXT_MUTED.opacity(alpha),
+                            theme::fg::SECONDARY.opacity(alpha),
                             media_layout.scale,
                             window,
                             cx,
@@ -1161,9 +1161,9 @@ fn paint_clear_confirm(
     window.paint_quad(PaintQuad {
         bounds: slot,
         corner_radii: (theme::RADIUS_SM * scale).into(),
-        background: theme::WARNING.into(),
+        background: theme::status::WARNING.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
     let line = confirm_label_line(media_layout.clear.size.width, scale, window);
@@ -1205,7 +1205,7 @@ pub(in crate::ui::pages::graph) fn confirm_label_line(
             weight: FontWeight::NORMAL,
             // The window's ink on the amber fill: white, the text color of
             // the accent and danger skins, sinks into a warning fill.
-            color: theme::ON_WARNING,
+            color: theme::fg::ON_WARNING,
         },
         slot_width - 2. * theme::SPACE_1 * scale,
     )
@@ -1252,7 +1252,7 @@ fn paint_clear_hover(frame: &CanvasFrame, layout: &MediaLayout, window: &mut Win
         "icons/clear-all.svg".to_string().into(),
         None,
         TransformationMatrix::unit(),
-        theme::TEXT,
+        theme::fg::PRIMARY,
         cx,
     );
     let text = t!("Clear list").into_owned();
@@ -1270,7 +1270,7 @@ fn paint_clear_hover(frame: &CanvasFrame, layout: &MediaLayout, window: &mut Win
             text: &text,
             family: theme::FONT_UI,
             weight: FontWeight::NORMAL,
-            color: theme::TEXT,
+            color: theme::fg::PRIMARY,
         },
         window,
         cx,

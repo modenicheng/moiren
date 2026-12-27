@@ -24,12 +24,12 @@ pub(super) fn paint_binding_chip(
         bounds,
         corner_radii: (theme::RADIUS_SM * scale).into(),
         background: if chip.unbound {
-            theme::SURFACE_4.into()
+            theme::surface::INTERACTIVE.into()
         } else {
-            theme::SURFACE.into()
+            theme::surface::PANEL.into()
         },
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
     let _ = window.paint_svg(
@@ -37,11 +37,7 @@ pub(super) fn paint_binding_chip(
         format!("icons/{}.svg", chip.icon).into(),
         None,
         TransformationMatrix::unit(),
-        if chip.unbound {
-            theme::TEXT_FAINT
-        } else {
-            tint
-        },
+        if chip.unbound { theme::fg::MUTED } else { tint },
         cx,
     );
     paint_label(
@@ -51,9 +47,9 @@ pub(super) fn paint_binding_chip(
             text: &chip.label,
             family: theme::FONT_UI,
             color: if chip.unbound {
-                theme::TEXT_FAINT
+                theme::fg::MUTED
             } else {
-                theme::TEXT
+                theme::fg::PRIMARY
             },
             right_aligned: false,
             weight: gpui_kit::FontWeight::NORMAL,
@@ -74,7 +70,7 @@ pub(super) fn paint_binding_chip(
         .into(),
         None,
         TransformationMatrix::unit(),
-        theme::TEXT_FAINT,
+        theme::fg::MUTED,
         cx,
     );
 }

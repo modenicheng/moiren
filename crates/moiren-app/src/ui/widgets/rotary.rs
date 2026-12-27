@@ -161,12 +161,12 @@ pub(crate) fn paint_rotary(bounds: Bounds<Pixels>, value: f32, neutral: f32, win
             window.paint_path(path, color);
         }
     };
-    arc(0., 1., theme::BORDER_STRONG, window);
+    arc(0., 1., theme::border::STRONG, window);
     if value != neutral {
         arc(
             neutral.min(value),
             neutral.max(value),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
             window,
         );
     }
@@ -178,22 +178,22 @@ pub(crate) fn paint_rotary(bounds: Bounds<Pixels>, value: f32, neutral: f32, win
     window.paint_quad(quad(
         disk,
         disk_radius,
-        theme::controls::RAISED,
+        theme::surface::RAISED,
         px(DISK_BORDER * scale),
-        theme::BORDER_STRONG,
+        theme::border::STRONG,
         BorderStyle::Solid,
     ));
     let mut indicator = PathBuilder::stroke(px(STROKE_W * scale));
     indicator.move_to(at(value, INDICATOR_INNER));
     indicator.line_to(at(value, INDICATOR_OUTER));
     if let Ok(path) = indicator.build() {
-        window.paint_path(path, theme::TEXT);
+        window.paint_path(path, theme::fg::PRIMARY);
     }
     let tick = at(neutral, NEUTRAL_TICK_RADIUS);
     // Half the tick's side, so the square centers on its radius point.
     let half = px(NEUTRAL_TICK_SIDE * scale / 2.);
     window.paint_quad(fill(
         Bounds::new(tick - point(half, half), size(half * 2., half * 2.)),
-        theme::TEXT_FAINT,
+        theme::fg::MUTED,
     ));
 }

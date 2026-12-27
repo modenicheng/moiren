@@ -56,9 +56,9 @@ pub(in crate::ui) fn paint_fader_meter_track(
     window.paint_quad(PaintQuad {
         bounds: housing,
         corner_radii: (3. * scale).into(),
-        background: theme::WINDOW_BG.into(),
+        background: theme::surface::CANVAS.into(),
         border_widths: scale.into(),
-        border_color: theme::BORDER,
+        border_color: theme::border::DEFAULT,
         border_style: BorderStyle::default(),
     });
 
@@ -96,13 +96,13 @@ pub(in crate::ui) fn paint_fader_meter_track(
                 Axis::Horizontal => crate::ui::widgets::meters::paint_meter_fill_horizontal(
                     lane,
                     *level,
-                    theme::WINDOW_BG,
+                    theme::surface::CANVAS,
                     window,
                 ),
                 Axis::Vertical => crate::ui::widgets::meters::paint_meter_fill(
                     lane,
                     *level,
-                    theme::WINDOW_BG,
+                    theme::surface::CANVAS,
                     window,
                 ),
             }
@@ -122,7 +122,7 @@ pub(in crate::ui) fn paint_fader_meter_track(
                 size(px(3. * scale), (unity - position).abs()),
             ),
         };
-        rounded(fill, theme::TRACK_FILL, scale, window);
+        rounded(fill, theme::surface::TRACK, scale, window);
     }
 
     if let Some(unity) = reading.unity.and_then(|unity| axis_position(axis, unity)) {
@@ -149,7 +149,7 @@ pub(in crate::ui) fn paint_fader_meter_track(
             ],
         };
         for marker in markers {
-            rounded(marker, theme::TEXT_FAINT, scale / 2., window);
+            rounded(marker, theme::fg::MUTED, scale / 2., window);
         }
     }
 
@@ -173,7 +173,7 @@ pub(in crate::ui) fn paint_fader_meter_track(
                 size(px(FADER_CAP_H * scale), px(FADER_CAP_W * scale)),
             ),
         };
-        rounded(cap, theme::TEXT, FADER_CAP_RADIUS * scale, window);
+        rounded(cap, theme::fg::PRIMARY, FADER_CAP_RADIUS * scale, window);
         let index_w = px(scale.max(0.7));
         let index = match axis.orientation() {
             Axis::Horizontal => Bounds::new(
@@ -185,7 +185,7 @@ pub(in crate::ui) fn paint_fader_meter_track(
                 size(px(6. * scale), index_w),
             ),
         };
-        rounded(index, theme::GRIP, f32::from(index_w / 2.), window);
+        rounded(index, theme::border::GRIP, f32::from(index_w / 2.), window);
     }
 
     if let Some(clips) = reading.clips {
@@ -221,7 +221,7 @@ pub(super) fn paint_knob(
         Label {
             text: &knob.label,
             family: theme::FONT_UI,
-            color: theme::TEXT_FAINT,
+            color: theme::fg::MUTED,
             right_aligned: false,
             weight: FontWeight::NORMAL,
         },
@@ -237,7 +237,7 @@ pub(super) fn paint_knob(
         Label {
             text: &knob.value_text,
             family: theme::FONT_MONO,
-            color: theme::TEXT,
+            color: theme::fg::PRIMARY,
             right_aligned: knob.control.horizontal(),
             weight: FontWeight::NORMAL,
         },

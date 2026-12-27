@@ -247,8 +247,8 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                     .flex_none()
                     .px(px(theme::SPACE_4))
                     .py(px(theme::SPACE_2))
-                    .bg(theme::soft(theme::DANGER))
-                    .text_color(theme::DANGER)
+                    .bg(theme::soft(theme::status::DANGER))
+                    .text_color(theme::status::DANGER)
                     .child(t!("ASIO discovery failed: %{error}", error = error))
                     .gpui_test_observe(),
             )
@@ -321,7 +321,7 @@ fn devices_tab(
 pub(super) fn caption(text: impl Into<SharedString>) -> Div {
     div()
         .text_role(theme::TextRole::Label)
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         .child(text.into())
 }
 
@@ -331,7 +331,7 @@ pub(super) fn caption(text: impl Into<SharedString>) -> Div {
 pub(super) fn mono_caption(text: impl Into<SharedString>) -> Div {
     div()
         .text_role(theme::TextRole::MetricSm)
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         .child(text.into())
 }
 
@@ -376,14 +376,14 @@ pub(super) fn user_rows(
                 .gap(px(theme::SPACE_2))
                 .child(label(user.label.clone()).min_w_0().truncate())
                 .child(if user.state == monitor::UserState::Running {
-                    badge(state_text, theme::SIGNAL_DEVICE).into_any_element()
+                    badge(state_text, theme::status::SUCCESS).into_any_element()
                 } else {
                     div()
                         .text_size(px(theme::TEXT_SM))
                         .text_color(if user.state == monitor::UserState::Detached {
-                            theme::WARNING
+                            theme::state::PENDING
                         } else {
-                            theme::TEXT_MUTED
+                            theme::fg::SECONDARY
                         })
                         .child(state_text)
                         .into_any_element()
@@ -512,16 +512,16 @@ fn physical_device_list(
                 .gap(px(theme::SPACE_1_5))
                 .px(px(theme::SPACE_4))
                 .py(px(theme::SPACE_3))
-                .bg(theme::SURFACE)
+                .bg(theme::surface::PANEL)
                 .border_1()
                 .border_color(if inspected {
-                    theme::controls::FOCUS
+                    theme::border::FOCUS
                 } else {
-                    theme::HAIRLINE
+                    theme::border::HAIRLINE
                 })
                 .rounded(px(theme::RADIUS_MD))
                 .cursor_pointer()
-                .hover(|style| style.bg(theme::controls::RAISED))
+                .hover(|style| style.bg(theme::surface::RAISED))
                 // Design 23 §3.2/R2: opening the detail view is the row's
                 // only interaction. Routing and run state live on the
                 // graph, never here.
@@ -553,22 +553,22 @@ fn physical_device_list(
                                 .justify_end()
                                 .gap(px(theme::SPACE_1_5))
                                 .when(!present, |v| {
-                                    v.child(badge(t!("Unavailable"), theme::WARNING))
+                                    v.child(badge(t!("Unavailable"), theme::fg::MUTED))
                                 })
                                 .when(live > 0, |v| {
                                     v.child(badge(
                                         t!("In use ×%{count}", count = live),
-                                        theme::SIGNAL_DEVICE,
+                                        theme::status::SUCCESS,
                                     ))
                                 })
                                 .when(bound_idle > 0, |v| {
                                     v.child(badge(
                                         t!("Bound ×%{count}", count = bound_idle),
-                                        theme::TEXT_MUTED,
+                                        theme::fg::SECONDARY,
                                     ))
                                 })
                                 .when(default, |v| {
-                                    v.child(badge(t!("Default"), theme::TEXT_MUTED))
+                                    v.child(badge(t!("Default"), theme::fg::SECONDARY))
                                 })
                                 .when(saved_override, |v| {
                                     v.child(
@@ -577,7 +577,7 @@ fn physical_device_list(
                                                 "device-saved-override-{id}"
                                             )))
                                             .aria_label(t!("Override"))
-                                            .child(badge(t!("Override"), theme::controls::FOCUS))
+                                            .child(badge(t!("Override"), theme::border::FOCUS))
                                             .gpui_test_observe(),
                                     )
                                 })
@@ -588,7 +588,7 @@ fn physical_device_list(
                                         div()
                                             .id(SharedString::from(format!("device-unsaved-{id}")))
                                             .aria_label(t!("Unsaved edit"))
-                                            .child(badge(t!("Unsaved edit"), theme::WARNING))
+                                            .child(badge(t!("Unsaved edit"), theme::state::PENDING))
                                             .gpui_test_observe(),
                                     )
                                 }),
@@ -604,7 +604,7 @@ fn physical_device_list(
                             div()
                                 .id(SharedString::from(format!("device-backend-{id}")))
                                 .aria_label(backend_title.clone())
-                                .child(badge(backend_title, theme::TEXT_MUTED))
+                                .child(badge(backend_title, theme::fg::SECONDARY))
                                 .gpui_test_observe(),
                         )
                         .child(mono_caption(summary)),

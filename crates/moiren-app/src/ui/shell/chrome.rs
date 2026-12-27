@@ -3,6 +3,7 @@ use moiren_i18n::t;
 use super::*;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::state::UiFailure;
+use crate::ui::widgets::layout::FaultBadge;
 use controls::*;
 use std::sync::Arc;
 
@@ -68,9 +69,9 @@ pub(super) fn toolbar(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         .justify_between()
         .px(px(theme::SPACE_2))
         .gap(px(theme::SPACE_2))
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_b_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .child(
             div()
                 .relative()
@@ -371,9 +372,9 @@ pub(super) fn statusbar(shell: &StudioShell, cx: &Context<StudioShell>) -> State
         .items_center()
         .justify_between()
         .gap(px(theme::SPACE_2))
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_t_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         // Engine groups span the bar's height so the panels hang off its
         // bottom edge. The fault and scan labels can yield to the readouts.
         .child(
@@ -452,30 +453,14 @@ fn fault_summary(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoEle
             component::tooltip::Tooltip::new(t!("Show error details").into_owned())
                 .build(window, cx)
         })
-        .child(
-            div()
-                .flex_none()
-                .size(px(14.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::DANGER)
-                .text_color(theme::fg::ON_DANGER)
-                // `LabelStrong` at the 12 px floor in the badge's own 14 px
-                // box, so the glyph centers in the circle (audit 03 §3.3).
-                .text_size(px(theme::TEXT_SM))
-                .line_height(px(14.))
-                .font_weight(FontWeight::BOLD)
-                .child("!"),
-        )
+        .child(FaultBadge::new())
         .child(
             div()
                 .min_w_0()
                 .overflow_x_hidden()
                 .text_size(px(theme::TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::DANGER)
+                .text_color(theme::status::DANGER)
                 .child(summary),
         )
         .gpui_test_observe()
@@ -509,30 +494,14 @@ fn autosave_error_summary(
         .tooltip(move |window, cx| {
             component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
         })
-        .child(
-            div()
-                .flex_none()
-                .size(px(14.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::DANGER)
-                .text_color(theme::fg::ON_DANGER)
-                // `LabelStrong` at the 12 px floor in the badge's own 14 px
-                // box, so the glyph centers in the circle (audit 03 §3.3).
-                .text_size(px(theme::TEXT_SM))
-                .line_height(px(14.))
-                .font_weight(FontWeight::BOLD)
-                .child("!"),
-        )
+        .child(FaultBadge::new())
         .child(
             div()
                 .min_w_0()
                 .overflow_x_hidden()
                 .text_size(px(theme::TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::DANGER)
+                .text_color(theme::status::DANGER)
                 .child(t!("Auto-save failed")),
         )
         .gpui_test_observe()

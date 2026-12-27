@@ -404,7 +404,7 @@ impl WorkPlot {
             return;
         };
         let tint = if point.source == EffectiveSource::External {
-            theme::SIDECHAIN_ACTIVE
+            theme::signal::SIDECHAIN
         } else {
             tint
         };
@@ -436,9 +436,9 @@ pub(in crate::ui) fn paint_dynamics_plot(
             for db in [-48., -24., 0.] {
                 if (min..=max).contains(&db) {
                     let rule_color = if db == 0. {
-                        theme::BORDER_STRONG.opacity(0.6)
+                        theme::border::STRONG.opacity(0.6)
                     } else {
-                        theme::HAIRLINE
+                        theme::border::HAIRLINE
                     };
                     plot::hline(&plot, plot.y_of(db, min, max), rule_color, scale, window);
                     plot::vline(&plot, plot.x_of(db, min, max), rule_color, scale, window);
@@ -446,11 +446,11 @@ pub(in crate::ui) fn paint_dynamics_plot(
             }
         }
         let (from, to) = (at(min, min), at(max, max));
-        plot::reference(from, to, theme::HAIRLINE, scale.max(0.75), window);
+        plot::reference(from, to, theme::border::HAIRLINE, scale.max(0.75), window);
         let threshold = curve.input_threshold_db();
         if (min..=max).contains(&threshold) {
             let x = plot.x_of(threshold, min, max);
-            plot::vline(&plot, x, theme::BORDER_STRONG, scale.max(0.75), window);
+            plot::vline(&plot, x, theme::border::STRONG, scale.max(0.75), window);
         }
         let points = curve.plot_points(min, max, 64);
         plot::curve(
@@ -484,7 +484,7 @@ pub(in crate::ui) fn paint_dynamics_overlay(
         return;
     };
     let tint = if kind == NodeKind::Ducker {
-        theme::SIDECHAIN_ACTIVE
+        theme::signal::SIDECHAIN
     } else {
         super::node_catalog::kind_tint(kind)
     };
@@ -499,7 +499,7 @@ pub(in crate::ui) fn paint_dynamics_overlay(
         let frac = (obs.reduction_db / GR_METER_MAX_DB).clamp(0., 1.);
         let bar_h = plot.height() * frac;
         let bar_tint = if obs.source == EffectiveSource::External {
-            theme::SIDECHAIN_ACTIVE
+            theme::signal::SIDECHAIN
         } else {
             tint
         };
@@ -586,14 +586,14 @@ pub(in crate::ui) fn paint_ducker_plot(
         plot::hline(
             &plot,
             plot.y_of(0., min, max),
-            theme::HAIRLINE,
+            theme::border::HAIRLINE,
             scale.max(0.75),
             window,
         );
         plot::vline(
             &plot,
             plot.x_of(settings.threshold_db, min, max),
-            theme::BORDER_STRONG,
+            theme::border::STRONG,
             scale.max(0.75),
             window,
         );

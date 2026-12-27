@@ -342,21 +342,23 @@ pub(super) fn field(
                                 .get(editor, target.direction),
                         )
                         .aria_label(title.to_string())
-                        .when(error.is_some(), |input| input.border_color(theme::DANGER))
+                        .when(error.is_some(), |input| {
+                            input.border_color(theme::status::DANGER)
+                        })
                         .disabled(shell.settings.editor.busy()),
                     )
                     .gpui_test_observe(),
             )
             .children(
                 match error {
-                    Some(error) => Some((error.text(), theme::DANGER)),
+                    Some(error) => Some((error.text(), theme::status::DANGER)),
                     None => status.map(|status| {
                         (
                             status.note(),
                             if status == ProbeStatus::Pending {
-                                theme::WARNING
+                                theme::state::PENDING
                             } else {
-                                theme::TEXT_MUTED
+                                theme::fg::SECONDARY
                             },
                         )
                     }),

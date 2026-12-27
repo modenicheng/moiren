@@ -26,7 +26,7 @@ pub(super) fn paint_recording_strip(
         corner_radii: (f32::from(dot.size.width) / 2.).into(),
         background: dot_color.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
     paint_label(
@@ -51,7 +51,7 @@ pub(super) fn paint_recording_strip(
         Label {
             text: &t!("Est. left"),
             family: theme::FONT_UI,
-            color: theme::TEXT_MUTED,
+            color: theme::fg::SECONDARY,
             right_aligned: false,
             weight: FontWeight::NORMAL,
         },
@@ -74,9 +74,9 @@ pub(super) fn paint_recording_strip(
     window.paint_quad(PaintQuad {
         bounds: bar,
         corner_radii: radius.into(),
-        background: theme::SURFACE_4.into(),
+        background: theme::surface::INTERACTIVE.into(),
         border_widths: theme::HAIRLINE_W.into(),
-        border_color: theme::GRIP,
+        border_color: theme::border::GRIP,
         border_style: BorderStyle::default(),
     });
     let slots = [
@@ -135,17 +135,17 @@ pub(in crate::ui) fn transport_look(
         // slots sit a step raised, at full strength while enabled and
         // muted once the phase takes them away.
         background: if record {
-            theme::DANGER_WASH
+            theme::status::DANGER_WASH
         } else {
-            theme::controls::RAISED
+            theme::surface::RAISED
         },
         glyph,
         glyph_color: if record {
-            theme::DANGER
+            theme::status::DANGER
         } else if affordance.is_some() {
-            theme::TEXT
+            theme::fg::PRIMARY
         } else {
-            theme::TEXT_MUTED
+            theme::fg::SECONDARY
         },
     }
 }
@@ -161,8 +161,8 @@ pub(in crate::ui) fn paint_recording_clocks(
 ) {
     let Paint { shapes, window } = paint;
     for (slot, secs, color) in [
-        (&layout.duration, elapsed, theme::TEXT),
-        (&layout.remaining, remaining, theme::TEXT_MUTED),
+        (&layout.duration, elapsed, theme::fg::PRIMARY),
+        (&layout.remaining, remaining, theme::fg::SECONDARY),
     ] {
         paint_label(
             frame,
@@ -173,7 +173,7 @@ pub(in crate::ui) fn paint_recording_clocks(
                 color: if secs.is_some() {
                     color
                 } else {
-                    theme::TEXT_FAINT
+                    theme::fg::MUTED
                 },
                 right_aligned: true,
                 weight: FontWeight::SEMIBOLD,

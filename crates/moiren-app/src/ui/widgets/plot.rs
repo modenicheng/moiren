@@ -2,7 +2,7 @@
 //!
 //! The analyzer body, the dynamics transfer thumbnails and the inspector
 //! curve are the same instrument seen at different sizes: a rounded
-//! [`theme::WINDOW_BG`] plate, clipped to its frame, ruled by hairlines,
+//! [`theme::surface::CANVAS`] plate, clipped to its frame, ruled by hairlines,
 //! one tinted curve and — where a real observation identifies it — a work
 //! point riding that curve. This module owns those primitives so the
 //! surfaces cannot drift apart in color, stroke weight, clipping or dot
@@ -127,9 +127,9 @@ pub(crate) fn background(plot: &Plot, radius: f32, window: &mut Window) {
     window.paint_quad(PaintQuad {
         bounds: plot.bounds(),
         corner_radii: radius.into(),
-        background: theme::WINDOW_BG.into(),
+        background: theme::surface::CANVAS.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
 }
@@ -270,9 +270,9 @@ pub(crate) fn frequency_grid(plot: &Plot, (lo, hi): (f64, f64), stroke: f32, win
             let hz = base * f64::from(step);
             if (lo..=hi).contains(&hz) {
                 let color = if step == 1 {
-                    theme::BORDER_STRONG
+                    theme::border::STRONG
                 } else {
-                    theme::HAIRLINE
+                    theme::border::HAIRLINE
                 };
                 vline(plot, plot.x_of_log(hz, lo, hi), color, stroke, window);
             }
@@ -544,7 +544,7 @@ pub(crate) fn work_point(center: (f32, f32), tint: Hsla, scale: f32, window: &mu
     let radius = 3.2 * scale;
     disc(center, radius + 2.4 * scale, theme::halo(tint), window);
     disc(center, radius, tint, window);
-    disc(center, radius * 0.42, theme::WINDOW_BG, window);
+    disc(center, radius * 0.42, theme::surface::CANVAS, window);
 }
 
 fn disc(center: (f32, f32), radius: f32, color: Hsla, window: &mut Window) {
@@ -556,7 +556,7 @@ fn disc(center: (f32, f32), radius: f32, color: Hsla, window: &mut Window) {
         corner_radii: radius.into(),
         background: color.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
 }

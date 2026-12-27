@@ -775,14 +775,14 @@ fn paint_box_select_band(
     });
     window.paint_quad(fill(
         screen,
-        theme::controls::FOCUS.opacity(theme::ALPHA_SELECTION),
+        theme::border::FOCUS.opacity(theme::ALPHA_SELECTION),
     ));
     window.paint_quad(PaintQuad {
         bounds: screen,
         corner_radii: 2f32.into(),
-        background: theme::controls::TRANSPARENT.into(),
+        background: theme::surface::TRANSPARENT.into(),
         border_widths: 1f32.into(),
-        border_color: theme::controls::FOCUS,
+        border_color: theme::border::FOCUS,
         border_style: BorderStyle::default(),
     });
 }
@@ -898,11 +898,11 @@ fn paint_recording_dot_blink(
         // never gone, and no erase of the cached strip is needed.
         background: gpui_kit::Hsla {
             a: 0.72,
-            ..crate::ui::theme::SURFACE
+            ..crate::ui::theme::surface::PANEL
         }
         .into(),
         border_widths: 0f32.into(),
-        border_color: crate::ui::theme::controls::TRANSPARENT,
+        border_color: crate::ui::theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
 }

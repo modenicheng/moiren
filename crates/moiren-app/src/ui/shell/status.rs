@@ -404,10 +404,10 @@ pub(super) fn phase_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
     let snapshot = &shell.state.read(cx).snapshot;
     let phase = snapshot.phase;
     let (text_color, fill) = match phase {
-        SessionPhase::Running => (theme::SIGNAL_DEVICE, None),
-        SessionPhase::Idle => (theme::WARNING, None),
-        SessionPhase::Failed => (theme::fg::ON_DANGER, Some(theme::DANGER)),
-        _ => (theme::TEXT_FAINT, None),
+        SessionPhase::Running => (theme::status::SUCCESS, None),
+        SessionPhase::Idle => (theme::state::PENDING, None),
+        SessionPhase::Failed => (theme::fg::ON_DANGER, Some(theme::status::DANGER)),
+        _ => (theme::fg::MUTED, None),
     };
     let marker = match phase {
         SessionPhase::Starting | SessionPhase::Stopping => spinner(text_color),
@@ -495,15 +495,15 @@ pub(super) fn plugin_scan_item(
             .px(px(theme::SPACE_2))
             .rounded(px(theme::RADIUS_SM))
             .border_1()
-            .border_color(theme::controls::TRANSPARENT)
+            .border_color(theme::surface::TRANSPARENT)
             .text_size(px(theme::TEXT_SM))
             // Match the status anchors' default line box. The base button
             // uses font-size line height, which can clip glyph descenders.
             .line_height(phi())
-            .text_color(theme::TEXT_MUTED)
+            .text_color(theme::fg::SECONDARY)
             .cursor_pointer()
-            .hover(|style| style.bg(theme::SURFACE_4))
-            .focus_visible(|style| style.border_color(theme::controls::FOCUS))
+            .hover(|style| style.bg(theme::surface::HOVER))
+            .focus_visible(|style| style.border_color(theme::border::FOCUS))
             .tooltip(move |window, cx| {
                 component::tooltip::Tooltip::new(destination.clone()).build(window, cx)
             })
@@ -543,14 +543,14 @@ pub(super) fn plugin_scan_item(
                             .w(px(SCAN_TRACK_WIDTH))
                             .h(px(theme::ACCENT_BAR_W))
                             .rounded_full()
-                            .bg(theme::BORDER_STRONG)
+                            .bg(theme::border::STRONG)
                             .child(
                                 div()
                                     .id("statusbar-plugin-scan-fill")
                                     .h_full()
                                     .w(relative(fraction))
                                     .rounded_full()
-                                    .bg(theme::controls::FOCUS)
+                                    .bg(theme::border::FOCUS)
                                     .gpui_test_observe(),
                             ),
                     )
@@ -563,7 +563,7 @@ pub(super) fn plugin_scan_item(
                             .min_w_0()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(theme::TEXT_FAINT)
+                            .text_color(theme::fg::MUTED)
                             .aria_label(name.clone())
                             .child(name)
                             .gpui_test_observe(),
@@ -589,14 +589,14 @@ pub(super) fn clock_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
     };
     let accessible = name.clone().unwrap_or_else(|| "—".to_string());
     let content = [
-        glyph("icons/clock.svg", theme::TEXT_FAINT),
+        glyph("icons/clock.svg", theme::fg::MUTED),
         div().whitespace_nowrap().child(label).into_any_element(),
     ];
     anchor(
         shell,
         cx,
         StatusItem::Clock,
-        theme::TEXT_MUTED,
+        theme::fg::SECONDARY,
         None,
         Some(accessible.into()),
         content,
@@ -660,12 +660,12 @@ pub(super) fn xrun_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     };
     let total = stats.total();
     let value_color = if total > 0 {
-        theme::WARNING
+        theme::status::WARNING
     } else {
-        theme::TEXT_FAINT
+        theme::fg::MUTED
     };
     let content = [
-        glyph("icons/bolt-off.svg", theme::TEXT_FAINT),
+        glyph("icons/bolt-off.svg", theme::fg::MUTED),
         div().child(t!("XRUN")).into_any_element(),
         div()
             .font_family(theme::FONT_MONO)
@@ -677,7 +677,7 @@ pub(super) fn xrun_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         shell,
         cx,
         StatusItem::Xrun,
-        theme::TEXT_MUTED,
+        theme::fg::SECONDARY,
         None,
         None,
         content,
@@ -692,7 +692,7 @@ pub(super) fn perf_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         None => "—".into(),
     };
     let content = [
-        glyph("icons/cpu.svg", theme::TEXT_FAINT),
+        glyph("icons/cpu.svg", theme::fg::MUTED),
         div()
             .font_family(theme::FONT_MONO)
             .child(value)
@@ -702,7 +702,7 @@ pub(super) fn perf_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         shell,
         cx,
         StatusItem::Perf,
-        theme::TEXT_MUTED,
+        theme::fg::SECONDARY,
         None,
         None,
         content,
@@ -745,7 +745,7 @@ fn source_tag(source: ReadoutSource) -> AnyElement {
         .flex_none()
         .whitespace_nowrap()
         .text_size(px(theme::TEXT_CAPTION))
-        .text_color(theme::TEXT_FAINT)
+        .text_color(theme::fg::MUTED)
         .child(source.tag())
         .into_any_element()
 }
@@ -768,10 +768,10 @@ pub(super) fn buffer_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
         .h(px(ITEM_HEIGHT))
         .px(px(theme::SPACE_2))
         .text_size(px(theme::TEXT_SM))
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         .aria_label(description)
         .tooltip(move |window, cx| component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .child(glyph("icons/gauge.svg", theme::TEXT_FAINT))
+        .child(glyph("icons/gauge.svg", theme::fg::MUTED))
         .child(div().font_family(theme::FONT_MONO).child(reading))
         .child(source_tag(source))
         .gpui_test_observe()
@@ -801,7 +801,7 @@ pub(super) fn format_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
     let reading = presentation::format_short_text(rate, Some(depth.into()));
     let accessible = source.description(&reading);
     let content = [
-        glyph("icons/wave.svg", theme::TEXT_FAINT),
+        glyph("icons/wave.svg", theme::fg::MUTED),
         div()
             .font_family(theme::FONT_MONO)
             .child(reading)
@@ -812,7 +812,7 @@ pub(super) fn format_item(shell: &StudioShell, cx: &Context<StudioShell>) -> Any
         shell,
         cx,
         StatusItem::Format,
-        theme::TEXT_MUTED,
+        theme::fg::SECONDARY,
         None,
         Some(accessible.into()),
         content,

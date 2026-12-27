@@ -80,9 +80,9 @@ pub(crate) fn balance(
                 .relative()
                 .w_full()
                 .h(px(17.))
-                .bg(theme::WINDOW_BG)
+                .bg(theme::surface::CANVAS)
                 .border_1()
-                .border_color(theme::BORDER)
+                .border_color(theme::border::DEFAULT)
                 .cursor_pointer()
                 .on_click(move |event, _, cx| {
                     if event.click_count() == 2 {
@@ -152,7 +152,7 @@ pub(crate) fn balance(
                         .ml(px(-0.5))
                         .w(px(1.))
                         .h(px(11.))
-                        .bg(theme::TEXT_FAINT),
+                        .bg(theme::fg::MUTED),
                 )
                 .child(
                     div()
@@ -162,7 +162,7 @@ pub(crate) fn balance(
                         .ml(px(-2.))
                         .w(px(4.))
                         .h(px(14.))
-                        .bg(theme::SIGNAL_DEVICE),
+                        .bg(theme::signal::INPUT),
                 )
                 .tooltip(|window, cx| {
                     component::tooltip::Tooltip::new(
@@ -199,7 +199,7 @@ pub(crate) fn balance(
             .flex_none()
             .h(px(17.))
             .font_family(theme::FONT_MONO)
-            .text_color(theme::TEXT_MUTED)
+            .text_color(theme::fg::SECONDARY)
             .gpui_test_observe(),
         )
         .into_any_element()

@@ -7,7 +7,7 @@ pub(super) fn audio_apply_feedback(snapshot: &AppSnapshot) -> Option<AnyElement>
         let cause = snapshot.error.as_deref()?;
         Some(
             div()
-                .text_color(theme::DANGER)
+                .text_color(theme::status::DANGER)
                 .text_size(px(theme::TEXT_SM))
                 .child(t!(cause).into_owned())
                 .into_any_element(),
@@ -34,7 +34,7 @@ pub(crate) fn open_failure_panel(
             .flex_col()
             .gap(px(theme::SPACE_2))
             .border_1()
-            .border_color(theme::DANGER)
+            .border_color(theme::status::DANGER)
             .p(px(theme::SPACE_3))
             .child(heading(t!("Device configuration failed")))
             .child(label(t!("Audio continues without these streams.")))
@@ -86,7 +86,7 @@ fn failure_row(catalog: &DeviceCatalog, failure: &StreamOpenFailure) -> Div {
         )))
         .child(
             div()
-                .text_color(theme::DANGER)
+                .text_color(theme::status::DANGER)
                 .text_size(px(theme::TEXT_SM))
                 .child(reason_text(&failure.reason)),
         )

@@ -60,7 +60,7 @@ pub(crate) fn overlay(
                 div()
                     .h(px(theme::HAIRLINE_W))
                     .w_full()
-                    .bg(theme::BORDER)
+                    .bg(theme::border::DEFAULT)
                     .into_any_element(),
             );
             rows.extend(action_rows(this.clone(), node));
@@ -207,13 +207,13 @@ fn color_row(
             .rounded(px(theme::RADIUS_SM))
             .border_1()
             .border_color(if current.is_none() {
-                theme::TEXT
+                theme::fg::PRIMARY
             } else {
-                theme::BORDER_STRONG
+                theme::border::STRONG
             })
             .gpui_test_observe()
             .when(current.is_none(), |v| {
-                v.bg(theme::SURFACE_4).child(
+                v.bg(theme::surface::INTERACTIVE).child(
                     div()
                         // 3 px margin centers the 8 px check inside the
                         // 16 px swatch under its 1 px border (off the
@@ -221,7 +221,7 @@ fn color_row(
                         .m(px(3.))
                         .size(px(8.))
                         .rounded(px(theme::radius::XS))
-                        .bg(theme::controls::FOCUS.opacity(0.5)),
+                        .bg(theme::border::FOCUS.opacity(0.5)),
                 )
             })
             .on_click({
@@ -249,7 +249,7 @@ fn color_row(
                 .size(px(16.))
                 .rounded(px(theme::RADIUS_SM))
                 .bg(tint)
-                .when(selected, |v| v.border_1().border_color(theme::TEXT))
+                .when(selected, |v| v.border_1().border_color(theme::fg::PRIMARY))
                 .gpui_test_observe()
                 .on_click({
                     let this = this.clone();

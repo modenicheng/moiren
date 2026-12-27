@@ -68,7 +68,7 @@ pub(in crate::ui) fn paint_fault_banner(
                         theme::TEXT_SM,
                         theme::FONT_UI,
                         FontWeight::SEMIBOLD,
-                        theme::DANGER,
+                        theme::status::DANGER,
                     ),
                     MAX_LINE,
                 )
@@ -85,7 +85,7 @@ pub(in crate::ui) fn paint_fault_banner(
                             theme::TEXT_SM,
                             theme::FONT_UI,
                             FontWeight::NORMAL,
-                            theme::TEXT,
+                            theme::fg::PRIMARY,
                         ),
                         MAX_LINE,
                     )
@@ -119,9 +119,9 @@ pub(in crate::ui) fn paint_fault_banner(
                 size: size(px(width), px(height)),
             },
             corner_radii: theme::RADIUS_SM.into(),
-            background: theme::SURFACE.into(),
+            background: theme::surface::OVERLAY.into(),
             border_widths: 1f32.into(),
-            border_color: theme::BORDER_STRONG,
+            border_color: theme::border::STRONG,
             border_style: gpui_kit::BorderStyle::default(),
         });
         let text_left = left + PAD + ICON + 6.;
@@ -136,7 +136,7 @@ pub(in crate::ui) fn paint_fault_banner(
                     "icons/alert-triangle.svg".into(),
                     None,
                     TransformationMatrix::unit(),
-                    theme::DANGER,
+                    theme::status::DANGER,
                     cx,
                 );
             }

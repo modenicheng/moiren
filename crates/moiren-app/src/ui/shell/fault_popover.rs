@@ -218,14 +218,14 @@ pub(crate) fn overlay(
                             div()
                                 .text_size(px(theme::TEXT_SM))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT_MUTED)
+                                .text_color(theme::fg::SECONDARY)
                                 .child(t!("Error details").to_string()),
                         )
                         .children(rows)
                         .child(
                             div()
                                 .text_size(px(theme::TEXT_SM))
-                                .text_color(theme::TEXT_FAINT)
+                                .text_color(theme::fg::MUTED)
                                 .child(
                                     t!("Diagnostics: %{log_path}", log_path = log_path).to_string(),
                                 ),
@@ -249,12 +249,12 @@ fn fault_row(cause: String, hint: Option<String>) -> AnyElement {
         .text_size(px(theme::TEXT_SM))
         .child(
             div()
-                .text_color(theme::DANGER)
+                .text_color(theme::status::DANGER)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(cause),
         );
     if let Some(hint) = hint {
-        row = row.child(div().text_color(theme::TEXT).child(hint));
+        row = row.child(div().text_color(theme::fg::PRIMARY).child(hint));
     }
     row.into_any_element()
 }

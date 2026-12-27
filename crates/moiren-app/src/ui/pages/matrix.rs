@@ -121,14 +121,14 @@ fn header_cell(id: SharedString, spec: HeaderSpec, this: Entity<StudioShell>) ->
         .items_center()
         .px(px(theme::SPACE_2))
         .bg(if spec.dragging {
-            theme::SURFACE_4
+            theme::surface::INTERACTIVE
         } else if spec.selected {
-            theme::soft(theme::controls::PRIMARY)
+            theme::soft(theme::accent::DEFAULT)
         } else {
-            theme::controls::RAISED
+            theme::surface::RAISED
         })
         .when(!spec.dragging && !spec.selected, |el| {
-            el.hover(|s| s.bg(theme::SURFACE_4))
+            el.hover(|s| s.bg(theme::surface::HOVER))
         })
         .when(spec.dragging, |el| el.cursor_grabbing().shadow_md())
         .when(!spec.dragging, |el| el.cursor_grab());
@@ -136,9 +136,9 @@ fn header_cell(id: SharedString, spec: HeaderSpec, this: Entity<StudioShell>) ->
     // header label never shifts by 1-2px; draw the selection/drag accent as an
     // inset overlay bar instead of repurposing the hairline divider border.
     let border_color = if spec.dragging {
-        theme::BORDER_STRONG
+        theme::border::STRONG
     } else {
-        theme::HAIRLINE
+        theme::border::HAIRLINE
     };
     let styled = match spec.axis {
         DragAxis::Column => base.border_r_1().border_b_1().border_color(border_color),
@@ -152,14 +152,14 @@ fn header_cell(id: SharedString, spec: HeaderSpec, this: Entity<StudioShell>) ->
                 .right_0()
                 .bottom_0()
                 .h(px(theme::ACCENT_BAR_W))
-                .bg(theme::controls::PRIMARY),
+                .bg(theme::accent::DEFAULT),
             DragAxis::Row => div()
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .left_0()
                 .w(px(theme::ACCENT_BAR_W))
-                .bg(theme::controls::PRIMARY),
+                .bg(theme::accent::DEFAULT),
         })
     });
     styled.on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -316,7 +316,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             // Mono/Metric Small at the 10 px floor (audit 03
                             // §3.3); the 96 px column holds `AUX` with room.
                             .text_size(px(theme::TEXT_XS))
-                            .text_color(theme::TEXT_FAINT)
+                            .text_color(theme::fg::MUTED)
                             .child(term)
                             .gpui_test_observe(),
                     )
@@ -500,23 +500,23 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                         .rounded_none()
                         .border_0()
                         .bg(if armed {
-                            theme::WARNING
+                            theme::status::WARNING
                         } else if selected {
-                            theme::soft(theme::controls::FOCUS)
+                            theme::soft(theme::border::FOCUS)
                         } else if edge.is_some() {
-                            theme::controls::RAISED
+                            theme::surface::RAISED
                         } else if ri % 2 == 0 {
-                            theme::SURFACE
+                            theme::surface::PANEL
                         } else {
-                            theme::WINDOW_BG
+                            theme::surface::CANVAS
                         })
                         .text_size(px(theme::TEXT_SM))
                         .text_color(if armed {
-                            theme::ON_WARNING
+                            theme::fg::ON_WARNING
                         } else if edge.is_some() {
-                            theme::controls::FOCUS
+                            theme::signal::ACTIVE
                         } else {
-                            theme::TEXT_FAINT
+                            theme::fg::MUTED
                         })
                         // Design 21 §2: cell values (localized "Muted", dB
                         // readouts) ellipsize inside the fixed cell instead of
@@ -648,7 +648,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                         .min_h_0()
                         .rounded(px(theme::RADIUS_MD))
                         .border_1()
-                        .border_color(theme::BORDER)
+                        .border_color(theme::border::DEFAULT)
                         .overflow_hidden()
                         .child(
                             div()
@@ -662,10 +662,10 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                                         .flex()
                                         .items_center()
                                         .px(px(theme::SPACE_2))
-                                        .bg(theme::controls::RAISED)
+                                        .bg(theme::surface::RAISED)
                                         .border_r_1()
                                         .border_b_1()
-                                        .border_color(theme::HAIRLINE)
+                                        .border_color(theme::border::HAIRLINE)
                                         .child(label(t!("Outputs → Inputs"))),
                                 )
                                 .child(

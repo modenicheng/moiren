@@ -27,13 +27,13 @@ fn detector(level: Option<f32>, threshold: f64) -> Div {
                 .relative()
                 .w_full()
                 .h(px(theme::SPACE_1_5))
-                .bg(theme::BORDER_STRONG)
+                .bg(theme::border::STRONG)
                 .when_some(level, |track, amplitude| {
                     track.child(
                         div()
                             .h_full()
                             .w(relative(fraction(20. * amplitude.log10())))
-                            .bg(theme::SIDECHAIN_ACTIVE),
+                            .bg(theme::signal::SIDECHAIN),
                     )
                 })
                 .child(
@@ -43,7 +43,7 @@ fn detector(level: Option<f32>, threshold: f64) -> Div {
                         .left(relative(fraction(threshold as f32)))
                         .w(px(theme::HAIRLINE_W))
                         .h(px(theme::SPACE_1_5 + theme::SPACE_1))
-                        .bg(theme::TEXT),
+                        .bg(theme::fg::PRIMARY),
                 ),
         )
 }
