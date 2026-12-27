@@ -302,10 +302,10 @@ Figma 侧的文字样式：
 | `Title` | Inter，700 | 20 / 26 | 预留，仅画廊 |
 | `Heading` | Inter，700 | 15 / 20 | 页面 / 设备 / 托盘标题、空态标题 |
 | `Body` | Inter，400 | 13 / 18 | 根正文、Large 按钮；卡片内分组标题（`SectionTitle::group`）以 700 渲染 |
-| `Label` | Inter，400 | 12 / 16 | 标签、按钮、名称、状态栏项、弹层行 |
+| `Label` | Inter，400 | 12 / 16 | 标签、Small / Medium 按钮、名称、路由行名、状态栏项、弹层行、录入被拒提示行 |
 | `LabelStrong` | Inter，700 | 12 / 16 | 条名、节 / 组标题、kicker、caption、徽标、强调页签 |
 | `LabelSm` | Inter，400 | 11 / 14 | 仅托盘绑定行 |
-| `MetricXs` | Cascadia Mono，400 | 10 / 12 | 尺标、通道标签、芯片 / 端口提示 |
+| `MetricXs` | Cascadia Mono，400 | 10 / 12 | 推子尺标、通道标签、混音底读数 / 发送读数、芯片 / 端口提示、Matrix 列头 SC / AUX |
 | `MetricSm` | Cascadia Mono，400 | 11 / 14 | 画布旋钮读数、只读属性行的等宽值 |
 | `Metric` | Cascadia Mono，400 | 12 / 16 | 状态栏只读读数、面板线程率 / CPU、媒体计时 |
 | `Value` | Cascadia Mono，600 | 12 / 16 | 拨盘 / 推子值、录制时钟、混音条增益 |
