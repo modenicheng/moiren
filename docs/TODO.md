@@ -7,6 +7,20 @@
 
 ## 设计决议记录
 
+### 2026-12-27：Design System v2 语义变量与独立 Meter 调色板
+
+- 结论：`moiren-ui-kit` 令牌按 Primitives → Semantic Tokens 分层重组（`surface` / `fg` / `border` / `accent` / `status` / `signal` / `node`，参考 shadcn/ui 与 Material 3 的分层方式）；旧扁平常量名保留为别名，未迁移调用点零破坏。
+- `border/strong` 以代码值 `#303a40` 为准，`FRONTEND.md` 改文档而非改代码（决策 1）。
+- 新增独立 `theme::meter` 调色板，与普通 UI `status/*` 彻底解耦：`meter/clip = #ef4444`（独立正红），不再借用 `status/danger #f87171`；电平表、Clip 灯 / 红区、衰减条与 Peak Zone 一律取 `meter/*`（决策 2）。
+- 新增 `TextStyle` 类型与角色常量，供后续 Phase 2/3 排印迁入；本阶段不改任何 8/9 px 高密度字号调用点（决策 4），Matrix 表头 `HAIRLINE` 暂缓不动（决策 6）。
+
+### 2026-12-27：移除 Compact 密度模式，以统一设计密度 + 窗口自适应替代（后期按需重建）
+
+- 结论：删除 `Density` 枚举、`.density(...)` builder 与 Settings → Interface 的密度选择行；控件尺寸收敛为单套阶梯并新增极紧凑档 `ControlSize::Xs` 承接原本滥用 Compact 的密集位（决策 5）。
+- `preferences.json` 中的旧 `density` 字段改为只读兼容：仍可解析（`deny_unknown_fields` 下零报错），下次保存自动剔除。
+- 窄窗自适应完整保留：断点令牌更名为 `NARROW_WINDOW_BREAKPOINT`（1200 px），窗口下限 `940 × 600` 与窄窗侧栏互斥折叠逻辑不变。
+- 为什么：双密度模式只改控件内边距却带来整站分支与测试矩阵；统一密度 + 窗口自适应更可预测。后期若确有需求再按设计重建。
+
 ### 2026-12-13：UI 页面拆分暂缓，待功能稳定后统一重构
 
 - 结论：**现在不做页面拆分**。把页面与 `StudioShell` 解耦、再将各页面拆成独立 crate 的风险太高，等现有功能稳定后作为一次统一重构处理；在此之前不开页面拆分的 PR。跟踪 issue：[#281](https://github.com/modenicheng/moiren/issues/281)。

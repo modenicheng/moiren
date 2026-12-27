@@ -1,6 +1,6 @@
 # Moiren 前端设计与协作要求
 
-本文件面向后续修改 Moiren UI 的开发者和设计会话，集中记录公共设计要求、资源入口、数据语义与协作约束。更新日期：2026-12-22。
+本文件面向后续修改 Moiren UI 的开发者和设计会话，集中记录公共设计要求、资源入口、数据语义与协作约束。更新日期：2026-12-27。
 
 **2026-10-14 UI 框架迁移完成：Slint 已完全移除，桌面 UI 改为 gpui-kit 0.7.3（纯 Rust）。** 下文的 Slint 组件/断点描述是历史设计参考；现行实现见 [moiren-ui-kit](crates/desktop/moiren-ui-kit/src/)（令牌与公共控件）和 [moiren-app](crates/moiren-app/src/ui/)（页面与壳）。设计令牌与配色语义已 1:1 移植。Slint 时代的验收方式作废，控件与应用的 headless 测试分别见[验证门禁](docs/development/verification.md)。
 
@@ -61,7 +61,7 @@ Graph、Mixer、Matrix 展示同一份音频图：
 | Mixer | 通道或节点的参数、增益结构、电平与监听控制 |
 | Matrix | 大规模输出侧到输入侧的连接关系、选中交点和路由详情 |
 | Devices | 设备目录、每设备的流配置与运行监控（含虚拟设备与时钟总览） |
-| Settings | 应用偏好、快捷键、引擎选项与诊断 |
+| Settings | 音频、界面、插件与诊断等应用偏好 |
 
 共享的是图对象身份、Session、资源、参数、请求与确认状态。各视图的相机、排序、筛选、折叠和滚动属于展示状态，不应产生另一份拓扑权威。不能将「共享 LogicalGraph」解释成「只有 Graph 页面可以编辑」。多视图统一编辑以服务侧候选 LogicalGraph 为准，规则见 [app-ui.md](docs/development/app-ui.md)。
 
@@ -140,11 +140,11 @@ Graph、Mixer、Matrix 展示同一份音频图：
 
 ### 4.2 密度与响应式
 
-目标验收尺寸为 Comfortable 1440 × 900 和 Compact 1024 × 720。它们是同一套组件的变量模式与布局调整，不是 2 套独立组件库。
+目标验收尺寸为 1440 × 900 和 1024 × 720。同一套组件与统一设计密度，靠窗口自适应（而非两套密度变量）适配两种尺寸。窄窗断点为 `NARROW_WINDOW_BREAKPOINT = 1200 px`，窗口下限 `940 × 600`；2026-12-27 起不再提供 Comfortable / Compact 密度模式与 Settings 密度开关（见 [docs/TODO.md](docs/TODO.md) 当日决议）。
 
 - 优先保证画布、通道条、表格等主要工作面。小窗口使用滚动、抽屉、折叠和文本优先级调整，不将所有控件等比缩小。
 - 项目名称、设备名称应有约束宽度、换行或省略策略，不能裁掉一半字符。必要时通过 Tooltip 显示完整内容。
-- Library、Inspector 和设备详情在 Compact 布局中使用抽屉；覆盖同一区域的抽屉避免同时遮挡主要内容。
+- Library、Inspector 和设备详情在窄窗布局中使用抽屉；覆盖同一区域的抽屉避免同时遮挡主要内容。
 - Mixer 通道区可横向滚动；Matrix 支持两轴滚动与冻结表头。
 - 保持可用点击区域、键盘焦点和数值可读性。先隐藏低优先级说明，再考虑收起关键读数或状态。
 - 世界坐标、窗口逻辑尺寸与截图物理像素分开处理；高 DPI 不应改变端口与连线的对应位置。
@@ -167,10 +167,12 @@ Figma 的公共变量分为以下集合：
 | --- | --- | --- |
 | `Moiren / Primitives` | 基础调色板，语义颜色的别名来源 | Value |
 | `Moiren / Color` | 背景、文字、描边、状态、信号与节点分类 | Dark |
-| `Moiren / Spacing` | padding 与间距 | Comfortable / Compact |
+| `Moiren / Spacing` | padding 与间距 | 单模式（统一设计密度，2026-12-27 起） |
 | `Moiren / Geometry` | 圆角与描边宽度 | Value |
-| `Moiren / Size` | 控件、图标、工具栏与点击区域尺寸 | Comfortable / Compact |
+| `Moiren / Size` | 控件、图标、工具栏与点击区域尺寸 | 单模式（统一设计密度，2026-12-27 起） |
 | `Moiren / Alpha` | tint 透明度 | 单模式 |
+
+代码侧由 [theme.rs](crates/desktop/moiren-ui-kit/src/theme.rs) 统一组织，按 Primitives → Semantic Tokens 分层（参考 shadcn/ui 与 Material 3）：Primitives 含 `space`、`radius`、`stroke`、`size`、`alpha`、`typography`（新增 `TextStyle { family, size, line_height, weight }` 结构体与角色常量）；Semantic Tokens 含 `surface`、`fg`、`border`、`accent`、`status`、`signal`、`node` 颜色角色，以及独立的 `meter` 调色板。`meter` 与 `status/*` 彻底解耦，电平表、Clip 灯、红区、衰减条与 Peak Zone 一律取 `meter/*`，不得借用 `status` 令牌。旧顶层扁平常量名（如 `WINDOW_BG`、`SURFACE`、`TEXT`、`BORDER`、`WARNING`、`DANGER`、`SIDECHAIN_ACTIVE`、`METER_PEAK_ZONE`、`NODE_SOURCE` 等）保留为指向新语义令牌的别名，未迁移调用点零破坏；公共控件的令牌入口见 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs)。
 
 当前 Figma 颜色集合只有 Dark，不能声称 Light 已完成。主题化要求组件引用语义变量并能统一调整；实现其他主题时同样遵守这些角色与对比度要求。
 
@@ -178,58 +180,100 @@ Figma 的公共变量分为以下集合：
 
 ### 5.2 当前颜色参考
 
-| 角色 | Token 与 Dark 值 |
-| --- | --- |
-| 工作面 / 输入 | `bg/canvas`、`bg/input`：`#090b0f` |
-| 工具栏 / 面板 / 浮层 | `bg/toolbar`、`bg/panel`、`bg/overlay`：`#11151b` |
-| 弱面板 / 抬升控件 | `bg/panel-subtle`、`bg/raised`：`#1b2028` |
-| 描边 | `border/subtle`：`#1b2028`；`border/default`：`#2a303a`；`border/strong`：`#3a424e`；`border/focus`：`#a985f0` |
-| 文字 | `text/primary`：`#f6f8fa`；`text/secondary`：`#b4bcc8`；`text/muted`：`#8c96a6`；`text/disabled`：`#3a424e`；`text/on-accent`：`#ffffff` |
-| 品牌 | `accent/primary`：`#7549c6`；`accent/hover`：`#8b64e1`；`accent/pressed`：`#6232a6`；`accent/muted`：`#35165f` |
-| 信号 | `signal/input`：`#22d3ee`；`signal/output`：`#60a5fa`；`signal/active`：`#a985f0`；`signal/inactive`：`#3a424e` |
-| 通用状态 | `status/info`：`#60a5fa`；`status/success`：`#22d3ee`；`status/warning`：`#fbbf24`；`status/danger`：`#f87171` |
-| 业务状态 | `state/pending`：`#fbbf24`；`state/unavailable`：`#667080`；`state/prototype`：`#c6a9f7` |
-| 侧链 | `sidechain/active`：`#a3e635` |
-| 电平 | `meter/safe`：`#22d3ee`；`meter/high`：`#fbbf24`；`meter/clip`：`#ef4444` |
+| 角色 | Token 与 Dark 值 | 代码常量（`moiren_ui_kit::theme::`） |
+| --- | --- | --- |
+| 工作面 / 输入 | `bg/canvas`、`bg/input`：`#090b0f` | `surface::CANVAS` |
+| 工具栏 / 面板 | `bg/toolbar`、`bg/panel`：`#11151b` | `surface::PANEL` |
+| 浮层 | `bg/overlay`：`#11151b` | `surface::OVERLAY` |
+| 弱面板 / 抬升控件 | `bg/panel-subtle`、`bg/raised`：`#1b2028` | `surface::RAISED` |
+| 悬停 / 按下控件面（代码专有） | `#2a3238` | `surface::INTERACTIVE` |
+| 禁用控件底（代码专有） | `#0e1015` | `surface::DISABLED` |
+| 推子 / 滑杆轨道填充（代码专有） | `#434d5b` | `surface::TRACK` |
+| 分隔线（代码专有） | `#1b2226` | `border::HAIRLINE` |
+| 弱描边 | `border/subtle`：`#1b2028` | `border::SUBTLE` |
+| 默认描边 | `border/default`：`#2a303a` | `border::DEFAULT` |
+| 强描边 | `border/strong`：`#303a40` | `border::STRONG` |
+| 卡片描边 / 滚动条把手（代码专有） | `#49525a` | `border::GRIP` |
+| 焦点描边 | `border/focus`：`#a985f0` | `border::FOCUS` |
+| 主文字 | `text/primary`：`#f6f8fa` | `fg::PRIMARY` |
+| 次要文字 | `text/secondary`：`#b4bcc8` | `fg::SECONDARY` |
+| 弱化文字 | `text/muted`：`#8c96a6` | `fg::MUTED` |
+| 禁用文字 | `text/disabled`：`#3a424e` | `fg::DISABLED` |
+| 页签禁用文字（代码专有） | `#6e7887` | `fg::TAB_DISABLED` |
+| 品牌填充上的文字 | `text/on-accent`：`#ffffff` | `fg::ON_ACCENT` |
+| 亮状态填充上的深墨 `text/on-warning` / `text/on-danger`（代码专有，WCAG AA 对比度契约） | `#090b0f` | `fg::ON_WARNING` / `fg::ON_DANGER` |
+| 品牌主色 | `accent/primary`：`#7549c6` | `accent::DEFAULT` |
+| 品牌悬停 | `accent/hover`：`#8b64e1` | `accent::HOVER` |
+| 品牌按下 | `accent/pressed`：`#6232a6` | `accent::PRESSED` |
+| 品牌弱化底 | `accent/muted`：`#35165f` | `accent::MUTED` |
+| 输入信号 | `signal/input`：`#22d3ee` | `signal::INPUT` |
+| 输出信号 | `signal/output`：`#60a5fa` | `signal::OUTPUT` |
+| 活动信号 | `signal/active`：`#a985f0` | `signal::ACTIVE` |
+| 非活动信号 | `signal/inactive`：`#3a424e` | `signal::INACTIVE` |
+| 通用信息状态 | `status/info`：`#60a5fa` | `status::INFO` |
+| 成功状态 | `status/success`：`#22d3ee` | `status::SUCCESS` |
+| 警告状态 | `status/warning`：`#fbbf24` | `status::WARNING` |
+| 危险状态 | `status/danger`：`#f87171` | `status::DANGER` |
+| 危险态悬停 / 按下 / 禁用 / 淡红底（代码专有） | `#f97e7e` / `#d05f5f` / `#52262b` / `#f87171 @ 0.12` | `status::DANGER_HOVER` / `status::DANGER_PRESSED` / `status::DANGER_DISABLED` / `status::DANGER_WASH` |
+| 窗口关闭按钮按下（代码专有） | `#b2333d` | `status::CLOSE_PRESSED` |
+| 业务状态 | `state/pending`：`#fbbf24`；`state/unavailable`：`#667080`；`state/prototype`：`#c6a9f7` | —（规划中，暂无代码常量） |
+| 侧链 | `sidechain/active`：`#a3e635` | `signal::SIDECHAIN` |
+
+2026-12-27 拍板：`border/strong` 以代码值 `#303a40` 为准。
+
+电平表、Clip 灯、红区、衰减条与 Peak Zone 使用独立的 `meter` 调色板：
+
+| 角色 | Token 与 Dark 值 | 代码常量（`moiren_ui_kit::theme::`） |
+| --- | --- | --- |
+| 电平安全区 | `meter/safe`：`#22d3ee` | `meter::SAFE` |
+| 电平高区 | `meter/high`：`#fbbf24` | `meter::HIGH` |
+| 电平削波 | `meter/clip`：`#ef4444` | `meter::CLIP` |
+| Clip 灯静息（代码专有） | `#49525a` | `meter::CLIP_IDLE` |
+| Peak Zone（代码专有） | `#000000 @ 0.45` | `meter::PEAK_ZONE` |
+| 卡片 / 检查器增益衰减条 | `meter/reduction`：`#fbbf24` | `meter::REDUCTION` |
+| 侧链电平 | `meter/sidechain`：`#a3e635` | `meter::SIDECHAIN` |
+| 电平轨道底（代码专有） | `#1b2028` | `meter::TRACK` |
+
+独立调色板：与 `status/danger #f87171` 明确分离，电平表 / Clip 灯 / 红区 / 衰减条 / Peak Zone 一律取 `meter/*`。
 
 Graph 分类有独立语义，不与 Selected、Pending 或实时电平混为一谈：
 
-| 分类 | 主色 Token | 主色 | tint / chip 值 |
-| --- | --- | --- | --- |
-| Source | `node/source` | `#34d399` | `#065f46` / `#047857` |
-| DSP | `node/dsp` | `#a985f0` | `#4a2281` / `#6232a6` |
-| Sink | `node/sink` | `#fbbf24` | `#92400e` / `#b45309` |
-| Analysis | `node/analysis` | `#22d3ee` | `#155e75` / `#0e7490` |
-| Utility | `node/utility` | `#8c96a6` | `#3a424e` / `#667080` |
+| 分类 | 主色 Token | 主色 | 代码常量（`moiren_ui_kit::theme::`） | tint / chip 值 |
+| --- | --- | --- | --- | --- |
+| Source | `node/source` | `#34d399` | `node::SOURCE` | `#065f46` / `#047857` |
+| DSP | `node/dsp` | `#a985f0` | `node::DSP` | `#4a2281` / `#6232a6` |
+| Sink | `node/sink` | `#fbbf24` | `node::SINK` | `#92400e` / `#b45309` |
+| Analysis | `node/analysis` | `#22d3ee` | `node::ANALYSIS` | `#155e75` / `#0e7490` |
+| Utility | `node/utility` | `#8c96a6` | `node::UTILITY` | `#3a424e` / `#667080` |
 
-分类背景分别引用 `node/<category>/tint`、`node/<category>/chip`。透明度引用 `alpha/tint-10`、`alpha/tint-16`、`alpha/tint-25`、`alpha/tint-40`，分别为 0.10、0.16、0.25、0.40。不要用父级整体 opacity 代替完整的 Disabled / Unavailable 配色。
+卡片标题底色统一经 `node::header_tint(color)`（`alpha::TINT = 0.25`），专门的 tint / chip HEX 暂无代码常量（规划中）。分类背景分别引用 `node/<category>/tint`、`node/<category>/chip`。透明度引用 `alpha/tint-10`、`alpha/tint-16`、`alpha/tint-25`、`alpha/tint-40`，分别为 0.10、0.16、0.25、0.40；代码对应 `alpha::SELECTION`（0.10）、`alpha::SOFT`（0.16）、`alpha::TINT`（0.25）、`alpha::STRONG_TINT`（0.40）。不要用父级整体 opacity 代替完整的 Disabled / Unavailable 配色。
 
 ### 5.3 间距与尺寸
 
-| Spacing Token | Comfortable / px | Compact / px |
-| --- | --- | --- |
-| `spacing/1` | 4 | 4 |
-| `spacing/2` | 8 | 6 |
-| `spacing/3` | 12 | 8 |
-| `spacing/4` | 16 | 12 |
-| `spacing/5` | 20 | 16 |
-| `spacing/6` | 24 | 20 |
-| `spacing/8` | 32 | 24 |
-| `spacing/10` | 40 | 32 |
-| `spacing/12` | 48 | 40 |
+| Spacing Token | px |
+| --- | --- |
+| `spacing/1` | 4 |
+| `spacing/2` | 8 |
+| `spacing/3` | 12 |
+| `spacing/4` | 16 |
+| `spacing/5` | 20 |
+| `spacing/6` | 24 |
+| `spacing/8` | 32 |
+| `spacing/10` | 40 |
+| `spacing/12` | 48 |
 
-| Size Token | Comfortable / px | Compact / px |
-| --- | --- | --- |
-| `size/control-sm` | 28 | 28 |
-| `size/control-md` | 32 | 30 |
-| `size/control-lg` | 36 | 32 |
-| `size/toolbar` | 44 | 44 |
-| `size/statusbar` | 28 | 28 |
-| `size/icon` | 16 | 16 |
-| `size/panel-header` | 36 | 32 |
-| `size/hit-target` | 32 | 32 |
+| Size Token | px |
+| --- | --- |
+| `size/control-sm` | 28 |
+| `size/control-md` | 32 |
+| `size/control-lg` | 36 |
+| `size/toolbar` | 44 |
+| `size/statusbar` | 28 |
+| `size/icon` | 16 |
+| `size/panel-header` | 36 |
+| `size/hit-target` | 32 |
 
-Geometry：`radius/none = 0`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 8`、`radius/full = 999`；`stroke/thin = 1`、`stroke/focus = 2`，单位为 px。
+Geometry：`radius/xs = 2`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 8`、`radius/full = 999`；`stroke/thin = 1`、`stroke/accent-bar = 2`、`stroke/focus = 2`，单位为 px。控件尺寸阶梯单套（`Xs` 28 px 高 / 6 px 内边距、`Small` 28 / 8、`Medium` 32 / 12、`Large` 36 / 16），不再有 Comfortable / Compact 两套内边距。
 
 这些是设计系统标尺，不意味着每个角色都使用同一圆角。新增几何参数先查可复用变量；没有合适角色时集中新增，不在多个零件内复制魔数。图形自身需要固定几何时，集中定义，并保持外层布局可适应内容。
 
@@ -306,11 +350,11 @@ Geometry：`radius/none = 0`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 
 
 故障按可否定位分别呈现：可定位到节点或连线的错误挂在 Graph 节点卡片或 Mixer 通道条的红色 `!` 徽标上（卡片同时带危险色描边与淡红底），点击徽标在该对象下方锚定 popover 并只列出该对象的错误，不选中对象；悬停卡片或通道条也显示其错误提示。不可定位的错误在状态栏显示红色 `!` 与首条摘要，点击打开图级 popover，列图级故障、队列降级计数与其余未定位诊断。popover 中每条故障以红色显示原因，有提示时下一行给出修法；整组错误在下一次成功编辑或激活确认时清除（插件准备类错误由准备流程单独维护），错误组消失时 popover 自动收起。错误文案只说哪里错了、怎么改；禁止出现「图」「引擎」「会话」「plan」「编译」等实现层词汇，也不描述软件内部状态。
 
-2026-10-14 首批源码实现：Filled / Quiet、Standard / Toggle Icon Button、Window Button、Workspace Tab 已移植为 gpui 公共组件，现由 `moiren_ui_kit::widgets` 实现，`moiren_app::ui` 继续导出。令牌位于 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs)，原生预览与状态边界见 [第一批 gpui 公共组件](docs/designs/15-gpui-ready-action-components.md)。其他组件仍按当前母版逐批实现。
+2026-10-14 首批源码实现：Filled / Quiet、Standard / Toggle Icon Button、Window Button、Workspace Tab 已移植为 gpui 公共组件，现由 `moiren_ui_kit::widgets` 实现，`moiren_app::ui` 继续导出。令牌位于 [theme.rs](crates/desktop/moiren-ui-kit/src/theme.rs) 与 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs)，原生预览与状态边界见 [第一批 gpui 公共组件](docs/designs/15-gpui-ready-action-components.md)。其他组件仍按当前母版逐批实现。
 
 - 「Show in Graph」使用 `Button / Quiet` 实例。
 - 替换时同时核对标签、图标、尺寸、对齐和回调。母版默认的 Plus 图标不能无条件保留到所有操作上；图标必须符合操作语义。
-- 页面切换、浮层关闭和密度变化不能无故重置相机、选择、参数或滚动位置。
+- 页面切换、浮层关闭和窗口宽度跨越窄窗断点不能无故重置相机、选择、参数或滚动位置。
 - 目标交互包括可见键盘焦点、Escape 关闭最上层浮层、参数键盘调整与重置；`Ctrl+1…4` 切换工作区，`Ctrl+,` 打开 Settings。关闭窗口、隐藏到托盘、显式退出应用的语义需清楚区分，不能让窗口关闭行为与音频生命周期脱节。重写时明确列出尚未实现的交互。
 
 ### 6.2 图标
@@ -385,7 +429,7 @@ Devices 区分 Inputs、Outputs、Virtual devices、Clock。它只回答三件�
 
 四个页签和限宽内容列分别在设备主区水平居中，窄窗下内容列随主区收缩。设备页和 Graph 绑定入口都消费服务自动更新的目录快照。设备行按已保存请求展示覆盖标记，草稿另标未保存。状态栏优先显示设备流实测值，其次是运行会话已生效的设置，最后才是已保存请求，并注明来源。偏好写盘反馈与项目读写消息互不覆盖。
 
-Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏好。关闭后回到原工作区并恢复选择、相机与面板状态。设备选择、路由与 Session 参数留在各自工作区，避免重复入口。
+Settings 负责 Audio、Interface、Plugins、Diagnostics 四个页签对应的应用偏好。关闭后回到原工作区并恢复选择、相机与面板状态。设备选择、路由与 Session 参数留在各自工作区，避免重复入口。
 
 ### 7.5 2026 年 10 月下旬落地的交互形态
 
@@ -473,7 +517,7 @@ Settings 负责 Audio Engine、Appearance、Shortcuts、Diagnostics 等应用偏
 | 路径 | 用途 |
 | --- | --- |
 | [src/ui/shell.rs](crates/moiren-app/src/ui/shell.rs) 与 [src/ui/shell/](crates/moiren-app/src/ui/shell/) | 公共 shell、各工作区、Settings、项目文件操作与 native capture |
-| [kit/theme.rs](crates/desktop/moiren-ui-kit/src/theme.rs) 与 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs) | 共享语义令牌、字体与密度；[app/theme.rs](crates/moiren-app/src/ui/theme.rs) 转导出并校验插件栏配色 |
+| [kit/theme.rs](crates/desktop/moiren-ui-kit/src/theme.rs) 与 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs) | 共享语义令牌（Primitives → Semantic Tokens，含独立 `meter` 调色板）、字体与控件尺寸阶梯；[app/theme.rs](crates/moiren-app/src/ui/theme.rs) 转导出并校验插件栏配色 |
 | [kit/widgets/](crates/desktop/moiren-ui-kit/src/widgets/) | 按钮、导航、推子、分段控件、弹层、滚动条与 `ActionIcon` 路径 |
 | [app/widgets/](crates/moiren-app/src/ui/widgets/) | 图标资源与字体注册、真实电平组件、旋钮 |
 | [src/ui/state.rs](crates/moiren-app/src/ui/state.rs) | 服务快照投影、候选资源、请求与确认反馈 |
