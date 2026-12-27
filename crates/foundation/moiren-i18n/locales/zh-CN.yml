@@ -1013,6 +1013,15 @@ _version: 2
 "%{frames} frame window":
   en: "%{frames} frame window"
   zh-CN: "%{frames} 帧窗口"
+"%{frames} frames (%{ms} ms)":
+  en: "%{frames} frames (%{ms} ms)"
+  zh-CN: "%{frames} 帧（%{ms} ms）"
+"%{rate} / %{precision} / %{frames} frames":
+  en: "%{rate} / %{precision} / %{frames} frames"
+  zh-CN: "%{rate} / %{precision} / %{frames} 帧"
+"%{rate} Hz; %{precision}; %{frames} frames":
+  en: "%{rate} Hz; %{precision}; %{frames} frames"
+  zh-CN: "%{rate} Hz; %{precision}; %{frames} 帧"
 "FFT %{fft}":
   en: "FFT %{fft}"
   zh-CN: "FFT %{fft}"

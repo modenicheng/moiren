@@ -625,7 +625,10 @@ pub(crate) fn node_controls(
                 .flex()
                 .flex_col()
                 .w_full()
-                .rounded(px(theme::RADIUS_SM))
+                // Square corners: the M/S and Mode/Dim cells form one
+                // four-square block, and its outer frame is square like the
+                // strip's own (FRONTEND §7.2).
+                .rounded_none()
                 .border_1()
                 .border_color(theme::BORDER)
                 .overflow_hidden()

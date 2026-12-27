@@ -265,7 +265,7 @@ fn strip_fault_badge(id: NodeId, cx: &Context<StudioShell>) -> impl IntoElement 
         .items_center()
         .justify_center()
         .bg(theme::DANGER)
-        .text_color(theme::controls::ON_ACCENT)
+        .text_color(theme::fg::ON_DANGER)
         .text_size(px(theme::TEXT_TINY))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()

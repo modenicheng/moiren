@@ -687,11 +687,11 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .child(detail(&t!("Processing"), processing_summary(requested)))
         .child(detail(
             &t!("Input defaults"),
-            default_stream_summary(requested.input),
+            stream_summary(requested.backend, requested.input),
         ))
         .child(detail(
             &t!("Output defaults"),
-            default_stream_summary(requested.output),
+            stream_summary(requested.backend, requested.output),
         ))
         .child(detail(
             &t!("Device buffer policy"),
@@ -715,11 +715,11 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     .child(detail(&t!("Processing"), processing_summary(active)))
                     .child(detail(
                         &t!("Input defaults"),
-                        default_stream_summary(active.input),
+                        stream_summary(active.backend, active.input),
                     ))
                     .child(detail(
                         &t!("Output defaults"),
-                        default_stream_summary(active.output),
+                        stream_summary(active.backend, active.output),
                     ))
                     .when_some(snapshot.active_latency_profile, |column, profile| {
                         column.child(detail(&t!("Device buffer policy"), t!(profile.title())))
@@ -822,12 +822,13 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
 }
 
 fn processing_summary(audio: &AudioSettings) -> String {
-    format!(
-        "{} / {} / {} frames",
-        rate_title(audio.processing.sample_rate),
-        t!(audio.processing.precision.title()),
-        audio.processing.block_frames
+    t!(
+        "%{rate} / %{precision} / %{frames} frames",
+        rate = rate_title(audio.processing.sample_rate),
+        precision = t!(audio.processing.precision.title()),
+        frames = audio.processing.block_frames
     )
+    .into_owned()
 }
 
 fn wasapi_encoding_summary(stream: StreamSettings) -> String {
@@ -838,16 +839,8 @@ fn wasapi_encoding_summary(stream: StreamSettings) -> String {
     )
 }
 
-fn default_stream_summary(stream: StreamSettings) -> String {
-    let backend = AudioBackend::Wasapi;
-    let encoding = format!(
-        "{}: {}",
-        t!(backend.title()),
-        wasapi_encoding_summary(stream)
-    );
-    stream_summary_with_encoding(stream, &encoding)
-}
-
+/// The stream defaults under the backend that will open them: requested
+/// settings under the requested backend, active settings under the session's.
 pub(crate) fn stream_summary(backend: AudioBackend, stream: StreamSettings) -> String {
     let encoding = match backend {
         AudioBackend::Asio => t!("Driver encoding").into_owned(),

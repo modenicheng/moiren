@@ -22,7 +22,8 @@ use super::shared::{Label, Paint, ShapeStyle, paint_canvas_line, paint_label, ro
 use super::spectrum::paint_spectrum_body;
 
 /// The faulted card's "!" badge in the reserved header slot: a danger-red
-/// disc with a white glyph. The rect is camera-projected, so the badge
+/// disc with the dark status ink (WCAG AA on the red; white sinks into it).
+/// The rect is camera-projected, so the badge
 /// reads at every zoom like the outline does. Hit-tested as
 /// `HitTarget::Badge`; clicking opens the fault detail popover.
 fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>, _cx: &mut App) {
@@ -38,7 +39,7 @@ fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>,
         border_color: theme::DANGER,
         border_style: gpui_kit::BorderStyle::default(),
     });
-    let color = theme::controls::ON_ACCENT;
+    let color = theme::fg::ON_DANGER;
     let glyph = shapes.fitted(
         window,
         "!",

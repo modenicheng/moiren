@@ -219,7 +219,7 @@ impl RenderOnce for WorkspaceTab {
         .gap(px(theme::SPACE_2))
         .font_family(t::FONT)
         .text_size(px(theme::TEXT_SM))
-        .line_height(px(16.))
+        .line_height(px(theme::LINE_LABEL))
         .font_weight(if self.active {
             FontWeight::SEMIBOLD
         } else {
