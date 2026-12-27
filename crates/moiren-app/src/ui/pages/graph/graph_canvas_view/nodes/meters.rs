@@ -35,7 +35,11 @@ pub(super) fn paint_fader_clips(
         };
         window.paint_quad(fill(
             lamp,
-            if clipped { theme::DANGER } else { theme::GRIP },
+            if clipped {
+                theme::meter::CLIP
+            } else {
+                theme::meter::CLIP_IDLE
+            },
         ));
     }
 }
@@ -70,7 +74,7 @@ pub(in crate::ui) fn paint_meter_bars(
                 size: size(bounds.size.width, height),
                 ..bounds
             }),
-            theme::WARNING,
+            theme::meter::REDUCTION,
             scale / 2.,
             window,
         );
@@ -93,9 +97,9 @@ pub(super) fn paint_card_tracks(
         rounded(
             card_clip(track, scale),
             if clips[channel] {
-                theme::DANGER
+                theme::meter::CLIP
             } else {
-                theme::GRIP
+                theme::meter::CLIP_IDLE
             },
             scale,
             window,

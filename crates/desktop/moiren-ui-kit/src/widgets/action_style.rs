@@ -3,7 +3,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{Hsla, StatefulInteractiveElement, Styled, px};
 
-use crate::theme::controls as t;
+use crate::theme::{self, controls as t};
 
 // The non-default variants let the component gallery paint one skin in every
 // state side by side; production interaction never constructs them, so they
@@ -75,7 +75,8 @@ where
         .border_1()
         .border_color(paint.border)
         .when(matches!(sample, Some(SampleState::Focus)), |s| {
-            s.border_2().border_color(t::FOCUS)
+            s.border(px(theme::stroke::FOCUS_RING_W))
+                .border_color(t::FOCUS)
         })
         .when(!disabled && sample.is_none(), |s| {
             s.cursor_pointer()
@@ -92,7 +93,7 @@ where
                 .focus_visible(move |s| {
                     s.bg(skin.focus.bg)
                         .text_color(skin.focus.fg)
-                        .border_2()
+                        .border(px(theme::stroke::FOCUS_RING_W))
                         .border_color(t::FOCUS)
                 })
         })

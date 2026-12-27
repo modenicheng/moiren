@@ -291,7 +291,7 @@ pub(in crate::ui) fn paint_node(
     window.with_content_mask(Some(ContentMask { bounds: card }), |window| {
         let header = frame.window_rect(layout.header);
         window.with_content_mask(Some(ContentMask { bounds: header }), |window| {
-            rounded(card, tint.opacity(0.25), radius, window);
+            rounded(card, theme::node::header_tint(tint), radius, window);
         });
         // Header.
         // Every kind icon is a Tabler glyph (24-unit box, 2-unit padding,
