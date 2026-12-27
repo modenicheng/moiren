@@ -967,9 +967,11 @@ mod tests {
             ControlSize::Large,
         ] {
             let metrics = size.metrics();
+            // Small reads at the label size (12 / 16): the 12 px floor for
+            // Chinese-capable text; only the dense Xs slot keeps 11 / 14.
             let (font, line_height) = match size {
-                ControlSize::Xs | ControlSize::Small => (TEXT_CAPTION, LINE_CAPTION),
-                ControlSize::Medium => (TEXT_SM, LINE_LABEL),
+                ControlSize::Xs => (TEXT_CAPTION, LINE_CAPTION),
+                ControlSize::Small | ControlSize::Medium => (TEXT_SM, LINE_LABEL),
                 ControlSize::Large => (TEXT_MD, LINE_BODY),
             };
             assert_eq!(metrics.font, font, "{size:?}");
