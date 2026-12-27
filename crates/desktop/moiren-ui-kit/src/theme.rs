@@ -6,11 +6,11 @@
 //!   [`size`], [`alpha`] and the [`typography`] ladder. Every value here is
 //!   a literal.
 //! * **Semantic tokens** — the roles pages and widgets reference: [`surface`],
-//!   [`fg`], [`border`], [`accent`], [`status`], [`signal`], [`node`] and the
-//!   independent [`meter`] palette. Each color literal is defined once per
-//!   palette, in the module that owns the role; every other name is an alias.
-//!   `meter` owns its values on purpose: retuning a meter must never move a
-//!   status color, or the reverse.
+//!   [`fg`], [`border`], [`accent`], [`status`], [`state`], [`signal`],
+//!   [`node`], [`chip`] and the independent [`meter`] palette. Each color
+//!   literal is defined once per palette, in the module that owns the role;
+//!   every other name is an alias. `meter` owns its values on purpose:
+//!   retuning a meter must never move a status color, or the reverse.
 //! * **Legacy flat names** (`WINDOW_BG`, `TEXT`, `BORDER`, …) stay as aliases
 //!   of the semantic tokens so not-yet-migrated call sites compile unchanged.
 //!
@@ -38,11 +38,19 @@ pub mod surface {
     pub const RAISED: Hsla = hsla(0.602564, 0.19403, 0.131373, 1.0); // #1b2028
     /// A control's hover / pressed face.
     pub const INTERACTIVE: Hsla = hsla(0.571429, 0.142857, 0.192157, 1.0); // #2a3238
+    /// A hovered control's face: [`INTERACTIVE`] under the state's own name.
+    pub const HOVER: Hsla = INTERACTIVE; // #2a3238
+    /// A pressed control's face: it recedes to [`CANVAS`].
+    pub const PRESSED: Hsla = CANVAS; // #090b0f
     /// A disabled control's fill.
     pub const DISABLED: Hsla = hsla(0.619048, 0.2, 0.068627, 1.0); // #0e1015
+    /// An input field's face (`bg/input`): the raised control surface.
+    pub const INPUT: Hsla = RAISED; // #1b2028
     /// Neutral value-region fill for slider and fader tracks. Signal cyan stays
     /// reserved for meters and status, so a lit track never reads as audio.
     pub const TRACK: Hsla = hsla(0.597222, 0.151899, 0.309804, 1.0); // #434d5b
+    /// The empty fill: a control whose surface is its parent's.
+    pub const TRANSPARENT: Hsla = hsla(0., 0., 0., 0.);
 }
 
 /// Foreground ink, brightest to faintest, plus the ink for bright fills.
@@ -69,6 +77,10 @@ pub mod fg {
     /// 2.5–3.8:1); the dark ink reads at 5.1–7.8:1, so the warning and
     /// danger skins share it instead of [`ON_ACCENT`].
     pub const ON_WARNING: Hsla = surface::CANVAS;
+    /// Dark ink on a solid [`super::status::INFO`] fill (contrast 7.7:1).
+    pub const ON_INFO: Hsla = ON_WARNING;
+    /// Dark ink on a solid [`super::status::SUCCESS`] fill (contrast 10.9:1).
+    pub const ON_SUCCESS: Hsla = ON_WARNING;
     /// The dark ink of [`ON_WARNING`] on a `DANGER` fill, named for the role
     /// so the danger skins do not reach for the amber token.
     pub const ON_DANGER: Hsla = ON_WARNING;
@@ -86,6 +98,8 @@ pub mod border {
     pub const SUBTLE: Hsla = surface::RAISED; // #1b2028
     /// The default control and container edge (`border/default`).
     pub const DEFAULT: Hsla = hsla(0.604167, 0.16, 0.196078, 1.0); // #2a303a
+    /// An input field's edge: the default control edge.
+    pub const INPUT: Hsla = DEFAULT; // #2a303a
     /// The emphasized edge (`border/strong`). Design decision 2026-12-27:
     /// the code value stands and FRONTEND.md was corrected to it.
     pub const STRONG: Hsla = hsla(0.5625, 0.142857, 0.219608, 1.0); // #303a40
@@ -116,6 +130,9 @@ pub mod accent {
         a: alpha::SOFT,
         ..DEFAULT
     };
+    /// The selected-toggle indicator dot (`accent/indicator`): the warm
+    /// near-white that reads as accent ink beside the selected fill.
+    pub const INDICATOR: Hsla = hsla(0.104167, 0.307692, 0.94902, 1.0); // #f6f3ee
 }
 
 /// General status colors. The level meters deliberately do not read these:
@@ -146,6 +163,27 @@ pub mod status {
     pub const ON_WARNING: Hsla = fg::ON_WARNING;
     /// Ink on a [`DANGER`] fill.
     pub const ON_DANGER: Hsla = fg::ON_DANGER;
+}
+
+/// State roles: why a surface, glyph or outline carries a color. These name
+/// interaction and lifecycle states, not audio levels; the meter palette
+/// never reads them.
+pub mod state {
+    use gpui_kit::{Hsla, hsla};
+
+    use super::status;
+
+    /// Pending work: Idle, Paused, Rebinding, Displacing, Detached or an
+    /// unsaved edit. Aliases the warning amber (`#fbbf24`).
+    pub const PENDING: Hsla = status::WARNING; // #fbbf24
+    /// An unavailable slot's glyph, outline or disabled-cell character
+    /// (`#667080`). Only icons, borders and disabled-cell characters read
+    /// this: on a panel it measures 3.66:1, below the 4.5:1 text floor, so
+    /// readable text prefers [`super::fg::MUTED`].
+    pub const UNAVAILABLE: Hsla = hsla(0.602564, 0.113043, 0.450980, 1.0); // #667080
+    /// The documented prototype / external-slot hue (`#c6a9f7`), a reserved
+    /// slot until a surface adopts it.
+    pub const PROTOTYPE: Hsla = hsla(0.728632, 0.829787, 0.815686, 1.0); // #c6a9f7
 }
 
 /// Signal-flow colors.
@@ -690,6 +728,56 @@ pub fn node_tint(index: u8) -> Option<Hsla> {
     })
 }
 
+/// Read-only chip and tag tones. Each tone carries the pair its text sits on,
+/// so a fill and its ink cannot drift apart.
+pub mod chip {
+    use gpui_kit::Hsla;
+
+    use super::{accent, alpha, fg, signal, status, surface};
+
+    /// A chip's background and foreground pair.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ChipTone {
+        pub bg: Hsla,
+        pub fg: Hsla,
+    }
+
+    /// A resting neutral chip: raised face, muted ink.
+    pub const NEUTRAL: ChipTone = ChipTone {
+        bg: surface::RAISED,
+        fg: fg::MUTED,
+    };
+    /// A selected or lit chip: hover face, primary ink.
+    pub const SELECTED: ChipTone = ChipTone {
+        bg: surface::HOVER,
+        fg: fg::PRIMARY,
+    };
+    /// An accent-washed chip: muted accent face, white accent ink.
+    pub const ACCENT: ChipTone = ChipTone {
+        bg: accent::MUTED,
+        fg: fg::ON_ACCENT,
+    };
+    /// A warning chip: amber fill, dark status ink.
+    pub const WARNING: ChipTone = ChipTone {
+        bg: status::WARNING,
+        fg: fg::ON_WARNING,
+    };
+    /// A danger chip: red fill, dark status ink.
+    pub const DANGER: ChipTone = ChipTone {
+        bg: status::DANGER,
+        fg: fg::ON_DANGER,
+    };
+    /// A sidechain chip: the sidechain hue as a soft wash with the hue as
+    /// ink. The const-compatible twin of `super::soft(signal::SIDECHAIN)`.
+    pub const SIDECHAIN: ChipTone = ChipTone {
+        bg: Hsla {
+            a: alpha::SOFT,
+            ..signal::SIDECHAIN
+        },
+        fg: signal::SIDECHAIN,
+    };
+}
+
 // ─── Icons ─────────────────────────────────────────────────────────────────
 /// The icon-size ladder (design 21 §1.3): small glyphs beside labels, the
 /// medium action-component default, larger rail glyphs, and the rare
@@ -832,7 +920,10 @@ mod tests {
             (surface::OVERLAY, 0x11151b),
             (surface::RAISED, 0x1b2028),
             (surface::INTERACTIVE, 0x2a3238),
+            (surface::HOVER, 0x2a3238),
+            (surface::PRESSED, 0x090b0f),
             (surface::DISABLED, 0x0e1015),
+            (surface::INPUT, 0x1b2028),
             (surface::TRACK, 0x434d5b),
             (fg::PRIMARY, 0xf6f8fa),
             (fg::SECONDARY, 0xb4bcc8),
@@ -840,9 +931,12 @@ mod tests {
             (fg::DISABLED, 0x3a424e),
             (fg::TAB_DISABLED, 0x6e7887),
             (fg::ON_ACCENT, 0xffffff),
+            (fg::ON_INFO, 0x090b0f),
+            (fg::ON_SUCCESS, 0x090b0f),
             (border::HAIRLINE, 0x1b2226),
             (border::SUBTLE, 0x1b2028),
             (border::DEFAULT, 0x2a303a),
+            (border::INPUT, 0x2a303a),
             (border::STRONG, 0x303a40),
             (border::GRIP, 0x49525a),
             (border::FOCUS, 0xa985f0),
@@ -850,6 +944,7 @@ mod tests {
             (accent::HOVER, 0x8b64e1),
             (accent::PRESSED, 0x6232a6),
             (accent::MUTED, 0x35165f),
+            (accent::INDICATOR, 0xf6f3ee),
             (signal::INPUT, 0x22d3ee),
             (signal::OUTPUT, 0x60a5fa),
             (signal::SIDECHAIN, 0xa3e635),
@@ -861,6 +956,21 @@ mod tests {
             (status::DANGER_PRESSED, 0xd05f5f),
             (status::DANGER_DISABLED, 0x52262b),
             (status::CLOSE_PRESSED, 0xb2333d),
+            (state::PENDING, 0xfbbf24),
+            (state::UNAVAILABLE, 0x667080),
+            (state::PROTOTYPE, 0xc6a9f7),
+            (chip::NEUTRAL.bg, 0x1b2028),
+            (chip::NEUTRAL.fg, 0x8c96a6),
+            (chip::SELECTED.bg, 0x2a3238),
+            (chip::SELECTED.fg, 0xf6f8fa),
+            (chip::ACCENT.bg, 0x35165f),
+            (chip::ACCENT.fg, 0xffffff),
+            (chip::WARNING.bg, 0xfbbf24),
+            (chip::WARNING.fg, 0x090b0f),
+            (chip::DANGER.bg, 0xf87171),
+            (chip::DANGER.fg, 0x090b0f),
+            (chip::SIDECHAIN.bg, 0xa3e635),
+            (chip::SIDECHAIN.fg, 0xa3e635),
             (node::SOURCE, 0x34d399),
             (meter::SAFE, 0x22d3ee),
             (meter::HIGH, 0xfbbf24),
@@ -874,6 +984,112 @@ mod tests {
         assert!((meter::PEAK_ZONE.a - 0.45).abs() < 1e-6);
         assert!((status::DANGER_WASH.a - 0.12).abs() < 1e-6);
         assert!((accent::WASH.a - alpha::SOFT).abs() < 1e-6);
+        assert_eq!(rgb8(surface::TRANSPARENT), 0);
+        assert_eq!(surface::TRANSPARENT.a, 0.);
+        assert!((chip::SIDECHAIN.bg.a - alpha::SOFT).abs() < 1e-6);
+    }
+
+    /// The completed semantic roles are aliases, not second literals: a
+    /// role name and the token it borrows paint the same pixel. `surface`
+    /// and `fg` carry every fill/on pair, and each chip tone keeps its own
+    /// background and foreground together.
+    #[test]
+    fn completed_semantic_roles_alias_their_source_tokens() {
+        for (alias, source) in [
+            (surface::HOVER, surface::INTERACTIVE),
+            (surface::PRESSED, surface::CANVAS),
+            (surface::INPUT, surface::RAISED),
+            (fg::ON_INFO, fg::ON_WARNING),
+            (fg::ON_SUCCESS, fg::ON_WARNING),
+            (border::INPUT, border::DEFAULT),
+            (state::PENDING, status::WARNING),
+            (chip::NEUTRAL.bg, surface::RAISED),
+            (chip::NEUTRAL.fg, fg::MUTED),
+            (chip::SELECTED.bg, surface::HOVER),
+            (chip::SELECTED.fg, fg::PRIMARY),
+            (chip::ACCENT.bg, accent::MUTED),
+            (chip::ACCENT.fg, fg::ON_ACCENT),
+            (chip::WARNING.bg, status::WARNING),
+            (chip::WARNING.fg, fg::ON_WARNING),
+            (chip::DANGER.bg, status::DANGER),
+            (chip::DANGER.fg, fg::ON_DANGER),
+            (chip::SIDECHAIN.fg, signal::SIDECHAIN),
+            (accent::INDICATOR, controls::INDICATOR),
+        ] {
+            assert!(
+                same_color(alias, source),
+                "#{:06x} vs #{:06x}",
+                rgb8(alias),
+                rgb8(source)
+            );
+        }
+        assert!(
+            same_color(controls::TRANSPARENT, surface::TRANSPARENT),
+            "the legacy transparent literal and the semantic role must agree"
+        );
+        assert!(
+            same_color(
+                Hsla {
+                    a: 1.0,
+                    ..chip::SIDECHAIN.bg
+                },
+                signal::SIDECHAIN
+            ),
+            "the sidechain wash must keep the sidechain hue"
+        );
+    }
+
+    /// Every solid fill and its paired ink clears WCAG AA (4.5:1); the info
+    /// and success inks clear the tighter 7.7:1 / 10.9:1 floors the audit
+    /// recorded. The opaque chip tones are included so a chip cannot ship a
+    /// fill without its readable ink.
+    #[test]
+    fn fill_on_pairs_clear_wcag_aa_contrast() {
+        for (name, ink, fill, floor) in [
+            ("ON_INFO / INFO", fg::ON_INFO, status::INFO, 7.7),
+            (
+                "ON_SUCCESS / SUCCESS",
+                fg::ON_SUCCESS,
+                status::SUCCESS,
+                10.9,
+            ),
+            ("ON_WARNING / WARNING", fg::ON_WARNING, status::WARNING, 4.5),
+            ("ON_DANGER / DANGER", fg::ON_DANGER, status::DANGER, 4.5),
+            (
+                "ON_ACCENT / accent::DEFAULT",
+                fg::ON_ACCENT,
+                accent::DEFAULT,
+                4.5,
+            ),
+            (
+                "CLOSE_HOVER_FG / CLOSE_HOVER",
+                controls::CLOSE_HOVER_FG,
+                controls::CLOSE_HOVER,
+                4.5,
+            ),
+            (
+                "CLOSE_PRESSED_FG / CLOSE_PRESSED",
+                controls::CLOSE_PRESSED_FG,
+                controls::CLOSE_PRESSED,
+                4.5,
+            ),
+            ("chip::NEUTRAL", chip::NEUTRAL.fg, chip::NEUTRAL.bg, 4.5),
+            ("chip::SELECTED", chip::SELECTED.fg, chip::SELECTED.bg, 4.5),
+            ("chip::ACCENT", chip::ACCENT.fg, chip::ACCENT.bg, 4.5),
+            ("chip::WARNING", chip::WARNING.fg, chip::WARNING.bg, 4.5),
+            ("chip::DANGER", chip::DANGER.fg, chip::DANGER.bg, 4.5),
+        ] {
+            let ratio = contrast(ink, fill);
+            // Judge at the two-decimal precision the ratio is documented
+            // and reported in; the raw f32 ratio of the success pair is
+            // 10.899…, which rounds to 10.90:1.
+            let reported = (ratio * 100.).round() / 100.;
+            assert!(
+                reported >= floor,
+                "{name}: {ratio:.2}:1 on #{:06x} must clear {floor}:1",
+                rgb8(fill)
+            );
+        }
     }
 
     /// Design decision 2026-12-27: the meter's clip red is its own value,
@@ -887,6 +1103,106 @@ mod tests {
         // The lit lamp and the overload zone are the same red.
         assert!(same_color(meter::CLIP, meter::CLIP));
         assert_eq!(rgb8(meter::REDUCTION), 0xfbbf24);
+    }
+
+    /// Removes `//` and `/* */` comments (including doc comments) from Rust
+    /// source, so a doc comment naming the other palette is not mistaken
+    /// for a live reference. The guard below only needs ASCII identifiers;
+    /// this scanner leaves string literals alone and does not reinterpret
+    /// them.
+    fn strip_comments(source: &str) -> String {
+        let bytes = source.as_bytes();
+        let mut out = String::with_capacity(source.len());
+        let mut index = 0;
+        let mut block_depth = 0usize;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            let next = bytes.get(index + 1).copied();
+            if block_depth > 0 {
+                if byte == b'/' && next == Some(b'*') {
+                    block_depth += 1;
+                    index += 2;
+                } else if byte == b'*' && next == Some(b'/') {
+                    block_depth -= 1;
+                    index += 2;
+                } else {
+                    if byte == b'\n' {
+                        out.push('\n');
+                    }
+                    index += 1;
+                }
+                continue;
+            }
+            if byte == b'/' && next == Some(b'/') {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            if byte == b'/' && next == Some(b'*') {
+                block_depth = 1;
+                index += 2;
+                continue;
+            }
+            out.push(byte as char);
+            index += 1;
+        }
+        out
+    }
+
+    /// The brace-balanced body of `pub mod <name> { ... }` in `source`,
+    /// with comments removed first so comment braces cannot skew the depth.
+    fn module_block_code(source: &str, name: &str) -> String {
+        let code = strip_comments(source);
+        let header = format!("pub mod {name} {{");
+        let start = code
+            .find(&header)
+            .unwrap_or_else(|| panic!("missing module {name}"))
+            + header.len();
+        let mut depth = 1usize;
+        for (offset, character) in code[start..].char_indices() {
+            match character {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return code[start..start + offset].to_owned();
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unclosed module {name}");
+    }
+
+    /// Design decision 2026-12-27: the meter palette is black-box
+    /// independent. The semantic color modules (`surface`, `fg`, `border`,
+    /// `accent`, `status`, `state`, `signal`, `node`, `chip`) never read
+    /// `meter::`, and `meter` never reads any of them. Doc comments mention
+    /// the other palette by name (for example "not the meter clip red"), so
+    /// the guard strips comments and brace-matches each module body before
+    /// matching live `module::` paths.
+    #[test]
+    fn meter_palette_is_structurally_independent_of_semantic_color_modules() {
+        const SOURCE: &str = include_str!("theme.rs");
+        let semantic = [
+            "surface", "fg", "border", "accent", "status", "state", "signal", "node", "chip",
+        ];
+        for name in semantic {
+            let code = module_block_code(SOURCE, name);
+            assert!(
+                !code.contains("meter::"),
+                "{name} must not reference the independent meter palette"
+            );
+        }
+        let meter = module_block_code(SOURCE, "meter");
+        for name in semantic {
+            let path = format!("{name}::");
+            assert!(
+                !meter.contains(&path),
+                "meter must not reference the semantic palette path {path}"
+            );
+        }
     }
 
     /// Every legacy flat name is its semantic token, so a migrated call site

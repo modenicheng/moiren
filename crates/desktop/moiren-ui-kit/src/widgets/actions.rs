@@ -29,28 +29,92 @@ impl ButtonVariant {
     fn skin(self) -> Skin {
         let (normal, hover, pressed, disabled) = match self {
             Self::Primary => (
-                Paint::new(t::PRIMARY, t::ON_ACCENT, theme::BORDER),
-                Paint::new(t::PRIMARY_HOVER, t::ON_ACCENT, theme::BORDER),
-                Paint::new(t::PRIMARY_PRESSED, t::ON_ACCENT, theme::BORDER),
-                Paint::new(t::PRIMARY_MUTED, theme::TEXT_MUTED, theme::BORDER),
+                Paint::new(
+                    theme::accent::DEFAULT,
+                    theme::fg::ON_ACCENT,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::accent::HOVER,
+                    theme::fg::ON_ACCENT,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::accent::PRESSED,
+                    theme::fg::ON_ACCENT,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::accent::MUTED,
+                    theme::fg::SECONDARY,
+                    theme::border::DEFAULT,
+                ),
             ),
             Self::Danger => (
-                Paint::new(theme::DANGER, theme::ON_DANGER, theme::DANGER),
-                Paint::new(t::DANGER_HOVER, theme::ON_DANGER, theme::DANGER),
-                Paint::new(t::DANGER_PRESSED, theme::ON_DANGER, theme::DANGER),
-                Paint::new(t::DANGER_DISABLED, theme::TEXT_MUTED, theme::DANGER),
+                Paint::new(
+                    theme::status::DANGER,
+                    theme::fg::ON_DANGER,
+                    theme::status::DANGER,
+                ),
+                Paint::new(
+                    theme::status::DANGER_HOVER,
+                    theme::fg::ON_DANGER,
+                    theme::status::DANGER,
+                ),
+                Paint::new(
+                    theme::status::DANGER_PRESSED,
+                    theme::fg::ON_DANGER,
+                    theme::status::DANGER,
+                ),
+                Paint::new(
+                    theme::status::DANGER_DISABLED,
+                    theme::fg::SECONDARY,
+                    theme::status::DANGER,
+                ),
             ),
             Self::Secondary => (
-                Paint::new(t::RAISED, theme::TEXT, theme::BORDER),
-                Paint::new(t::RAISED, theme::TEXT, theme::BORDER),
-                Paint::new(theme::WINDOW_BG, theme::TEXT, theme::BORDER),
-                Paint::new(t::RAISED, theme::TEXT_FAINT, theme::BORDER),
+                Paint::new(
+                    theme::surface::RAISED,
+                    theme::fg::PRIMARY,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::surface::RAISED,
+                    theme::fg::PRIMARY,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::surface::PRESSED,
+                    theme::fg::PRIMARY,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::surface::RAISED,
+                    theme::fg::MUTED,
+                    theme::border::DEFAULT,
+                ),
             ),
             Self::Ghost => (
-                Paint::new(t::TRANSPARENT, theme::TEXT_MUTED, t::TRANSPARENT),
-                Paint::new(t::RAISED, theme::TEXT_MUTED, t::TRANSPARENT),
-                Paint::new(theme::WINDOW_BG, theme::TEXT_MUTED, t::TRANSPARENT),
-                Paint::new(t::TRANSPARENT, theme::TEXT_FAINT, t::TRANSPARENT),
+                Paint::new(
+                    theme::surface::TRANSPARENT,
+                    theme::fg::SECONDARY,
+                    theme::surface::TRANSPARENT,
+                ),
+                Paint::new(
+                    theme::surface::RAISED,
+                    theme::fg::SECONDARY,
+                    theme::surface::TRANSPARENT,
+                ),
+                Paint::new(
+                    theme::surface::PRESSED,
+                    theme::fg::SECONDARY,
+                    theme::surface::TRANSPARENT,
+                ),
+                Paint::new(
+                    theme::surface::TRANSPARENT,
+                    theme::fg::MUTED,
+                    theme::surface::TRANSPARENT,
+                ),
             ),
         };
         Skin {
@@ -122,6 +186,12 @@ impl ActionButton {
             self.variant = ButtonVariant::Primary;
         }
         self
+    }
+
+    /// Selects this button as a caller-owned choice: the unified spelling
+    /// of [`Self::choice`], with the same pressed semantics and primary fill.
+    pub fn selected(self, selected: bool) -> Self {
+        self.choice(selected)
     }
 
     /// A low-emphasis navigation or filter choice, not a primary action.
@@ -282,22 +352,58 @@ pub enum IconIntent {
 impl IconIntent {
     fn skin(self) -> Skin {
         let normal = match self {
-            Self::Neutral => Paint::new(t::TRANSPARENT, theme::TEXT_MUTED, theme::BORDER),
-            Self::Accent => Paint::new(t::PRIMARY_MUTED, t::PRIMARY, theme::BORDER),
-            Self::Danger => Paint::new(t::TRANSPARENT, theme::DANGER, theme::BORDER),
+            Self::Neutral => Paint::new(
+                theme::surface::TRANSPARENT,
+                theme::fg::SECONDARY,
+                theme::border::DEFAULT,
+            ),
+            Self::Accent => Paint::new(
+                theme::accent::MUTED,
+                theme::accent::DEFAULT,
+                theme::border::DEFAULT,
+            ),
+            Self::Danger => Paint::new(
+                theme::surface::TRANSPARENT,
+                theme::status::DANGER,
+                theme::border::DEFAULT,
+            ),
         };
         let (hover, pressed) = match self {
             Self::Neutral => (
-                Paint::new(t::RAISED, theme::TEXT_MUTED, theme::BORDER),
-                Paint::new(theme::WINDOW_BG, theme::TEXT_MUTED, theme::BORDER),
+                Paint::new(
+                    theme::surface::RAISED,
+                    theme::fg::SECONDARY,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::surface::PRESSED,
+                    theme::fg::SECONDARY,
+                    theme::border::DEFAULT,
+                ),
             ),
             Self::Accent => (
-                Paint::new(t::PRIMARY_HOVER, t::ON_ACCENT, theme::BORDER),
-                Paint::new(t::PRIMARY_PRESSED, t::ON_ACCENT, theme::BORDER),
+                Paint::new(
+                    theme::accent::HOVER,
+                    theme::fg::ON_ACCENT,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::accent::PRESSED,
+                    theme::fg::ON_ACCENT,
+                    theme::border::DEFAULT,
+                ),
             ),
             Self::Danger => (
-                Paint::new(theme::DANGER, theme::ON_DANGER, theme::BORDER),
-                Paint::new(theme::DANGER, theme::ON_DANGER, theme::BORDER),
+                Paint::new(
+                    theme::status::DANGER,
+                    theme::fg::ON_DANGER,
+                    theme::border::DEFAULT,
+                ),
+                Paint::new(
+                    theme::status::DANGER,
+                    theme::fg::ON_DANGER,
+                    theme::border::DEFAULT,
+                ),
             ),
         };
         Skin {
@@ -306,15 +412,19 @@ impl IconIntent {
             pressed,
             disabled: Paint::new(
                 if matches!(self, Self::Accent) {
-                    t::PRIMARY_MUTED
+                    theme::accent::MUTED
                 } else {
-                    t::CONTROL_DISABLED
+                    theme::surface::DISABLED
                 },
-                t::DISABLED,
-                theme::BORDER,
+                theme::fg::DISABLED,
+                theme::border::DEFAULT,
             ),
             focus: if matches!(self, Self::Accent) {
-                Paint::new(t::PRIMARY, t::ON_ACCENT, theme::BORDER)
+                Paint::new(
+                    theme::accent::DEFAULT,
+                    theme::fg::ON_ACCENT,
+                    theme::border::DEFAULT,
+                )
             } else {
                 normal
             },
@@ -350,6 +460,11 @@ impl IconButton {
         self.button.disabled = disabled;
         self
     }
+    /// A hover tooltip, built the same way as [`ActionButton::tooltip`].
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.button = self.button.tooltip(text);
+        self
+    }
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -377,6 +492,11 @@ impl RenderOnce for IconButton {
         )
         .size(px(b.size.metrics().height))
         .child(self.icon.element())
+        .when_some(b.tooltip, |s, text| {
+            s.tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+            })
+        })
         .when_some(b.on_click, |s, handler| {
             s.on_click(move |e, w, cx| handler(e, w, cx))
         })
@@ -389,9 +509,11 @@ pub struct ToggleIconButton {
     id: ElementId,
     label: SharedString,
     icon: ActionIcon,
+    size: ControlSize,
     selected: bool,
     disabled: bool,
     on_change: Option<ToggleHandler>,
+    tooltip: Option<SharedString>,
     sample: Option<SampleState>,
 }
 
@@ -401,11 +523,19 @@ impl ToggleIconButton {
             id: id.into(),
             label: label.into(),
             icon,
+            size: ControlSize::Medium,
             selected: false,
             disabled: false,
             on_change: None,
+            tooltip: None,
             sample: None,
         }
+    }
+    /// The square hit target's size. Defaults to [`ControlSize::Medium`],
+    /// the 32 px target the toggle has always had.
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
     }
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -413,6 +543,10 @@ impl ToggleIconButton {
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
     pub fn on_change(
@@ -432,24 +566,49 @@ impl ToggleIconButton {
 
 impl RenderOnce for ToggleIconButton {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let target = self.size.metrics().height;
         let normal = if self.selected {
-            Paint::new(t::PRIMARY_MUTED, t::ON_ACCENT, t::PRIMARY)
+            Paint::new(
+                theme::accent::MUTED,
+                theme::fg::ON_ACCENT,
+                theme::accent::DEFAULT,
+            )
         } else {
-            Paint::new(t::TRANSPARENT, theme::TEXT_MUTED, theme::BORDER)
+            Paint::new(
+                theme::surface::TRANSPARENT,
+                theme::fg::SECONDARY,
+                theme::border::DEFAULT,
+            )
         };
         let skin = Skin {
             normal,
             hover: if self.selected {
-                Paint::new(t::PRIMARY_HOVER, t::ON_ACCENT, t::PRIMARY)
+                Paint::new(
+                    theme::accent::HOVER,
+                    theme::fg::ON_ACCENT,
+                    theme::accent::DEFAULT,
+                )
             } else {
-                Paint::new(t::RAISED, theme::TEXT_MUTED, theme::BORDER)
+                Paint::new(
+                    theme::surface::RAISED,
+                    theme::fg::SECONDARY,
+                    theme::border::DEFAULT,
+                )
             },
             pressed: if self.selected {
-                Paint::new(t::PRIMARY_PRESSED, t::ON_ACCENT, t::PRIMARY)
+                Paint::new(
+                    theme::accent::PRESSED,
+                    theme::fg::ON_ACCENT,
+                    theme::accent::DEFAULT,
+                )
             } else {
-                Paint::new(theme::WINDOW_BG, theme::TEXT_MUTED, theme::BORDER)
+                Paint::new(
+                    theme::surface::PRESSED,
+                    theme::fg::SECONDARY,
+                    theme::border::DEFAULT,
+                )
             },
-            disabled: Paint::new(normal.bg, t::DISABLED, normal.border),
+            disabled: Paint::new(normal.bg, theme::fg::DISABLED, normal.border),
             focus: normal,
         };
         styled_control(
@@ -461,7 +620,7 @@ impl RenderOnce for ToggleIconButton {
             self.disabled,
             self.sample,
         )
-        .size(px(t::HIT_TARGET))
+        .size(px(target))
         .child(self.icon.element())
         .when(self.selected, |s| {
             s.child(
@@ -472,11 +631,16 @@ impl RenderOnce for ToggleIconButton {
                     .size(px(t::INDICATOR_SIZE))
                     .rounded_full()
                     .bg(if self.disabled {
-                        theme::TEXT_FAINT
+                        theme::fg::MUTED
                     } else {
-                        t::INDICATOR
+                        theme::accent::INDICATOR
                     }),
             )
+        })
+        .when_some(self.tooltip, |s, text| {
+            s.tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+            })
         })
         .when_some(self.on_change, |s, handler| {
             s.on_change(move |value, e, w, cx| handler(value, e, w, cx))
@@ -502,7 +666,7 @@ mod tests {
         for paint in [skin.normal, skin.hover, skin.pressed, skin.focus] {
             assert_eq!(
                 rgb8(paint.fg),
-                rgb8(theme::ON_DANGER),
+                rgb8(theme::fg::ON_DANGER),
                 "a danger fill must use the dark ink, not the accent white"
             );
         }
@@ -510,7 +674,7 @@ mod tests {
         let intent = IconIntent::Danger.skin();
         for paint in [intent.normal, intent.hover, intent.pressed] {
             if rgb8(paint.bg) != 0 {
-                assert_eq!(rgb8(paint.fg), rgb8(theme::ON_DANGER));
+                assert_eq!(rgb8(paint.fg), rgb8(theme::fg::ON_DANGER));
             }
         }
     }

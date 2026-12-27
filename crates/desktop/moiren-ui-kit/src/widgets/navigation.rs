@@ -40,7 +40,9 @@ impl WindowAction {
 pub struct WindowControlButton {
     id: ElementId,
     action: WindowAction,
+    disabled: bool,
     on_click: Option<ClickHandler>,
+    tooltip: Option<SharedString>,
     sample: Option<SampleState>,
 }
 
@@ -49,9 +51,22 @@ impl WindowControlButton {
         Self {
             id: id.into(),
             action,
+            disabled: false,
             on_click: None,
+            tooltip: None,
             sample: None,
         }
+    }
+    /// Disables the control: it leaves the focus order, ignores presses and
+    /// paints the skin's disabled slot.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    /// Shows a hover tooltip alongside the control's accessible action name.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
     }
     pub fn on_click(
         mut self,
@@ -70,7 +85,11 @@ impl WindowControlButton {
 
 impl RenderOnce for WindowControlButton {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let normal = Paint::new(t::TRANSPARENT, theme::TEXT_FAINT, t::TRANSPARENT);
+        let normal = Paint::new(
+            theme::surface::TRANSPARENT,
+            theme::fg::MUTED,
+            theme::surface::TRANSPARENT,
+        );
         let close = matches!(self.action, WindowAction::Close);
         let skin = Skin {
             normal,
@@ -78,40 +97,51 @@ impl RenderOnce for WindowControlButton {
             // sinks into it (WCAG 2.8:1), so hover wears the dark ink like
             // every danger skin; the pressed red is dark enough for white.
             hover: Paint::new(
-                if close { t::CLOSE_HOVER } else { t::RAISED },
                 if close {
-                    t::CLOSE_HOVER_FG
+                    theme::status::DANGER
                 } else {
-                    theme::TEXT_FAINT
+                    theme::surface::RAISED
                 },
-                t::TRANSPARENT,
+                if close {
+                    theme::fg::ON_DANGER
+                } else {
+                    theme::fg::MUTED
+                },
+                theme::surface::TRANSPARENT,
             ),
             pressed: Paint::new(
                 if close {
-                    t::CLOSE_PRESSED
+                    theme::status::CLOSE_PRESSED
                 } else {
-                    theme::WINDOW_BG
+                    theme::surface::PRESSED
                 },
                 if close {
-                    t::CLOSE_PRESSED_FG
+                    theme::fg::ON_ACCENT
                 } else {
-                    theme::TEXT_FAINT
+                    theme::fg::MUTED
                 },
-                t::TRANSPARENT,
+                theme::surface::TRANSPARENT,
             ),
             disabled: normal,
             focus: normal,
         };
         styled_control(
-            base::Button::new(self.id).accessibility_label(t!(self.action.label())),
+            base::Button::new(self.id)
+                .disabled(self.disabled)
+                .accessibility_label(t!(self.action.label())),
             skin,
-            false,
+            self.disabled,
             self.sample,
         )
         .rounded_none()
         .w(px(t::WINDOW_WIDTH))
         .h(px(t::HIT_TARGET))
         .child(self.action.icon().element())
+        .when_some(self.tooltip, |s, text| {
+            s.tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+            })
+        })
         .when_some(self.on_click, |s, handler| {
             s.on_click(move |e, w, cx| handler(e, w, cx))
         })
@@ -127,6 +157,7 @@ pub struct WorkspaceTab {
     active: bool,
     enabled: bool,
     on_click: Option<ClickHandler>,
+    tooltip: Option<SharedString>,
     sample: Option<SampleState>,
     page: bool,
 }
@@ -140,6 +171,7 @@ impl WorkspaceTab {
             active: false,
             enabled: true,
             on_click: None,
+            tooltip: None,
             sample: None,
             page: false,
         }
@@ -161,8 +193,23 @@ impl WorkspaceTab {
         self.active = active;
         self
     }
+    /// Selects the tab: the unified spelling of [`Self::active`].
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.active = selected;
+        self
+    }
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+    /// Disables the tab: the positive-polarity spelling of [`Self::enabled`].
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.enabled = !disabled;
+        self
+    }
+    /// Shows a hover tooltip beside the tab's accessible label.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
     pub fn on_click(
@@ -183,26 +230,26 @@ impl WorkspaceTab {
 impl RenderOnce for WorkspaceTab {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let normal = Paint::new(
-            t::TRANSPARENT,
+            theme::surface::TRANSPARENT,
             if self.active {
-                theme::TEXT
+                theme::fg::PRIMARY
             } else {
-                theme::TEXT_MUTED
+                theme::fg::SECONDARY
             },
-            t::TRANSPARENT,
+            theme::surface::TRANSPARENT,
         );
         let skin = Skin {
             normal,
             hover: Paint {
-                bg: t::RAISED,
+                bg: theme::surface::RAISED,
                 ..normal
             },
             pressed: Paint {
-                bg: theme::WINDOW_BG,
+                bg: theme::surface::PRESSED,
                 ..normal
             },
             disabled: Paint {
-                fg: t::TAB_DISABLED,
+                fg: theme::fg::TAB_DISABLED,
                 ..normal
             },
             focus: normal,
@@ -238,8 +285,13 @@ impl RenderOnce for WorkspaceTab {
                     .right_0()
                     .bottom_0()
                     .h(px(theme::ACCENT_BAR_W))
-                    .bg(t::FOCUS),
+                    .bg(theme::border::FOCUS),
             )
+        })
+        .when_some(self.tooltip, |s, text| {
+            s.tooltip(move |window, cx| {
+                component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+            })
         })
         .when_some(self.on_click, |s, handler| {
             s.on_click(move |e, w, cx| handler(e, w, cx))

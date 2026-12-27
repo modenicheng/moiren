@@ -1,5 +1,6 @@
 //! Real native events verify the segmented contract independently of audio hardware.
 
+use crate::widgets::actions::ControlSize;
 use crate::widgets::segmented::SegmentedControl;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
@@ -106,4 +107,43 @@ fn disabled_group_swallows_clicks(cx: &mut gpui_kit::TestAppContext) {
         }
     });
     assert_eq!(gated.get(), 0, "a disabled group must not route clicks");
+}
+
+struct LargeSegments {
+    clicks: Rc<Cell<usize>>,
+}
+
+impl Render for LargeSegments {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let first = self.clicks.clone();
+        let second = self.clicks.clone();
+        div().size_full().child(
+            SegmentedControl::new("large")
+                .size(ControlSize::Large)
+                .segment("One", true, move |_, _, _| first.set(first.get() + 1))
+                .segment("Two", false, move |_, _, _| second.set(second.get() + 1)),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn size_builder_reaches_every_segment(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let clicks = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|_, _| LargeSegments {
+        clicks: clicks.clone(),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for id in ["large-0", "large-1"] {
+            assert_eq!(
+                window.find(id).bounds().size.height,
+                px(ControlSize::Large.metrics().height),
+                "{id} follows the segmented group's size"
+            );
+        }
+        window.click("large-0", cx);
+        window.click("large-1", cx);
+    });
+    assert_eq!(clicks.get(), 2, "resizing keeps each segment's handler");
 }
