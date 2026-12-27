@@ -11,6 +11,46 @@ use std::rc::Rc;
 
 pub struct FaderScale;
 
+// --- Ruler and fader geometry ----------------------------------------------
+// Every painted extent of the ruler, track, detent and cap, named once so
+// the mixer strip and the tray flyout lay out from the same numbers. None of
+// these moves the scale: `FaderScale::ANCHORS`, `position` and `gain` own
+// the value ↔ position mapping, and the cap centers on whatever they return.
+
+/// The ruler's type: `Mono/Metric Small` at the 10 px floor (FRONTEND §5.4),
+/// the size and line box the strip meters' channel labels share through
+/// [`LabelShapes`].
+const RULER_TEXT: theme::TextStyle = theme::text::style(theme::TextRole::MetricXs);
+/// The ruler's painted width: the tick labels right-align inside it.
+const RULER_W: f32 = 26.;
+/// A tick label's line box centers on its tick, so its top sits half the
+/// line height above it; the `−∞` label hangs the same distance under the
+/// track's bottom edge so it clears the finite ticks.
+const RULER_LABEL_OFFSET_Y: f32 = 6.;
+/// The labels' right inset, keeping them clear of the fader cap's overhang.
+const RULER_RIGHT_INSET: f32 = 4.;
+
+/// The fader element's own width; the ruler and the meters sit outside it.
+const FADER_W: f32 = 32.;
+/// The track's left edge and width inside [`FADER_W`]: x 13..19.
+const TRACK_X: f32 = 13.;
+const TRACK_W: f32 = 6.;
+/// The 0 dB detent tick: a hairline crossing the track, 2 px past it per side.
+const DETENT_X: f32 = 11.;
+const DETENT_W: f32 = 10.;
+const DETENT_H: f32 = 1.;
+/// The fader cap: taller than wide, centered on the track (x 9..23 around
+/// the track's 13..19, overhanging 4 px per side) and on the value (its top
+/// at half the cap height above).
+const THUMB_X: f32 = 9.;
+const THUMB_W: f32 = 14.;
+const THUMB_H: f32 = 22.;
+const THUMB_RADIUS: f32 = 3.;
+/// The grip slot punched through the cap: inset from both sides, 10 px down.
+const SLOT_INSET_X: f32 = 2.;
+const SLOT_Y: f32 = 10.;
+const SLOT_H: f32 = 2.;
+
 impl FaderScale {
     pub const ANCHORS: [(f64, f32); 10] = [
         (12., 0.),
@@ -75,7 +115,7 @@ impl FaderScale {
 pub fn ruler() -> Div {
     // A ruler is one painted surface, rather than eleven independently laid
     // out labels on every animation frame. It shares the track's exact bounds.
-    div().w(px(26.)).h_full().flex_none().child(
+    div().w(px(RULER_W)).h_full().flex_none().child(
         canvas(
             |_, _, _| {},
             |bounds, _, window, cx| {
@@ -89,21 +129,21 @@ pub fn ruler() -> Div {
                         &format!("{db:+.0}"),
                         point(
                             bounds.left(),
-                            bounds.top() + bounds.size.height * y - px(5.),
+                            bounds.top() + bounds.size.height * y - px(RULER_LABEL_OFFSET_Y),
                         ),
-                        9.,
+                        RULER_TEXT.size,
                         TextAlign::Right,
-                        Some(bounds.size.width - px(4.)),
+                        Some(bounds.size.width - px(RULER_RIGHT_INSET)),
                         window,
                         cx,
                     );
                 }
                 paint_text(
                     "−∞",
-                    point(bounds.left(), bounds.bottom() - px(5.)),
-                    9.,
+                    point(bounds.left(), bounds.bottom() - px(RULER_LABEL_OFFSET_Y)),
+                    RULER_TEXT.size,
                     TextAlign::Right,
-                    Some(bounds.size.width - px(4.)),
+                    Some(bounds.size.width - px(RULER_RIGHT_INSET)),
                     window,
                     cx,
                 );
@@ -133,7 +173,7 @@ fn paint_text(
         }],
         None,
     );
-    let _ = line.paint(origin, px(10.), align, width, window, cx);
+    let _ = line.paint(origin, px(RULER_TEXT.line_height), align, width, window, cx);
 }
 
 /// The hot layer's static label shaping cache, shared across strips and
@@ -189,7 +229,7 @@ impl LabelShapes {
         let Some(line) = self.line(text, font_size, window) else {
             return;
         };
-        let _ = line.paint(origin, px(10.), align, width, window, cx);
+        let _ = line.paint(origin, px(RULER_TEXT.line_height), align, width, window, cx);
     }
 
     /// The shaped line for `(text, font_size)`, running the shaper only on a
@@ -428,18 +468,18 @@ pub fn fader(
             .child(
                 base::slider::SliderIndicator::new(state)
                     .absolute()
-                    .left(px(13.))
+                    .left(px(TRACK_X))
                     .top_0()
-                    .w(px(6.))
+                    .w(px(TRACK_W))
                     .h_full(),
             )
             .child(
                 base::slider::SliderTrack::new(state)
                     .axis(Axis::Vertical)
                     .absolute()
-                    .left(px(13.))
+                    .left(px(TRACK_X))
                     .top_0()
-                    .w(px(6.))
+                    .w(px(TRACK_W))
                     .h_full()
                     .rounded(px(theme::RADIUS_SM))
                     .bg(theme::WINDOW_BG)
@@ -451,35 +491,35 @@ pub fn fader(
                 // lights up between it and the bottom (quiet) end.
                 div()
                     .absolute()
-                    .left(px(13.))
+                    .left(px(TRACK_X))
                     .top(relative(thumb))
                     .bottom_0()
-                    .w(px(6.))
+                    .w(px(TRACK_W))
                     .rounded(px(theme::RADIUS_SM))
                     .bg(theme::TRACK_FILL),
             )
             .child(
                 div()
                     .absolute()
-                    .left(px(11.))
+                    .left(px(DETENT_X))
                     .top(relative(FaderScale::position(1.)))
-                    .w(px(10.))
-                    .h(px(1.))
+                    .w(px(DETENT_W))
+                    .h(px(DETENT_H))
                     .bg(theme::TEXT_FAINT),
             )
             .child(
                 base::slider::SliderThumb::new(state)
                     .axis(Axis::Vertical)
                     .absolute()
-                    // Track spans x 13..19, so a 14px cap centers at left 9
-                    // and overhangs the 6px track by 4px per side.
-                    .left(px(9.))
+                    // The cap's geometry is [`THUMB_X`] / [`THUMB_W`] /
+                    // [`THUMB_H`]: centered on the track and on the value.
+                    .left(px(THUMB_X))
                     .top(relative(thumb))
-                    // Half the 22px cap height keeps it centered on the value.
-                    .mt(px(-11.))
-                    .w(px(14.))
-                    .h(px(22.))
-                    .rounded(px(3.))
+                    // Half the cap height keeps it centered on the value.
+                    .mt(px(-(THUMB_H / 2.)))
+                    .w(px(THUMB_W))
+                    .h(px(THUMB_H))
+                    .rounded(px(THUMB_RADIUS))
                     // A light body so the cap reads against the dark page; the
                     // grip is a dark slot punched through it.
                     .bg(theme::TEXT)
@@ -488,16 +528,16 @@ pub fn fader(
                     .child(
                         div()
                             .absolute()
-                            .left(px(2.))
-                            .right(px(2.))
-                            .top(px(10.))
-                            .h(px(2.))
+                            .left(px(SLOT_INSET_X))
+                            .right(px(SLOT_INSET_X))
+                            .top(px(SLOT_Y))
+                            .h(px(SLOT_H))
                             .bg(theme::controls::RAISED),
                     ),
             ),
     )
     .flex_none()
-    .w(px(32.))
+    .w(px(FADER_W))
     .h_full()
 }
 

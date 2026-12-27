@@ -313,7 +313,9 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                             .flex()
                             .items_center()
                             .font_family(theme::FONT_MONO)
-                            .text_size(px(theme::TEXT_TINY))
+                            // Mono/Metric Small at the 10 px floor (audit 03
+                            // §3.3); the 96 px column holds `AUX` with room.
+                            .text_size(px(theme::TEXT_XS))
                             .text_color(theme::TEXT_FAINT)
                             .child(term)
                             .gpui_test_observe(),

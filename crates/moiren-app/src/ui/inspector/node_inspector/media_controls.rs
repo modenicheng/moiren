@@ -139,7 +139,9 @@ fn media_group(id: &'static str, title: &str) -> Div {
             div()
                 .id(id)
                 .gpui_test_observe()
-                .text_size(px(theme::TEXT_TINY))
+                // The group title reads as `LabelStrong` (audit 03 §3.3:
+                // 9 px → 12 / 16 / 700) in the faint color it keeps.
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(theme::TEXT_FAINT)
                 .child(title.to_owned()),
         )

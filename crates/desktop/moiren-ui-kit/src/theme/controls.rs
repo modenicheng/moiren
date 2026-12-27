@@ -87,10 +87,13 @@ pub struct Metrics {
 impl ControlSize {
     /// Font size and line height come from the theme's type ladder so the
     /// action components and the workstation text share one source
-    /// (FRONTEND §5.4): Xs and Small are `UI/Label Small`, Medium `UI/Label`,
+    /// (FRONTEND §5.4): Xs is `UI/Label Small`, Small and Medium `UI/Label`,
     /// Large `UI/Body`. One ladder, no density variants: `size/control-sm`
-    /// 28, `control-md` 32 and `control-lg` 36. A `const fn`, so a layout
-    /// constant can size a row off the ladder too.
+    /// 28, `control-md` 32 and `control-lg` 36. Small keeps the small height
+    /// and reads at the label size — the 12 px floor every Chinese-capable
+    /// text holds (audit 03 §3.2, decision U1); only the dense Xs slot stays
+    /// at 11 / 14. A `const fn`, so a layout constant can size a row off the
+    /// ladder too.
     pub const fn metrics(self) -> Metrics {
         match self {
             Self::Xs => Metrics {
@@ -104,8 +107,8 @@ impl ControlSize {
                 height: 28.,
                 padding: 8.,
                 gap: 4.,
-                font: super::TEXT_CAPTION,
-                line_height: super::LINE_CAPTION,
+                font: super::TEXT_SM,
+                line_height: super::LINE_LABEL,
             },
             Self::Medium => Metrics {
                 height: 32.,
