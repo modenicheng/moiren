@@ -94,6 +94,37 @@ impl Render for Probes {
                     .max_height(30.)
                     .child(div().flex_none().w(px(10.)).h(px(100.))),
             ))
+            .child(probe("fault-badge", FaultBadge::new()))
+            .child(probe("routing-tag", RoutingTag::new("SC")))
+            .child(probe(
+                "routing-tag-selected",
+                RoutingTag::new("SC").tone(theme::chip::SELECTED),
+            ))
+            .child(sized(
+                "notice-block",
+                300.,
+                NoticeBlock::danger()
+                    .title("Recording failed")
+                    .body("The device stopped responding")
+                    .child(block()),
+            ))
+            .child(probe(
+                "notice-warning",
+                NoticeBlock::warning().title("Heads up"),
+            ))
+            .child(probe(
+                "notice-custom",
+                NoticeBlock::info()
+                    .colors(theme::chip::ACCENT.bg, theme::chip::ACCENT.fg)
+                    .body("Custom"),
+            ))
+            .child(sized(
+                "button-group-frame",
+                240.,
+                ButtonGroupFrame::new()
+                    .child(div().id("group-cell-a").h(px(20.)).w_full().test_support())
+                    .child(div().id("group-cell-b").h(px(20.)).w_full().test_support()),
+            ))
             .child(probe("rail", Rail::new().child(block())))
             .child(probe(
                 "status-item",
@@ -281,4 +312,151 @@ fn primitives_are_plain_data_and_the_skin_returns_the_callers_element() {
         PopoverSurface::panel("surface-panel").clip(),
         PopoverSurface::menu("surface-menu").pad(0.).scroll_y(),
     );
+}
+
+#[gpui_kit::test]
+fn fault_badge_routing_tag_and_notice_block_pin_their_geometry(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|_, _| Probes);
+    cx.update(|window, cx| {
+        window.resize(size(px(1200.), px(900.)));
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let badge = window.find("fault-badge").bounds();
+        assert_eq!(badge.size.width, px(14.), "the fault disc is 14 px wide");
+        assert_eq!(badge.size.height, px(14.), "the fault disc is 14 px tall");
+
+        for id in ["routing-tag", "routing-tag-selected"] {
+            let tag = window.find(id).bounds();
+            assert_eq!(tag.size.height, px(14.), "{id}: one 14 px chip line");
+            assert!(
+                tag.size.width > px(6.),
+                "{id}: px3 sits on both sides of the label"
+            );
+        }
+        assert_eq!(
+            window.find("routing-tag").bounds().size,
+            window.find("routing-tag-selected").bounds().size,
+            "the tone changes paint, not geometry"
+        );
+
+        let notice = window.find("notice-block").bounds();
+        assert_eq!(notice.size.width, px(300.));
+        assert_eq!(
+            notice.size.height,
+            px(66.),
+            "p8 top+bottom, title 16, gap 4, body 16, gap 4, child 10"
+        );
+        assert_eq!(
+            window.find("notice-warning").bounds().size.height,
+            px(32.),
+            "a title-only notice is p8 + one 16 px line"
+        );
+        assert_eq!(
+            window.find("notice-custom").bounds().size.height,
+            px(32.),
+            "a body-only notice is p8 + one 16 px line"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn button_group_frame_adds_the_one_pixel_edge_and_keeps_child_order(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|_, _| Probes);
+    cx.update(|window, cx| {
+        window.resize(size(px(1200.), px(900.)));
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let frame = window.find("button-group-frame").bounds();
+        assert_eq!(frame.size.width, px(240.));
+        assert_eq!(
+            frame.size.height,
+            px(42.),
+            "two 20 px cells plus the one-pixel border on both sides"
+        );
+        let first = window.find("group-cell-a").bounds();
+        let second = window.find("group-cell-b").bounds();
+        assert_eq!(first.size.height, px(20.));
+        assert_eq!(
+            second.origin.y,
+            first.origin.y + px(20.),
+            "children keep their given order"
+        );
+    });
+}
+
+#[test]
+fn notice_tones_resolve_their_documented_fill_ink_pairs() {
+    assert_eq!(
+        NoticeTone::Warning.colors(),
+        (theme::soft(theme::status::WARNING), theme::status::WARNING)
+    );
+    assert_eq!(
+        NoticeTone::Danger.colors(),
+        (theme::status::DANGER_WASH, theme::status::DANGER)
+    );
+    assert_eq!(
+        NoticeTone::Info.colors(),
+        (theme::soft(theme::status::INFO), theme::status::INFO)
+    );
+    assert_ne!(NoticeTone::Warning, NoticeTone::Danger);
+    assert_ne!(NoticeTone::Danger, NoticeTone::Info);
+}
+
+#[test]
+fn new_primitives_keep_the_house_builder_contract() {
+    let _ = (
+        FaultBadge::new().mt(px(2.)),
+        FaultBadge::default(),
+        RoutingTag::new("SC").tone(theme::chip::SELECTED).ml(px(4.)),
+        NoticeBlock::warning()
+            .tone(NoticeTone::Danger)
+            .colors(theme::surface::RAISED, theme::fg::PRIMARY)
+            .title("Title")
+            .body("Body")
+            .child("extra")
+            .children(["a", "b"])
+            .gap(px(2.)),
+        NoticeBlock::danger(),
+        NoticeBlock::info(),
+        ButtonGroupFrame::new()
+            .child("cell")
+            .children(["a", "b"])
+            .p(px(0.)),
+        ButtonGroupFrame::default(),
+    );
+}
+
+/// The four primitives are pure visual slots. This guards the whole layout
+/// module's live code (comments stripped at each line's `//`; the file has
+/// no block comments and no `//` inside string literals) against gaining an
+/// event, tooltip or focus binding.
+#[test]
+fn pure_visual_primitives_bind_no_events_or_focus() {
+    let source = include_str!("../layout.rs");
+    let code = source
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        ".on_click(",
+        ".on_mouse_down(",
+        ".on_mouse_up(",
+        ".on_mouse_move(",
+        ".on_any_mouse_down(",
+        ".stop_propagation(",
+        ".tooltip(",
+        ".track_focus(",
+    ] {
+        assert!(
+            !code.contains(forbidden),
+            "layout.rs is pure visual and must not carry {forbidden}"
+        );
+    }
 }

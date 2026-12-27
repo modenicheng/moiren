@@ -1,5 +1,6 @@
 //! Pure-visual layout primitives (audit 2026-12-27 §1.4): the rails, reading
-//! column, card shells, section titles, property rows and popover faces the
+//! column, card shells, section titles, property rows, popover faces, fault
+//! badges, routing tags, notice blocks and button-group frames the
 //! workstation surfaces share. Every primitive is an `IntoElement` that
 //! renders one event-free `div`: no callbacks, no `ScrollHandle`, no focus,
 //! no application state, no cache root (never `flex_1` or a sized root on
@@ -26,7 +27,7 @@ use gpui_kit::{
 };
 
 use super::ActionIcon;
-use crate::theme::{self, RoleText, TextRole};
+use crate::theme::{self, RoleText, TextRole, chip::ChipTone};
 
 /// Applies a caller's accumulated style refinement to the rendered root,
 /// last, so it overrides the role's defaults.
@@ -693,6 +694,313 @@ impl RenderOnce for PopoverSurface {
                 face.overflow_y_scroll()
             });
         refined(face, &self.style).children(self.children)
+    }
+}
+
+// ─── FaultBadge ─────────────────────────────────────────────────────────────
+
+/// A fault marker: the 14 px [`theme::status::DANGER`] disc with the dark
+/// [`theme::fg::ON_DANGER`] `!` glyph, centered as `LabelStrong` (12 px,
+/// 700) on the 14 px caption box. It is a visual slot only: a caller that
+/// opens the fault detail on click keeps its button, stop-propagation,
+/// tooltip and popover anchor outside this element.
+#[derive(IntoElement)]
+pub struct FaultBadge {
+    style: StyleRefinement,
+}
+
+impl FaultBadge {
+    pub fn new() -> Self {
+        Self {
+            style: StyleRefinement::default(),
+        }
+    }
+}
+
+impl Default for FaultBadge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Styled for FaultBadge {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for FaultBadge {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let badge = div()
+            .flex_none()
+            .size(px(theme::ICON_SM))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme::status::DANGER)
+            .text_color(theme::fg::ON_DANGER)
+            .text_role(TextRole::LabelStrong)
+            .line_height(px(theme::LINE_CAPTION))
+            .child("!");
+        refined(badge, &self.style)
+    }
+}
+
+// ─── RoutingTag ─────────────────────────────────────────────────────────────
+
+/// A read-only routing chip: 14 px tall, `px3`, [`theme::radius::XS`] corners
+/// and one [`TextRole::MetricXs`] line on the 14 px caption box (10 px mono,
+/// 400). The tone supplies its fill/ink pair ([`theme::chip::NEUTRAL`] by
+/// default). The tag is text only — an interactive SC/AUX chip keeps its
+/// button, `stop_propagation`, tooltip and state machine at the call site
+/// and lays this tag inside.
+#[derive(IntoElement)]
+pub struct RoutingTag {
+    text: SharedString,
+    tone: ChipTone,
+    style: StyleRefinement,
+}
+
+impl RoutingTag {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            tone: theme::chip::NEUTRAL,
+            style: StyleRefinement::default(),
+        }
+    }
+    /// Sets the fill/ink pair (`theme::chip::SELECTED`, `chip::SIDECHAIN`, …).
+    pub fn tone(mut self, tone: ChipTone) -> Self {
+        self.tone = tone;
+        self
+    }
+}
+
+impl Styled for RoutingTag {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for RoutingTag {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let tag = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(theme::ICON_SM))
+            .px(px(3.))
+            .rounded(px(theme::radius::XS))
+            .bg(self.tone.bg)
+            .text_color(self.tone.fg)
+            .text_role(TextRole::MetricXs)
+            .line_height(px(theme::LINE_CAPTION))
+            .child(self.text);
+        refined(tag, &self.style)
+    }
+}
+
+// ─── NoticeBlock ────────────────────────────────────────────────────────────
+
+/// The notice families a [`NoticeBlock`] can wear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeTone {
+    /// Warning amber: a soft amber wash with warning ink.
+    Warning,
+    /// Danger red: the danger wash with danger ink.
+    Danger,
+    /// Information blue: a soft blue wash with info ink.
+    Info,
+}
+
+impl NoticeTone {
+    /// The `(background, foreground)` pair for this family. Warning and Info
+    /// use [`theme::soft`]; Danger keeps its documented
+    /// [`theme::status::DANGER_WASH`].
+    pub fn colors(self) -> (Hsla, Hsla) {
+        match self {
+            Self::Warning => (theme::soft(theme::status::WARNING), theme::status::WARNING),
+            Self::Danger => (theme::status::DANGER_WASH, theme::status::DANGER),
+            Self::Info => (theme::soft(theme::status::INFO), theme::status::INFO),
+        }
+    }
+}
+
+/// A warning / danger / info notice card: a rounded wash, an optional bold
+/// title, an optional body line and any extra visual children. It owns no
+/// timer, counter, button callback or state — a notice that counts down or
+/// carries actions keeps those on its owning view. A caller may replace the
+/// tone's pair with [`Self::colors`].
+#[derive(IntoElement)]
+pub struct NoticeBlock {
+    tone: NoticeTone,
+    colors: Option<(Hsla, Hsla)>,
+    title: Option<SharedString>,
+    body: Option<SharedString>,
+    children: Vec<AnyElement>,
+    style: StyleRefinement,
+}
+
+impl NoticeBlock {
+    pub fn new(tone: NoticeTone) -> Self {
+        Self {
+            tone,
+            colors: None,
+            title: None,
+            body: None,
+            children: Vec::new(),
+            style: StyleRefinement::default(),
+        }
+    }
+    pub fn warning() -> Self {
+        Self::new(NoticeTone::Warning)
+    }
+    pub fn danger() -> Self {
+        Self::new(NoticeTone::Danger)
+    }
+    pub fn info() -> Self {
+        Self::new(NoticeTone::Info)
+    }
+    /// Switches the family; any earlier custom color pair is cleared.
+    pub fn tone(mut self, tone: NoticeTone) -> Self {
+        self.tone = tone;
+        self.colors = None;
+        self
+    }
+    /// Replaces the family's pair with caller-supplied background and ink.
+    pub fn colors(mut self, bg: Hsla, fg: Hsla) -> Self {
+        self.colors = Some((bg, fg));
+        self
+    }
+    /// The bold heading line, above the body and children.
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+    /// The regular body line, beneath the title and before the children.
+    pub fn body(mut self, body: impl Into<SharedString>) -> Self {
+        self.body = Some(body.into());
+        self
+    }
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+    pub fn children<I, E>(mut self, children: I) -> Self
+    where
+        I: IntoIterator<Item = E>,
+        E: IntoElement,
+    {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+}
+
+impl Styled for NoticeBlock {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for NoticeBlock {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let (bg, fg) = self.colors.unwrap_or_else(|| self.tone.colors());
+        let block = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(px(theme::SPACE_1))
+            .rounded(px(theme::radius::SM))
+            .bg(bg)
+            .text_color(fg)
+            .p(px(theme::SPACE_2))
+            .when_some(self.title, |block, title| {
+                block.child(
+                    div()
+                        .min_w_0()
+                        .text_role(TextRole::LabelStrong)
+                        .text_color(fg)
+                        .child(title),
+                )
+            })
+            .when_some(self.body, |block, body| {
+                block.child(
+                    div()
+                        .min_w_0()
+                        .text_role(TextRole::Label)
+                        .text_color(fg)
+                        .child(body),
+                )
+            })
+            .children(self.children);
+        refined(block, &self.style)
+    }
+}
+
+// ─── ButtonGroupFrame ───────────────────────────────────────────────────────
+
+/// The square outer frame around a connected button group: no corner radius,
+/// one 1 px [`theme::border::DEFAULT`] edge and clipped corners. The frame
+/// owns only that border and the column stack: the `ActionButton::group_cell`
+/// cells, their row dividers and every click / focus stay with the caller.
+/// Child slots are appended in order; a caller's style refinement applies
+/// last.
+#[derive(IntoElement)]
+pub struct ButtonGroupFrame {
+    children: Vec<AnyElement>,
+    style: StyleRefinement,
+}
+
+impl ButtonGroupFrame {
+    pub fn new() -> Self {
+        Self {
+            children: Vec::new(),
+            style: StyleRefinement::default(),
+        }
+    }
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+    pub fn children<I, E>(mut self, children: I) -> Self
+    where
+        I: IntoIterator<Item = E>,
+        E: IntoElement,
+    {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+}
+
+impl Default for ButtonGroupFrame {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Styled for ButtonGroupFrame {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for ButtonGroupFrame {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let frame = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .rounded_none()
+            .border_1()
+            .border_color(theme::border::DEFAULT)
+            .overflow_hidden()
+            .children(self.children);
+        refined(frame, &self.style)
     }
 }
 
