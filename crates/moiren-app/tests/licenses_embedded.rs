@@ -30,6 +30,7 @@ fn third_party_notices_cover_the_shipped_components() {
         "gpui-pre-windows",
         "usbip-audio",
         "Inter (embedded font)",
+        "Cascadia Mono (embedded font)",
         "Tabler Icons (embedded SVG icons)",
         "mp3lame-sys",
         "lame-4.0/COPYING",
@@ -58,6 +59,10 @@ fn third_party_notices_cover_the_shipped_components() {
     // Copyright notices of the vendored and git dependencies.
     assert!(THIRD_PARTY_LICENSES.contains("Copyright 2022 - 2025 Zed Industries, Inc."));
     assert!(THIRD_PARTY_LICENSES.contains("Copyright 2020 The Inter Project Authors"));
+    // Cascadia Mono's OFL header carries Microsoft's copyright and the
+    // reserved font name, verbatim from the upstream LICENSE.
+    assert!(THIRD_PARTY_LICENSES.contains("Microsoft Corporation"));
+    assert!(THIRD_PARTY_LICENSES.contains("Reserved Font Name Cascadia Code"));
     assert!(THIRD_PARTY_LICENSES.contains("Copyright (c) 2020-2026 Paweł Kuna"));
     // The plugin ABI declarations carry no upstream text and say so.
     assert!(THIRD_PARTY_LICENSES.contains("CLAP (CLear Audio Plugin)"));

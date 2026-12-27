@@ -20,7 +20,8 @@ texts) are printed once, while every package keeps its own copyright lines;
 a license text that differs in any other way is printed in full. Bundled
 third-party sources inside a package (for example the LAME tree under
 ``mp3lame-sys``) contribute their own COPYING/LICENSE files. The non-Cargo
-assets Moiren distributes (the embedded Inter font, the Tabler icons) are
+assets Moiren distributes (the embedded Inter and Cascadia Mono fonts, the
+Tabler icons) are
 read from the repository and go through the same pipeline; the plugin ABI
 declarations carry no upstream text and are described in prose.
 
@@ -150,6 +151,21 @@ ASSET_PACKAGES = (
             "crates/moiren-app/assets/fonts/Inter.ttf, the unmodified Inter"
             " variable font (git-0a5106e0b; provenance in the README.md beside"
             " it) embedded in the application and registered with the text system."
+        ),
+    },
+    {
+        "name": "Cascadia Mono (embedded font)",
+        "version": "2102.025",
+        "license": "OFL-1.1",
+        "repository": "https://github.com/microsoft/cascadia-code",
+        "directory": "crates/moiren-app/assets/fonts",
+        "files": ("OFL-CascadiaCode.txt",),
+        "notes": (
+            "crates/moiren-app/assets/fonts/CascadiaMono.ttf, the unmodified"
+            " Cascadia Mono variable font from the Windows 11 font distribution"
+            " (Reserved Font Name Cascadia Code; provenance in the README.md"
+            " beside it), embedded for the mono readouts so their digit columns"
+            " do not depend on the installed system fonts."
         ),
     },
     {
@@ -906,8 +922,8 @@ def render(packages: list[Package], texts: list[LicenseText], references: dict[i
         "Part 4 - Non-Cargo assets and plugin ABI declarations",
         rule("="),
         "",
-        "The Inter font and the Tabler icons are listed in Parts 1-3 like Cargo",
-        "packages (source: repository asset).",
+        "The Inter and Cascadia Mono fonts and the Tabler icons are listed in",
+        "Parts 1-3 like Cargo packages (source: repository asset).",
         "",
         ABI_SECTION.rstrip("\n"),
         "",

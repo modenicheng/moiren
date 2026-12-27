@@ -29,7 +29,7 @@ listed (their license texts, when standard, are still printed in Part 3 from
 other packages):
 accesskit 0.24.1, accesskit_consumer 0.38.0, accesskit_windows 0.34.0, crc-catalog 2.5.0, gpui-kit 0.7.3, lyon 1.0.19, lyon_algorithms 1.0.21, lyon_geom 1.0.19, lyon_path 1.0.19, lyon_tessellation 1.0.22, mac 0.1.1, profiling 1.0.18, profiling-procmacros 1.0.18, pulp-wasm-simd-flag 0.1.1, rust-i18n-macro 4.2.4, rust-i18n-support 4.2.4, seahash 4.1.0, simd_helpers 0.1.0, svg_fmt 0.4.5, symphonia 0.5.5, symphonia-bundle-flac 0.5.5, symphonia-bundle-mp3 0.5.5, symphonia-codec-aac 0.5.5, symphonia-codec-pcm 0.5.5, symphonia-codec-vorbis 0.5.5, symphonia-core 0.5.5, symphonia-format-isomp4 0.5.5, symphonia-format-ogg 0.5.5, symphonia-format-riff 0.5.5, symphonia-metadata 0.5.5, symphonia-utils-xiph 0.5.5, taffy 0.13.0, zune-core 0.4.12, zune-inflate 0.2.54, zune-jpeg 0.4.21.
 
-Summary by declared license expression (503 entries, including the Part 4 assets):
+Summary by declared license expression (504 entries, including the Part 4 assets):
 license expression                                   obligations    packages
 ----------------------------------------------------------------------------
 MPL-2.0                                              weak-copyleft  14
@@ -51,6 +51,7 @@ Zlib OR Apache-2.0 OR MIT                            permissive     3
 BSD-2-Clause OR Apache-2.0 OR MIT                    permissive     2
 BSD-3-Clause OR Apache-2.0                           permissive     2
 MIT OR Zlib OR Apache-2.0                            permissive     2
+OFL-1.1                                              permissive     2
 Unlicense/MIT                                        permissive     2
 (Apache-2.0 OR MIT) AND BSD-3-Clause                 permissive     1
 (MIT OR Apache-2.0) AND Unicode-3.0                  permissive     1
@@ -63,7 +64,6 @@ CC0-1.0 OR Apache-2.0                                permissive     1
 CC0-1.0 OR MIT-0 OR Apache-2.0                       permissive     1
 ISC                                                  permissive     1
 MIT / Apache-2.0                                     permissive     1
-OFL-1.1                                              permissive     1
 
 Part 1 - Package index
 ====================================================================================================
@@ -120,6 +120,7 @@ bytemuck_derive 1.12.1                    Zlib OR Apache-2.0 OR MIT             
 byteorder 1.5.0                           Unlicense OR MIT                                     runtime  crates.io
 byteorder-lite 0.1.0                      Unlicense OR MIT                                     runtime  crates.io
 bytes 1.12.1                              MIT                                                  runtime  crates.io
+Cascadia Mono (embedded font) 2102.025    OFL-1.1                                              runtime  repository asset: crates/moiren-app/assets/fonts
 cc 1.6.0                                  MIT OR Apache-2.0                                    build    crates.io
 cfg-if 1.0.5                              MIT OR Apache-2.0                                    runtime  crates.io
 chrono 0.4.45                             MIT OR Apache-2.0                                    runtime  crates.io
@@ -996,6 +997,17 @@ bytes 1.12.1
   Upstream: https://github.com/tokio-rs/bytes
   Copyright: Copyright (c) 2018 Carl Lerche
   License file LICENSE: Part 3, text 30 (MIT)
+
+Cascadia Mono (embedded font) 2102.025
+----------------------------------------------------------------------------------------------------
+  Files:    crates/moiren-app/assets/fonts/CascadiaMono.ttf, the unmodified Cascadia Mono variable font from the Windows 11 font distribution (Reserved Font Name Cascadia Code; provenance in the README.md beside it), embedded for the mono readouts so their digit columns do not depend on the installed system fonts.
+  License:  OFL-1.1
+  Upstream: https://github.com/microsoft/cascadia-code
+  Source:   repository asset: crates/moiren-app/assets/fonts
+  Copyright: Copyright (c) 2019 - Present, Microsoft Corporation,
+  Copyright: Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+  License file OFL-CascadiaCode.txt: Part 3, text 41 (OFL-1.1)
+  License file OFL-Inter.txt: empty
 
 cc 1.6.0
 ----------------------------------------------------------------------------------------------------
@@ -2017,8 +2029,10 @@ Inter (embedded font) 3.019
   License:  OFL-1.1
   Upstream: https://github.com/rsms/inter
   Source:   repository asset: crates/moiren-app/assets/fonts
+  Copyright: Copyright (c) 2019 - Present, Microsoft Corporation,
   Copyright: Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
-  License file OFL-Inter.txt: Part 3, text 41 (OFL-1.1)
+  License file OFL-CascadiaCode.txt: Part 3, text 41 (OFL-1.1)
+  License file OFL-Inter.txt: empty
 
 inventory 0.3.25
 ----------------------------------------------------------------------------------------------------
@@ -8299,7 +8313,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 Text 41: OFL-1.1
 ----------------------------------------------------------------------------------------------------
-Applies to 1 license file(s); copy taken from Inter (embedded font) 3.019 (OFL-Inter.txt).
+Applies to 2 license file(s); copy taken from Cascadia Mono (embedded font) 2102.025 (OFL-CascadiaCode.txt).
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
@@ -8537,8 +8551,8 @@ the following restrictions:
 Part 4 - Non-Cargo assets and plugin ABI declarations
 ====================================================================================================
 
-The Inter font and the Tabler icons are listed in Parts 1-3 like Cargo
-packages (source: repository asset).
+The Inter and Cascadia Mono fonts and the Tabler icons are listed in
+Parts 1-3 like Cargo packages (source: repository asset).
 
 Plugin ABI declarations (crates/moiren-plugins)
 ------------------------------------------------------
