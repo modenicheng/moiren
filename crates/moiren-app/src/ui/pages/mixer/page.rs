@@ -861,15 +861,20 @@ pub(crate) const READOUT_OFFSET_X: f32 = -10.;
 /// number hangs under the track, inside the levels row's bottom margin
 /// (see `strip_body` in pages/mixer.rs).
 pub(crate) const READOUT_OFFSET_Y: f32 = -28.;
-/// Reserved width for the widest dB text at the mono size.
-pub(crate) const READOUT_WIDTH: f32 = 48.;
+/// Reserved width for the widest dB text at the mono size: `-119.9 dBFS`
+/// is 11 Cascadia Mono advances at 10 px (11 × 0.586 em ≈ 64.45 px), and 68
+/// leaves the centered text ≈3.5 px per side (the 48 px the 8 px readout
+/// reserved already clipped it by 3.56 px — audit 03 §3.3).
+pub(crate) const READOUT_WIDTH: f32 = 68.;
 /// The block's height: exactly one line.
 pub(crate) const READOUT_HEIGHT: f32 = 12.;
 /// The single line's line height, shared by the block style and the hot
 /// layer's `ShapedLine::paint`.
 pub(crate) const READOUT_LINE_HEIGHT: f32 = 12.;
-/// The mono text size the block style and the readout shaper share.
-pub(crate) const READOUT_TEXT_SIZE: f32 = 8.;
+/// The mono text size the block style and the readout shaper share: the
+/// `Mono/Metric Small` floor (audit 03 §3.2, decision ④: no ASCII text
+/// below 10 px) in its 12 px line box, one line high.
+pub(crate) const READOUT_TEXT_SIZE: f32 = theme::text::style(theme::TextRole::MetricXs).size;
 
 pub(crate) fn readout(shell: &StudioShell, id: NodeId) -> impl IntoElement {
     let geometry = shell.mixer.geometry.clone();

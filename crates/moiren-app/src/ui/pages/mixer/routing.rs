@@ -391,7 +391,9 @@ fn input_row(
         .pr(px(theme::SPACE_1))
         .border_b_1()
         .border_color(theme::BORDER)
-        .text_size(px(theme::TEXT_XS))
+        // The input's name reads at the label size (audit 03 §3.3: 10 → 12
+        // / 16 / 400); the row's fixed height does the clipping.
+        .text_role(theme::TextRole::Label)
         .text_color(if muted {
             theme::TEXT_FAINT
         } else {
@@ -575,7 +577,11 @@ fn input_row_chips(
                 .px(px(3.))
                 .rounded(px(2.))
                 .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_TINY))
+                // Mono/Metric Small at the 10 px floor (audit 03 §3.3). The
+                // chip keeps its 14 px height and line box: the row
+                // constants above derive from them, so the block's height
+                // does not move with the type.
+                .text_size(px(theme::TEXT_XS))
                 .line_height(px(14.))
                 .text_color(theme::TEXT_FAINT)
                 .cursor_pointer()
@@ -616,7 +622,7 @@ fn input_row_chips(
                 .px(px(3.))
                 .rounded(px(2.))
                 .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_TINY))
+                .text_size(px(theme::TEXT_XS))
                 .line_height(px(14.))
                 .text_color(if sidechain {
                     theme::TEXT
@@ -853,7 +859,8 @@ fn send_slot(
         .h(px(SEND_ROW_H))
         .pl(px(theme::SPACE_2))
         .pr(px(theme::SPACE_1_5))
-        .text_size(px(theme::TEXT_XS))
+        // The send's target name reads at the label size (audit 03 §3.3).
+        .text_role(theme::TextRole::Label)
         .text_color(if params.mute {
             theme::TEXT_FAINT
         } else {
@@ -914,7 +921,7 @@ fn send_slot(
                 .px(px(3.))
                 .rounded(px(2.))
                 .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_TINY))
+                .text_size(px(theme::TEXT_XS))
                 .line_height(px(14.))
                 .text_color(theme::TEXT_FAINT)
                 .child(term)
@@ -923,16 +930,19 @@ fn send_slot(
     }
     // The dB readout: hover-revealed (the row's width belongs to the target
     // name at rest), click-to-type through the shared underline editor.
+    // 37 px holds the widest text, `-120.0`, at the 10 px mono floor (6 ×
+    // 0.586 em ≈ 35.16 px, +1.84 spare — audit 03 §3.3); the editor takes
+    // the same size so the text neither moves nor resizes when it opens.
     if editing {
         row = row.child(
             div()
                 .id(SharedString::from(format!("send-value-{id:?}")))
                 .flex_none()
-                .w(px(30.))
+                .w(px(37.))
                 .font_family(theme::FONT_MONO)
                 .child(underline_editor(
                     &shell.mixer.presentation.send_inputs[&id],
-                    px(9.),
+                    px(theme::TEXT_XS),
                     TextAlign::Right,
                     shell.mixer.presentation.refused_entry.as_deref(),
                 )),
@@ -942,10 +952,10 @@ fn send_slot(
             div()
                 .id(SharedString::from(format!("send-value-{id:?}")))
                 .flex_none()
-                .w(px(30.))
+                .w(px(37.))
                 .text_right()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_TINY))
+                .text_size(px(theme::TEXT_XS))
                 .text_color(if selected {
                     theme::TEXT_MUTED
                 } else {
@@ -1100,7 +1110,7 @@ pub(crate) fn input_popover_overlay(
         .child(
             div()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_TINY))
+                .text_size(px(theme::TEXT_XS))
                 .text_color(if full {
                     theme::WARNING
                 } else {
@@ -1324,7 +1334,7 @@ fn pop_row(
                 div()
                     .flex_none()
                     .font_family(theme::FONT_MONO)
-                    .text_size(px(theme::TEXT_TINY))
+                    .text_size(px(theme::TEXT_XS))
                     .text_color(theme::TEXT_FAINT)
                     .child(t!("In %{port}", port = port).to_string()),
             )

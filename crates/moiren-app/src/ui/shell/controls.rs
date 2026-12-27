@@ -390,8 +390,7 @@ pub(crate) fn entry_hint_line(hint: &str) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .text_size(px(theme::TEXT_TINY))
-        .line_height(px(theme::LINE_CAPTION))
+        .text_role(theme::TextRole::Label)
         .text_color(theme::DANGER)
         .child(hint.to_owned())
 }

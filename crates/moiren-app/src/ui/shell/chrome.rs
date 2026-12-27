@@ -462,8 +462,11 @@ fn fault_summary(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoEle
                 .justify_center()
                 .bg(theme::DANGER)
                 .text_color(theme::fg::ON_DANGER)
-                .text_size(px(theme::TEXT_TINY))
-                .font_weight(FontWeight::SEMIBOLD)
+                // `LabelStrong` at the 12 px floor in the badge's own 14 px
+                // box, so the glyph centers in the circle (audit 03 §3.3).
+                .text_size(px(theme::TEXT_SM))
+                .line_height(px(14.))
+                .font_weight(FontWeight::BOLD)
                 .child("!"),
         )
         .child(
@@ -516,8 +519,11 @@ fn autosave_error_summary(
                 .justify_center()
                 .bg(theme::DANGER)
                 .text_color(theme::fg::ON_DANGER)
-                .text_size(px(theme::TEXT_TINY))
-                .font_weight(FontWeight::SEMIBOLD)
+                // `LabelStrong` at the 12 px floor in the badge's own 14 px
+                // box, so the glyph centers in the circle (audit 03 §3.3).
+                .text_size(px(theme::TEXT_SM))
+                .line_height(px(14.))
+                .font_weight(FontWeight::BOLD)
                 .child("!"),
         )
         .child(

@@ -9,6 +9,38 @@ use crate::ui::monitoring::DisplayLevel;
 use crate::ui::theme;
 use gpui_kit::*;
 
+// --- Channel meter geometry -------------------------------------------------
+// The per-track layout is derived from the channel count inside the shared
+// channel span; the rest are the painted decorations' extents. The value ↔
+// position mapping is the fader scale's (`FaderScale`), never these.
+
+/// The channel span every bar layout fits inside.
+const CHANNEL_SPAN: f32 = 40.;
+/// The per-track width and gap the channel division starts from, before the
+/// clamps below.
+const TRACK_BASE_W: f32 = 28.;
+const TRACK_BASE_GAP: f32 = 8.;
+/// A single track never grows past this, however few the channels, and never
+/// shrinks below this, however many.
+const TRACK_MAX_W: f32 = 10.;
+const TRACK_MIN_W: f32 = 2.;
+/// The inter-track gap's ceiling.
+const TRACK_MAX_GAP: f32 = 3.;
+/// A track plus its gap at least this wide gets a per-channel label under
+/// it; narrower tracks share one `{n} ch` label for the whole meter.
+const LABEL_MIN_PITCH: f32 = 5.;
+/// Channel labels hang this far under the track's bottom edge.
+const LABEL_OFFSET_Y: f32 = 6.;
+/// The channel label's type: the `Mono/Metric Small` floor, the fader
+/// ruler's own size and line box (FRONTEND §5.4, audit 03 §3.3).
+const LABEL_TEXT: theme::TextStyle = theme::text::style(theme::TextRole::MetricXs);
+/// The clip lamp's painted thickness, and its gap from a horizontal track
+/// (above a vertical one the gap is the rest of [`VERTICAL_CLIP_REACH`]).
+const CLIP_LAMP_W: f32 = 3.;
+const CLIP_LAMP_GAP: f32 = 3.;
+/// The held peak marker's thickness, centered on its reading.
+const MARKER_H: f32 = 2.;
+
 /// Main Mixer bars fill exactly the shared fader track; there is no second
 /// ruler or independent dB interpolation here. Channel count is never inferred
 /// from a stereo projection of mono/multichannel data.
@@ -23,10 +55,10 @@ pub(crate) fn channel_meter_width(channels: usize) -> f32 {
 /// this one layout.
 fn channel_track_layout(channels: usize) -> (f32, f32) {
     let count = channels.max(1) as f32;
-    let gap = (8. / count).min(3.);
-    let width = (28. / count)
-        .clamp(2., 10.)
-        .min((40. - gap * (count - 1.)) / count);
+    let gap = (TRACK_BASE_GAP / count).min(TRACK_MAX_GAP);
+    let width = (TRACK_BASE_W / count)
+        .clamp(TRACK_MIN_W, TRACK_MAX_W)
+        .min((CHANNEL_SPAN - gap * (count - 1.)) / count);
     (width, gap)
 }
 
@@ -47,11 +79,11 @@ pub(crate) fn paint_clip_lamp(
     let lamp = match axis {
         Axis::Vertical => Bounds::new(
             point(track.left(), track.top() - px(VERTICAL_CLIP_REACH)),
-            size(track.size.width, px(3.)),
+            size(track.size.width, px(CLIP_LAMP_W)),
         ),
         Axis::Horizontal => Bounds::new(
-            point(track.right() + px(3.), track.top()),
-            size(px(3.), track.size.height),
+            point(track.right() + px(CLIP_LAMP_GAP), track.top()),
+            size(px(CLIP_LAMP_W), track.size.height),
         ),
     };
     window.paint_quad(fill(
@@ -77,7 +109,7 @@ pub(crate) fn paint_channel_meter(
     let (width, gap) = channel_track_layout(channels);
     for index in 0..channels {
         let left = bounds.left() + px(index as f32 * (width + gap));
-        if width + gap >= 5. {
+        if width + gap >= LABEL_MIN_PITCH {
             // The labels are static short texts from a fixed population, so
             // they are spelled on the stack and painted through the shared
             // (text, size) shaping cache: a held display frame reshapes
@@ -91,8 +123,8 @@ pub(crate) fn paint_channel_meter(
             };
             labels.paint_text(
                 label,
-                point(left, bounds.bottom() + px(6.)),
-                8.,
+                point(left, bounds.bottom() + px(LABEL_OFFSET_Y)),
+                LABEL_TEXT.size,
                 TextAlign::Left,
                 None,
                 window,
@@ -100,7 +132,7 @@ pub(crate) fn paint_channel_meter(
             );
         }
     }
-    if width + gap < 5. {
+    if width + gap < LABEL_MIN_PITCH {
         let mut digits = [0u8; 24];
         let len = decimal_digits(channels, &mut digits);
         digits[len..len + " ch".len()].copy_from_slice(b" ch");
@@ -108,8 +140,8 @@ pub(crate) fn paint_channel_meter(
             std::str::from_utf8(&digits[..len + " ch".len()]).expect("decimal digits are ascii");
         labels.paint_text(
             label,
-            point(bounds.left(), bounds.bottom() + px(6.)),
-            8.,
+            point(bounds.left(), bounds.bottom() + px(LABEL_OFFSET_Y)),
+            LABEL_TEXT.size,
             TextAlign::Left,
             None,
             window,
@@ -203,8 +235,8 @@ pub(crate) fn paint_meter_fill(
     let y = track.top() + track.size.height * meter_marker_position(level.marker);
     window.paint_quad(fill(
         Bounds::new(
-            point(track.left(), y - px(1.)),
-            size(track.size.width, px(2.)),
+            point(track.left(), y - px(MARKER_H / 2.)),
+            size(track.size.width, px(MARKER_H)),
         ),
         theme::TEXT,
     ));
@@ -230,7 +262,7 @@ pub(crate) fn paint_meter_fill_horizontal(
     }
     let x = track.left() + track.size.width * meter_height(level.marker);
     window.paint_quad(fill(
-        Bounds::new(point(x, track.top()), size(px(2.), track.size.height)),
+        Bounds::new(point(x, track.top()), size(px(MARKER_H), track.size.height)),
         theme::TEXT,
     ));
 }

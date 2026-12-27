@@ -710,15 +710,16 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(theme::TEXT_XS))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    // The group title reads as `LabelStrong`
+                                    // (audit 03 §3.3: 10 → 12 / 16 / 700).
+                                    .text_role(theme::TextRole::LabelStrong)
                                     .text_color(theme::TEXT_MUTED)
                                     .child(title.clone()),
                             )
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(10.))
+                                    .text_size(px(theme::TEXT_XS))
                                     .text_color(theme::TEXT_FAINT)
                                     .child(count.to_string()),
                             )
@@ -825,7 +826,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .py(px(1.))
                                     .rounded(px(3.))
                                     .bg(theme::SURFACE_4)
-                                    .text_size(px(10.))
+                                    .text_size(px(theme::TEXT_XS))
                                     .text_color(theme::TEXT_FAINT)
                                     .child(format_badge),
                             )
@@ -871,7 +872,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(10.))
+                                    .text_size(px(theme::TEXT_XS))
                                     .text_color(theme::WARNING)
                                     .child(format_badge),
                             )

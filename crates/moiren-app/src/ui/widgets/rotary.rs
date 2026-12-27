@@ -11,6 +11,22 @@ const SWEEP: f32 = 180.;
 const FINE_SENSITIVITY: f32 = 0.2;
 const SIZE: f32 = 40.;
 
+// --- Painted geometry, in the knob's own units and scaled by its bounds -----
+
+/// The arc's and the indicator's stroke width.
+const STROKE_W: f32 = 2.;
+/// The arc the value sweeps, and the neutral tick just outside it.
+const ARC_RADIUS: f32 = 17.;
+const NEUTRAL_TICK_RADIUS: f32 = 19.;
+/// The neutral tick is a square of this side, centered on its radius point.
+const NEUTRAL_TICK_SIDE: f32 = 2.;
+/// The knob disk: its radius and its hairline border.
+const DISK_RADIUS: f32 = 12.;
+const DISK_BORDER: f32 = 1.;
+/// The indicator line runs between these two radii from the center.
+const INDICATOR_INNER: f32 = 4.;
+const INDICATOR_OUTER: f32 = 10.;
+
 #[derive(Clone)]
 struct RotaryDrag(EntityId);
 
@@ -136,10 +152,10 @@ pub(crate) fn paint_rotary(bounds: Bounds<Pixels>, value: f32, neutral: f32, win
             )
     };
     let arc = |from: f32, to: f32, color: Hsla, window: &mut Window| {
-        let mut path = PathBuilder::stroke(px(2. * scale));
-        path.move_to(at(from, 17.));
+        let mut path = PathBuilder::stroke(px(STROKE_W * scale));
+        path.move_to(at(from, ARC_RADIUS));
         for i in 1..=24 {
-            path.line_to(at(from + (to - from) * i as f32 / 24., 17.));
+            path.line_to(at(from + (to - from) * i as f32 / 24., ARC_RADIUS));
         }
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
@@ -154,7 +170,7 @@ pub(crate) fn paint_rotary(bounds: Bounds<Pixels>, value: f32, neutral: f32, win
             window,
         );
     }
-    let disk_radius = px(12. * scale);
+    let disk_radius = px(DISK_RADIUS * scale);
     let disk = Bounds::new(
         center - point(disk_radius, disk_radius),
         size(disk_radius * 2., disk_radius * 2.),
@@ -163,20 +179,21 @@ pub(crate) fn paint_rotary(bounds: Bounds<Pixels>, value: f32, neutral: f32, win
         disk,
         disk_radius,
         theme::controls::RAISED,
-        px(scale),
+        px(DISK_BORDER * scale),
         theme::BORDER_STRONG,
         BorderStyle::Solid,
     ));
-    let mut indicator = PathBuilder::stroke(px(2. * scale));
-    indicator.move_to(at(value, 4.));
-    indicator.line_to(at(value, 10.));
+    let mut indicator = PathBuilder::stroke(px(STROKE_W * scale));
+    indicator.move_to(at(value, INDICATOR_INNER));
+    indicator.line_to(at(value, INDICATOR_OUTER));
     if let Ok(path) = indicator.build() {
         window.paint_path(path, theme::TEXT);
     }
-    let tick = at(neutral, 19.);
-    let unit = px(scale);
+    let tick = at(neutral, NEUTRAL_TICK_RADIUS);
+    // Half the tick's side, so the square centers on its radius point.
+    let half = px(NEUTRAL_TICK_SIDE * scale / 2.);
     window.paint_quad(fill(
-        Bounds::new(tick - point(unit, unit), size(unit * 2., unit * 2.)),
+        Bounds::new(tick - point(half, half), size(half * 2., half * 2.)),
         theme::TEXT_FAINT,
     ));
 }

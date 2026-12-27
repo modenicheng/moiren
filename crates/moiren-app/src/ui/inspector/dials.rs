@@ -1036,6 +1036,12 @@ impl StudioShell {
     }
 }
 
+/// The dial readout's type: `Mono/Value` (audit 03 §3.3: 11 → 12 / 16 /
+/// 600). `editable_value` takes the size and the call site the weight; the
+/// editor keeps its own line box, so the text neither moves nor resizes
+/// when the editor opens.
+const READOUT: theme::TextStyle = theme::text::style(theme::TextRole::Value);
+
 pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     let graph = &shell.state.read(cx).snapshot.graph;
     let Some(slot) = shell.inspector.read(cx).dials.slots.get(&dial) else {
@@ -1104,7 +1110,7 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
                         _ => current.to_string(),
                     }
                 }),
-                px(theme::TEXT_CAPTION),
+                px(READOUT.size),
                 TextAlign::Center,
             ),
             hint,
@@ -1150,7 +1156,7 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
                         window.focus(&input.read(cx).focus_handle(cx), cx);
                     }
                 },
-                px(theme::TEXT_CAPTION),
+                px(READOUT.size),
                 TextAlign::Center,
             ),
             hint,
@@ -1170,7 +1176,9 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
         .gap(px(theme::SPACE_0_5))
         .child(
             div()
-                .text_size(px(theme::TEXT_CAPTION))
+                // The dial's label reads as `Label` (audit 03 §3.3:
+                // 11 → 12 / 16 / 400); the column truncates a long one.
+                .text_role(theme::TextRole::Label)
                 .text_color(theme::TEXT_MUTED)
                 .truncate()
                 .max_w_full()
@@ -1182,6 +1190,7 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
                 .w_full()
                 .max_w(px(88.))
                 .font_family(theme::FONT_MONO)
+                .font_weight(READOUT.weight)
                 .text_color(theme::TEXT)
                 .hover(|style| style.text_color(theme::controls::FOCUS))
                 .gpui_test_observe(),

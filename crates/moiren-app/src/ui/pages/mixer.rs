@@ -146,6 +146,9 @@ fn strip_body(
                 .when(faulted, |row| row.child(strip_fault_badge(id, cx))),
         )
         .child(
+            // The subtitle reads at `label()`'s own `Label` size (12 / 16,
+            // audit 03 §3.3) and truncates on one line like the title above
+            // it (U14): a long kind title must not wrap the row.
             label(strip_subtitle(
                 shell
                     .mixer
@@ -158,7 +161,8 @@ fn strip_body(
                 kind,
                 channels,
             ))
-            .text_size(px(theme::TEXT_TINY)),
+            .min_w_0()
+            .truncate(),
         )
         .on_mouse_down(MouseButton::Left, {
             let this = cx.entity();
@@ -266,8 +270,11 @@ fn strip_fault_badge(id: NodeId, cx: &Context<StudioShell>) -> impl IntoElement 
         .justify_center()
         .bg(theme::DANGER)
         .text_color(theme::fg::ON_DANGER)
-        .text_size(px(theme::TEXT_TINY))
-        .font_weight(FontWeight::SEMIBOLD)
+        // `LabelStrong` at the 12 px floor in the badge's own 14 px box, so
+        // the glyph centers in the circle (audit 03 §3.3).
+        .text_size(px(theme::TEXT_SM))
+        .line_height(px(14.))
+        .font_weight(FontWeight::BOLD)
         .cursor_pointer()
         .child("!")
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
