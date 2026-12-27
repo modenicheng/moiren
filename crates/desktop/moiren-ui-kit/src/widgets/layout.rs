@@ -1025,7 +1025,7 @@ pub fn status_item_skin(el: Stateful<Div>, open: bool, fill: Option<Hsla>) -> St
     match fill {
         Some(fill) => el
             .bg(fill)
-            .hover(|style| style.bg(theme::controls::DANGER_HOVER)),
+            .hover(|style| style.bg(theme::status::DANGER_HOVER)),
         None => el
             .hover(|style| style.bg(theme::surface::INTERACTIVE))
             .when(open, |el| el.bg(theme::surface::INTERACTIVE)),

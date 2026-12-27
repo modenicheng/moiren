@@ -168,7 +168,7 @@ fn paint_text(
         &[TextRun {
             len: text.len(),
             font: font(theme::FONT_MONO),
-            color: theme::TEXT_FAINT,
+            color: theme::fg::MUTED,
             ..Default::default()
         }],
         None,
@@ -256,7 +256,7 @@ impl LabelShapes {
                 &[TextRun {
                     len: text.len(),
                     font: font(theme::FONT_MONO),
-                    color: theme::TEXT_FAINT,
+                    color: theme::fg::MUTED,
                     ..Default::default()
                 }],
                 None,
@@ -482,9 +482,9 @@ pub fn fader(
                     .w(px(TRACK_W))
                     .h_full()
                     .rounded(px(theme::RADIUS_SM))
-                    .bg(theme::WINDOW_BG)
+                    .bg(theme::surface::CANVAS)
                     .border_1()
-                    .border_color(theme::BORDER),
+                    .border_color(theme::border::DEFAULT),
             )
             .child(
                 // The value space is inverted: everything louder than the thumb
@@ -496,7 +496,7 @@ pub fn fader(
                     .bottom_0()
                     .w(px(TRACK_W))
                     .rounded(px(theme::RADIUS_SM))
-                    .bg(theme::TRACK_FILL),
+                    .bg(theme::surface::TRACK),
             )
             .child(
                 div()
@@ -505,7 +505,7 @@ pub fn fader(
                     .top(relative(FaderScale::position(1.)))
                     .w(px(DETENT_W))
                     .h(px(DETENT_H))
-                    .bg(theme::TEXT_FAINT),
+                    .bg(theme::fg::MUTED),
             )
             .child(
                 base::slider::SliderThumb::new(state)
@@ -522,9 +522,9 @@ pub fn fader(
                     .rounded(px(THUMB_RADIUS))
                     // A light body so the cap reads against the dark page; the
                     // grip is a dark slot punched through it.
-                    .bg(theme::TEXT)
+                    .bg(theme::fg::PRIMARY)
                     .border_1()
-                    .border_color(theme::BORDER_STRONG)
+                    .border_color(theme::border::STRONG)
                     .child(
                         div()
                             .absolute()
@@ -532,7 +532,7 @@ pub fn fader(
                             .right(px(SLOT_INSET_X))
                             .top(px(SLOT_Y))
                             .h(px(SLOT_H))
-                            .bg(theme::controls::RAISED),
+                            .bg(theme::surface::RAISED),
                     ),
             ),
     )
@@ -570,7 +570,7 @@ pub const SEND_BAR_H: f32 = 4.;
 /// extent is the level, growing from the quiet (left) end toward the loud
 /// (right) end — silence empties it, unity reaches three quarters, and the
 /// +12 dB scale top fills it flush against the right edge. The track is
-/// [`theme::controls::RAISED`] for every
+/// [`theme::surface::RAISED`] for every
 /// send regardless of selection or mute; muting only grays the fill. The 4 px
 /// under the track are breathing room and part of the drag hit area, so the
 /// element is twice [`SEND_BAR_H`] tall while the visible strip stays 4 px.
@@ -618,7 +618,7 @@ pub fn send_bar(
                     .top_0()
                     .w_full()
                     .h(px(SEND_BAR_H))
-                    .bg(theme::controls::RAISED),
+                    .bg(theme::surface::RAISED),
             )
             .child(
                 div()
@@ -632,9 +632,9 @@ pub fn send_bar(
                     .w(relative(fill))
                     .h(px(SEND_BAR_H))
                     .bg(if muted {
-                        theme::TRACK_FILL
+                        theme::surface::TRACK
                     } else {
-                        theme::SIGNAL_DEVICE
+                        theme::signal::INPUT
                     })
                     .gpui_test_observe(),
             ),
