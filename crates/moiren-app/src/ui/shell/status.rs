@@ -363,27 +363,12 @@ fn anchor(
         // outside-press listener only sees presses that landed elsewhere.
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .child(
-            div()
-                .id(item.id())
-                .flex()
-                .items_center()
-                .gap(px(theme::SPACE_1_5))
-                .h(px(ITEM_HEIGHT))
-                .px(px(theme::SPACE_2))
-                .rounded(px(theme::RADIUS_SM))
-                .text_size(px(theme::TEXT_SM))
-                .text_color(text_color)
+            // The kit skin lays the item's face on this same element — the
+            // id, the accessible label, the hover and click handlers and the
+            // open / fill answers stay here, so the 150 / 220 / 140 ms state
+            // machine keeps its geometry.
+            status_item_skin(div().id(item.id()).text_color(text_color), open, fill)
                 .when_some(accessibility, |el, label| el.aria_label(label))
-                .map(|el| match fill {
-                    // The failed phase wears its fill at rest; hover only
-                    // lifts it within the danger family.
-                    Some(fill) => el
-                        .bg(fill)
-                        .hover(|style| style.bg(theme::controls::DANGER_HOVER)),
-                    None => el
-                        .hover(|style| style.bg(theme::SURFACE_4))
-                        .when(open, |el| el.bg(theme::SURFACE_4)),
-                })
                 .cursor_pointer()
                 .on_hover({
                     let this = this.clone();

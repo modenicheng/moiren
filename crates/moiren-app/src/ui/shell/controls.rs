@@ -3,56 +3,47 @@ use moiren_i18n::t;
 
 use super::*;
 pub(crate) use crate::ui::inspector::InspectorSection;
-use crate::ui::widgets::overlay_scrollbar::scroll_region;
-use gpui_kit::base::ScrollbarAxis;
+// The kit's pure-visual layout primitives, forwarded so every shell and
+// page module that already spreads `controls::*` reaches them by name.
+pub(crate) use crate::ui::widgets::layout::{PopoverSurface, PropertyRow, status_item_skin};
 
+/// A secondary label in the `Label` role: Inter 12 / 16, regular.
 pub(crate) fn label(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(theme::TEXT_SM))
-        .line_height(px(theme::LINE_LABEL))
+        .text_role(theme::TextRole::Label)
         .text_color(theme::TEXT_MUTED)
         .child(text.into())
 }
 
+/// A page or object title in the `Heading` role: Inter 15 / 20, bold.
 pub(crate) fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(theme::TEXT_LG))
-        .line_height(px(theme::LINE_HEADING))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
+    div().text_role(theme::TextRole::Heading).child(text.into())
 }
 
+/// A small status pill in the `LabelStrong` role over a soft tint of its
+/// color.
 pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
     div()
         .flex_none()
         .px(px(theme::SPACE_1_5))
-        // 3 px: badge's vertical inset around the 11 px text, tighter than
-        // the spacing grid's steps.
+        // 3 px: badge's vertical inset around the label's line box, tighter
+        // than the spacing grid's steps.
         .py(px(3.))
         .rounded(px(theme::RADIUS_SM))
         .bg(theme::soft(color))
         .text_color(color)
-        .text_size(px(theme::TEXT_CAPTION))
-        .line_height(px(theme::LINE_CAPTION))
+        .text_role(theme::TextRole::LabelStrong)
         .child(text.into())
 }
 
+/// A read-only property row: the kit's fixed 88 px label column and the
+/// value column after it, so every value in a group starts at the same x.
+/// The wrapper stays a `Div` because call sites chain ids and accessible
+/// labels onto the row.
 pub(crate) fn detail(key: &str, value: impl Into<SharedString>) -> Div {
     div()
-        .flex()
-        .justify_between()
-        .gap(px(theme::SPACE_3))
-        .py(px(theme::SPACE_1_5))
-        .child(label(key.to_string()))
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .text_size(px(theme::TEXT_SM))
-                .line_height(px(theme::LINE_LABEL))
-                .text_color(theme::TEXT)
-                .child(value.into()),
-        )
+        .w_full()
+        .child(PropertyRow::new(key.to_owned(), value))
 }
 
 /// A [`detail`] row whose value renders in the mono readout face: stream
@@ -60,24 +51,25 @@ pub(crate) fn detail(key: &str, value: impl Into<SharedString>) -> Div {
 /// face keeps the digits from drifting sideways as they change.
 pub(crate) fn detail_mono(key: &str, value: impl Into<SharedString>) -> Div {
     div()
-        .flex()
-        .justify_between()
-        .gap(px(theme::SPACE_3))
-        .py(px(theme::SPACE_1_5))
-        .child(label(key.to_string()))
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_CAPTION))
-                .line_height(px(theme::LINE_CAPTION))
-                .text_color(theme::TEXT)
-                .child(value.into()),
-        )
+        .w_full()
+        .child(PropertyRow::new(key.to_owned(), value).mono())
 }
 
-/// Consistent identity and group hierarchy for the right-hand console.
+/// A label-less mono readout cell: the property row's value voice without its
+/// 88 px label column. For the matrix cell and the stepper readout between
+/// two buttons, where a `detail("", …)` would spend the column on nothing.
+pub(crate) fn mono_readout(value: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .text_role(theme::TextRole::MetricSm)
+        .text_color(theme::TEXT)
+        .child(value.into())
+}
+
+/// Consistent identity and group hierarchy for the right-hand console. The
+/// 2 px accent bar plus the 6 px inset is 8: on the panel's 16 px rail the
+/// title lands on the 24 px content line, so the inspector has two left
+/// rails (16 / 24) and not a third at 30.
 pub(crate) fn inspector_identity(
     kicker: impl Into<SharedString>,
     accent: Hsla,
@@ -90,12 +82,10 @@ pub(crate) fn inspector_identity(
         .gap(px(theme::SPACE_1))
         .border_l_2()
         .border_color(accent)
-        .pl(px(theme::SPACE_3))
+        .pl(px(theme::SPACE_1_5))
         .child(
             div()
-                .text_size(px(theme::TEXT_XS))
-                .line_height(px(theme::LINE_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(accent)
                 .child(kicker.into()),
         )
@@ -104,7 +94,7 @@ pub(crate) fn inspector_identity(
 
 pub(crate) fn inspector_sections() -> Div {
     // The accordion's rules span the panel, while its contents keep their inset.
-    div().flex().flex_col().flex_none().mx(px(-theme::SPACE_4))
+    div().flex().flex_col().flex_none().mx(px(-theme::RAIL_PAD))
 }
 
 pub(crate) fn inspector_section<E: IntoElement>(
@@ -131,12 +121,10 @@ pub(crate) fn inspector_section<E: IntoElement>(
                 .w_full()
                 .justify_between()
                 .gap(px(theme::SPACE_2))
-                .px(px(theme::SPACE_4 + theme::SPACE_2))
+                .px(px(theme::RAIL_CONTENT))
                 .py(px(theme::SPACE_2))
                 .min_h(px(ControlSize::Small.metrics().height))
-                .text_size(px(theme::TEXT_SM))
-                .line_height(px(theme::LINE_LABEL))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_role(theme::TextRole::LabelStrong)
                 .text_color(if open { theme::TEXT } else { theme::TEXT_MUTED })
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::controls::RAISED).text_color(theme::TEXT))
@@ -190,9 +178,7 @@ pub(crate) fn inspector_section_body() -> Div {
 
 pub(crate) fn inspector_caption(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(theme::TEXT_CAPTION))
-        .line_height(px(theme::LINE_CAPTION))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_role(theme::TextRole::LabelStrong)
         .text_color(theme::TEXT_MUTED)
         .child(text.into())
 }
@@ -214,16 +200,19 @@ pub(crate) const EMPTY_ICON: f32 = 28.;
 
 /// A composed empty state: an icon tile over an optional title and one
 /// sentence, centered in whatever box the caller gives it. The graph
-/// inspector's empty selection established the pattern; lists and panels
-/// share it here. `flex_1` fills the caller's remaining height, so give the
-/// helper a sized parent (a scroll container's content box does when the
-/// content is shorter than the viewport).
+/// inspector's empty selection established the pattern; every panel's empty
+/// state (nodes, routes, devices) shares it here. `flex_1` fills the
+/// caller's remaining height, so give the helper a sized parent (a scroll
+/// container's content box does when the content is shorter than the
+/// viewport). The block is observed under `id` and its tile under
+/// `{id}-art`, so a test can address the illustration of any empty state.
 pub(crate) fn empty_state(
     id: &'static str,
     icon: &'static str,
     title: Option<SharedString>,
     hint: impl Into<SharedString>,
-) -> Stateful<Div> {
+) -> impl IntoElement {
+    let art = SharedString::from(format!("{id}-art"));
     div()
         .id(id)
         .flex()
@@ -236,6 +225,7 @@ pub(crate) fn empty_state(
         .px(px(theme::SPACE_4))
         .child(
             div()
+                .id(art)
                 .flex()
                 .flex_none()
                 .w(px(EMPTY_TILE))
@@ -249,16 +239,12 @@ pub(crate) fn empty_state(
                         .path(icon)
                         .size(px(EMPTY_ICON))
                         .text_color(theme::TEXT_FAINT),
-                ),
+                )
+                .gpui_test_observe(),
         )
-        .children(title.map(|title| {
-            div()
-                .text_size(px(theme::TEXT_LG))
-                .line_height(px(theme::LINE_HEADING))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title)
-        }))
+        .children(title.map(|title| div().text_role(theme::TextRole::Heading).child(title)))
         .child(label(hint))
+        .gpui_test_observe()
 }
 
 /// The click-to-type editor chrome: a transparent, borderless
@@ -416,7 +402,8 @@ pub(crate) fn entry_hint_line(hint: &str) -> Div {
 /// so an overlay inside it would drift away with the content). The panel
 /// renders inside the cached inspector splice: its offset rides the
 /// `InspectorKey`, since a cached panel replays baked paint coordinates
-/// until its key changes.
+/// until its key changes. The one bar over it is `InspectorView`'s own,
+/// mounted outside the cache splice.
 pub(crate) fn panel(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
     div()
         .id(id)
@@ -424,7 +411,7 @@ pub(crate) fn panel(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
         .h_full()
         .flex()
         .flex_col()
-        .p(px(theme::SPACE_4))
+        .p(px(theme::RAIL_PAD))
         .gap(px(theme::SPACE_3))
         .bg(theme::SURFACE)
         .border_l_1()
@@ -433,22 +420,18 @@ pub(crate) fn panel(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
         .overflow_y_scroll()
 }
 
-/// The inspector panel's host: the fixed-width column whose bar overlay
-/// pins outside the cached panel splice.
-pub(crate) fn panel_host(
-    id: &'static str,
-    scroll: &ScrollHandle,
-    panel: impl IntoElement,
-) -> impl IntoElement {
-    scroll_region(
-        SharedString::from(format!("scrollbar-{id}")),
-        scroll,
-        ScrollbarAxis::Vertical,
-        panel,
-    )
-    .flex_none()
-    .w(px(theme::INSPECTOR_WIDTH))
-    .h_full()
+/// The inspector panel's host: the fixed-width column the cached panel
+/// splice fills. It is a plain column on purpose — the panel is the one
+/// scroll container and `InspectorView` mounts the one overlay bar over it,
+/// outside the cache; a second `scroll_region` here used to mount a second
+/// bar on the same handle inside the cache, so Matrix and the empty states
+/// painted two thumbs.
+pub(crate) fn panel_host(panel: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w(px(theme::INSPECTOR_WIDTH))
+        .h_full()
+        .child(panel)
 }
 
 pub(crate) fn button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> ActionButton {
@@ -544,15 +527,17 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| TextProbes);
         cx.update(|window, cx| {
             window.render_frame(cx);
-            for (id, height) in [
-                ("probe-label", theme::LINE_LABEL),
-                ("probe-heading", theme::LINE_HEADING),
-                ("probe-caption", theme::LINE_CAPTION),
+            // The helpers apply their text roles whole, so each probe's box
+            // is its role's line box.
+            for (id, role) in [
+                ("probe-label", theme::TextRole::Label),
+                ("probe-heading", theme::TextRole::Heading),
+                ("probe-caption", theme::TextRole::LabelStrong),
             ] {
                 assert_eq!(
                     window.find(id).bounds().size.height,
-                    px(height),
-                    "{id} must use the FRONTEND line box"
+                    px(theme::typography::style(role).line_height),
+                    "{id} must use its role's line box"
                 );
             }
         });

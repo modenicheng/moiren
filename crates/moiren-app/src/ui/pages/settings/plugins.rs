@@ -17,6 +17,7 @@ use crate::ui::presentation::{
     plugins::{scan_error, scan_phase_text},
 };
 use crate::ui::state::UiFailure;
+use crate::ui::widgets::layout::SectionTitle;
 
 mod library;
 
@@ -106,7 +107,11 @@ pub(super) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .child(library::card(shell, Arc::clone(&snapshot.plugins), cx))
 }
 
-fn scan_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioShell>) -> Div {
+fn scan_card(
+    shell: &StudioShell,
+    snapshot: &AppSnapshot,
+    cx: &Context<StudioShell>,
+) -> impl IntoElement {
     let scan = &snapshot.plugin_scan;
     let busy = scan.phase != PluginScanPhase::Idle;
     let start_disabled = busy || shell.plugin_import_pending(cx);
@@ -276,7 +281,11 @@ fn scan_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioShe
     .pb(px(theme::SPACE_3))
 }
 
-fn paths_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioShell>) -> Div {
+fn paths_card(
+    shell: &StudioShell,
+    snapshot: &AppSnapshot,
+    cx: &Context<StudioShell>,
+) -> impl IntoElement {
     let config = &snapshot.plugin_scan_config;
     let defaults = snapshot.plugins.scope().default_folders();
     let pending =
@@ -376,7 +385,7 @@ fn configured_paths(
         ),
     };
     stack()
-        .child(group_title(title))
+        .child(SectionTitle::group(title))
         .when(paths.is_empty(), |list| list.child(label(empty)))
         .children(paths.iter().enumerate().map(|(index, path)| {
             let this = cx.entity();

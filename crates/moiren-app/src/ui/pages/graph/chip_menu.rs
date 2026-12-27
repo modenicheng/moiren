@@ -7,6 +7,7 @@
 use super::*;
 use crate::ui::theme;
 use crate::ui::widgets::anchored_popover;
+use crate::ui::widgets::layout::PopoverSurface;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use crate::ui::widgets::overlay_scrollbar::scroll_region;
 use gpui_kit::base::ScrollbarAxis;
@@ -52,40 +53,41 @@ pub(super) fn menu(
         true,
         dismiss,
         claim_presses(
-            // The menu box clips; the scrolling happens on an inner container
-            // so the bar overlay can pin beside it as a sibling.
+            // The positioned box keeps the id tests address and the press
+            // claim; the kit's menu face inside it clips to the rounded
+            // corners. The scrolling happens on an inner container so the
+            // bar overlay can pin beside it as a sibling, and that container
+            // carries the padding — the face's own padding is zero so the
+            // bar stays on the box edge.
             div()
                 .id(ids.menu)
                 .absolute()
                 .left(px(placed.left))
                 .top(px(placed.top))
-                .w(px(width))
-                .max_h(px(height))
-                .flex()
-                .flex_col()
-                .rounded(px(theme::RADIUS_MD))
-                .bg(theme::SURFACE)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .overflow_hidden()
                 .child(
-                    scroll_region(
-                        ids.scrollbar,
-                        scroll,
-                        ScrollbarAxis::Vertical,
-                        div()
-                            .id(ids.scroll)
-                            .max_h(px(height))
-                            .flex()
-                            .flex_col()
-                            .gap(px(theme::SPACE_0_5))
-                            .p(px(MENU_PAD))
-                            .track_scroll(scroll)
-                            .restrict_scroll_to_axis()
-                            .overflow_y_scroll()
-                            .children(rows),
-                    )
-                    .max_h(px(height)),
+                    PopoverSurface::menu(SharedString::from(format!("{}-surface", ids.menu)))
+                        .width(width)
+                        .max_height(height)
+                        .pad(0.)
+                        .child(
+                            scroll_region(
+                                ids.scrollbar,
+                                scroll,
+                                ScrollbarAxis::Vertical,
+                                div()
+                                    .id(ids.scroll)
+                                    .max_h(px(height))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(theme::SPACE_0_5))
+                                    .p(px(MENU_PAD))
+                                    .track_scroll(scroll)
+                                    .restrict_scroll_to_axis()
+                                    .overflow_y_scroll()
+                                    .children(rows),
+                            )
+                            .max_h(px(height)),
+                        ),
                 )
                 .gpui_test_observe(),
         ),

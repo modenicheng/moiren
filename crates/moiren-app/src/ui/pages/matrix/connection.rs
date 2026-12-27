@@ -359,12 +359,7 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                 message,
             ));
     }
-    panel_host(
-        "matrix-inspector",
-        &shell.inspector.read(cx).scroll,
-        view.gpui_test_observe(),
-    )
-    .into_any_element()
+    panel_host(view.gpui_test_observe()).into_any_element()
 }
 
 fn find_nodes(

@@ -16,6 +16,7 @@ pub(crate) use gpui_kit::*;
 
 pub(crate) use super::shell::{StudioShell, controls, project, sidebar};
 pub(crate) use super::theme;
+pub(crate) use super::theme::RoleText;
 pub(crate) use super::widgets::action_assets::ActionIcon;
 pub(crate) use super::widgets::actions::{ActionButton, ButtonVariant, ControlSize, IconButton};
 pub(crate) use crate::ui::observe::TestObserve;

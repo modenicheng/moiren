@@ -14,7 +14,6 @@ use moiren_threads::ThreadClass;
 
 /// One second of one-minute history per point.
 const HISTORY_LEN: usize = crate::ui::monitoring::perf::HISTORY_LEN;
-const PAD: f32 = 10.;
 const STRIP_HEIGHT: f32 = 16.;
 const CPU_COLUMN: f32 = 52.;
 const MARK_WIDTH: f32 = 2.;
@@ -51,6 +50,10 @@ pub(super) fn panel(
         StatusItem::Perf => perf(shell, cx),
         StatusItem::Format => format(shell, cx),
     };
+    // The face is the kit's panel popover (p12 gap8 r6, strong edge over the
+    // overlay surface). The positioned element around it keeps the id tests
+    // address, the occlusion, the hover that feeds the 150/220 ms state
+    // machine and the fade; only the shell geometry moved into the kit.
     let content = div()
         .id(item.panel_id())
         .absolute()
@@ -62,15 +65,6 @@ pub(super) fn panel(
                 panel.left_0()
             }
         })
-        .w(px(panel_width(item)))
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_2))
-        .p(px(PAD))
-        .rounded(px(theme::RADIUS_MD))
-        .bg(theme::SURFACE)
-        .border_1()
-        .border_color(theme::BORDER_STRONG)
         .text_size(px(theme::TEXT_SM))
         .text_color(theme::TEXT_MUTED)
         // What the panel covers belongs to the panel: no hover or press
@@ -79,7 +73,11 @@ pub(super) fn panel(
         .on_hover(move |hovered, _, cx| {
             this.update(cx, |shell, cx| shell.status_panel_hover(*hovered, cx))
         })
-        .children(body)
+        .child(
+            PopoverSurface::panel("status-panel-surface")
+                .width(panel_width(item))
+                .children(body),
+        )
         .gpui_test_observe();
     deferred(
         content.with_animation(item.fade_id(), Animation::new(FADE_IN), |panel, delta| {

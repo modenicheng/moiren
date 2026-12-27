@@ -3,6 +3,7 @@ use moiren_i18n::t;
 use super::*;
 use crate::ui::widgets::actions::ActionButton;
 use crate::ui::widgets::anchored_popover::clamped_left;
+use crate::ui::widgets::layout::PopoverSurface;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use moiren_engine::audio_config::{BUFFER_SIZES, SAMPLE_RATES, SampleFormat};
 
@@ -31,9 +32,12 @@ pub(crate) struct ValueMenu {
 
 const MENU_WIDTH: f32 = 240.;
 /// Gap between item rows; row height itself comes from the button metrics
-/// so the menu box math always matches what the items actually paint.
+/// so the menu box math always matches what the items actually paint. The
+/// kit menu face's own gap, restated here for the height estimate.
 const ITEM_GAP: f32 = 2.;
-const MENU_PADDING: f32 = 6.;
+/// The kit menu face's padding, for the height and clamp estimates the
+/// placement makes before the face renders.
+const MENU_PADDING: f32 = theme::SPACE_1;
 
 struct MenuItem {
     title: String,
@@ -117,29 +121,17 @@ pub(crate) fn menu_overlay(
         .min(f32::from(viewport.height) - height - theme::POPOVER_VIEWPORT_MARGIN)
         .max(theme::POPOVER_VIEWPORT_MARGIN);
     let dismiss = this.clone();
-    let mut list = claim_presses(
-        div()
-            .id("settings-menu")
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(width))
-            .max_h(px(height))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(ITEM_GAP))
-            .p(px(MENU_PADDING))
-            .rounded(px(theme::RADIUS_MD))
-            .border_1()
-            .border_color(theme::BORDER_STRONG)
-            .bg(theme::SURFACE)
-            .gpui_test_observe(),
-    );
+    // The face is the kit's menu popover (p4 gap2 r6, strong edge, native
+    // vertical scroll under the max height); the positioned element around
+    // it keeps the id tests address and the press claim.
+    let mut surface = PopoverSurface::menu("settings-menu-surface")
+        .width(width)
+        .max_height(height)
+        .scroll_y();
     for (index, item) in items.into_iter().enumerate() {
         let this = this.clone();
         let apply = item.apply;
-        list = list.child(
+        surface = surface.child(
             ActionButton::menu_item(
                 SharedString::from(format!("settings-menu-item-{index}")),
                 item.title,
@@ -158,6 +150,15 @@ pub(crate) fn menu_overlay(
             }),
         );
     }
+    let list = claim_presses(
+        div()
+            .id("settings-menu")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .child(surface)
+            .gpui_test_observe(),
+    );
     occluding_page(
         "settings-menu-page",
         false,

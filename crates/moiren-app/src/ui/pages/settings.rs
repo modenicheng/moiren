@@ -4,6 +4,7 @@ use super::*;
 use crate::service::AudioLatencyProfile;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::shell::preferences::PreferenceMessage;
+use crate::ui::widgets::layout::{CardShell, ReadingColumn, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::FocusTrapElement;
@@ -329,30 +330,24 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                                 // as one block instead of rows drifting
                                 // apart across the workspace.
                                 .child(
-                                    div().flex().justify_center().child(
-                                        div()
-                                            .w(px(COLUMN_WIDTH))
-                                            .max_w_full()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(theme::SPACE_4))
-                                            .child(content)
-                                            // The page's actions are the last
-                                            // block of the scrolled column, not
-                                            // a bar pinned over it — scrolled
-                                            // cards used to show through the
-                                            // bar's transparent fill.
-                                            .when(
-                                                shell.settings.editor.section == Section::Audio,
-                                                |column| {
-                                                    column.child(fields::actions(
-                                                        shell,
-                                                        Editor::Global,
-                                                        cx,
-                                                    ))
-                                                },
-                                            ),
-                                    ),
+                                    ReadingColumn::new()
+                                        .gap(px(theme::SPACE_4))
+                                        .child(content)
+                                        // The page's actions are the last
+                                        // block of the scrolled column, not
+                                        // a bar pinned over it — scrolled
+                                        // cards used to show through the
+                                        // bar's transparent fill.
+                                        .when(
+                                            shell.settings.editor.section == Section::Audio,
+                                            |column| {
+                                                column.child(fields::actions(
+                                                    shell,
+                                                    Editor::Global,
+                                                    cx,
+                                                ))
+                                            },
+                                        ),
                                 )
                                 .gpui_test_observe(),
                         )
@@ -366,42 +361,15 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
         .into_any_element()
 }
 
-/// The reading measure of the settings content column, shared with the
-/// other card-browsing pages through the theme token.
-const COLUMN_WIDTH: f32 = theme::READING_COLUMN;
-
-/// A group card's title: one step under the section heading so the card
-/// reads as a unit, not a second page.
-fn group_title(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(theme::TEXT_MD))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
-}
-
-/// The card shell shared by titled and untitled groups: raised surface,
-/// hairline border, the page's one structural voice against the canvas.
-fn card_shell() -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .rounded(px(theme::RADIUS_MD))
-        .border_1()
-        .border_color(theme::HAIRLINE)
-        .bg(theme::SURFACE)
-}
-
-/// A titled settings group: the reading unit of the page. Rows go inside
-/// via [`rows`]; the card bounds their measure on wide windows.
-fn group(title: impl Into<SharedString>, body: impl IntoElement) -> Div {
-    card_shell()
-        .px(px(theme::SPACE_4))
-        .pt(px(theme::SPACE_3))
-        .pb(px(theme::SPACE_1))
-        // 10 px: the card's title-to-rows gap, off the spacing grid.
-        .gap(px(10.))
-        .child(group_title(title))
+/// A titled settings group: the reading unit of the page. The kit's group
+/// card (the panel surface, one hairline edge, `px16 pt12 pb4 gap10`) under
+/// a group-level section title; rows go inside via [`rows`], and the card
+/// bounds their measure on wide windows. The Devices page's cards are the
+/// same two kit shells, so the pages no longer carry a card helper each.
+/// Returned as the shell itself, so a caller can still refine it (`.pb`).
+fn group(title: impl Into<SharedString>, body: impl IntoElement) -> CardShell {
+    CardShell::group()
+        .child(SectionTitle::group(title))
         .child(body)
 }
 
@@ -480,7 +448,7 @@ fn audio(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             ]),
         ))
         .child(
-            card_shell().p(px(theme::SPACE_4)).child(
+            CardShell::stack().child(
                 div()
                     .flex()
                     .gap(px(theme::SPACE_6))
@@ -491,7 +459,7 @@ fn audio(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .flex()
                             .flex_col()
                             .gap(px(theme::SPACE_3))
-                            .child(group_title(t!("Input defaults")))
+                            .child(SectionTitle::group(t!("Input defaults")))
                             .child(stream_editor(
                                 shell,
                                 Editor::Global,
@@ -508,7 +476,7 @@ fn audio(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .flex()
                             .flex_col()
                             .gap(px(theme::SPACE_3))
-                            .child(group_title(t!("Output defaults")))
+                            .child(SectionTitle::group(t!("Output defaults")))
                             .child(stream_editor(
                                 shell,
                                 Editor::Global,
@@ -746,16 +714,10 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     },
                 )),
         )
-        .child(card_shell().p(px(theme::SPACE_4)).child(columns))
+        .child(CardShell::stack().child(columns))
         // The timing rows carry their own names, so the card stays untitled
-        // rather than repeating one.
-        .child(
-            card_shell()
-                .px(px(theme::SPACE_4))
-                .pt(px(theme::SPACE_2))
-                .pb(px(theme::SPACE_2))
-                .child(rows(native_timing_card_rows(snapshot))),
-        )
+        // rather than repeating one: the group shell without its title.
+        .child(CardShell::group().child(rows(native_timing_card_rows(snapshot))))
         .child(group(
             t!("System"),
             div()

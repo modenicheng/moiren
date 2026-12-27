@@ -62,7 +62,7 @@ pub(super) fn key(shell: &StudioShell) -> LicenseSettingsKey {
     }
 }
 
-pub(super) fn card(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
+pub(super) fn card(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let summary = licenses::third_party_summary();
     let body = div()
         .flex()

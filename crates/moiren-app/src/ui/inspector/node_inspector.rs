@@ -45,41 +45,16 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
     let Some(node) = selected else {
         let view = view
             .child(inspector_caption(t!("Inspector")))
-            .child(
-                div()
-                    .id("inspector-empty")
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(theme::SPACE_4))
-                    .child(
-                        div()
-                            .id("inspector-empty-art")
-                            .flex()
-                            .flex_none()
-                            .w(px(EMPTY_TILE))
-                            .h(px(EMPTY_TILE))
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(theme::RADIUS_LG))
-                            .bg(theme::controls::RAISED)
-                            .child(
-                                component::Icon::default()
-                                    .path("icons/zoom-scan.svg")
-                                    .size(px(EMPTY_ICON))
-                                    .text_color(theme::TEXT_FAINT),
-                            )
-                            .gpui_test_observe(),
-                    )
-                    .child(label(t!("Select a node to inspect its properties.")))
-                    .gpui_test_observe(),
-            )
+            // The shared empty state, under the ids the shell tests address
+            // (`inspector-empty` and its `-art` tile).
+            .child(empty_state(
+                "inspector-empty",
+                "icons/zoom-scan.svg",
+                None,
+                t!("Select a node to inspect its properties."),
+            ))
             .gpui_test_observe();
-        return panel_host("graph-inspector", &shell.inspector.read(cx).scroll, view)
-            .into_any_element();
+        return panel_host(view).into_any_element();
     };
     let id = node.id();
     let entry = snapshot.graph.node(id).expect("service node metadata");
@@ -124,7 +99,9 @@ pub(crate) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1_5))
-            .child(heading(display))
+            // A long name ellipsizes instead of pushing the rename button
+            // out of the 248 px column.
+            .child(heading(display).min_w_0().truncate())
             .child(
                 button("node-name-rename", t!("Rename"))
                     .variant(ButtonVariant::Ghost)

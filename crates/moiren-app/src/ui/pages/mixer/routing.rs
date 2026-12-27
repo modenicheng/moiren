@@ -18,6 +18,7 @@ use crate::ui::ports::{
 };
 use crate::ui::widgets::anchored_popover;
 use crate::ui::widgets::fader::{SEND_BAR_H, send_bar};
+use crate::ui::widgets::layout::PopoverSurface;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
@@ -1126,32 +1127,40 @@ pub(crate) fn input_popover_overlay(
                 .absolute()
                 .left(px(placed.left))
                 .top(px(placed.top))
-                .w(px(POPOVER_WIDTH))
-                .max_h(px(height))
-                .flex()
-                .flex_col()
-                .rounded(px(theme::RADIUS_MD))
-                .bg(theme::controls::RAISED)
-                .border_1()
-                .border_color(theme::BORDER)
-                .overflow_hidden()
-                .child(head)
                 .child(
-                    scroll_region(
-                        "scrollbar-mixer-input-popover",
-                        &shell.mixer.presentation.input_popover_scroll,
-                        ScrollbarAxis::Vertical,
-                        div()
-                            .id("input-popover-scroll")
-                            .max_h(px(height))
-                            .flex()
-                            .flex_col()
-                            .track_scroll(&shell.mixer.presentation.input_popover_scroll)
-                            .restrict_scroll_to_axis()
-                            .overflow_y_scroll()
-                            .children(rows),
-                    )
-                    .max_h(px(height)),
+                    // The kit's panel face (r6, strong edge over the overlay
+                    // surface) with no padding or gap of its own: the head
+                    // keeps its 10 / 4 inset, the list scrolls under it, and
+                    // the face clips both to the rounded corners. The
+                    // positioned element around it keeps the id tests address
+                    // and the press claim.
+                    PopoverSurface::panel(SharedString::from(format!(
+                        "input-popover-surface-{:?}",
+                        pop.node
+                    )))
+                    .width(POPOVER_WIDTH)
+                    .max_height(height)
+                    .pad(0.)
+                    .gap(0.)
+                    .clip()
+                    .child(head)
+                    .child(
+                        scroll_region(
+                            "scrollbar-mixer-input-popover",
+                            &shell.mixer.presentation.input_popover_scroll,
+                            ScrollbarAxis::Vertical,
+                            div()
+                                .id("input-popover-scroll")
+                                .max_h(px(height))
+                                .flex()
+                                .flex_col()
+                                .track_scroll(&shell.mixer.presentation.input_popover_scroll)
+                                .restrict_scroll_to_axis()
+                                .overflow_y_scroll()
+                                .children(rows),
+                        )
+                        .max_h(px(height)),
+                    ),
                 )
                 .gpui_test_observe(),
         ),

@@ -29,7 +29,7 @@ fn recorder_step_row(
                 .items_center()
                 .gap(px(theme::SPACE_1))
                 .child(down)
-                .child(detail("", value))
+                .child(mono_readout(value))
                 .child(up),
         )
 }

@@ -10,6 +10,7 @@ use super::*;
 use crate::service::GraphSubject;
 use crate::ui::theme;
 use crate::ui::widgets::anchored_popover;
+use crate::ui::widgets::layout::PopoverSurface;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use gpui_kit::{AnyElement, Bounds, Pixels, Window, px};
 use moiren_core::graph::NodeId;
@@ -25,7 +26,9 @@ pub(crate) struct FaultPopover {
 }
 
 const WIDTH: f32 = 320.;
-const PAD: f32 = 10.;
+/// The face's padding (the kit panel popover's), for the height estimate
+/// the placement flips on.
+const PAD: f32 = theme::SPACE_3;
 const MAX_HEIGHT: f32 = 320.;
 
 /// Drops a popover whose content group vanished (faults clear on a
@@ -202,30 +205,31 @@ pub(crate) fn overlay(
                 .absolute()
                 .left(px(placed.left))
                 .top(px(placed.top))
-                .w(px(width))
-                .max_h(px(height))
-                .flex()
-                .flex_col()
-                .gap(px(theme::SPACE_1_5))
-                .p(px(PAD))
-                .rounded(px(theme::RADIUS_MD))
-                .bg(theme::SURFACE)
-                .border_1()
-                .border_color(theme::BORDER_STRONG)
-                .overflow_y_scroll()
+                // The face is the kit's panel popover, scrolling itself
+                // natively under its max height exactly as before; the
+                // positioned element around it keeps the id, the press
+                // claim and the occluding page.
                 .child(
-                    div()
-                        .text_size(px(theme::TEXT_SM))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::TEXT_MUTED)
-                        .child(t!("Error details").to_string()),
-                )
-                .children(rows)
-                .child(
-                    div()
-                        .text_size(px(theme::TEXT_SM))
-                        .text_color(theme::TEXT_FAINT)
-                        .child(t!("Diagnostics: %{log_path}", log_path = log_path).to_string()),
+                    PopoverSurface::panel("fault-popover-surface")
+                        .width(width)
+                        .max_height(height)
+                        .scroll_y()
+                        .child(
+                            div()
+                                .text_size(px(theme::TEXT_SM))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::TEXT_MUTED)
+                                .child(t!("Error details").to_string()),
+                        )
+                        .children(rows)
+                        .child(
+                            div()
+                                .text_size(px(theme::TEXT_SM))
+                                .text_color(theme::TEXT_FAINT)
+                                .child(
+                                    t!("Diagnostics: %{log_path}", log_path = log_path).to_string(),
+                                ),
+                        ),
                 )
                 .gpui_test_observe(),
         ),

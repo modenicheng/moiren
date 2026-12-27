@@ -12,6 +12,7 @@ use crate::ui::presentation::plugins::{
 };
 use crate::ui::shell::sidebar::{LibraryTab, PluginGroupMode};
 use crate::ui::state::UiFailure;
+use crate::ui::widgets::layout::SectionTitle;
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
 use moiren_core::graph::{NodeId, NodeKind};
@@ -89,7 +90,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         .id("library-tabs")
         .flex_none()
         .w_full()
-        .px(px(theme::SPACE_2))
+        .px(px(theme::RAIL_PAD))
         .pt(px(theme::SPACE_2))
         .pb(px(theme::SPACE_1))
         .border_b_1()
@@ -181,7 +182,10 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     // group above it, off the spacing grid.
                     .mt(px(14.))
                     .mb(px(theme::SPACE_0_5))
-                    .child(label(t!(group))),
+                    // The rail-level title in its muted voice: the 16 px
+                    // scroll inset puts the label on the panel's 16 px rail,
+                    // and a template card's own 8 px puts its text on 24.
+                    .child(SectionTitle::rail(t!(group)).muted()),
             );
         }
         let enabled = template.kind().is_some() && shell.graph_view.pending_node_spawn.is_none();
@@ -329,7 +333,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .flex_col()
         .child(
             div()
-                .px(px(theme::SPACE_3))
+                .px(px(theme::RAIL_PAD))
                 .py(px(theme::SPACE_2))
                 .flex_none()
                 .flex()
@@ -350,7 +354,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     .id("node-library-scroll")
                     .w_full()
                     .h_full()
-                    .px(px(theme::SPACE_3))
+                    .px(px(theme::RAIL_PAD))
                     .track_scroll(&shell.library.scroll)
                     .restrict_scroll_to_axis()
                     .overflow_y_scroll()
@@ -364,7 +368,8 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         )
         .child(
             div()
-                .p(px(theme::SPACE_3))
+                .px(px(theme::RAIL_PAD))
+                .py(px(theme::SPACE_3))
                 .flex_none()
                 .border_t_1()
                 .border_color(theme::BORDER)
@@ -565,7 +570,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
     let rows = plugin_browser_rows(shell, &usable, &unsupported, group_mode, searching);
 
     let mut header = div()
-        .px(px(theme::SPACE_2))
+        .px(px(theme::RAIL_PAD))
         .py(px(theme::SPACE_2))
         .flex_none()
         .flex()
@@ -625,14 +630,16 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         div()
             .flex_1()
             .min_h_0()
-            .p(px(theme::SPACE_3))
+            .px(px(theme::RAIL_PAD))
+            .py(px(theme::SPACE_3))
             .child(browser_message("plugin-picker-scanning", message.clone()))
             .into_any_element()
     } else if snapshot.plugins.is_empty() && snapshot.plugins.unsupported().is_empty() {
         div()
             .flex_1()
             .min_h_0()
-            .p(px(theme::SPACE_3))
+            .px(px(theme::RAIL_PAD))
+            .py(px(theme::SPACE_3))
             .child(browser_message(
                 "plugin-picker-empty",
                 t!("No plugins found"),
@@ -642,7 +649,8 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         div()
             .flex_1()
             .min_h_0()
-            .p(px(theme::SPACE_3))
+            .px(px(theme::RAIL_PAD))
+            .py(px(theme::SPACE_3))
             .child(browser_message(
                 "plugin-picker-no-matches",
                 t!("No matching plugins"),
@@ -886,7 +894,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .flex_1()
         .min_h_0()
         .w_full()
-        .px(px(theme::SPACE_1_5))
+        .px(px(theme::RAIL_PAD))
         .py(px(theme::SPACE_1))
         .into_any_element()
     };
@@ -900,7 +908,8 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
 
     let footer = div()
         .flex_none()
-        .p(px(theme::SPACE_2))
+        .px(px(theme::RAIL_PAD))
+        .py(px(theme::SPACE_2))
         .border_t_1()
         .border_color(theme::BORDER)
         .flex()

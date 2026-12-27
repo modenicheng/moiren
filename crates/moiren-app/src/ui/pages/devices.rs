@@ -3,6 +3,7 @@ use crate::service::{DeviceRow, physical_device_backend};
 use crate::ui::WorkspaceTab;
 use crate::ui::shell::panel::{CachedPanel, PanelHost, PublishRef};
 use crate::ui::state::{input_rows, is_virtual_endpoint, output_rows, physical_device_row};
+use crate::ui::widgets::layout::{CardShell, ReadingColumn, SectionTitle};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use controls::*;
 use gpui_kit::base::ScrollbarAxis;
@@ -183,16 +184,17 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
             } else {
                 if let Some((key, value)) = views.processing {
                     list = list.child(
-                        card("clock-processing")
+                        CardShell::stack()
+                            .id("clock-processing")
                             .gap(px(theme::SPACE_2))
-                            .child(section_title(key))
-                            .child(mono_caption(value))
-                            .gpui_test_observe(),
+                            .child(SectionTitle::group(key))
+                            .child(mono_caption(value)),
                     );
                 }
                 for view in views.streams {
                     list = list.child(
-                        card(SharedString::from(format!("clock-stream-{:?}", view.node)))
+                        CardShell::stack()
+                            .id(SharedString::from(format!("clock-stream-{:?}", view.node)))
                             .gap(px(theme::SPACE_2))
                             .child(heading(view.device_title.clone()))
                             .child(caption(format!("{} / {}", view.node_label, view.role())))
@@ -200,8 +202,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                                 view.rows
                                     .into_iter()
                                     .map(|(key, value)| detail_mono(&key, value)),
-                            )
-                            .gpui_test_observe(),
+                            ),
                     );
                 }
             }
@@ -221,14 +222,23 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .min_h_0()
         .overflow_hidden()
         .child(
+            // The tab strip keeps its full-width 48 px band, but the tabs
+            // sit in the same reading column as the content below, so they
+            // share the 680 column's left edge instead of the page's center.
+            // The column fills the band's height: the strip centers its
+            // children, so the tabs' own `h_full` needs a sized parent to
+            // keep the 48 px hit target.
             div()
                 .flex()
                 .flex_none()
                 .h(px(theme::PAGE_TOOLBAR_HEIGHT))
                 .items_center()
-                .justify_center()
                 .px(px(theme::SPACE_4))
-                .child(tabs.gpui_test_observe()),
+                .child(
+                    ReadingColumn::new()
+                        .h_full()
+                        .child(tabs.gpui_test_observe()),
+                ),
         )
         .when_some(catalog.asio_error.clone(), |view, error| {
             view.child(
@@ -252,27 +262,28 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                 .min_w_0()
                 .p(px(theme::SPACE_4))
                 .child(
-                    // Mount only the active list's scrollbar so its viewport
-                    // hitbox cannot intercept another list's wheel events.
-                    scroll_region(
-                        match shell.devices.device_tab {
-                            DeviceTab::Exports => "scrollbar-virtual-export-list",
-                            _ => "scrollbar-device-list",
-                        },
-                        match shell.devices.device_tab {
-                            DeviceTab::Exports => &shell.devices.exports_scroll,
-                            _ => &shell.devices.device_list_scroll,
-                        },
-                        ScrollbarAxis::Vertical,
-                        list.gpui_test_observe(),
-                    )
-                    .flex_none()
-                    .w(px(theme::READING_COLUMN))
-                    .max_w_full()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .min_h_0(),
+                    ReadingColumn::new().child(
+                        // Mount only the active list's scrollbar so its viewport
+                        // hitbox cannot intercept another list's wheel events.
+                        scroll_region(
+                            match shell.devices.device_tab {
+                                DeviceTab::Exports => "scrollbar-virtual-export-list",
+                                _ => "scrollbar-device-list",
+                            },
+                            match shell.devices.device_tab {
+                                DeviceTab::Exports => &shell.devices.exports_scroll,
+                                _ => &shell.devices.device_list_scroll,
+                            },
+                            ScrollbarAxis::Vertical,
+                            list.gpui_test_observe(),
+                        )
+                        // The column sets the measure; the region fills it.
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .min_h_0(),
+                    ),
                 ),
         )
         .gpui_test_observe()
@@ -304,47 +315,22 @@ fn devices_tab(
         })
 }
 
-/// The page's card shell: raised surface, hairline border, one radius — the
-/// settings group card's visual language carried over to the devices page's
-/// browsing cards. Callers add their own vertical rhythm (`.gap`).
-pub(super) fn card(id: impl Into<ElementId>) -> Stateful<Div> {
+/// A plain caption line for non-numeric metadata (a card's direction /
+/// channel shape, a clock group's node / role) in the `Label` role and the
+/// muted ink — mono stays reserved for numeric readouts.
+pub(super) fn caption(text: impl Into<SharedString>) -> Div {
     div()
-        .id(id)
-        .flex()
-        .flex_col()
-        .p(px(theme::SPACE_4))
-        .bg(theme::SURFACE)
-        .border_1()
-        .border_color(theme::HAIRLINE)
-        .rounded(px(theme::RADIUS_MD))
-}
-
-/// A section's title inside a card or the inspector: one step under the page
-/// heading so the section reads as a unit (the settings group card's title).
-pub(super) fn section_title(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(theme::TEXT_MD))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
-}
-
-/// A technical metric line: mono caption in the muted color. Stream
-/// parameter summaries and clock values live here — numbers that update
-/// live, so the mono face keeps them from drifting sideways.
-pub(super) fn mono_caption(text: impl Into<SharedString>) -> Div {
-    div()
-        .font_family(theme::FONT_MONO)
-        .text_size(px(theme::TEXT_CAPTION))
+        .text_role(theme::TextRole::Label)
         .text_color(theme::TEXT_MUTED)
         .child(text.into())
 }
 
-/// A plain caption line for non-numeric metadata (a card's direction /
-/// channel shape, a clock group's node / role): the caption size in the UI
-/// face — mono stays reserved for numeric readouts.
-pub(super) fn caption(text: impl Into<SharedString>) -> Div {
+/// A technical metric line: the mono readout face in the muted color. Stream
+/// parameter summaries and clock values live here — numbers that update
+/// live, so the mono face keeps them from drifting sideways.
+pub(super) fn mono_caption(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(theme::TEXT_CAPTION))
+        .text_role(theme::TextRole::MetricSm)
         .text_color(theme::TEXT_MUTED)
         .child(text.into())
 }
@@ -674,8 +660,6 @@ fn inspector_hint(
     cx: &App,
 ) -> AnyElement {
     panel_host(
-        "device-inspector",
-        &shell.inspector.read(cx).scroll,
         panel("device-inspector", &shell.inspector.read(cx).scroll)
             .child(inspector_caption(t!("Devices")))
             .child(empty_state("device-inspector-empty", icon, None, sentence))

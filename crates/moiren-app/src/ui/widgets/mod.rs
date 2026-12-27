@@ -6,8 +6,8 @@ pub(crate) mod plot;
 pub(crate) mod rotary;
 
 pub use moiren_ui_kit::widgets::{
-    actions, anchored_popover, fader, navigation, occluding_page, overlay_scrollbar, scroll_step,
-    segmented, text_input,
+    actions, anchored_popover, fader, layout, navigation, occluding_page, overlay_scrollbar,
+    scroll_step, segmented, text_input,
 };
 
 #[cfg(feature = "component-gallery")]

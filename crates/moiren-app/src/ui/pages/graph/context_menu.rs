@@ -12,6 +12,7 @@ use crate::ui::shell::controls;
 use crate::ui::theme;
 use crate::ui::widgets::actions::ControlSize;
 use crate::ui::widgets::anchored_popover::under_anchor;
+use crate::ui::widgets::layout::PopoverSurface;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use gpui_kit::{AnyElement, Bounds, Window, point, px, size};
 
@@ -67,25 +68,21 @@ pub(crate) fn overlay(
         }
         ContextMenu::Background { .. } => arrange_row(this.clone()),
     };
-    let mut list = claim_presses(
+    // The face is the kit's menu popover (p4 gap2 r6, strong edge over the
+    // overlay surface); the positioned element around it keeps the id tests
+    // address, the occlusion and the press claim.
+    let mut surface = PopoverSurface::menu("context-menu-surface").width(width);
+    surface = surface.children(body.drain(..));
+    let list = claim_presses(
         div()
             .id("context-menu")
             .absolute()
             .left(px(placed.left))
             .top(px(placed.top))
-            .w(px(width))
-            .flex()
-            .flex_col()
-            .gap(px(theme::SPACE_0_5))
-            .p(px(theme::SPACE_1_5))
-            .rounded(px(theme::RADIUS_MD))
-            .border_1()
-            .border_color(theme::BORDER_STRONG)
-            .bg(theme::SURFACE)
             .occlude()
+            .child(surface)
             .gpui_test_observe(),
     );
-    list = list.children(body.drain(..));
 
     occluding_page(
         "context-menu-page",
@@ -111,14 +108,14 @@ impl ContextMenu {
 
 /// The menu's height per kind, for placing it: the swatch row, the hairline
 /// and the three identity rows over a node, or the single arrange row over
-/// the background — plus the box's own padding, gaps and border. Kept in
-/// step with the rows `overlay` builds.
+/// the background — plus the kit menu face's own padding (p4) and border.
+/// Kept in step with the rows `overlay` builds.
 fn menu_height(menu: &ContextMenu) -> f32 {
     let rows = match menu {
         ContextMenu::Node { .. } => SWATCH + theme::HAIRLINE_W + 3. * ROW_H + 4. * theme::SPACE_0_5,
         ContextMenu::Background { .. } => ROW_H,
     };
-    rows + 2. * theme::SPACE_1_5 + 2. * theme::HAIRLINE_W
+    rows + 2. * theme::SPACE_1 + 2. * theme::HAIRLINE_W
 }
 
 /// The identity actions over a node: delete, inspector, rename — the same
