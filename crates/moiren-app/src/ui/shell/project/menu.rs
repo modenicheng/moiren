@@ -16,66 +16,53 @@ pub(in crate::ui::shell) fn menu(shell: &StudioShell, cx: &Context<StudioShell>)
     let save_pending = shell.project_io.busy || shell.state.read(cx).pending_request;
     let current = shell.project_io.path.clone();
     let recents = shell.preferences.values.recent_projects.clone();
-    let mut popover = claim_presses(
-        div()
-            .id("project-popover")
-            .absolute()
-            .top(px(theme::TOOLBAR_HEIGHT))
-            .left(px(32.))
-            .w(px(280.))
-            .p(px(theme::SPACE_3))
-            .flex()
-            .flex_col()
-            .gap(px(theme::SPACE_2))
-            .bg(theme::SURFACE)
-            .border_1()
-            .border_color(theme::BORDER)
-            .rounded(px(theme::RADIUS_MD))
-            .occlude()
-            .gpui_test_observe(),
-    )
-    .child(heading(shell.project_io.name.clone()))
-    .child(label(
-        shell
-            .project_io
-            .path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| t!("Not saved to disk").into()),
-    ))
-    .child(
-        button("open-project", t!("Open project…"))
-            .disabled(shell.project_io.busy)
-            .on_click({
-                let this = this.clone();
-                move |_, _, cx| this.update(cx, |s, cx| s.open_project(cx))
-            }),
-    )
-    .child(
-        button("save-project", t!("Save project"))
-            .disabled(save_pending)
-            .on_click({
-                let this = this.clone();
-                move |_, _, cx| this.update(cx, |s, cx| s.save_project(false, cx))
-            }),
-    )
-    .child(
-        button("save-project-as", t!("Save project as…"))
-            .disabled(save_pending)
-            .on_click({
-                let this = this.clone();
-                move |_, _, cx| this.update(cx, |s, cx| s.save_project(true, cx))
-            }),
-    );
+    // The face is the kit's panel popover (p12 gap8 r6, strong edge over the
+    // overlay surface); the positioned element around it keeps the id tests
+    // address, the occlusion and the press claim.
+    let mut surface = PopoverSurface::panel("project-popover-surface")
+        .width(280.)
+        .child(heading(shell.project_io.name.clone()))
+        .child(label(
+            shell
+                .project_io
+                .path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| t!("Not saved to disk").into()),
+        ))
+        .child(
+            button("open-project", t!("Open project…"))
+                .disabled(shell.project_io.busy)
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, cx| this.update(cx, |s, cx| s.open_project(cx))
+                }),
+        )
+        .child(
+            button("save-project", t!("Save project"))
+                .disabled(save_pending)
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, cx| this.update(cx, |s, cx| s.save_project(false, cx))
+                }),
+        )
+        .child(
+            button("save-project-as", t!("Save project as…"))
+                .disabled(save_pending)
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, cx| this.update(cx, |s, cx| s.save_project(true, cx))
+                }),
+        );
     if !recents.is_empty() {
-        popover = popover.child(label(t!("Recent projects")));
+        surface = surface.child(label(t!("Recent projects")));
         for (index, path) in recents.iter().enumerate() {
             let name = path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
             let is_current = current.as_ref() == Some(path);
-            popover = popover.child(
+            surface = surface.child(
                 button(SharedString::from(format!("recent-project-{index}")), name)
                     .full_width()
                     .justify_start()
@@ -91,10 +78,10 @@ pub(in crate::ui::shell) fn menu(shell: &StudioShell, cx: &Context<StudioShell>)
             );
         }
     }
-    let popover = popover
-        .when_some(shell.project_io.message.clone(), |v, message| {
+    let surface = surface
+        .when_some(shell.project_io.message.clone(), |surface, message| {
             let text = message_text(&message);
-            v.child(
+            surface.child(
                 div()
                     .id("project-status-message")
                     .aria_label(text.clone())
@@ -103,6 +90,16 @@ pub(in crate::ui::shell) fn menu(shell: &StudioShell, cx: &Context<StudioShell>)
             )
         })
         .child(label(t!("Opening a project keeps audio stopped.")));
+    let popover = claim_presses(
+        div()
+            .id("project-popover")
+            .absolute()
+            .top(px(theme::TOOLBAR_HEIGHT))
+            .left(px(32.))
+            .occlude()
+            .child(surface)
+            .gpui_test_observe(),
+    );
     occluding_page(
         "project-menu-page",
         true,

@@ -267,9 +267,10 @@ fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl Int
         );
     }
     let this = cx.entity();
-    card("export-create-panel")
+    CardShell::stack()
+        .id("export-create-panel")
         .gap(px(theme::SPACE_3))
-        .child(section_title(t!("Create virtual device")))
+        .child(SectionTitle::group(t!("Create virtual device")))
         .child(settings::row(&t!("Type"), choices))
         .child(settings::row(&t!("Channels"), channels))
         .child(label(t!(
@@ -322,7 +323,6 @@ fn creation_controls(shell: &StudioShell, cx: &Context<StudioShell>) -> impl Int
                         }),
                 ),
         )
-        .gpui_test_observe()
 }
 
 fn device_status(
@@ -381,7 +381,8 @@ fn export_row(
     let graph = &snapshot.graph;
     let id = status.intent.endpoint_id;
     let desired = graph.exports.iter().find(|export| export.endpoint_id == id);
-    let mut row = card(SharedString::from(format!("export-row-{id}")))
+    let mut row = CardShell::stack()
+        .id(SharedString::from(format!("export-row-{id}")))
         .gap(px(theme::SPACE_3))
         .child(heading(status.intent.name.clone()).min_w_0().truncate())
         .child(caption(format!(
@@ -512,7 +513,7 @@ fn export_row(
             .flex()
             .flex_col()
             .gap(px(theme::SPACE_2))
-            .child(section_title(t!("Users")));
+            .child(SectionTitle::group(t!("Users")));
         if users.is_empty() {
             block = block.child(
                 div()
@@ -549,5 +550,5 @@ fn export_row(
                 ));
         }
     }
-    row.gpui_test_observe()
+    row
 }

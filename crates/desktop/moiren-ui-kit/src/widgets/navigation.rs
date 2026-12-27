@@ -74,10 +74,13 @@ impl RenderOnce for WindowControlButton {
         let close = matches!(self.action, WindowAction::Close);
         let skin = Skin {
             normal,
+            // The close face is a light danger red: the white accent ink
+            // sinks into it (WCAG 2.8:1), so hover wears the dark ink like
+            // every danger skin; the pressed red is dark enough for white.
             hover: Paint::new(
-                if close { theme::DANGER } else { t::RAISED },
+                if close { t::CLOSE_HOVER } else { t::RAISED },
                 if close {
-                    t::ON_ACCENT
+                    t::CLOSE_HOVER_FG
                 } else {
                     theme::TEXT_FAINT
                 },
@@ -90,7 +93,7 @@ impl RenderOnce for WindowControlButton {
                     theme::WINDOW_BG
                 },
                 if close {
-                    t::ON_ACCENT
+                    t::CLOSE_PRESSED_FG
                 } else {
                     theme::TEXT_FAINT
                 },

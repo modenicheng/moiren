@@ -42,7 +42,7 @@ pub(super) fn card(
     shell: &StudioShell,
     library: Arc<PluginLibrary>,
     cx: &Context<StudioShell>,
-) -> Div {
+) -> impl IntoElement {
     let state = &shell.settings.plugins;
     let search = state.search.read(cx).value();
     let query = search.trim().to_lowercase();

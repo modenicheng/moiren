@@ -8,11 +8,15 @@ use std::borrow::Cow;
 pub(crate) struct ActionAssets;
 
 /// Register at application startup, so font availability does not change the design.
+/// Both faces ship in the binary: Inter for the UI roles, Cascadia Mono for
+/// every numeric readout (Windows 10 has no Cascadia Mono, and gpui's font
+/// fallback never reaches another monospace face — a missing mono family
+/// would silently put proportional digits in the level and dB columns).
 pub(crate) fn register_fonts(cx: &App) -> Result<()> {
-    cx.text_system()
-        .add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/Inter.ttf"
-        ))])
+    cx.text_system().add_fonts(vec![
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/CascadiaMono.ttf")),
+    ])
 }
 
 impl AssetSource for ActionAssets {
@@ -396,5 +400,114 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test"))]
+mod font_tests {
+    use super::*;
+    use moiren_ui_kit::theme::{FONT_MONO, FONT_UI};
+
+    /// The embedded files are the ones the provenance README documents, by
+    /// size: a stray replacement of either font is caught before it ships.
+    #[test]
+    fn embedded_font_bytes_match_the_documented_files() {
+        assert_eq!(
+            include_bytes!("../../../assets/fonts/Inter.ttf").len(),
+            803_384
+        );
+        assert_eq!(
+            include_bytes!("../../../assets/fonts/CascadiaMono.ttf").len(),
+            371_352
+        );
+    }
+
+    /// One table's bytes out of a TrueType font's table directory (sfnt
+    /// version 1.0: numTables at 4, 16-byte records from 12).
+    fn sfnt_table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+        if &font[0..4] != b"\x00\x01\x00\x00" {
+            return None;
+        }
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        (0..tables).find_map(|i| {
+            let record = font.get(12 + 16 * i..12 + 16 * i + 16)?;
+            (record[0..4] == *tag).then(|| {
+                let offset = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+                let length = u32::from_be_bytes(record[12..16].try_into().unwrap()) as usize;
+                &font[offset..offset + length]
+            })
+        })
+    }
+
+    /// The family names a Windows text system resolves the font by: every
+    /// Windows-platform (ID 3) name-ID-1 string in the `name` table,
+    /// UTF-16BE, decoded.
+    fn family_names(font: &[u8]) -> Vec<String> {
+        let Some(name) = sfnt_table(font, b"name") else {
+            return Vec::new();
+        };
+        let count = u16::from_be_bytes([name[2], name[3]]) as usize;
+        let strings = u16::from_be_bytes([name[4], name[5]]) as usize;
+        (0..count)
+            .filter_map(|i| {
+                let record = name.get(6 + 12 * i..6 + 12 * i + 12)?;
+                let platform = u16::from_be_bytes([record[0], record[1]]);
+                let name_id = u16::from_be_bytes([record[6], record[7]]);
+                if platform != 3 || name_id != 1 {
+                    return None;
+                }
+                let length = u16::from_be_bytes([record[8], record[9]]) as usize;
+                let offset = u16::from_be_bytes([record[10], record[11]]) as usize;
+                let start = strings + offset;
+                let text = name.get(start..start + length)?;
+                let units: Vec<u16> = text
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| u16::from_be_bytes(*pair))
+                    .collect();
+                String::from_utf16(&units).ok()
+            })
+            .collect()
+    }
+
+    /// Both embedded families parse, under the names the text roles ask
+    /// for. The headless test platform keeps no font list, so the families
+    /// are read from the fonts themselves: the `name` table's Windows
+    /// family name is what DirectWrite registers the face under, and the
+    /// variable `fvar` table is what the 600 weight role instances.
+    #[test]
+    fn embedded_fonts_parse_into_their_role_families() {
+        let inter = include_bytes!("../../../assets/fonts/Inter.ttf");
+        let cascadia = include_bytes!("../../../assets/fonts/CascadiaMono.ttf");
+        assert!(
+            family_names(inter).iter().any(|name| name == FONT_UI),
+            "Inter must register as {FONT_UI:?}: {:?}",
+            family_names(inter)
+        );
+        assert!(
+            family_names(cascadia).iter().any(|name| name == FONT_MONO),
+            "Cascadia Mono must register as {FONT_MONO:?}: {:?}",
+            family_names(cascadia)
+        );
+        for tag in [
+            b"cmap", b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"name", b"fvar",
+        ] {
+            assert!(sfnt_table(inter, tag).is_some(), "Inter lacks {tag:?}");
+            assert!(
+                sfnt_table(cascadia, tag).is_some(),
+                "Cascadia Mono lacks {tag:?}"
+            );
+        }
+    }
+
+    /// The registration path itself runs clean against a text system: one
+    /// `add_fonts` with both faces. The headless platform's text system
+    /// accepts the bytes without keeping a font list, so the family check
+    /// is the byte-level test above.
+    #[gpui_kit::test]
+    fn register_fonts_installs_both_faces_in_one_call(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| register_fonts(cx).expect("register the embedded fonts"));
     }
 }

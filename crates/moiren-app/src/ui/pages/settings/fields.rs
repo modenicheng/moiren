@@ -91,10 +91,14 @@ fn field_layout(title: &str, note: Option<SharedString>, value: impl IntoElement
         .child(value)
 }
 
-/// The settings row's vertical inset, deliberately off the spacing grid:
-/// measured against the 1 px hairline dividers between rows ([`rows`]) so
-/// the row's label and control sit at the page's reading rhythm.
-const ROW_PAD_Y: f32 = 7.;
+/// The settings form row's vertical inset, deliberately off the spacing
+/// grid: measured against the 1 px hairline dividers between rows
+/// ([`rows`]) so the row's label and control sit at the page's reading
+/// rhythm. Its own small token on purpose — the interactive form row (a
+/// 28 px control plus this inset on each side, wrapping) is not the
+/// read-only `PropertyRow`, whose 28 px minimum the inspector's detail rows
+/// share; the two are not merged.
+const FIELD_ROW_PAD_Y: f32 = 7.;
 
 /// A settings row: name on the left, the control that changes it on the
 /// right. Dividers between rows come from [`rows`].
@@ -118,7 +122,7 @@ fn row_layout(title: &str, note: Option<SharedString>, control: impl IntoElement
         .items_center()
         .justify_between()
         .gap(px(theme::SPACE_3))
-        .py(px(ROW_PAD_Y))
+        .py(px(FIELD_ROW_PAD_Y))
         .child(title_label(title, note))
         .child(control)
 }

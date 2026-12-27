@@ -281,6 +281,8 @@ Geometry：`radius/xs = 2`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 8`
 
 当前 Figma 使用 Inter 与 Cascadia Mono。早期文档出现 Segoe UI Variable、JetBrains Mono 或旧配色，不能混合为新的统一规格。Windows 字体回退与实际渲染应在实现阶段验证。
 
+Figma 侧的文字样式：
+
 | 样式 | 字体与字重 | 字号 / 行高，px |
 | --- | --- | --- |
 | `UI/Title` | Inter，600 | 20 / 26 |
@@ -292,6 +294,23 @@ Geometry：`radius/xs = 2`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 8`
 | `Mono/Metric` | Cascadia Mono，400 | 11 / 14 |
 | `Mono/Metric Small` | Cascadia Mono，400 | 10 / 12 |
 | `Mono/Value` | Cascadia Mono，600 | 12 / 16 |
+
+代码侧以排印角色为准（`moiren_ui_kit::theme::TextRole`，`RoleText::text_role` 一次应用字族、字号、行高与字重，调用点不再拼四个松散常量）：
+
+| 角色 | 字体与字重 | 字号 / 行高，px | 用途 |
+| --- | --- | --- | --- |
+| `Title` | Inter，700 | 20 / 26 | 预留，仅画廊 |
+| `Heading` | Inter，700 | 15 / 20 | 页面 / 设备 / 托盘标题、空态标题 |
+| `Body` | Inter，400 | 13 / 18 | 根正文、Large 按钮；卡片内分组标题（`SectionTitle::group`）以 700 渲染 |
+| `Label` | Inter，400 | 12 / 16 | 标签、按钮、名称、状态栏项、弹层行 |
+| `LabelStrong` | Inter，700 | 12 / 16 | 条名、节 / 组标题、kicker、caption、徽标、强调页签 |
+| `LabelSm` | Inter，400 | 11 / 14 | 仅托盘绑定行 |
+| `MetricXs` | Cascadia Mono，400 | 10 / 12 | 尺标、通道标签、芯片 / 端口提示 |
+| `MetricSm` | Cascadia Mono，400 | 11 / 14 | 画布旋钮读数、只读属性行的等宽值 |
+| `Metric` | Cascadia Mono，400 | 12 / 16 | 状态栏只读读数、面板线程率 / CPU、媒体计时 |
+| `Value` | Cascadia Mono，600 | 12 / 16 | 拨盘 / 推子值、录制时钟、混音条增益 |
+
+规则：Inter 只用 400 / 700——Microsoft YaHei 回退没有 500 / 600 档，500 会吸附到 400、600 到 700，同一行中英混排会因此出现两种字重；Cascadia Mono 只用 400 / 600，全仓字重三档。中文 ≥12 px（仅托盘绑定行 11 px 例外），ASCII / 数字地板 10 px；等宽只用于数字、单位与短标签。Inter 与 Cascadia Mono 都内嵌于应用并在同一次 `add_fonts` 注册（`crates/moiren-app/assets/fonts/`，SIL OFL 1.1，随附许可证），组件几何与等宽列不依赖系统已装字体（Windows 10 没有 Cascadia Mono，gpui 的字族回退也不会落到另一款等宽字体）。
 
 数值使用等宽字体，避免电平、dB、Hz、revision 和 frame 更新时横向跳动。显示单位与正负号，并区分 `−∞`（增益为零，或实测电平已到显示下限）与 `—`（未知）。移植旧设计时不机械保留过小字号；在 100% 下检查标签与刻度可读性。
 
@@ -316,6 +335,8 @@ Geometry：`radius/xs = 2`、`radius/sm = 4`、`radius/md = 6`、`radius/lg = 8`
 标准按钮包括 Small / Medium / Large，以及 Default、Hover、Pressed、Focus、Disabled 等适用变体。选择状态、错误状态、Tooltip、Menu、Dialog、Toast、Empty / Loading / Error 等使用各自公共组件。
 
 **桌面实现约定（GPUI）**：先找 [共享控件](crates/desktop/moiren-ui-kit/src/widgets/)，缺少表现形式先扩展原组件。页面负责数据、动作、可用条件与布局，不再按页面复制颜色、焦点环和按下态。主窗口和托盘都通过 [同一主题入口](crates/moiren-app/src/ui/theme.rs) 初始化；切换基础主题后须重新应用工作站配色。
+
+**布局原语（`moiren_ui_kit::widgets::layout`）**：面板左轨、阅读列、卡片壳、节标题、只读属性行与浮层壳是 kit 的纯视觉 `IntoElement`——`Rail`、`ReadingColumn`、`CardShell::{stack, group}`、`SectionTitle::{group, rail, caption}`、`PropertyRow`、`PopoverSurface::{panel, menu}`——零事件回调、零 `ScrollHandle`、不读应用状态、不在根上带 `flex_1` 或尺寸；每个元素原语实现 `Styled`，调用方用 `.gap(px(..))`、`.pb(..)` 在角色默认值之上精修。事件必须留在同一元素上的位点用皮肤函数（状态栏项的 `status_item_skin(el, open, fill)`：id、hover / click 与 150 / 220 / 140 ms 状态机仍在调用方元素上）。规则：左轨只有两级，16（`RAIL_PAD`，面板直属的按钮 / caption / 空态）与 24（`RAIL_CONTENT`，节标题与节正文），Library 的 gutter 同为 16、模板卡自留 8 使正文落 24；680（`READING_COLUMN`）是唯一版心，Devices 页签组与内容列同其左缘；卡片只有 `Stack`（四边 16）与 `Group`（px16 pt12 pb4 gap10）两种内边距，r6 + 1px `border/hairline` + `surface/panel`；只读属性行 `PropertyRow` 固定 88 px 标签列、最小高 28 px，`Text` 左对齐与 `.mono()` 等宽右对齐共用同一值列起点，Settings 的交互表单行保留独立小令牌 `FIELD_ROW_PAD_Y = 7`，两者不合并；浮层壳两型——`Panel`（p12 gap8）与 `Menu`（p4 gap2，裁切到圆角）——r6 + 1px `border/strong` + `surface/overlay`，Tray 是独立顶层窗口不套；定位、`under_anchor` / `occluding_page` / Escape / 关闭计时器全部留在调用方的定位元素上，浮层壳只管壳。单一滚动域：每个表面只有一个页面级滚动容器，overlay 滚动条是它的兄弟——Inspector 由 `InspectorView` 独占滚动条与缓存键里的 offset，`panel_host` 只是定宽列，不再包第二层 `scroll_region`。
 
 | 意图 | 实现与边界 |
 | --- | --- |
@@ -518,7 +539,7 @@ Settings 负责 Audio、Interface、Plugins、Diagnostics 四个页签对应的�
 | --- | --- |
 | [src/ui/shell.rs](crates/moiren-app/src/ui/shell.rs) 与 [src/ui/shell/](crates/moiren-app/src/ui/shell/) | 公共 shell、各工作区、Settings、项目文件操作与 native capture |
 | [kit/theme.rs](crates/desktop/moiren-ui-kit/src/theme.rs) 与 [theme/controls.rs](crates/desktop/moiren-ui-kit/src/theme/controls.rs) | 共享语义令牌（Primitives → Semantic Tokens，含独立 `meter` 调色板）、字体与控件尺寸阶梯；[app/theme.rs](crates/moiren-app/src/ui/theme.rs) 转导出并校验插件栏配色 |
-| [kit/widgets/](crates/desktop/moiren-ui-kit/src/widgets/) | 按钮、导航、推子、分段控件、弹层、滚动条与 `ActionIcon` 路径 |
+| [kit/widgets/](crates/desktop/moiren-ui-kit/src/widgets/) | 按钮、导航、推子、分段控件、弹层、滚动条、布局原语（`layout.rs`）与 `ActionIcon` 路径 |
 | [app/widgets/](crates/moiren-app/src/ui/widgets/) | 图标资源与字体注册、真实电平组件、旋钮 |
 | [src/ui/state.rs](crates/moiren-app/src/ui/state.rs) | 服务快照投影、候选资源、请求与确认反馈 |
 | [src/ui/monitoring.rs](crates/moiren-app/src/ui/monitoring.rs) | 按窗口、页面、滚动可见性管理独立输入/输出订阅与节点电平表 |

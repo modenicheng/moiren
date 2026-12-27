@@ -20,6 +20,7 @@ use gpui_kit::component;
 use gpui_kit::{Hsla, hsla};
 
 pub mod controls;
+pub mod text;
 
 // ─── Semantic color tokens ─────────────────────────────────────────────────
 
@@ -359,11 +360,12 @@ pub mod typography {
     /// Mono/Metric Small's tight box.
     pub const LINE_METRIC_SMALL: f32 = 12.;
 
-    /// One text role from FRONTEND §5.4: family, size, line height and weight
-    /// resolved together, so a role is applied whole and not assembled from
-    /// four loose constants at the call site. The roles are the Design System
-    /// v2 primitives the typography pass migrates call sites onto; they do
-    /// not change any existing 8/9 px dense readout by themselves.
+    /// One text role from the role table (FRONTEND §5.4): family, size, line
+    /// height and weight resolved together, so a role is applied whole and not
+    /// assembled from four loose constants at the call site. Each named style
+    /// below is one [`TextRole`] resolved through [`text::style`]; the weight
+    /// ladders stay closed — Inter 400 / 700 (the YaHei fallback has no 500 or
+    /// 600 step), Cascadia Mono 400 / 600.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct TextStyle {
         pub family: &'static str,
@@ -373,41 +375,18 @@ pub mod typography {
     }
 
     /// `UI/Title`.
-    pub const TITLE: TextStyle = TextStyle {
-        family: FONT_UI,
-        size: TEXT_TITLE,
-        line_height: LINE_TITLE,
-        weight: FontWeight::SEMIBOLD,
-    };
+    pub const TITLE: TextStyle = style(TextRole::Title);
     /// `UI/Heading`.
-    pub const HEADING: TextStyle = TextStyle {
-        family: FONT_UI,
-        size: TEXT_LG,
-        line_height: LINE_HEADING,
-        weight: FontWeight::SEMIBOLD,
-    };
+    pub const HEADING: TextStyle = style(TextRole::Heading);
     /// `UI/Body`.
-    pub const BODY: TextStyle = TextStyle {
-        family: FONT_UI,
-        size: TEXT_MD,
-        line_height: LINE_BODY,
-        weight: FontWeight::NORMAL,
-    };
+    pub const BODY: TextStyle = style(TextRole::Body);
     /// `UI/Label`.
-    pub const LABEL: TextStyle = TextStyle {
-        family: FONT_UI,
-        size: TEXT_SM,
-        line_height: LINE_LABEL,
-        weight: FontWeight::MEDIUM,
-    };
+    pub const LABEL: TextStyle = style(TextRole::Label);
     /// `UI/Label Small`.
-    pub const LABEL_SMALL: TextStyle = TextStyle {
-        family: FONT_UI,
-        size: TEXT_CAPTION,
-        line_height: LINE_CAPTION,
-        weight: FontWeight::MEDIUM,
-    };
-    /// `UI/Caption`.
+    pub const LABEL_SMALL: TextStyle = style(TextRole::LabelSm);
+    /// `UI/Caption`: the 10 px step of the ladder. No text role maps to it — a
+    /// role that carries Chinese never drops below 12 px — so it stays a loose
+    /// constant for the dense readouts that have not migrated yet.
     pub const CAPTION: TextStyle = TextStyle {
         family: FONT_UI,
         size: TEXT_XS,
@@ -415,30 +394,18 @@ pub mod typography {
         weight: FontWeight::NORMAL,
     };
     /// `Mono/Metric`.
-    pub const MONO_METRIC: TextStyle = TextStyle {
-        family: FONT_MONO,
-        size: TEXT_CAPTION,
-        line_height: LINE_CAPTION,
-        weight: FontWeight::NORMAL,
-    };
+    pub const MONO_METRIC: TextStyle = style(TextRole::MetricSm);
     /// `Mono/Metric Small`.
-    pub const MONO_METRIC_SMALL: TextStyle = TextStyle {
-        family: FONT_MONO,
-        size: TEXT_XS,
-        line_height: LINE_METRIC_SMALL,
-        weight: FontWeight::NORMAL,
-    };
+    pub const MONO_METRIC_SMALL: TextStyle = style(TextRole::MetricXs);
     /// `Mono/Value`.
-    pub const MONO_VALUE: TextStyle = TextStyle {
-        family: FONT_MONO,
-        size: TEXT_SM,
-        line_height: LINE_LABEL,
-        weight: FontWeight::SEMIBOLD,
-    };
+    pub const MONO_VALUE: TextStyle = style(TextRole::Value);
+
+    pub use super::text::{RoleText, TextRole, style};
 }
 pub use typography::{
-    FONT_MONO, FONT_UI, LINE_BODY, LINE_CAPTION, LINE_HEADING, LINE_LABEL, LINE_TITLE,
-    TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_MICRO, TEXT_SM, TEXT_TINY, TEXT_TITLE, TEXT_XS,
+    FONT_MONO, FONT_UI, LINE_BODY, LINE_CAPTION, LINE_HEADING, LINE_LABEL, LINE_TITLE, RoleText,
+    TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_MICRO, TEXT_SM, TEXT_TINY, TEXT_TITLE, TEXT_XS, TextRole,
+    TextStyle,
 };
 
 /// Applies [`alpha::HALO`] to `color`.
@@ -470,6 +437,27 @@ pub const CANVAS_GRID: f32 = 24.;
 /// the devices page's lists). Workstation surfaces that browse documents of
 /// cards share one measure instead of drifting apart per page.
 pub const READING_COLUMN: f32 = 680.;
+
+// ─── Layout primitives (audit 2026-12-27 §1.2) ─────────────────────────────
+// The geometry the pure-visual primitives in `widgets::layout` resolve, so
+// a surface that still lays itself out reads the same numbers the primitives
+// do. None of these is a cache root, a scroll owner or a width spring.
+
+/// The panel-level left rail (`RAIL_PAD`): a panel's direct children — its
+/// buttons, captions and empty states — sit this far from its edge.
+pub const RAIL_PAD: f32 = 16.;
+/// The content rail (`RAIL_CONTENT`): section titles and section bodies sit
+/// one step deeper. Two steps and no third — the Inspector's 16 / 24 / 30
+/// ladder collapses to these two.
+pub const RAIL_CONTENT: f32 = 24.;
+/// A read-only property row's fixed label column, so every value in a group
+/// starts at the same x however long its label is.
+pub const PROPERTY_LABEL_WIDTH: f32 = 88.;
+/// A read-only property row's minimum height: the 16 px label box plus its
+/// 6 px vertical padding. A row may grow (a wrapped value) but never shrink.
+pub const PROPERTY_ROW_MIN_HEIGHT: f32 = 28.;
+/// The status bar item's hover target height inside the 28 px bar.
+pub const STATUS_ITEM_HEIGHT: f32 = 22.;
 
 // ─── Chrome and window geometry (design 21 §1.3) ───────────────────────────
 /// A workspace page's own toolbar strip (the Devices page's tab row).
@@ -808,6 +796,31 @@ mod tests {
         }
     }
 
+    /// The sixth red-on-white violation (audit 2026-12-27, `WindowControlButton`):
+    /// the close button's hover face is the danger fill, and its ink is the
+    /// dark one — the white accent ink it used to wear reads 2.8:1 on it.
+    /// `WindowControlButton` paints from these same constants, so the skin
+    /// and the test cannot drift apart. The pressed face keeps the white ink
+    /// because its red is dark enough for it.
+    #[test]
+    fn window_control_close_skin_reaches_aa_contrast() {
+        assert_eq!(rgb8(controls::CLOSE_HOVER), rgb8(status::DANGER));
+        assert!(
+            contrast(controls::CLOSE_HOVER_FG, controls::CLOSE_HOVER) >= 4.5,
+            "close hover ink must clear AA on the danger fill"
+        );
+        assert!(
+            contrast(fg::ON_ACCENT, controls::CLOSE_HOVER) < 4.5,
+            "the white ink must stay evidence for why hover changed"
+        );
+        assert!(
+            contrast(controls::CLOSE_PRESSED_FG, controls::CLOSE_PRESSED) >= 4.5,
+            "close pressed ink must clear AA on the pressed red"
+        );
+        assert!(same_color(controls::CLOSE_HOVER_FG, fg::ON_DANGER));
+        assert!(same_color(controls::CLOSE_PRESSED_FG, fg::ON_ACCENT));
+    }
+
     /// The semantic tokens pin their documented values (FRONTEND.md §5.2),
     /// so a stray edit to a literal turns the matching HEX red here instead
     /// of drifting silently through every surface that reads it.
@@ -1006,5 +1019,49 @@ mod tests {
         assert_eq!(LABEL.family, FONT_UI);
         assert_eq!(MONO_VALUE.weight, gpui_kit::FontWeight::SEMIBOLD);
         assert_eq!(BODY.weight, gpui_kit::FontWeight::NORMAL);
+    }
+
+    /// Every named style is its text role, resolved once: the loose constants
+    /// a not-yet-migrated call site reads and the role a migrated one applies
+    /// paint the same pixels.
+    #[test]
+    fn named_styles_resolve_their_text_roles() {
+        use typography::*;
+        for (named, role) in [
+            (TITLE, TextRole::Title),
+            (HEADING, TextRole::Heading),
+            (BODY, TextRole::Body),
+            (LABEL, TextRole::Label),
+            (LABEL_SMALL, TextRole::LabelSm),
+            (MONO_METRIC, TextRole::MetricSm),
+            (MONO_METRIC_SMALL, TextRole::MetricXs),
+            (MONO_VALUE, TextRole::Value),
+        ] {
+            assert_eq!(named, style(role), "{role:?}");
+        }
+        // The emphasized label and the plain label share one line box; only
+        // the weight separates them.
+        assert_eq!(style(TextRole::LabelStrong).line_height, LINE_LABEL);
+        assert_eq!(style(TextRole::LabelStrong).size, TEXT_SM);
+        // The metric ladder: 10 / 11 / 12 in the mono face, each in the box
+        // the ladder already pairs with that size.
+        assert_eq!(style(TextRole::Metric).line_height, LINE_LABEL);
+        assert_eq!(
+            style(TextRole::Value).weight,
+            gpui_kit::FontWeight::SEMIBOLD
+        );
+    }
+
+    /// The layout primitives resolve from these numbers; pin them so a stray
+    /// edit turns red here instead of moving every rail, row and item.
+    #[test]
+    fn layout_primitive_geometry_pins_its_values() {
+        assert_eq!(READING_COLUMN, 680.);
+        assert_eq!(RAIL_PAD, space::SPACE_4);
+        assert_eq!(RAIL_CONTENT, space::SPACE_6);
+        assert_eq!(PROPERTY_LABEL_WIDTH, 88.);
+        assert_eq!(PROPERTY_ROW_MIN_HEIGHT, 28.);
+        assert_eq!(STATUS_ITEM_HEIGHT, 22.);
+        assert_eq!(stroke::FOCUS_RING_W, 2.);
     }
 }

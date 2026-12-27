@@ -12,6 +12,7 @@ use super::pages::{self, Page, WorkspaceView};
 pub(crate) use super::pages::{devices, graph, matrix, mixer, settings};
 pub(crate) use super::state::UiState;
 pub(crate) use super::theme;
+pub(crate) use super::theme::RoleText;
 pub(crate) use super::widgets::action_assets::ActionIcon;
 pub(crate) use super::widgets::action_assets::{ActionAssets, register_fonts};
 pub(crate) use super::widgets::actions::{ActionButton, ButtonVariant, ControlSize, IconButton};

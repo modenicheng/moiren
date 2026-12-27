@@ -7,7 +7,6 @@ use moiren_core::graph::NodeKind;
 #[gpui_kit::test]
 fn ducker_card_and_inspector_edit_the_same_fixed_depth(cx: &mut gpui_kit::TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
-    cx.update(|window, _| window.resize(size(px(1600.), px(1400.))));
     let id = add_node(&view, cx, NodeKind::Ducker);
     view.update(cx, |shell, cx| {
         shell.selection.node = Some(id);
@@ -76,6 +75,22 @@ fn ducker_card_and_inspector_edit_the_same_fixed_depth(cx: &mut gpui_kit::TestAp
         window.render_frame(cx);
         window.click("inspector-ducker-advanced-toggle", cx);
         window.render_frame(cx);
+    });
+    // The harness window is the test display's 1920 x 1080 (a `resize` here
+    // never reaches the platform), and with the 12 px text roles the Ducker
+    // column — 28 px read-only rows, 16 px captions — is taller than the
+    // inspector viewport. Scroll the panel to its end, as a user would,
+    // before checking the Advanced group's last row.
+    view.update(cx, |shell, cx| {
+        shell
+            .inspector
+            .read(cx)
+            .scroll
+            .set_offset(point(px(0.), px(-2000.)));
+        cx.notify();
+    });
+    render(cx);
+    cx.update(|window, _| {
         for key in [
             "ducker-hysteresis-dial",
             "ducker-link-dial",

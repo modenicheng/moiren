@@ -221,7 +221,7 @@ fn channel_mapper_controls(
                                 )
                                 .on_click(edit(cx.entity(), up)),
                             )
-                            .child(detail("", format!("{value:+.2}")))
+                            .child(mono_readout(format!("{value:+.2}")))
                             .child(
                                 button(
                                     format!("channel-map-matrix-out-{output}-in-{input}-down"),
