@@ -61,8 +61,8 @@ impl RenderOnce for SegmentedControl {
             .self_start()
             .rounded(px(theme::RADIUS_SM))
             .border_1()
-            .border_color(theme::BORDER)
-            .bg(theme::WINDOW_BG)
+            .border_color(theme::border::DEFAULT)
+            .bg(theme::surface::CANVAS)
             .overflow_hidden();
         for (index, (title, selected, handler)) in self.segments.into_iter().enumerate() {
             // The shell's `button()` helper is `ActionButton::new(..)

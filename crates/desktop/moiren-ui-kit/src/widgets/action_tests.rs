@@ -33,10 +33,12 @@ impl Render for Actions {
             )
             .child(
                 IconButton::new("icon", "Settings", ActionIcon::Settings)
+                    .tooltip("Open settings")
                     .on_click(move |_, _, _| icon_count.set(icon_count.get() + 1)),
             )
             .child(
                 WindowControlButton::new("window", WindowAction::Minimize)
+                    .tooltip("Minimize window")
                     .on_click(move |_, _, _| window_count.set(window_count.get() + 1)),
             )
             .child(
@@ -47,6 +49,7 @@ impl Render for Actions {
             .child(
                 ToggleIconButton::new("toggle", "Monitor", ActionIcon::Settings)
                     .selected(self.selected)
+                    .tooltip("Toggle monitor")
                     .on_change(move |value, _, _, _| request.set(Some(value))),
             )
             .child(
@@ -69,7 +72,11 @@ impl Render for Actions {
                             .child(ActionButton::new("flat", "Mute").group_cell().choice(false)),
                     ),
             )
-            .child(WorkspaceTab::new("selected-tab", "Graph").active(true))
+            .child(
+                WorkspaceTab::new("selected-tab", "Graph")
+                    .active(true)
+                    .tooltip("Graph workspace"),
+            )
             .child(WorkspaceTab::new("disabled-tab", "Devices").enabled(false))
     }
 }
@@ -170,16 +177,44 @@ fn workspace_selection_is_exposed_and_disabled_tab_cannot_focus(cx: &mut gpui_ki
 struct Sizes;
 impl Render for Sizes {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_col().children(
-            [
-                ControlSize::Xs,
-                ControlSize::Small,
-                ControlSize::Medium,
-                ControlSize::Large,
-            ]
-            .into_iter()
-            .map(|size| ActionButton::new(format!("{size:?}"), "Apply on next start").size(size)),
-        )
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(
+                [
+                    ControlSize::Xs,
+                    ControlSize::Small,
+                    ControlSize::Medium,
+                    ControlSize::Large,
+                ]
+                .into_iter()
+                .map(|size| {
+                    ActionButton::new(format!("{size:?}"), "Apply on next start").size(size)
+                }),
+            )
+            .children(
+                [
+                    ControlSize::Xs,
+                    ControlSize::Small,
+                    ControlSize::Medium,
+                    ControlSize::Large,
+                ]
+                .into_iter()
+                .map(|size| {
+                    ToggleIconButton::new(
+                        format!("toggle-{size:?}"),
+                        "Monitor",
+                        ActionIcon::Settings,
+                    )
+                    .size(size)
+                }),
+            )
+            .child(ToggleIconButton::new(
+                "toggle-default",
+                "Monitor",
+                ActionIcon::Settings,
+            ))
     }
 }
 
@@ -199,5 +234,119 @@ fn sizes_resolve_control_heights_without_shrinking_long_labels(cx: &mut gpui_kit
                 "the label must retain its natural width"
             );
         }
+        for (id, side) in [
+            ("toggle-Xs", 28.),
+            ("toggle-Small", 28.),
+            ("toggle-Medium", 32.),
+            ("toggle-Large", 36.),
+        ] {
+            let bounds = window.find(id).bounds();
+            assert_eq!(bounds.size.width, px(side), "{id}: square target width");
+            assert_eq!(bounds.size.height, px(side), "{id}: size ladder height");
+        }
+        let default = window.find("toggle-default").bounds();
+        assert_eq!(default.size.width, px(32.), "default stays 32 px wide");
+        assert_eq!(default.size.height, px(32.), "default stays 32 px tall");
+    });
+}
+
+struct Aliases {
+    clicks: Rc<Cell<usize>>,
+    toggle: Rc<Cell<Option<bool>>>,
+}
+
+impl Render for Aliases {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let count = self.clicks.clone();
+        let icon_count = self.clicks.clone();
+        let window_count = self.clicks.clone();
+        let disabled_count = self.clicks.clone();
+        let toggle = self.toggle.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(ActionButton::new("alias-selected", "Selected").selected(true))
+            .child(ActionButton::new("alias-unselected", "Unselected").selected(false))
+            .child(
+                ActionButton::new("alias-click", "Apply")
+                    .selected(true)
+                    .on_click(move |_, _, _| count.set(count.get() + 1)),
+            )
+            .child(
+                IconButton::new("alias-icon", "Settings", ActionIcon::Settings)
+                    .tooltip("Open settings")
+                    .on_click(move |_, _, _| icon_count.set(icon_count.get() + 1)),
+            )
+            .child(
+                ToggleIconButton::new("alias-toggle", "Monitor", ActionIcon::Settings)
+                    .selected(true)
+                    .tooltip("Toggle monitor")
+                    .on_change(move |value, _, _, _| toggle.set(Some(value))),
+            )
+            .child(
+                WindowControlButton::new("alias-window", WindowAction::Minimize)
+                    .tooltip("Minimize window")
+                    .on_click(move |_, _, _| window_count.set(window_count.get() + 1)),
+            )
+            .child(
+                WindowControlButton::new("alias-window-disabled", WindowAction::Maximize)
+                    .disabled(true)
+                    .on_click(move |_, _, _| disabled_count.set(disabled_count.get() + 1)),
+            )
+            .child(
+                WorkspaceTab::new("alias-tab", "Graph")
+                    .selected(true)
+                    .tooltip("Graph workspace"),
+            )
+            .child(WorkspaceTab::new("alias-disabled-tab", "Devices").disabled(true))
+    }
+}
+
+#[gpui_kit::test]
+fn unified_builder_aliases_keep_choice_disabled_and_tooltip_contracts(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let clicks = Rc::new(Cell::new(0));
+    let toggle = Rc::new(Cell::new(None));
+    let (_, cx) = cx.add_window_view(|_, _| Aliases {
+        clicks: clicks.clone(),
+        toggle: toggle.clone(),
+    });
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("alias-selected").checked(), Some(true));
+        assert_eq!(window.find("alias-unselected").checked(), Some(false));
+        assert_eq!(window.find("alias-click").checked(), Some(true));
+        assert_eq!(window.find("alias-tab").selected(), Some(true));
+
+        window.click("alias-click", cx);
+        assert_eq!(clicks.get(), 1, "selected keeps the click handler live");
+        window.click("alias-icon", cx);
+        window.click("alias-window", cx);
+        assert_eq!(clicks.get(), 3, "tooltips keep pointer routing");
+
+        window.click("alias-toggle", cx);
+        assert_eq!(toggle.get(), Some(false), "tooltip keeps on_change routing");
+        assert_eq!(window.find("alias-toggle").focused(), Some(true));
+
+        window.click("alias-window-disabled", cx);
+        assert_eq!(clicks.get(), 3, "a disabled window control is inert");
+        assert_eq!(window.find("alias-toggle").focused(), Some(true));
+
+        window.click("alias-disabled-tab", cx);
+        assert_eq!(
+            window.find("alias-toggle").focused(),
+            Some(true),
+            "disabled() closes the tab's focus path"
+        );
+        window.click("alias-tab", cx);
+        assert_eq!(
+            window.find("alias-tab").focused(),
+            Some(true),
+            "selected() keeps the tab focusable and clickable"
+        );
     });
 }
