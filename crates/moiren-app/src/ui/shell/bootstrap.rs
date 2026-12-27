@@ -219,10 +219,6 @@ impl StudioShell {
         let mut preferences =
             preferences::PreferenceStore::new(startup.preferences, startup.preferences_path);
         preferences.mirror_plugin_scan_config(&state.read(cx).snapshot.plugin_scan_config);
-        let density = match preferences.values.density {
-            crate::project::UiDensity::Compact => Density::Compact,
-            _ => Density::Comfortable,
-        };
         let settings = settings::SettingsEditor::new(&preferences.values, window, cx);
         let export_controls = devices::ExportControls::new(window, cx);
         let mixer_geometry = mixer::page::Geometry::default();
@@ -274,7 +270,6 @@ impl StudioShell {
                 sidebar_open: true,
                 inspector_open: true,
                 compact: false,
-                density,
                 toolbar: toolbar_chrome,
                 status: status_chrome,
                 plugin_scan_focus: cx.focus_handle(),

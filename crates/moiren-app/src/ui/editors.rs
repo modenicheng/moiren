@@ -37,7 +37,7 @@ use crate::service::{
 use crate::ui::shell::StudioShell;
 use crate::ui::state::UiState;
 use crate::ui::theme;
-use crate::ui::widgets::actions::{ActionButton, ButtonVariant, ControlSize, Density};
+use crate::ui::widgets::actions::{ActionButton, ButtonVariant, ControlSize};
 use crate::ui::widgets::fader::{Commit, FaderScale, SliderBehavior, send_gain, send_value};
 use moiren_core::graph::{EdgeId, NodeId, SendParams};
 
@@ -607,7 +607,7 @@ pub(crate) fn node_controls(
 ) -> impl IntoElement {
     let id = entry.id;
     let requested = entry.mixer;
-    let metrics = ControlSize::Small.metrics(Density::default());
+    let metrics = ControlSize::Small.metrics();
     // The shared edit handler carries both entities it touches: the strip's
     // state edits land on `UiState`, the invalidation on the hosting shell.
     let this = cx.entity();

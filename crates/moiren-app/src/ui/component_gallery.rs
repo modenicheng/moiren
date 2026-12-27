@@ -9,8 +9,8 @@ use super::theme::controls as t;
 use super::widgets::action_assets::{ActionAssets, register_fonts};
 use super::widgets::action_style::SampleState;
 use super::{
-    ActionButton, ActionIcon, ButtonVariant, ControlSize, Density, IconButton, IconIntent,
-    ToggleIconButton, WindowAction, WindowControlButton, WorkspaceTab,
+    ActionButton, ActionIcon, ButtonVariant, ControlSize, IconButton, IconIntent, ToggleIconButton,
+    WindowAction, WindowControlButton, WorkspaceTab,
 };
 use crate::ui::widgets::overlay_scrollbar::scroll_region;
 
@@ -25,7 +25,6 @@ const STATES: [SampleState; 5] = [
 /// Launch the native component review without opening audio devices.
 pub fn run_component_preview() {
     let small = std::env::args().any(|arg| arg == "--small");
-    let compact = std::env::args().any(|arg| arg == "--compact");
     let group = if std::env::args().any(|arg| arg == "--group=icons") {
         Group::Icons
     } else if std::env::args().any(|arg| arg == "--group=navigation") {
@@ -56,11 +55,6 @@ pub fn run_component_preview() {
                 cx,
                 |_, cx| {
                     cx.new(|_| ComponentGallery {
-                        density: if compact {
-                            Density::Compact
-                        } else {
-                            Density::Comfortable
-                        },
                         group,
                         ..Default::default()
                     })
@@ -81,7 +75,6 @@ pub fn run_component_preview() {
 
 #[derive(Default)]
 struct ComponentGallery {
-    density: Density,
     group: Group,
     /// The gallery body's scroll; a plain view field — the gallery carries
     /// no cached panels, so nothing freezes under it.
@@ -160,7 +153,12 @@ impl Render for ComponentGallery {
             (ButtonVariant::Secondary, "Secondary"),
             (ButtonVariant::Ghost, "Ghost"),
         ] {
-            for size in [ControlSize::Small, ControlSize::Medium, ControlSize::Large] {
+            for size in [
+                ControlSize::Xs,
+                ControlSize::Small,
+                ControlSize::Medium,
+                ControlSize::Large,
+            ] {
                 let samples = STATES
                     .into_iter()
                     .enumerate()
@@ -175,7 +173,6 @@ impl Render for ComponentGallery {
                         )
                         .variant(variant)
                         .size(size)
-                        .density(self.density)
                         .icon(ActionIcon::Plus)
                         .sample(state)
                         .into_any_element()
@@ -191,7 +188,7 @@ impl Render for ComponentGallery {
         }
         let mut icons = section("Icon Button / Standard").child(headings());
         for intent in [IconIntent::Neutral, IconIntent::Accent, IconIntent::Danger] {
-            for size in [ControlSize::Small, ControlSize::Medium] {
+            for size in [ControlSize::Xs, ControlSize::Small, ControlSize::Medium] {
                 icons = icons.child(row(
                     format!("{intent:?} / {size:?}"),
                     STATES
@@ -205,7 +202,6 @@ impl Render for ComponentGallery {
                             )
                             .intent(intent)
                             .size(size)
-                            .density(self.density)
                             .sample(state)
                             .into_any_element()
                         })
@@ -319,52 +315,26 @@ impl Render for ComponentGallery {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .gap(px(theme::SPACE_2))
-                            .children(
-                                [
-                                    (Group::Buttons, "Buttons"),
-                                    (Group::Icons, "Icons"),
-                                    (Group::Navigation, "Navigation"),
-                                ]
-                                .into_iter()
-                                .map(|(group, label)| {
-                                    ActionButton::new(label, label)
-                                        .variant(if self.group == group {
-                                            ButtonVariant::Primary
-                                        } else {
-                                            ButtonVariant::Ghost
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.group = group;
-                                            cx.notify();
-                                        }))
-                                }),
-                            )
-                            .child(
-                                ActionButton::new(
-                                    "density",
-                                    // `t` here names theme tokens (`t::FONT`), so the
-                                    // translation macro stays fully qualified.
-                                    match self.density {
-                                        Density::Comfortable => {
-                                            moiren_i18n::t!("Comfortable").into_owned()
-                                        }
-                                        Density::Compact => moiren_i18n::t!("Compact").into_owned(),
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.density = if this.density == Density::Comfortable {
-                                            Density::Compact
-                                        } else {
-                                            Density::Comfortable
-                                        };
+                        div().flex().gap(px(theme::SPACE_2)).children(
+                            [
+                                (Group::Buttons, "Buttons"),
+                                (Group::Icons, "Icons"),
+                                (Group::Navigation, "Navigation"),
+                            ]
+                            .into_iter()
+                            .map(|(group, label)| {
+                                ActionButton::new(label, label)
+                                    .variant(if self.group == group {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Ghost
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.group = group;
                                         cx.notify();
-                                    },
-                                )),
-                            ),
+                                    }))
+                            }),
+                        ),
                     ),
             )
             .child(

@@ -1,7 +1,8 @@
 //! Shared display-only spectrum controls. No project edits or FFT restart.
 use super::*;
 use crate::ui::monitoring::{SpectrumPeakHold, SpectrumSmoothing, SpectrumViewOptions};
-use crate::ui::theme::{self, controls::Density};
+use crate::ui::theme;
+use crate::ui::widgets::actions::ControlSize;
 use crate::ui::widgets::segmented::SegmentedControl;
 
 fn change(
@@ -26,7 +27,7 @@ fn change(
 
 pub(super) fn smoothing_control(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let options = shell.state.read(cx).node_spectra.options();
-    let mut average = SegmentedControl::new("spectrum-average", Density::Compact);
+    let mut average = SegmentedControl::new("spectrum-average").size(ControlSize::Xs);
     for mode in SpectrumSmoothing::ALL {
         let label = match mode {
             SpectrumSmoothing::Instant => t!("Fast"),
@@ -54,7 +55,7 @@ pub(super) fn smoothing_control(shell: &StudioShell, cx: &Context<StudioShell>) 
 pub(super) fn peak_hold_button(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement {
     let options = shell.state.read(cx).node_spectra.options();
     controls::button("spectrum-peak-hold", t!("Peak hold"))
-        .density(Density::Compact)
+        .size(ControlSize::Xs)
         .tooltip(t!("Hold spectrum peaks for 500 ms in EQ and analyzers"))
         .choice(options.peak_hold == SpectrumPeakHold::On)
         .on_click(change(cx, |view| {

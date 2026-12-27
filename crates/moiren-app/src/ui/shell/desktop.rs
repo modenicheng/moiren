@@ -268,10 +268,6 @@ impl Desktop {
             // plugin save feedback continue with the new window.
             preferences.quitting = Default::default();
             shell.update(cx, |shell, cx| {
-                shell.chrome.density = match preferences.values.density {
-                    crate::project::UiDensity::Compact => Density::Compact,
-                    _ => Density::Comfortable,
-                };
                 shell.preferences = preferences;
                 shell.sync_plugin_scan_preferences(cx);
             });

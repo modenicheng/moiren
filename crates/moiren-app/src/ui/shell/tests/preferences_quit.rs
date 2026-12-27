@@ -50,9 +50,9 @@ fn closed_window_keeps_preference_writes_until_application_shutdown(
                 })
                 .await;
             }));
-            shell.preferences.values.density = crate::project::UiDensity::Compact;
+            shell.preferences.values.restore_last_project = true;
             shell.save_preferences(cx);
-            shell.preferences.values.density = crate::project::UiDensity::Comfortable;
+            shell.preferences.values.restore_last_project = false;
             shell.save_preferences(cx);
         })
         .unwrap();
@@ -98,10 +98,10 @@ fn closed_window_keeps_preference_writes_until_application_shutdown(
         .detach();
     });
     cx.app.borrow_mut().shutdown();
+    assert!(path.exists(), "shutdown must land the queued write");
     let saved = crate::project::load_preferences_at(&path).unwrap();
-    assert_eq!(
-        saved.density,
-        crate::project::UiDensity::Comfortable,
+    assert!(
+        !saved.restore_last_project,
         "shutdown must drain the latest write after the window is destroyed"
     );
     assert_eq!(saved.plugin_scan_config(), scan_config);

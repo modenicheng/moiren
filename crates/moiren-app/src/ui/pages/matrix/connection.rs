@@ -87,7 +87,8 @@ fn tap_row(
 ) -> Div {
     let value: AnyElement = if pre_fader_tap_supported(&shell.state.read(cx).snapshot.graph, source)
     {
-        SegmentedControl::new("route-tap", Density::Compact)
+        SegmentedControl::new("route-tap")
+            .size(ControlSize::Xs)
             .segment(
                 t!("Pre-fader"),
                 params.tap == SendTap::PreFader,

@@ -35,7 +35,7 @@ pub(crate) fn choices<T: Copy + PartialEq + 'static>(
     )
 }
 
-/// Both draft and immediate choices share selection, density and busy state.
+/// Both draft and immediate choices share selection and busy state.
 pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     shell: &StudioShell,
     id: &str,
@@ -45,8 +45,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     cx: &Context<StudioShell>,
 ) -> SegmentedControl {
     let set = std::rc::Rc::new(set);
-    let mut group = SegmentedControl::new(id.to_owned(), shell.chrome.density)
-        .disabled(shell.settings.editor.busy());
+    let mut group = SegmentedControl::new(id.to_owned()).disabled(shell.settings.editor.busy());
     for (value, title) in options {
         let this = cx.entity();
         let set = set.clone();
@@ -160,7 +159,6 @@ pub(crate) fn select_trigger(
 ) -> ActionButton {
     let this = cx.entity();
     button(SharedString::from(format!("{id}-trigger")), title)
-        .density(shell.chrome.density)
         .variant(ButtonVariant::Secondary)
         .trailing_icon(ActionIcon::ChevronDown)
         .disabled(shell.settings.editor.busy())
@@ -210,14 +208,7 @@ pub(crate) fn stream_editor(
     // Global defaults also cover WASAPI streams, regardless of startup policy.
     let wasapi_fields =
         device.is_none_or(|id| crate::service::physical_device_backend(id) == AudioBackend::Wasapi);
-    let mut view = div()
-        .flex()
-        .flex_col()
-        .gap(px(if shell.chrome.density == Density::Compact {
-            10.
-        } else {
-            14.
-        }));
+    let mut view = div().flex().flex_col().gap(px(14.));
     if wasapi_fields {
         view = view.child(field_with_note(
             &t!("WASAPI mode"),

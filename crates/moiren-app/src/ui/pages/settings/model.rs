@@ -563,20 +563,6 @@ impl StudioShell {
     /// Immediate preferences: apply to the live shell state and persist
     /// through the quiet write chain. The interface speaks for itself — a
     /// flipped control is already in effect, so there is nothing to save.
-    pub(crate) fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
-        if self.chrome.density == density {
-            return;
-        }
-        self.chrome.density = density;
-        self.preferences.values.density = if density == Density::Compact {
-            crate::project::UiDensity::Compact
-        } else {
-            crate::project::UiDensity::Comfortable
-        };
-        self.save_preferences_quiet(cx);
-        cx.notify();
-    }
-
     pub(crate) fn set_meter_falloff(
         &mut self,
         falloff: crate::project::MeterFalloff,

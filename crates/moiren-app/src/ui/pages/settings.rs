@@ -55,7 +55,6 @@ pub(crate) struct SettingsKey {
     /// coordinates: the offset rides the key or a scroll freezes.
     scroll: Pixels,
     meters: crate::project::MeterDisplayPreferences,
-    density: Density,
     restore_last_project: bool,
     pending_request: bool,
     saving_audio: bool,
@@ -80,7 +79,6 @@ impl CachedPanel for SettingsPanel {
             section: settings.section,
             global: settings.global.clone(),
             meters: shell.preferences.values.meters,
-            density: shell.chrome.density,
             restore_last_project: shell.preferences.values.restore_last_project,
             pending_request: state.pending_request,
             saving_audio: settings.busy(),
@@ -205,7 +203,6 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                         .icon(icon)
                         .full_width()
                         .justify_start()
-                        .density(shell.chrome.density)
                         .quiet_choice(selected)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
@@ -587,20 +584,6 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         crate::i18n::UiLanguage::ALL
                             .map(|language| (language, language.title().to_owned())),
                         |shell, language, window, cx| shell.set_language(language, window, cx),
-                        cx,
-                    ),
-                ),
-                row(
-                    &t!("Density"),
-                    segmented(
-                        shell,
-                        "density",
-                        shell.chrome.density,
-                        [
-                            (Density::Comfortable, t!("Comfortable").into()),
-                            (Density::Compact, t!("Compact").into()),
-                        ],
-                        |shell, density, _, cx| shell.set_density(density, cx),
                         cx,
                     ),
                 ),

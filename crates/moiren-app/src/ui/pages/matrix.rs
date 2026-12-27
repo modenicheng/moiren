@@ -233,11 +233,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
         .zip(&marks)
         .map(|((node, _, port), mark)| input_suffix(node, port.id(), *mark))
         .collect();
-    let row_height = if shell.chrome.density == Density::Compact {
-        36.
-    } else {
-        48.
-    };
+    let row_height = 48.;
     let width = inputs.len() as f32 * COLUMN_WIDTH;
     let height = outputs.len() as f32 * row_height;
     // The headers read the clamped offset: the scroll container clamps at its

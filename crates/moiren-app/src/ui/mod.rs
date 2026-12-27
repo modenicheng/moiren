@@ -29,7 +29,7 @@ pub use component_gallery::run_component_preview;
 
 pub use widgets::action_assets::ActionIcon;
 pub use widgets::actions::{
-    ActionButton, ButtonVariant, ControlSize, Density, IconButton, IconIntent, ToggleIconButton,
+    ActionButton, ButtonVariant, ControlSize, IconButton, IconIntent, ToggleIconButton,
 };
 pub use widgets::navigation::{WindowAction, WindowControlButton, WorkspaceTab};
 

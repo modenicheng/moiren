@@ -52,17 +52,13 @@ pub const WINDOW_WIDTH: f32 = 46.;
 pub const INDICATOR_SIZE: f32 = 4.;
 pub const INDICATOR_INSET: f32 = 4.;
 
-/// Figma's two density modes; icon and minimum control sizes stay legible.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Density {
-    #[default]
-    Comfortable,
-    Compact,
-}
-
-/// A semantic size, resolved together with density rather than at callsites.
+/// A semantic size, resolved here rather than at callsites.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ControlSize {
+    /// The dense slot: the small control's height and type with the tighter
+    /// padding a 248 px inspector column or a strip header needs. It takes
+    /// over, as one deterministic size, what `Density::Compact` used to pinch.
+    Xs,
     Small,
     #[default]
     Medium,
@@ -81,29 +77,37 @@ pub struct Metrics {
 impl ControlSize {
     /// Font size and line height come from the theme's type ladder so the
     /// action components and the workstation text share one source
-    /// (FRONTEND §5.4): Small is `UI/Label Small`, Medium `UI/Label`, Large
-    /// `UI/Body`.
-    pub fn metrics(self, density: Density) -> Metrics {
-        let compact = density == Density::Compact;
+    /// (FRONTEND §5.4): Xs and Small are `UI/Label Small`, Medium `UI/Label`,
+    /// Large `UI/Body`. One ladder, no density variants: `size/control-sm`
+    /// 28, `control-md` 32 and `control-lg` 36. A `const fn`, so a layout
+    /// constant can size a row off the ladder too.
+    pub const fn metrics(self) -> Metrics {
         match self {
+            Self::Xs => Metrics {
+                height: 28.,
+                padding: 6.,
+                gap: 4.,
+                font: super::TEXT_CAPTION,
+                line_height: super::LINE_CAPTION,
+            },
             Self::Small => Metrics {
                 height: 28.,
-                padding: if compact { 6. } else { 8. },
+                padding: 8.,
                 gap: 4.,
                 font: super::TEXT_CAPTION,
                 line_height: super::LINE_CAPTION,
             },
             Self::Medium => Metrics {
-                height: if compact { 30. } else { 32. },
-                padding: if compact { 8. } else { 12. },
-                gap: if compact { 6. } else { 8. },
+                height: 32.,
+                padding: 12.,
+                gap: 8.,
                 font: super::TEXT_SM,
                 line_height: super::LINE_LABEL,
             },
             Self::Large => Metrics {
-                height: if compact { 32. } else { 36. },
-                padding: if compact { 12. } else { 16. },
-                gap: if compact { 6. } else { 8. },
+                height: 36.,
+                padding: 16.,
+                gap: 8.,
                 font: super::TEXT_MD,
                 line_height: super::LINE_BODY,
             },

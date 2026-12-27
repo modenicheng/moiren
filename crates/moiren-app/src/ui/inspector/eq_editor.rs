@@ -5,7 +5,7 @@ use crate::ui::inspector::dials::{Dial, EqDrag, dial_bank};
 #[cfg(test)]
 use crate::ui::monitoring::SPECTRUM_FLOOR_DB;
 use crate::ui::state::UiState;
-use crate::ui::theme::controls::Density;
+use crate::ui::widgets::actions::ControlSize;
 use crate::ui::widgets::fader::LabelShapes;
 use crate::ui::widgets::plot::{self, Domain, Plot, XAxis};
 use crate::ui::widgets::segmented::SegmentedControl;
@@ -182,7 +182,7 @@ fn compact(
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<gpui_kit::SharedString>,
 ) -> crate::ui::widgets::actions::ActionButton {
-    controls::button(id, label).density(Density::Compact)
+    controls::button(id, label).size(ControlSize::Xs)
 }
 
 /// The plate height for one editor state. The resting height is the one this
@@ -240,7 +240,7 @@ pub(super) fn eq_section(
             inspector.plots.clone(),
         )
     };
-    let mut range_control = SegmentedControl::new("eq-db-range", Density::Compact);
+    let mut range_control = SegmentedControl::new("eq-db-range").size(ControlSize::Xs);
     for choice in EqDbRange::ALL {
         let this = this.clone();
         range_control =

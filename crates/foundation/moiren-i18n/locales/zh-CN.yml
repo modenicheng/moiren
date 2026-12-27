@@ -62,15 +62,6 @@ _version: 2
 "Device buffer policy":
   en: Device buffer policy
   zh-CN: 设备缓冲策略
-"Density":
-  en: Density
-  zh-CN: 密度
-"Comfortable":
-  en: Comfortable
-  zh-CN: 宽松
-"Compact":
-  en: Compact
-  zh-CN: 紧凑
 "Processing":
   en: Processing
   zh-CN: 处理

@@ -1,7 +1,7 @@
 //! Real native events verify the action contract independently of audio hardware.
 
 use super::ActionIcon;
-use super::actions::{ActionButton, ControlSize, Density, IconButton, ToggleIconButton};
+use super::actions::{ActionButton, ControlSize, IconButton, ToggleIconButton};
 use super::navigation::{WindowAction, WindowControlButton, WorkspaceTab};
 use crate::theme;
 use gpui_kit::test::TestWindowExt;
@@ -61,7 +61,7 @@ impl Render for Actions {
             .child(
                 div()
                     .flex()
-                    .h(px(ControlSize::Small.metrics(Density::default()).height))
+                    .h(px(ControlSize::Small.metrics().height))
                     .child(ActionButton::new("quiet", "Section").quiet_choice(true))
                     .child(
                         div()
@@ -171,40 +171,27 @@ struct Sizes;
 impl Render for Sizes {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().flex().flex_col().children(
-            [Density::Comfortable, Density::Compact]
-                .into_iter()
-                .flat_map(|density| {
-                    [ControlSize::Small, ControlSize::Medium, ControlSize::Large]
-                        .into_iter()
-                        .map(move |size| {
-                            ActionButton::new(
-                                format!("{density:?}-{size:?}"),
-                                "Apply on next start",
-                            )
-                            .size(size)
-                            .density(density)
-                        })
-                }),
+            [
+                ControlSize::Xs,
+                ControlSize::Small,
+                ControlSize::Medium,
+                ControlSize::Large,
+            ]
+            .into_iter()
+            .map(|size| ActionButton::new(format!("{size:?}"), "Apply on next start").size(size)),
         )
     }
 }
 
 #[gpui_kit::test]
-fn density_resolves_control_heights_without_shrinking_long_labels(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn sizes_resolve_control_heights_without_shrinking_long_labels(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::init);
     let (_, cx) = cx.add_window_view(|_, _| Sizes);
     cx.update(|window, cx| {
         window.render_frame(cx);
-        for (id, height) in [
-            ("Comfortable-Small", 28.),
-            ("Comfortable-Medium", 32.),
-            ("Comfortable-Large", 36.),
-            ("Compact-Small", 28.),
-            ("Compact-Medium", 30.),
-            ("Compact-Large", 32.),
-        ] {
+        // The one density ladder: Xs and Small share the small height, so
+        // the dense slot keeps its click target and only tightens padding.
+        for (id, height) in [("Xs", 28.), ("Small", 28.), ("Medium", 32.), ("Large", 36.)] {
             let bounds = window.find(id).bounds();
             assert_eq!(bounds.size.height, px(height));
             assert!(

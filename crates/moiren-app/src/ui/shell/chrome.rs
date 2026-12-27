@@ -259,8 +259,8 @@ impl CachedPanel for StatusbarPanel {
 
 /// The window chrome's shell-owned state (design 20 §4): the toolbar and
 /// status panel hosts, the project-menu toggle, the side-panel visibility
-/// pair, the compact-width flag, the density preference, the fault
-/// popover anchor, and the status bar's hover-panel state machine. None of
+/// pair, the narrow-window flag, the fault popover anchor, and the status
+/// bar's hover-panel state machine. None of
 /// the status fields ride a panel key: the bar is rendered live every drawn
 /// frame (`status_for_page`), and a key input would only add rebuild churn.
 pub(crate) struct ShellChrome {
@@ -268,7 +268,6 @@ pub(crate) struct ShellChrome {
     pub(crate) sidebar_open: bool,
     pub(crate) inspector_open: bool,
     pub(crate) compact: bool,
-    pub(crate) density: Density,
     pub(crate) toolbar: Entity<ToolbarChrome>,
     pub(crate) status: Entity<StatusbarChrome>,
     pub(crate) plugin_scan_focus: FocusHandle,

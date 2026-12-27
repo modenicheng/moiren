@@ -9,7 +9,7 @@ use super::eq_editor::{
 use super::*;
 use crate::ui::monitoring::{SPECTRUM_FLOOR_DB, SpectrumCurve};
 use crate::ui::state::UiState;
-use crate::ui::theme::controls::Density;
+use crate::ui::widgets::actions::ControlSize;
 use crate::ui::widgets::fader::LabelShapes;
 use crate::ui::widgets::plot::{self, Plot};
 use gpui_kit::{
@@ -31,7 +31,7 @@ fn expand_toggle(this: &Entity<StudioShell>, node: NodeId, expanded: bool) -> im
         (t!("Expand spectrum view"), ActionIcon::Maximize)
     };
     controls::button("spectrum-expand", label)
-        .density(Density::Compact)
+        .size(ControlSize::Xs)
         .icon(icon)
         .icon_only()
         .on_click(move |_, _, cx| {
@@ -167,7 +167,7 @@ pub(super) fn spectrum_section(
                     let choice = SpectrumSettings::for_fft_size(size)?;
                     Some(
                         controls::button(format!("spectrum-size-{size}"), size.to_string())
-                            .density(Density::Compact)
+                            .size(ControlSize::Xs)
                             .choice(settings.fft_size == size)
                             .on_click(controls::edit(
                                 this.clone(),

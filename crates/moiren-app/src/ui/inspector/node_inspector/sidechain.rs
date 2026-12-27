@@ -159,10 +159,9 @@ pub(super) fn section(
                 && !sidechain_wired(&state.snapshot.graph, node),
         )
     };
-    let mut source = crate::ui::widgets::segmented::SegmentedControl::new(
-        format!("{prefix}-source"),
-        crate::ui::theme::controls::Density::Compact,
-    );
+    let mut source =
+        crate::ui::widgets::segmented::SegmentedControl::new(format!("{prefix}-source"))
+            .size(crate::ui::widgets::actions::ControlSize::Xs);
     for choice in [
         SidechainSource::Auto,
         SidechainSource::Internal,

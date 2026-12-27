@@ -62,7 +62,6 @@ pub(super) fn card(
         ))
     } else {
         let scroll = state.library_scroll();
-        let density = shell.chrome.density;
         let retry_disabled = shell.state.read(cx).snapshot.plugin_scan.phase
             != PluginScanPhase::Idle
             || shell.plugin_import_pending(cx);
@@ -73,9 +72,7 @@ pub(super) fn card(
             items.len(),
             move |range, _, _| {
                 range
-                    .filter_map(|index| {
-                        render_item(&items[index], &library, density, retry_disabled, &this)
-                    })
+                    .filter_map(|index| render_item(&items[index], &library, retry_disabled, &this))
                     .collect()
             },
         )
@@ -120,7 +117,6 @@ fn filters(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 SharedString::from(format!("settings-plugins-filter-{id}")),
                 title,
             )
-            .density(shell.chrome.density)
             .choice(filter == shell.settings.plugins.filter)
             .on_click(move |_, _, cx| {
                 this.update(cx, |shell, cx| {
@@ -188,7 +184,6 @@ fn path_matches(path: &Path, query: &str) -> bool {
 fn render_item(
     item: &Item,
     library: &PluginLibrary,
-    density: Density,
     busy: bool,
     this: &Entity<StudioShell>,
 ) -> Option<impl IntoElement + use<>> {
@@ -252,7 +247,7 @@ fn render_item(
             }
         }
     };
-    Some(row.render(density, busy, this))
+    Some(row.render(busy, this))
 }
 
 struct LibraryRow<'a> {
@@ -289,12 +284,7 @@ impl<'a> LibraryRow<'a> {
         }
     }
 
-    fn render(
-        self,
-        density: Density,
-        busy: bool,
-        this: &Entity<StudioShell>,
-    ) -> impl IntoElement + use<> {
+    fn render(self, busy: bool, this: &Entity<StudioShell>) -> impl IntoElement + use<> {
         let module = self.module;
         let name = if self.name.is_empty() {
             module
@@ -349,7 +339,6 @@ impl<'a> LibraryRow<'a> {
             )
             .when(self.retry, |row| {
                 row.child(request_button(
-                    density,
                     SharedString::from(format!("{id}-retry")),
                     t!("Retry"),
                     AppRequest::RetryPluginModule {

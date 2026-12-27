@@ -477,8 +477,11 @@ pub const PAGE_TOOLBAR_HEIGHT: f32 = 48.;
 /// Inset of the graph HUD overlays (editing toolbar, overview) from the
 /// canvas edges they float against.
 pub const HUD_INSET: f32 = 12.;
-/// Viewport width below which the shell switches to its compact layout.
-pub const COMPACT_BREAKPOINT: f32 = 1200.;
+/// Viewport width below which the shell switches to its narrow-window
+/// layout: the side panels fold to one at a time. This is window adaptation,
+/// not a density mode — the workstation has one density (design decision
+/// 2026-12-27).
+pub const NARROW_WINDOW_BREAKPOINT: f32 = 1200.;
 /// Window floor the platform enforces on resize and restore.
 pub const WINDOW_MIN_WIDTH: f32 = 940.;
 pub const WINDOW_MIN_HEIGHT: f32 = 600.;
@@ -493,10 +496,10 @@ pub const POPOVER_VIEWPORT_MARGIN: f32 = 8.;
 /// Space between the anchor's edge and a popover hung beside it.
 pub const POPOVER_ANCHOR_GAP: f32 = 4.;
 
-/// Resolves a compact-width value pair: `tight` below [`COMPACT_BREAKPOINT`],
-/// `roomy` above it. Generic so the chrome's text limits and the pages'
-/// pixel metrics fold through one helper instead of inline `if compact`
-/// pairs (design 21 §1.3).
+/// Resolves a narrow-window value pair: `tight` below
+/// [`NARROW_WINDOW_BREAKPOINT`], `roomy` above it. Generic so the chrome's
+/// text limits and the pages' pixel metrics fold through one helper instead
+/// of inline `if compact` pairs (design 21 §1.3).
 pub fn compact<T>(is_compact: bool, tight: T, roomy: T) -> T {
     if is_compact { tight } else { roomy }
 }
@@ -943,17 +946,65 @@ mod tests {
 
     #[test]
     fn control_sizes_track_the_type_ladder() {
-        use controls::{ControlSize, Density};
-        for density in [Density::Comfortable, Density::Compact] {
-            let small = ControlSize::Small.metrics(density);
-            assert_eq!(small.font, TEXT_CAPTION);
-            assert_eq!(small.line_height, LINE_CAPTION);
-            let medium = ControlSize::Medium.metrics(density);
-            assert_eq!(medium.font, TEXT_SM);
-            assert_eq!(medium.line_height, LINE_LABEL);
-            let large = ControlSize::Large.metrics(density);
-            assert_eq!(large.font, TEXT_MD);
-            assert_eq!(large.line_height, LINE_BODY);
+        use controls::ControlSize;
+        for size in [
+            ControlSize::Xs,
+            ControlSize::Small,
+            ControlSize::Medium,
+            ControlSize::Large,
+        ] {
+            let metrics = size.metrics();
+            let (font, line_height) = match size {
+                ControlSize::Xs | ControlSize::Small => (TEXT_CAPTION, LINE_CAPTION),
+                ControlSize::Medium => (TEXT_SM, LINE_LABEL),
+                ControlSize::Large => (TEXT_MD, LINE_BODY),
+            };
+            assert_eq!(metrics.font, font, "{size:?}");
+            assert_eq!(metrics.line_height, line_height, "{size:?}");
         }
+    }
+
+    /// The one density: the ladder steps up in height, and `Xs` is the dense
+    /// slot — the small control's height and type with the tighter padding
+    /// that used to be `Density::Compact`'s.
+    #[test]
+    fn control_size_ladder_is_one_monotonic_density() {
+        use controls::ControlSize;
+        let xs = ControlSize::Xs.metrics();
+        let small = ControlSize::Small.metrics();
+        let medium = ControlSize::Medium.metrics();
+        let large = ControlSize::Large.metrics();
+        assert_eq!(xs.height, 28.);
+        assert_eq!(small.height, 28.);
+        assert_eq!(medium.height, 32.);
+        assert_eq!(large.height, 36.);
+        assert!(xs.padding < small.padding, "Xs is the dense slot");
+        assert!(small.padding < medium.padding && medium.padding < large.padding);
+    }
+
+    /// The text roles are assembled from the type ladder, so a role and the
+    /// loose constants a call site still reads cannot drift apart.
+    #[test]
+    fn text_roles_track_the_type_ladder() {
+        use typography::*;
+        for (role, size, line) in [
+            (TITLE, TEXT_TITLE, LINE_TITLE),
+            (HEADING, TEXT_LG, LINE_HEADING),
+            (BODY, TEXT_MD, LINE_BODY),
+            (LABEL, TEXT_SM, LINE_LABEL),
+            (LABEL_SMALL, TEXT_CAPTION, LINE_CAPTION),
+            (CAPTION, TEXT_XS, LINE_CAPTION),
+            (MONO_METRIC, TEXT_CAPTION, LINE_CAPTION),
+            (MONO_METRIC_SMALL, TEXT_XS, LINE_METRIC_SMALL),
+            (MONO_VALUE, TEXT_SM, LINE_LABEL),
+        ] {
+            assert_eq!(role.size, size);
+            assert_eq!(role.line_height, line);
+        }
+        assert_eq!(MONO_METRIC.family, FONT_MONO);
+        assert_eq!(MONO_VALUE.family, FONT_MONO);
+        assert_eq!(LABEL.family, FONT_UI);
+        assert_eq!(MONO_VALUE.weight, gpui_kit::FontWeight::SEMIBOLD);
+        assert_eq!(BODY.weight, gpui_kit::FontWeight::NORMAL);
     }
 }

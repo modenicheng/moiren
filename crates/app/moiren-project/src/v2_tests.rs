@@ -34,5 +34,12 @@ fn v1_migration_preserves_physical_selectors_and_never_infers_exports() {
     let prefs = load_preferences_at(prefs).unwrap();
     assert_eq!(prefs.version, 2);
     assert!(prefs.export_authorizations.is_empty());
+    // The legacy density still parses; a v2 write drops it for good.
     assert_eq!(prefs.density, UiDensity::Compact);
+    assert!(
+        serde_json::to_value(&prefs)
+            .unwrap()
+            .get("density")
+            .is_none()
+    );
 }
