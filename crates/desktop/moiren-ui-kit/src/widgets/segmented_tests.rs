@@ -1,6 +1,5 @@
 //! Real native events verify the segmented contract independently of audio hardware.
 
-use crate::widgets::actions::Density;
 use crate::widgets::segmented::SegmentedControl;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
@@ -17,7 +16,7 @@ struct Segments {
 
 impl Render for Segments {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let mut probe = SegmentedControl::new("probe", Density::Comfortable);
+        let mut probe = SegmentedControl::new("probe");
         for (index, title) in ["Auto", "Int", "Ext"].into_iter().enumerate() {
             let clicks = self.clicks.clone();
             let clicked = self.index.clone();
@@ -34,7 +33,7 @@ impl Render for Segments {
             .gap(px(8.))
             .child(probe)
             .child(
-                SegmentedControl::new("gated", Density::Comfortable)
+                SegmentedControl::new("gated")
                     .disabled(true)
                     .segment("One", true, move |_, _, _| first.set(first.get() + 1))
                     .segment("Two", false, move |_, _, _| second.set(second.get() + 1))

@@ -99,7 +99,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         .child(
             div().flex_1().child(
                 button("library-tab-nodes", t!("Nodes"))
-                    .density(Density::Compact)
+                    .size(ControlSize::Xs)
                     .full_width()
                     .quiet_choice(tab == LibraryTab::Nodes)
                     .on_click({
@@ -124,7 +124,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
                         t!("Plugins")
                     },
                 )
-                .density(Density::Compact)
+                .size(ControlSize::Xs)
                 .full_width()
                 .quiet_choice(tab == LibraryTab::Plugins)
                 .on_click(move |_, _, cx| {
@@ -603,7 +603,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     button("plugin-replace-cancel", t!("Cancel replacement"))
                         .icon(ActionIcon::Cancel)
                         .icon_only()
-                        .density(Density::Compact)
+                        .size(ControlSize::Xs)
                         .variant(ButtonVariant::Ghost)
                         .on_click(move |_, _, cx| {
                             cancel_this.update(cx, |shell, cx| {
@@ -916,7 +916,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         t!("Show unsupported (%{count})", count = unsupported_total)
                     },
                 )
-                .density(Density::Compact)
+                .size(ControlSize::Xs)
                 .full_width()
                 .variant(ButtonVariant::Ghost)
                 .justify_start()
@@ -935,7 +935,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(
                     div().flex_1().child(
                         button("plugin-scan-now", t!("Scan now"))
-                            .density(Density::Compact)
+                            .size(ControlSize::Xs)
                             .full_width()
                             .variant(ButtonVariant::Ghost)
                             .disabled(importing)
@@ -952,7 +952,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(
                     div().flex_1().child(
                         button("plugin-manage-locations", t!("Locations"))
-                            .density(Density::Compact)
+                            .size(ControlSize::Xs)
                             .full_width()
                             .variant(ButtonVariant::Ghost)
                             .on_click(move |_, window, cx| {
@@ -1017,7 +1017,7 @@ fn plugin_browser_format_filters(filter: Option<PluginFormat>, cx: &Context<Stud
                 format.map_or_else(|| t!("All").into(), |format| format_name(format).into());
             div().flex_1().child(
                 button(id, text)
-                    .density(Density::Compact)
+                    .size(ControlSize::Xs)
                     .full_width()
                     .quiet_choice(filter == format)
                     .on_click(move |_, _, cx| {
@@ -1057,7 +1057,7 @@ fn plugin_browser_group_filters(mode: PluginGroupMode, cx: &Context<StudioShell>
             let this = this.clone();
             div().flex_1().child(
                 button(id, text)
-                    .density(Density::Compact)
+                    .size(ControlSize::Xs)
                     .full_width()
                     .quiet_choice(mode == target)
                     .on_click(move |_, _, cx| {

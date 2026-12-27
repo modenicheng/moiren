@@ -15,7 +15,7 @@ pub(crate) use super::pages::graph::{binding_choices, graph_canvas, node_catalog
 pub(crate) use super::shell::{StudioShell, controls};
 pub(crate) use super::theme;
 pub(crate) use super::widgets::action_assets::ActionIcon;
-pub(crate) use super::widgets::actions::{ActionButton, ButtonVariant, Density};
+pub(crate) use super::widgets::actions::{ActionButton, ButtonVariant};
 
 pub(crate) mod dials;
 mod eq_editor;

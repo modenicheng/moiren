@@ -131,8 +131,8 @@ fn close_releases_window_view_and_reopens_presentation_without_stopping_service(
     finish_service(runtime);
 }
 
-/// The compact breakpoint adaptation is enter-only (design 21 §2): crossing
-/// below [`theme::COMPACT_BREAKPOINT`] collapses the side panels, but growing
+/// The narrow-window adaptation is enter-only (design 21 §2): crossing
+/// below [`theme::NARROW_WINDOW_BREAKPOINT`] collapses the side panels, but growing
 /// back above it must leave them exactly as the compact session left them.
 /// The old transition also force-restored `sidebar_open`/`inspector_open` on
 /// exit, reopening panels the user had closed — before shrinking, or while

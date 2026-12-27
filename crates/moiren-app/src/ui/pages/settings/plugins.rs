@@ -138,16 +138,8 @@ fn scan_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioShe
             theme::DANGER,
         ),
     ];
-    let action = |id, text, request, disabled| {
-        request_button(
-            shell.chrome.density,
-            id,
-            text,
-            request,
-            disabled,
-            cx.entity(),
-        )
-    };
+    let action =
+        |id, text, request, disabled| request_button(id, text, request, disabled, cx.entity());
     let scans = button_row()
         .child(
             action(
@@ -193,7 +185,6 @@ fn scan_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioShe
         .map(|(id, title, kind)| {
             let this = cx.entity();
             button(id, title)
-                .density(shell.chrome.density)
                 .disabled(start_disabled)
                 .on_click(move |_, window, cx| {
                     this.update(cx, |shell, cx| shell.import_plugin_paths(kind, window, cx));
@@ -318,7 +309,6 @@ fn paths_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioSh
                         t!("Show system folders")
                     },
                 )
-                .density(shell.chrome.density)
                 .variant(ButtonVariant::Ghost)
                 .on_click(move |_, _, cx| {
                     this.update(cx, |shell, cx| {
@@ -346,7 +336,6 @@ fn paths_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioSh
         })
         .child(hairline())
         .child(configured_paths(
-            shell.chrome.density,
             PathKind::Folder,
             &config.folders,
             pending,
@@ -354,7 +343,6 @@ fn paths_card(shell: &StudioShell, snapshot: &AppSnapshot, cx: &Context<StudioSh
         ))
         .child(hairline())
         .child(configured_paths(
-            shell.chrome.density,
             PathKind::Import,
             &config.files,
             pending,
@@ -370,7 +358,6 @@ enum PathKind {
 }
 
 fn configured_paths(
-    density: Density,
     kind: PathKind,
     paths: &[PathBuf],
     pending: bool,
@@ -410,7 +397,6 @@ fn configured_paths(
                         .icon(ActionIcon::Trash)
                         .icon_only()
                         .tooltip(tooltip)
-                        .density(density)
                         .variant(ButtonVariant::Ghost)
                         .disabled(pending)
                         .on_click(move |_, _, cx| {
@@ -447,7 +433,6 @@ fn edit_config(
 }
 
 fn request_button(
-    density: Density,
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     request: AppRequest,
@@ -455,7 +440,6 @@ fn request_button(
     this: Entity<StudioShell>,
 ) -> ActionButton {
     button(id, text)
-        .density(density)
         .disabled(disabled)
         .on_click(move |_, _, cx| {
             this.update(cx, |shell, cx| {

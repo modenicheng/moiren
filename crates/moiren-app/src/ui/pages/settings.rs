@@ -55,7 +55,6 @@ pub(crate) struct SettingsKey {
     /// coordinates: the offset rides the key or a scroll freezes.
     scroll: Pixels,
     meters: crate::project::MeterDisplayPreferences,
-    density: Density,
     restore_last_project: bool,
     pending_request: bool,
     saving_audio: bool,
@@ -80,7 +79,6 @@ impl CachedPanel for SettingsPanel {
             section: settings.section,
             global: settings.global.clone(),
             meters: shell.preferences.values.meters,
-            density: shell.chrome.density,
             restore_last_project: shell.preferences.values.restore_last_project,
             pending_request: state.pending_request,
             saving_audio: settings.busy(),
@@ -205,7 +203,6 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                         .icon(icon)
                         .full_width()
                         .justify_start()
-                        .density(shell.chrome.density)
                         .quiet_choice(selected)
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
@@ -591,20 +588,6 @@ fn interface(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     ),
                 ),
                 row(
-                    &t!("Density"),
-                    segmented(
-                        shell,
-                        "density",
-                        shell.chrome.density,
-                        [
-                            (Density::Comfortable, t!("Comfortable").into()),
-                            (Density::Compact, t!("Compact").into()),
-                        ],
-                        |shell, density, _, cx| shell.set_density(density, cx),
-                        cx,
-                    ),
-                ),
-                row(
                     &t!("Restore last project at launch"),
                     component::switch::Switch::new("settings-restore-project")
                         .checked(shell.preferences.values.restore_last_project)
@@ -704,11 +687,11 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .child(detail(&t!("Processing"), processing_summary(requested)))
         .child(detail(
             &t!("Input defaults"),
-            default_stream_summary(requested.input),
+            stream_summary(requested.backend, requested.input),
         ))
         .child(detail(
             &t!("Output defaults"),
-            default_stream_summary(requested.output),
+            stream_summary(requested.backend, requested.output),
         ))
         .child(detail(
             &t!("Device buffer policy"),
@@ -732,11 +715,11 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     .child(detail(&t!("Processing"), processing_summary(active)))
                     .child(detail(
                         &t!("Input defaults"),
-                        default_stream_summary(active.input),
+                        stream_summary(active.backend, active.input),
                     ))
                     .child(detail(
                         &t!("Output defaults"),
-                        default_stream_summary(active.output),
+                        stream_summary(active.backend, active.output),
                     ))
                     .when_some(snapshot.active_latency_profile, |column, profile| {
                         column.child(detail(&t!("Device buffer policy"), t!(profile.title())))
@@ -839,12 +822,13 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
 }
 
 fn processing_summary(audio: &AudioSettings) -> String {
-    format!(
-        "{} / {} / {} frames",
-        rate_title(audio.processing.sample_rate),
-        t!(audio.processing.precision.title()),
-        audio.processing.block_frames
+    t!(
+        "%{rate} / %{precision} / %{frames} frames",
+        rate = rate_title(audio.processing.sample_rate),
+        precision = t!(audio.processing.precision.title()),
+        frames = audio.processing.block_frames
     )
+    .into_owned()
 }
 
 fn wasapi_encoding_summary(stream: StreamSettings) -> String {
@@ -855,16 +839,8 @@ fn wasapi_encoding_summary(stream: StreamSettings) -> String {
     )
 }
 
-fn default_stream_summary(stream: StreamSettings) -> String {
-    let backend = AudioBackend::Wasapi;
-    let encoding = format!(
-        "{}: {}",
-        t!(backend.title()),
-        wasapi_encoding_summary(stream)
-    );
-    stream_summary_with_encoding(stream, &encoding)
-}
-
+/// The stream defaults under the backend that will open them: requested
+/// settings under the requested backend, active settings under the session's.
 pub(crate) fn stream_summary(backend: AudioBackend, stream: StreamSettings) -> String {
     let encoding = match backend {
         AudioBackend::Asio => t!("Driver encoding").into_owned(),

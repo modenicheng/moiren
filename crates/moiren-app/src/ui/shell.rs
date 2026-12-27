@@ -14,9 +14,7 @@ pub(crate) use super::state::UiState;
 pub(crate) use super::theme;
 pub(crate) use super::widgets::action_assets::ActionIcon;
 pub(crate) use super::widgets::action_assets::{ActionAssets, register_fonts};
-pub(crate) use super::widgets::actions::{
-    ActionButton, ButtonVariant, ControlSize, Density, IconButton,
-};
+pub(crate) use super::widgets::actions::{ActionButton, ButtonVariant, ControlSize, IconButton};
 pub(crate) use super::widgets::navigation::{WindowAction, WindowControlButton, WorkspaceTab};
 pub(crate) use crate::service::{AppHandle, AppRequest, ServiceRuntime, SessionPhase};
 pub(crate) use pages::graph::graph_canvas::Camera;
@@ -499,7 +497,7 @@ impl Render for StudioShell {
                 WorkspaceView::Page(_) => WorkspaceView::Page(page),
             };
         }
-        let compact = f32::from(window.viewport_size().width) < theme::COMPACT_BREAKPOINT;
+        let compact = f32::from(window.viewport_size().width) < theme::NARROW_WINDOW_BREAKPOINT;
         // Design 21 §2: the breakpoint adaptation is enter-only. Crossing
         // below the breakpoint collapses the side panels; growing back above
         // it must not force-restore them — the panels stay as the user left

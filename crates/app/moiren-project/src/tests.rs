@@ -333,7 +333,7 @@ fn remember_recent_project_front_inserts_deduplicates_and_caps() {
 }
 
 #[test]
-fn preferences_persist_density_and_missing_file_uses_defaults() {
+fn preferences_parse_legacy_density_and_never_write_it_back() {
     let directory = TestDirectory::new();
     let path = directory.file("settings/preferences.json");
     assert_eq!(
@@ -341,12 +341,25 @@ fn preferences_persist_density_and_missing_file_uses_defaults() {
         AppPreferences::default()
     );
     let preferences = AppPreferences {
-        density: UiDensity::Compact,
         restore_last_project: true,
         last_project_path: Some(directory.file("session.moiren")),
         ..AppPreferences::default()
     };
     save_preferences_at(&path, &preferences).unwrap();
+    let on_disk = fs::read_to_string(&path).unwrap();
+    assert!(
+        !on_disk.contains("\"density\""),
+        "the legacy density must not be written back: {on_disk}"
+    );
+    // An older file still names its density: it parses (deny_unknown_fields
+    // does not reject it) ...
+    let legacy = on_disk.replacen('{', "{\"density\":\"compact\",", 1);
+    fs::write(&path, &legacy).unwrap();
+    let parsed = load_preferences_at(&path).unwrap();
+    assert_eq!(parsed.density, UiDensity::Compact);
+    // ... and the next save drops it, so the round trip reads as the one
+    // density the workstation has.
+    save_preferences_at(&path, &parsed).unwrap();
     assert_eq!(load_preferences_at(&path).unwrap(), preferences);
     fs::write(&path, b"invalid preferences").unwrap();
     assert!(matches!(
@@ -388,7 +401,11 @@ fn preferences_restore_every_latency_profile_and_default_older_documents() {
     fs::write(&path, br#"{"version":1,"density":"compact","appearance":"dark","restore_last_project":false,"last_project_path":null}"#).unwrap();
     let restored = load_preferences_at(&path).unwrap();
     assert_eq!(restored.latency_profile, AudioLatencyProfile::Compatible);
+    // Legacy fields parse and are dropped on resave.
     assert_eq!(restored.density, UiDensity::Compact);
+    let resaved = serde_json::to_value(&restored).unwrap();
+    assert!(resaved.get("density").is_none());
+    assert!(resaved.get("appearance").is_none());
     fs::write(&path, br#"{"version":1,"latency_profile":"turbo"}"#).unwrap();
     assert!(matches!(
         load_preferences_at(&path),

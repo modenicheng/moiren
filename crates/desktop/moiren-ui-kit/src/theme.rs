@@ -1,86 +1,463 @@
 //! Shared workstation tokens. Pages and the action library use one palette.
+//!
+//! Design System v2 layout (the shadcn/ui and Material 3 layering):
+//!
+//! * **Primitives** — the raw scales: [`space`], [`radius`], [`stroke`],
+//!   [`size`], [`alpha`] and the [`typography`] ladder. Every value here is
+//!   a literal.
+//! * **Semantic tokens** — the roles pages and widgets reference: [`surface`],
+//!   [`fg`], [`border`], [`accent`], [`status`], [`signal`], [`node`] and the
+//!   independent [`meter`] palette. Each color literal is defined once per
+//!   palette, in the module that owns the role; every other name is an alias.
+//!   `meter` owns its values on purpose: retuning a meter must never move a
+//!   status color, or the reverse.
+//! * **Legacy flat names** (`WINDOW_BG`, `TEXT`, `BORDER`, …) stay as aliases
+//!   of the semantic tokens so not-yet-migrated call sites compile unchanged.
+//!
+//! Pages never spell a HEX: they reference a token here (FRONTEND.md §5.1).
 
 use gpui_kit::component;
 use gpui_kit::{Hsla, hsla};
 
 pub mod controls;
 
-// --- Accents ---------------------------------------------------------------
-// Capture side: input devices, application sources, live signal.
-pub const SIGNAL_DEVICE: Hsla = hsla(0.522059, 0.857143, 0.533333, 1.0);
+// ─── Semantic color tokens ─────────────────────────────────────────────────
 
-// --- Surfaces --------------------------------------------------------------
-pub const WINDOW_BG: Hsla = hsla(0.611111, 0.25, 0.047059, 1.0); // #090b0f
-pub const SURFACE: Hsla = hsla(0.6, 0.227273, 0.086275, 1.0); // #11151b
-pub const SURFACE_4: Hsla = hsla(0.571429, 0.142857, 0.192157, 1.0); // hover / pressed control
-/// Neutral value-region fill for slider and fader tracks. Signal cyan stays
-/// reserved for meters and status, so a lit track never reads as audio.
-pub const TRACK_FILL: Hsla = hsla(0.597222, 0.151899, 0.309804, 1.0);
+/// Surfaces: the planes the workstation is built from, darkest to lightest.
+pub mod surface {
+    use gpui_kit::{Hsla, hsla};
 
-// --- Lines -----------------------------------------------------------------
-pub const BORDER: Hsla = hsla(0.604167, 0.16, 0.196078, 1.0); // #2a303a
-pub const BORDER_STRONG: Hsla = hsla(0.562500, 0.142857, 0.219608, 1.0);
-pub const HAIRLINE: Hsla = hsla(0.560606, 0.169231, 0.127451, 1.0);
-pub const GRIP: Hsla = hsla(0.578431, 0.104294, 0.319608, 1.0);
+    /// The canvas behind everything (`bg/canvas`, `bg/input`).
+    pub const CANVAS: Hsla = hsla(0.611111, 0.25, 0.047059, 1.0); // #090b0f
+    /// Toolbars and panels (`bg/toolbar`, `bg/panel`).
+    pub const PANEL: Hsla = hsla(0.6, 0.227273, 0.086275, 1.0); // #11151b
+    /// Popover and menu faces (`bg/overlay`).
+    pub const OVERLAY: Hsla = PANEL;
+    /// Subtle panels and raised controls (`bg/panel-subtle`, `bg/raised`).
+    pub const RAISED: Hsla = hsla(0.602564, 0.19403, 0.131373, 1.0); // #1b2028
+    /// A control's hover / pressed face.
+    pub const INTERACTIVE: Hsla = hsla(0.571429, 0.142857, 0.192157, 1.0); // #2a3238
+    /// A disabled control's fill.
+    pub const DISABLED: Hsla = hsla(0.619048, 0.2, 0.068627, 1.0); // #0e1015
+    /// Neutral value-region fill for slider and fader tracks. Signal cyan stays
+    /// reserved for meters and status, so a lit track never reads as audio.
+    pub const TRACK: Hsla = hsla(0.597222, 0.151899, 0.309804, 1.0); // #434d5b
+}
+
+/// Foreground ink, brightest to faintest, plus the ink for bright fills.
+pub mod fg {
+    use gpui_kit::{Hsla, hsla};
+
+    use super::surface;
+
+    /// Primary text (`text/primary`).
+    pub const PRIMARY: Hsla = hsla(0.583333, 0.285714, 0.972549, 1.0); // #f6f8fa
+    /// Secondary text (`text/secondary`).
+    pub const SECONDARY: Hsla = hsla(0.6, 0.153846, 0.745098, 1.0); // #b4bcc8
+    /// Muted text (`text/muted`).
+    pub const MUTED: Hsla = hsla(0.602564, 0.127451, 0.6, 1.0); // #8c96a6
+    /// Disabled text (`text/disabled`).
+    pub const DISABLED: Hsla = hsla(0.6, 0.147059, 0.266667, 1.0); // #3a424e
+    /// A disabled workspace tab's label.
+    pub const TAB_DISABLED: Hsla = hsla(0.6, 0.102041, 0.480392, 1.0); // #6e7887
+    /// Ink on the solid brand accent (`text/on-accent`).
+    pub const ON_ACCENT: Hsla = hsla(0.0, 0.0, 1.00000000, 1.0); // #ffffff
+    /// Text on a solid bright status fill (`status::WARNING` amber or
+    /// `status::DANGER` red): the window's own ink. Both fills are light
+    /// enough that the white accent ink sinks into them (WCAG contrast
+    /// 2.5–3.8:1); the dark ink reads at 5.1–7.8:1, so the warning and
+    /// danger skins share it instead of [`ON_ACCENT`].
+    pub const ON_WARNING: Hsla = surface::CANVAS;
+    /// The dark ink of [`ON_WARNING`] on a `DANGER` fill, named for the role
+    /// so the danger skins do not reach for the amber token.
+    pub const ON_DANGER: Hsla = ON_WARNING;
+}
+
+/// Edges, quiet to emphasized.
+pub mod border {
+    use gpui_kit::{Hsla, hsla};
+
+    use super::surface;
+
+    /// A 1px rule between dense regions: table header rules, list separators.
+    pub const HAIRLINE: Hsla = hsla(0.560606, 0.169231, 0.127451, 1.0); // #1b2226
+    /// A panel's quiet edge (`border/subtle`), the raised surface's own value.
+    pub const SUBTLE: Hsla = surface::RAISED; // #1b2028
+    /// The default control and container edge (`border/default`).
+    pub const DEFAULT: Hsla = hsla(0.604167, 0.16, 0.196078, 1.0); // #2a303a
+    /// The emphasized edge (`border/strong`). Design decision 2026-12-27:
+    /// the code value stands and FRONTEND.md was corrected to it.
+    pub const STRONG: Hsla = hsla(0.5625, 0.142857, 0.219608, 1.0); // #303a40
+    /// Resting card outlines and scrollbar grips.
+    pub const GRIP: Hsla = hsla(0.578431, 0.104294, 0.319608, 1.0); // #49525a
+    /// The focus ring (`border/focus`): one accent value shared by the kit's
+    /// focus ring, the workstation's accent surfaces, the active signal and
+    /// the DSP node tint.
+    pub const FOCUS: Hsla = hsla(0.722741, 0.781022, 0.731373, 1.0); // #a985f0
+}
+
+/// The brand accent and its interactive variants.
+pub mod accent {
+    use gpui_kit::{Hsla, hsla};
+
+    use super::alpha;
+
+    /// `accent/primary`.
+    pub const DEFAULT: Hsla = hsla(0.725333, 0.523013, 0.531373, 1.0); // #7549c6
+    /// `accent/hover`.
+    pub const HOVER: Hsla = hsla(0.718667, 0.675676, 0.637255, 1.0); // #8b64e1
+    /// `accent/pressed`.
+    pub const PRESSED: Hsla = hsla(0.735632, 0.537037, 0.423529, 1.0); // #6232a6
+    /// `accent/muted`.
+    pub const MUTED: Hsla = hsla(0.737443, 0.623932, 0.229412, 1.0); // #35165f
+    /// The accent as a soft chip, badge or selection wash (`soft(DEFAULT)`).
+    pub const WASH: Hsla = Hsla {
+        a: alpha::SOFT,
+        ..DEFAULT
+    };
+}
+
+/// General status colors. The level meters deliberately do not read these:
+/// they have their own [`meter`] palette.
+pub mod status {
+    use gpui_kit::{Hsla, hsla};
+
+    use super::{fg, signal};
+
+    /// `status/info`.
+    pub const INFO: Hsla = signal::OUTPUT; // #60a5fa
+    /// `status/success`.
+    pub const SUCCESS: Hsla = signal::INPUT; // #22d3ee
+    /// `status/warning`: amber, also the candidate / pending tone.
+    pub const WARNING: Hsla = hsla(0.120155, 0.964126, 0.562745, 1.0); // #fbbf24
+    /// `status/danger`. Not the meter clip red — that is [`super::meter::CLIP`].
+    pub const DANGER: Hsla = hsla(0.0, 0.90604, 0.707843, 1.0); // #f87171
+    pub const DANGER_HOVER: Hsla = hsla(0.0, 0.911111, 0.735294, 1.0); // #f97e7e
+    pub const DANGER_PRESSED: Hsla = hsla(0.0, 0.545894, 0.594118, 1.0); // #d05f5f
+    pub const DANGER_DISABLED: Hsla = hsla(0.981061, 0.366667, 0.235294, 1.0); // #52262b
+    /// Faint red wash layered over a faulted object's own surface (graph card
+    /// body, mixer strip): DANGER at low alpha so the underlying surface keeps
+    /// its depth. The red border carries the strong signal; this only tints.
+    pub const DANGER_WASH: Hsla = Hsla { a: 0.12, ..DANGER };
+    /// The window close button's pressed face.
+    pub const CLOSE_PRESSED: Hsla = hsla(0.986877, 0.554585, 0.44902, 1.0); // #b2333d
+    /// Ink on a [`WARNING`] fill.
+    pub const ON_WARNING: Hsla = fg::ON_WARNING;
+    /// Ink on a [`DANGER`] fill.
+    pub const ON_DANGER: Hsla = fg::ON_DANGER;
+}
+
+/// Signal-flow colors.
+pub mod signal {
+    use gpui_kit::{Hsla, hsla};
+
+    use super::{border, fg};
+
+    /// Capture side (`signal/input`): input devices, application sources,
+    /// live signal.
+    pub const INPUT: Hsla = hsla(0.522059, 0.857143, 0.533333, 1.0); // #22d3ee
+    /// Output side (`signal/output`).
+    pub const OUTPUT: Hsla = hsla(0.591991, 0.939024, 0.678431, 1.0); // #60a5fa
+    /// An active signal path (`signal/active`), the brand's light purple.
+    pub const ACTIVE: Hsla = border::FOCUS;
+    /// An inactive path (`signal/inactive`).
+    pub const INACTIVE: Hsla = fg::DISABLED;
+    /// A fed sidechain input's own semantic color (FRONTEND.md §5.1
+    /// `sidechain/active`): the sidechain port's wired face, shared with the
+    /// audition badge. Deliberately its own hue — not the amber a candidate
+    /// or a reduction bar wears, not the signal cyan, not danger red — so a
+    /// live sidechain never reads as any of those.
+    pub const SIDECHAIN: Hsla = hsla(0.229755, 0.779736, 0.554902, 1.0); // #a3e635
+}
+
+/// Graph node categories (FRONTEND.md §5.2). Each has its own semantic and
+/// never doubles as Selected, Pending or a live level.
+pub mod node {
+    use gpui_kit::{Hsla, hsla};
+
+    use super::{alpha, fg, signal, status};
+
+    /// `node/source`.
+    pub const SOURCE: Hsla = hsla(0.439203, 0.643725, 0.515686, 1.); // #34d399
+    /// `node/dsp`: the shared accent.
+    pub const DSP: Hsla = signal::ACTIVE;
+    /// `node/sink`: the warning amber, aliased instead of carrying a second,
+    /// slightly different value for the same color.
+    pub const SINK: Hsla = status::WARNING;
+    /// `node/analysis`.
+    pub const ANALYSIS: Hsla = signal::INPUT;
+    /// `node/utility`.
+    pub const UTILITY: Hsla = fg::MUTED;
+
+    /// The header wash a node card wears over its category color
+    /// (`alpha/tint-25`): one helper, so every card header tints alike.
+    pub fn header_tint(color: Hsla) -> Hsla {
+        color.opacity(alpha::TINT)
+    }
+}
+
+/// The level-meter palette (`meter/*`), independent of the UI [`status`]
+/// colors by design decision 2026-12-27: meters, clip lamps, reduction bars
+/// and peak zones read these, and a status color never stands in for one of
+/// them. The clip red in particular is its own value, not `status::DANGER`.
+pub mod meter {
+    use gpui_kit::{Hsla, hsla};
+
+    /// The body below −6 dBFS (`meter/safe`).
+    pub const SAFE: Hsla = hsla(0.522059, 0.857143, 0.533333, 1.0); // #22d3ee
+    /// The band from −6 dBFS to digital zero (`meter/high`).
+    pub const HIGH: Hsla = hsla(0.120155, 0.964126, 0.562745, 1.0); // #fbbf24
+    /// The zone above digital zero and the lit clip lamp (`meter/clip`): a
+    /// true red, deliberately not `status::DANGER` (#f87171).
+    pub const CLIP: Hsla = hsla(0.0, 0.842365, 0.601961, 1.0); // #ef4444
+    /// The clip lamp at rest.
+    pub const CLIP_IDLE: Hsla = hsla(0.578431, 0.104294, 0.319608, 1.0); // #49525a
+    /// Translucent overlay that darkens the transient zone between the bright
+    /// RMS body and the peak reading.
+    pub const PEAK_ZONE: Hsla = hsla(0., 0., 0., 0.45);
+    /// The narrow gain-reduction bar beside a dynamics node's meter.
+    pub const REDUCTION: Hsla = HIGH;
+    /// Sidechain detection-level bars.
+    pub const SIDECHAIN: Hsla = hsla(0.229755, 0.779736, 0.554902, 1.0); // #a3e635
+    /// The palette's unlit track color. The Mixer, tray and card tracks
+    /// still paint their surrounding container's own track color
+    /// (`border::DEFAULT` / `surface::CANVAS`); moving them onto the
+    /// palette is the meter pass's call, not the palette's.
+    pub const TRACK: Hsla = hsla(0.602564, 0.19403, 0.131373, 1.0); // #1b2028
+}
+
+// ─── Effects (scene-specific translucent lines) ────────────────────────────
 pub const GRID_LINE: Hsla = hsla(0.60, 0.19, 0.085, 0.32);
 pub const GRID_MAJOR_LINE: Hsla = hsla(0.60, 0.19, 0.125, 0.35);
 
-// --- Stroke widths (design 21 §1.3) -----------------------------------------
-/// A 1px rule: dividers, separators and underline strokes. (Borders drawn
-/// through gpui's semantic `.border_1()`-family methods already carry this
-/// width by construction and stay on that API — as do the 2px focus rings,
-/// which is why no FOCUS_RING_W token exists yet.)
-pub const HAIRLINE_W: f32 = 1.;
-/// The accent bar that marks an active tab or a selected row.
-pub const ACCENT_BAR_W: f32 = 2.;
+// ─── Legacy flat names: aliases of the semantic tokens ─────────────────────
+// Kept so every not-yet-migrated call site compiles unchanged. New code
+// references the semantic module directly.
+pub const WINDOW_BG: Hsla = surface::CANVAS;
+pub const SURFACE: Hsla = surface::PANEL;
+pub const SURFACE_4: Hsla = surface::INTERACTIVE;
+pub const TRACK_FILL: Hsla = surface::TRACK;
+pub use border::{DEFAULT as BORDER, GRIP, HAIRLINE, STRONG as BORDER_STRONG};
+pub use fg::{
+    MUTED as TEXT_FAINT, ON_DANGER, ON_WARNING, PRIMARY as TEXT, SECONDARY as TEXT_MUTED,
+};
+pub use meter::PEAK_ZONE as METER_PEAK_ZONE;
+pub use node::{SINK as NODE_SINK, SOURCE as NODE_SOURCE};
+pub use signal::{INPUT as SIGNAL_DEVICE, SIDECHAIN as SIDECHAIN_ACTIVE};
+pub use status::{DANGER, DANGER_WASH, WARNING};
 
-// --- Text ------------------------------------------------------------------
-pub const TEXT: Hsla = hsla(0.583333, 0.285714, 0.972549, 1.0); // #f6f8fa
-pub const TEXT_MUTED: Hsla = hsla(0.6, 0.153846, 0.745098, 1.0); // #b4bcc8
-pub const TEXT_FAINT: Hsla = hsla(0.602564, 0.127451, 0.6, 1.0); // #8c96a6
+// ─── Primitives ────────────────────────────────────────────────────────────
 
-// --- Semantic status -------------------------------------------------------
-pub const WARNING: Hsla = hsla(0.120155, 0.964126, 0.562745, 1.0);
-/// Text on a solid bright status fill (`WARNING` amber or `DANGER` red): the
-/// window's own ink. Both fills are light enough that the white accent ink
-/// sinks into them (WCAG contrast 2.5–3.8:1); the dark ink reads at 5.1–7.8:1,
-/// so the warning and danger skins share it instead of `ON_ACCENT`.
-pub const ON_WARNING: Hsla = WINDOW_BG;
-/// The dark ink of [`ON_WARNING`] on a `DANGER` fill, named for the role so
-/// the danger skins do not reach for the amber token.
-pub const ON_DANGER: Hsla = ON_WARNING;
-pub const DANGER: Hsla = hsla(0.0, 0.90604, 0.707843, 1.0); // #f87171
-/// Faint red wash layered over a faulted object's own surface (graph card
-/// body, mixer strip): DANGER at low alpha so the underlying surface keeps
-/// its depth. The red border carries the strong signal; this only tints.
-pub const DANGER_WASH: Hsla = Hsla { a: 0.12, ..DANGER };
+/// Spacing scale (4pt based), `spacing/*`.
+pub mod space {
+    pub const SPACE_0_5: f32 = 2.;
+    pub const SPACE_1: f32 = 4.;
+    pub const SPACE_1_5: f32 = 6.;
+    pub const SPACE_2: f32 = 8.;
+    pub const SPACE_3: f32 = 12.;
+    pub const SPACE_4: f32 = 16.;
+    pub const SPACE_6: f32 = 24.;
+}
+pub use space::{SPACE_0_5, SPACE_1, SPACE_1_5, SPACE_2, SPACE_3, SPACE_4, SPACE_6};
 
-// --- Sidechain ---------------------------------------------------------------
-/// A fed sidechain input's own semantic color (FRONTEND.md §5.1
-/// `sidechain/active`): the sidechain port's wired face, shared with the
-/// coming audition badge. Deliberately its own hue — not the amber a
-/// candidate or a reduction bar wears, not the signal cyan, not danger red —
-/// so a live sidechain never reads as any of those.
-pub const SIDECHAIN_ACTIVE: Hsla = hsla(0.229755, 0.779736, 0.554902, 1.0); // #a3e635
+/// Corner radii, `radius/*`.
+pub mod radius {
+    /// Chip and micro-badge corners: the smallest radius on the ladder.
+    pub const XS: f32 = 2.;
+    /// The action components' base corner radius (`radius/sm`), so workstation
+    /// surfaces and kit components share one source (design 21 §1.4).
+    pub const SM: f32 = 4.;
+    pub const MD: f32 = 6.;
+    pub const LG: f32 = 8.;
+}
+pub use radius::{LG as RADIUS_LG, MD as RADIUS_MD, SM as RADIUS_SM};
 
-// --- Level meters ----------------------------------------------------------
-/// Translucent overlay that darkens the transient zone between the bright
-/// RMS body and the peak reading.
-pub const METER_PEAK_ZONE: Hsla = hsla(0., 0., 0., 0.45);
+/// Stroke widths (design 21 §1.3), `stroke/*`.
+pub mod stroke {
+    /// A 1px rule: dividers, separators and underline strokes. Borders drawn
+    /// through gpui's semantic `.border_1()`-family methods carry their width
+    /// by construction; this token names the rule for painters and tests.
+    pub const HAIRLINE_W: f32 = 1.;
+    /// The accent bar that marks an active tab or a selected row.
+    pub const ACCENT_BAR_W: f32 = 2.;
+    /// The keyboard focus ring (gpui's `.border_2()`-family methods carry it
+    /// by construction).
+    pub const FOCUS_RING_W: f32 = 2.;
+}
+pub use stroke::{ACCENT_BAR_W, HAIRLINE_W};
 
-// --- Spacing scale (4pt based) ---------------------------------------------
-pub const SPACE_0_5: f32 = 2.;
-pub const SPACE_1: f32 = 4.;
-pub const SPACE_1_5: f32 = 6.;
-pub const SPACE_2: f32 = 8.;
-pub const SPACE_3: f32 = 12.;
-pub const SPACE_4: f32 = 16.;
-pub const SPACE_6: f32 = 24.;
+/// Control and chrome sizes, `size/*`.
+pub mod size {
+    /// The app toolbar's height, shared by the chrome host and the navigation
+    /// controls (design 21 §1.4).
+    pub const TOOLBAR: f32 = 44.;
+    /// The bottom status bar's height, shared by the chrome host and the bar
+    /// itself so the two never drift apart.
+    pub const STATUSBAR: f32 = 28.;
+    /// A docked panel's header row (`size/panel-header`).
+    pub const PANEL_HEADER_HEIGHT: f32 = 36.;
+    /// The smallest click target a control may expose.
+    pub const HIT_TARGET: f32 = 32.;
+}
+pub use size::{STATUSBAR as STATUSBAR_HEIGHT, TOOLBAR as TOOLBAR_HEIGHT};
 
-// --- Studio geometry (Figma v0.1.0 Graph measurements) --------------------
-/// The shell toolbar's height, aliased from the action-component tokens so
-/// the chrome and the navigation controls share one source (design 21 §1.4).
-pub use controls::TOOLBAR as TOOLBAR_HEIGHT;
+/// Tint alphas, `alpha/*`.
+pub mod alpha {
+    /// Selection wash over content the selection must not obscure (the canvas
+    /// marquee fill).
+    pub const SELECTION: f32 = 0.10;
+    /// Soft fill for an accent: chips, badges, the component theme's accent.
+    pub const SOFT: f32 = 0.16;
+    /// A node header's tint wash over its category color.
+    pub const TINT: f32 = 0.25;
+    /// A category chip's stronger tint.
+    pub const STRONG_TINT: f32 = 0.40;
+    /// Halo strength for a colored wash layered behind a bright stroke (a
+    /// selected wire's glow, the spectrum fill) so the stroke reads over any
+    /// background.
+    pub const HALO: f32 = 0.28;
+    /// Dimmed strength for a tint that must keep its hue while clearly sitting
+    /// behind the surface it marks: kind tint bars, displaced-stroke fades.
+    pub const DIM: f32 = 0.55;
+}
+pub use alpha::{DIM as ALPHA_DIM, HALO as ALPHA_HALO, SELECTION as ALPHA_SELECTION};
+
+/// Fonts, the type-size ladder, line heights and the text roles.
+pub mod typography {
+    use gpui_kit::FontWeight;
+
+    /// The interface face; the app registers the font file.
+    pub const FONT_UI: &str = super::controls::FONT;
+    /// Numeric readouts, so levels, dB, Hz and frames hold their width.
+    pub const FONT_MONO: &str = "Cascadia Mono";
+
+    // The type-size ladder, smallest to largest (design 21 §1.2). Micro and
+    // tiny serve dense readouts (fader values, card hints); caption is the
+    // badge and tray-dial size between XS and SM. Micro has no call site yet
+    // — it anchors the ladder's floor for the first dense readout that needs
+    // it. Title is UI/Title's size, the one step above the heading.
+    pub const TEXT_MICRO: f32 = 8.;
+    pub const TEXT_TINY: f32 = 9.;
+    pub const TEXT_XS: f32 = 10.;
+    pub const TEXT_CAPTION: f32 = 11.;
+    pub const TEXT_SM: f32 = 12.;
+    pub const TEXT_MD: f32 = 13.;
+    pub const TEXT_LG: f32 = 15.;
+    pub const TEXT_TITLE: f32 = 20.;
+
+    /// Line heights paired with the size ladder from FRONTEND §5.4. A shared
+    /// text helper sets both, so labels, body lines and headings use the
+    /// design's boxes instead of gpui's default φ line box (1.618 × the font
+    /// size). Dense readouts (`TEXT_TINY`/`TEXT_MICRO`) deliberately stay
+    /// outside this pairing: their tight boxes are the exception, not a size
+    /// to round up.
+    pub const LINE_CAPTION: f32 = 14.; // UI/Caption, UI/Label Small, Mono/Metric
+    pub const LINE_LABEL: f32 = 16.; // UI/Label, Mono/Value
+    pub const LINE_BODY: f32 = 18.; // UI/Body
+    pub const LINE_HEADING: f32 = 20.; // UI/Heading
+    pub const LINE_TITLE: f32 = 26.; // UI/Title
+    /// Mono/Metric Small's tight box.
+    pub const LINE_METRIC_SMALL: f32 = 12.;
+
+    /// One text role from FRONTEND §5.4: family, size, line height and weight
+    /// resolved together, so a role is applied whole and not assembled from
+    /// four loose constants at the call site. The roles are the Design System
+    /// v2 primitives the typography pass migrates call sites onto; they do
+    /// not change any existing 8/9 px dense readout by themselves.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct TextStyle {
+        pub family: &'static str,
+        pub size: f32,
+        pub line_height: f32,
+        pub weight: FontWeight,
+    }
+
+    /// `UI/Title`.
+    pub const TITLE: TextStyle = TextStyle {
+        family: FONT_UI,
+        size: TEXT_TITLE,
+        line_height: LINE_TITLE,
+        weight: FontWeight::SEMIBOLD,
+    };
+    /// `UI/Heading`.
+    pub const HEADING: TextStyle = TextStyle {
+        family: FONT_UI,
+        size: TEXT_LG,
+        line_height: LINE_HEADING,
+        weight: FontWeight::SEMIBOLD,
+    };
+    /// `UI/Body`.
+    pub const BODY: TextStyle = TextStyle {
+        family: FONT_UI,
+        size: TEXT_MD,
+        line_height: LINE_BODY,
+        weight: FontWeight::NORMAL,
+    };
+    /// `UI/Label`.
+    pub const LABEL: TextStyle = TextStyle {
+        family: FONT_UI,
+        size: TEXT_SM,
+        line_height: LINE_LABEL,
+        weight: FontWeight::MEDIUM,
+    };
+    /// `UI/Label Small`.
+    pub const LABEL_SMALL: TextStyle = TextStyle {
+        family: FONT_UI,
+        size: TEXT_CAPTION,
+        line_height: LINE_CAPTION,
+        weight: FontWeight::MEDIUM,
+    };
+    /// `UI/Caption`.
+    pub const CAPTION: TextStyle = TextStyle {
+        family: FONT_UI,
+        size: TEXT_XS,
+        line_height: LINE_CAPTION,
+        weight: FontWeight::NORMAL,
+    };
+    /// `Mono/Metric`.
+    pub const MONO_METRIC: TextStyle = TextStyle {
+        family: FONT_MONO,
+        size: TEXT_CAPTION,
+        line_height: LINE_CAPTION,
+        weight: FontWeight::NORMAL,
+    };
+    /// `Mono/Metric Small`.
+    pub const MONO_METRIC_SMALL: TextStyle = TextStyle {
+        family: FONT_MONO,
+        size: TEXT_XS,
+        line_height: LINE_METRIC_SMALL,
+        weight: FontWeight::NORMAL,
+    };
+    /// `Mono/Value`.
+    pub const MONO_VALUE: TextStyle = TextStyle {
+        family: FONT_MONO,
+        size: TEXT_SM,
+        line_height: LINE_LABEL,
+        weight: FontWeight::SEMIBOLD,
+    };
+}
+pub use typography::{
+    FONT_MONO, FONT_UI, LINE_BODY, LINE_CAPTION, LINE_HEADING, LINE_LABEL, LINE_TITLE,
+    TEXT_CAPTION, TEXT_LG, TEXT_MD, TEXT_MICRO, TEXT_SM, TEXT_TINY, TEXT_TITLE, TEXT_XS,
+};
+
+/// Applies [`alpha::HALO`] to `color`.
+pub fn halo(color: Hsla) -> Hsla {
+    color.alpha(alpha::HALO)
+}
+
+/// Applies [`alpha::DIM`] to `color`.
+pub fn dim(color: Hsla) -> Hsla {
+    color.alpha(alpha::DIM)
+}
+
+/// Applies [`alpha::SOFT`] to `color`: a soft fill for an accent, for
+/// chips and badges.
+pub fn soft(hsla: Hsla) -> Hsla {
+    hsla.alpha(alpha::SOFT)
+}
+
+// ─── Studio geometry (Figma v0.1.0 Graph measurements) ─────────────────────
 pub const LIBRARY_WIDTH: f32 = 248.;
 pub const LIBRARY_MIN_WIDTH: f32 = 200.;
 pub const LIBRARY_MAX_WIDTH: f32 = 420.;
@@ -88,27 +465,23 @@ pub const LIBRARY_MAX_WIDTH: f32 = 420.;
 pub const LIBRARY_RAIL_WIDTH: f32 = 44.;
 pub const INSPECTOR_WIDTH: f32 = 280.;
 pub const NODE_WIDTH: f32 = 270.;
-pub const NODE_SOURCE: Hsla = hsla(0.439203, 0.643725, 0.515686, 1.);
-/// FRONTEND §5.2 `node/sink` is the warning amber; alias the token instead
-/// of carrying a second, slightly different value for the same color.
-pub const NODE_SINK: Hsla = WARNING;
 pub const CANVAS_GRID: f32 = 24.;
 /// The reading measure of content pages' centered column (settings groups,
 /// the devices page's lists). Workstation surfaces that browse documents of
 /// cards share one measure instead of drifting apart per page.
 pub const READING_COLUMN: f32 = 680.;
 
-// --- Chrome and window geometry (design 21 §1.3) ---------------------------
-/// The bottom status bar's height, shared by the chrome host and the bar
-/// itself so the two never drift apart.
-pub const STATUSBAR_HEIGHT: f32 = 28.;
+// ─── Chrome and window geometry (design 21 §1.3) ───────────────────────────
 /// A workspace page's own toolbar strip (the Devices page's tab row).
 pub const PAGE_TOOLBAR_HEIGHT: f32 = 48.;
 /// Inset of the graph HUD overlays (editing toolbar, overview) from the
 /// canvas edges they float against.
 pub const HUD_INSET: f32 = 12.;
-/// Viewport width below which the shell switches to its compact layout.
-pub const COMPACT_BREAKPOINT: f32 = 1200.;
+/// Viewport width below which the shell switches to its narrow-window
+/// layout: the side panels fold to one at a time. This is window adaptation,
+/// not a density mode — the workstation has one density (design decision
+/// 2026-12-27).
+pub const NARROW_WINDOW_BREAKPOINT: f32 = 1200.;
 /// Window floor the platform enforces on resize and restore.
 pub const WINDOW_MIN_WIDTH: f32 = 940.;
 pub const WINDOW_MIN_HEIGHT: f32 = 600.;
@@ -117,16 +490,16 @@ pub const WINDOW_MIN_HEIGHT: f32 = 600.;
 pub const RESTORE_MIN_VISIBLE_WIDTH: f32 = 100.;
 pub const RESTORE_MIN_VISIBLE_HEIGHT: f32 = 40.;
 
-// --- Popover placement (design 21 §1.3) -------------------------------------
+// ─── Popover placement (design 21 §1.3) ────────────────────────────────────
 /// Space an anchored popover keeps from the window edges on every side.
 pub const POPOVER_VIEWPORT_MARGIN: f32 = 8.;
 /// Space between the anchor's edge and a popover hung beside it.
 pub const POPOVER_ANCHOR_GAP: f32 = 4.;
 
-/// Resolves a compact-width value pair: `tight` below [`COMPACT_BREAKPOINT`],
-/// `roomy` above it. Generic so the chrome's text limits and the pages'
-/// pixel metrics fold through one helper instead of inline `if compact`
-/// pairs (design 21 §1.3).
+/// Resolves a narrow-window value pair: `tight` below
+/// [`NARROW_WINDOW_BREAKPOINT`], `roomy` above it. Generic so the chrome's
+/// text limits and the pages' pixel metrics fold through one helper instead
+/// of inline `if compact` pairs (design 21 §1.3).
 pub fn compact<T>(is_compact: bool, tight: T, roomy: T) -> T {
     if is_compact { tight } else { roomy }
 }
@@ -317,73 +690,19 @@ pub mod card {
 /// can never land off-theme; category tints remain the default.
 pub fn node_tint(index: u8) -> Option<Hsla> {
     Some(match index {
-        0 => controls::FOCUS,
-        1 => SIGNAL_DEVICE,
-        2 => NODE_SOURCE,
-        3 => controls::FOCUS,
-        4 => NODE_SINK,
+        0 => border::FOCUS,
+        1 => signal::INPUT,
+        2 => node::SOURCE,
+        3 => border::FOCUS,
+        4 => node::SINK,
         5 => hsla(0.988_158, 0.703_704, 0.627_451, 1.), // pink
         6 => hsla(0.077_381, 0.825_397, 0.603_922, 1.), // orange
-        7 => WARNING,
+        7 => status::WARNING,
         _ => return None,
     })
 }
 
-// --- Radii -----------------------------------------------------------------
-/// The action components' base corner radius, aliased so workstation
-/// surfaces and kit components share one source (design 21 §1.4).
-pub use controls::RADIUS as RADIUS_SM;
-pub const RADIUS_MD: f32 = 6.;
-pub const RADIUS_LG: f32 = 8.;
-
-// --- Typography ------------------------------------------------------------
-pub const FONT_UI: &str = controls::FONT;
-pub const FONT_MONO: &str = "Cascadia Mono";
-/// The type-size ladder, smallest to largest (design 21 §1.2). Micro and tiny
-/// serve dense readouts (fader values, card hints); caption is the badge and
-/// tray-dial size between XS and SM. Micro has no call site yet — it anchors
-/// the ladder's floor for the first dense readout that needs it.
-pub const TEXT_MICRO: f32 = 8.;
-pub const TEXT_TINY: f32 = 9.;
-pub const TEXT_XS: f32 = 10.;
-pub const TEXT_CAPTION: f32 = 11.;
-pub const TEXT_SM: f32 = 12.;
-pub const TEXT_MD: f32 = 13.;
-pub const TEXT_LG: f32 = 15.;
-
-/// Line heights paired with the size ladder from FRONTEND §5.4. A shared text
-/// helper sets both, so labels, body lines and headings use the design's
-/// boxes instead of gpui's default φ line box (1.618 × the font size). Dense
-/// readouts (`TEXT_TINY`/`TEXT_MICRO`) deliberately stay outside this pairing:
-/// their tight boxes are the exception, not a size to round up.
-pub const LINE_CAPTION: f32 = 14.; // UI/Caption, UI/Label Small, Mono/Metric
-pub const LINE_LABEL: f32 = 16.; // UI/Label, Mono/Value
-pub const LINE_BODY: f32 = 18.; // UI/Body
-pub const LINE_HEADING: f32 = 20.; // UI/Heading
-
-// --- Alpha system (design 21 §1.3) ------------------------------------------
-/// Selection wash over content the selection must not obscure (the canvas
-/// marquee fill).
-pub const ALPHA_SELECTION: f32 = 0.10;
-/// Halo strength for a colored wash layered behind a bright stroke (a
-/// selected wire's glow, the spectrum fill) so the stroke reads over any
-/// background.
-pub const ALPHA_HALO: f32 = 0.28;
-/// Dimmed strength for a tint that must keep its hue while clearly sitting
-/// behind the surface it marks: kind tint bars, displaced-stroke fades.
-pub const ALPHA_DIM: f32 = 0.55;
-
-/// Applies [`ALPHA_HALO`] to `color`.
-pub fn halo(color: Hsla) -> Hsla {
-    color.alpha(ALPHA_HALO)
-}
-
-/// Applies [`ALPHA_DIM`] to `color`.
-pub fn dim(color: Hsla) -> Hsla {
-    color.alpha(ALPHA_DIM)
-}
-
-// --- Icons -----------------------------------------------------------------
+// ─── Icons ─────────────────────────────────────────────────────────────────
 /// The icon-size ladder (design 21 §1.3): small glyphs beside labels, the
 /// medium action-component default, larger rail glyphs, and the rare
 /// display-size icon. `controls::ICON` aliases [`ICON_MD`] so the kit action
@@ -395,11 +714,6 @@ pub const ICON_LG: f32 = 18.;
 /// icon, so it keeps its literal.
 pub const ICON_XL: f32 = 24.;
 
-/// Soft fill for an accent (16% alpha over transparent), for chips/badges.
-pub fn soft(hsla: Hsla) -> Hsla {
-    Hsla { a: 0.16, ..hsla }
-}
-
 /// Projects the workstation palette onto the kit's shared component theme,
 /// so every gpui-component surface — switches, inputs, menus, tooltips —
 /// speaks the same accent instead of the library default. This is the one
@@ -408,19 +722,19 @@ pub fn soft(hsla: Hsla) -> Hsla {
 pub fn apply_component_tokens(cx: &mut gpui_kit::App) {
     component::Theme::update(cx, |theme| {
         let c = &mut theme.colors;
-        c.primary = controls::PRIMARY;
-        c.primary_hover = controls::PRIMARY_HOVER;
-        c.primary_active = controls::PRIMARY_PRESSED;
-        c.primary_foreground = controls::ON_ACCENT;
-        c.ring = controls::PRIMARY;
-        c.accent = soft(controls::PRIMARY);
-        c.accent_foreground = TEXT;
-        c.danger = DANGER;
-        c.danger_hover = controls::DANGER_HOVER;
-        c.danger_active = controls::DANGER_PRESSED;
+        c.primary = accent::DEFAULT;
+        c.primary_hover = accent::HOVER;
+        c.primary_active = accent::PRESSED;
+        c.primary_foreground = fg::ON_ACCENT;
+        c.ring = accent::DEFAULT;
+        c.accent = accent::WASH;
+        c.accent_foreground = fg::PRIMARY;
+        c.danger = status::DANGER;
+        c.danger_hover = status::DANGER_HOVER;
+        c.danger_active = status::DANGER_PRESSED;
         // The danger fill is a light red; dark ink clears AA where white does not.
-        c.danger_foreground = ON_DANGER;
-        c.selection = soft(controls::PRIMARY);
+        c.danger_foreground = fg::ON_DANGER;
+        c.selection = accent::WASH;
     });
 }
 
@@ -434,6 +748,12 @@ mod tests {
         ((rgba.r * 255.0).round() as u32) << 16
             | ((rgba.g * 255.0).round() as u32) << 8
             | (rgba.b * 255.0).round() as u32
+    }
+
+    fn same_color(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> bool {
+        // `Hsla` has no `PartialEq`; compare through the 8-bit projection the
+        // token HEX comments state.
+        rgb8(a) == rgb8(b) && (a.a - b.a).abs() < 1e-6
     }
 
     fn channel_luminance(channel: f32) -> f32 {
@@ -459,48 +779,232 @@ mod tests {
 
     #[test]
     fn node_sink_is_the_documented_warning_amber() {
-        assert_eq!(rgb8(NODE_SINK), 0xfbbf24);
-        assert_eq!(rgb8(NODE_SINK), rgb8(WARNING));
+        assert_eq!(rgb8(node::SINK), 0xfbbf24);
+        assert_eq!(rgb8(node::SINK), rgb8(status::WARNING));
     }
 
     #[test]
     fn bright_status_fills_use_dark_ink_for_aa_contrast() {
         for fill in [
-            WARNING,
-            DANGER,
-            controls::DANGER_HOVER,
-            controls::DANGER_PRESSED,
+            status::WARNING,
+            status::DANGER,
+            status::DANGER_HOVER,
+            status::DANGER_PRESSED,
         ] {
             assert!(
-                contrast(ON_DANGER, fill) >= 4.5,
+                contrast(fg::ON_DANGER, fill) >= 4.5,
                 "dark ink on #{:06x} must reach WCAG AA",
                 rgb8(fill)
             );
         }
         // The accent's white is the ink this replaced; keep the evidence that
         // it cannot carry text on the danger fill.
-        for fill in [DANGER, controls::DANGER_HOVER, controls::DANGER_PRESSED] {
+        for fill in [status::DANGER, status::DANGER_HOVER, status::DANGER_PRESSED] {
             assert!(
-                contrast(controls::ON_ACCENT, fill) < 4.5,
+                contrast(fg::ON_ACCENT, fill) < 4.5,
                 "white on #{:06x} must stay below AA",
                 rgb8(fill)
             );
         }
     }
 
+    /// The semantic tokens pin their documented values (FRONTEND.md §5.2),
+    /// so a stray edit to a literal turns the matching HEX red here instead
+    /// of drifting silently through every surface that reads it.
+    #[test]
+    fn semantic_color_tokens_pin_their_documented_hex() {
+        for (token, hex) in [
+            (surface::CANVAS, 0x090b0f),
+            (surface::PANEL, 0x11151b),
+            (surface::OVERLAY, 0x11151b),
+            (surface::RAISED, 0x1b2028),
+            (surface::INTERACTIVE, 0x2a3238),
+            (surface::DISABLED, 0x0e1015),
+            (surface::TRACK, 0x434d5b),
+            (fg::PRIMARY, 0xf6f8fa),
+            (fg::SECONDARY, 0xb4bcc8),
+            (fg::MUTED, 0x8c96a6),
+            (fg::DISABLED, 0x3a424e),
+            (fg::TAB_DISABLED, 0x6e7887),
+            (fg::ON_ACCENT, 0xffffff),
+            (border::HAIRLINE, 0x1b2226),
+            (border::SUBTLE, 0x1b2028),
+            (border::DEFAULT, 0x2a303a),
+            (border::STRONG, 0x303a40),
+            (border::GRIP, 0x49525a),
+            (border::FOCUS, 0xa985f0),
+            (accent::DEFAULT, 0x7549c6),
+            (accent::HOVER, 0x8b64e1),
+            (accent::PRESSED, 0x6232a6),
+            (accent::MUTED, 0x35165f),
+            (signal::INPUT, 0x22d3ee),
+            (signal::OUTPUT, 0x60a5fa),
+            (signal::SIDECHAIN, 0xa3e635),
+            (status::INFO, 0x60a5fa),
+            (status::SUCCESS, 0x22d3ee),
+            (status::WARNING, 0xfbbf24),
+            (status::DANGER, 0xf87171),
+            (status::DANGER_HOVER, 0xf97e7e),
+            (status::DANGER_PRESSED, 0xd05f5f),
+            (status::DANGER_DISABLED, 0x52262b),
+            (status::CLOSE_PRESSED, 0xb2333d),
+            (node::SOURCE, 0x34d399),
+            (meter::SAFE, 0x22d3ee),
+            (meter::HIGH, 0xfbbf24),
+            (meter::CLIP, 0xef4444),
+            (meter::CLIP_IDLE, 0x49525a),
+            (meter::SIDECHAIN, 0xa3e635),
+            (meter::TRACK, 0x1b2028),
+        ] {
+            assert_eq!(rgb8(token), hex, "#{:06x} expected", hex);
+        }
+        assert!((meter::PEAK_ZONE.a - 0.45).abs() < 1e-6);
+        assert!((status::DANGER_WASH.a - 0.12).abs() < 1e-6);
+        assert!((accent::WASH.a - alpha::SOFT).abs() < 1e-6);
+    }
+
+    /// Design decision 2026-12-27: the meter's clip red is its own value,
+    /// never the UI danger red — the two must stay distinct.
+    #[test]
+    fn meter_clip_is_its_own_red_not_the_status_danger() {
+        assert_eq!(rgb8(meter::CLIP), 0xef4444);
+        assert_eq!(rgb8(status::DANGER), 0xf87171);
+        assert_ne!(rgb8(meter::CLIP), rgb8(status::DANGER));
+        assert!(!same_color(meter::CLIP, status::DANGER));
+        // The lit lamp and the overload zone are the same red.
+        assert!(same_color(meter::CLIP, meter::CLIP));
+        assert_eq!(rgb8(meter::REDUCTION), 0xfbbf24);
+    }
+
+    /// Every legacy flat name is its semantic token, so a migrated call site
+    /// and a not-yet-migrated one paint the same pixel.
+    #[test]
+    fn legacy_flat_names_alias_the_semantic_tokens() {
+        for (legacy, token) in [
+            (WINDOW_BG, surface::CANVAS),
+            (SURFACE, surface::PANEL),
+            (SURFACE_4, surface::INTERACTIVE),
+            (TRACK_FILL, surface::TRACK),
+            (BORDER, border::DEFAULT),
+            (BORDER_STRONG, border::STRONG),
+            (HAIRLINE, border::HAIRLINE),
+            (GRIP, border::GRIP),
+            (TEXT, fg::PRIMARY),
+            (TEXT_MUTED, fg::SECONDARY),
+            (TEXT_FAINT, fg::MUTED),
+            (WARNING, status::WARNING),
+            (DANGER, status::DANGER),
+            (DANGER_WASH, status::DANGER_WASH),
+            (ON_WARNING, fg::ON_WARNING),
+            (ON_DANGER, fg::ON_DANGER),
+            (SIGNAL_DEVICE, signal::INPUT),
+            (SIDECHAIN_ACTIVE, signal::SIDECHAIN),
+            (METER_PEAK_ZONE, meter::PEAK_ZONE),
+            (NODE_SOURCE, node::SOURCE),
+            (NODE_SINK, node::SINK),
+            (controls::RAISED, surface::RAISED),
+            (controls::FOCUS, border::FOCUS),
+            (controls::DISABLED, fg::DISABLED),
+            (controls::ON_ACCENT, fg::ON_ACCENT),
+            (controls::PRIMARY, accent::DEFAULT),
+            (controls::PRIMARY_HOVER, accent::HOVER),
+            (controls::PRIMARY_PRESSED, accent::PRESSED),
+            (controls::PRIMARY_MUTED, accent::MUTED),
+            (controls::DANGER_HOVER, status::DANGER_HOVER),
+            (controls::DANGER_PRESSED, status::DANGER_PRESSED),
+            (controls::DANGER_DISABLED, status::DANGER_DISABLED),
+            (controls::CONTROL_DISABLED, surface::DISABLED),
+            (controls::TAB_DISABLED, fg::TAB_DISABLED),
+            (controls::CLOSE_PRESSED, status::CLOSE_PRESSED),
+        ] {
+            assert!(
+                same_color(legacy, token),
+                "#{:06x} vs #{:06x}",
+                rgb8(legacy),
+                rgb8(token)
+            );
+        }
+        assert_eq!(RADIUS_SM, radius::SM);
+        assert_eq!(RADIUS_MD, radius::MD);
+        assert_eq!(RADIUS_LG, radius::LG);
+        assert_eq!(TOOLBAR_HEIGHT, size::TOOLBAR);
+        assert_eq!(STATUSBAR_HEIGHT, size::STATUSBAR);
+        assert_eq!(ALPHA_SELECTION, alpha::SELECTION);
+        assert_eq!(ALPHA_HALO, alpha::HALO);
+        assert_eq!(ALPHA_DIM, alpha::DIM);
+        assert_eq!(SPACE_2, space::SPACE_2);
+    }
+
+    /// `node::header_tint` is the one header wash: the category color at
+    /// the tint alpha, whatever the card's own tint alpha was.
+    #[test]
+    fn node_header_tint_applies_the_tint_alpha() {
+        let tinted = node::header_tint(node::SOURCE);
+        assert!((tinted.a - alpha::TINT).abs() < 1e-6);
+        assert_eq!(rgb8(tinted), rgb8(node::SOURCE));
+    }
+
     #[test]
     fn control_sizes_track_the_type_ladder() {
-        use controls::{ControlSize, Density};
-        for density in [Density::Comfortable, Density::Compact] {
-            let small = ControlSize::Small.metrics(density);
-            assert_eq!(small.font, TEXT_CAPTION);
-            assert_eq!(small.line_height, LINE_CAPTION);
-            let medium = ControlSize::Medium.metrics(density);
-            assert_eq!(medium.font, TEXT_SM);
-            assert_eq!(medium.line_height, LINE_LABEL);
-            let large = ControlSize::Large.metrics(density);
-            assert_eq!(large.font, TEXT_MD);
-            assert_eq!(large.line_height, LINE_BODY);
+        use controls::ControlSize;
+        for size in [
+            ControlSize::Xs,
+            ControlSize::Small,
+            ControlSize::Medium,
+            ControlSize::Large,
+        ] {
+            let metrics = size.metrics();
+            let (font, line_height) = match size {
+                ControlSize::Xs | ControlSize::Small => (TEXT_CAPTION, LINE_CAPTION),
+                ControlSize::Medium => (TEXT_SM, LINE_LABEL),
+                ControlSize::Large => (TEXT_MD, LINE_BODY),
+            };
+            assert_eq!(metrics.font, font, "{size:?}");
+            assert_eq!(metrics.line_height, line_height, "{size:?}");
         }
+    }
+
+    /// The one density: the ladder steps up in height, and `Xs` is the dense
+    /// slot — the small control's height and type with the tighter padding
+    /// that used to be `Density::Compact`'s.
+    #[test]
+    fn control_size_ladder_is_one_monotonic_density() {
+        use controls::ControlSize;
+        let xs = ControlSize::Xs.metrics();
+        let small = ControlSize::Small.metrics();
+        let medium = ControlSize::Medium.metrics();
+        let large = ControlSize::Large.metrics();
+        assert_eq!(xs.height, 28.);
+        assert_eq!(small.height, 28.);
+        assert_eq!(medium.height, 32.);
+        assert_eq!(large.height, 36.);
+        assert!(xs.padding < small.padding, "Xs is the dense slot");
+        assert!(small.padding < medium.padding && medium.padding < large.padding);
+    }
+
+    /// The text roles are assembled from the type ladder, so a role and the
+    /// loose constants a call site still reads cannot drift apart.
+    #[test]
+    fn text_roles_track_the_type_ladder() {
+        use typography::*;
+        for (role, size, line) in [
+            (TITLE, TEXT_TITLE, LINE_TITLE),
+            (HEADING, TEXT_LG, LINE_HEADING),
+            (BODY, TEXT_MD, LINE_BODY),
+            (LABEL, TEXT_SM, LINE_LABEL),
+            (LABEL_SMALL, TEXT_CAPTION, LINE_CAPTION),
+            (CAPTION, TEXT_XS, LINE_CAPTION),
+            (MONO_METRIC, TEXT_CAPTION, LINE_CAPTION),
+            (MONO_METRIC_SMALL, TEXT_XS, LINE_METRIC_SMALL),
+            (MONO_VALUE, TEXT_SM, LINE_LABEL),
+        ] {
+            assert_eq!(role.size, size);
+            assert_eq!(role.line_height, line);
+        }
+        assert_eq!(MONO_METRIC.family, FONT_MONO);
+        assert_eq!(MONO_VALUE.family, FONT_MONO);
+        assert_eq!(LABEL.family, FONT_UI);
+        assert_eq!(MONO_VALUE.weight, gpui_kit::FontWeight::SEMIBOLD);
+        assert_eq!(BODY.weight, gpui_kit::FontWeight::NORMAL);
     }
 }

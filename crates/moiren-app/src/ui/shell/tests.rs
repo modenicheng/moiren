@@ -1,5 +1,5 @@
 use super::{
-    Density, PageCell, ServiceRuntime, StudioShell, UiState, actions, bind_graph_history_shortcuts,
+    PageCell, ServiceRuntime, StudioShell, UiState, actions, bind_graph_history_shortcuts,
     bind_shell_shortcuts, desktop, devices, pages, settings, theme,
 };
 use crate::ui::shell::test_harness::{

@@ -301,7 +301,7 @@ impl CachedPanel for TrayPanel {
                     .items_center()
                     .gap(px(theme::SPACE_2))
                     .px(px(theme::SPACE_3))
-                    .h(px(36.))
+                    .h(px(theme::size::PANEL_HEADER_HEIGHT))
                     .border_b_1()
                     .border_color(theme::BORDER)
                     .child(heading(t!("Mixer")))

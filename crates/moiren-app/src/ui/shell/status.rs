@@ -421,7 +421,7 @@ pub(super) fn phase_item(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyE
     let (text_color, fill) = match phase {
         SessionPhase::Running => (theme::SIGNAL_DEVICE, None),
         SessionPhase::Idle => (theme::WARNING, None),
-        SessionPhase::Failed => (theme::controls::ON_ACCENT, Some(theme::DANGER)),
+        SessionPhase::Failed => (theme::fg::ON_DANGER, Some(theme::DANGER)),
         _ => (theme::TEXT_FAINT, None),
     };
     let marker = match phase {

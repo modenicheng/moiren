@@ -123,7 +123,6 @@ fn toggle_button(
             t!("View license")
         },
     )
-    .density(shell.chrome.density)
     .trailing_icon(ActionIcon::ChevronDown)
     .choice(open)
     .on_click(move |_, _, cx| {

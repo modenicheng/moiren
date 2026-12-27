@@ -6,34 +6,42 @@
 //!
 //! Source: Moiren UI v0.1.2, Navigation & Actions, checked 2026-10-14.
 //! The experimental graph theme is migrated as its components are replaced.
+//!
+//! The color names below are compatibility aliases of the Design System v2
+//! semantic tokens (`theme::{surface, fg, border, accent, status}`): the kit's
+//! action components and the app's not-yet-migrated call sites read them. New
+//! code references the semantic module directly.
+//!
+//! One density: the action components size through [`ControlSize`] alone.
+//! The former `Density` mode is gone (design decision 2026-12-27); the dense
+//! slots that used to pinch a control with it read [`ControlSize::Xs`].
 
 use gpui_kit::{Hsla, hsla};
 
-pub const RAISED: Hsla = hsla(0.602564, 0.19403, 0.131373, 1.0); // #1b2028
-/// The focus/accent purple. One accent value shared by the kit's focus
-/// ring, the workstation's accent surfaces, and the DSP node tint.
-pub const FOCUS: Hsla = hsla(0.722741, 0.781022, 0.731373, 1.0); // #a985f0
-pub const DISABLED: Hsla = hsla(0.6, 0.147059, 0.266667, 1.0); // #3a424e
-pub const ON_ACCENT: Hsla = hsla(0.0, 0.0, 1.00000000, 1.0); // #ffffff
-pub const PRIMARY: Hsla = hsla(0.725333, 0.523013, 0.531373, 1.0); // #7549c6
-pub const PRIMARY_HOVER: Hsla = hsla(0.718667, 0.675676, 0.637255, 1.0); // #8b64e1
-pub const PRIMARY_PRESSED: Hsla = hsla(0.735632, 0.537037, 0.423529, 1.0); // #6232a6
-pub const PRIMARY_MUTED: Hsla = hsla(0.737443, 0.623932, 0.229412, 1.0); // #35165f
-pub const DANGER_HOVER: Hsla = hsla(0.0, 0.911111, 0.735294, 1.0); // #f97e7e
-pub const DANGER_PRESSED: Hsla = hsla(0.0, 0.545894, 0.594118, 1.0); // #d05f5f
-pub const DANGER_DISABLED: Hsla = hsla(0.981061, 0.366667, 0.235294, 1.0); // #52262b
-pub const CONTROL_DISABLED: Hsla = hsla(0.619048, 0.2, 0.068627, 1.0); // #0e1015
-pub const TAB_DISABLED: Hsla = hsla(0.6, 0.102041, 0.480392, 1.0); // #6e7887
-pub const CLOSE_PRESSED: Hsla = hsla(0.986877, 0.554585, 0.44902, 1.0); // #b2333d
+pub const RAISED: Hsla = super::surface::RAISED;
+/// The focus/accent purple, aliased from `border::FOCUS`.
+pub const FOCUS: Hsla = super::border::FOCUS;
+pub const DISABLED: Hsla = super::fg::DISABLED;
+pub const ON_ACCENT: Hsla = super::fg::ON_ACCENT;
+pub const PRIMARY: Hsla = super::accent::DEFAULT;
+pub const PRIMARY_HOVER: Hsla = super::accent::HOVER;
+pub const PRIMARY_PRESSED: Hsla = super::accent::PRESSED;
+pub const PRIMARY_MUTED: Hsla = super::accent::MUTED;
+pub const DANGER_HOVER: Hsla = super::status::DANGER_HOVER;
+pub const DANGER_PRESSED: Hsla = super::status::DANGER_PRESSED;
+pub const DANGER_DISABLED: Hsla = super::status::DANGER_DISABLED;
+pub const CONTROL_DISABLED: Hsla = super::surface::DISABLED;
+pub const TAB_DISABLED: Hsla = super::fg::TAB_DISABLED;
+pub const CLOSE_PRESSED: Hsla = super::status::CLOSE_PRESSED;
 pub const INDICATOR: Hsla = hsla(0.104167, 0.307692, 0.94902, 1.0); // #f6f3ee
 pub const TRANSPARENT: Hsla = hsla(0., 0., 0., 0.);
 pub const FONT: &str = "Inter";
-pub const RADIUS: f32 = 4.;
+pub const RADIUS: f32 = super::radius::SM;
 /// The approved action-component icon size, aliased from the theme's icon
 /// ladder (design 21 §1.3) so both stay one source.
 pub const ICON: f32 = super::ICON_MD;
-pub const HIT_TARGET: f32 = 32.;
-pub const TOOLBAR: f32 = 44.;
+pub const HIT_TARGET: f32 = super::size::HIT_TARGET;
+pub const TOOLBAR: f32 = super::size::TOOLBAR;
 /// The workspace tab's preferred width: its flex basis at rest, so the strip
 /// keeps the approved uniform rhythm when the toolbar has room.
 pub const TAB_WIDTH: f32 = 112.;
@@ -44,17 +52,13 @@ pub const WINDOW_WIDTH: f32 = 46.;
 pub const INDICATOR_SIZE: f32 = 4.;
 pub const INDICATOR_INSET: f32 = 4.;
 
-/// Figma's two density modes; icon and minimum control sizes stay legible.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Density {
-    #[default]
-    Comfortable,
-    Compact,
-}
-
-/// A semantic size, resolved together with density rather than at callsites.
+/// A semantic size, resolved here rather than at callsites.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ControlSize {
+    /// The dense slot: the small control's height and type with the tighter
+    /// padding a 248 px inspector column or a strip header needs. It takes
+    /// over, as one deterministic size, what `Density::Compact` used to pinch.
+    Xs,
     Small,
     #[default]
     Medium,
@@ -73,29 +77,37 @@ pub struct Metrics {
 impl ControlSize {
     /// Font size and line height come from the theme's type ladder so the
     /// action components and the workstation text share one source
-    /// (FRONTEND §5.4): Small is `UI/Label Small`, Medium `UI/Label`, Large
-    /// `UI/Body`.
-    pub fn metrics(self, density: Density) -> Metrics {
-        let compact = density == Density::Compact;
+    /// (FRONTEND §5.4): Xs and Small are `UI/Label Small`, Medium `UI/Label`,
+    /// Large `UI/Body`. One ladder, no density variants: `size/control-sm`
+    /// 28, `control-md` 32 and `control-lg` 36. A `const fn`, so a layout
+    /// constant can size a row off the ladder too.
+    pub const fn metrics(self) -> Metrics {
         match self {
+            Self::Xs => Metrics {
+                height: 28.,
+                padding: 6.,
+                gap: 4.,
+                font: super::TEXT_CAPTION,
+                line_height: super::LINE_CAPTION,
+            },
             Self::Small => Metrics {
                 height: 28.,
-                padding: if compact { 6. } else { 8. },
+                padding: 8.,
                 gap: 4.,
                 font: super::TEXT_CAPTION,
                 line_height: super::LINE_CAPTION,
             },
             Self::Medium => Metrics {
-                height: if compact { 30. } else { 32. },
-                padding: if compact { 8. } else { 12. },
-                gap: if compact { 6. } else { 8. },
+                height: 32.,
+                padding: 12.,
+                gap: 8.,
                 font: super::TEXT_SM,
                 line_height: super::LINE_LABEL,
             },
             Self::Large => Metrics {
-                height: if compact { 32. } else { 36. },
-                padding: if compact { 12. } else { 16. },
-                gap: if compact { 6. } else { 8. },
+                height: 36.,
+                padding: 16.,
+                gap: 8.,
                 font: super::TEXT_MD,
                 line_height: super::LINE_BODY,
             },

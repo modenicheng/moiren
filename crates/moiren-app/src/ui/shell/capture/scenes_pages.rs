@@ -763,14 +763,7 @@ pub(super) async fn page_shot(
         failed,
         capture,
     } = *session;
-    shell.update(cx, |s, cx| {
-        s.chrome.density = if name == "compact" {
-            Density::Compact
-        } else {
-            Density::Comfortable
-        };
-        s.set_page(page, cx);
-    });
+    shell.update(cx, |s, cx| s.set_page(page, cx));
     settle(window, shell, None, failed, cx).await;
     if page == Page::Mixer {
         shell.update(cx, |shell, cx| {

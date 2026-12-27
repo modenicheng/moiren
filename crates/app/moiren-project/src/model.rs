@@ -386,6 +386,11 @@ pub struct NodeLayout {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+/// Legacy preference: the workstation has one density since design
+/// decision 2026-12-27, and nothing reads this any more. The enum and the
+/// field below stay declared (never written) so older preferences files
+/// still parse under `deny_unknown_fields`; the field drops out of the file
+/// on the next save, and removing it entirely then needs no migration.
 pub enum UiDensity {
     #[default]
     Comfortable,
@@ -415,6 +420,8 @@ pub struct AppPreferences {
     pub meters: super::MeterDisplayPreferences,
     pub export_authorizations: Vec<ExportAuthorization>,
     pub version: u32,
+    /// Legacy, read-only: see [`UiDensity`]. Never serialized.
+    #[serde(skip_serializing)]
     pub density: UiDensity,
     #[serde(skip_serializing)]
     pub appearance: Appearance,

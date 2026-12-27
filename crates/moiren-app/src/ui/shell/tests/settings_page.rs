@@ -229,30 +229,6 @@ fn settings_controls_are_drafts_until_save_and_stopped_save_never_starts_audio(
             .sample_rate,
         44_100
     );
-    // Density is an immediate preference: it applies on the click and
-    // persists through the quiet write chain, with no Save in the path.
-    cx.update(|window, cx| {
-        window.click("settings-nav-interface", cx);
-        window.click("density-1", cx);
-    });
-    cx.run_until_parked();
-    view.update(cx, |shell, _| {
-        assert_eq!(shell.chrome.density, super::Density::Compact);
-        assert!(!shell.settings.editor.global.dirty());
-        assert!(
-            shell
-                .settings
-                .editor
-                .global
-                .feedback
-                .as_ref()
-                .is_none_or(|feedback| !feedback.is_error())
-        );
-    });
-    assert_eq!(
-        crate::project::load_preferences_at(&path).unwrap().density,
-        crate::project::UiDensity::Compact
-    );
     finish_service(runtime);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

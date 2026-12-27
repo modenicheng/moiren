@@ -5,7 +5,6 @@ use super::{Editor, Section};
 use crate::ui::shell::StudioShell;
 use crate::ui::shell::project::ProjectMessage;
 use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell};
-use crate::ui::widgets::actions::Density;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, size};
 
@@ -98,17 +97,16 @@ fn settings_panel_stays_cached_across_key_neutral_shell_notifications(cx: &mut T
     finish_service(runtime);
 }
 
-/// The section and the workstation density are key inputs: each must repaint
-/// the page exactly once per change, while a notification that moves neither
-/// replays the cached paint.
+/// The section is a key input: it must repaint the page exactly once per
+/// change, while a notification that moves it replays the cached paint.
 #[gpui_kit::test]
-fn settings_panel_repaints_section_and_density_changes_exactly_once(cx: &mut TestAppContext) {
+fn settings_panel_repaints_section_changes_exactly_once(cx: &mut TestAppContext) {
     let (view, cx, runtime) = test_shell(cx);
     cx.simulate_resize(size(gpui_kit::px(1440.), gpui_kit::px(900.)));
     open_settings(cx);
     assert!(
-        cx.update(|window, _| window.try_find("density-0").is_none()),
-        "the audio section renders no density choices"
+        cx.update(|window, _| window.try_find("language-0").is_none()),
+        "the audio section renders no language choices"
     );
     let before = settings_rebuilds(&view, cx);
 
@@ -125,10 +123,10 @@ fn settings_panel_repaints_section_and_density_changes_exactly_once(cx: &mut Tes
         before + 1,
         "the section switch must rebuild the page exactly once"
     );
-    let density = cx.update(|window, _| window.find("density-0").bounds());
+    let language = cx.update(|window, _| window.find("language-0").bounds());
     assert!(
-        density.size.width > gpui_kit::px(0.),
-        "the interface section must paint its density choices"
+        language.size.width > gpui_kit::px(0.),
+        "the interface section must paint its language choices"
     );
 
     view.update(cx, |_, cx| cx.notify());
@@ -138,23 +136,10 @@ fn settings_panel_repaints_section_and_density_changes_exactly_once(cx: &mut Tes
         before + 1,
         "a key-neutral notification must replay the cached paint"
     );
-
-    // A density change is a key input of its own, and compact visibly
-    // re-lays the section out (denser controls).
-    view.update(cx, |shell, cx| {
-        shell.chrome.density = Density::Compact;
-        cx.notify();
-    });
-    cached_frame(cx);
     assert_eq!(
-        settings_rebuilds(&view, cx),
-        before + 2,
-        "the density change must rebuild the page exactly once"
-    );
-    let compact = cx.update(|window, _| window.find("density-0").bounds());
-    assert_ne!(
-        compact.origin, density.origin,
-        "the compact density must repaint the section layout"
+        cx.update(|window, _| window.find("language-0").bounds()),
+        language,
+        "the cached paint must not move"
     );
     finish_service(runtime);
 }

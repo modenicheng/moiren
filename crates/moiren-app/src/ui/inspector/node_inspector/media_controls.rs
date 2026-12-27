@@ -113,8 +113,7 @@ fn title_exceeds_column(title: &str, cx: &App) -> bool {
 /// the row gap) and the name button's own padding on both sides. The label
 /// wears the action button's style.
 fn playlist_name_exceeds_row(name: &str, icon_buttons: usize, cx: &App) -> bool {
-    let metrics = crate::ui::theme::controls::ControlSize::default()
-        .metrics(crate::ui::theme::controls::Density::default());
+    let metrics = crate::ui::theme::controls::ControlSize::default().metrics();
     let taken = icon_buttons as f32 * (metrics.height + theme::SPACE_1) + 2. * metrics.padding;
     exceeds_width(
         name,

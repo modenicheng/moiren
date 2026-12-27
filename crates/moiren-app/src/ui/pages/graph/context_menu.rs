@@ -10,11 +10,16 @@ use super::*;
 use crate::service::{AppRequest, GraphEdit, NODE_TINT_COUNT};
 use crate::ui::shell::controls;
 use crate::ui::theme;
-use crate::ui::widgets::anchored_popover::clamped_left;
+use crate::ui::widgets::actions::ControlSize;
+use crate::ui::widgets::anchored_popover::under_anchor;
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
-use gpui_kit::{AnyElement, Window, px};
+use gpui_kit::{AnyElement, Bounds, Window, point, px, size};
 
 const MENU_WIDTH: f32 = 176.;
+/// One identity-action row: the shell `button()` helper's small height.
+const ROW_H: f32 = ControlSize::Small.metrics().height;
+/// The tint swatches' edge, node-tint-auto and the palette alike.
+const SWATCH: f32 = 16.;
 
 pub(crate) fn overlay(
     shell: &StudioShell,
@@ -27,12 +32,22 @@ pub(crate) fn overlay(
     let this = cx.entity();
     let viewport = window.viewport_size();
     let width = MENU_WIDTH.min(f32::from(viewport.width) - 2. * theme::POPOVER_VIEWPORT_MARGIN);
-    let left = clamped_left(menu.at().0, width, viewport);
-    let top = menu
-        .at()
-        .1
-        .min(f32::from(viewport.height) - theme::POPOVER_VIEWPORT_MARGIN)
-        .max(theme::POPOVER_VIEWPORT_MARGIN);
+    // Hang the menu under the pointer, flipping above it when the window
+    // bottom is too close, and keep it inside the window sideways — the
+    // same placement every anchored popover uses. The anchor is the click
+    // point itself (a zero-size rect); only the placement moved, not the
+    // items, their order or the dismissal.
+    let (x, y) = menu.at();
+    let height = menu_height(&menu);
+    let placed = under_anchor(
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(0.), px(0.)),
+        },
+        width,
+        height,
+        viewport,
+    );
 
     let close = this.clone();
     let mut body = match menu {
@@ -56,8 +71,8 @@ pub(crate) fn overlay(
         div()
             .id("context-menu")
             .absolute()
-            .left(px(left))
-            .top(px(top))
+            .left(px(placed.left))
+            .top(px(placed.top))
             .w(px(width))
             .flex()
             .flex_col()
@@ -92,6 +107,18 @@ impl ContextMenu {
             Self::Node { at, .. } | Self::Background { at } => *at,
         }
     }
+}
+
+/// The menu's height per kind, for placing it: the swatch row, the hairline
+/// and the three identity rows over a node, or the single arrange row over
+/// the background — plus the box's own padding, gaps and border. Kept in
+/// step with the rows `overlay` builds.
+fn menu_height(menu: &ContextMenu) -> f32 {
+    let rows = match menu {
+        ContextMenu::Node { .. } => SWATCH + theme::HAIRLINE_W + 3. * ROW_H + 4. * theme::SPACE_0_5,
+        ContextMenu::Background { .. } => ROW_H,
+    };
+    rows + 2. * theme::SPACE_1_5 + 2. * theme::HAIRLINE_W
 }
 
 /// The identity actions over a node: delete, inspector, rename — the same
@@ -196,7 +223,7 @@ fn color_row(
                         // spacing grid by construction).
                         .m(px(3.))
                         .size(px(8.))
-                        .rounded(px(2.))
+                        .rounded(px(theme::radius::XS))
                         .bg(theme::controls::FOCUS.opacity(0.5)),
                 )
             })

@@ -925,10 +925,15 @@ fn editing_toolbar(shell: &StudioShell, this: &Entity<StudioShell>) -> impl Into
             .min_w(px(44.))
             .flex()
             .justify_center()
-            .child(label(format!(
-                "{}%",
-                (shell.graph_view.camera.zoom * 100.).round() as i32
-            ))),
+            // Mono digits: the percentage holds its width as the zoom
+            // steps, so the stepper around it never reflows.
+            .child(
+                label(format!(
+                    "{}%",
+                    (shell.graph_view.camera.zoom * 100.).round() as i32
+                ))
+                .font_family(theme::FONT_MONO),
+            ),
     );
     view = view.child(zoom_step(
         "zoom-in",

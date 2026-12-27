@@ -11,7 +11,7 @@ use super::ActionIcon;
 use super::action_style::{Paint, SampleState, Skin, styled_control};
 use crate::theme;
 use crate::theme::controls as t;
-pub use t::{ControlSize, Density};
+pub use t::ControlSize;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Box<dyn Fn(bool, &ClickEvent, &mut Window, &mut App)>;
@@ -77,7 +77,6 @@ pub struct ActionButton {
     label: SharedString,
     variant: ButtonVariant,
     size: ControlSize,
-    density: Density,
     icon: Option<ActionIcon>,
     icon_only: bool,
     selected: Option<bool>,
@@ -100,7 +99,6 @@ impl ActionButton {
             label: label.into(),
             variant: ButtonVariant::default(),
             size: ControlSize::default(),
-            density: Density::default(),
             icon: None,
             icon_only: false,
             selected: None,
@@ -193,10 +191,6 @@ impl ActionButton {
         self.size = size;
         self
     }
-    pub fn density(mut self, density: Density) -> Self {
-        self.density = density;
-        self
-    }
     pub fn icon(mut self, icon: ActionIcon) -> Self {
         self.icon = Some(icon);
         self
@@ -229,7 +223,7 @@ impl ActionButton {
 
 impl RenderOnce for ActionButton {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let m = self.size.metrics(self.density);
+        let m = self.size.metrics();
         let icon_only = self.icon_only && self.icon.is_some();
         let tooltip = self
             .tooltip
@@ -352,10 +346,6 @@ impl IconButton {
         self.button.size = size;
         self
     }
-    pub fn density(mut self, density: Density) -> Self {
-        self.button.density = density;
-        self
-    }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.button.disabled = disabled;
         self
@@ -385,7 +375,7 @@ impl RenderOnce for IconButton {
             b.disabled,
             b.sample,
         )
-        .size(px(b.size.metrics(b.density).height))
+        .size(px(b.size.metrics().height))
         .child(self.icon.element())
         .when_some(b.on_click, |s, handler| {
             s.on_click(move |e, w, cx| handler(e, w, cx))

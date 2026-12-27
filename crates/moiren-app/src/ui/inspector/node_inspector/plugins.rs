@@ -9,6 +9,7 @@ use crate::ui::presentation::plugins::{
     aux_input_summary, channel_summary, failure_kind, format_name, normalize_category,
     sandbox_error, scan_error, scan_phase_text, unsupported_reason,
 };
+use crate::ui::widgets::actions::ControlSize;
 use crate::ui::{presentation::failure_text, state::UiFailure};
 use moiren_core::graph::NodeId;
 use moiren_plugins::spec::PluginFormat;
@@ -64,7 +65,7 @@ pub(super) fn plugin_section(
             } else {
                 ButtonVariant::Secondary
             })
-            .density(Density::Compact)
+            .size(ControlSize::Xs)
             .full_width()
             .disabled(!can_open_editor)
             .when_some(open_disabled_reason, |btn, tip| btn.tooltip(tip))
@@ -95,7 +96,7 @@ pub(super) fn plugin_section(
         } else {
             ButtonVariant::Ghost
         })
-        .density(Density::Compact)
+        .size(ControlSize::Xs)
         .full_width()
         .on_click(move |_, _, cx| {
             replace_this.update(cx, |shell, cx| {

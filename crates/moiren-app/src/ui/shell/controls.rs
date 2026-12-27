@@ -133,7 +133,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
                 .gap(px(theme::SPACE_2))
                 .px(px(theme::SPACE_4 + theme::SPACE_2))
                 .py(px(theme::SPACE_2))
-                .min_h(px(ControlSize::Small.metrics(Density::default()).height))
+                .min_h(px(ControlSize::Small.metrics().height))
                 .text_size(px(theme::TEXT_SM))
                 .line_height(px(theme::LINE_LABEL))
                 .font_weight(FontWeight::SEMIBOLD)

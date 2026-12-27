@@ -2,7 +2,8 @@
 //! Bars are dual-layer: the bright fill is the moving RMS body, the dark
 //! zone above it extends to the peak bar, and the thin marker holds the
 //! recent peak maximum. The digital scale uses green below −6 dBFS, yellow
-//! from −6 to 0 dBFS, and red above digital zero.
+//! from −6 to 0 dBFS, and red above digital zero — all read from the
+//! independent `theme::meter` palette, never from the UI status colors.
 use super::fader::LabelShapes;
 use crate::ui::monitoring::DisplayLevel;
 use crate::ui::theme;
@@ -56,9 +57,9 @@ pub(crate) fn paint_clip_lamp(
     window.paint_quad(fill(
         lamp,
         if clipped {
-            theme::DANGER
+            theme::meter::CLIP
         } else {
-            theme::BORDER
+            theme::meter::CLIP_IDLE
         },
     ));
 }
@@ -309,9 +310,9 @@ fn meter_spans(level: DisplayLevel) -> MeterSpans {
     let green_top = meter_height(10f32.powf(-6. / 20.));
     let red_top = meter_height(1.);
     for (bottom, top, color) in [
-        (0., green_top, theme::SIGNAL_DEVICE),
-        (green_top, red_top, theme::WARNING),
-        (red_top, 1., theme::DANGER),
+        (0., green_top, theme::meter::SAFE),
+        (green_top, red_top, theme::meter::HIGH),
+        (red_top, 1., theme::meter::CLIP),
     ] {
         let height = (bar_amount.min(top) - bottom).max(0.);
         if height > 0. {
@@ -330,7 +331,7 @@ fn meter_spans(level: DisplayLevel) -> MeterSpans {
         spans.push(MeterSpan {
             bottom: rms_amount,
             height: tail,
-            color: theme::METER_PEAK_ZONE,
+            color: theme::meter::PEAK_ZONE,
         });
     }
     spans
@@ -419,7 +420,7 @@ mod tests {
         // up to the peak reading.
         assert!((spans[3].bottom - rms).abs() < 0.00001);
         assert!((spans[3].height - (peak - rms)).abs() < 0.00001);
-        assert!(same_color(&spans[3], theme::METER_PEAK_ZONE));
+        assert!(same_color(&spans[3], theme::meter::PEAK_ZONE));
     }
 
     #[test]
@@ -433,7 +434,18 @@ mod tests {
         });
         assert_eq!(spans.len(), 1);
         assert!((spans[0].height - meter_height(0.1)).abs() < 0.00001);
-        assert!(!same_color(&spans[0], theme::METER_PEAK_ZONE));
+        assert!(!same_color(&spans[0], theme::meter::PEAK_ZONE));
+    }
+
+    #[test]
+    fn the_overload_zone_wears_the_meter_clip_red_not_the_status_danger() {
+        // The bar above digital zero is the meter palette's own red; a
+        // status-color retune must never reach the meter.
+        let spans = meter_spans(level(3., -30.));
+        assert!(same_color(&spans[2], theme::meter::CLIP));
+        assert!(!same_color(&spans[2], theme::DANGER));
+        assert!(same_color(&spans[0], theme::meter::SAFE));
+        assert!(same_color(&spans[1], theme::meter::HIGH));
     }
 
     #[test]

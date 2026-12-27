@@ -3,8 +3,7 @@
 //! step and let the frozen headers overshoot the clamp edge while the grid
 //! never followed), so these pin the header/body scroll contract instead:
 //! headers sit exactly on the offset the body applies — mid-range and at the
-//! clamp edges — and density changes still land on a plain shell
-//! notification.
+//! clamp edges.
 
 use std::time::{Duration, Instant};
 
@@ -18,7 +17,6 @@ use super::{Page, WorkspaceView, input_columns};
 use crate::service::{AppRequest, GraphEdit};
 use crate::ui::shell::StudioShell;
 use crate::ui::shell::test_harness::{finish_service, settle_panels, test_shell, wait_until};
-use crate::ui::widgets::actions::Density;
 use moiren_core::graph::{LogicalGraph, NodeId, PortId};
 
 /// One frame: notified views re-render and the scroll containers re-clamp.
@@ -41,10 +39,6 @@ fn poll(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.render_frame(cx));
         !pending
     });
-}
-
-fn route_cell_height(cx: &mut VisualTestContext) -> f32 {
-    cx.update(|window, _| f32::from(window.find("route-0-0").bounds().size.height))
 }
 
 /// Header/body alignment: the frozen header strips must sit on the same
@@ -71,15 +65,11 @@ fn assert_headers_align_with_body(cx: &mut VisualTestContext) {
     );
 }
 
-/// Opens the Matrix page on a settled shell. Density is loaded from the
-/// developer's real preferences at shell construction, so the baseline is
-/// pinned explicitly.
+/// Opens the Matrix page on a settled shell.
 fn open_matrix_page(view: &Entity<StudioShell>, cx: &mut VisualTestContext) {
     view.update(cx, |shell, cx| {
         shell.presentation.workspace = WorkspaceView::Page(Page::Matrix);
         shell.chrome.inspector_open = false;
-        shell.preferences.values.density = crate::project::UiDensity::Comfortable;
-        shell.chrome.density = Density::Comfortable;
         cx.notify();
     });
     cx.update(|window, cx| window.render_frame(cx));
@@ -208,38 +198,6 @@ fn matrix_headers_track_the_grid_scroll_through_the_clamp(cx: &mut TestAppContex
             "the clamped body must end at the viewport's right edge"
         );
     });
-    finish_service(runtime);
-}
-
-/// The settings transaction applies a new density with a plain shell
-/// notification (settings/transaction.rs); an idle session has no publishes
-/// to paper over a key that missed the input, so the row height must follow
-/// on that notification alone and hold across density-neutral frames.
-#[gpui_kit::test]
-fn matrix_rows_follow_density_on_a_plain_notification(cx: &mut TestAppContext) {
-    let (view, cx, runtime) = test_shell(cx);
-    cx.simulate_resize(size(px(1440.), px(900.)));
-    open_matrix_page(&view, cx);
-    let comfortable = route_cell_height(cx);
-    // Mirrors the settings transaction: preferences.density and the theme
-    // density move together.
-    view.update(cx, |shell, cx| {
-        shell.preferences.values.density = crate::project::UiDensity::Compact;
-        shell.chrome.density = Density::Compact;
-        cx.notify();
-    });
-    frame(cx);
-    let compact = route_cell_height(cx);
-    assert!(
-        compact < comfortable,
-        "compact rows must repaint shorter ({compact} vs {comfortable})"
-    );
-    frame(cx);
-    assert_eq!(
-        route_cell_height(cx),
-        compact,
-        "a density-neutral frame must keep the compact rows"
-    );
     finish_service(runtime);
 }
 

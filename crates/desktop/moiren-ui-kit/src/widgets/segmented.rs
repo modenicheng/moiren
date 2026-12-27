@@ -5,7 +5,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::actions::{ActionButton, ButtonVariant, ControlSize, Density};
+use super::actions::{ActionButton, ButtonVariant, ControlSize};
 use crate::theme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -16,19 +16,25 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct SegmentedControl {
     id: SharedString,
-    density: Density,
+    size: ControlSize,
     disabled: bool,
     segments: Vec<(SharedString, bool, ClickHandler)>,
 }
 
 impl SegmentedControl {
-    pub fn new(id: impl Into<SharedString>, density: Density) -> Self {
+    pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            density,
+            size: ControlSize::Small,
             disabled: false,
             segments: Vec::new(),
         }
+    }
+    /// The segments' size: the shell's `button()` helper's `Small` unless a
+    /// dense slot asks for `ControlSize::Xs`.
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
@@ -65,8 +71,7 @@ impl RenderOnce for SegmentedControl {
             // group's visual contract — keep it in step with the helper.
             group = group.child(
                 ActionButton::new(SharedString::from(format!("{}-{index}", self.id)), title)
-                    .size(ControlSize::Small)
-                    .density(self.density)
+                    .size(self.size)
                     .variant(ButtonVariant::Ghost)
                     .choice(selected)
                     .square()

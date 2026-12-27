@@ -363,12 +363,13 @@ pub(crate) fn native_timing_views(snapshot: &AppSnapshot) -> NativeTimingViews {
         let processing = snapshot.active_audio_settings.as_ref().map(|settings| {
             (
                 t!("Processing").to_string(),
-                format!(
-                    "{} Hz; {}; {} frames",
-                    settings.processing.sample_rate,
-                    t!(settings.processing.precision.title()),
-                    settings.processing.block_frames,
-                ),
+                t!(
+                    "%{rate} Hz; %{precision}; %{frames} frames",
+                    rate = settings.processing.sample_rate,
+                    precision = t!(settings.processing.precision.title()),
+                    frames = settings.processing.block_frames,
+                )
+                .to_string(),
             )
         });
         let streams = observations
@@ -423,7 +424,12 @@ fn stream_timing_view(
         |frames| {
             let frames = frames.get();
             let ms = f64::from(frames) * 1000.0 / f64::from(stream.actual.sample_rate);
-            format!("{frames} frames ({ms:.2} ms)")
+            t!(
+                "%{frames} frames (%{ms} ms)",
+                frames = frames,
+                ms = format!("{ms:.2}"),
+            )
+            .to_string()
         },
     );
     let summary = if stream.absent {
@@ -445,7 +451,7 @@ fn stream_timing_view(
                 stream
                     .requested
                     .period_frames
-                    .map(|frames| format!("{frames} frames"))
+                    .map(|frames| t!("%{frames} frames", frames = frames).to_string())
                     .unwrap_or_else(|| t!("Driver default").to_string())
             } else {
                 "—".to_owned()
