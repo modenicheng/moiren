@@ -28,7 +28,7 @@ pub(super) fn paint_matrix_preview(
             Label {
                 text,
                 family: theme::FONT_UI,
-                color: theme::TEXT_MUTED,
+                color: theme::fg::SECONDARY,
                 right_aligned: false,
                 weight: FontWeight::NORMAL,
             },
@@ -71,9 +71,13 @@ pub(super) fn paint_matrix_preview(
         for (input, &weight) in weights.iter().enumerate().take(cap) {
             let cell = matrix_cell(bounds, scale, output, input);
             let cell_bounds = frame.window_rect(cell);
-            rounded(cell_bounds, theme::WINDOW_BG, 2. * scale, window);
+            rounded(cell_bounds, theme::surface::CANVAS, 2. * scale, window);
             if weight != 0. {
-                let color = if weight < 0. { theme::WARNING } else { tint };
+                let color = if weight < 0. {
+                    theme::status::WARNING
+                } else {
+                    tint
+                };
                 rounded(
                     cell_bounds,
                     color.opacity(0.25 + (weight.abs().min(1.) as f32) * 0.6),

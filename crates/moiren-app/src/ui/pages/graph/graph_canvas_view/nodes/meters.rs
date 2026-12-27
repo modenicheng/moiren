@@ -90,9 +90,14 @@ pub(super) fn paint_card_tracks(
     window: &mut Window,
 ) {
     for (channel, track) in card_tracks(bounds, channels, scale).enumerate() {
-        rounded(track, theme::WINDOW_BG, scale, window);
+        rounded(track, theme::surface::CANVAS, scale, window);
         if let Some(level) = levels.and_then(|levels| levels.get(channel)) {
-            crate::ui::widgets::meters::paint_meter_fill(track, *level, theme::WINDOW_BG, window);
+            crate::ui::widgets::meters::paint_meter_fill(
+                track,
+                *level,
+                theme::surface::CANVAS,
+                window,
+            );
         }
         rounded(
             card_clip(track, scale),

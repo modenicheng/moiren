@@ -119,28 +119,28 @@ fn scan_card(
     let counts = [
         (
             t!("Usable plugins: %{count}", count = library.len()),
-            theme::SIGNAL_DEVICE,
+            theme::status::SUCCESS,
         ),
         (
             t!(
                 "Unsupported plugins: %{count}",
                 count = library.unsupported().len()
             ),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
         (
             t!(
                 "Probe failures: %{count}",
                 count = library.probe_failures().len()
             ),
-            theme::DANGER,
+            theme::status::DANGER,
         ),
         (
             t!(
                 "Quarantined modules: %{count}",
                 count = library.quarantined().len()
             ),
-            theme::DANGER,
+            theme::status::DANGER,
         ),
     ];
     let action =
@@ -215,35 +215,35 @@ fn scan_card(
         .child(button_row().children(counts.map(|(text, color)| badge(text, color))))
         .child(scans)
         .child(imports)
-        .children(phase.map(|text| feedback("settings-plugins-phase", text, theme::TEXT_MUTED)))
+        .children(phase.map(|text| feedback("settings-plugins-phase", text, theme::fg::SECONDARY)))
         .when_some(progress, |body, (text, percent)| {
             body.child(
                 Progress::new("settings-plugins-progress")
-                    .color(theme::controls::FOCUS)
+                    .color(theme::border::FOCUS)
                     .value(percent)
                     .accessibility_label(text.clone()),
             )
             .child(feedback(
                 "settings-plugins-progress-counts",
                 text,
-                theme::TEXT_MUTED,
+                theme::fg::SECONDARY,
             ))
         });
     body = match &scan.result {
         Some(PluginScanSummary::Completed { .. }) => body.child(feedback(
             "settings-plugins-scan-result",
             t!("Plugin scan completed"),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         )),
         Some(PluginScanSummary::Cancelled) => body.child(feedback(
             "settings-plugins-scan-result",
             t!("Plugin scan cancelled"),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         )),
         Some(PluginScanSummary::Error { cause }) => body.child(feedback(
             "settings-plugins-scan-result",
             t!("Plugin scan failed: %{error}", error = scan_error(cause)),
-            theme::DANGER,
+            theme::status::DANGER,
         )),
         None => body,
     };
@@ -257,14 +257,14 @@ fn scan_card(
                     "Could not submit the plugin request: %{error}",
                     error = failure_text(&UiFailure::Dispatch(error.clone()))
                 ),
-                theme::DANGER,
+                theme::status::DANGER,
             ))
         })
         .when_some(state.dialog_error.as_deref(), |body, error| {
             body.child(feedback(
                 "settings-plugins-dialog-error",
                 t!("Could not open the plugin picker: %{error}", error = error),
-                theme::DANGER,
+                theme::status::DANGER,
             ))
         })
         .when_some(shell.preferences.plugin_save_error(), |body, error| {
@@ -274,7 +274,7 @@ fn scan_card(
                     "Could not save plugin scan locations: %{error}",
                     error = error
                 ),
-                theme::DANGER,
+                theme::status::DANGER,
             ))
         }),
     )
@@ -476,7 +476,7 @@ fn text_with_tooltip(id: impl Into<ElementId>, text: impl Into<SharedString>) ->
         .min_w_0()
         .truncate()
         .text_size(px(theme::TEXT_SM))
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         .aria_label(text.clone())
         .tooltip({
             let text = text.clone();

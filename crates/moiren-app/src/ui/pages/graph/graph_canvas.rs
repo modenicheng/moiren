@@ -298,7 +298,7 @@ impl CanvasNode {
             + theme::card::PORT_BOTTOM
     }
     pub fn tint(&self) -> Hsla {
-        self.tint.unwrap_or(theme::controls::FOCUS)
+        self.tint.unwrap_or(theme::node::DSP)
     }
 }
 
@@ -317,7 +317,7 @@ fn node(id: &str, name: &str, detail: impl Into<String>) -> CanvasNode {
         input_ports: Vec::new(),
         output_ports: Vec::new(),
         output_count: 0,
-        tint: Some(theme::controls::FOCUS),
+        tint: Some(theme::node::DSP),
         faulted: false,
         preparing: false,
         faults: Vec::new(),
@@ -842,7 +842,7 @@ impl CanvasWorld {
                     from: *NodeLayout::new(a).outputs.get(output)?,
                     to: *NodeLayout::new(b).inputs.get(input)?,
                     tint: Some(if edge.params().mute {
-                        theme::TEXT_FAINT
+                        theme::fg::MUTED
                     } else {
                         a.tint()
                     }),

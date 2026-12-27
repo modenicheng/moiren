@@ -6,6 +6,7 @@ use crate::service::{AppRequest, RecordingFormat};
 use crate::ui::ButtonVariant;
 use crate::ui::pages::graph::graph_canvas::RecordAction;
 use crate::ui::presentation::{recording_clock_text, recording_phase_colors, recording_phase_text};
+use crate::ui::widgets::layout::NoticeBlock;
 use moiren_engine::recorder::RecorderSettings;
 use moiren_recorder::{FLAC_MAX_LEVEL, FlacEncoding, MP3_BITRATE_KBPS, Mp3Encoding, Mp3Mode};
 
@@ -78,7 +79,7 @@ fn recorder_flac_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> St
             div()
                 .id("recorder-flac-level-hint")
                 .text_size(px(theme::TEXT_SM))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::fg::SECONDARY)
                 .child(t!("0 is fastest, 8 is smallest.").to_owned()),
         )
 }
@@ -182,7 +183,7 @@ fn recorder_mp3_controls(shell: &StudioShell, this: &Entity<StudioShell>) -> Sta
                 div()
                     .id("recorder-mp3-quality-hint")
                     .text_size(px(theme::TEXT_SM))
-                    .text_color(theme::TEXT_MUTED)
+                    .text_color(theme::fg::SECONDARY)
                     .child(t!("0 is best.").to_owned()),
             );
         }
@@ -199,7 +200,12 @@ fn recorder_group(id: &'static str, title: &str) -> Div {
         .flex_col()
         .pt(px(theme::SPACE_1))
         .gap(px(theme::SPACE_1_5))
-        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(theme::HAIRLINE))
+        .child(
+            div()
+                .w_full()
+                .h(px(theme::HAIRLINE_W))
+                .bg(theme::border::HAIRLINE),
+        )
         .child(
             div()
                 .id(id)
@@ -207,7 +213,7 @@ fn recorder_group(id: &'static str, title: &str) -> Div {
                 // The group title reads as `LabelStrong` (audit 03 §3.3:
                 // 9 px → 12 / 16 / 700) in the faint color it keeps.
                 .text_role(theme::TextRole::LabelStrong)
-                .text_color(theme::TEXT_FAINT)
+                .text_color(theme::fg::MUTED)
                 .child(title.to_owned()),
         )
 }
@@ -219,12 +225,7 @@ fn recorder_error_block(error: &str) -> impl IntoElement {
     div()
         .id("recorder-error")
         .gpui_test_observe()
-        .rounded(px(theme::RADIUS_SM))
-        .bg(theme::DANGER_WASH)
-        .p(px(theme::SPACE_2))
-        .text_size(px(theme::TEXT_SM))
-        .text_color(theme::DANGER)
-        .child(error.to_owned())
+        .child(NoticeBlock::danger().body(error.to_owned()))
 }
 
 fn clock_row(id: &'static str, title: &str, secs: Option<u64>) -> impl IntoElement {
@@ -240,9 +241,9 @@ fn clock_row(id: &'static str, title: &str, secs: Option<u64>) -> impl IntoEleme
             div()
                 .text_size(px(theme::TEXT_SM))
                 .text_color(if secs.is_some() {
-                    theme::TEXT
+                    theme::fg::PRIMARY
                 } else {
-                    theme::TEXT_FAINT
+                    theme::fg::MUTED
                 })
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_family(theme::FONT_MONO)
@@ -455,7 +456,7 @@ pub(super) fn controls(
                     "recorder-flac-apply-hint"
                 })
                 .text_size(px(theme::TEXT_SM))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::fg::SECONDARY)
                 .child(t!("Applies to the next recording.").to_owned()),
         );
     }

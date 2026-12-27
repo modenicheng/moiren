@@ -257,7 +257,7 @@ fn paint_list_outline(
     window.paint_quad(PaintQuad {
         bounds: frame.window_rect(media_layout.list),
         corner_radii: (theme::RADIUS_SM * media_layout.scale).into(),
-        background: theme::controls::TRANSPARENT.into(),
+        background: theme::surface::TRANSPARENT.into(),
         border_widths: theme::HAIRLINE_W.into(),
         border_color: tint,
         border_style: BorderStyle::default(),
@@ -289,7 +289,7 @@ fn paint_drop_line(
         corner_radii: (DROP_LINE_H / 2.).into(),
         background: tint.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
 }
@@ -335,7 +335,7 @@ fn paint_ghost_row(
             size: row.duration.font_size,
             family: theme::FONT_MONO,
             weight: FontWeight::NORMAL,
-            color: theme::TEXT_MUTED,
+            color: theme::fg::SECONDARY,
         },
         (media_layout.list.size.width - 2. * pad).max(0.),
     );
@@ -343,7 +343,7 @@ fn paint_ghost_row(
         size: font,
         family: theme::FONT_UI,
         weight: FontWeight::NORMAL,
-        color: theme::TEXT,
+        color: theme::fg::PRIMARY,
     };
     // Fitted the way the row itself shows it: to the list window's width.
     let natural = fitted_line(
@@ -388,7 +388,7 @@ fn paint_ghost_row(
             window.paint_quad(PaintQuad {
                 bounds: piece,
                 corner_radii: (theme::RADIUS_SM * scale).into(),
-                background: theme::SURFACE_4.into(),
+                background: theme::surface::INTERACTIVE.into(),
                 border_widths: theme::HAIRLINE_W.into(),
                 border_color: tint,
                 border_style: BorderStyle::default(),

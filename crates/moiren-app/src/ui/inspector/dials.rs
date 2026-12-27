@@ -1179,7 +1179,7 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
                 // The dial's label reads as `Label` (audit 03 §3.3:
                 // 11 → 12 / 16 / 400); the column truncates a long one.
                 .text_role(theme::TextRole::Label)
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::fg::SECONDARY)
                 .truncate()
                 .max_w_full()
                 .child(dial.label()),
@@ -1191,8 +1191,8 @@ pub(crate) fn dial_control(dial: Dial, shell: &StudioShell, cx: &Context<StudioS
                 .max_w(px(88.))
                 .font_family(theme::FONT_MONO)
                 .font_weight(READOUT.weight)
-                .text_color(theme::TEXT)
-                .hover(|style| style.text_color(theme::controls::FOCUS))
+                .text_color(theme::fg::PRIMARY)
+                .hover(|style| style.text_color(theme::border::FOCUS))
                 .gpui_test_observe(),
         )
         // A refused entry shows its accepted range under the readout; the

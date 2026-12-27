@@ -248,9 +248,9 @@ fn volume_slider(
                 .w_full()
                 .overflow_hidden()
                 .rounded_full()
-                .bg(theme::BORDER_STRONG)
+                .bg(theme::border::STRONG)
                 .when_some(value, |track, value| {
-                    track.child(div().h_full().w(relative(value)).bg(theme::TEXT_MUTED))
+                    track.child(div().h_full().w(relative(value)).bg(theme::fg::SECONDARY))
                 }),
         )
         .child(

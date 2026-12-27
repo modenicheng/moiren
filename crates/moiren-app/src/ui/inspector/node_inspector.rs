@@ -321,9 +321,7 @@ fn node_ports(
             .rounded(px(theme::RADIUS_SM))
             .px(px(theme::SPACE_1))
             .cursor_pointer()
-            .when(selected, |row| {
-                row.bg(theme::soft(theme::controls::PRIMARY))
-            })
+            .when(selected, |row| row.bg(theme::soft(theme::accent::DEFAULT)))
             .on_click({
                 let this = this.clone();
                 move |_, _, cx| {

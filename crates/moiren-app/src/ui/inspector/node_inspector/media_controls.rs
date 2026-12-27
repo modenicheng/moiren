@@ -13,6 +13,7 @@ use crate::service::{MediaAction, MediaEdit, MediaPhase, PlayMode};
 use crate::ui::pages::graph::graph_canvas_view::media_mode_icon;
 use crate::ui::pages::graph::media::card::prompt_import;
 use crate::ui::presentation::{media_duration_text, media_mode_label, media_phase_text};
+use crate::ui::widgets::layout::NoticeBlock;
 use moiren_engine::media::MediaSettings;
 
 /// How many missing-file titles the section lists before collapsing the
@@ -67,10 +68,10 @@ fn mode_slug(mode: PlayMode) -> &'static str {
 /// beside `recording_phase_colors` in presentation.rs.
 fn media_phase_colors(phase: MediaPhase) -> (Hsla, Hsla) {
     match phase {
-        MediaPhase::Stopped => (theme::TEXT_FAINT, theme::TEXT_MUTED),
-        MediaPhase::Playing => (theme::controls::PRIMARY, theme::controls::PRIMARY),
-        MediaPhase::Paused => (theme::WARNING, theme::WARNING),
-        MediaPhase::Failed => (theme::DANGER, theme::DANGER),
+        MediaPhase::Stopped => (theme::fg::MUTED, theme::fg::SECONDARY),
+        MediaPhase::Playing => (theme::accent::DEFAULT, theme::accent::DEFAULT),
+        MediaPhase::Paused => (theme::state::PENDING, theme::state::PENDING),
+        MediaPhase::Failed => (theme::status::DANGER, theme::status::DANGER),
     }
 }
 
@@ -134,7 +135,12 @@ fn media_group(id: &'static str, title: &str) -> Div {
         .flex_col()
         .pt(px(theme::SPACE_1))
         .gap(px(theme::SPACE_1_5))
-        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(theme::HAIRLINE))
+        .child(
+            div()
+                .w_full()
+                .h(px(theme::HAIRLINE_W))
+                .bg(theme::border::HAIRLINE),
+        )
         .child(
             div()
                 .id(id)
@@ -142,7 +148,7 @@ fn media_group(id: &'static str, title: &str) -> Div {
                 // The group title reads as `LabelStrong` (audit 03 §3.3:
                 // 9 px → 12 / 16 / 700) in the faint color it keeps.
                 .text_role(theme::TextRole::LabelStrong)
-                .text_color(theme::TEXT_FAINT)
+                .text_color(theme::fg::MUTED)
                 .child(title.to_owned()),
         )
 }
@@ -162,9 +168,9 @@ fn media_clock_row(id: &'static str, title: &str, secs: Option<u64>) -> impl Int
             div()
                 .text_size(px(theme::TEXT_SM))
                 .text_color(if secs.is_some() {
-                    theme::TEXT
+                    theme::fg::PRIMARY
                 } else {
-                    theme::TEXT_FAINT
+                    theme::fg::MUTED
                 })
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_family(theme::FONT_MONO)
@@ -194,12 +200,7 @@ fn danger_block(id: &'static str, text: String) -> impl IntoElement {
     div()
         .id(id)
         .gpui_test_observe()
-        .rounded(px(theme::RADIUS_SM))
-        .bg(theme::DANGER_WASH)
-        .p(px(theme::SPACE_2))
-        .text_size(px(theme::TEXT_SM))
-        .text_color(theme::DANGER)
-        .child(text)
+        .child(NoticeBlock::danger().body(text))
 }
 
 /// The media section itself: Playback / Play mode / Playlist / Files /
@@ -275,7 +276,7 @@ pub(super) fn section(
                 .id("media-current")
                 .gpui_test_observe()
                 .text_size(px(theme::TEXT_SM))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(theme::fg::SECONDARY)
                 .when_some(title_overflow, |line, title| {
                     line.tooltip(move |window, cx| {
                         component::tooltip::Tooltip::new(title.clone()).build(window, cx)
@@ -581,7 +582,7 @@ pub(super) fn section(
                     .id("media-summary")
                     .gpui_test_observe()
                     .text_size(px(theme::TEXT_SM))
-                    .text_color(theme::TEXT_MUTED)
+                    .text_color(theme::fg::SECONDARY)
                     .child(segments.join(" · ")),
             );
         }
@@ -591,7 +592,7 @@ pub(super) fn section(
                     .id("media-summary-cause")
                     .gpui_test_observe()
                     .text_size(px(theme::TEXT_SM))
-                    .text_color(theme::DANGER)
+                    .text_color(theme::status::DANGER)
                     .child(t!(cause).to_owned()),
             );
         }
@@ -613,7 +614,7 @@ pub(super) fn section(
                     .id(SharedString::from(format!("media-missing-{index}")))
                     .gpui_test_observe()
                     .text_size(px(theme::TEXT_SM))
-                    .text_color(theme::DANGER)
+                    .text_color(theme::status::DANGER)
                     .child(title),
             );
         }
@@ -623,7 +624,7 @@ pub(super) fn section(
                     .id("media-missing-more")
                     .gpui_test_observe()
                     .text_size(px(theme::TEXT_SM))
-                    .text_color(theme::DANGER)
+                    .text_color(theme::status::DANGER)
                     .child(
                         t!("And %{count} more", count = card.missing.len() - shown).into_owned(),
                     ),
@@ -705,7 +706,7 @@ fn playlist_editor(shell: &StudioShell, index: usize, cx: &Context<StudioShell>)
                 .id("media-playlist-rename-error")
                 .gpui_test_observe()
                 .text_size(px(theme::TEXT_SM))
-                .text_color(theme::DANGER)
+                .text_color(theme::status::DANGER)
                 .child(t!("Use 1 to 64 characters").to_owned()),
         );
     }

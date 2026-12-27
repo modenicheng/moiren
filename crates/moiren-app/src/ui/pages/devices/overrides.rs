@@ -85,9 +85,9 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
             t!("Output configuration")
         },
         if input {
-            theme::NODE_SOURCE
+            theme::node::SOURCE
         } else {
-            theme::NODE_SINK
+            theme::node::SINK
         },
         heading(name).truncate(),
     )
@@ -109,7 +109,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                         div()
                             .id("device-saved-request-state")
                             .aria_label(saved_state.clone())
-                            .child(badge(saved_state, theme::controls::FOCUS))
+                            .child(badge(saved_state, theme::border::FOCUS))
                             .gpui_test_observe(),
                     )
                     // The draft's pending change gets its own marker: it must
@@ -119,7 +119,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                             div()
                                 .id("device-unsaved-edit")
                                 .aria_label(t!("Unsaved edit"))
-                                .child(badge(t!("Unsaved edit"), theme::WARNING))
+                                .child(badge(t!("Unsaved edit"), theme::state::PENDING))
                                 .gpui_test_observe(),
                         )
                     }),
@@ -142,7 +142,7 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
                     .id("device-draft-summary")
                     .aria_label(draft_summary.clone())
                     .text_size(px(theme::TEXT_SM))
-                    .text_color(theme::WARNING)
+                    .text_color(theme::state::PENDING)
                     .child(draft_summary)
                     .gpui_test_observe(),
             );
@@ -293,9 +293,9 @@ pub(super) fn inspector(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyEl
         .flex()
         .flex_col()
         .min_h_0()
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_l_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .child(
             scroll_region(
                 "scrollbar-device-override-scroll",

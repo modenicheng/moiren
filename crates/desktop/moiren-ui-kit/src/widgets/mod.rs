@@ -27,9 +27,9 @@ pub fn text_input(
     use crate::theme;
     use gpui_kit::Styled;
     gpui_kit::component::input::Input::new(state)
-        .bg(theme::controls::RAISED)
-        .text_color(theme::TEXT)
-        .border_color(theme::BORDER)
+        .bg(theme::surface::RAISED)
+        .text_color(theme::fg::PRIMARY)
+        .border_color(theme::border::DEFAULT)
 }
 
 #[cfg(feature = "component-gallery")]

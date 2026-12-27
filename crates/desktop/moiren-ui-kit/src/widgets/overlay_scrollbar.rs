@@ -44,15 +44,15 @@ const MIN_THUMB_LENGTH: f32 = 32.;
 /// thumbs. Hover and drag raise alpha instead of shifting hue.
 const THUMB: Hsla = Hsla {
     a: 0.4,
-    ..theme::GRIP
+    ..theme::border::GRIP
 };
 const THUMB_HOVER: Hsla = Hsla {
     a: 0.62,
-    ..theme::GRIP
+    ..theme::border::GRIP
 };
 const THUMB_DRAG: Hsla = Hsla {
     a: 0.85,
-    ..theme::GRIP
+    ..theme::border::GRIP
 };
 
 /// The moiren bar look: transparent tracks, a thin translucent neutral thumb

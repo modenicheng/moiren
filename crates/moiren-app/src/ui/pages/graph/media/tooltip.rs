@@ -243,9 +243,9 @@ fn hovered_tooltip(
                         &title,
                         FontWeight::NORMAL,
                         if track.missing {
-                            theme::controls::DISABLED
+                            theme::fg::DISABLED
                         } else {
-                            theme::TEXT
+                            theme::fg::PRIMARY
                         },
                     );
                     match control_text(control, media, failure) {
@@ -261,14 +261,14 @@ fn hovered_tooltip(
                         &track.title,
                         &layout.title,
                         FontWeight::SEMIBOLD,
-                        theme::TEXT,
+                        theme::fg::PRIMARY,
                     );
                     let artist_cut = media.console.artist.as_deref().is_some_and(|artist| {
                         cut(
                             artist,
                             &layout.artist,
                             FontWeight::NORMAL,
-                            theme::TEXT_MUTED,
+                            theme::fg::SECONDARY,
                         )
                     });
                     console_text(media, title_cut, artist_cut)

@@ -58,7 +58,7 @@ pub(super) fn card(
             } else {
                 t!("No plugins match the search and filter")
             },
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ))
     } else {
         let scroll = state.library_scroll();
@@ -215,7 +215,7 @@ fn render_item(
             LibraryRow {
                 id: format!("settings-plugin-unsupported-{index}"),
                 description: unsupported_reason(&entry.reason),
-                problem: Some((t!("Unsupported plugin").into(), theme::WARNING)),
+                problem: Some((t!("Unsupported plugin").into(), theme::status::WARNING)),
                 ..LibraryRow::for_class(&entry.identity)
             }
         }
@@ -228,7 +228,7 @@ fn render_item(
             LibraryRow {
                 id: format!("settings-plugin-failed-{index}"),
                 description: failure_kind(&entry.kind),
-                problem: Some((t!("Plugin probe failed").into(), theme::DANGER)),
+                problem: Some((t!("Plugin probe failed").into(), theme::status::DANGER)),
                 retry: true,
                 ..identity.map_or_else(
                     || LibraryRow::for_module(&entry.module),
@@ -241,7 +241,10 @@ fn render_item(
             LibraryRow {
                 id: format!("settings-plugin-quarantined-{index}"),
                 description: sandbox_error(&entry.error),
-                problem: Some((t!("Quarantined plugin module").into(), theme::DANGER)),
+                problem: Some((
+                    t!("Quarantined plugin module").into(),
+                    theme::status::DANGER,
+                )),
                 retry: true,
                 ..LibraryRow::for_module(&entry.module)
             }
@@ -307,7 +310,7 @@ impl<'a> LibraryRow<'a> {
             .items_center()
             .gap(px(theme::SPACE_2))
             .border_t_1()
-            .border_color(theme::HAIRLINE)
+            .border_color(theme::border::HAIRLINE)
             .child(
                 div()
                     .flex_1()
@@ -321,14 +324,14 @@ impl<'a> LibraryRow<'a> {
                             .gap(px(theme::SPACE_1_5))
                             .child(
                                 text_with_tooltip(SharedString::from(format!("{id}-name")), name)
-                                    .text_color(theme::TEXT)
+                                    .text_color(theme::fg::PRIMARY)
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .children(
                                 self.format
-                                    .map(|format| badge(format_name(format), theme::TEXT_MUTED)),
+                                    .map(|format| badge(format_name(format), theme::fg::SECONDARY)),
                             )
-                            .children(self.synth.then(|| badge(t!("Synth"), theme::TEXT_MUTED)))
+                            .children(self.synth.then(|| badge(t!("Synth"), theme::fg::SECONDARY)))
                             .children(self.problem.map(|(text, color)| badge(text, color))),
                     )
                     .child(text_with_tooltip(

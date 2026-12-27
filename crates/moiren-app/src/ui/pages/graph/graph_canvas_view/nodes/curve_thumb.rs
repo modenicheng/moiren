@@ -36,7 +36,7 @@ pub(super) fn paint_curve_thumb(
                 plot::hline(
                     &plate,
                     plate.y_of(0., -range, range),
-                    theme::BORDER_STRONG,
+                    theme::border::STRONG,
                     scale.max(0.75),
                     window,
                 );
@@ -44,7 +44,7 @@ pub(super) fn paint_curve_thumb(
                     &plate,
                     samples,
                     domain,
-                    theme::TEXT.opacity(0.9),
+                    theme::fg::PRIMARY.opacity(0.9),
                     plot::curve_width(scale),
                     window,
                 );

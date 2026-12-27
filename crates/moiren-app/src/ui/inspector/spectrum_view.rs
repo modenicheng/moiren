@@ -68,7 +68,7 @@ pub(super) fn spectrum_section(
         .flex_none()
         .rounded(px(theme::RADIUS_MD))
         .overflow_hidden()
-        .bg(theme::WINDOW_BG)
+        .bg(theme::surface::CANVAS)
         .child(
             canvas(
                 move |plate, window, _| {
@@ -141,7 +141,7 @@ pub(super) fn spectrum_section(
             .items_center()
             .gap(px(theme::SPACE_1_5))
             .text_size(px(theme::TEXT_XS))
-            .text_color(theme::TEXT_MUTED)
+            .text_color(theme::fg::SECONDARY)
             .child(t!("FFT"))
             .child("·")
             .child(format!("{} {}", t!("Hop"), settings.hop_frames))
@@ -289,7 +289,7 @@ pub(super) fn paint_spectrum_plot(
             plot::hline(
                 &plot,
                 plot.y_of(db, floor, 0.),
-                theme::HAIRLINE,
+                theme::border::HAIRLINE,
                 stroke,
                 window,
             );
@@ -299,13 +299,13 @@ pub(super) fn paint_spectrum_plot(
                 &plot,
                 (MIN_HZ, MAX_HZ),
                 curve,
-                theme::SIGNAL_DEVICE,
+                theme::signal::INPUT,
                 1.,
                 window,
             );
         }
         if let Some((at, _, sample)) = probe {
-            let guide = theme::BORDER_STRONG.opacity(0.45);
+            let guide = theme::border::STRONG.opacity(0.45);
             plot::vline(&plot, f32::from(at.x), guide, stroke, window);
             // Only a measured level pins the tracking dot and its level
             // line to the curve; silence and unmeasured bands keep the
@@ -321,7 +321,7 @@ pub(super) fn paint_spectrum_plot(
                             origin: center - point(px(halo_r), px(halo_r)),
                             size: size(px(halo_r * 2.), px(halo_r * 2.)),
                         },
-                        theme::halo(theme::SIGNAL_DEVICE),
+                        theme::halo(theme::signal::INPUT),
                     )
                     .corner_radii(px(halo_r)),
                 );
@@ -331,7 +331,7 @@ pub(super) fn paint_spectrum_plot(
                             origin: center - point(px(PROBE_DOT_RADIUS), px(PROBE_DOT_RADIUS)),
                             size: size(px(PROBE_DOT_RADIUS * 2.), px(PROBE_DOT_RADIUS * 2.)),
                         },
-                        theme::SIGNAL_DEVICE,
+                        theme::signal::INPUT,
                     )
                     .corner_radii(px(PROBE_DOT_RADIUS)),
                 );
@@ -342,7 +342,7 @@ pub(super) fn paint_spectrum_plot(
                             origin: center - point(px(core_r), px(core_r)),
                             size: size(px(core_r * 2.), px(core_r * 2.)),
                         },
-                        theme::WINDOW_BG,
+                        theme::surface::CANVAS,
                     )
                     .corner_radii(px(core_r)),
                 );

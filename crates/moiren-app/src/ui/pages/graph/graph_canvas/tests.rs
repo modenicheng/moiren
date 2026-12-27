@@ -1410,17 +1410,17 @@ fn transport_slots_paint_as_real_buttons_in_every_phase() {
         assert_eq!(
             look.background,
             if enabled {
-                theme::DANGER_WASH
+                theme::status::DANGER_WASH
             } else {
-                theme::controls::RAISED
+                theme::surface::RAISED
             }
         );
         assert_eq!(
             look.glyph_color,
             if enabled {
-                theme::DANGER
+                theme::status::DANGER
             } else {
-                theme::TEXT_MUTED
+                theme::fg::SECONDARY
             }
         );
         assert_eq!(look.glyph, "player-record");
@@ -1438,21 +1438,21 @@ fn transport_slots_paint_as_real_buttons_in_every_phase() {
         assert_eq!(look.glyph, expected_glyph, "pause glyph for {phase:?}");
         assert_eq!(
             look.background,
-            theme::controls::RAISED,
+            theme::surface::RAISED,
             "pause face for {phase:?}"
         );
         assert_ne!(
             look.background,
-            theme::controls::TRANSPARENT,
+            theme::surface::TRANSPARENT,
             "the pause slot must never paint hollow, for {phase:?}"
         );
         let enabled = RecordAction::Pause.available(phase).is_some();
         assert_eq!(
             look.glyph_color,
             if enabled {
-                theme::TEXT
+                theme::fg::PRIMARY
             } else {
-                theme::TEXT_MUTED
+                theme::fg::SECONDARY
             },
             "pause glyph strength for {phase:?}"
         );
@@ -1465,21 +1465,21 @@ fn transport_slots_paint_as_real_buttons_in_every_phase() {
         assert_eq!(look.glyph, "player-stop", "stop glyph for {phase:?}");
         assert_eq!(
             look.background,
-            theme::controls::RAISED,
+            theme::surface::RAISED,
             "stop face for {phase:?}"
         );
         assert_ne!(
             look.background,
-            theme::controls::TRANSPARENT,
+            theme::surface::TRANSPARENT,
             "the stop slot must never paint hollow, for {phase:?}"
         );
         let enabled = RecordAction::Stop.available(phase).is_some();
         assert_eq!(
             look.glyph_color,
             if enabled {
-                theme::TEXT
+                theme::fg::PRIMARY
             } else {
-                theme::TEXT_MUTED
+                theme::fg::SECONDARY
             },
             "stop glyph strength for {phase:?}"
         );

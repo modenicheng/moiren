@@ -94,7 +94,7 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         .pt(px(theme::SPACE_2))
         .pb(px(theme::SPACE_1))
         .border_b_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .flex()
         .gap(px(theme::SPACE_1))
         .child(
@@ -150,9 +150,9 @@ pub(crate) fn library(shell: &StudioShell, cx: &Context<StudioShell>) -> impl In
         .flex_none()
         .h_full()
         .w_full()
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_r_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .child(tab_bar)
         .child(body)
         .gpui_test_observe()
@@ -214,13 +214,13 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     .bg(if enabled {
                         theme::soft(tint)
                     } else {
-                        theme::soft(theme::TEXT_FAINT)
+                        theme::soft(theme::fg::MUTED)
                     })
                     .child(
                         component::Icon::default()
                             .path(format!("icons/{}.svg", template.icon()))
                             .size(px(15.))
-                            .text_color(if enabled { tint } else { theme::TEXT_FAINT }),
+                            .text_color(if enabled { tint } else { theme::fg::MUTED }),
                     ),
             )
             .child(
@@ -235,23 +235,23 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .text_size(px(theme::TEXT_SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if enabled {
-                                theme::TEXT
+                                theme::fg::PRIMARY
                             } else {
-                                theme::TEXT_FAINT
+                                theme::fg::MUTED
                             })
                             .child(t!(template.title())),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TEXT_XS))
-                            .text_color(theme::TEXT_FAINT)
+                            .text_color(theme::fg::MUTED)
                             .child(t!(template.description())),
                     ),
             )
             .when(enabled, |card| {
                 let drag_shell = this.clone();
                 card.cursor_pointer()
-                    .hover(|style| style.bg(theme::controls::RAISED))
+                    .hover(|style| style.bg(theme::surface::RAISED))
                     .on_click(move |_, _, cx| {
                         this.update(cx, |shell, cx| {
                             shell.spawn_template_at_center(template, cx);
@@ -285,7 +285,7 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .mt(px(theme::SPACE_4))
         .pt(px(theme::SPACE_3))
         .border_t_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .child(heading(t!(
             "Session nodes · %{count}",
             count = state.snapshot.graph.nodes.len()
@@ -372,12 +372,12 @@ fn nodes_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .py(px(theme::SPACE_3))
                 .flex_none()
                 .border_t_1()
-                .border_color(theme::BORDER)
+                .border_color(theme::border::DEFAULT)
                 .child(label(t!("Drag a node onto the graph")))
                 .child(
                     div()
                         .text_size(px(theme::TEXT_XS))
-                        .text_color(theme::TEXT_FAINT)
+                        .text_color(theme::fg::MUTED)
                         .child(t!("Or click to add at the canvas center.")),
                 ),
         )
@@ -577,7 +577,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .flex_col()
         .gap(px(6.))
         .border_b_1()
-        .border_color(theme::BORDER);
+        .border_color(theme::border::DEFAULT);
 
     if let Some((_, target_label)) = active_replace {
         let cancel_this = this.clone();
@@ -588,9 +588,9 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .px(px(theme::SPACE_2))
                 .py(px(4.))
                 .rounded(px(theme::RADIUS_SM))
-                .bg(theme::soft(theme::controls::FOCUS))
+                .bg(theme::soft(theme::border::FOCUS))
                 .border_1()
-                .border_color(theme::controls::FOCUS)
+                .border_color(theme::border::FOCUS)
                 .flex()
                 .items_center()
                 .gap(px(theme::SPACE_1))
@@ -601,7 +601,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                         .truncate()
                         .text_size(px(theme::TEXT_XS))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::TEXT)
+                        .text_color(theme::fg::PRIMARY)
                         .child(t!("Replacing: %{name}", name = target_label)),
                 )
                 .child(
@@ -688,7 +688,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .gap(px(5.))
                             .rounded(px(theme::RADIUS_SM))
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme::controls::RAISED))
+                            .hover(|s| s.bg(theme::surface::RAISED))
                             .on_click(move |_, _, cx| {
                                 this.update(cx, |shell, cx| {
                                     if !shell.library.collapsed_groups.remove(&key) {
@@ -703,7 +703,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                 component::Icon::default()
                                     .path(icon)
                                     .size(px(12.))
-                                    .text_color(theme::TEXT_MUTED),
+                                    .text_color(theme::fg::SECONDARY),
                             )
                             .child(
                                 div()
@@ -713,14 +713,14 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     // The group title reads as `LabelStrong`
                                     // (audit 03 §3.3: 10 → 12 / 16 / 700).
                                     .text_role(theme::TextRole::LabelStrong)
-                                    .text_color(theme::TEXT_MUTED)
+                                    .text_color(theme::fg::SECONDARY)
                                     .child(title.clone()),
                             )
                             .child(
                                 div()
                                     .flex_none()
                                     .text_size(px(theme::TEXT_XS))
-                                    .text_color(theme::TEXT_FAINT)
+                                    .text_color(theme::fg::MUTED)
                                     .child(count.to_string()),
                             )
                             .gpui_test_observe()
@@ -771,16 +771,16 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .rounded(px(theme::RADIUS_SM))
                             .border_1()
                             .border_color(if selected {
-                                theme::controls::FOCUS
+                                theme::border::FOCUS
                             } else {
-                                theme::controls::TRANSPARENT
+                                theme::surface::TRANSPARENT
                             })
-                            .when(selected, |row| row.bg(theme::controls::RAISED))
+                            .when(selected, |row| row.bg(theme::surface::RAISED))
                             .flex()
                             .items_center()
                             .gap(px(6.))
                             .cursor_pointer()
-                            .hover(|row| row.bg(theme::controls::RAISED))
+                            .hover(|row| row.bg(theme::surface::RAISED))
                             .tooltip(move |window, cx| {
                                 component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
                             })
@@ -805,9 +805,9 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             })
                             .child(div().flex_none().size(px(5.)).rounded_full().bg(
                                 if descriptor.has_editor {
-                                    theme::controls::FOCUS
+                                    theme::border::FOCUS
                                 } else {
-                                    theme::TEXT_FAINT
+                                    theme::fg::MUTED
                                 },
                             ))
                             .child(
@@ -816,7 +816,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(theme::TEXT)
+                                    .text_color(theme::fg::PRIMARY)
                                     .child(name),
                             )
                             .child(
@@ -825,9 +825,9 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .px(px(4.))
                                     .py(px(1.))
                                     .rounded(px(3.))
-                                    .bg(theme::SURFACE_4)
+                                    .bg(theme::surface::INTERACTIVE)
                                     .text_size(px(theme::TEXT_XS))
-                                    .text_color(theme::TEXT_FAINT)
+                                    .text_color(theme::fg::MUTED)
                                     .child(format_badge),
                             )
                             .gpui_test_observe()
@@ -856,7 +856,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .text_color(theme::TEXT_FAINT)
+                            .text_color(theme::fg::MUTED)
                             .tooltip(move |window, cx| {
                                 component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
                             })
@@ -866,14 +866,14 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(theme::TEXT_FAINT)
+                                    .text_color(theme::fg::MUTED)
                                     .child(name),
                             )
                             .child(
                                 div()
                                     .flex_none()
                                     .text_size(px(theme::TEXT_XS))
-                                    .text_color(theme::WARNING)
+                                    .text_color(theme::status::WARNING)
                                     .child(format_badge),
                             )
                             .gpui_test_observe()
@@ -912,7 +912,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
         .px(px(theme::RAIL_PAD))
         .py(px(theme::SPACE_2))
         .border_t_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .flex()
         .flex_col()
         .gap(px(4.))
@@ -1138,13 +1138,13 @@ pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> im
                         .text_color(if enabled {
                             template.tint().opacity(0.7)
                         } else {
-                            theme::TEXT_FAINT
+                            theme::fg::MUTED
                         }),
                 )
                 .when(enabled, |icon| {
                     let drag_shell = this.clone();
                     icon.cursor_pointer()
-                        .hover(|style| style.bg(theme::SURFACE_4))
+                        .hover(|style| style.bg(theme::surface::HOVER))
                         .on_click(move |_, _, cx| {
                             this.update(cx, |shell, cx| {
                                 shell.spawn_template_at_center(template, cx);
@@ -1170,9 +1170,9 @@ pub(crate) fn library_rail(shell: &StudioShell, cx: &Context<StudioShell>) -> im
     .flex_none()
     .w(px(theme::LIBRARY_RAIL_WIDTH))
     .h_full()
-    .bg(theme::SURFACE)
+    .bg(theme::surface::PANEL)
     .border_r_1()
-    .border_color(theme::HAIRLINE)
+    .border_color(theme::border::HAIRLINE)
 }
 
 impl StudioShell {

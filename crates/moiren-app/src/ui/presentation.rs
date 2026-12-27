@@ -161,9 +161,9 @@ pub(crate) fn recording_phase_colors(
     use crate::service::RecordingPhase::*;
     use crate::ui::theme;
     match phase {
-        Some(Recording | Failed) => (theme::DANGER, theme::DANGER),
-        Some(Paused | Rebinding | Stopping) => (theme::WARNING, theme::WARNING),
-        Some(Finished) | None => (theme::TEXT_FAINT, theme::TEXT_MUTED),
+        Some(Recording | Failed) => (theme::status::DANGER, theme::status::DANGER),
+        Some(Paused | Rebinding | Stopping) => (theme::state::PENDING, theme::state::PENDING),
+        Some(Finished) | None => (theme::fg::MUTED, theme::fg::SECONDARY),
     }
 }
 

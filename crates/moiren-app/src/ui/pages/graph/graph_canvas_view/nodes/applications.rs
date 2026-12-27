@@ -43,19 +43,19 @@ pub(in crate::ui) fn paint_virtual_fader(
             point(middle - rail_width / 2., track.top()),
             size(rail_width, track.size.height),
         );
-        rounded(rail, theme::WINDOW_BG, scale, window);
+        rounded(rail, theme::surface::CANVAS, scale, window);
         let gain_fill = Bounds::new(
             point(rail.left(), y),
             size(rail_width, (track.bottom() - y).max(px(0.))),
         );
-        rounded(gain_fill, theme::TRACK_FILL, scale, window);
+        rounded(gain_fill, theme::surface::TRACK, scale, window);
         let reference_left = frame.window_rect(layout.meter).right() + px(theme::SPACE_0_5 * scale);
         window.paint_quad(gpui_kit::fill(
             Bounds::new(
                 point(reference_left, unity),
                 size(rail.left() - reference_left, px(scale)),
             ),
-            theme::TEXT_FAINT,
+            theme::fg::MUTED,
         ));
         let (cap_w, cap_h) = (
             px(theme::card::VIRTUAL_INPUT_THUMB_W * scale),
@@ -65,13 +65,13 @@ pub(in crate::ui) fn paint_virtual_fader(
             point(middle - cap_w / 2., y - cap_h / 2.),
             size(cap_w, cap_h),
         );
-        rounded(cap, theme::TEXT, theme::SPACE_0_5 * scale, window);
+        rounded(cap, theme::fg::PRIMARY, theme::SPACE_0_5 * scale, window);
         window.paint_quad(gpui_kit::fill(
             Bounds::new(
                 point(cap.left() + px(2. * scale), y - px(scale / 2.)),
                 size(cap_w - px(4. * scale), px(scale)),
             ),
-            theme::GRIP,
+            theme::border::GRIP,
         ));
         let levels = reading.and_then(|reading| {
             reading
@@ -126,7 +126,7 @@ pub(in crate::ui::pages::graph) fn paint_applications(
             "icons/alert-triangle.svg".into(),
             None,
             TransformationMatrix::unit(),
-            theme::DANGER,
+            theme::status::DANGER,
             cx,
         );
     }
@@ -149,7 +149,7 @@ pub(in crate::ui::pages::graph) fn paint_applications(
             Label {
                 text: &text,
                 family: theme::FONT_UI,
-                color: theme::TEXT_MUTED,
+                color: theme::fg::SECONDARY,
                 right_aligned: false,
                 weight: FontWeight::NORMAL,
             },
@@ -279,9 +279,9 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
         paint.window.paint_quad(PaintQuad {
             bounds: frame.window_rect(slot),
             corner_radii: (theme::RADIUS_SM * scale).into(),
-            background: theme::controls::TRANSPARENT.into(),
+            background: theme::surface::TRANSPARENT.into(),
             border_widths: (theme::HAIRLINE_W * scale).into(),
-            border_color: theme::BORDER_STRONG,
+            border_color: theme::border::STRONG,
             border_style: BorderStyle::default(),
         });
         return;
@@ -293,22 +293,22 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
         Some(VadApplicationMoveStatus::Pending | VadApplicationMoveStatus::WaitingForStream)
     );
     let border = if failed {
-        theme::DANGER
+        theme::status::DANGER
     } else if pending {
-        theme::WARNING
+        theme::state::PENDING
     } else {
-        theme::controls::TRANSPARENT
+        theme::surface::TRANSPARENT
     };
     if request.hovered || request.active || failed || pending {
         paint.window.paint_quad(PaintQuad {
             bounds: frame.window_rect(row.bounds),
             corner_radii: (theme::RADIUS_SM * scale).into(),
             background: if failed {
-                theme::DANGER_WASH
+                theme::status::DANGER_WASH
             } else if request.hovered || request.active {
-                theme::SURFACE_4
+                theme::surface::HOVER
             } else {
-                theme::controls::TRANSPARENT
+                theme::surface::TRANSPARENT
             }
             .into(),
             border_widths: (scale * theme::HAIRLINE_W).into(),
@@ -332,7 +332,7 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
                     row.bounds.size.height,
                 ),
             )),
-            theme::SURFACE_4,
+            theme::surface::INTERACTIVE,
             theme::RADIUS_SM * scale,
             paint.window,
         );
@@ -355,9 +355,9 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
             None,
             TransformationMatrix::unit(),
             if muted {
-                theme::TEXT_FAINT
+                theme::fg::MUTED
             } else {
-                theme::TEXT_MUTED
+                theme::fg::SECONDARY
             },
             cx,
         );
@@ -371,7 +371,7 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
             "icons/grip-vertical.svg".into(),
             None,
             TransformationMatrix::unit(),
-            theme::TEXT,
+            theme::fg::PRIMARY,
             cx,
         );
     }
@@ -398,7 +398,7 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
         Label {
             text: &name,
             family: theme::FONT_UI,
-            color: theme::TEXT,
+            color: theme::fg::PRIMARY,
             right_aligned: false,
             weight: FontWeight::NORMAL,
         },
@@ -441,7 +441,7 @@ pub(in crate::ui::pages::graph) fn paint_application_row(
         Label {
             text: &value,
             family: theme::FONT_MONO,
-            color: theme::TEXT_MUTED,
+            color: theme::fg::SECONDARY,
             right_aligned: true,
             weight: FontWeight::NORMAL,
         },
@@ -507,7 +507,7 @@ pub(in crate::ui::pages::graph) fn paint_application_status(
             frame,
             frame.window_rect(row.bounds),
             &text,
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
             paint,
             cx,
         );
@@ -516,13 +516,15 @@ pub(in crate::ui::pages::graph) fn paint_application_status(
     let movement = virtual_apps::move_status(snapshot, device, &app.key);
     let (text, color) = match movement {
         Some(VadApplicationMoveStatus::Pending) => {
-            (t!("Changing application output…"), theme::WARNING)
+            (t!("Changing application output…"), theme::state::PENDING)
         }
         Some(VadApplicationMoveStatus::WaitingForStream) => (
             t!("Waiting for the application on the new output…"),
-            theme::WARNING,
+            theme::state::PENDING,
         ),
-        Some(VadApplicationMoveStatus::Failed(failure)) => (move_failure(failure), theme::DANGER),
+        Some(VadApplicationMoveStatus::Failed(failure)) => {
+            (move_failure(failure), theme::status::DANGER)
+        }
         _ => return,
     };
     paint_hint(
@@ -610,11 +612,9 @@ pub(in crate::ui::pages::graph) fn paint_app_drag(
         paint.window.paint_quad(PaintQuad {
             bounds: frame.window_rect(target_layout.card),
             corner_radii: (theme::card::RADIUS * target_layout.scale).into(),
-            background: theme::controls::FOCUS
-                .opacity(theme::ALPHA_SELECTION)
-                .into(),
+            background: theme::border::FOCUS.opacity(theme::ALPHA_SELECTION).into(),
             border_widths: theme::card::OUTLINE_W.into(),
-            border_color: theme::controls::FOCUS,
+            border_color: theme::border::FOCUS,
             border_style: BorderStyle::default(),
         });
     }
@@ -643,12 +643,12 @@ pub(in crate::ui::pages::graph) fn paint_app_drag(
     paint.window.paint_quad(PaintQuad {
         bounds: frame.window_rect(plate),
         corner_radii: (theme::card::RADIUS * layout.scale).into(),
-        background: theme::SURFACE.into(),
+        background: theme::surface::OVERLAY.into(),
         border_widths: px(theme::HAIRLINE_W).into(),
         border_color: if destination.is_some() {
-            theme::controls::FOCUS
+            theme::border::FOCUS
         } else {
-            theme::BORDER_STRONG
+            theme::border::STRONG
         },
         border_style: BorderStyle::default(),
     });
@@ -684,12 +684,12 @@ pub(in crate::ui::pages::graph) fn paint_app_drag(
     let over_source = frame.window_rect(layout.card).contains(&pointer);
     let (text, border) = match virtual_apps::drop_hint(target_name, over_source) {
         virtual_apps::DropHint::MoveTo(name) => {
-            (t!("Move to %{name}", name = name), theme::controls::FOCUS)
+            (t!("Move to %{name}", name = name), theme::border::FOCUS)
         }
-        virtual_apps::DropHint::PutBack => (t!("Release to put it back"), theme::TEXT_MUTED),
+        virtual_apps::DropHint::PutBack => (t!("Release to put it back"), theme::fg::SECONDARY),
         virtual_apps::DropHint::MoveElsewhere => (
             t!("Drag to another input to move the app"),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
     };
     paint_hint(
@@ -722,7 +722,7 @@ fn paint_hint(
             theme::TEXT_SM,
             theme::FONT_UI,
             FontWeight::NORMAL,
-            theme::TEXT,
+            theme::fg::PRIMARY,
         ),
         f32::from((frame.bounds.size.width - pad * 4.).min(px(480.))),
     );
@@ -743,11 +743,11 @@ fn paint_hint(
         }),
         |window| {
             let bounds = Bounds::new(point(left, top), size(width, height));
-            rounded(bounds, theme::SURFACE, theme::RADIUS_SM, window);
+            rounded(bounds, theme::surface::OVERLAY, theme::RADIUS_SM, window);
             window.paint_quad(PaintQuad {
                 bounds,
                 corner_radii: theme::RADIUS_SM.into(),
-                background: theme::controls::TRANSPARENT.into(),
+                background: theme::surface::TRANSPARENT.into(),
                 border_widths: px(theme::HAIRLINE_W).into(),
                 border_color: border,
                 border_style: BorderStyle::default(),

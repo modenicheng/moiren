@@ -201,7 +201,7 @@ Figma 的公共变量分为以下集合：
 | 禁用文字 | `text/disabled`：`#3a424e` | `fg::DISABLED` |
 | 页签禁用文字（代码专有） | `#6e7887` | `fg::TAB_DISABLED` |
 | 品牌填充上的文字 | `text/on-accent`：`#ffffff` | `fg::ON_ACCENT` |
-| 亮状态填充上的深墨 `text/on-warning` / `text/on-danger`（代码专有，WCAG AA 对比度契约） | `#090b0f` | `fg::ON_WARNING` / `fg::ON_DANGER` |
+| 亮状态填充上的深墨 `text/on-warning` / `text/on-danger` / `text/on-info` / `text/on-success`（代码专有，WCAG AA 对比度契约） | `#090b0f` | `fg::ON_WARNING` / `fg::ON_DANGER` / `fg::ON_INFO` / `fg::ON_SUCCESS` |
 | 品牌主色 | `accent/primary`：`#7549c6` | `accent::DEFAULT` |
 | 品牌悬停 | `accent/hover`：`#8b64e1` | `accent::HOVER` |
 | 品牌按下 | `accent/pressed`：`#6232a6` | `accent::PRESSED` |
@@ -216,10 +216,11 @@ Figma 的公共变量分为以下集合：
 | 危险状态 | `status/danger`：`#f87171` | `status::DANGER` |
 | 危险态悬停 / 按下 / 禁用 / 淡红底（代码专有） | `#f97e7e` / `#d05f5f` / `#52262b` / `#f87171 @ 0.12` | `status::DANGER_HOVER` / `status::DANGER_PRESSED` / `status::DANGER_DISABLED` / `status::DANGER_WASH` |
 | 窗口关闭按钮按下（代码专有） | `#b2333d` | `status::CLOSE_PRESSED` |
-| 业务状态 | `state/pending`：`#fbbf24`；`state/unavailable`：`#667080`；`state/prototype`：`#c6a9f7` | —（规划中，暂无代码常量） |
+| 业务状态 | `state/pending`：`#fbbf24`；`state/unavailable`：`#667080`（仅图标/边框/禁用格，文本可读性用 `fg::MUTED`）；`state/prototype`：`#c6a9f7` | `state::PENDING` / `state::UNAVAILABLE` / `state::PROTOTYPE` |
+| 芯片成对色（代码专有） | `NEUTRAL` / `SELECTED` / `ACCENT` / `WARNING` / `DANGER` / `SIDECHAIN` | `chip::{NEUTRAL, SELECTED, ACCENT, WARNING, DANGER, SIDECHAIN}` |
 | 侧链 | `sidechain/active`：`#a3e635` | `signal::SIDECHAIN` |
 
-2026-12-27 拍板：`border/strong` 以代码值 `#303a40` 为准。
+2026-12-27 拍板：`border/strong` 以代码值 `#303a40` 为准；`moiren-app` 与 `moiren-ui-kit` 组件代码统一引用上述语义模块路径（`surface`/`fg`/`border`/`accent`/`status`/`state`/`signal`/`node`/`chip`/`meter`），旧扁平别名仅在 `moiren_ui_kit::theme` 暂作兼容导出，由源码守卫测试阻止重新引入。
 
 电平表、Clip 灯、红区、衰减条与 Peak Zone 使用独立的 `meter` 调色板：
 

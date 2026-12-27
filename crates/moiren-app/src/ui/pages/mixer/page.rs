@@ -421,11 +421,11 @@ fn strip_column(
         .h_full()
         .min_h_0()
         .bg(if dragging {
-            theme::SURFACE_4
+            theme::surface::INTERACTIVE
         } else if selected {
-            theme::controls::RAISED
+            theme::surface::RAISED
         } else {
-            theme::SURFACE
+            theme::surface::PANEL
         })
         .relative()
         .rounded_none()
@@ -434,11 +434,11 @@ fn strip_column(
         .border_b_1()
         .border_r_1()
         .border_color(if faulted {
-            theme::DANGER
+            theme::status::DANGER
         } else if dragging {
-            theme::controls::PRIMARY
+            theme::accent::DEFAULT
         } else {
-            theme::BORDER
+            theme::border::DEFAULT
         })
         .when(dragging, |el| el.cursor_grabbing().shadow_md())
         .on_click(|_, _, cx| cx.stop_propagation())
@@ -494,7 +494,7 @@ fn strip_column(
                     .id(SharedString::from(format!("strip-wash-{id:?}")))
                     .absolute()
                     .inset_0()
-                    .bg(theme::DANGER_WASH)
+                    .bg(theme::status::DANGER_WASH)
                     .gpui_test_observe(),
             )
         })
@@ -635,7 +635,7 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
         .h_full()
         .flex()
         .border_l_1()
-        .border_color(theme::BORDER_STRONG)
+        .border_color(theme::border::STRONG)
         .track_scroll(&shell.mixer.dock_scroll)
         .restrict_scroll_to_axis()
         .overflow_x_scroll()
@@ -995,7 +995,7 @@ impl ReadoutShapes {
                 &[TextRun {
                     len: text.len(),
                     font: font(theme::FONT_MONO),
-                    color: theme::TEXT_MUTED,
+                    color: theme::fg::SECONDARY,
                     ..Default::default()
                 }],
                 None,

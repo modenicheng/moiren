@@ -133,7 +133,7 @@ pub(crate) fn rows(items: impl IntoIterator<Item = Div>) -> Div {
     let mut group = div().flex().flex_col();
     for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
-            group = group.child(div().h(px(theme::HAIRLINE_W)).bg(theme::HAIRLINE));
+            group = group.child(div().h(px(theme::HAIRLINE_W)).bg(theme::border::HAIRLINE));
         }
         group = group.child(item);
     }
@@ -281,7 +281,7 @@ pub(crate) fn footer(shell: &StudioShell, editor: Editor, cx: &Context<StudioShe
         .px(px(theme::SPACE_4))
         .py(px(theme::SPACE_3))
         .border_t_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         // No fill of its own: the bar sits on the inspector panel that
         // carries it instead of drawing a second band across the bottom.
         .child(actions(shell, editor, cx))
@@ -323,8 +323,8 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                 .id(SharedString::from(format!("{prefix}-feedback")))
                 .text_size(px(theme::TEXT_SM))
                 .text_color(match draft.feedback.as_ref() {
-                    Some(feedback) if feedback.is_error() => theme::DANGER,
-                    _ => theme::TEXT_MUTED,
+                    Some(feedback) if feedback.is_error() => theme::status::DANGER,
+                    _ => theme::fg::SECONDARY,
                 })
                 // The stored status translates here with the current
                 // locale (design 21 §4); the fallbacks are paint-time
@@ -358,7 +358,7 @@ pub(crate) fn actions(shell: &StudioShell, editor: Editor, cx: &Context<StudioSh
                         .id("settings-preferences-message")
                         .aria_label(text.clone())
                         .text_size(px(theme::TEXT_SM))
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .child(label(text))
                         .gpui_test_observe(),
                 )

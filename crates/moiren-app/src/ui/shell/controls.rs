@@ -11,7 +11,7 @@ pub(crate) use crate::ui::widgets::layout::{PopoverSurface, PropertyRow, status_
 pub(crate) fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_role(theme::TextRole::Label)
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         .child(text.into())
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn mono_readout(value: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
         .text_role(theme::TextRole::MetricSm)
-        .text_color(theme::TEXT)
+        .text_color(theme::fg::PRIMARY)
         .child(value.into())
 }
 
@@ -125,18 +125,22 @@ pub(crate) fn inspector_section<E: IntoElement>(
                 .py(px(theme::SPACE_2))
                 .min_h(px(ControlSize::Small.metrics().height))
                 .text_role(theme::TextRole::LabelStrong)
-                .text_color(if open { theme::TEXT } else { theme::TEXT_MUTED })
+                .text_color(if open {
+                    theme::fg::PRIMARY
+                } else {
+                    theme::fg::SECONDARY
+                })
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::controls::RAISED).text_color(theme::TEXT))
+                .hover(|s| s.bg(theme::surface::RAISED).text_color(theme::fg::PRIMARY))
                 .focus_visible(|s| {
-                    s.bg(theme::controls::RAISED)
-                        .text_color(theme::controls::FOCUS)
+                    s.bg(theme::surface::RAISED)
+                        .text_color(theme::border::FOCUS)
                 })
                 .child(
                     div()
                         .flex()
                         .flex_none()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .child(section.icon().element()),
                 )
                 .child(div().flex_1().min_w_0().child(title))
@@ -149,7 +153,7 @@ pub(crate) fn inspector_section<E: IntoElement>(
                             "icons/chevron-right.svg"
                         })
                         .size(px(theme::TEXT_SM))
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .flex_none(),
                 )
                 .on_click(move |_, _, cx| {
@@ -179,7 +183,7 @@ pub(crate) fn inspector_section_body() -> Div {
 pub(crate) fn inspector_caption(text: impl Into<SharedString>) -> Div {
     div()
         .text_role(theme::TextRole::LabelStrong)
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         .child(text.into())
 }
 
@@ -189,7 +193,7 @@ pub(crate) fn hairline() -> Div {
         .w_full()
         .flex_none()
         .h(px(theme::HAIRLINE_W))
-        .bg(theme::HAIRLINE)
+        .bg(theme::border::HAIRLINE)
 }
 
 /// The shared empty-state geometry (design 24 §4): the icon tile's edge and
@@ -233,12 +237,12 @@ pub(crate) fn empty_state(
                 .items_center()
                 .justify_center()
                 .rounded(px(theme::RADIUS_LG))
-                .bg(theme::controls::RAISED)
+                .bg(theme::surface::RAISED)
                 .child(
                     component::Icon::default()
                         .path(icon)
                         .size(px(EMPTY_ICON))
-                        .text_color(theme::TEXT_FAINT),
+                        .text_color(theme::fg::MUTED),
                 )
                 .gpui_test_observe(),
         )
@@ -289,9 +293,9 @@ pub(crate) fn underline_editor(
                 // the resting hairline; its hint rides as the tooltip, so
                 // the compact strip boxes (17–24 px) need no extra row.
                 .bg(if refused.is_some() {
-                    theme::DANGER
+                    theme::status::DANGER
                 } else {
-                    theme::BORDER
+                    theme::border::DEFAULT
                 }),
         )
         .child(
@@ -391,7 +395,7 @@ pub(crate) fn entry_hint_line(hint: &str) -> Div {
         .w_full()
         .min_w_0()
         .text_role(theme::TextRole::Label)
-        .text_color(theme::DANGER)
+        .text_color(theme::status::DANGER)
         .child(hint.to_owned())
 }
 
@@ -412,9 +416,9 @@ pub(crate) fn panel(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
         .flex_col()
         .p(px(theme::RAIL_PAD))
         .gap(px(theme::SPACE_3))
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_l_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .track_scroll(scroll)
         .overflow_y_scroll()
 }

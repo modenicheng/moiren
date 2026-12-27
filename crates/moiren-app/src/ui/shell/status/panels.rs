@@ -66,7 +66,7 @@ pub(super) fn panel(
             }
         })
         .text_size(px(theme::TEXT_SM))
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         // What the panel covers belongs to the panel: no hover or press
         // reaches the page underneath.
         .occlude()
@@ -104,7 +104,7 @@ fn header(
             div()
                 .flex_none()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::TEXT)
+                .text_color(theme::fg::PRIMARY)
                 .child(title.into()),
         )
         .when_some(sub, |row, sub| {
@@ -113,7 +113,7 @@ fn header(
                     .min_w_0()
                     .truncate()
                     .text_size(px(theme::TEXT_CAPTION))
-                    .text_color(theme::TEXT_FAINT)
+                    .text_color(theme::fg::MUTED)
                     .child(sub),
             )
         })
@@ -131,14 +131,14 @@ fn kv(key: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElemen
         .child(
             div()
                 .flex_none()
-                .text_color(theme::TEXT_FAINT)
+                .text_color(theme::fg::MUTED)
                 .child(key.into()),
         )
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_color(theme::TEXT)
+                .text_color(theme::fg::PRIMARY)
                 .child(value.into()),
         )
         .into_any_element()
@@ -148,13 +148,13 @@ fn kv(key: impl Into<SharedString>, value: impl Into<SharedString>) -> AnyElemen
 fn divider() -> AnyElement {
     div()
         .h(px(theme::HAIRLINE_W))
-        .bg(theme::HAIRLINE)
+        .bg(theme::border::HAIRLINE)
         .into_any_element()
 }
 
 fn note(text: impl Into<SharedString>) -> AnyElement {
     div()
-        .text_color(theme::TEXT_FAINT)
+        .text_color(theme::fg::MUTED)
         .child(text.into())
         .into_any_element()
 }
@@ -168,47 +168,47 @@ fn engine(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
     let phase = snapshot.phase;
     let (color, description, description_color) = match phase {
         SessionPhase::Running => (
-            theme::SIGNAL_DEVICE,
+            theme::status::SUCCESS,
             t!("Realtime thread is running").into_owned(),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
         SessionPhase::Starting => (
-            theme::TEXT_FAINT,
+            theme::fg::MUTED,
             t!("Opening audio devices…").into_owned(),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
         SessionPhase::Stopping => (
-            theme::TEXT_FAINT,
+            theme::fg::MUTED,
             t!("Releasing audio devices…").into_owned(),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
         SessionPhase::Failed if snapshot.waiting => (
-            theme::WARNING,
+            theme::state::PENDING,
             t!("Waiting for audio devices to return").into_owned(),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
         SessionPhase::Failed => (
-            theme::DANGER,
+            theme::status::DANGER,
             snapshot
                 .error
                 .as_ref()
                 .map(|error| t!(error.as_str()).into_owned())
                 .unwrap_or_else(|| t!("The audio engine stopped with an error").into_owned()),
-            theme::DANGER,
+            theme::status::DANGER,
         ),
         // Start is start-by-graph (design 23 §4.2): the panel makes no
         // UI-side claim about the graph's readiness — the service is the one
         // place that validates, and its verdict lands on the nodes the
         // faults name.
         SessionPhase::Idle => (
-            theme::WARNING,
+            theme::state::PENDING,
             t!("Engine is idle").into_owned(),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
         SessionPhase::Exiting | SessionPhase::Exited => (
-            theme::TEXT_FAINT,
+            theme::fg::MUTED,
             t!("Shutting down").into_owned(),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
         ),
     };
     let mut rows = vec![
@@ -281,9 +281,9 @@ fn clock(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
                     t!("Follower output")
                 },
                 if stream.master {
-                    theme::SIGNAL_DEVICE
+                    theme::signal::INPUT
                 } else {
-                    theme::TEXT_FAINT
+                    theme::fg::MUTED
                 },
                 super::sink_device_name(snapshot, stream.node).unwrap_or_else(|| "—".into()),
                 Some(detail.into()),
@@ -306,7 +306,7 @@ fn clock(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
     match crate::service::clock_master(&graph.graph, &graph.exports) {
         Some(node) => rows.push(clock_row(
             t!("Master output"),
-            theme::SIGNAL_DEVICE,
+            theme::signal::INPUT,
             super::sink_device_name(snapshot, node).unwrap_or_else(|| "—".into()),
             (!active).then(|| t!("Takes effect at the next start").into_owned().into()),
         )),
@@ -337,7 +337,7 @@ fn clock_row(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(theme::TEXT)
+                        .text_color(theme::fg::PRIMARY)
                         .child(name),
                 ),
         )
@@ -345,7 +345,7 @@ fn clock_row(
             row.child(
                 div()
                     .text_size(px(theme::TEXT_CAPTION))
-                    .text_color(theme::TEXT_FAINT)
+                    .text_color(theme::fg::MUTED)
                     .child(detail),
             )
         })
@@ -433,7 +433,7 @@ fn xrun_strip(ages: Vec<f32>) -> AnyElement {
                             point(bounds.left(), bounds.bottom() - px(theme::HAIRLINE_W)),
                             size(bounds.size.width, px(theme::HAIRLINE_W)),
                         ),
-                        theme::BORDER,
+                        theme::border::DEFAULT,
                     ));
                     let width = f32::from(bounds.size.width);
                     for age in &ages {
@@ -444,7 +444,7 @@ fn xrun_strip(ages: Vec<f32>) -> AnyElement {
                                 point(bounds.left() + px(x), bounds.top() + px(1.)),
                                 size(px(MARK_WIDTH), bounds.size.height - px(3.)),
                             ),
-                            theme::WARNING,
+                            theme::status::WARNING,
                         ));
                     }
                 },
@@ -461,7 +461,7 @@ fn xrun_strip(ages: Vec<f32>) -> AnyElement {
                     .items_center()
                     .justify_center()
                     .text_size(px(theme::TEXT_CAPTION))
-                    .text_color(theme::TEXT_FAINT)
+                    .text_color(theme::fg::MUTED)
                     .child(t!("No events in the last 60 s")),
             )
         })
@@ -561,14 +561,14 @@ fn perf(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .child(t!("%{count} unnamed", count = other_threads)),
                 )
                 .child(
                     div()
                         .flex_none()
                         .font_family(theme::FONT_MONO)
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .child(
                             other_percent
                                 .map(|percent| format!("{percent:.1}%"))
@@ -619,7 +619,7 @@ fn perf(shell: &StudioShell, cx: &Context<StudioShell>) -> Vec<AnyElement> {
 fn group_caption(caption: impl Into<SharedString>) -> AnyElement {
     div()
         .text_size(px(theme::TEXT_CAPTION))
-        .text_color(theme::TEXT_FAINT)
+        .text_color(theme::fg::MUTED)
         .child(caption.into())
         .into_any_element()
 }
@@ -634,10 +634,10 @@ fn mini_chart(history: Vec<f32>) -> AnyElement {
 /// over-budget columns.
 fn thread_row(row: &ThreadRow) -> AnyElement {
     let (dot, badge_text) = match row.class {
-        ThreadClass::Rt => (theme::SIGNAL_DEVICE, "RT"),
-        ThreadClass::Control => (theme::TEXT_FAINT, "CTL"),
-        ThreadClass::Ui => (theme::TEXT_FAINT, "UI"),
-        ThreadClass::Plugin => (theme::TEXT_FAINT, "VST"),
+        ThreadClass::Rt => (theme::status::SUCCESS, "RT"),
+        ThreadClass::Control => (theme::fg::MUTED, "CTL"),
+        ThreadClass::Ui => (theme::fg::MUTED, "UI"),
+        ThreadClass::Plugin => (theme::fg::MUTED, "VST"),
     };
     let rate = row
         .rate
@@ -662,7 +662,7 @@ fn thread_row(row: &ThreadRow) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(theme::TEXT)
+                        .text_color(theme::fg::PRIMARY)
                         .child(row.name.clone()),
                 )
                 .child(badge(badge_text, dot))
@@ -673,7 +673,7 @@ fn thread_row(row: &ThreadRow) -> AnyElement {
                         .flex()
                         .justify_end()
                         .font_family(theme::FONT_MONO)
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .child(rate),
                 )
                 .child(
@@ -683,7 +683,7 @@ fn thread_row(row: &ThreadRow) -> AnyElement {
                         .flex()
                         .justify_end()
                         .font_family(theme::FONT_MONO)
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .child(cpu),
                 )
                 .child(
@@ -694,7 +694,7 @@ fn thread_row(row: &ThreadRow) -> AnyElement {
                         .justify_end()
                         .font_family(theme::FONT_MONO)
                         .when(row.over_budget > 0, |cell| {
-                            cell.text_color(theme::WARNING)
+                            cell.text_color(theme::status::WARNING)
                                 .child(format!("!{}", row.over_budget))
                         }),
                 ),
@@ -703,7 +703,7 @@ fn thread_row(row: &ThreadRow) -> AnyElement {
             row_el.child(
                 div()
                     .text_size(px(theme::TEXT_CAPTION))
-                    .text_color(theme::TEXT_FAINT)
+                    .text_color(theme::fg::MUTED)
                     .child(detail),
             )
         })
@@ -727,7 +727,7 @@ fn cpu_chart(history: Vec<f32>, height: f32) -> AnyElement {
                         point(bounds.left(), y_of(mark)),
                         size(bounds.size.width, px(theme::HAIRLINE_W)),
                     ),
-                    theme::HAIRLINE,
+                    theme::border::HAIRLINE,
                 ));
             }
             if history.len() < 2 {
@@ -744,7 +744,7 @@ fn cpu_chart(history: Vec<f32>, height: f32) -> AnyElement {
             area.line_to(point(bounds.right(), bounds.bottom()));
             area.close();
             if let Ok(path) = area.build() {
-                window.paint_path(path, theme::SIGNAL_DEVICE.alpha(theme::ALPHA_SELECTION));
+                window.paint_path(path, theme::signal::INPUT.alpha(theme::ALPHA_SELECTION));
             }
             let mut line = PathBuilder::stroke(px(1.5));
             for (index, percent) in history.iter().enumerate() {
@@ -756,7 +756,7 @@ fn cpu_chart(history: Vec<f32>, height: f32) -> AnyElement {
                 }
             }
             if let Ok(path) = line.build() {
-                window.paint_path(path, theme::SIGNAL_DEVICE);
+                window.paint_path(path, theme::signal::INPUT);
             }
         },
     )

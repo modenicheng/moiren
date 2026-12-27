@@ -222,7 +222,7 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                             .bottom(px(6.))
                             .w(px(theme::ACCENT_BAR_W))
                             .rounded(px(1.))
-                            .bg(theme::controls::FOCUS),
+                            .bg(theme::border::FOCUS),
                     )
                 }),
         );
@@ -239,7 +239,7 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
         .size_full()
         .flex()
         .min_h_0()
-        .bg(theme::WINDOW_BG)
+        .bg(theme::surface::CANVAS)
         .gpui_test_observe()
         // The focus trap owns the element it wraps (the id above stays the
         // observable page root), so keyboard dispatch keeps living here —
@@ -276,8 +276,8 @@ pub(crate) fn page(shell: &StudioShell, _window: &Window, cx: &Context<StudioShe
                         .flex_col()
                         .gap(px(theme::SPACE_3))
                         .border_r_1()
-                        .border_color(theme::BORDER)
-                        .bg(theme::WINDOW_BG)
+                        .border_color(theme::border::DEFAULT)
+                        .bg(theme::surface::CANVAS)
                         .p(px(theme::SPACE_2))
                         .child(
                             div()
@@ -468,7 +468,7 @@ fn audio(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                 cx,
                             )),
                     )
-                    .child(div().w(px(theme::HAIRLINE_W)).bg(theme::HAIRLINE))
+                    .child(div().w(px(theme::HAIRLINE_W)).bg(theme::border::HAIRLINE))
                     .child(
                         div()
                             .flex_1()
@@ -508,7 +508,7 @@ fn audio(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     cx,
                 ))
                 .child(label(t!(shell.settings.editor.global.profile.description())))
-                .child(div().h(px(theme::HAIRLINE_W)).bg(theme::HAIRLINE))
+                .child(div().h(px(theme::HAIRLINE_W)).bg(theme::border::HAIRLINE))
                 .child(row(
                     &t!("Device overrides"),
                     div()
@@ -672,7 +672,7 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
             // comparison around its hairline divider, off the spacing grid.
             .gap(px(28.))
             .child(requested_column)
-            .child(div().w(px(theme::HAIRLINE_W)).bg(theme::HAIRLINE))
+            .child(div().w(px(theme::HAIRLINE_W)).bg(theme::border::HAIRLINE))
             .child(
                 div()
                     .flex_1()
@@ -708,9 +708,9 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                 .child(badge(
                     crate::ui::presentation::phase_text(snapshot),
                     if running {
-                        theme::SIGNAL_DEVICE
+                        theme::status::SUCCESS
                     } else {
-                        theme::TEXT_MUTED
+                        theme::fg::SECONDARY
                     },
                 )),
         )
@@ -744,7 +744,7 @@ fn diagnostics(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                     view.child(
                         div()
                             .id("settings-asio-error")
-                            .text_color(theme::DANGER)
+                            .text_color(theme::status::DANGER)
                             .child(t!("ASIO discovery failed: %{error}", error = error).to_string())
                             .gpui_test_observe(),
                     )

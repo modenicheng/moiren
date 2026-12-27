@@ -165,9 +165,9 @@ pub(crate) fn paint_channel_tracks(
             size(px(width), bounds.size.height),
         );
         if let Some(level) = levels.and_then(|levels| levels.get(index)) {
-            paint_meter_fill(track, *level, theme::BORDER, window);
+            paint_meter_fill(track, *level, theme::border::DEFAULT, window);
         } else {
-            window.paint_quad(fill(track, theme::BORDER));
+            window.paint_quad(fill(track, theme::border::DEFAULT));
         }
         // A held marker is not a new overload: trust the raw clip latch.
         paint_clip_lamp(
@@ -238,7 +238,7 @@ pub(crate) fn paint_meter_fill(
             point(track.left(), y - px(MARKER_H / 2.)),
             size(track.size.width, px(MARKER_H)),
         ),
-        theme::TEXT,
+        theme::fg::PRIMARY,
     ));
 }
 
@@ -263,7 +263,7 @@ pub(crate) fn paint_meter_fill_horizontal(
     let x = track.left() + track.size.width * meter_height(level.marker);
     window.paint_quad(fill(
         Bounds::new(point(x, track.top()), size(px(MARKER_H), track.size.height)),
-        theme::TEXT,
+        theme::fg::PRIMARY,
     ));
 }
 
@@ -475,7 +475,7 @@ mod tests {
         // status-color retune must never reach the meter.
         let spans = meter_spans(level(3., -30.));
         assert!(same_color(&spans[2], theme::meter::CLIP));
-        assert!(!same_color(&spans[2], theme::DANGER));
+        assert!(!same_color(&spans[2], theme::status::DANGER));
         assert!(same_color(&spans[0], theme::meter::SAFE));
         assert!(same_color(&spans[1], theme::meter::HIGH));
     }

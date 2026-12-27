@@ -362,20 +362,20 @@ pub(in crate::ui) fn edge_handle(
         .flex()
         .items_center()
         .justify_center()
-        .bg(theme::controls::RAISED)
+        .bg(theme::surface::RAISED)
         .border_1()
-        .border_color(theme::BORDER_STRONG)
-        .text_color(theme::controls::FOCUS)
+        .border_color(theme::border::STRONG)
+        .text_color(theme::border::FOCUS)
         .cursor_pointer()
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .hover(|style| style.bg(theme::SURFACE_4))
+        .hover(|style| style.bg(theme::surface::HOVER))
         .when_some(probe, |handle, probe| handle.child(probe))
         .child(
             component::Icon::default()
                 .path(icon)
                 .size(px(theme::ICON_SM))
-                .text_color(theme::controls::FOCUS),
+                .text_color(theme::border::FOCUS),
         )
         .on_click(move |_, _, cx| {
             cx.stop_propagation();

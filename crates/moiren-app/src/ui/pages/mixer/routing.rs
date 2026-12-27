@@ -18,7 +18,7 @@ use crate::ui::ports::{
 };
 use crate::ui::widgets::anchored_popover;
 use crate::ui::widgets::fader::{SEND_BAR_H, send_bar};
-use crate::ui::widgets::layout::PopoverSurface;
+use crate::ui::widgets::layout::{PopoverSurface, RoutingTag};
 use crate::ui::widgets::occluding_page::{claim_presses, occluding_page};
 use crate::ui::widgets::overlay_scrollbar::{notify_owner, scroll_region};
 use gpui_kit::base::ScrollbarAxis;
@@ -178,7 +178,7 @@ fn accent_bar() -> Div {
         .top_0()
         .bottom_0()
         .w(px(theme::ACCENT_BAR_W))
-        .bg(theme::controls::PRIMARY)
+        .bg(theme::accent::DEFAULT)
 }
 
 /// An 18 px ghost icon button: no fill, no border, hover only. The rows'
@@ -202,22 +202,26 @@ fn ghost_button(
         .size(px(18.))
         .rounded(px(3.))
         .text_color(if lit {
-            theme::controls::PRIMARY
+            theme::accent::DEFAULT
         } else {
-            theme::TEXT_FAINT
+            theme::fg::MUTED
         })
         // A hover-revealed control (the single input's −) rests invisible
         // until its row's hover flips the flag.
         .opacity(if revealed { 1. } else { 0. })
         .cursor_pointer()
-        .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
+        .hover(|style| {
+            style
+                .text_color(theme::fg::PRIMARY)
+                .bg(theme::surface::HOVER)
+        })
         .focus_visible(|style| {
             // A hover-hidden control still has to show itself when the
             // keyboard reaches it, or focus lands on something invisible.
             style
                 .opacity(1.)
-                .text_color(theme::controls::FOCUS)
-                .bg(theme::soft(theme::controls::FOCUS))
+                .text_color(theme::border::FOCUS)
+                .bg(theme::soft(theme::border::FOCUS))
         })
         // The row underneath selects on click; the button owns its own click
         // so a +/− press never selects or jumps the row's edge. The stop has
@@ -331,9 +335,9 @@ fn input_row(
             .pl(px(theme::SPACE_2))
             .pr(px(theme::SPACE_1))
             .border_b_1()
-            .border_color(theme::BORDER)
+            .border_color(theme::border::DEFAULT)
             .text_size(px(theme::TEXT_XS))
-            .text_color(theme::TEXT_FAINT)
+            .text_color(theme::fg::MUTED)
             .child(icon("icons/arrow-left.svg"))
             .child(
                 div()
@@ -390,23 +394,23 @@ fn input_row(
         .pl(px(theme::SPACE_2))
         .pr(px(theme::SPACE_1))
         .border_b_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         // The input's name reads at the label size (audit 03 §3.3: 10 → 12
         // / 16 / 400); the row's fixed height does the clipping.
         .text_role(theme::TextRole::Label)
         .text_color(if muted {
-            theme::TEXT_FAINT
+            theme::fg::MUTED
         } else {
-            theme::TEXT_MUTED
+            theme::fg::SECONDARY
         })
-        .hover(|style| style.bg(theme::controls::RAISED))
+        .hover(|style| style.bg(theme::surface::RAISED))
         .child(icon("icons/arrow-left.svg"))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .when(edge.is_none(), |name| name.text_color(theme::TEXT_FAINT))
+                .when(edge.is_none(), |name| name.text_color(theme::fg::MUTED))
                 .child(name),
         );
     if let Some(sc_chip) = sc_chip {
@@ -422,7 +426,7 @@ fn input_row(
         let edge_id = edge.id();
         row = row
             .when(selected, |row| {
-                row.bg(theme::soft(theme::controls::PRIMARY))
+                row.bg(theme::soft(theme::accent::DEFAULT))
                     .child(accent_bar())
             })
             .tooltip({
@@ -583,9 +587,13 @@ fn input_row_chips(
                 // does not move with the type.
                 .text_size(px(theme::TEXT_XS))
                 .line_height(px(14.))
-                .text_color(theme::TEXT_FAINT)
+                .text_color(theme::fg::MUTED)
                 .cursor_pointer()
-                .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
+                .hover(|style| {
+                    style
+                        .text_color(theme::fg::PRIMARY)
+                        .bg(theme::surface::HOVER)
+                })
                 .child(format!("{}/{}", ins.len(), cap))
                 .tooltip(move |window, cx| {
                     component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -618,20 +626,21 @@ fn input_row_chips(
                     side_mark.term().unwrap_or_default().to_lowercase()
                 )))
                 .flex_none()
+                .flex()
                 .h(px(14.))
-                .px(px(3.))
-                .rounded(px(2.))
-                .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_XS))
-                .line_height(px(14.))
-                .text_color(if sidechain {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_FAINT
-                })
                 .cursor_pointer()
-                .hover(|style| style.text_color(theme::TEXT).bg(theme::SURFACE_4))
-                .child(side_mark.term().unwrap_or_default())
+                .hover(|style| {
+                    style
+                        .text_color(theme::fg::PRIMARY)
+                        .bg(theme::surface::HOVER)
+                })
+                .child(
+                    RoutingTag::new(side_mark.term().unwrap_or_default()).tone(if sidechain {
+                        theme::chip::SELECTED
+                    } else {
+                        theme::chip::NEUTRAL
+                    }),
+                )
                 .tooltip(move |window, cx| {
                     component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
@@ -719,9 +728,9 @@ fn sends_block(shell: &StudioShell, id: NodeId, cx: &Context<StudioShell>) -> Di
         // the chevron's stroke on the ghost buttons' icon column.
         .pl(px(10.))
         .pr(px(theme::SPACE_1))
-        .text_color(theme::TEXT_FAINT)
+        .text_color(theme::fg::MUTED)
         .cursor_pointer()
-        .hover(|style| style.text_color(theme::TEXT))
+        .hover(|style| style.text_color(theme::fg::PRIMARY))
         .child(
             div()
                 .text_size(px(theme::TEXT_CAPTION))
@@ -760,7 +769,7 @@ fn sends_block(shell: &StudioShell, id: NodeId, cx: &Context<StudioShell>) -> Di
         .flex_none()
         .pb(px(IO_BLOCK_PB))
         .border_b_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .child(head);
     if collapsed {
         return block;
@@ -833,9 +842,9 @@ fn send_slot(
     // The row's leading arrow is the send's enable/mute toggle: lit = sending,
     // dimmed = muted. Same 18 px ghost hit box as the PRE/POST button.
     let (arrow_color, arrow_opacity) = if params.mute {
-        (theme::TEXT_FAINT, 0.55)
+        (theme::fg::MUTED, 0.55)
     } else {
-        (theme::controls::PRIMARY, 1.)
+        (theme::accent::DEFAULT, 1.)
     };
     let arrow_tip = if params.mute {
         t!("Send muted — click to enable; the gain is preserved").into_owned()
@@ -862,12 +871,12 @@ fn send_slot(
         // The send's target name reads at the label size (audit 03 §3.3).
         .text_role(theme::TextRole::Label)
         .text_color(if params.mute {
-            theme::TEXT_FAINT
+            theme::fg::MUTED
         } else {
-            theme::TEXT_MUTED
+            theme::fg::SECONDARY
         })
         .cursor_pointer()
-        .hover(|style| style.bg(theme::controls::RAISED))
+        .hover(|style| style.bg(theme::surface::RAISED))
         .on_hover(track_hover(&this, (strip_id, id)))
         .child(
             base::Button::new(SharedString::from(format!("send-mute-{id:?}")))
@@ -879,12 +888,12 @@ fn send_slot(
                 .text_color(arrow_color)
                 .opacity(arrow_opacity)
                 .cursor_pointer()
-                .hover(|style| style.bg(theme::SURFACE_4).opacity(1.))
+                .hover(|style| style.bg(theme::surface::HOVER).opacity(1.))
                 .focus_visible(|style| {
                     style
                         .opacity(1.)
-                        .text_color(theme::controls::FOCUS)
-                        .bg(theme::soft(theme::controls::FOCUS))
+                        .text_color(theme::border::FOCUS)
+                        .bg(theme::soft(theme::border::FOCUS))
                 })
                 .child(icon("icons/arrow-right.svg"))
                 .tooltip(move |window, cx| {
@@ -917,14 +926,9 @@ fn send_slot(
                     term.to_lowercase()
                 )))
                 .flex_none()
+                .flex()
                 .h(px(14.))
-                .px(px(3.))
-                .rounded(px(2.))
-                .font_family(theme::FONT_MONO)
-                .text_size(px(theme::TEXT_XS))
-                .line_height(px(14.))
-                .text_color(theme::TEXT_FAINT)
-                .child(term)
+                .child(RoutingTag::new(term))
                 .gpui_test_observe(),
         );
     }
@@ -957,9 +961,9 @@ fn send_slot(
                 .font_family(theme::FONT_MONO)
                 .text_size(px(theme::TEXT_XS))
                 .text_color(if selected {
-                    theme::TEXT_MUTED
+                    theme::fg::SECONDARY
                 } else {
-                    theme::TEXT_FAINT
+                    theme::fg::MUTED
                 })
                 .opacity(if revealed { 1. } else { 0. })
                 .cursor_pointer()
@@ -992,7 +996,7 @@ fn send_slot(
         .flex_none()
         .child(
             row.when(selected, |row| {
-                row.bg(theme::soft(theme::controls::PRIMARY))
+                row.bg(theme::soft(theme::accent::DEFAULT))
                     .child(accent_bar())
             })
             .on_click(route_click(this, (edge.src_port(), edge.dst_port())))
@@ -1105,16 +1109,16 @@ pub(crate) fn input_popover_overlay(
         .pt(px(theme::SPACE_1))
         .pb(px(theme::SPACE_1))
         .text_size(px(theme::TEXT_XS))
-        .text_color(theme::TEXT_FAINT)
+        .text_color(theme::fg::MUTED)
         .child(t!("Choose inputs").to_string())
         .child(
             div()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(theme::TEXT_XS))
                 .text_color(if full {
-                    theme::WARNING
+                    theme::status::WARNING
                 } else {
-                    theme::TEXT_FAINT
+                    theme::fg::MUTED
                 })
                 .child(if dynamic && !full {
                     ins.len().to_string()
@@ -1289,14 +1293,14 @@ fn pop_row(
         .px(px(10.))
         .text_size(px(theme::TEXT_XS))
         .text_color(if connected {
-            theme::TEXT
+            theme::fg::PRIMARY
         } else {
-            theme::TEXT_MUTED
+            theme::fg::SECONDARY
         })
         .when(disabled, |row| row.opacity(0.4))
         .when(!disabled, |row| {
             row.cursor_pointer()
-                .hover(|style| style.bg(theme::SURFACE_4))
+                .hover(|style| style.bg(theme::surface::HOVER))
         })
         .child(
             // The checkbox: accent-filled with the check glyph when wired,
@@ -1310,16 +1314,16 @@ fn pop_row(
                 .rounded(px(2.))
                 .border_1()
                 .border_color(if connected {
-                    theme::controls::PRIMARY
+                    theme::accent::DEFAULT
                 } else {
-                    theme::BORDER_STRONG
+                    theme::border::STRONG
                 })
                 .bg(if connected {
-                    theme::controls::PRIMARY
+                    theme::accent::DEFAULT
                 } else {
-                    theme::WINDOW_BG
+                    theme::surface::CANVAS
                 })
-                .text_color(theme::WINDOW_BG)
+                .text_color(theme::surface::CANVAS)
                 .when(connected, |box_| {
                     box_.child(
                         Icon::default()
@@ -1335,7 +1339,7 @@ fn pop_row(
                     .flex_none()
                     .font_family(theme::FONT_MONO)
                     .text_size(px(theme::TEXT_XS))
-                    .text_color(theme::TEXT_FAINT)
+                    .text_color(theme::fg::MUTED)
                     .child(t!("In %{port}", port = port).to_string()),
             )
         })

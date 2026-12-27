@@ -74,7 +74,7 @@ pub(super) fn card(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoE
                     .flex()
                     .items_center()
                     .gap(px(theme::SPACE_2))
-                    .child(badge(t!("MIT License"), theme::SIGNAL_DEVICE))
+                    .child(badge(t!("MIT License"), theme::status::SUCCESS))
                     .child(toggle_button(shell, LicenseDocument::Moiren, cx)),
             ),
             row_with_note(
@@ -159,8 +159,8 @@ fn viewer(
         .mb(px(theme::SPACE_2))
         .rounded(px(theme::RADIUS_SM))
         .border_1()
-        .border_color(theme::HAIRLINE)
-        .bg(theme::WINDOW_BG)
+        .border_color(theme::border::HAIRLINE)
+        .bg(theme::surface::CANVAS)
         .overflow_hidden()
         .child(scroll_region(
             "scrollbar-settings-licenses",
@@ -182,7 +182,7 @@ fn line(index: usize, text: &'static str) -> impl IntoElement {
         .font_family(theme::FONT_MONO)
         .text_size(px(theme::TEXT_XS))
         .line_height(px(LINE_HEIGHT))
-        .text_color(theme::TEXT)
+        .text_color(theme::fg::PRIMARY)
         .whitespace_nowrap()
         .overflow_hidden()
         .when(!text.is_empty(), |row| {

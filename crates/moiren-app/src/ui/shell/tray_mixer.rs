@@ -291,8 +291,8 @@ impl CachedPanel for TrayPanel {
             .flex_col()
             .rounded(px(theme::RADIUS_LG))
             .border_1()
-            .border_color(theme::BORDER_STRONG)
-            .bg(theme::SURFACE)
+            .border_color(theme::border::STRONG)
+            .bg(theme::surface::PANEL)
             .overflow_hidden()
             .child(
                 div()
@@ -303,7 +303,7 @@ impl CachedPanel for TrayPanel {
                     .px(px(theme::SPACE_3))
                     .h(px(theme::size::PANEL_HEADER_HEIGHT))
                     .border_b_1()
-                    .border_color(theme::BORDER)
+                    .border_color(theme::border::DEFAULT)
                     .child(heading(t!("Mixer")))
                     .child(div().flex_1())
                     .child(open_button(cx)),
@@ -404,9 +404,9 @@ fn strip(
         .flex_none()
         .w(px(STRIP_WIDTH))
         .min_h_0()
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_r_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .child(div().h(px(3.)).flex_none().bg(theme::dim(color)))
         .child(
             div()
@@ -423,7 +423,7 @@ fn strip(
                         .truncate()
                         .text_size(px(theme::TEXT_SM))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::TEXT)
+                        .text_color(theme::fg::PRIMARY)
                         .child(display_label(entry)),
                 )
                 .child(binding_line(id, binding))
@@ -502,7 +502,7 @@ fn strip(
                     div()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(theme::TEXT_CAPTION))
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::fg::SECONDARY)
                         .child(db_text(fader_readout_gain(
                             flyout.faders.get(&id),
                             entry.mixer.gain,
@@ -523,7 +523,7 @@ fn binding_line(id: NodeId, binding: String) -> impl IntoElement {
         .h(px(BINDING_LINE_HEIGHT))
         .line_height(px(BINDING_LINE_HEIGHT))
         .text_size(px(theme::TEXT_CAPTION))
-        .text_color(theme::TEXT_MUTED)
+        .text_color(theme::fg::SECONDARY)
         .truncate()
         .child(binding)
         .when(has_label, |line| {
@@ -550,7 +550,7 @@ fn unity_mark(id: NodeId) -> impl IntoElement {
                 .right_0()
                 .w(px(theme::SPACE_1))
                 .h(px(theme::HAIRLINE_W))
-                .bg(theme::TEXT_FAINT)
+                .bg(theme::fg::MUTED)
                 .gpui_test_observe(),
         )
         .child(
@@ -563,7 +563,7 @@ fn unity_mark(id: NodeId) -> impl IntoElement {
                 .font_family(theme::FONT_MONO)
                 .text_size(px(theme::TEXT_CAPTION))
                 .text_center()
-                .text_color(theme::TEXT_FAINT)
+                .text_color(theme::fg::MUTED)
                 .child(t!("0").into_owned()),
         )
 }
@@ -703,8 +703,8 @@ fn paint_flyout_meter(
             size(bar_width, bounds.size.height),
         );
         match levels.as_ref().and_then(|levels| levels.get(channel)) {
-            Some(level) => paint_meter_fill(track, *level, theme::BORDER, window),
-            None => window.paint_quad(fill(track, theme::BORDER)),
+            Some(level) => paint_meter_fill(track, *level, theme::border::DEFAULT, window),
+            None => window.paint_quad(fill(track, theme::border::DEFAULT)),
         }
         paint_clip_lamp(track, Axis::Vertical, *clip, window);
     }

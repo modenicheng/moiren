@@ -69,7 +69,7 @@ pub(in crate::ui) fn paint_media(
             Label {
                 text: &t!("No tracks yet. Drop audio files or folders here"),
                 family: theme::FONT_UI,
-                color: theme::TEXT_MUTED,
+                color: theme::fg::SECONDARY,
                 right_aligned: false,
                 weight: FontWeight::NORMAL,
             },
@@ -164,7 +164,7 @@ fn paint_console(
         Label {
             text: title_text,
             family: theme::FONT_UI,
-            color: theme::TEXT,
+            color: theme::fg::PRIMARY,
             right_aligned: false,
             weight: FontWeight::SEMIBOLD,
         },
@@ -181,7 +181,7 @@ fn paint_console(
             Label {
                 text: artist,
                 family: theme::FONT_UI,
-                color: theme::TEXT_MUTED,
+                color: theme::fg::SECONDARY,
                 right_aligned: false,
                 weight: FontWeight::NORMAL,
             },
@@ -198,7 +198,7 @@ fn paint_console(
     // of it by the hot layer.
     rounded(
         frame.window_rect(layout.wave),
-        theme::WINDOW_BG,
+        theme::surface::CANVAS,
         theme::RADIUS_SM * layout.scale,
         &mut *window,
     );
@@ -222,9 +222,9 @@ fn paint_cover_tile(
     window.paint_quad(PaintQuad {
         bounds: tile,
         corner_radii: (theme::RADIUS_MD * scale).into(),
-        background: theme::SURFACE_4.into(),
+        background: theme::surface::INTERACTIVE.into(),
         border_widths: 0f32.into(),
-        border_color: theme::controls::TRANSPARENT,
+        border_color: theme::surface::TRANSPARENT,
         border_style: BorderStyle::default(),
     });
     // The cover is clipped to the same radius the placeholder tile wears, so
@@ -293,12 +293,12 @@ fn paint_transport_slots(
         let face = if play && media.phase == MediaPhase::Playing {
             tint.opacity(theme::ALPHA_SELECTION)
         } else {
-            theme::SURFACE_4
+            theme::surface::INTERACTIVE
         };
         let stroke = if play && media.phase == MediaPhase::Failed {
-            theme::DANGER
+            theme::status::DANGER
         } else {
-            theme::GRIP
+            theme::border::GRIP
         };
         window.paint_quad(PaintQuad {
             bounds,
@@ -318,9 +318,9 @@ fn paint_transport_slots(
             None,
             TransformationMatrix::unit(),
             if empty {
-                theme::controls::DISABLED
+                theme::fg::DISABLED
             } else {
-                theme::TEXT
+                theme::fg::PRIMARY
             },
             cx,
         );
@@ -445,7 +445,7 @@ pub(in crate::ui::pages::graph) fn paint_media_row_content(
             "icons/alert-triangle.svg".into(),
             None,
             TransformationMatrix::unit(),
-            theme::WARNING,
+            theme::status::WARNING,
             cx,
         );
         title = leaded;
@@ -457,9 +457,9 @@ pub(in crate::ui::pages::graph) fn paint_media_row_content(
             text: &track.title,
             family: theme::FONT_UI,
             color: if track.missing {
-                theme::controls::DISABLED
+                theme::fg::DISABLED
             } else {
-                theme::TEXT
+                theme::fg::PRIMARY
             },
             right_aligned: false,
             weight: FontWeight::NORMAL,
@@ -476,7 +476,7 @@ pub(in crate::ui::pages::graph) fn paint_media_row_content(
         Label {
             text: &track.duration,
             family: theme::FONT_MONO,
-            color: theme::TEXT_MUTED,
+            color: theme::fg::SECONDARY,
             right_aligned: true,
             weight: FontWeight::NORMAL,
         },
@@ -529,9 +529,9 @@ fn paint_footer(
     window.paint_quad(PaintQuad {
         bounds: frame.window_rect(chip),
         corner_radii: radius.into(),
-        background: theme::SURFACE_4.into(),
+        background: theme::surface::INTERACTIVE.into(),
         border_widths: theme::HAIRLINE_W.into(),
-        border_color: theme::GRIP,
+        border_color: theme::border::GRIP,
         border_style: BorderStyle::default(),
     });
     let chevron = theme::ICON_SM * scale;
@@ -546,7 +546,7 @@ fn paint_footer(
         "icons/chevron-down.svg".into(),
         None,
         TransformationMatrix::unit(),
-        theme::TEXT_FAINT,
+        theme::fg::MUTED,
         cx,
     );
     let label_left = chip.origin.x + theme::SPACE_2 * scale;
@@ -562,7 +562,7 @@ fn paint_footer(
         Label {
             text: &media.playlist_name,
             family: theme::FONT_UI,
-            color: theme::TEXT,
+            color: theme::fg::PRIMARY,
             right_aligned: false,
             weight: FontWeight::NORMAL,
         },
@@ -587,16 +587,16 @@ fn paint_footer(
             format!("icons/{icon}.svg").into(),
             None,
             TransformationMatrix::unit(),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
             cx,
         );
     }
     // Clear keeps its hot zone in every state — an empty list only dims it,
     // so the button never teleports under the pointer.
     let color = if media.tracks.is_empty() {
-        theme::controls::DISABLED
+        theme::fg::DISABLED
     } else {
-        theme::TEXT_MUTED
+        theme::fg::SECONDARY
     };
     let icon = theme::ICON_SM * scale;
     let _ = window.paint_svg(

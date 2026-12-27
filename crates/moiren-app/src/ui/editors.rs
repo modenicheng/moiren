@@ -630,7 +630,7 @@ pub(crate) fn node_controls(
                 // strip's own (FRONTEND §7.2).
                 .rounded_none()
                 .border_1()
-                .border_color(theme::BORDER)
+                .border_color(theme::border::DEFAULT)
                 .overflow_hidden()
                 .child(
                     div()
@@ -662,7 +662,7 @@ pub(crate) fn node_controls(
                             ),
                         ))
                         .border_l_1()
-                        .border_color(theme::BORDER)),
+                        .border_color(theme::border::DEFAULT)),
                 )
                 .child(
                     div()
@@ -683,7 +683,7 @@ pub(crate) fn node_controls(
                             }),
                         ).when(requested.channel_mode != 0, |button| button.variant(ButtonVariant::Primary)))
                         .border_t_1()
-                        .border_color(theme::BORDER))
+                        .border_color(theme::border::DEFAULT))
                         .child(control(group_cell(
                             SharedString::from(format!("strip-dim-{id:?}")),
                             t!("DIM"),
@@ -695,7 +695,7 @@ pub(crate) fn node_controls(
                         ))
                         .border_l_1()
                         .border_t_1()
-                        .border_color(theme::BORDER)),
+                        .border_color(theme::border::DEFAULT)),
                 ),
         )
 }

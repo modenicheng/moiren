@@ -508,9 +508,9 @@ pub(super) fn startup_recovery(
         .flex_col()
         .gap(px(theme::SPACE_2))
         .p(px(theme::SPACE_3))
-        .bg(theme::SURFACE)
+        .bg(theme::surface::PANEL)
         .border_b_1()
-        .border_color(theme::BORDER)
+        .border_color(theme::border::DEFAULT)
         .gpui_test_observe()
         .child(controls::heading(t!(
             "Could not restore the previous session"

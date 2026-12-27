@@ -34,9 +34,9 @@ fn paint_fault_badge(frame: &CanvasFrame, badge: &Bounds<f32>, paint: Paint<'_>,
     window.paint_quad(PaintQuad {
         bounds,
         corner_radii: (f32::from(bounds.size.width) / 2.).into(),
-        background: theme::DANGER.into(),
+        background: theme::status::DANGER.into(),
         border_widths: 0f32.into(),
-        border_color: theme::DANGER,
+        border_color: theme::status::DANGER,
         border_style: gpui_kit::BorderStyle::default(),
     });
     let color = theme::fg::ON_DANGER;
@@ -99,7 +99,7 @@ fn paint_port(
                 origin: point(x - halo, y - halo),
                 size: size(halo * 2., halo * 2.),
             }),
-            theme::soft(theme::controls::PRIMARY),
+            theme::soft(theme::accent::DEFAULT),
             halo,
             window,
         );
@@ -112,13 +112,13 @@ fn paint_port(
         // hint's `SC · nch` term carries the width.
         let corners = sidechain_corners((x, y), diameter);
         if port.occupied {
-            paint_triangle(frame, corners, theme::SIDECHAIN_ACTIVE, window);
+            paint_triangle(frame, corners, theme::signal::SIDECHAIN, window);
         } else {
-            paint_triangle(frame, corners, theme::TEXT_FAINT, window);
+            paint_triangle(frame, corners, theme::fg::MUTED, window);
             paint_triangle(
                 frame,
                 inset_triangle(corners, theme::card::PORT_OUTLINE),
-                theme::WINDOW_BG,
+                theme::surface::CANVAS,
                 window,
             );
         }
@@ -131,9 +131,9 @@ fn paint_port(
         window.paint_quad(PaintQuad {
             bounds: socket,
             corner_radii: radius.into(),
-            background: theme::WINDOW_BG.into(),
+            background: theme::surface::CANVAS.into(),
             border_widths: theme::card::PORT_OUTLINE.into(),
-            border_color: theme::TEXT_FAINT,
+            border_color: theme::fg::MUTED,
             border_style: gpui_kit::BorderStyle::default(),
         });
         if port.occupied {
@@ -143,7 +143,7 @@ fn paint_port(
                     origin: point(x - pin / 2., y - pin / 2.),
                     size: size(pin, pin),
                 }),
-                theme::TEXT_FAINT,
+                theme::fg::MUTED,
                 pin / 2.,
                 window,
             );
@@ -156,7 +156,7 @@ fn paint_port(
             Label {
                 text: &port.hint_text,
                 family: theme::FONT_MONO,
-                color: theme::TEXT_FAINT,
+                color: theme::fg::MUTED,
                 right_aligned: port.hint_right,
                 weight: FontWeight::NORMAL,
             },
@@ -277,17 +277,17 @@ pub(in crate::ui) fn paint_node(
     let card = frame.window_rect(layout.card);
     let radius = theme::card::RADIUS * layout.scale;
     let (outline, outline_width) = if node.faulted {
-        (theme::DANGER, theme::card::OUTLINE_W)
+        (theme::status::DANGER, theme::card::OUTLINE_W)
     } else if node.preparing {
-        (theme::WARNING, theme::card::OUTLINE_REST_W)
+        (theme::state::PENDING, theme::card::OUTLINE_REST_W)
     } else if selected {
-        (theme::controls::FOCUS, theme::card::OUTLINE_W)
+        (theme::border::FOCUS, theme::card::OUTLINE_W)
     } else {
-        (theme::GRIP, theme::card::OUTLINE_REST_W)
+        (theme::border::GRIP, theme::card::OUTLINE_REST_W)
     };
-    rounded(card, theme::controls::RAISED, radius, window);
+    rounded(card, theme::surface::RAISED, radius, window);
     if node.faulted {
-        rounded(card, theme::DANGER_WASH, radius, window);
+        rounded(card, theme::status::DANGER_WASH, radius, window);
     }
     window.with_content_mask(Some(ContentMask { bounds: card }), |window| {
         let header = frame.window_rect(layout.header);
@@ -313,7 +313,7 @@ pub(in crate::ui) fn paint_node(
             Label {
                 text: &node.name,
                 family: theme::FONT_UI,
-                color: theme::TEXT,
+                color: theme::fg::PRIMARY,
                 right_aligned: false,
                 weight: FontWeight::SEMIBOLD,
             },
@@ -328,7 +328,7 @@ pub(in crate::ui) fn paint_node(
             "figma-nodes/more.svg".into(),
             None,
             TransformationMatrix::unit(),
-            theme::TEXT_FAINT,
+            theme::fg::MUTED,
             cx,
         );
         if node.faulted {
@@ -351,7 +351,7 @@ pub(in crate::ui) fn paint_node(
                     let readout = &knob_layout.value;
                     let bounds = frame.window_rect(readout.bounds);
                     let scale = shapes.text_scale(frame.camera.zoom);
-                    let color = theme::TEXT_MUTED;
+                    let color = theme::fg::SECONDARY;
                     let line = shapes.fitted(
                         window,
                         &frame.fader_text(node, knob),
@@ -488,7 +488,7 @@ pub(in crate::ui) fn paint_node(
                 Label {
                     text: &t!("Drop a cable here to add an input"),
                     family: theme::FONT_UI,
-                    color: theme::TEXT_MUTED,
+                    color: theme::fg::SECONDARY,
                     right_aligned: false,
                     weight: FontWeight::NORMAL,
                 },
@@ -502,7 +502,7 @@ pub(in crate::ui) fn paint_node(
                 Label {
                     text: &node.detail,
                     family: theme::FONT_UI,
-                    color: theme::TEXT_MUTED,
+                    color: theme::fg::SECONDARY,
                     right_aligned: false,
                     weight: FontWeight::NORMAL,
                 },
@@ -524,7 +524,7 @@ pub(in crate::ui) fn paint_node(
     window.paint_quad(PaintQuad {
         bounds: card,
         corner_radii: radius.into(),
-        background: theme::controls::TRANSPARENT.into(),
+        background: theme::surface::TRANSPARENT.into(),
         border_widths: outline_width.into(),
         border_color: outline,
         border_style: gpui_kit::BorderStyle::default(),
@@ -609,13 +609,15 @@ fn rail_status<'a>(
     spec: &CurveSpec,
 ) -> Option<(std::borrow::Cow<'a, str>, Hsla)> {
     match spec {
-        CurveSpec::Ducker(settings) if settings.bypass => Some((t!("Bypass"), theme::WARNING)),
-        CurveSpec::Ducker(_) if audition => {
-            Some((t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE))
+        CurveSpec::Ducker(settings) if settings.bypass => {
+            Some((t!("Bypass"), theme::state::PENDING))
         }
-        CurveSpec::Ducker(_) => Some((std::borrow::Cow::Borrowed(detail), theme::TEXT_MUTED)),
+        CurveSpec::Ducker(_) if audition => {
+            Some((t!("Audition sidechain"), theme::signal::SIDECHAIN))
+        }
+        CurveSpec::Ducker(_) => Some((std::borrow::Cow::Borrowed(detail), theme::fg::SECONDARY)),
         CurveSpec::Dynamics(_) if audition => {
-            Some((t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE))
+            Some((t!("Audition sidechain"), theme::signal::SIDECHAIN))
         }
         CurveSpec::Dynamics(_) | CurveSpec::Eq { .. } => None,
     }
@@ -761,7 +763,7 @@ mod tests {
             settings: EqSettings::default(),
             sample_rate: 48_000.,
         };
-        let (badge, color) = (t!("Audition sidechain"), theme::SIDECHAIN_ACTIVE);
+        let (badge, color) = (t!("Audition sidechain"), theme::signal::SIDECHAIN);
 
         // Audition off: a transfer-curve kind leaves the half empty, the EQ
         // never wears one, and the Ducker keeps its channel detail.
@@ -770,7 +772,7 @@ mod tests {
         assert_eq!(rail_status(true, "L/R", &eq), None);
         assert_eq!(
             rail_status(false, "L/R", &ducker),
-            Some((std::borrow::Cow::Borrowed("L/R"), theme::TEXT_MUTED))
+            Some((std::borrow::Cow::Borrowed("L/R"), theme::fg::SECONDARY))
         );
         // Audition on: the badge in the sidechain color on every dynamics card.
         for spec in [&gate, &limiter, &ducker] {
@@ -787,7 +789,7 @@ mod tests {
         });
         assert_eq!(
             rail_status(true, "L/R", &bypassed),
-            Some((t!("Bypass"), theme::WARNING))
+            Some((t!("Bypass"), theme::state::PENDING))
         );
     }
 }

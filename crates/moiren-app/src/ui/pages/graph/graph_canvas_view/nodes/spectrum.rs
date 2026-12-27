@@ -53,7 +53,7 @@ pub(in crate::ui) fn paint_spectrum_body(
     plot::clip(&plot, window, |window| {
         for db in [-24., -48., -72.] {
             let y = plot.y_of(db, floor, 0.);
-            plot::hline(&plot, y, theme::HAIRLINE, stroke, window);
+            plot::hline(&plot, y, theme::border::HAIRLINE, stroke, window);
         }
         plot::frequency_grid(&plot, (lo_hz, hi_hz), stroke, window);
         if let Some(curve) = curve {
@@ -70,7 +70,7 @@ pub(in crate::ui) fn paint_spectrum_body(
             paint_anchored_text(
                 text,
                 (label_size, glyph_scale),
-                theme::TEXT_MUTED,
+                theme::fg::SECONDARY,
                 (
                     plot.x_of_log(hz, lo_hz, hi_hz),
                     f32::from(plate.origin.y + plate.size.height) - label_size - 4. * scale,
@@ -86,7 +86,7 @@ pub(in crate::ui) fn paint_spectrum_body(
         paint_anchored_text(
             detail,
             (label_size, glyph_scale),
-            theme::TEXT_MUTED,
+            theme::fg::SECONDARY,
             (
                 f32::from(plate.origin.x + plate.size.width) - 4. * scale,
                 f32::from(plate.origin.y) + 3. * scale,
