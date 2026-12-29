@@ -17,7 +17,8 @@ use scenes_media::media_scenes;
 #[cfg(windows)]
 use scenes_pages::virtual_inputs_scenes;
 use scenes_pages::{
-    graph_card_scenes, graph_scenes, mixer_capture_scenes, page_scenes, sidechain_scenes,
+    floor_scenes, graph_card_scenes, graph_scenes, mixer_capture_scenes, page_scenes,
+    sidechain_scenes,
 };
 
 /// The screenshot block every scene saves through: draw the current frame,
@@ -321,6 +322,7 @@ pub fn run_ui_capture() -> anyhow::Result<()> {
                 #[cfg(windows)]
                 await_catalog(&shell, &capture_failure, cx).await;
                 page_scenes(&session, cx).await;
+                floor_scenes(&session, cx).await;
                 if std::env::var_os("MOIREN_CAPTURE_STATUS").is_some() {
                     status_panels(&session, cx).await;
                 }
