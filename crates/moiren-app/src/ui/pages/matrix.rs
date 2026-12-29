@@ -657,7 +657,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                                 .h(px(row_height))
                                 .child(
                                     div()
-                                        .w(px(156.))
+                                        .w(px(ROW_HEADER_WIDTH))
                                         .flex_none()
                                         .flex()
                                         .items_center()
@@ -687,7 +687,7 @@ pub(crate) fn page(shell: &StudioShell, cx: &Context<StudioShell>) -> AnyElement
                                     div()
                                         .id("matrix-row-header")
                                         .relative()
-                                        .w(px(156.))
+                                        .w(px(ROW_HEADER_WIDTH))
                                         .flex_none()
                                         .overflow_hidden()
                                         .child(row_header)

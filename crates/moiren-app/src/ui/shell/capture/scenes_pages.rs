@@ -1321,3 +1321,31 @@ pub(super) async fn node_families_shot(session: &CaptureSession<'_>, cx: &mut As
     settle(window, shell, None, failed, cx).await;
     capture(cx, directory.join("node-families.png"));
 }
+
+/// Core pages at the minimum window floor (`WINDOW_MIN_WIDTH × WINDOW_MIN_HEIGHT`,
+/// 940×600 logical), run right after `page_scenes` on the clean default
+/// session and restoring the 1024×720 viewport before `graph_scenes`.
+pub(super) async fn floor_scenes(session: &CaptureSession<'_>, cx: &mut AsyncApp) {
+    let CaptureSession {
+        window,
+        shell,
+        failed,
+        ..
+    } = *session;
+    let viewport = size(px(theme::WINDOW_MIN_WIDTH), px(theme::WINDOW_MIN_HEIGHT));
+    let _ = window.update(cx, |_, window, _| window.resize(viewport));
+    settle(window, shell, Some(viewport), failed, cx).await;
+    for page in [Page::Graph, Page::Mixer, Page::Matrix, Page::Devices] {
+        page_shot(session, "floor", page, cx).await;
+    }
+    let _ = window.update(cx, |_, window, cx| {
+        shell.update(cx, |s, cx| {
+            s.set_page(Page::Graph, cx);
+            s.open_settings(window, cx);
+        });
+    });
+    settings_shot(session, "floor", "settings", settings::Section::Audio, cx).await;
+    let compact = size(px(1024.), px(720.));
+    let _ = window.update(cx, |_, window, _| window.resize(compact));
+    settle(window, shell, Some(compact), failed, cx).await;
+}

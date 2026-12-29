@@ -1,7 +1,8 @@
 # Application screenshots and mixer cadence captures
 
-The default page screenshots (`comfortable-*.png` / `compact-*.png`, 1440×900
-and 1024×720 logical) come from the `ui_capture` example:
+The default page screenshots (`comfortable-*.png`, `compact-*.png` and
+`floor-*.png` — 1440×900, 1024×720 and the 940×600 minimum window floor,
+logical) come from the `ui_capture` example:
 
 ```powershell
 cargo run --locked -p moiren-app --features gpui-test --example ui_capture
@@ -10,9 +11,10 @@ cargo run --locked -p moiren-app --features gpui-test --example ui_capture
 It runs the real shell with the native renderer and writes into this directory
 by default (pass another directory as the first argument to keep a run out of
 the tracked tree); physical pixels scale with the display factor. The default
-run captures the Graph, Mixer, Matrix and Devices pages at both sizes, the
-Devices tabs and the device-override draft, the Settings sections, and the
-Graph camera and inspector scenes. The page shots here are byte-identical
+run captures the Graph, Mixer, Matrix and Devices pages at both review sizes
+plus the 940×600 floor (along with `floor-settings.png`), the Devices tabs and
+the device-override draft, the Settings sections, and the Graph camera and
+inspector scenes. The page shots here are byte-identical
 across same-commit recaptures as long as the pointer stays off the capture
 window: each one waits for the window to come to rest, and the device catalog
 is a fixed fixture. The wait, its exceptions and the fixture are documented in
