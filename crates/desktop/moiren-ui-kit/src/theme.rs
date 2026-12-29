@@ -109,6 +109,10 @@ pub mod border {
     /// focus ring, the workstation's accent surfaces, the active signal and
     /// the DSP node tint.
     pub const FOCUS: Hsla = hsla(0.722741, 0.781022, 0.731373, 1.0); // #a985f0
+    /// Minor canvas grid line (`border/grid`), translucent over `surface::CANVAS`.
+    pub const GRID: Hsla = hsla(0.60, 0.19, 0.085, 0.32);
+    /// Major canvas grid line (`border/grid-major`), translucent over `surface::CANVAS`.
+    pub const GRID_MAJOR: Hsla = hsla(0.60, 0.19, 0.125, 0.35);
 }
 
 /// The brand accent and its interactive variants.
@@ -265,10 +269,6 @@ pub mod meter {
     pub const TRACK: Hsla = hsla(0.602564, 0.19403, 0.131373, 1.0); // #1b2028
 }
 
-// ─── Effects (scene-specific translucent lines) ────────────────────────────
-pub const GRID_LINE: Hsla = hsla(0.60, 0.19, 0.085, 0.32);
-pub const GRID_MAJOR_LINE: Hsla = hsla(0.60, 0.19, 0.125, 0.35);
-
 // ─── Legacy flat names: aliases of the semantic tokens ─────────────────────
 // Kept so every not-yet-migrated call site compiles unchanged. New code
 // references the semantic module directly.
@@ -276,7 +276,10 @@ pub const WINDOW_BG: Hsla = surface::CANVAS;
 pub const SURFACE: Hsla = surface::PANEL;
 pub const SURFACE_4: Hsla = surface::INTERACTIVE;
 pub const TRACK_FILL: Hsla = surface::TRACK;
-pub use border::{DEFAULT as BORDER, GRIP, HAIRLINE, STRONG as BORDER_STRONG};
+pub use border::{
+    DEFAULT as BORDER, GRID as GRID_LINE, GRID_MAJOR as GRID_MAJOR_LINE, GRIP, HAIRLINE,
+    STRONG as BORDER_STRONG,
+};
 pub use fg::{
     MUTED as TEXT_FAINT, ON_DANGER, ON_WARNING, PRIMARY as TEXT, SECONDARY as TEXT_MUTED,
 };
@@ -1218,6 +1221,8 @@ mod tests {
             (BORDER_STRONG, border::STRONG),
             (HAIRLINE, border::HAIRLINE),
             (GRIP, border::GRIP),
+            (GRID_LINE, border::GRID),
+            (GRID_MAJOR_LINE, border::GRID_MAJOR),
             (TEXT, fg::PRIMARY),
             (TEXT_MUTED, fg::SECONDARY),
             (TEXT_FAINT, fg::MUTED),

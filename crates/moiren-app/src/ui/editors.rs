@@ -39,6 +39,7 @@ use crate::ui::state::UiState;
 use crate::ui::theme;
 use crate::ui::widgets::actions::{ActionButton, ButtonVariant, ControlSize};
 use crate::ui::widgets::fader::{Commit, FaderScale, SliderBehavior, send_gain, send_value};
+use crate::ui::widgets::layout::ButtonGroupFrame;
 use moiren_core::graph::{EdgeId, NodeId, SendParams};
 
 /// Per-slider bookkeeping kept next to its entity: the dragging flag and the
@@ -621,17 +622,10 @@ pub(crate) fn node_controls(
         // the spacing grid's steps.
         .py(px(3.))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                // Square corners: the M/S and Mode/Dim cells form one
-                // four-square block, and its outer frame is square like the
-                // strip's own (FRONTEND §7.2).
-                .rounded_none()
-                .border_1()
-                .border_color(theme::border::DEFAULT)
-                .overflow_hidden()
+            // Square corners: the M/S and Mode/Dim cells form one
+            // four-square block, and its outer frame is square like the
+            // strip's own (FRONTEND §7.2).
+            ButtonGroupFrame::new()
                 .child(
                     div()
                         .flex()

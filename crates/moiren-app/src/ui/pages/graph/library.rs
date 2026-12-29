@@ -815,7 +815,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_role(theme::TextRole::Label)
                                     .text_color(theme::fg::PRIMARY)
                                     .child(name),
                             )
@@ -865,7 +865,7 @@ fn plugins_tab_content(shell: &StudioShell, cx: &Context<StudioShell>) -> Div {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_role(theme::TextRole::Label)
                                     .text_color(theme::fg::MUTED)
                                     .child(name),
                             )

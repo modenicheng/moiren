@@ -77,6 +77,8 @@ mod semantic_token_guard_tests {
         "BORDER_STRONG",
         "HAIRLINE",
         "GRIP",
+        "GRID_LINE",
+        "GRID_MAJOR_LINE",
         "TEXT",
         "TEXT_MUTED",
         "TEXT_FAINT",

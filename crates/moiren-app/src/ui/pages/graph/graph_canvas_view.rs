@@ -196,8 +196,8 @@ fn paint_grid(frame: &CanvasFrame, window: &mut Window) {
     let minor_alpha = ((zoom - 0.5) / 0.35).clamp(0., 1.);
     let viewport = frame.viewport();
     for (spacing, color) in [
-        (minor, theme::GRID_LINE.opacity(minor_alpha)),
-        (major_grid_step(zoom), theme::GRID_MAJOR_LINE),
+        (minor, theme::border::GRID.opacity(minor_alpha)),
+        (major_grid_step(zoom), theme::border::GRID_MAJOR),
     ] {
         if color.a <= 0. {
             continue;
