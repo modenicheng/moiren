@@ -50,7 +50,7 @@ fn opening_the_tray_preserves_the_workstation_palette(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let colors = &Theme::global(cx).colors;
         assert_eq!(colors.primary, theme::accent::DEFAULT);
-        assert_eq!(colors.ring, theme::accent::DEFAULT);
+        assert_eq!(colors.ring, theme::border::FOCUS);
         assert_eq!(colors.danger, theme::status::DANGER);
     });
 }
