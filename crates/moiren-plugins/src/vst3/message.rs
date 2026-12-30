@@ -121,8 +121,8 @@ pub(super) unsafe extern "system" fn release<T: HostInterface>(this: *mut c_void
         remaining
     } else {
         // Owner-managed host object: deletion is the owner's job, never the
-        // refcount's; the reported count stays above zero.
-        refs.fetch_sub(1, Ordering::Relaxed).max(1)
+        // refcount's; FUnknown::release reports the new count.
+        refs.fetch_sub(1, Ordering::Relaxed).saturating_sub(1)
     }
 }
 

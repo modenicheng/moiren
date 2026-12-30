@@ -459,6 +459,15 @@ impl Worker {
             // and the verdict must not be overwritten.
             return;
         }
+        if core.state == PlaybackState::Idle {
+            // A stop flipped the state to Idle while the seek was prefilling
+            // (and a newer command may have replaced the Stop in the mailbox).
+            // Do not resurrect the stopped span.
+            drop(core);
+            drop(slot);
+            self.abandon();
+            return;
+        }
         core.state = PlaybackState::Paused;
         // The position anchor already landed at the first queued prefill
         // frame (origin = target), so the gate can open plainly.
@@ -598,6 +607,15 @@ impl Worker {
             // and the verdict must not be overwritten.
             return;
         }
+        if core.state == PlaybackState::Idle {
+            // A stop flipped the state to Idle while the track was opening
+            // (and a newer command may have replaced the Stop in the mailbox).
+            // Do not resurrect the cancelled open.
+            drop(core);
+            drop(slot);
+            self.abandon();
+            return;
+        }
         core.total_frames = total;
         core.state = PlaybackState::Paused;
         // The position anchor already landed at the first queued prefill
@@ -724,24 +742,75 @@ impl Worker {
         // re-anchors `(origin, baseline)` when the first seeked frame is
         // queued, keeping the position continuous across the swap.
         self.boundary = Some(rescale_frames(heard, previous_rate, processing_rate));
-        if resume_playing {
-            // Prefill first (gate still Idle: silence out, nothing lost),
-            // then baseline before gate, per the position contract.
+        // Hold the new feed paused while prefilling (unless a stop or failure
+        // already ended the span), then settle Play vs Paused vs Stop under
+        // the mailbox lock — the same ordering rule `open_track` and
+        // `complete_seek` enforce.
+        let should_prefill = {
+            let core = self.shared.core();
+            if core.state != PlaybackState::Idle && core.state != PlaybackState::Failed {
+                if let Some(feed) = core.feed.as_ref() {
+                    feed.set_gate(MediaGate::Paused);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if should_prefill {
             self.fill(true);
-            let mut core = self.shared.core();
-            if let Some(feed) = core.feed.as_ref() {
-                let baseline = feed.played_frames();
-                feed.set_gate(MediaGate::Playing);
+        }
+        let mut slot = self.shared.cmd.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(slot.as_ref(), Some(Command::Stop)) {
+            slot.take();
+            drop(slot);
+            self.abandon();
+            return;
+        }
+        // Only Play/Pause settle here; a pending Load or Seek must stay in
+        // the mailbox for the next worker iteration, and its autoplay must
+        // not leak onto the track being reattached.
+        let play_verdict = match slot.as_ref() {
+            Some(Command::Play) => {
+                slot.take();
+                Some(true)
+            }
+            Some(Command::Pause) => {
+                slot.take();
+                Some(false)
+            }
+            _ => None,
+        };
+        let mut core = self.shared.core();
+        if core.state == PlaybackState::Failed {
+            // Prefill already failed; `fail_with` published the verdict.
+            return;
+        }
+        if core.state == PlaybackState::Idle {
+            // A stop flipped the state to Idle while the swap was seeking or
+            // prefilling (and another command may have replaced Stop in the
+            // mailbox). Do not resurrect the stopped track; abandon it.
+            drop(core);
+            drop(slot);
+            self.abandon();
+            return;
+        }
+        let should_play =
+            play_verdict.unwrap_or(resume_playing && core.state == PlaybackState::Playing);
+        if should_play {
+            if let Some(baseline) = core.feed.as_ref().map(MediaFeed::played_frames) {
+                // Baseline before gate, per the position contract.
                 core.baseline = baseline;
+                if let Some(feed) = core.feed.as_ref() {
+                    feed.set_gate(MediaGate::Playing);
+                }
+                core.state = PlaybackState::Playing;
             }
         } else {
-            let mut core = self.shared.core();
             if let Some(feed) = core.feed.as_ref() {
                 feed.set_gate(MediaGate::Paused);
-                core.state = PlaybackState::Paused;
             }
-            drop(core);
-            self.fill(true);
+            core.state = PlaybackState::Paused;
         }
     }
 
