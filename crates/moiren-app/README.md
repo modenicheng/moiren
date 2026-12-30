@@ -12,7 +12,7 @@
 - 虚拟播放设备的输入卡片列出该端点上的 Windows 应用会话：点击应用图标切换该应用的会话静音（静音时图标变灰，状态以 Windows 回读为准），拖动左侧手柄可把应用移到另一个虚拟输入；越过拖动阈值后整行跟随指针显示，松手才提交。
 - `ui::monitoring::NodeReductions` 为 Graph 提供按 `NodeId` 查询的 Compressor / Gate / Expander / Ducker / Limiter 实时增益衰减；同模块的 `DetectorLevels` 单独提供 Ducker 的检测器峰值幅度。调用方在监控 tick 传入完整可见节点集，隐藏、最小化或离开页面时传入空集。`Some(0.0)` 表示实际测得无衰减，`None` 表示当前没有新鲜读数。
 - Mixer 的推子、Balance、Mute、Dim、Mono、Swap 提交真实音频请求，反馈区分 Requested、Accepted、Applied。Peak、RMS 仅显示对应节点的真实观测。
-- 项目菜单可打开、保存完整候选图和布局；加载不启动音频。密度和延迟档位偏好保存在用户配置目录，项目缺失设备仍保留稳定身份。
+- 项目菜单可打开、保存完整候选图和布局；加载不启动音频。延迟档位与界面语言等偏好保存在用户配置目录，项目缺失设备仍保留稳定身份。全局快捷键支持 `Ctrl+1…4` 切换工作区、`Ctrl+,` 开关 Settings、`Ctrl+O/S/Shift+S` 项目文件操作、`Ctrl+Z/Y` 图撤销/重做（文本输入框持有焦点时让渡给编辑控件）。
 
 Windows 桌面驱动支持多输入、多输出的双声道图，以及现行节点：Input / Output、Gain、Balance（含 Mono / Swap）、Bus、Compressor、EQ、Gate、Expander、Ducker、Limiter、Delay、Channel mapper、Channel Splitter、Recorder、Media playlist、Level meter、Spectrum analyzer 与 Plugin。每个 IO 节点独立绑定资源；首个输出为 master，其余输出使用独立时钟桥。Settings 可选择 Compatible / Balanced / Low 延迟档位，保存后下次启动生效（见[托管路由与低延迟](../../docs/designs/14-managed-routing-low-latency.md)），并查看各原生流的实际周期与时钟统计；CPU、端到端延迟和 XRUN 没有对应观测时显示 `—`。
 
