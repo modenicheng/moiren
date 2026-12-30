@@ -223,4 +223,27 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn preset_base64_matches_rfc4648_vectors() {
+        for (bytes, encoded) in [
+            (b"".as_slice(), ""),
+            (b"f".as_slice(), "Zg=="),
+            (b"fo".as_slice(), "Zm8="),
+            (b"foo".as_slice(), "Zm9v"),
+            (b"foob".as_slice(), "Zm9vYg=="),
+            (b"fooba".as_slice(), "Zm9vYmE="),
+            (b"foobar".as_slice(), "Zm9vYmFy"),
+        ] {
+            let assignment = PluginAssignment {
+                id: "com.example.vectors".into(),
+                preset: Some(bytes.to_vec()),
+                preset_program: None,
+            };
+            let json: serde_json::Value = serde_json::to_value(&assignment).unwrap();
+            assert_eq!(json["preset"], encoded, "encode {bytes:?}");
+            let decoded: PluginAssignment = serde_json::from_value(json).unwrap();
+            assert_eq!(decoded.preset.as_deref(), Some(bytes));
+        }
+    }
 }
