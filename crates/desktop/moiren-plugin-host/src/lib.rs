@@ -402,14 +402,11 @@ fn cancel_instantiate(
             // thread instead of being dropped here with the receiver.
             let _ = tx.send(UiCommand::CancelInstantiate(req_id));
             wake();
-            match reply_rx.recv() {
-                Ok(Ok(payload)) => {
-                    let _ = tx.send(UiCommand::ReleaseAudio {
-                        id: payload.id,
-                        audio: payload.audio,
-                    });
-                }
-                Ok(Err(_)) | Err(_) => {}
+            if let Ok(Ok(payload)) = reply_rx.recv() {
+                let _ = tx.send(UiCommand::ReleaseAudio {
+                    id: payload.id,
+                    audio: payload.audio,
+                });
             }
         }
     }
