@@ -2196,3 +2196,218 @@ fn an_idle_session_still_wakes_for_play_and_load_commands() {
         "the freshly loaded track must be the one that played"
     );
 }
+
+/// A seekable in-memory WAV source whose `seek` blocks once when `armed` is
+/// set, letting tests park the worker inside `swap_feed` deterministically.
+struct SeekGatedSource {
+    inner: Cursor<Vec<u8>>,
+    armed: Arc<AtomicBool>,
+    entered: mpsc::SyncSender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Read for SeekGatedSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for SeekGatedSource {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        if self.armed.swap(false, Ordering::AcqRel) {
+            let _ = self.entered.send(());
+            let _ = self
+                .release
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .recv();
+        }
+        self.inner.seek(pos)
+    }
+}
+
+impl MediaSource for SeekGatedSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.inner.get_ref().len() as u64)
+    }
+}
+
+/// Parks the worker inside `swap_feed`'s decoder seek on a fresh replacement
+/// feed, returning the seek gate arm/release handles and the replacement
+/// transport's RT half.
+fn park_inside_swap_feed(
+    rig: &mut Rig,
+    autoplay: bool,
+) -> (
+    mpsc::SyncSender<()>,
+    moiren_engine::media::MediaSource,
+    Instant,
+) {
+    let deadline = test_deadline();
+    let armed = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    let source = SeekGatedSource {
+        inner: Cursor::new(WAV.to_vec()),
+        armed: Arc::clone(&armed),
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+    };
+    let target_state = if autoplay {
+        PlaybackState::Playing
+    } else {
+        PlaybackState::Paused
+    };
+    rig.session.load_source(Box::new(source), autoplay);
+    rig.wait_for(deadline, |status| status.state == target_state);
+    // Let the worker finish prefilling up to the high watermark so it is
+    // idle on the ring before we arm the seek gate and reattach.
+    let parked_at = high_water(RING_FRAMES);
+    while rig.source.queued_frames() < parked_at {
+        assert!(
+            Instant::now() < deadline,
+            "the worker never filled the ring: {} frames queued",
+            rig.source.queued_frames()
+        );
+        std::thread::sleep(tiny_pause());
+    }
+    let (source2, feed2) = media_source(
+        1,
+        MediaSettings {
+            buffer_frames: RING_FRAMES,
+        },
+    )
+    .expect("valid transport");
+    armed.store(true, Ordering::Release);
+    assert_eq!(
+        rig.session
+            .reattach(feed2, RATE)
+            .map_err(|refusal| refusal.reason()),
+        Ok(())
+    );
+    entered_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("worker must enter swap_feed seek");
+    (release_tx, source2, deadline)
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_pause_landing_during_swap_feed_leaves_the_new_feed_paused() {
+    let mut rig = Rig::new(RATE);
+    let (release, source2, deadline) = park_inside_swap_feed(&mut rig, true);
+    rig.source = source2;
+
+    rig.session.pause();
+    assert_eq!(rig.session.status().state, PlaybackState::Paused);
+    release
+        .send(())
+        .expect("the worker is parked inside swap_feed seek");
+    drop(release);
+
+    // Wait for swap_feed's mailbox verdict to consume Command::Pause.
+    loop {
+        if rig
+            .session
+            .shared
+            .cmd
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "swap_feed never consumed Command::Pause"
+        );
+        std::thread::sleep(tiny_pause());
+    }
+    assert_eq!(rig.gate(), MediaGate::Paused);
+    assert_eq!(rig.session.status().state, PlaybackState::Paused);
+    let plane = rig.pump(BLOCK);
+    assert!(
+        plane.iter().all(|sample| *sample == 0.0),
+        "a paused replacement feed must stay silent"
+    );
+    assert_eq!(rig.gate(), MediaGate::Paused);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_stop_landing_during_swap_feed_leaves_the_new_feed_idle() {
+    let mut rig = Rig::new(RATE);
+    let (release, source2, deadline) = park_inside_swap_feed(&mut rig, true);
+    rig.source = source2;
+
+    rig.session.stop();
+    assert_eq!(rig.session.status().state, PlaybackState::Idle);
+    release
+        .send(())
+        .expect("the worker is parked inside swap_feed seek");
+    drop(release);
+
+    // Wait for swap_feed's mailbox verdict to consume Command::Stop and abandon.
+    loop {
+        if rig
+            .session
+            .shared
+            .cmd
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "swap_feed never consumed Command::Stop"
+        );
+        std::thread::sleep(tiny_pause());
+    }
+    let settled = rig.session.status();
+    assert_eq!(settled.state, PlaybackState::Idle, "{settled:?}");
+    assert_eq!(settled.total_frames, None);
+    assert_eq!(rig.gate(), MediaGate::Idle);
+    assert_eq!(rig.source.queued_frames(), 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_pending_load_survives_swap_feed_without_leaking_autoplay() {
+    let mut rig = Rig::new(RATE);
+    let (release, source2, deadline) = park_inside_swap_feed(&mut rig, false);
+    rig.source = source2;
+
+    let second = rig
+        .session
+        .load_source(box_cursor(&sine_wav_bytes(1_000.0, 1.0)), true);
+    release
+        .send(())
+        .expect("the worker is parked inside swap_feed seek");
+    drop(release);
+
+    // Pump the replacement feed so the queued track switch can drain the
+    // prefilled old track and open `second` with its own autoplay intent.
+    rig.pump_while(128, deadline, |status, _| {
+        status.load_id == second && !status.switching && status.state == PlaybackState::Playing
+    });
+    let opened = rig.session.status();
+    assert_eq!(opened.load_id, second);
+    assert!(!opened.switching);
+    assert_eq!(opened.state, PlaybackState::Playing);
+    assert_eq!(opened.total_frames, Some(8_000));
+}
