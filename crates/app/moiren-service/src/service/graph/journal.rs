@@ -122,10 +122,8 @@ impl ServiceGraph {
         self.snapshot.plugin_revisions = next_revs;
         self.snapshot.candidate_revision = revision;
         self.snapshot.last_error = None;
-        self.snapshot.faults.retain(|fault| {
-            !crate::service::fault_causes::is_plugin_preparation_cause(&fault.cause)
-                && fault.cause != crate::service::fault_causes::PLUGIN_INIT_FAILED
-        });
+        self.snapshot.preparing_nodes.clear();
+        self.snapshot.faults.clear();
         self.snapshot.can_undo = !self.journal.undo.is_empty();
         self.snapshot.can_redo = !self.journal.redo.is_empty();
         // The replaced candidate advances the revision: a real content change.
@@ -163,14 +161,56 @@ impl ServiceGraph {
             .expect("revision headroom retained by undo depth");
         let can_undo = !self.journal.undo.is_empty();
         let can_redo = !self.journal.redo.is_empty();
+        // Recompute plugin revisions strictly above both current and journaled
+        // values whenever a plugin node changed, appeared, or lost its rev,
+        // so the engine never skips restoring an undone/redone preset.
+        let mut next_revs = std::collections::BTreeMap::new();
+        let mut bumped_plugins = Vec::new();
+        for node in &entry.nodes {
+            if node.plugin.is_none() {
+                continue;
+            }
+            let before_node = self.snapshot.nodes.iter().find(|n| n.id == node.id);
+            let before_rev = self
+                .snapshot
+                .plugin_revisions
+                .get(&node.id)
+                .copied()
+                .unwrap_or(0);
+            let entry_rev = entry.plugin_revisions.get(&node.id).copied().unwrap_or(0);
+            let before_graph_node = self.snapshot.graph.get_node(node.id).ok();
+            let entry_graph_node = entry.graph.get_node(node.id).ok();
+            let shape_changed = before_graph_node
+                .map(|n| (n.kind(), n.channels(), n.inputs(), n.outputs()))
+                != entry_graph_node.map(|n| (n.kind(), n.channels(), n.inputs(), n.outputs()));
+            let changed = before_node.is_none_or(|b| b.plugin != node.plugin) || shape_changed;
+            let rev = if changed || before_rev == 0 {
+                bumped_plugins.push(node.id);
+                before_rev
+                    .max(entry_rev)
+                    .checked_add(1)
+                    .expect("plugin revision overflow")
+            } else {
+                before_rev
+            };
+            next_revs.insert(node.id, rev);
+        }
         // A topology step re-prepares the engine; mark what it changed so
-        // cards keep the loading state through the re-apply, and never
-        // inherit a stale set from the journal entry.
-        self.snapshot.preparing_nodes = if self.snapshot.graph != entry.graph {
+        // cards keep the loading state through the re-apply, prune removed
+        // node IDs, and never inherit a stale set from the journal entry.
+        let mut preparing_nodes = if self.snapshot.graph != entry.graph {
             structural_diff_nodes(&self.snapshot.graph, &entry.graph)
         } else {
             Vec::new()
         };
+        preparing_nodes.retain(|id| entry.graph.get_node(*id).is_ok());
+        for id in bumped_plugins {
+            if !preparing_nodes.contains(&id) {
+                preparing_nodes.push(id);
+            }
+        }
+        self.snapshot.preparing_nodes = preparing_nodes;
+        self.snapshot.plugin_revisions = next_revs;
         self.snapshot.exports = entry.exports;
         self.snapshot.graph = entry.graph;
         self.snapshot.nodes = entry.nodes;

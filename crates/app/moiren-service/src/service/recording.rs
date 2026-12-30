@@ -316,6 +316,21 @@ impl RecordingService {
             .collect()
     }
 
+    pub(super) fn clear(&mut self) {
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            self.bump();
+        }
+    }
+
+    pub(super) fn retain_nodes(&mut self, keep: impl Fn(NodeId) -> bool) {
+        let before = self.entries.len();
+        self.entries.retain(|node, _| keep(*node));
+        if self.entries.len() != before {
+            self.bump();
+        }
+    }
+
     fn update(&mut self, node: NodeId, change: impl FnOnce(&mut RecordingEntry) -> bool) {
         if let Some(entry) = self.entries.get_mut(&node)
             && change(entry)

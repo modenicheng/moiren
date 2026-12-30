@@ -171,6 +171,24 @@ impl ManagedDriver {
         if !self.exiting {
             c.recordings.poll_preview();
         }
+        // A recorder node removed from the graph (or changed into another
+        // kind) has no Stop button left in the UI; finalize and retire its
+        // session instead of leaving the file open until exit or restart.
+        let orphaned: Vec<NodeId> = self
+            .recording_sessions
+            .keys()
+            .copied()
+            .filter(|node| c.graph.snapshot_ref().kind_of(*node) != Some(NodeKind::Recorder))
+            .collect();
+        for node in orphaned {
+            if let Some(recording) = self.recording_sessions.remove(&node) {
+                recording.session.close_rebind();
+                recording.session.stop();
+                self.dispose_recording(c, recording);
+            }
+        }
+        c.recordings
+            .retain_nodes(|node| c.graph.snapshot_ref().kind_of(node) == Some(NodeKind::Recorder));
         let mut terminal = Vec::new();
         for (node, recording) in &mut self.recording_sessions {
             let status = recording.session.status();
@@ -302,7 +320,7 @@ impl ManagedDriver {
     /// Dropping a session joins its worker, so it belongs on the cleanup
     /// lane. The reserved permit guarantees admission; a terminal session's
     /// join is immediate (its worker already exited).
-    fn dispose_recording(&mut self, c: &mut ServiceContext, recording: OwnedRecording) {
+    pub(super) fn dispose_recording(&mut self, c: &mut ServiceContext, recording: OwnedRecording) {
         let OwnedRecording {
             session, cleanup, ..
         } = recording;

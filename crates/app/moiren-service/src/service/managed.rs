@@ -73,6 +73,10 @@ struct Owner {
     latest_apply_revision: u64,
     /// Distinguishes repeated Apply calls for the same candidate revision.
     latest_apply_id: u64,
+    /// Plugin instance revisions active (or last activated) on this owner.
+    /// Dirty GUI checkpoints must match this map and the candidate map so
+    /// stale plugin A bytes cannot overwrite a newly bound plugin B.
+    plugin_revisions: BTreeMap<NodeId, u64>,
     cleanup: DeferredPermit,
     completion: CompletionPermit<Completion>,
     started: Option<Instant>,
@@ -80,6 +84,7 @@ struct Owner {
 struct PendingEdit {
     apply_id: u64,
     revision: u64,
+    plugin_revisions: BTreeMap<NodeId, u64>,
     receipt: EditReceipt,
     values: Vec<(ParameterTarget, ParamValue)>,
 }

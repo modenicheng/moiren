@@ -3622,6 +3622,11 @@ fn checkpoint_plugin_state_preserves_instance_identity_and_candidate_revision() 
         )
         .unwrap();
 
+    // Confirm the newly added plugin node before simulating a live GUI state
+    // checkpoint; checkpoints for preparing nodes are deliberately refused.
+    service.preparing(SessionGeneration(1), rev_before);
+    service.confirmed(SessionGeneration(1), rev_before);
+
     assert!(service.checkpoint_plugin_state(plugin, vec![10, 20, 30]));
     assert!(!service.checkpoint_plugin_state(plugin, vec![10, 20, 30]));
     assert_eq!(service.snapshot().candidate_revision, rev_before);
@@ -5687,4 +5692,92 @@ fn checkpoint_media_current_moves_the_cursor_without_revision_undo_or_rebuild_ch
         None
     );
     assert!(!service.checkpoint_media_current(node, None));
+}
+
+#[test]
+fn undo_and_redo_bump_plugin_revisions_and_prune_removed_preparing_nodes() {
+    let mut service = ServiceGraph::default();
+    service
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Plugin,
+            channels: 2,
+        })
+        .unwrap();
+    let plugin_node = service
+        .snapshot()
+        .graph
+        .nodes()
+        .iter()
+        .find(|entry| entry.kind() == NodeKind::Plugin)
+        .unwrap()
+        .id();
+
+    let mut snap = service.snapshot();
+    snap.nodes
+        .iter_mut()
+        .find(|entry| entry.id == plugin_node)
+        .unwrap()
+        .plugin = Some(PluginAssignment {
+        id: "com.example.undo".into(),
+        preset: Some(vec![1, 2, 3]),
+        preset_program: None,
+    });
+    service.replace(snap.graph, snap.nodes).unwrap();
+    let rev_initial = service.snapshot().plugin_revisions[&plugin_node];
+    assert!(rev_initial >= 1);
+
+    // Edit preset via direct checkpoint then remove node so undo/redo exercises
+    // both revision bumping and preparing_nodes pruning.
+    let mut updated = service.snapshot();
+    updated
+        .nodes
+        .iter_mut()
+        .find(|entry| entry.id == plugin_node)
+        .unwrap()
+        .plugin
+        .as_mut()
+        .unwrap()
+        .preset = Some(vec![9, 8, 7]);
+    service.replace(updated.graph, updated.nodes).unwrap();
+    let rev_after_change = service.snapshot().plugin_revisions[&plugin_node];
+    assert!(rev_after_change > rev_initial);
+
+    // Undo restores preset [1, 2, 3] and must advance plugin_revisions strictly
+    // above rev_after_change so the engine reloads the undone chunk.
+    assert!(service.undo());
+    let after_undo = service.snapshot();
+    assert_eq!(
+        after_undo
+            .node(plugin_node)
+            .unwrap()
+            .plugin
+            .as_ref()
+            .unwrap()
+            .preset
+            .as_deref(),
+        Some(&[1u8, 2, 3][..])
+    );
+    let rev_after_undo = after_undo.plugin_revisions[&plugin_node];
+    assert!(rev_after_undo > rev_after_change);
+    assert!(after_undo.preparing_nodes.contains(&plugin_node));
+
+    // Dirty checkpoint must be refused while the plugin node is preparing.
+    assert!(!service.checkpoint_plugin_state(plugin_node, vec![42, 43]));
+
+    // Redo restores [9, 8, 7] and again advances plugin_revisions strictly.
+    assert!(service.redo());
+    let after_redo = service.snapshot();
+    assert!(after_redo.plugin_revisions[&plugin_node] > rev_after_undo);
+
+    // Undo of AddNode removes the node: preparing_nodes must not retain it.
+    let mut service2 = ServiceGraph::default();
+    service2
+        .edit(GraphEdit::AddNode {
+            kind: NodeKind::Gain,
+            channels: 2,
+        })
+        .unwrap();
+    let added = service2.snapshot().graph.nodes().last().unwrap().id();
+    assert!(service2.undo());
+    assert!(!service2.snapshot().preparing_nodes.contains(&added));
 }

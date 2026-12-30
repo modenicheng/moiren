@@ -175,6 +175,7 @@ impl ManagedDriver {
                     self.edits.push(PendingEdit {
                         apply_id,
                         revision: preparation.revision,
+                        plugin_revisions: preparation.plugin_revisions,
                         receipt,
                         values,
                     });
@@ -249,6 +250,7 @@ impl ManagedDriver {
                         active_apply_id: 0,
                         latest_apply_revision: preparation.revision,
                         latest_apply_id: 0,
+                        plugin_revisions: preparation.plugin_revisions,
                         cleanup,
                         completion,
                         started: None,

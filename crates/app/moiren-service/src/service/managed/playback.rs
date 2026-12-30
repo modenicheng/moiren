@@ -695,7 +695,7 @@ impl ManagedDriver {
 
     /// Dropping a session joins its worker, so it belongs on the cleanup
     /// lane. The reserved permit guarantees admission.
-    fn dispose_playback(&mut self, c: &mut ServiceContext, owned: OwnedPlayback) {
+    pub(super) fn dispose_playback(&mut self, c: &mut ServiceContext, owned: OwnedPlayback) {
         let OwnedPlayback {
             session, cleanup, ..
         } = owned;

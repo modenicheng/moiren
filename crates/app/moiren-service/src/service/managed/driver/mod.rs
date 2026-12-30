@@ -59,32 +59,7 @@ impl ServiceDriver for ManagedDriver {
                 }
             }
             AppRequest::LoadProject(document) => match c.load_project(document) {
-                Ok(()) => {
-                    if let Some(host) = &self.plugin_ui_host {
-                        host.close_all_editors();
-                        c.plugin_live = host.live_statuses();
-                    }
-                    self.exports_runtime.revoke();
-                    self.cancel_startup_automation();
-                    self.document = self
-                        .document
-                        .checked_add(1)
-                        .expect("document identity exhausted");
-                    self.clear_parameters(c);
-                    self.edits.clear();
-                    c.graph.clear_pending();
-                    // A new document owns none of the previous import story:
-                    // queued requests are dropped and a scan still in flight
-                    // is discarded on arrival (node ids may repeat across
-                    // documents).
-                    self.media_imports.active = None;
-                    self.media_imports.pending.clear();
-                    c.media_imports.clear();
-                    c.media_import_summary = None;
-                    self.apply = false;
-                    self.retry_failed_streams = false;
-                    self.apply_configuration = None;
-                }
+                Ok(()) => self.reset_document(c),
                 Err(error) => c.graph.record_error(error),
             },
             AppRequest::SetAudioConfiguration { settings, profile } => {
@@ -177,24 +152,10 @@ impl ServiceDriver for ManagedDriver {
                 self.apply_configuration = Some((c.audio_settings.clone(), c.latency_profile));
                 self.apply = true;
             }
-            AppRequest::ReplaceGraph { graph, nodes } => {
-                if c.graph.replace(graph, nodes).is_ok() {
-                    self.exports_runtime.revoke();
-                    self.document = self
-                        .document
-                        .checked_add(1)
-                        .expect("document identity exhausted");
-                    self.clear_parameters(c);
-                    self.edits.clear();
-                    c.graph.clear_pending();
-                    // The replaced graph owns none of the previous import
-                    // story: same reasoning as a project load.
-                    self.media_imports.active = None;
-                    self.media_imports.pending.clear();
-                    c.media_imports.clear();
-                    c.media_import_summary = None;
-                }
-            }
+            AppRequest::ReplaceGraph { graph, nodes } => match c.graph.replace(graph, nodes) {
+                Ok(()) => self.reset_document(c),
+                Err(error) => c.graph.record_error(error),
+            },
             AppRequest::EditGraph(edit) => {
                 let values = graph::edit_parameter_values(&edit);
                 let edited_strip = match &edit {
@@ -368,7 +329,15 @@ impl ServiceDriver for ManagedDriver {
         }
         if let Some(host) = &self.plugin_ui_host {
             for (node, state) in host.drain_dirty_checkpoints() {
-                c.graph.checkpoint_plugin_state(node, state.to_vec());
+                let snap = c.graph.snapshot_ref();
+                let matches_live = self.owner.as_ref().is_some_and(|owner| {
+                    owner.document == self.document
+                        && owner.plugin_revisions.get(&node).copied()
+                            == snap.plugin_revisions.get(&node).copied()
+                });
+                if matches_live && !snap.preparing_nodes.contains(&node) {
+                    c.graph.checkpoint_plugin_state(node, state.to_vec());
+                }
             }
             let live = host.live_statuses();
             if c.plugin_live != live {
@@ -411,6 +380,48 @@ impl ServiceDriver for ManagedDriver {
 }
 
 impl ManagedDriver {
+    /// Reset document-scoped driver state after `LoadProject` or `ReplaceGraph`
+    /// so stale editors, dirty checkpoints, imports, recordings, playbacks, or
+    /// debounced auto-apply timers never leak across documents whose `NodeId`s
+    /// start over from zero.
+    fn reset_document(&mut self, c: &mut ServiceContext) {
+        if let Some(host) = &self.plugin_ui_host {
+            host.close_all_editors();
+            let _ = host.drain_dirty_checkpoints();
+            c.plugin_live = host.live_statuses();
+        }
+        self.exports_runtime.revoke();
+        self.cancel_startup_automation();
+        self.document = self
+            .document
+            .checked_add(1)
+            .expect("document identity exhausted");
+        self.clear_parameters(c);
+        self.edits.clear();
+        c.graph.clear_pending();
+        self.media_imports.active = None;
+        self.media_imports.pending.clear();
+        c.media_imports.clear();
+        c.media_import_summary = None;
+        let recordings = std::mem::take(&mut self.recording_sessions);
+        for (_, recording) in recordings {
+            recording.session.close_rebind();
+            recording.session.stop();
+            self.dispose_recording(c, recording);
+        }
+        c.recordings.clear();
+        let playbacks = std::mem::take(&mut self.playback_sessions);
+        for (_, owned) in playbacks {
+            owned.session.stop();
+            self.dispose_playback(c, owned);
+        }
+        c.media_playback.sync_graph(c.graph.snapshot_ref());
+        self.auto_apply_deadline = None;
+        self.apply = false;
+        self.retry_failed_streams = false;
+        self.apply_configuration = None;
+    }
+
     /// Relay the owner's dynamics observations into the snapshot topics:
     /// the reduction topic identities and the observed effective detector
     /// sources. A replacement document can reuse node IDs while the old
