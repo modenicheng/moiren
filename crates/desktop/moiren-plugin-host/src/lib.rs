@@ -376,6 +376,9 @@ fn instantiate_command(
 /// inserted `payload.id` into `entries`/`active_by_node`, so `audio` must be
 /// sent back via `ReleaseAudio` for STA reclamation instead of sending
 /// `CancelInstantiate` (and without dropping `audio` on the caller thread).
+/// Otherwise this waits for the answer the in-flight `Instantiate` command
+/// must produce: returning before it arrives would drop an already-buffered
+/// payload with the receiver and leave its host entry behind.
 fn cancel_instantiate(
     req_id: u64,
     reply_rx: &mpsc::Receiver<Result<PreparedPayload, PluginError>>,
@@ -392,8 +395,22 @@ fn cancel_instantiate(
         }
         Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {}
         Err(mpsc::TryRecvError::Empty) => {
+            // The Instantiate command was sent before this cancel on the same
+            // sender, so the STA handles it first and always answers. Keep the
+            // receiver alive until that answer arrives; a payload the STA
+            // managed to create must come back through ReleaseAudio on the STA
+            // thread instead of being dropped here with the receiver.
             let _ = tx.send(UiCommand::CancelInstantiate(req_id));
             wake();
+            match reply_rx.recv() {
+                Ok(Ok(payload)) => {
+                    let _ = tx.send(UiCommand::ReleaseAudio {
+                        id: payload.id,
+                        audio: payload.audio,
+                    });
+                }
+                Ok(Err(_)) | Err(_) => {}
+            }
         }
     }
     PluginError::Init("plugin instantiation cancelled".into())
@@ -741,10 +758,13 @@ mod tests {
     #[test]
     fn cancel_with_empty_reply_sends_cancel_instantiate() {
         let (tx, rx) = mpsc::channel();
-        let (_reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let woke = AtomicBool::new(false);
         let err = cancel_instantiate(11, &reply_rx, &tx, || {
             woke.store(true, Ordering::Release);
+            reply_tx
+                .send(Err(PluginError::Init("cancelled".into())))
+                .expect("the STA answers the cancelled instantiate");
         });
         assert!(err.to_string().contains("cancelled"));
         assert!(woke.load(Ordering::Acquire));
@@ -753,6 +773,44 @@ mod tests {
             Ok(UiCommand::CancelInstantiate(11))
         ));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancel_waits_for_a_late_reply_and_releases_audio() {
+        let (tx, rx) = mpsc::channel();
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let instance_id = PluginInstanceId(43);
+        let payload = PreparedPayload {
+            id: instance_id,
+            audio: Box::new(DropFlagInstance {
+                descriptor: missing_descriptor(),
+                dropped: Arc::clone(&dropped),
+            }),
+            parameters: Vec::new(),
+            initial_values: Vec::new(),
+            channels: 2,
+        };
+        let err = cancel_instantiate(15, &reply_rx, &tx, || {
+            reply_tx.send(Ok(payload)).expect("send the late reply");
+        });
+        assert!(err.to_string().contains("cancelled"));
+        assert!(
+            !dropped.load(Ordering::Acquire),
+            "audio must return to the STA, not drop on the caller thread"
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::CancelInstantiate(15))
+        ));
+        let release = rx.try_recv().expect("expected ReleaseAudio");
+        assert!(
+            matches!(release, UiCommand::ReleaseAudio { id, .. } if id == instance_id),
+            "expected ReleaseAudio for the late instance"
+        );
+        assert!(rx.try_recv().is_err());
+        drop(release);
+        assert!(dropped.load(Ordering::Acquire));
     }
 
     #[test]
