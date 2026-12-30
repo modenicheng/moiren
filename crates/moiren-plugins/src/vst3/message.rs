@@ -78,7 +78,7 @@ pub(super) unsafe extern "system" fn query<T: HostInterface>(
     iid: *const u8,
     out: *mut *mut c_void,
 ) -> i32 {
-    if iid.is_null() || out.is_null() {
+    if this.is_null() || iid.is_null() || out.is_null() {
         return K_INVALID_ARGUMENT;
     }
     // SAFETY: VST3 passes a readable TUID, a writable output and a live object.
@@ -95,6 +95,9 @@ pub(super) unsafe extern "system" fn query<T: HostInterface>(
 }
 
 pub(super) unsafe extern "system" fn add_ref<T: HostInterface>(this: *mut c_void) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
     // SAFETY: the interface is the first field of a live object of type T.
     unsafe { &*this.cast::<T>() }
         .refs()
@@ -103,6 +106,9 @@ pub(super) unsafe extern "system" fn add_ref<T: HostInterface>(this: *mut c_void
 }
 
 pub(super) unsafe extern "system" fn release<T: HostInterface>(this: *mut c_void) -> u32 {
+    if this.is_null() {
+        return 0;
+    }
     // SAFETY: the interface is the first field of a live object of type T.
     let refs = unsafe { &*this.cast::<T>() }.refs();
     if T::SELF_FREEING {
@@ -200,6 +206,61 @@ mod tests {
             assert!(new_host_instance([1; 16], I_MESSAGE_IID).is_null());
         }
     }
+
+    #[test]
+    fn null_this_callbacks_return_safe_defaults() {
+        // SAFETY: all callbacks must guard null `this` before dereferencing.
+        unsafe {
+            let mut out_ptr = ptr::null_mut();
+            assert_eq!(
+                query::<Message>(ptr::null_mut(), I_MESSAGE_IID.as_ptr(), &mut out_ptr),
+                K_INVALID_ARGUMENT
+            );
+            assert_eq!(add_ref::<Message>(ptr::null_mut()), 0);
+            assert_eq!(release::<Message>(ptr::null_mut()), 0);
+            assert_eq!(add_ref::<Attributes>(ptr::null_mut()), 0);
+            assert_eq!(release::<Attributes>(ptr::null_mut()), 0);
+
+            assert!(message_id(ptr::null_mut()).is_null());
+            set_message_id(ptr::null_mut(), c"ignored".as_ptr());
+            assert!(message_attributes(ptr::null_mut()).is_null());
+
+            let key = c"k".as_ptr();
+            assert_eq!(set_int(ptr::null_mut(), key, 1), K_INVALID_ARGUMENT);
+            let mut int_out = 0;
+            assert_eq!(
+                get_int(ptr::null_mut(), key, &mut int_out),
+                K_INVALID_ARGUMENT
+            );
+            assert_eq!(set_float(ptr::null_mut(), key, 1.0), K_INVALID_ARGUMENT);
+            let mut float_out = 0.0;
+            assert_eq!(
+                get_float(ptr::null_mut(), key, &mut float_out),
+                K_INVALID_ARGUMENT
+            );
+            let text = [0u16];
+            assert_eq!(
+                set_string(ptr::null_mut(), key, text.as_ptr()),
+                K_INVALID_ARGUMENT
+            );
+            let mut str_out = [0u16; 4];
+            assert_eq!(
+                get_string(ptr::null_mut(), key, str_out.as_mut_ptr(), 8),
+                K_INVALID_ARGUMENT
+            );
+            let bytes = [1u8, 2u8];
+            assert_eq!(
+                set_binary(ptr::null_mut(), key, bytes.as_ptr().cast(), 2),
+                K_INVALID_ARGUMENT
+            );
+            let mut bin_out = ptr::null();
+            let mut bin_len = 0;
+            assert_eq!(
+                get_binary(ptr::null_mut(), key, &mut bin_out, &mut bin_len),
+                K_INVALID_ARGUMENT
+            );
+        }
+    }
 }
 
 fn new_attributes() -> *mut Attributes {
@@ -240,21 +301,31 @@ static MESSAGE_VTABLE: IMessageVtable = IMessageVtable {
 // String and binary getters return pointers valid until the value is replaced
 // or the owning interface is released, as in the SDK host implementation.
 unsafe extern "system" fn message_id(this: *mut IMessage) -> *const c_char {
+    if this.is_null() {
+        return ptr::null();
+    }
     let message = unsafe { &*this.cast::<Message>() };
     message
         .id
         .lock()
-        .unwrap()
+        .unwrap_or_else(|p| p.into_inner())
         .as_deref()
         .map_or(ptr::null(), CStr::as_ptr)
 }
 
 unsafe extern "system" fn set_message_id(this: *mut IMessage, id: *const c_char) {
+    if this.is_null() {
+        return;
+    }
     let message = unsafe { &*this.cast::<Message>() };
-    *message.id.lock().unwrap() = (!id.is_null()).then(|| unsafe { CStr::from_ptr(id).to_owned() });
+    *message.id.lock().unwrap_or_else(|p| p.into_inner()) =
+        (!id.is_null()).then(|| unsafe { CStr::from_ptr(id).to_owned() });
 }
 
 unsafe extern "system" fn message_attributes(this: *mut IMessage) -> *mut IAttributeList {
+    if this.is_null() {
+        return ptr::null_mut();
+    }
     // The message retains ownership. Plugins can add_ref to keep it longer.
     unsafe { (*this.cast::<Message>()).attributes.cast() }
 }
@@ -275,12 +346,16 @@ static ATTRIBUTE_VTABLE: IAttributeListVtable = IAttributeListVtable {
 
 // SAFETY: callbacks supply live `this` and a readable, NUL-terminated key.
 unsafe fn set(this: *mut IAttributeList, key: *const c_char, value: Attribute) -> i32 {
-    if key.is_null() {
+    if this.is_null() || key.is_null() {
         return K_INVALID_ARGUMENT;
     }
     let attrs = unsafe { &*this.cast::<Attributes>() };
     let key = unsafe { CStr::from_ptr(key) };
-    attrs.values.lock().unwrap().insert(key.to_owned(), value);
+    attrs
+        .values
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key.to_owned(), value);
     K_RESULT_OK
 }
 
@@ -290,7 +365,7 @@ unsafe fn get(
     key: *const c_char,
     read: impl FnOnce(&Attribute) -> i32,
 ) -> i32 {
-    if key.is_null() {
+    if this.is_null() || key.is_null() {
         return K_INVALID_ARGUMENT;
     }
     let attrs = unsafe { &*this.cast::<Attributes>() };
@@ -298,7 +373,7 @@ unsafe fn get(
     attrs
         .values
         .lock()
-        .unwrap()
+        .unwrap_or_else(|p| p.into_inner())
         .get(key)
         .map_or(K_RESULT_FALSE, read)
 }
@@ -310,6 +385,9 @@ macro_rules! scalar_accessors {
             key: *const c_char,
             value: $ty,
         ) -> i32 {
+            if this.is_null() || key.is_null() {
+                return K_INVALID_ARGUMENT;
+            }
             unsafe { set(this, key, Attribute::$variant(value)) }
         }
         unsafe extern "system" fn $get(
@@ -317,7 +395,7 @@ macro_rules! scalar_accessors {
             key: *const c_char,
             out: *mut $ty,
         ) -> i32 {
-            if out.is_null() {
+            if this.is_null() || key.is_null() || out.is_null() {
                 return K_INVALID_ARGUMENT;
             }
             unsafe {
@@ -341,7 +419,7 @@ unsafe extern "system" fn set_string(
     key: *const c_char,
     text: *const TChar,
 ) -> i32 {
-    if text.is_null() || key.is_null() {
+    if this.is_null() || text.is_null() || key.is_null() {
         return K_INVALID_ARGUMENT;
     }
     // SAFETY: the ABI requires a NUL-terminated UTF-16 input.
@@ -360,7 +438,7 @@ unsafe extern "system" fn get_string(
     size_bytes: u32,
 ) -> i32 {
     let capacity = size_bytes as usize / size_of::<TChar>();
-    if out.is_null() || capacity == 0 {
+    if this.is_null() || key.is_null() || out.is_null() || capacity == 0 {
         return K_INVALID_ARGUMENT;
     }
     unsafe {
@@ -382,7 +460,8 @@ unsafe extern "system" fn set_binary(
     data: *const c_void,
     size_bytes: u32,
 ) -> i32 {
-    if (data.is_null() && size_bytes != 0)
+    if this.is_null()
+        || (data.is_null() && size_bytes != 0)
         || key.is_null()
         || size_bytes as usize > isize::MAX as usize
     {
@@ -403,7 +482,7 @@ unsafe extern "system" fn get_binary(
     out: *mut *const c_void,
     size_bytes: *mut u32,
 ) -> i32 {
-    if out.is_null() || size_bytes.is_null() {
+    if this.is_null() || key.is_null() || out.is_null() || size_bytes.is_null() {
         return K_INVALID_ARGUMENT;
     }
     unsafe {
