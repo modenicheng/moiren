@@ -12,7 +12,7 @@
 - 结论：`moiren-ui-kit` 令牌按 Primitives → Semantic Tokens 分层重组（`surface` / `fg` / `border` / `accent` / `status` / `signal` / `node`，参考 shadcn/ui 与 Material 3 的分层方式）；旧扁平常量名保留为别名，未迁移调用点零破坏。
 - `border/strong` 以代码值 `#303a40` 为准，`FRONTEND.md` 改文档而非改代码（决策 1）。
 - 新增独立 `theme::meter` 调色板，与普通 UI `status/*` 彻底解耦：`meter/clip = #ef4444`（独立正红），不再借用 `status/danger #f87171`；电平表、Clip 灯 / 红区、衰减条与 Peak Zone 一律取 `meter/*`（决策 2）。
-- 新增 `TextStyle` 类型与角色常量，供后续 Phase 2/3 排印迁入；本阶段不改任何 8/9 px 高密度字号调用点（决策 4），Matrix 表头 `HAIRLINE` 暂缓不动（决策 6）。
+- 新增 `TextStyle` 类型与角色常量，供后续 Phase 2/3 排印迁入；本阶段不改任何 8/9 px 高密度字号调用点（决策 4）（后续已由 #321 统一提升至 ≥10 px），Matrix 表头 `HAIRLINE` 暂缓不动（决策 6）。
 
 ### 2026-12-27：移除 Compact 密度模式，以统一设计密度 + 窗口自适应替代（后期按需重建）
 
@@ -102,5 +102,6 @@
 ## 未核旧账
 
 - **12-13 审计 D10 后续（未做，见[12-13 审计](audit/2026-12-13/README.md)）**：
-  启动策略从后端配置中迁出；自动保存是否常驻「已保存」指示；快捷键页。
+  启动策略从后端配置中迁出；自动保存是否常驻「已保存」指示；快捷键页（全局快捷键已随 #315 落地，仅余 Settings 快捷键查看/配置页）。
+- **2026-12-21 审计残余（82/90 已随 #302–#308 合并，原目录已于 2026-12-30 清理并留存于 git 历史）**：`05-k3`（compressor/gate/limiter `process_linked` 骨架去重，原对账误标已修）；`X12`（`ExecutionPlan::prepare_compiled_inner` 仍查活体 processor）；`X13`（VAD / virtual boundary `Drop` 缺少 join deadline）；`08-3` 残余（`AppSnapshot.professional_observations` 平台类型仍直通 UI）；`06-8`（ASIO detach 忙等）；`07-9`（VAD 10 ms 轮询）。
 - **2026-11-03 审计遗留线索**：仅余「多实例共享 autosave」待定；其余四项（损坏 autosave 隔离与恢复、状态栏自动保存失败提示、启动清理孤儿 `.tmp`、undo/redo 取消 `connection_drag` 等在途画布手势）已收口。

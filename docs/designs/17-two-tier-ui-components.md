@@ -461,10 +461,10 @@ Each step lands separately, workspace suite green, with
 
 - `docs/designs/16-render-architecture.md` — P1/P2 landed; P3/P4 absorbed
   here.
-- `docs/audit/2026-10-27/04-app.md` — APP-3 (meter segmentation duplication);
-  `05-cross-crate-workspace.md` — X-1 (RT→UI level topic directory
-  duplication): the UI consumption side converged with the shared
-  `NodeMeters`, but the engine vs app directories themselves remain open.
+- Historical 2026-10-27 audit (removed from tree on 2026-12-30; see
+  `git log -- docs/audit/2026-10-27`) — APP-3 (meter segmentation
+  duplication, fixed) and X-1 (RT→UI level topic directory duplication;
+  level bus subsequently converged via `LevelRegistry`).
 - Counters: `ui/shell/performance.rs`; capture harness:
   `examples/ui_capture.rs` with `MOIREN_CAPTURE_METERS=1` and the
   `ui-profiler` feature.
