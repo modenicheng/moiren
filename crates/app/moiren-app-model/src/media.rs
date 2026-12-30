@@ -220,8 +220,10 @@ impl MediaState {
                     added += 1;
                 }
                 // Tracks at or after the insert position moved back; a
-                // current pointing at one of them follows.
-                if let Some(current) = next.current
+                // current pointing at one of them follows (only when editing
+                // the active playlist, which `next.current` indexes into).
+                if playlist == next.active
+                    && let Some(current) = next.current
                     && current >= at
                 {
                     next.current = Some(current + added);
@@ -233,16 +235,20 @@ impl MediaState {
                     return Err("track index is out of range".into());
                 }
                 list.tracks.remove(index);
-                match next.current {
-                    Some(current) if current == index => next.current = None,
-                    Some(current) if current > index => next.current = Some(current - 1),
-                    _ => {}
+                if playlist == next.active {
+                    match next.current {
+                        Some(current) if current == index => next.current = None,
+                        Some(current) if current > index => next.current = Some(current - 1),
+                        _ => {}
+                    }
                 }
             }
             MediaEdit::Clear { playlist } => {
                 let list = playlist_mut(&mut next, playlist)?;
                 list.tracks.clear();
-                next.current = None;
+                if playlist == next.active {
+                    next.current = None;
+                }
             }
             MediaEdit::MoveTrack { playlist, from, to } => {
                 let list = playlist_mut(&mut next, playlist)?;
@@ -256,22 +262,24 @@ impl MediaState {
                 }
                 let track = list.tracks.remove(from);
                 list.tracks.insert(to, track);
-                // Current follows the moved track itself. Everything
-                // strictly between `from` and `to` shifts by one toward the
-                // vacated slot: moving down (to < from) bumps `to..from` up,
-                // moving up (to > from) pulls `from+1..=to` down. Outside
-                // that window nothing changes.
-                next.current = next.current.map(|index| {
-                    if index == from {
-                        to
-                    } else if to < from && (to..from).contains(&index) {
-                        index + 1
-                    } else if to > from && (from + 1..=to).contains(&index) {
-                        index - 1
-                    } else {
-                        index
-                    }
-                });
+                // Current follows the moved track itself only on the active
+                // playlist. Everything strictly between `from` and `to` shifts
+                // by one toward the vacated slot: moving down (to < from) bumps
+                // `to..from` up, moving up (to > from) pulls `from+1..=to` down.
+                // Outside that window nothing changes.
+                if playlist == next.active {
+                    next.current = next.current.map(|index| {
+                        if index == from {
+                            to
+                        } else if to < from && (to..from).contains(&index) {
+                            index + 1
+                        } else if to > from && (from + 1..=to).contains(&index) {
+                            index - 1
+                        } else {
+                            index
+                        }
+                    });
+                }
             }
             MediaEdit::SetMode(mode) => next.mode = mode,
             MediaEdit::AddPlaylist { name } => {
@@ -993,5 +1001,64 @@ mod tests {
             "extra": 1
         }"#;
         assert!(serde_json::from_str::<Track>(track_json).is_err());
+    }
+
+    #[test]
+    fn editing_an_inactive_playlist_leaves_active_current_untouched() {
+        let mut state = state_with_tracks(3);
+        state
+            .apply(MediaEdit::AddPlaylist {
+                name: "Second".into(),
+            })
+            .unwrap();
+        state
+            .apply(MediaEdit::AddTracks {
+                playlist: 1,
+                tracks: vec![track(10), track(11), track(12)],
+                at: Some(0),
+            })
+            .unwrap();
+        state.current = Some(1);
+
+        // Insert before index 1 on the inactive playlist.
+        state
+            .apply(MediaEdit::AddTracks {
+                playlist: 1,
+                tracks: vec![track(13)],
+                at: Some(0),
+            })
+            .unwrap();
+        assert_eq!(state.active, 0);
+        assert_eq!(state.current, Some(1));
+
+        // Remove index 0 and index 1 on the inactive playlist.
+        state
+            .apply(MediaEdit::RemoveTrack {
+                playlist: 1,
+                index: 0,
+            })
+            .unwrap();
+        assert_eq!(state.current, Some(1));
+        state
+            .apply(MediaEdit::RemoveTrack {
+                playlist: 1,
+                index: 1,
+            })
+            .unwrap();
+        assert_eq!(state.current, Some(1));
+
+        // Move across index 1 on the inactive playlist.
+        state
+            .apply(MediaEdit::MoveTrack {
+                playlist: 1,
+                from: 0,
+                to: 1,
+            })
+            .unwrap();
+        assert_eq!(state.current, Some(1));
+
+        // Clear the inactive playlist.
+        state.apply(MediaEdit::Clear { playlist: 1 }).unwrap();
+        assert_eq!(state.current, Some(1));
     }
 }
