@@ -447,8 +447,8 @@ static B_STREAM_VTABLE: IBStreamVtable = IBStreamVtable {
 
 static SIZEABLE_STREAM_VTABLE: ISizeableStreamVtable = ISizeableStreamVtable {
     query_interface: sizeable_query_interface,
-    add_ref: add_ref::<BStreamObject>,
-    release: release::<BStreamObject>,
+    add_ref: sizeable_add_ref,
+    release: sizeable_release,
     get_stream_size: sizeable_get_stream_size,
     set_stream_size: sizeable_set_stream_size,
 };
@@ -494,6 +494,27 @@ unsafe extern "system" fn sizeable_query_interface(
         .cast::<BStreamObject>();
     // SAFETY: base is the object's first interface, whose QI covers all IIDs.
     unsafe { bstream_query_interface(base.cast(), iid, obj) }
+}
+/// `addRef` on the secondary `ISizeableStream` interface; recovers the base
+/// `BStreamObject` before touching `refs` so `this + offset_of!(refs)` does
+/// not alias into `BStreamObject::target`.
+unsafe extern "system" fn sizeable_add_ref(this: *mut c_void) -> u32 {
+    // SAFETY: the sizeable pointer is at a fixed offset inside BStreamObject.
+    let base = (this as *mut u8)
+        .wrapping_sub(std::mem::offset_of!(BStreamObject, sizeable))
+        .cast::<c_void>();
+    // SAFETY: `base` points to the live `BStreamObject` whose first field is `IBStream`.
+    unsafe { add_ref::<BStreamObject>(base) }
+}
+/// `release` on the secondary `ISizeableStream` interface; same base adjustment
+/// as [`sizeable_add_ref`].
+unsafe extern "system" fn sizeable_release(this: *mut c_void) -> u32 {
+    // SAFETY: the sizeable pointer is at a fixed offset inside BStreamObject.
+    let base = (this as *mut u8)
+        .wrapping_sub(std::mem::offset_of!(BStreamObject, sizeable))
+        .cast::<c_void>();
+    // SAFETY: `base` points to the live `BStreamObject` whose first field is `IBStream`.
+    unsafe { release::<BStreamObject>(base) }
 }
 unsafe extern "system" fn bstream_read(
     this: *mut IBStream,
@@ -667,5 +688,112 @@ impl<'a> BStreamObject<'a> {
 
     pub(super) fn stream_mut(&mut self) -> *mut IBStream {
         &mut self.iface
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizeable_stream_add_ref_and_release_preserve_reader_target() {
+        let payload = b"moiren-vst3-state-payload";
+        let mut stream = BStreamObject::reader(payload);
+        let mut raw: *mut c_void = std::ptr::null_mut();
+
+        // SAFETY: `stream` is live for the entire test; `raw` is writable.
+        let qi = unsafe {
+            bstream_query_interface(
+                stream.stream_mut().cast(),
+                I_SIZEABLE_STREAM_IID.as_ptr(),
+                &mut raw,
+            )
+        };
+        assert_eq!(qi, K_RESULT_OK);
+        assert!(!raw.is_null());
+        assert_ne!(raw, stream.stream_mut().cast());
+        assert_eq!(stream.refs.load(Ordering::Relaxed), 2);
+
+        let sizeable = raw.cast::<ISizeableStream>();
+        let mut size: i64 = -1;
+        // SAFETY: `sizeable` points to `stream.sizeable`, initialized with `SIZEABLE_STREAM_VTABLE`.
+        unsafe {
+            let vtable = &*(*sizeable).vtable;
+            assert_eq!((vtable.get_stream_size)(sizeable, &mut size), K_RESULT_OK);
+            assert_eq!(size, payload.len() as i64);
+            assert_eq!((vtable.add_ref)(raw), 3);
+            assert_eq!(stream.refs.load(Ordering::Relaxed), 3);
+            assert_eq!((vtable.release)(raw), 3);
+            assert_eq!((vtable.release)(raw), 2);
+        }
+        assert_eq!(stream.refs.load(Ordering::Relaxed), 1);
+
+        let mut buf = vec![0u8; payload.len()];
+        let mut num_read: i32 = 0;
+        // SAFETY: `stream` is live and `buf` has `payload.len()` writable bytes.
+        let read_rc = unsafe {
+            bstream_read(
+                stream.stream_mut(),
+                buf.as_mut_ptr().cast(),
+                buf.len() as i32,
+                &mut num_read,
+            )
+        };
+        assert_eq!(read_rc, K_RESULT_OK);
+        assert_eq!(num_read, payload.len() as i32);
+        assert_eq!(buf.as_slice(), payload);
+    }
+
+    #[test]
+    fn sizeable_stream_add_ref_and_release_preserve_writer_target() {
+        let payload = b"moiren-vst3-writer-payload";
+        let mut sink = Vec::new();
+        let mut stream = BStreamObject::writer(&mut sink);
+        let mut raw: *mut c_void = std::ptr::null_mut();
+
+        // SAFETY: `stream` is live for the entire test; `raw` is writable.
+        let qi = unsafe {
+            bstream_query_interface(
+                stream.stream_mut().cast(),
+                I_SIZEABLE_STREAM_IID.as_ptr(),
+                &mut raw,
+            )
+        };
+        assert_eq!(qi, K_RESULT_OK);
+        assert!(!raw.is_null());
+        assert_eq!(stream.refs.load(Ordering::Relaxed), 2);
+
+        let sizeable = raw.cast::<ISizeableStream>();
+        // SAFETY: `sizeable` points to `stream.sizeable`, initialized with `SIZEABLE_STREAM_VTABLE`.
+        unsafe {
+            let vtable = &*(*sizeable).vtable;
+            assert_eq!((vtable.add_ref)(raw), 3);
+            assert_eq!(stream.refs.load(Ordering::Relaxed), 3);
+            assert_eq!((vtable.release)(raw), 3);
+            assert_eq!((vtable.release)(raw), 2);
+        }
+        assert_eq!(stream.refs.load(Ordering::Relaxed), 1);
+
+        let mut written: i32 = 0;
+        // SAFETY: `stream` is live and `payload` is readable.
+        let write_rc = unsafe {
+            bstream_write(
+                stream.stream_mut(),
+                payload.as_ptr().cast_mut().cast(),
+                payload.len() as i32,
+                &mut written,
+            )
+        };
+        assert_eq!(write_rc, K_RESULT_OK);
+        assert_eq!(written, payload.len() as i32);
+
+        let mut size: i64 = -1;
+        // SAFETY: `sizeable` points to `stream.sizeable` and `size` is writable.
+        unsafe {
+            let vtable = &*(*sizeable).vtable;
+            assert_eq!((vtable.get_stream_size)(sizeable, &mut size), K_RESULT_OK);
+        }
+        assert_eq!(size, payload.len() as i64);
+        assert_eq!(sink.as_slice(), payload);
     }
 }
