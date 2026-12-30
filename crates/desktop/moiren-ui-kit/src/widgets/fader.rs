@@ -110,6 +110,30 @@ impl FaderScale {
     }
 }
 
+/// Finite ticks that fit inside `track_height` without any two labels (or the
+/// lowest kept label and the pinned `−∞` endpoint at `track_height`) overlapping
+/// vertically. `FaderScale::ANCHORS` itself is unchanged so the gain ↔ position
+/// curve stays identical at every height.
+fn ruler_ticks_for_height(track_height: f32) -> impl Iterator<Item = (f64, f32)> {
+    let min_gap = RULER_TEXT.line_height;
+    let mut last_y: Option<f32> = None;
+    FaderScale::ANCHORS.into_iter().filter(move |&(db, y)| {
+        // Keep the finite anchor on the curve, but never paint `-72` next to `−∞`.
+        if db == -72. {
+            return false;
+        }
+        let py = track_height * y;
+        let clears_prev = last_y.is_none_or(|prev| py - prev >= min_gap);
+        let clears_inf = track_height - py >= min_gap;
+        if clears_prev && clears_inf {
+            last_y = Some(py);
+            true
+        } else {
+            false
+        }
+    })
+}
+
 /// These children all fill the same inset track. Relative positions therefore
 /// share geometry even when the window or display scale changes.
 pub fn ruler() -> Div {
@@ -119,12 +143,8 @@ pub fn ruler() -> Div {
         canvas(
             |_, _, _| {},
             |bounds, _, window, cx| {
-                for (db, y) in FaderScale::ANCHORS {
-                    // Keep the finite anchor, but avoid colliding with infinity
-                    // at the compact track's bottom.
-                    if db == -72. {
-                        continue;
-                    }
+                let track_height: f32 = bounds.size.height.into();
+                for (db, y) in ruler_ticks_for_height(track_height) {
                     paint_text(
                         &format!("{db:+.0}"),
                         point(
@@ -761,6 +781,37 @@ mod tests {
             let value = 1. - FaderScale::position(gain);
             assert!((thumb_top(value, 0., 1.) - position).abs() < 0.00001);
         }
+    }
+
+    #[test]
+    fn ruler_ticks_never_collide_across_track_heights() {
+        use super::{RULER_TEXT, ruler_ticks_for_height};
+        for height in [0.0_f32, 80.0, 120.0, 140.0, 160.0, 205.0, 350.0] {
+            let ticks: Vec<(f64, f32)> = ruler_ticks_for_height(height).collect();
+            for pair in ticks.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                assert!(
+                    (b.1 - a.1) * height >= RULER_TEXT.line_height - 1e-4,
+                    "ticks {a:?} and {b:?} overlap at height {height}"
+                );
+            }
+            if let Some(&last) = ticks.last() {
+                assert!(
+                    height - last.1 * height >= RULER_TEXT.line_height - 1e-4,
+                    "tick {last:?} overlaps -inf at height {height}"
+                );
+            }
+        }
+        let dbs = |h: f32| -> Vec<f64> { ruler_ticks_for_height(h).map(|(db, _)| db).collect() };
+        assert_eq!(dbs(140.0), vec![12., 6., 0., -6., -12., -24., -36.]);
+        assert_eq!(
+            dbs(205.0),
+            vec![12., 6., 0., -6., -12., -24., -36., -48., -60.]
+        );
+        assert_eq!(
+            dbs(350.0),
+            vec![12., 6., 0., -6., -12., -24., -36., -48., -60.]
+        );
     }
 }
 
