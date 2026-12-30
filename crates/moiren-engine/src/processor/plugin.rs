@@ -461,8 +461,9 @@ impl<S: ProcessingSample> PluginProcessor<S> {
         // `self.instance.process(...)`, used strictly for that single call
         // (during which nothing else touches the planes), and cleared back to
         // empty promoted `'static` slices by `clear_staging_tables` immediately
-        // after `process` returns — before any subsequent access to
-        // `staging.*_stage` (including error-path zeroing and `unstage_output`).
+        // after `process` returns or unwinds — before any subsequent access
+        // to `staging.*_stage` (including error-path zeroing and
+        // `unstage_output`).
         for (slot, stage) in staging
             .input_table
             .iter_mut()
@@ -486,7 +487,7 @@ impl<S: ProcessingSample> PluginProcessor<S> {
         // element (flag included) before the plugin runs, the plugin holds
         // them strictly for this single call, and `clear_staging_tables`
         // resets them to empty promoted slices immediately after `process`
-        // returns. Unconnected buses point into the shared zero plane, which
+        // returns or unwinds. Unconnected buses point into the shared zero plane, which
         // nothing ever writes, so their slices stay all zero without a
         // per-call clear (R-bj).
         for bus in 0..staging.aux_views.len() {
@@ -514,17 +515,23 @@ impl<S: ProcessingSample> PluginProcessor<S> {
         // lifetime separate from the borrow of the call, so the slots'
         // fictional `'static` needs no narrowing here, and building the
         // view allocates nothing.
-        let result = self.instance.process(
-            PluginProcessAudio {
-                main_inputs: &staging.input_table,
-                main_outputs: &mut staging.output_table,
-                aux_inputs: &staging.aux_views,
-            },
-            &self.events,
-        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.instance.process(
+                PluginProcessAudio {
+                    main_inputs: &staging.input_table,
+                    main_outputs: &mut staging.output_table,
+                    aux_inputs: &staging.aux_views,
+                },
+                &self.events,
+            )
+        }));
         // Clear every ephemeral `'static` alias before any subsequent access
-        // to `staging.*_stage` (normal return or error-path zeroing).
+        // to `staging.*_stage` (normal return, error-path zeroing, or unwind).
         clear_staging_tables(staging);
+        let result = match result {
+            Ok(result) => result,
+            Err(payload) => std::panic::resume_unwind(payload),
+        };
         if result.is_err() {
             self.faults.fetch_add(1, Ordering::Relaxed);
             for channel in &mut staging.output_stage {
@@ -1247,6 +1254,79 @@ mod tests {
                 .output_stage
                 .iter()
                 .all(|ch| ch[..8].iter().all(|&sample| sample == 0.0))
+        );
+    }
+
+    struct UnwindPlugin {
+        descriptor: PluginDescriptor,
+    }
+
+    impl PluginInstance for UnwindPlugin {
+        fn descriptor(&self) -> &PluginDescriptor {
+            &self.descriptor
+        }
+        fn parameters(&self) -> &[PluginParameterSpec] {
+            &[]
+        }
+        fn latency_frames(&self) -> u32 {
+            0
+        }
+        fn process(
+            &mut self,
+            _audio: PluginProcessAudio<'_, '_>,
+            _events: &[PluginParamEvent],
+        ) -> Result<(), PluginProcessError> {
+            panic!("simulated plugin process unwind");
+        }
+    }
+
+    #[test]
+    fn render_clears_staging_tables_when_process_unwinds() {
+        let (descriptor, _) = aux_pair();
+        let mut proc_node = PluginProcessor::<f32>::from_prepared(
+            PreparedPluginInstance {
+                instance: Box::new(UnwindPlugin { descriptor }),
+                parameters: Vec::new(),
+                initial_values: Vec::new(),
+                channels: 2,
+            },
+            16,
+        );
+        proc_node.staging.aux_connected[0] = true;
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            proc_node.render(8);
+        }));
+        assert!(
+            panicked.is_err(),
+            "the plugin panic must propagate after cleanup"
+        );
+        assert!(
+            proc_node
+                .staging
+                .input_table
+                .iter()
+                .all(|slice| slice.is_empty())
+        );
+        assert!(
+            proc_node
+                .staging
+                .output_table
+                .iter()
+                .all(|slice| slice.is_empty())
+        );
+        assert!(
+            proc_node
+                .staging
+                .aux_tables
+                .iter()
+                .all(|table| table.iter().all(|slice| slice.is_empty()))
+        );
+        assert!(
+            proc_node
+                .staging
+                .aux_views
+                .iter()
+                .all(|view| view.channels.is_empty() && !view.connected)
         );
     }
 }
