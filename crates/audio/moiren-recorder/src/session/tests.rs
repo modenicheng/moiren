@@ -426,3 +426,129 @@ fn unstarted_worker_guard_settles_inflight_capture_before_returning_source() {
         "unstarted worker returned the source during publication"
     );
 }
+
+struct InspectOnFinishSource {
+    reader: RecorderReader,
+    observed: Arc<Mutex<Option<(RecorderState, bool)>>>,
+}
+
+impl RecordingSource for InspectOnFinishSource {
+    fn reader(&mut self) -> Option<&mut RecorderReader> {
+        Some(&mut self.reader)
+    }
+
+    fn finished(&mut self) -> bool {
+        *self.observed.lock().unwrap() = Some((self.reader.state(), self.reader.is_paused()));
+        true
+    }
+}
+
+#[test]
+fn build_session_clears_stale_pause_and_run_honors_immediate_pause() {
+    // Stale pause on the initial reader is cleared before returning.
+    let (mut recorder_a, reader_a) = recorder(1, settings(16)).unwrap();
+    reader_a.pause();
+    let destination = Destination::default();
+    let wav = WavRecording::from_writer(destination.clone(), 1, 48_000).unwrap();
+    let session = RecordingSession::start(reader_a, wav).unwrap();
+    assert!(!session.status().paused);
+    observe::<f32>(&mut recorder_a, &[&[0.5, -0.5]]);
+    wait_for(&session, |status| status.written_frames == 2);
+    let summary = session.finish().unwrap();
+    assert_eq!(summary.written_frames, 2);
+    assert_wav(&destination, &[0.5, -0.5]);
+
+    // If pause() lands before the worker enters run(), run() must honor
+    // pause_requested instead of clearing the gate.
+    let (_recorder_b, reader_b) = moiren_engine::recorder::recorder(1, settings(16)).unwrap();
+    let shared = Shared {
+        stop: AtomicBool::new(false),
+        pause_requested: AtomicBool::new(true),
+        current_pause: Mutex::new(Some(reader_b.pause_handle())),
+        status: Mutex::new(RecordingStatus {
+            state: RecordingState::Recording,
+            paused: false,
+            written_frames: 0,
+            stats: reader_b.stats(),
+            error: None,
+        }),
+    };
+    let observed = Arc::new(Mutex::new(None));
+    let mut source = InspectOnFinishSource {
+        reader: reader_b,
+        observed: Arc::clone(&observed),
+    };
+    let mut sink = WavRecording::from_writer(Destination::default(), 1, 48_000).unwrap();
+    let mut scratch = vec![0.0; DRAIN_CHUNK_FRAMES];
+    let written = run(&mut source, &mut sink, 1, &mut scratch, &shared).unwrap();
+    assert_eq!(written, 0);
+    assert_eq!(
+        *observed.lock().unwrap(),
+        Some((RecorderState::Recording, true)),
+        "run() must keep the reader paused when pause_requested is true"
+    );
+}
+
+#[test]
+fn rebind_install_preserves_pause_requested_in_both_directions() {
+    let (_tx, incoming) = mpsc::channel();
+    let shared = Arc::new(Shared {
+        stop: AtomicBool::new(false),
+        pause_requested: AtomicBool::new(true),
+        current_pause: Mutex::new(None),
+        status: Mutex::new(RecordingStatus {
+            state: RecordingState::Recording,
+            paused: false,
+            written_frames: 0,
+            stats: RecorderStats {
+                accepted_frames: 0,
+                read_frames: 0,
+                dropped_frames: 0,
+                state: RecorderState::Stopped,
+            },
+            error: None,
+        }),
+    });
+    let mut source = RebindSource {
+        current: None,
+        incoming,
+        closed: Arc::new(AtomicBool::new(false)),
+        shared: Arc::clone(&shared),
+    };
+
+    // Case 1: pause_requested == true propagates onto an unpaused replacement.
+    let (mut rec1, next1) = recorder(1, settings(16)).unwrap();
+    source.install(next1);
+    let installed1 = source.current.as_ref().unwrap();
+    assert_eq!(installed1.state(), RecorderState::Recording);
+    assert!(installed1.is_paused());
+    observe::<f32>(&mut rec1, &[&[9.0]]);
+    assert_eq!(installed1.stats().accepted_frames, 0);
+    shared
+        .current_pause
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .resume();
+    assert!(!installed1.is_paused());
+
+    // Case 2: pause_requested == false clears a stale pause on the replacement.
+    shared.pause_requested.store(false, Ordering::SeqCst);
+    let (mut rec2, next2) = moiren_engine::recorder::recorder(1, settings(16)).unwrap();
+    next2.pause();
+    source.install(next2);
+    let installed2 = source.current.as_ref().unwrap();
+    assert_eq!(installed2.state(), RecorderState::Recording);
+    assert!(!installed2.is_paused());
+    observe::<f32>(&mut rec2, &[&[1.0, 2.0]]);
+    assert_eq!(installed2.stats().accepted_frames, 2);
+    shared
+        .current_pause
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .pause();
+    assert!(installed2.is_paused());
+}

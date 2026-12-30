@@ -140,28 +140,26 @@ impl RecordingSession {
     /// recording, so `written_frames` counts recorded audio only. The gate is
     /// shared with the observer, so it takes effect on the next audio block.
     pub fn pause(&self) {
-        self.shared.pause_requested.store(true, Ordering::SeqCst);
-        if let Some(handle) = self
+        let guard = self
             .shared
             .current_pause
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
+            .unwrap_or_else(|p| p.into_inner());
+        self.shared.pause_requested.store(true, Ordering::SeqCst);
+        if let Some(handle) = guard.as_ref() {
             handle.pause();
         }
     }
 
     /// Resume after [`RecordingSession::pause`].
     pub fn resume(&self) {
-        self.shared.pause_requested.store(false, Ordering::SeqCst);
-        if let Some(handle) = self
+        let guard = self
             .shared
             .current_pause
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
+            .unwrap_or_else(|p| p.into_inner());
+        self.shared.pause_requested.store(false, Ordering::SeqCst);
+        if let Some(handle) = guard.as_ref() {
             handle.resume();
         }
     }
@@ -257,16 +255,20 @@ impl RebindSource {
         // A replacement starts clean: discard its preroll so the file
         // continues with live audio observed after the swap.
         next.skip_queued();
-        next.start();
         let handle = next.pause_handle();
-        if self.shared.pause_requested.load(Ordering::SeqCst) {
-            handle.pause();
-        }
-        *self
+        let mut guard = self
             .shared
             .current_pause
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(handle);
+            .unwrap_or_else(|p| p.into_inner());
+        if self.shared.pause_requested.load(Ordering::SeqCst) {
+            handle.pause();
+        } else {
+            handle.resume();
+        }
+        next.start();
+        *guard = Some(handle);
+        drop(guard);
         self.current = Some(next);
     }
 }
@@ -336,6 +338,11 @@ fn build_session<S: RecordingSink>(
         }),
     });
     let mut source = source(Arc::clone(&shared));
+    // A fresh session records from now: clear any pause gate a previous
+    // session on this reader left behind before the caller can call pause().
+    if let Some(reader) = source.reader() {
+        reader.resume();
+    }
     *shared
         .current_pause
         .lock()
@@ -415,11 +422,21 @@ fn run<S: RecordingSink>(
     shared: &Shared,
 ) -> io::Result<u64> {
     if !shared.stop.load(Ordering::Acquire) {
-        // A fresh session records from now: clear any pause gate a previous
-        // session on this reader left behind.
+        // Reconcile the initial reader's pause gate with any pause() that
+        // landed between build_session returning and the worker entering run().
+        // Obtain the reader before locking current_pause so RebindSource::reader
+        // cannot re-enter current_pause inside install().
         if let Some(reader) = source.reader() {
+            let _guard = shared
+                .current_pause
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if shared.pause_requested.load(Ordering::SeqCst) {
+                reader.pause();
+            } else {
+                reader.resume();
+            }
             reader.start();
-            reader.resume();
         }
     }
     loop {
