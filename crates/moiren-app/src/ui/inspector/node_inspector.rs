@@ -600,11 +600,13 @@ fn channel_strip(
                                     .unwrap_or_default()
                             },
                         ),
-                        px(theme::TEXT_CAPTION),
+                        px(theme::TEXT_SM),
                         TextAlign::Center,
                     )
                     .w_full()
                     .font_family(theme::FONT_MONO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(theme::LINE_LABEL))
                     .gpui_test_observe(),
                 )
                 // The inspector column has room under the editor, so

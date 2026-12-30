@@ -198,7 +198,9 @@ fn channel_mapper_controls(
             for output in 0..output_channels {
                 let mut row = div()
                     .id(format!("channel-map-matrix-row-{output}"))
+                    .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(theme::SPACE_1));
                 row = row.child(label(t!("Out %{index}", index = output + 1)));

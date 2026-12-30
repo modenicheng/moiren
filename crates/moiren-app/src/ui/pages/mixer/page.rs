@@ -665,11 +665,20 @@ pub(crate) fn page(shell: &StudioShell, window: &Window, cx: &Context<StudioShel
     let row_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
     let measure_row = row_bounds.clone();
     let resize_shell = cx.entity();
+    let dock_width = if shell.chrome.compact {
+        shell
+            .mixer
+            .presentation
+            .dock_width
+            .min((dock_entries.len().max(1) as f32) * MixerPresentation::STRIP_WIDTH)
+    } else {
+        shell.mixer.presentation.dock_width
+    };
     let dock_pane = div()
         .relative()
         .flex_none()
         .min_h_0()
-        .w(px(shell.mixer.presentation.dock_width))
+        .w(px(dock_width))
         .max_w(relative(MixerPresentation::DOCK_MAX_FRACTION))
         .child(dock_host)
         .child(

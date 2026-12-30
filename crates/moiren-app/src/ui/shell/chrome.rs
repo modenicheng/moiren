@@ -426,6 +426,11 @@ pub(super) fn statusbar(shell: &StudioShell, cx: &Context<StudioShell>) -> State
 fn fault_summary(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoElement {
     let this = cx.entity();
     let summary = super::fault_popover::unlocated_summary(shell.state.read(cx)).unwrap_or_default();
+    let tooltip = if summary.is_empty() {
+        t!("Show error details").into_owned()
+    } else {
+        format!("{summary} — {}", t!("Show error details"))
+    };
     div()
         .id("statusbar-faults")
         .flex()
@@ -449,15 +454,14 @@ fn fault_summary(shell: &StudioShell, cx: &Context<StudioShell>) -> impl IntoEle
                 cx.notify();
             })
         })
-        .tooltip(|window, cx| {
-            component::tooltip::Tooltip::new(t!("Show error details").into_owned())
-                .build(window, cx)
+        .tooltip(move |window, cx| {
+            component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
         })
         .child(FaultBadge::new())
         .child(
             div()
                 .min_w_0()
-                .overflow_x_hidden()
+                .truncate()
                 .text_size(px(theme::TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::status::DANGER)
@@ -498,7 +502,7 @@ fn autosave_error_summary(
         .child(
             div()
                 .min_w_0()
-                .overflow_x_hidden()
+                .truncate()
                 .text_size(px(theme::TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::status::DANGER)
