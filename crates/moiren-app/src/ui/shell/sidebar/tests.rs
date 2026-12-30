@@ -241,7 +241,28 @@ fn inspector_panel_stays_cached_across_key_neutral_shell_notifications(cx: &mut 
     finish_service(runtime);
 }
 
-/// `page_inspector` uses one selection contract across Graph, Mixer, and
+#[gpui_kit::test]
+fn compact_right_handle_closing_inspector_preserves_sidebar(cx: &mut TestAppContext) {
+    let (view, cx, runtime) = test_shell(cx);
+    cx.simulate_resize(size(gpui_kit::px(1024.), gpui_kit::px(720.)));
+    view.update(cx, |shell, cx| {
+        shell.chrome.compact = true;
+        shell.chrome.sidebar_open = true;
+        shell.chrome.inspector_open = true;
+        cx.notify();
+    });
+    settle_panels(cx);
+    cx.update(|window, cx| window.click("inspector-toggle", cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    view.read_with(cx, |shell, _| {
+        assert!(!shell.chrome.inspector_open);
+        assert!(
+            shell.chrome.sidebar_open,
+            "closing the inspector on a compact window must not collapse the sidebar"
+        );
+    });
+    finish_service(runtime);
+}
 /// Matrix (a held node keeps the node inspector) and switches to the device
 /// inspector on Devices, so a page switch with a selection held repaints the
 /// inspector on that notification alone.
@@ -454,10 +475,11 @@ fn library_panel_repaints_the_session_selection_without_a_publish(cx: &mut TestA
     finish_service(runtime);
 }
 
-/// The rail shares the library's key, so the same contract holds: key-neutral
-/// notifications replay, a publish rebuilds once. The rail's pixels only move
-/// with a pending spawn (unconstructible from a test), so its paint witness
-/// is the unchanged icon column across all three frames.
+/// The rail is a sibling of `GraphPanel` (never nested inside it), so it
+/// rides strictly on `LibraryRailKey` (`pending_spawn`, `compact`,
+/// `rail_scroll`): key-neutral notifications and graph publishes that move no
+/// rail input replay its cached paint, while a real rail-key change rebuilds
+/// it once.
 #[gpui_kit::test]
 fn library_rail_replays_key_neutral_notifications_and_rebuilds_on_a_publish(
     cx: &mut TestAppContext,
@@ -509,13 +531,23 @@ fn library_rail_replays_key_neutral_notifications_and_rebuilds_on_a_publish(
     cached_frame(cx);
     assert_eq!(
         rail_rebuilds(&view, cx),
-        before + 1,
-        "the publish must rebuild the rail exactly once"
+        before,
+        "a graph publish that changes no LibraryRailKey input must not rebuild the hoisted rail"
     );
     assert_eq!(
         cx.update(|window, _| window.find("library-rail").bounds()),
         rail,
         "a publish that moves no rail pixel must keep the icon column in place"
+    );
+    view.update(cx, |shell, cx| {
+        shell.chrome.compact = !shell.chrome.compact;
+        cx.notify();
+    });
+    cached_frame(cx);
+    assert_eq!(
+        rail_rebuilds(&view, cx),
+        before + 1,
+        "changing a LibraryRailKey input must rebuild the rail exactly once"
     );
     finish_service(runtime);
 }

@@ -251,6 +251,14 @@ pub(crate) fn library_host(
                         ScrollbarAxis::Vertical,
                     ))
                 })
+                .when(shell.library.tab == LibraryTab::Plugins, |d| {
+                    let base = shell.library.plugin_scroll.0.borrow().base_handle.clone();
+                    d.child(overlay_scrollbar(
+                        &base,
+                        "scrollbar-plugin-browser",
+                        ScrollbarAxis::Vertical,
+                    ))
+                })
                 .into_any_element(),
         ))
         .when(shell.chrome.sidebar_open, |host| {
@@ -389,7 +397,7 @@ pub(in crate::ui) fn edge_handle(
                     }
                     Side::Right => {
                         shell.chrome.inspector_open = !shell.chrome.inspector_open;
-                        if shell.chrome.compact {
+                        if shell.chrome.compact && shell.chrome.inspector_open {
                             shell.chrome.sidebar_open = false;
                         }
                     }

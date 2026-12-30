@@ -451,6 +451,21 @@ pub(super) fn frequency(x: f64) -> f64 {
     MIN_HZ * (MAX_HZ / MIN_HZ).powf(x.clamp(0., 1.))
 }
 
+fn eq_wheel_amount(delta: gpui_kit::ScrollDelta, modifiers: &Modifiers) -> Option<f32> {
+    if modifiers.shift {
+        return None;
+    }
+    match delta {
+        gpui_kit::ScrollDelta::Lines(lines) => {
+            moiren_ui_kit::widgets::scroll_step::line_notches(&lines, Axis::Vertical)
+        }
+        gpui_kit::ScrollDelta::Pixels(delta) => {
+            let step = f32::from(delta.y) / 60.;
+            (step != 0.).then_some(step)
+        }
+    }
+}
+
 pub(super) fn plot_area(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     let inset = px(AXIS_INSET);
     Bounds {
@@ -801,6 +816,9 @@ fn plot(
                 .on_mouse_up(MouseButton::Left, release.clone())
                 .on_mouse_up_out(MouseButton::Left, release)
                 .on_scroll_wheel(move |event, _, cx| {
+                    let Some(amount) = eq_wheel_amount(event.delta, &event.modifiers) else {
+                        return;
+                    };
                     let band = hit_band(
                         &wheel_settings,
                         plot_area(bounds.get()),
@@ -821,10 +839,6 @@ fn plot(
                     {
                         return;
                     }
-                    let amount = match event.delta {
-                        gpui_kit::ScrollDelta::Lines(lines) => lines.y,
-                        gpui_kit::ScrollDelta::Pixels(delta) => f32::from(delta.y) / 60.,
-                    };
                     this.update(cx, |shell, cx| {
                         shell.inspector.update(cx, |inspector, _| {
                             inspector.dials.eq_selection = Some((node, band.id))
@@ -1400,6 +1414,35 @@ mod tests {
         assert_eq!(super::nearest_note_name(440.).as_deref(), Some("A4"));
         assert_eq!(super::nearest_note_name(261.63).as_deref(), Some("C4"));
         assert_eq!(super::nearest_note_name(0.), None);
+    }
+
+    #[test]
+    fn eq_wheel_normalizes_lines_ignores_shift_and_skips_zero() {
+        let plain = gpui_kit::Modifiers::default();
+        let shift = gpui_kit::Modifiers {
+            shift: true,
+            ..gpui_kit::Modifiers::default()
+        };
+        assert_eq!(
+            super::eq_wheel_amount(gpui_kit::ScrollDelta::Lines(point(0., 3.)), &plain),
+            Some(1.)
+        );
+        assert_eq!(
+            super::eq_wheel_amount(gpui_kit::ScrollDelta::Lines(point(0., -3.)), &plain),
+            Some(-1.)
+        );
+        assert_eq!(
+            super::eq_wheel_amount(gpui_kit::ScrollDelta::Lines(point(0., 0.)), &plain),
+            None
+        );
+        assert_eq!(
+            super::eq_wheel_amount(gpui_kit::ScrollDelta::Pixels(point(px(0.), px(0.))), &plain),
+            None
+        );
+        assert_eq!(
+            super::eq_wheel_amount(gpui_kit::ScrollDelta::Lines(point(0., 3.)), &shift),
+            None
+        );
     }
 
     #[test]

@@ -113,10 +113,13 @@ fn a_track_drag_empties_the_dragged_slot_and_rebuilds_only_at_its_edges(
     };
     let rest = shaped(cx);
     let frame = canvas_frame(&view, cx);
+    // Measure before `arm_gesture`: in test mode `flush_effects` can draw the
+    // dirty window synchronously at the end of `view.update`, matching how the
+    // release check below snapshots `settled` before clearing the gesture.
+    let baseline = controls_rebuilds(&view, cx);
     // Row 0 picked up, the pointer resting in the window's middle (no edge
     // auto-scroll).
     let pointer = arm_gesture(&view, cx, &frame, node, 2. * 24., 3);
-    let baseline = controls_rebuilds(&view, cx);
     cached_frame(cx);
     assert_eq!(
         controls_rebuilds(&view, cx),

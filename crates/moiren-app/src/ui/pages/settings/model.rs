@@ -491,6 +491,9 @@ impl StudioShell {
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_active_gesture(cx);
+        self.cancel_open_entries(cx);
+        self.dismiss_overlays(cx);
         if !self.audio_draft_dirty(Editor::Global) && self.settings.editor.global.pending.is_none()
         {
             self.settings.editor.global = self.current_settings_draft(cx);
@@ -499,7 +502,6 @@ impl StudioShell {
         self.presentation.workspace = WorkspaceView::Settings {
             resume: self.presentation.workspace.page(),
         };
-        self.chrome.project_menu = false;
         window.focus(&self.settings.editor.focus, cx);
         cx.notify();
     }

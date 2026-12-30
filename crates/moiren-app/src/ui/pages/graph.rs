@@ -613,7 +613,7 @@ impl StudioShell {
 /// sibling.
 pub(crate) fn page(
     shell: &mut StudioShell,
-    window: &Window,
+    _window: &Window,
     cx: &mut Context<StudioShell>,
 ) -> AnyElement {
     // The canvas world (audit A-1): re-projecting it costs a dozen heap
@@ -820,35 +820,12 @@ pub(crate) fn page(
     );
 
     div()
-        .id("graph-page")
+        .id("graph-canvas-host")
+        .relative()
         .size_full()
-        .flex()
-        .min_h_0()
-        .min_w_0()
         .overflow_hidden()
-        .child(
-            // Row-reversed so the canvas leads the DOM: gpui has no z-index,
-            // and the library's protruding handle must paint above the canvas.
-            div()
-                .relative()
-                .flex()
-                .flex_row_reverse()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(
-                    div()
-                        .id("graph-canvas-host")
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(canvas_view)
-                        .child(editing_toolbar(shell, &this)),
-                )
-                .child(sidebar::library_host(shell, window, cx)),
-        )
-        .gpui_test_observe()
+        .child(canvas_view)
+        .child(editing_toolbar(shell, &this))
         .into_any_element()
 }
 
