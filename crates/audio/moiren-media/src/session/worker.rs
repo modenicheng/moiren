@@ -459,6 +459,15 @@ impl Worker {
             // and the verdict must not be overwritten.
             return;
         }
+        if core.state == PlaybackState::Idle {
+            // A stop flipped the state to Idle while the seek was prefilling
+            // (and a newer command may have replaced the Stop in the mailbox).
+            // Do not resurrect the stopped span.
+            drop(core);
+            drop(slot);
+            self.abandon();
+            return;
+        }
         core.state = PlaybackState::Paused;
         // The position anchor already landed at the first queued prefill
         // frame (origin = target), so the gate can open plainly.
@@ -596,6 +605,15 @@ impl Worker {
         if core.state == PlaybackState::Failed {
             // The first prefill already failed; `fail_with` told the story
             // and the verdict must not be overwritten.
+            return;
+        }
+        if core.state == PlaybackState::Idle {
+            // A stop flipped the state to Idle while the track was opening
+            // (and a newer command may have replaced the Stop in the mailbox).
+            // Do not resurrect the cancelled open.
+            drop(core);
+            drop(slot);
+            self.abandon();
             return;
         }
         core.total_frames = total;

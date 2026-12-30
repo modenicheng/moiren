@@ -1231,6 +1231,35 @@ fn a_stop_landing_while_the_file_opens_voids_the_open() {
 #[test]
 #[cfg_attr(
     miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_stop_then_play_while_the_file_opens_stays_stopped() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    let parked = park_inside_open(&mut rig, true);
+
+    // `stop` flips the state to Idle and queues Stop; the newer Play replaces
+    // that pending command. The open's verdict must still honor the stopped
+    // state instead of resurrecting the cancelled track.
+    rig.session.stop();
+    rig.session.play();
+    parked
+        .release
+        .send(())
+        .expect("the worker is parked on the source");
+    drop(parked.release);
+
+    rig.pump_until_gate(MediaGate::Idle, deadline);
+    let settled = rig.session.status();
+    assert_eq!(settled.state, PlaybackState::Idle, "{settled:?}");
+    assert_eq!(settled.total_frames, None);
+    assert_eq!(settled.position_frames, 0);
+    assert_eq!(settled.error, None);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
     ignore = "paces two threads on real time: Miri's virtual clock outruns the consumer"
 )]
 fn a_seek_while_playing_keeps_the_state_playing_and_grows_from_the_target() {
@@ -2357,21 +2386,24 @@ fn a_stop_landing_during_swap_feed_leaves_the_new_feed_idle() {
         .expect("the worker is parked inside swap_feed seek");
     drop(release);
 
-    // Wait for swap_feed's mailbox verdict to consume Command::Stop and abandon.
+    // Wait for swap_feed's verdict to consume Command::Stop and for abandon()
+    // to publish the settled gate; an empty mailbox alone precedes abandon's
+    // gate write.
     loop {
-        if rig
-            .session
-            .shared
-            .cmd
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_none()
+        if rig.gate() == MediaGate::Idle
+            && rig
+                .session
+                .shared
+                .cmd
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_none()
         {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "swap_feed never consumed Command::Stop"
+            "swap_feed never settled after Command::Stop"
         );
         std::thread::sleep(tiny_pause());
     }
@@ -2380,6 +2412,58 @@ fn a_stop_landing_during_swap_feed_leaves_the_new_feed_idle() {
     assert_eq!(settled.total_frames, None);
     assert_eq!(rig.gate(), MediaGate::Idle);
     assert_eq!(rig.source.queued_frames(), 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "parks the worker behind a channel handshake and a wall-clock wait"
+)]
+fn a_stop_then_play_while_a_seek_completes_stays_stopped() {
+    let mut rig = Rig::new(RATE);
+    let deadline = test_deadline();
+    let armed = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    let source = SeekGatedSource {
+        inner: Cursor::new(WAV.to_vec()),
+        armed: Arc::clone(&armed),
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+    };
+    rig.session.load_source(Box::new(source), true);
+    rig.wait_for(deadline, |status| status.state == PlaybackState::Playing);
+    armed.store(true, Ordering::Release);
+    rig.session.seek(1_000);
+
+    // Drain the stale ring so begin_seek reaches complete_seek and blocks in
+    // the gated decoder seek.
+    loop {
+        rig.pump(BLOCK);
+        if entered_rx.try_recv().is_ok() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker never entered the gated seek"
+        );
+        std::thread::sleep(tiny_pause());
+    }
+
+    // `stop` flips the state to Idle and queues Stop; the newer Play replaces
+    // that pending command. The seek verdict must still abandon the span.
+    rig.session.stop();
+    rig.session.play();
+    release_tx
+        .send(())
+        .expect("the worker is parked in complete_seek");
+    drop(release_tx);
+
+    rig.pump_until_gate(MediaGate::Idle, deadline);
+    let settled = rig.session.status();
+    assert_eq!(settled.state, PlaybackState::Idle, "{settled:?}");
+    assert_eq!(settled.total_frames, None);
+    assert_eq!(settled.position_frames, 0);
 }
 
 #[test]
