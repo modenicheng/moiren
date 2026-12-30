@@ -271,9 +271,9 @@ impl RenderOnce for WorkspaceTab {
         .text_size(px(theme::TEXT_SM))
         .line_height(px(theme::LINE_LABEL))
         .font_weight(if self.active {
-            FontWeight::SEMIBOLD
+            FontWeight::BOLD
         } else {
-            FontWeight::MEDIUM
+            FontWeight::NORMAL
         })
         .when_some(self.icon, |s, icon| s.child(icon.element()))
         .child(div().min_w_0().truncate().child(self.label))
