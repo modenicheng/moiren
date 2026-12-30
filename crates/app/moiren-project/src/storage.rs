@@ -36,7 +36,7 @@ pub enum PersistenceError {
         document: &'static str,
         version: u32,
     },
-    #[error("document {path} exceeds the 8 MiB limit")]
+    #[error("document {path} exceeds the 32 MiB limit")]
     TooLarge { path: PathBuf },
     #[error("user configuration directory is unavailable")]
     ConfigurationDirectoryUnavailable,

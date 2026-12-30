@@ -869,9 +869,9 @@ _version: 2
 "Unsupported %{document} document version %{version}":
   en: "Unsupported %{document} document version %{version}"
   zh-CN: "不支持的 %{document} 文档版本 %{version}"
-"Document %{path} exceeds the 8 MiB limit":
-  en: "Document %{path} exceeds the 8 MiB limit"
-  zh-CN: "文档 %{path} 超出 8 MiB 限制"
+"Document %{path} exceeds the 32 MiB limit":
+  en: "Document %{path} exceeds the 32 MiB limit"
+  zh-CN: "文档 %{path} 超出 32 MiB 限制"
 "Mixer":
   en: Mixer
   zh-CN: 调音台

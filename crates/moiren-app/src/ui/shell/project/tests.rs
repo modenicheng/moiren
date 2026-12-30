@@ -46,11 +46,11 @@ fn project_message_text_flips_with_the_locale() {
     });
     assert_eq!(
         message_text_in(&too_large, ENGLISH),
-        "Document Z:/sets/live.moiren.json exceeds the 8 MiB limit"
+        "Document Z:/sets/live.moiren.json exceeds the 32 MiB limit"
     );
     assert_eq!(
         message_text_in(&too_large, SIMPLIFIED_CHINESE),
-        zh("Document %{path} exceeds the 8 MiB limit")
+        zh("Document %{path} exceeds the 32 MiB limit")
             .replace("%{path}", "Z:/sets/live.moiren.json")
     );
 }
