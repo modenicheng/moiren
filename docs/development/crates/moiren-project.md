@@ -46,6 +46,11 @@ opens a device, or touches the service runtime.
 - Document and preference versions are explicit; unknown fields are
   rejected (`deny_unknown_fields`) and legacy fields are dropped on resave,
   never silently reinterpreted. A migration must state what it drops.
+- Project version 3 writes plugin presets as base64 strings. Version 1 and 2
+  documents may carry the legacy byte-array form; migration to v3 keeps the
+  decoded bytes and drops nothing. `ProjectDocument::migrate` advances both
+  older versions to the current marker after validation of their retained
+  invariants.
 - Restoring a document never manufactures runtime state: no plugin library,
   no revisions, no prepared plans. Callers decompose the service snapshot
   into pure parts (`from_parts`) and assemble runtime types themselves.

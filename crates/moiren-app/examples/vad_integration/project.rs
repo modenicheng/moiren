@@ -107,7 +107,7 @@ pub(super) fn persist(directory: &Path) -> anyhow::Result<StartupDocuments> {
 mod tests {
     use super::*;
     use moiren_app::{
-        project::GraphNodeKind,
+        project::{GraphNodeKind, PROJECT_VERSION},
         service::{AudioSettings, GraphPreparation, context_from_startup_documents, empty_library},
     };
     use moiren_engine::{
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn v2_fixture_is_stereo_virtual_playback_gain_half_virtual_microphone() {
         let document = document().unwrap();
-        assert_eq!(document.version, 2);
+        assert_eq!(document.version, PROJECT_VERSION);
         document.validate().unwrap();
         let graph = document.graph.as_ref().unwrap();
         assert_eq!(graph.nodes.len(), 3);

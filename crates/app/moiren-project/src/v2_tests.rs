@@ -26,7 +26,7 @@ fn v1_migration_preserves_physical_selectors_and_never_infers_exports() {
     json.as_object_mut().unwrap().remove("exports");
     std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
     let restored = load_project(&path).unwrap();
-    assert_eq!(restored.version, 2);
+    assert_eq!(restored.version, PROJECT_VERSION);
     assert_eq!(restored.session_spec().unwrap(), Some(spec));
     assert!(restored.exports.is_empty());
     let prefs = directory.file("prefs.json");
@@ -42,4 +42,25 @@ fn v1_migration_preserves_physical_selectors_and_never_infers_exports() {
             .get("density")
             .is_none()
     );
+}
+
+#[test]
+fn v2_documents_migrate_to_the_current_project_version() {
+    let directory = TestDirectory::new();
+    let path = directory.file("v2.moiren");
+    let spec = SessionSpec {
+        source: InputSelection::Physical {
+            endpoint_id: "opaque capture".into(),
+        },
+        output_endpoint_id: "opaque output".into(),
+        gain: 0.5,
+        pan: 0.0,
+        max_block_frames: 256,
+    };
+    let mut v2 = ProjectDocument::new("Legacy v2", &spec);
+    v2.version = 2;
+    std::fs::write(&path, serde_json::to_vec(&v2).unwrap()).unwrap();
+    let restored = load_project(&path).unwrap();
+    assert_eq!(restored.version, PROJECT_VERSION);
+    assert_eq!(restored.session_spec().unwrap(), Some(spec));
 }

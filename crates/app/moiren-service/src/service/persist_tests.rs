@@ -69,7 +69,7 @@ fn session(source: InputSelection) -> SessionSpec {
 
 fn sidechain_document() -> serde_json::Value {
     serde_json::json!({
-        "version": 2,
+        "version": PROJECT_VERSION,
         "name": "Sidechain",
         "graph": {
             "nodes": [

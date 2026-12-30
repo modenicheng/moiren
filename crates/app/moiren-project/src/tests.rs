@@ -495,7 +495,7 @@ fn eq_requires_the_multiband_document_shape() {
 /// documented, without anything to resolve the assignment against.
 fn sidechain_document() -> serde_json::Value {
     serde_json::json!({
-        "version": 2,
+        "version": PROJECT_VERSION,
         "name": "Sidechain",
         "graph": {
             "nodes": [
