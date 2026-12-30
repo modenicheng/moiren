@@ -139,6 +139,17 @@ impl ServiceGraph {
     pub fn redo(&mut self) -> bool {
         self.step_journal(false)
     }
+    /// Forgets undo/redo history at a document boundary. Loading a project or
+    /// replacing the graph must not leave entries that could resurrect the
+    /// previous document's nodes under the new document's runtime state.
+    pub fn clear_history(&mut self) {
+        self.journal.undo.clear();
+        self.journal.redo.clear();
+        self.journal.last = None;
+        self.snapshot.can_undo = false;
+        self.snapshot.can_redo = false;
+        self.bump();
+    }
     fn step_journal(&mut self, back: bool) -> bool {
         let entry = if back {
             self.journal.undo.pop()

@@ -4120,11 +4120,20 @@ fn load_project_cancels_auto_apply_and_retires_live_recording() {
     let document =
         moiren_project::ProjectDocument::from_parts("Load test", &[], &snap.graph, &snap.nodes)
             .unwrap();
+    assert!(
+        rig.c.graph.snapshot_ref().can_undo,
+        "the edits before the load must have populated the journal"
+    );
     rig.request(AppRequest::LoadProject(document));
     assert!(rig.driver.auto_apply_deadline.is_none());
     assert!(rig.driver.recording_sessions.is_empty());
     assert!(rig.c.recordings.snapshots().is_empty());
     assert!(!rig.driver.apply);
+    let loaded = rig.c.graph.snapshot_ref();
+    assert!(
+        !loaded.can_undo && !loaded.can_redo,
+        "a loaded document must not carry the previous document's undo history"
+    );
 }
 
 #[test]

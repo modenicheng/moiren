@@ -266,9 +266,10 @@ impl ServiceDriver for ManagedDriver {
                 }
             }
             AppRequest::FlushPluginStates => {
-                if let Some(host) = &self.plugin_ui_host {
+                let host = self.plugin_ui_host.clone();
+                if let Some(host) = host {
                     for (node, state) in host.flush_all_states() {
-                        c.graph.checkpoint_plugin_state(node, state.to_vec());
+                        self.checkpoint_plugin_state_if_live(c, node, &state);
                     }
                     c.plugin_live = host.live_statuses();
                 }
@@ -327,17 +328,10 @@ impl ServiceDriver for ManagedDriver {
         if !self.exiting {
             self.poll_vad_sessions(c);
         }
-        if let Some(host) = &self.plugin_ui_host {
+        let host = self.plugin_ui_host.clone();
+        if let Some(host) = host {
             for (node, state) in host.drain_dirty_checkpoints() {
-                let snap = c.graph.snapshot_ref();
-                let matches_live = self.owner.as_ref().is_some_and(|owner| {
-                    owner.document == self.document
-                        && owner.plugin_revisions.get(&node).copied()
-                            == snap.plugin_revisions.get(&node).copied()
-                });
-                if matches_live && !snap.preparing_nodes.contains(&node) {
-                    c.graph.checkpoint_plugin_state(node, state.to_vec());
-                }
+                self.checkpoint_plugin_state_if_live(c, node, &state);
             }
             let live = host.live_statuses();
             if c.plugin_live != live {
@@ -380,6 +374,28 @@ impl ServiceDriver for ManagedDriver {
 }
 
 impl ManagedDriver {
+    /// Applies a GUI-originated plugin checkpoint only when it belongs to the
+    /// live owner (same document, same plugin revisions as the candidate) and
+    /// the node is not mid-preparation. Shared by the dirty-checkpoint poll and
+    /// the explicit save-time flush so neither path can cross documents.
+    fn checkpoint_plugin_state_if_live(
+        &mut self,
+        c: &mut ServiceContext,
+        node: NodeId,
+        state: &[u8],
+    ) -> bool {
+        let allowed = {
+            let snap = c.graph.snapshot_ref();
+            self.owner.as_ref().is_some_and(|owner| {
+                owner.document == self.document
+                    && owner.plugin_revisions.get(&node).copied()
+                        == snap.plugin_revisions.get(&node).copied()
+                    && !snap.preparing_nodes.contains(&node)
+            })
+        };
+        allowed && c.graph.checkpoint_plugin_state(node, state.to_vec())
+    }
+
     /// Reset document-scoped driver state after `LoadProject` or `ReplaceGraph`
     /// so stale editors, dirty checkpoints, imports, recordings, playbacks, or
     /// debounced auto-apply timers never leak across documents whose `NodeId`s
@@ -399,6 +415,7 @@ impl ManagedDriver {
         self.clear_parameters(c);
         self.edits.clear();
         c.graph.clear_pending();
+        c.graph.clear_history();
         self.media_imports.active = None;
         self.media_imports.pending.clear();
         c.media_imports.clear();
@@ -411,8 +428,10 @@ impl ManagedDriver {
         }
         c.recordings.clear();
         let playbacks = std::mem::take(&mut self.playback_sessions);
-        for (_, owned) in playbacks {
+        for (node, owned) in playbacks {
             owned.session.stop();
+            c.media_playback
+                .observe(node, MediaPhase::Stopped, 0, None, 0);
             self.dispose_playback(c, owned);
         }
         c.media_playback.sync_graph(c.graph.snapshot_ref());
