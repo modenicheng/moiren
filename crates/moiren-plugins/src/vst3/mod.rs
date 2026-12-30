@@ -1291,8 +1291,11 @@ mod tests {
         K_RESULT_OK
     }
     unsafe extern "system" fn comp_set_active(_: *mut IComponent, state: TBool) -> i32 {
-        assert_eq!(state, 0);
-        record("comp.set_active(0)");
+        record(if state == 0 {
+            "comp.set_active(0)"
+        } else {
+            "comp.set_active(non-zero)"
+        });
         K_RESULT_OK
     }
     unsafe extern "system" fn comp_stub_init(_: *mut IComponent, _: *mut c_void) -> i32 {
@@ -1341,8 +1344,11 @@ mod tests {
         0
     }
     unsafe extern "system" fn audio_set_processing(_: *mut IAudioProcessor, state: TBool) -> i32 {
-        assert_eq!(state, 0);
-        record("audio.set_processing(0)");
+        record(if state == 0 {
+            "audio.set_processing(0)"
+        } else {
+            "audio.set_processing(non-zero)"
+        });
         K_RESULT_OK
     }
     unsafe extern "system" fn audio_stub_arr(
@@ -1393,8 +1399,11 @@ mod tests {
         _: *mut IEditController,
         handler: *mut c_void,
     ) -> i32 {
-        assert!(handler.is_null());
-        record("ctrl.set_component_handler(null)");
+        record(if handler.is_null() {
+            "ctrl.set_component_handler(null)"
+        } else {
+            "ctrl.set_component_handler(non-null)"
+        });
         K_RESULT_OK
     }
     unsafe extern "system" fn ctrl_stub_init(_: *mut IEditController, _: *mut c_void) -> i32 {
