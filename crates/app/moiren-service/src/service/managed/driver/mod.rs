@@ -271,6 +271,7 @@ impl ServiceDriver for ManagedDriver {
                     for (node, state) in host.flush_all_states() {
                         self.checkpoint_plugin_state_if_live(c, node, &state);
                     }
+                    self.flush_pending_plugin_checkpoints(c);
                     c.plugin_live = host.live_statuses();
                 }
             }
@@ -333,6 +334,7 @@ impl ServiceDriver for ManagedDriver {
             for (node, state) in host.drain_dirty_checkpoints() {
                 self.checkpoint_plugin_state_if_live(c, node, &state);
             }
+            self.flush_pending_plugin_checkpoints(c);
             let live = host.live_statuses();
             if c.plugin_live != live {
                 c.plugin_live = live;
@@ -377,23 +379,82 @@ impl ManagedDriver {
     /// Applies a GUI-originated plugin checkpoint only when it belongs to the
     /// live owner (same document, same plugin revisions as the candidate) and
     /// the node is not mid-preparation. Shared by the dirty-checkpoint poll and
-    /// the explicit save-time flush so neither path can cross documents.
+    /// the explicit save-time flush so neither path can cross documents. A
+    /// checkpoint for a preparing node whose revision already matches is held
+    /// until the preparation clears instead of being dropped.
     fn checkpoint_plugin_state_if_live(
         &mut self,
         c: &mut ServiceContext,
         node: NodeId,
         state: &[u8],
     ) -> bool {
-        let allowed = {
+        let (same_revision, preparing) = {
             let snap = c.graph.snapshot_ref();
-            self.owner.as_ref().is_some_and(|owner| {
-                owner.document == self.document
-                    && owner.plugin_revisions.get(&node).copied()
-                        == snap.plugin_revisions.get(&node).copied()
-                    && !snap.preparing_nodes.contains(&node)
-            })
+            let Some(owner) = self.owner.as_ref() else {
+                return false;
+            };
+            if owner.document != self.document || !snap.plugin_revisions.contains_key(&node) {
+                return false;
+            }
+            (
+                owner.plugin_revisions.get(&node).copied()
+                    == snap.plugin_revisions.get(&node).copied(),
+                snap.preparing_nodes.contains(&node),
+            )
         };
-        allowed && c.graph.checkpoint_plugin_state(node, state.to_vec())
+        if !same_revision {
+            self.pending_plugin_checkpoints.remove(&node);
+            return false;
+        }
+        if preparing {
+            self.pending_plugin_checkpoints.insert(node, state.to_vec());
+            return false;
+        }
+        self.pending_plugin_checkpoints.remove(&node);
+        c.graph.checkpoint_plugin_state(node, state.to_vec())
+    }
+
+    /// Applies checkpoints held while their node was preparing, once the engine
+    /// has confirmed the same plugin revision and `preparing_nodes` cleared.
+    /// A revision or owner/document change makes the held bytes stale.
+    fn flush_pending_plugin_checkpoints(&mut self, c: &mut ServiceContext) {
+        enum Ready {
+            Apply,
+            Keep,
+            Drop,
+        }
+        let nodes: Vec<NodeId> = self.pending_plugin_checkpoints.keys().copied().collect();
+        for node in nodes {
+            let ready = {
+                let snap = c.graph.snapshot_ref();
+                match self.owner.as_ref() {
+                    Some(owner)
+                        if owner.document == self.document
+                            && snap.plugin_revisions.contains_key(&node)
+                            && owner.plugin_revisions.get(&node).copied()
+                                == snap.plugin_revisions.get(&node).copied() =>
+                    {
+                        if snap.preparing_nodes.contains(&node) {
+                            Ready::Keep
+                        } else {
+                            Ready::Apply
+                        }
+                    }
+                    _ => Ready::Drop,
+                }
+            };
+            match ready {
+                Ready::Apply => {
+                    if let Some(bytes) = self.pending_plugin_checkpoints.remove(&node) {
+                        c.graph.checkpoint_plugin_state(node, bytes);
+                    }
+                }
+                Ready::Drop => {
+                    self.pending_plugin_checkpoints.remove(&node);
+                }
+                Ready::Keep => {}
+            }
+        }
     }
 
     /// Reset document-scoped driver state after `LoadProject` or `ReplaceGraph`
@@ -416,6 +477,7 @@ impl ManagedDriver {
         self.edits.clear();
         c.graph.clear_pending();
         c.graph.clear_history();
+        self.pending_plugin_checkpoints.clear();
         self.media_imports.active = None;
         self.media_imports.pending.clear();
         c.media_imports.clear();
