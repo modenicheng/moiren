@@ -59,32 +59,7 @@ impl ServiceDriver for ManagedDriver {
                 }
             }
             AppRequest::LoadProject(document) => match c.load_project(document) {
-                Ok(()) => {
-                    if let Some(host) = &self.plugin_ui_host {
-                        host.close_all_editors();
-                        c.plugin_live = host.live_statuses();
-                    }
-                    self.exports_runtime.revoke();
-                    self.cancel_startup_automation();
-                    self.document = self
-                        .document
-                        .checked_add(1)
-                        .expect("document identity exhausted");
-                    self.clear_parameters(c);
-                    self.edits.clear();
-                    c.graph.clear_pending();
-                    // A new document owns none of the previous import story:
-                    // queued requests are dropped and a scan still in flight
-                    // is discarded on arrival (node ids may repeat across
-                    // documents).
-                    self.media_imports.active = None;
-                    self.media_imports.pending.clear();
-                    c.media_imports.clear();
-                    c.media_import_summary = None;
-                    self.apply = false;
-                    self.retry_failed_streams = false;
-                    self.apply_configuration = None;
-                }
+                Ok(()) => self.reset_document(c),
                 Err(error) => c.graph.record_error(error),
             },
             AppRequest::SetAudioConfiguration { settings, profile } => {
@@ -177,24 +152,10 @@ impl ServiceDriver for ManagedDriver {
                 self.apply_configuration = Some((c.audio_settings.clone(), c.latency_profile));
                 self.apply = true;
             }
-            AppRequest::ReplaceGraph { graph, nodes } => {
-                if c.graph.replace(graph, nodes).is_ok() {
-                    self.exports_runtime.revoke();
-                    self.document = self
-                        .document
-                        .checked_add(1)
-                        .expect("document identity exhausted");
-                    self.clear_parameters(c);
-                    self.edits.clear();
-                    c.graph.clear_pending();
-                    // The replaced graph owns none of the previous import
-                    // story: same reasoning as a project load.
-                    self.media_imports.active = None;
-                    self.media_imports.pending.clear();
-                    c.media_imports.clear();
-                    c.media_import_summary = None;
-                }
-            }
+            AppRequest::ReplaceGraph { graph, nodes } => match c.graph.replace(graph, nodes) {
+                Ok(()) => self.reset_document(c),
+                Err(error) => c.graph.record_error(error),
+            },
             AppRequest::EditGraph(edit) => {
                 let values = graph::edit_parameter_values(&edit);
                 let edited_strip = match &edit {
@@ -305,10 +266,12 @@ impl ServiceDriver for ManagedDriver {
                 }
             }
             AppRequest::FlushPluginStates => {
-                if let Some(host) = &self.plugin_ui_host {
+                let host = self.plugin_ui_host.clone();
+                if let Some(host) = host {
                     for (node, state) in host.flush_all_states() {
-                        c.graph.checkpoint_plugin_state(node, state.to_vec());
+                        self.checkpoint_plugin_state_if_live(c, node, &state);
                     }
+                    self.flush_pending_plugin_checkpoints(c);
                     c.plugin_live = host.live_statuses();
                 }
             }
@@ -366,10 +329,12 @@ impl ServiceDriver for ManagedDriver {
         if !self.exiting {
             self.poll_vad_sessions(c);
         }
-        if let Some(host) = &self.plugin_ui_host {
+        let host = self.plugin_ui_host.clone();
+        if let Some(host) = host {
             for (node, state) in host.drain_dirty_checkpoints() {
-                c.graph.checkpoint_plugin_state(node, state.to_vec());
+                self.checkpoint_plugin_state_if_live(c, node, &state);
             }
+            self.flush_pending_plugin_checkpoints(c);
             let live = host.live_statuses();
             if c.plugin_live != live {
                 c.plugin_live = live;
@@ -411,6 +376,133 @@ impl ServiceDriver for ManagedDriver {
 }
 
 impl ManagedDriver {
+    /// Applies a GUI-originated plugin checkpoint only when it belongs to the
+    /// live owner (same document, same plugin revisions as the candidate) and
+    /// the node is not mid-preparation. Shared by the dirty-checkpoint poll and
+    /// the explicit save-time flush so neither path can cross documents. A
+    /// checkpoint for a preparing node whose revision already matches is held
+    /// until the preparation clears instead of being dropped.
+    fn checkpoint_plugin_state_if_live(
+        &mut self,
+        c: &mut ServiceContext,
+        node: NodeId,
+        state: &[u8],
+    ) -> bool {
+        let (same_revision, preparing) = {
+            let snap = c.graph.snapshot_ref();
+            let Some(owner) = self.owner.as_ref() else {
+                return false;
+            };
+            if owner.document != self.document || !snap.plugin_revisions.contains_key(&node) {
+                return false;
+            }
+            (
+                owner.plugin_revisions.get(&node).copied()
+                    == snap.plugin_revisions.get(&node).copied(),
+                snap.preparing_nodes.contains(&node),
+            )
+        };
+        if !same_revision {
+            self.pending_plugin_checkpoints.remove(&node);
+            return false;
+        }
+        if preparing {
+            self.pending_plugin_checkpoints.insert(node, state.to_vec());
+            return false;
+        }
+        self.pending_plugin_checkpoints.remove(&node);
+        c.graph.checkpoint_plugin_state(node, state.to_vec())
+    }
+
+    /// Applies checkpoints held while their node was preparing, once the engine
+    /// has confirmed the same plugin revision and `preparing_nodes` cleared.
+    /// A revision or owner/document change makes the held bytes stale.
+    fn flush_pending_plugin_checkpoints(&mut self, c: &mut ServiceContext) {
+        enum Ready {
+            Apply,
+            Keep,
+            Drop,
+        }
+        let nodes: Vec<NodeId> = self.pending_plugin_checkpoints.keys().copied().collect();
+        for node in nodes {
+            let ready = {
+                let snap = c.graph.snapshot_ref();
+                match self.owner.as_ref() {
+                    Some(owner)
+                        if owner.document == self.document
+                            && snap.plugin_revisions.contains_key(&node)
+                            && owner.plugin_revisions.get(&node).copied()
+                                == snap.plugin_revisions.get(&node).copied() =>
+                    {
+                        if snap.preparing_nodes.contains(&node) {
+                            Ready::Keep
+                        } else {
+                            Ready::Apply
+                        }
+                    }
+                    _ => Ready::Drop,
+                }
+            };
+            match ready {
+                Ready::Apply => {
+                    if let Some(bytes) = self.pending_plugin_checkpoints.remove(&node) {
+                        c.graph.checkpoint_plugin_state(node, bytes);
+                    }
+                }
+                Ready::Drop => {
+                    self.pending_plugin_checkpoints.remove(&node);
+                }
+                Ready::Keep => {}
+            }
+        }
+    }
+
+    /// Reset document-scoped driver state after `LoadProject` or `ReplaceGraph`
+    /// so stale editors, dirty checkpoints, imports, recordings, playbacks, or
+    /// debounced auto-apply timers never leak across documents whose `NodeId`s
+    /// start over from zero.
+    fn reset_document(&mut self, c: &mut ServiceContext) {
+        if let Some(host) = &self.plugin_ui_host {
+            host.close_all_editors();
+            let _ = host.drain_dirty_checkpoints();
+            c.plugin_live = host.live_statuses();
+        }
+        self.exports_runtime.revoke();
+        self.cancel_startup_automation();
+        self.document = self
+            .document
+            .checked_add(1)
+            .expect("document identity exhausted");
+        self.clear_parameters(c);
+        self.edits.clear();
+        c.graph.clear_pending();
+        c.graph.clear_history();
+        self.pending_plugin_checkpoints.clear();
+        self.media_imports.active = None;
+        self.media_imports.pending.clear();
+        c.media_imports.clear();
+        c.media_import_summary = None;
+        let recordings = std::mem::take(&mut self.recording_sessions);
+        for (_, recording) in recordings {
+            recording.session.close_rebind();
+            recording.session.stop();
+            self.dispose_recording(c, recording);
+        }
+        c.recordings.clear();
+        let playbacks = std::mem::take(&mut self.playback_sessions);
+        for (node, owned) in playbacks {
+            owned.session.stop();
+            c.media_playback
+                .observe(node, MediaPhase::Stopped, 0, None, 0);
+            self.dispose_playback(c, owned);
+        }
+        c.media_playback.sync_graph(c.graph.snapshot_ref());
+        self.auto_apply_deadline = None;
+        self.apply = false;
+        self.retry_failed_streams = false;
+        self.apply_configuration = None;
+    }
+
     /// Relay the owner's dynamics observations into the snapshot topics:
     /// the reduction topic identities and the observed effective detector
     /// sources. A replacement document can reuse node IDs while the old

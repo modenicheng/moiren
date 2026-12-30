@@ -73,6 +73,10 @@ struct Owner {
     latest_apply_revision: u64,
     /// Distinguishes repeated Apply calls for the same candidate revision.
     latest_apply_id: u64,
+    /// Plugin instance revisions active (or last activated) on this owner.
+    /// Dirty GUI checkpoints must match this map and the candidate map so
+    /// stale plugin A bytes cannot overwrite a newly bound plugin B.
+    plugin_revisions: BTreeMap<NodeId, u64>,
     cleanup: DeferredPermit,
     completion: CompletionPermit<Completion>,
     started: Option<Instant>,
@@ -80,6 +84,7 @@ struct Owner {
 struct PendingEdit {
     apply_id: u64,
     revision: u64,
+    plugin_revisions: BTreeMap<NodeId, u64>,
     receipt: EditReceipt,
     values: Vec<(ParameterTarget, ParamValue)>,
 }
@@ -240,6 +245,9 @@ pub struct ManagedDriver {
     /// Last submitted effective strip values (dim-folded gain, solo-audible
     /// mute) per node; diffs against the candidate drive live submissions.
     strip_live: BTreeMap<NodeId, (f64, bool)>,
+    /// Dirty GUI plugin checkpoints held while their node was still preparing;
+    /// applied once the engine confirms the same plugin revision.
+    pending_plugin_checkpoints: BTreeMap<NodeId, Vec<u8>>,
     /// Trailing-edge debounce for the automatic apply of structure edits.
     /// Always armed on a structural change: the session is always-on, so a
     /// graph without a running owner re-opens through the same path.
@@ -298,6 +306,7 @@ impl ManagedDriver {
             parameters: Vec::with_capacity(64),
             unsent: Vec::with_capacity(64),
             strip_live: BTreeMap::new(),
+            pending_plugin_checkpoints: BTreeMap::new(),
             auto_apply_deadline: None,
             confirm_parameters: None,
             confirmation_values: VecDeque::new(),

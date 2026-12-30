@@ -183,7 +183,7 @@ fn persistence_error_text(error: &PersistedFailure, locale: &str) -> String {
         )
         .to_string(),
         PersistedFailure::TooLarge { path } => t!(
-            "Document %{path} exceeds the 8 MiB limit",
+            "Document %{path} exceeds the 32 MiB limit",
             locale = locale,
             path = path.display().to_string(),
         )

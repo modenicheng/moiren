@@ -22,6 +22,7 @@ impl ManagedDriver {
                     edit.apply_id,
                     edit.revision,
                     graph_revision,
+                    edit.plugin_revisions.clone(),
                     edit.values.clone(),
                 ));
                 false
@@ -39,7 +40,7 @@ impl ManagedDriver {
             }
             _ => true,
         });
-        for (apply_id, revision, host_revision, values) in confirmed {
+        for (apply_id, revision, host_revision, plugin_revisions, values) in confirmed {
             // A parameter-only edit may activate before an earlier topology
             // preparation. Its later completion must neither replace this
             // Apply's ACK barrier nor regress an already confirmed revision.
@@ -49,6 +50,7 @@ impl ManagedDriver {
             {
                 continue;
             }
+            owner.plugin_revisions = plugin_revisions;
             // Every Apply requires its own matching parameter ACKs. Sampling
             // the observer before enqueue cannot identify a same-structure edit:
             // older queued commands may advance that basis before acceptance.

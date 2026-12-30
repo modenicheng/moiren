@@ -11,7 +11,7 @@ use moiren_app_model::{
 use moiren_core::graph::LogicalGraph;
 use moiren_i18n::UiLanguage;
 
-pub const PROJECT_VERSION: u32 = 2;
+pub const PROJECT_VERSION: u32 = 3;
 pub const PREFERENCES_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,13 +152,16 @@ impl ProjectDocument {
     /// V1 physical and tone selectors keep their meaning. New export intent is
     /// never inferred from names, graph nodes, or opaque device IDs.
     pub fn migrate(mut self) -> Result<Self, PersistenceError> {
-        if self.version == 1 {
-            if !self.exports.is_empty() {
-                return Err(PersistenceError::invalid(
-                    "exports",
-                    "v1 cannot declare virtual exports",
-                ));
-            }
+        if self.version == 1 && !self.exports.is_empty() {
+            return Err(PersistenceError::invalid(
+                "exports",
+                "v1 cannot declare virtual exports",
+            ));
+        }
+        if self.version == 1 || self.version == 2 {
+            // v2 wrote plugin presets as JSON byte arrays; v3 writes base64
+            // strings. The shared PluginAssignment deserializer accepts both,
+            // so the migration only advances the version marker.
             self.version = PROJECT_VERSION;
         }
         self.validate()?;

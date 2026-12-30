@@ -4086,3 +4086,107 @@ fn cancelling_a_queued_plugin_scan_preserves_the_library_and_publishes_the_resul
     assert_eq!(rig.c.plugin_scan.result, Some(PluginScanSummary::Cancelled));
     assert!(Arc::ptr_eq(&rig.c.plugins, &prior));
 }
+
+#[test]
+fn load_project_cancels_auto_apply_and_retires_live_recording() {
+    let mut rig = Rig::new();
+    rig.start();
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Recorder,
+        channels: 2,
+    }));
+    rig.wait(|r| {
+        let graph = r.c.graph.snapshot_ref();
+        graph.preparing_nodes.is_empty() && graph.active_revision.is_some()
+    });
+    let recorder = rig.node(NodeKind::Recorder);
+    rig.request(AppRequest::StartRecording {
+        node: recorder,
+        directory: std::env::temp_dir(),
+        format: crate::service::RecordingFormat::Wav,
+        mp3: Default::default(),
+        flac: Default::default(),
+    });
+    rig.wait(|r| r.c.recordings.phase(recorder) == Some(RecordingPhase::Recording));
+
+    // Arm auto_apply_deadline with a structural edit right before LoadProject.
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Gain,
+        channels: 2,
+    }));
+    assert!(rig.driver.auto_apply_deadline.is_some());
+
+    let snap = rig.c.graph.snapshot();
+    let document =
+        moiren_project::ProjectDocument::from_parts("Load test", &[], &snap.graph, &snap.nodes)
+            .unwrap();
+    assert!(
+        rig.c.graph.snapshot_ref().can_undo,
+        "the edits before the load must have populated the journal"
+    );
+    rig.request(AppRequest::LoadProject(document));
+    assert!(rig.driver.auto_apply_deadline.is_none());
+    assert!(rig.driver.recording_sessions.is_empty());
+    assert!(rig.c.recordings.snapshots().is_empty());
+    assert!(!rig.driver.apply);
+    let loaded = rig.c.graph.snapshot_ref();
+    assert!(
+        !loaded.can_undo && !loaded.can_redo,
+        "a loaded document must not carry the previous document's undo history"
+    );
+}
+
+#[test]
+fn replace_graph_records_error_instead_of_swallowing_it() {
+    let mut rig = Rig::new();
+    let mut temp_graph = moiren_core::graph::LogicalGraph::new();
+    let orphan_id = temp_graph.create_node(NodeKind::Gain, 2).unwrap();
+    rig.request(AppRequest::ReplaceGraph {
+        graph: moiren_core::graph::LogicalGraph::new(),
+        nodes: vec![GraphNodeState {
+            id: orphan_id,
+            label: "Orphan".into(),
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            swap: false,
+            mixer: Default::default(),
+            compressor: Default::default(),
+            builtin: BuiltinState::None,
+            source: None,
+            output_endpoint_id: None,
+            plugin: None,
+            tint: None,
+            media: None,
+        }],
+    });
+    assert!(rig.c.graph.snapshot_ref().last_error.is_some());
+}
+
+#[test]
+fn deleting_a_recording_recorder_node_retires_its_session_and_prunes_entry() {
+    let mut rig = Rig::new();
+    rig.start();
+    rig.request(AppRequest::EditGraph(GraphEdit::AddNode {
+        kind: NodeKind::Recorder,
+        channels: 2,
+    }));
+    rig.wait(|r| {
+        let graph = r.c.graph.snapshot_ref();
+        graph.preparing_nodes.is_empty() && graph.active_revision.is_some()
+    });
+    let recorder = rig.node(NodeKind::Recorder);
+    rig.request(AppRequest::StartRecording {
+        node: recorder,
+        directory: std::env::temp_dir(),
+        format: crate::service::RecordingFormat::Wav,
+        mp3: Default::default(),
+        flac: Default::default(),
+    });
+    rig.wait(|r| r.c.recordings.phase(recorder) == Some(RecordingPhase::Recording));
+
+    rig.request(AppRequest::EditGraph(GraphEdit::RemoveNode(recorder)));
+    rig.tick();
+    assert!(!rig.driver.recording_sessions.contains_key(&recorder));
+    assert!(rig.c.recordings.phase(recorder).is_none());
+}

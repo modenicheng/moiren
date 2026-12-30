@@ -296,7 +296,7 @@ fn load_rejects_corrupt_future_invalid_and_oversized_documents() {
             .contains("max_block_frames")
     );
     let file = fs::File::create(&path).unwrap();
-    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    file.set_len(MAX_DOCUMENT_BYTES + 1).unwrap();
     assert!(matches!(
         load_project(&path),
         Err(PersistenceError::TooLarge { .. })
@@ -495,7 +495,7 @@ fn eq_requires_the_multiband_document_shape() {
 /// documented, without anything to resolve the assignment against.
 fn sidechain_document() -> serde_json::Value {
     serde_json::json!({
-        "version": 2,
+        "version": PROJECT_VERSION,
         "name": "Sidechain",
         "graph": {
             "nodes": [
@@ -999,4 +999,41 @@ fn quarantine_corrupt_file_preserves_contents_and_frees_slot() {
     );
     assert_eq!(fs::read(&quarantined).unwrap(), b"{corrupt json".to_vec());
     assert_eq!(quarantine_corrupt_file(&autosave).unwrap(), None);
+}
+
+#[test]
+fn project_round_trips_a_one_mib_plugin_preset() {
+    let directory = TestDirectory::new();
+    let path = directory.file("large-preset.moiren.json");
+    let mut graph = moiren_core::graph::LogicalGraph::new();
+    let node = graph.create_node(NodeKind::Plugin, 2).unwrap();
+    let preset: Vec<u8> = (0..(1024 * 1024)).map(|i| (i * 31 % 256) as u8).collect();
+    let node_state = moiren_app_model::GraphNodeState {
+        id: node,
+        label: "Big Plugin".into(),
+        gain: 1.0,
+        pan: 0.0,
+        mono: false,
+        swap: false,
+        mixer: Default::default(),
+        compressor: Default::default(),
+        builtin: BuiltinState::None,
+        source: None,
+        output_endpoint_id: None,
+        plugin: Some(moiren_app_model::PluginAssignment {
+            id: "com.example.big".into(),
+            preset: Some(preset.clone()),
+            preset_program: None,
+        }),
+        tint: None,
+        media: None,
+    };
+    let document = ProjectDocument::from_parts("Large Preset", &[], &graph, &[node_state]).unwrap();
+    save_project(&path, &document).unwrap();
+    let loaded = load_project(&path).unwrap();
+    let (_, nodes, _) = loaded.restore_graph().unwrap();
+    assert_eq!(
+        nodes[0].plugin.as_ref().and_then(|p| p.preset.as_deref()),
+        Some(preset.as_slice())
+    );
 }

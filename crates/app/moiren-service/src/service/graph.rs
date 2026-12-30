@@ -628,7 +628,7 @@ impl ServiceGraph {
     /// `candidate_revision`, adding an undo entry, or bumping the node's
     /// structural `plugin_revisions` entry. Returns `true` when state changed.
     pub(crate) fn checkpoint_plugin_state(&mut self, node: NodeId, bytes: Vec<u8>) -> bool {
-        if bytes.len() > 16 * 1024 * 1024 {
+        if bytes.len() > 16 * 1024 * 1024 || self.snapshot.preparing_nodes.contains(&node) {
             return false;
         }
         let Some(entry) = self

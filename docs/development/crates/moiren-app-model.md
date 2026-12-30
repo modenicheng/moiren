@@ -51,6 +51,10 @@ service, driver, or engine host.
   `PlayMode`, `BuiltinState`'s tag form, `MixerState`'s default-catch-all,
   `PluginAssignment`'s optional preset fields) are document-format
   contracts — changing them is a migration, not a refactor.
+  `PluginAssignment::preset` writes a standard base64 string at project
+  version 3 and later, and still reads the legacy JSON byte array so v1/v2
+  documents migrate without losing preset bytes; any further shape change
+  needs the same explicit versioned migration.
 - Behavior tests live inline beside their types (`#[cfg(test)] mod tests`);
   the merged `tests/tests.rs` entry holds cross-module snapshot contracts,
   such as a replaced `TrackAnalysis` invalidating snapshot equality even when

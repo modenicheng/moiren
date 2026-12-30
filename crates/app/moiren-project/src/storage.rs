@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use super::{AppPreferences, ProjectDocument};
 
-const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_DOCUMENT_BYTES: u64 = 32 * 1024 * 1024;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
@@ -36,7 +36,7 @@ pub enum PersistenceError {
         document: &'static str,
         version: u32,
     },
-    #[error("document {path} exceeds the 8 MiB limit")]
+    #[error("document {path} exceeds the 32 MiB limit")]
     TooLarge { path: PathBuf },
     #[error("user configuration directory is unavailable")]
     ConfigurationDirectoryUnavailable,
