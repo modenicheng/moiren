@@ -723,8 +723,8 @@ mod tests {
             assert_eq!(size, payload.len() as i64);
             assert_eq!((vtable.add_ref)(raw), 3);
             assert_eq!(stream.refs.load(Ordering::Relaxed), 3);
-            assert_eq!((vtable.release)(raw), 3);
             assert_eq!((vtable.release)(raw), 2);
+            assert_eq!((vtable.release)(raw), 1);
         }
         assert_eq!(stream.refs.load(Ordering::Relaxed), 1);
 
@@ -769,8 +769,8 @@ mod tests {
             let vtable = &*(*sizeable).vtable;
             assert_eq!((vtable.add_ref)(raw), 3);
             assert_eq!(stream.refs.load(Ordering::Relaxed), 3);
-            assert_eq!((vtable.release)(raw), 3);
             assert_eq!((vtable.release)(raw), 2);
+            assert_eq!((vtable.release)(raw), 1);
         }
         assert_eq!(stream.refs.load(Ordering::Relaxed), 1);
 
